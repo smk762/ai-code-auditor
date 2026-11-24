@@ -6,19 +6,24 @@ includes a test that fails before it and passes after it, or a written waiver.
 
 ![Packs board: nine open packs, one unverified, one resolved](docs/img/packs.png)
 
-The board after scanning three invented repos with no model, with the module cycle approved by hand. The pages below are real output from that scan
-([script](scripts/build_example_reports.py)):
+The board after scanning three invented repos with no model, with the module cycle approved by hand. The pages below are
+real output from that scan ([script](scripts/build_example_reports.py)):
 
 | Report | What it shows |
 |---|---|
 | [Patch validation](reports/examples/patch_validation.example.md) | Three patches: one resolved its pack with a failing-then-passing test, one stayed unverified for lack of a test, one was rejected for breaking a test |
+| [Agent brief](reports/examples/agent_brief.example.md) | What an agent gets for one finding: the rule's fix, the file, the code and what counts as done |
 | [Nightly findings](reports/examples/nightly_repo_report.example.md) | 8 findings: 2 high, 2 medium, 4 low, with file and line |
 | [Security findings](reports/examples/security_report.example.md) | The 7 of those that are security findings, 2 of them only `assert` in tests |
 | [Architecture violations](reports/examples/architecture_violations.example.md) | A UI importing its worker's package, and an HTTP call the rules don't allow |
 | [Extraction candidates](reports/examples/extraction_candidates.example.md) | One function duplicated in two repos |
 
 **Status:** runs nightly on one person's repos. The checked-in configuration is for that deployment, there is no packaged
-release, and [its own exit criteria](#how-it-checks-itself) are not met: agent PR reverts, for one, have no data yet.
+release.
+
+**Current results** (one deployment, 2026-11-23, `ai-audit eval trust`): 12 of 13 gates pass and one has no data (agent PRs
+reverted, 0 of the 20 needed). 2.6% of 2,789 resolved issues came back; 2.5% of 2,394 resolutions in 14 days ran no tests
+and 9.4% were waived. The exit criteria are not met. [Every gate, and what they don't prove](#how-it-checks-itself).
 
 ## From finding to resolved pack
 
@@ -60,6 +65,7 @@ functions. This is work in progress ([#154](https://github.com/smk762/ai-code-au
 | Scan for cycles and private imports (`ai-audit structure`) | Working, Python only, no model calls |
 | Evidence check: the cycle is gone, none was added or moved, and the tests ran | Working; piloted on one cycle in this repo |
 | Approve or dismiss a cycle in the web UI; an approval must say what to move and creates one pack | Working, just added; too few packs to measure |
+| Agent-proposed notes: an agent can suggest what to move, and a fresh, high-confidence suggestion fills in the approval note | Working, just added; a person still approves, and nothing generates proposals on a schedule |
 | Suggested cuts | A hint only: in a hand-check all 13 cycles were real, but the suggested cut was in the right place for only 7 (public repos, 2026-11-24, [results](https://github.com/smk762/ai-code-auditor/issues/154)) |
 | Packs for private imports | Not built: they can be judged, but nothing creates them |
 | A CI rule that stops new cycles in other repos | Not built; this repo has its own test |
@@ -104,14 +110,17 @@ YAML
 
 export AI_AUDIT_LLM_CACHE_ONLY=1     # never call a model
 export AI_AUDIT_PACK_RAG_INGEST=0    # don't send packs to a search service
+export AI_AUDIT_TEST_ENV_CHECK=0     # skip checks for patch validation, which needs the API
+export AI_AUDIT_LOG_LEVEL=ERROR
 ai-audit repo-run
 ai-audit packs
 ai-audit packs --repo sample --bundle
 ```
 
 `ai-audit packs` lists two packs, one for `shell=True` (HIGH) and one for the `subprocess` import (LOW). `--bundle` prints
-the briefs an agent would get. Reports are in `reports/`. Warnings about `JWT_SECRET`, Redis, `GITHUB_TOKEN` and the base
-URL are expected. The final `trust eval` line shows every gate short of data, which is right for a first run.
+the briefs an agent would get. Reports are in `reports/`. Two notices are
+expected, about `JWT_SECRET` and `AI_AUDIT_PUBLIC_BASE_URL`: both are only for running the API. `ai-audit eval trust` will
+show every gate short of data, which is right for a first run.
 
 Use a fresh shell, or check that no `.env` sits in the clone: it is read automatically. To scan your own repo, change
 `path` to its absolute path.
@@ -156,7 +165,7 @@ With Ollama on localhost, scan review sends no code off the machine.
 
 ## Cost control
 
-- **Ledger.** Each Anthropic call on these paths is recorded with its token counts and priced from a table in
+- **Ledger.** Each Anthropic call, and each conductor call, is recorded with its token counts and priced from a table in
   `auditor/spend_ledger.py`. A model missing from the table is charged at the dearest known rate. `ai-audit budget` shows it.
 - **Lanes and caps.** Spend is split into lanes, each with a monthly cap set by `AI_AUDIT_BUDGET_<LANE>_USD`, under an
   overall `AI_AUDIT_BUDGET_TOTAL_USD`. The defaults are $190 in all: `audit` 15, `audit_batch` 100, `conductor` 80,
@@ -169,7 +178,8 @@ With Ollama on localhost, scan review sends no code off the machine.
 When a cap is reached: a synchronous scan falls back to simple pattern rules and records those files as unreviewed; a batch
 submits only what fits; a conductor task fails and says why; a wiki build stops. Nothing closes as a result.
 
-Caps apply to Anthropic calls only. OpenAI and xAI calls are not capped here. A cap is checked before each call, so calls
+Caps cover Anthropic everywhere, and every cloud model in the conductor. Scan reviews by OpenAI, xAI or a compatible endpoint
+are not capped or recorded. A cap is checked before each call, so calls
 already running can take a lane slightly over it. Set a limit in the provider's console too.
 
 ## How it checks itself
@@ -197,6 +207,10 @@ published). 12 gates passed and one lacked data.
 | Seeded instances a class guard catches | 100% | 100% | 15 (8) | pass |
 
 The exit criteria were **not** met: neither of the last two weeks was fully green, and there were 2 of 4 weekly snapshots.
+
+Why some resolutions ran no tests: all 60 were waivers, for 42 bugs, 17 security findings and one contract finding. In 58
+the validator's environment lacked the project's dependencies (mostly machine-learning packages), and in two the defect was
+in a test. (Read from the 60 packs' waivers, 2026-11-24.)
 
 What each kind of check does not prove:
 
