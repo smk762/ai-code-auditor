@@ -20,7 +20,7 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 from auditor.fixer_eval import Task, export, sample
 
-IMAGE, NET, PROXY = "ai-code-auditor-audit-api", "fixer-eval", "fixer-proxy"
+IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
 HARD = ["--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt",
         "no-new-privileges", "--memory", "4g", "--pids-limit", "512", "-e", "HOME=/tmp"]
 
@@ -40,7 +40,7 @@ def up(args: argparse.Namespace) -> None:
 def prompt(task: Task, arm: str, python: str) -> str:
     p = (f"Fix this bug in the repository in the current directory.\n\nFile: {task.path}\nTitle: {task.title}\n\n"
          f"{task.description}\n\nAdd or update a test that shows the bug, and keep the change scoped to it. There is "
-         f"no internet access and nothing can be installed. Run tests with:\n  {python} -m pytest -q <files>\n"
+         f"no internet access and nothing can be installed. Run tests with:\n  PYTHONPATH=src:. {python} -m pytest -q <files>\n"
          "When you are done, say whether the bug is fixed.")
     if arm == "A1":
         p += (f"\n\nRecommendation from the audit: {task.recommendation}\n\nAcceptance: a test from your change must "
@@ -79,7 +79,7 @@ def one(task: Task, arm: str, rep: int, args: argparse.Namespace) -> dict:
     export(args.git, task.base_sha, work / "repo")
     export(args.git, task.base_sha, work / "base")
     t0 = time.monotonic()
-    text = prompt(task, arm, args.python)
+    text = prompt(task, arm, args.python[task.base_sha[:8]])
     name = f"fixer-{run}"[:100]
     cmd = ["docker", "run", "--name", name, *HARD, "--network", NET, "-e",
            f"ANTHROPIC_BASE_URL=http://{PROXY}:8080/run/{run}", "-e", "ANTHROPIC_API_KEY=none", "-e",
@@ -88,15 +88,15 @@ def one(task: Task, arm: str, rep: int, args: argparse.Namespace) -> dict:
     if arm == "A1":
         cmd += ["-v", f"{work}/base:/base:ro", "-v", f"{SRC}:/src:ro"]
     cmd += ["-w", "/work/repo", "--entrypoint", "claude", IMAGE, "--bare", "-p", text, "--model", args.model,
-            "--effort", args.effort, "--output-format", "json", "--tools", "Bash,Read,Edit,Write,Grep,Glob",
+            "--effort", args.effort, "--output-format", "stream-json", "--verbose", "--tools", "Bash,Read,Edit,Write,Grep,Glob",
             "--dangerously-skip-permissions", "--no-session-persistence"]
     try:
         r = subprocess.run(cmd, text=True, capture_output=True, timeout=args.minutes * 60, check=False)
         (work / "claude.json").write_text(r.stdout + "\n" + r.stderr)
         exit_reason = f"exit {r.returncode}"
         try:
-            final = json.loads(r.stdout)
-        except json.JSONDecodeError:
+            final = json.loads(r.stdout.strip().splitlines()[-1])
+        except (json.JSONDecodeError, IndexError):
             final = {}
     except subprocess.TimeoutExpired:
         subprocess.run(["docker", "kill", name], capture_output=True, check=False)
@@ -113,7 +113,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     for k in ("--tasks", "--git", "--out", "--claude", "--ledger"):
         ap.add_argument(k, type=lambda s: Path(s).resolve(), required=True)
-    ap.add_argument("--python", required=True, help="the test env's interpreter, as seen in the container")
+    ap.add_argument("--python", required=True, type=lambda x: dict(p.split("=", 1) for p in x.split(",")),
+                    help="base sha (8)=the test env's interpreter in the container, comma-separated")
     ap.add_argument("--n", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--model", default="claude-opus-5-5")
@@ -124,12 +125,15 @@ def main() -> None:
     ap.add_argument("--seed", default="2026-11-24")
     ap.add_argument("--tag", default="pilot")
     ap.add_argument("--max-runs", type=int, default=0)
+    ap.add_argument("--only", type=lambda x: set(x.split(",")), help="pack ids to sample from")
+    ap.add_argument("--arms", default="A0,A1")
     ap.add_argument("--up", action="store_true")
     args = ap.parse_args()
     if args.up:
         up(args)
-    tasks = sample([Task(**t) for t in json.loads(args.tasks.read_text())["tasks"]], args.n, args.seed)
-    plan = [(t, arm, rep) for t in tasks for arm in ("A0", "A1") for rep in range(args.repeats)]
+    tasks = sample([Task(**t) for t in json.loads(args.tasks.read_text())["tasks"]
+                    if not args.only or t["pack_id"] in args.only], args.n, args.seed)
+    plan = [(t, arm, rep) for t in tasks for arm in args.arms.split(",") for rep in range(args.repeats)]
     random.Random(args.seed).shuffle(plan)
     log = args.out / "results.jsonl"
     done = {json.loads(x)["run"] for x in log.read_text().splitlines()} if log.exists() else set()
