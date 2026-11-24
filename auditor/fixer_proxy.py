@@ -1,0 +1,180 @@
+"""Metering proxy for the fixer eval (#167): the only thing a fixer's container can reach.
+
+It holds the API key (the container has none), forwards ``POST /v1/messages`` for one model, and refuses
+a request *before* sending it when its worst case would pass the total or the per-run cap. Server-side
+tools and MCP connectors are refused: they'd reach the network, and the real fixes are public.
+
+The caps are lifetime totals over the ledger's ``fixer_eval`` rows, not the ledger's monthly window.
+A response whose usage can't be read is charged its full reservation.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+import httpx
+
+from auditor.spend_ledger import SpendLedger, model_rates
+
+logger = logging.getLogger(__name__)
+
+LANE = "fixer_eval"
+UPSTREAM = "https://api.anthropic.com"
+MAX_OUTPUT = 16000
+_RUN = re.compile(r"/run/([A-Za-z0-9._-]{1,120})(/v1/messages)(?:\?.*)?")
+_SKIP_HEADERS = {"host", "content-length", "authorization", "x-api-key", "connection", "accept-encoding"}
+
+
+class Refused(Exception):
+    """A request the proxy won't send."""
+
+
+class Meter:
+    def __init__(self, ledger: SpendLedger, *, total_usd: float, run_usd: float) -> None:
+        self.ledger, self.total_usd, self.run_usd = ledger, total_usd, run_usd
+        self._lock = threading.Lock()
+        self._open: dict[int, tuple[str, float]] = {}
+        self._next = 0
+
+    def _spent(self) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for _ts, lane, _model, note, *_mid, usd in self.ledger.rows_since(0):
+            if lane == LANE:
+                out[note] = out.get(note, 0.0) + usd
+        return out
+
+    def reserve(self, run: str, usd: float) -> int:
+        with self._lock:
+            spent = self._spent()
+            held = sum(v for _, v in self._open.values())
+            held_run = sum(v for r, v in self._open.values() if r == run)
+            if sum(spent.values()) + held + usd > self.total_usd:
+                raise Refused("total budget reached")
+            if spent.get(run, 0.0) + held_run + usd > self.run_usd:
+                raise Refused("run budget reached")
+            self._next += 1
+            self._open[self._next] = (run, usd)
+            return self._next
+
+    def settle(self, token: int, model: str, usage: dict[str, Any] | None, *, sent: bool = True) -> None:
+        with self._lock:
+            run, usd = self._open.pop(token)
+            if not sent:
+                return
+            if usage:
+                self.ledger.record_usage(LANE, model, usage, note=run)
+            else:
+                self.ledger.record_manual(LANE, usd, note=run)
+
+
+def check(body: dict[str, Any], model: str) -> dict[str, Any]:
+    if body.get("model") != model:
+        raise Refused("only the eval's model is allowed")
+    if body.get("mcp_servers") or body.get("container") or body.get("fallbacks"):
+        raise Refused("connectors, containers and fallbacks are not allowed")
+    if body.get("speed") not in (None, "standard"):
+        raise Refused("only standard speed is priced")
+    for tool in body.get("tools") or []:
+        if tool.get("type", "custom") != "custom":
+            raise Refused("only client tools are allowed")
+    body["max_tokens"] = min(int(body.get("max_tokens") or MAX_OUTPUT), MAX_OUTPUT)
+    return body
+
+
+def worst_case(raw: bytes, body: dict[str, Any], model: str) -> float:
+    """Every input byte pair a token, written to the 1-hour cache, and the full output."""
+    rate_in, rate_out = model_rates(model)
+    return (len(raw) / 2 * rate_in * 2 + body["max_tokens"] * rate_out) / 1e6
+
+
+def read_usage(payload: bytes) -> dict[str, Any] | None:
+    """Usage from a JSON or SSE response; ``None`` when it isn't complete."""
+    text = payload.decode("utf-8", "replace")
+    if text.lstrip().startswith("{"):
+        with contextlib.suppress(json.JSONDecodeError):
+            return json.loads(text).get("usage")
+        return None
+    usage: dict[str, Any] = {}
+    final = False
+    for line in text.splitlines():
+        if not line.startswith("data:"):
+            continue
+        with contextlib.suppress(json.JSONDecodeError):
+            ev = json.loads(line[5:])
+            if ev.get("type") == "message_start":
+                usage.update(ev["message"].get("usage") or {})
+            elif ev.get("type") == "message_delta" and ev.get("usage"):
+                usage.update({k: v for k, v in ev["usage"].items() if v is not None})
+                final = True
+    return usage if final else None
+
+
+def handler(meter: Meter, model: str, key: str, client: httpx.Client) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            logger.debug(fmt, *args)
+
+        def _fail(self, code: int, msg: str) -> None:
+            data = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": msg}}).encode()
+            self.send_response(code)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self) -> None:
+            m = _RUN.fullmatch(self.path)
+            if not m:
+                return self._fail(404, "not proxied")
+            raw = self.rfile.read(int(self.headers.get("content-length") or 0))
+            try:
+                body = check(json.loads(raw), model)
+                token = meter.reserve(m[1], worst_case(raw, body, model))
+            except (Refused, ValueError, TypeError, AttributeError) as exc:
+                logger.warning("refused %s: %s", m[1], exc)
+                return self._fail(400, f"fixer eval: {exc}")
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in _SKIP_HEADERS}
+            headers["x-api-key"] = key
+            got = b""
+            sent = True
+            try:
+                with client.stream("POST", UPSTREAM + m[2], headers=headers, json=body) as r:
+                    self.send_response(r.status_code)
+                    for h in ("content-type", "request-id", "retry-after"):
+                        if h in r.headers:
+                            self.send_header(h, r.headers[h])
+                    self.end_headers()
+                    sent = r.status_code == 200
+                    for chunk in r.iter_bytes():
+                        got += chunk
+                        with contextlib.suppress(OSError):  # a fixer that hung up is still billed: read on
+                            self.wfile.write(chunk)
+                    if not sent:
+                        logger.warning("upstream %s: %s", r.status_code, got[:300])
+            except httpx.ConnectError:
+                sent = False
+            except (httpx.HTTPError, OSError) as exc:
+                logger.warning("stream ended early: %s", exc)
+            finally:
+                meter.settle(token, model, read_usage(got), sent=sent)
+
+    return Handler
+
+
+def serve(port: int = 8080) -> None:
+    logging.basicConfig(level=logging.WARNING)
+    model = os.environ["FIXER_MODEL"]
+    meter = Meter(SpendLedger(os.environ["AI_AUDIT_SPEND_DB"]), total_usd=float(os.environ["FIXER_TOTAL_USD"]),
+                  run_usd=float(os.environ["FIXER_RUN_USD"]))
+    with httpx.Client(timeout=900) as client:
+        ThreadingHTTPServer(("", port), handler(meter, model, os.environ["ANTHROPIC_API_KEY"], client)).serve_forever()
+
+
+if __name__ == "__main__":
+    serve()

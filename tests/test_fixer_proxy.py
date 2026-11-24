@@ -1,0 +1,55 @@
+"""The fixer eval's metering proxy (#167): caps and refusals, no network."""
+import json
+
+import pytest
+
+from auditor import fixer_proxy as fp
+from auditor.spend_ledger import SpendLedger
+
+MODEL = "claude-opus-5-5"
+
+
+@pytest.fixture
+def meter(tmp_path):
+    return fp.Meter(SpendLedger(tmp_path / "s.db"), total_usd=1.0, run_usd=0.6)
+
+
+def test_open_reservations_count_against_both_caps(meter):
+    meter.reserve("a", 0.5)
+    with pytest.raises(fp.Refused, match="run budget"):
+        meter.reserve("a", 0.2)
+    meter.reserve("b", 0.4)
+    with pytest.raises(fp.Refused, match="total budget"):
+        meter.reserve("c", 0.2)
+
+
+def test_unreadable_usage_is_charged_in_full_and_survives_a_restart(meter):
+    meter.settle(meter.reserve("a", 0.5), MODEL, None)
+    again = fp.Meter(meter.ledger, total_usd=1.0, run_usd=0.6)
+    with pytest.raises(fp.Refused, match="run budget"):
+        again.reserve("a", 0.2)
+
+
+def test_an_unsent_request_costs_nothing(meter):
+    meter.settle(meter.reserve("a", 0.5), MODEL, None, sent=False)
+    meter.reserve("a", 0.5)
+
+
+@pytest.mark.parametrize("extra", [
+    {"model": "claude-fable-5-2"}, {"mcp_servers": [{"url": "https://x"}]}, {"speed": "fast"},
+    {"tools": [{"type": "web_search_20260209", "name": "web_search"}]},
+    {"tools": [{"type": "code_execution_20260521", "name": "x"}]}, {"fallbacks": "default"}])
+def test_what_could_reach_the_network_or_cost_more_is_refused(extra):
+    with pytest.raises(fp.Refused):
+        fp.check({"model": MODEL, "max_tokens": 10, **extra}, MODEL)
+
+
+def test_output_is_capped():
+    assert fp.check({"model": MODEL, "max_tokens": 128000}, MODEL)["max_tokens"] == fp.MAX_OUTPUT
+
+
+def test_usage_needs_the_final_event():
+    start = "data: " + json.dumps({"type": "message_start", "message": {"usage": {"input_tokens": 9}}})
+    end = "data: " + json.dumps({"type": "message_delta", "usage": {"output_tokens": 4}})
+    assert fp.read_usage(start.encode()) is None
+    assert fp.read_usage(f"{start}\n\n{end}\n".encode()) == {"input_tokens": 9, "output_tokens": 4}
