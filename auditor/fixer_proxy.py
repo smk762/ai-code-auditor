@@ -1,6 +1,6 @@
 """Metering proxy for the fixer eval (#167): the only thing a fixer's container can reach.
 
-It holds the API key (the container has none), forwards ``POST /v1/messages`` for one model, and refuses
+It holds the API key (the container has none), forwards ``POST /v1/messages`` for the eval's models, and refuses
 a request *before* sending it when its worst case would pass the total or the per-run cap. Server-side
 tools and MCP connectors are refused: they'd reach the network, and the real fixes are public.
 
@@ -73,9 +73,9 @@ class Meter:
                 self.ledger.record_manual(LANE, usd, note=run)
 
 
-def check(body: dict[str, Any], model: str) -> dict[str, Any]:
-    if body.get("model") != model:
-        raise Refused("only the eval's model is allowed")
+def check(body: dict[str, Any], models: str) -> dict[str, Any]:
+    if body.get("model") not in models.split(","):
+        raise Refused("only the eval's models are allowed")
     if body.get("mcp_servers") or body.get("container") or body.get("fallbacks"):
         raise Refused("connectors, containers and fallbacks are not allowed")
     if body.get("speed") not in (None, "standard"):
@@ -115,7 +115,7 @@ def read_usage(payload: bytes) -> dict[str, Any] | None:
     return usage if final else None
 
 
-def handler(meter: Meter, model: str, key: str, client: httpx.Client) -> type[BaseHTTPRequestHandler]:
+def handler(meter: Meter, models: str, key: str, client: httpx.Client) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: object) -> None:
             logger.debug(fmt, *args)
@@ -134,7 +134,8 @@ def handler(meter: Meter, model: str, key: str, client: httpx.Client) -> type[Ba
                 return self._fail(404, "not proxied")
             raw = self.rfile.read(int(self.headers.get("content-length") or 0))
             try:
-                body = check(json.loads(raw), model)
+                body = check(json.loads(raw), models)
+                model = body["model"]
                 token = meter.reserve(m[1], worst_case(raw, body, model))
             except (Refused, ValueError, TypeError, AttributeError) as exc:
                 logger.warning("refused %s: %s", m[1], exc)
@@ -169,11 +170,11 @@ def handler(meter: Meter, model: str, key: str, client: httpx.Client) -> type[Ba
 
 def serve(port: int = 8080) -> None:
     logging.basicConfig(level=logging.WARNING)
-    model = os.environ["FIXER_MODEL"]
+    models = os.environ["FIXER_MODEL"]
     meter = Meter(SpendLedger(os.environ["AI_AUDIT_SPEND_DB"]), total_usd=float(os.environ["FIXER_TOTAL_USD"]),
                   run_usd=float(os.environ["FIXER_RUN_USD"]))
     with httpx.Client(timeout=900) as client:
-        ThreadingHTTPServer(("", port), handler(meter, model, os.environ["ANTHROPIC_API_KEY"], client)).serve_forever()
+        ThreadingHTTPServer(("", port), handler(meter, models, os.environ["ANTHROPIC_API_KEY"], client)).serve_forever()
 
 
 if __name__ == "__main__":

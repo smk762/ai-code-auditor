@@ -53,3 +53,10 @@ def test_usage_needs_the_final_event():
     end = "data: " + json.dumps({"type": "message_delta", "usage": {"output_tokens": 4}})
     assert fp.read_usage(start.encode()) is None
     assert fp.read_usage(f"{start}\n\n{end}\n".encode()) == {"input_tokens": 9, "output_tokens": 4}
+
+
+def test_each_listed_model_is_allowed_and_no_other():
+    for m in ("claude-haiku-5-5", MODEL):
+        fp.check({"model": m, "max_tokens": 1}, f"claude-haiku-5-5,{MODEL}")
+    with pytest.raises(fp.Refused):
+        fp.check({"model": "claude-haiku", "max_tokens": 1}, f"claude-haiku-5-5,{MODEL}")

@@ -12,6 +12,8 @@ from auditor.fixer_eval import _snapshot
 
 base, tree, venvs = Path("/base"), Path("/work/repo"), Path("/out/venvs")
 before, after = _snapshot(base), _snapshot(tree)
+before.pop("src/argus_mask/_version.py", None)
+after.pop("src/argus_mask/_version.py", None)  # a stub the checker itself writes
 changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
 with tempfile.TemporaryDirectory() as tmp:
     def fresh() -> Path:
