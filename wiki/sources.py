@@ -122,7 +122,7 @@ def file_structure(path: Path, text: str) -> dict[str, Any]:
         out["imports"] = imps
         if lazy:
             out["lazy_imports"] = lazy
-    elif path.suffix in {".ts", ".tsx", ".js", ".jsx"}:
+    elif path.suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs"}:
         out["imports"] = sorted(set(_JS_IMPORT.findall(text)) | set(_JS_REQUIRE.findall(text)))
         out["exports"] = _JS_EXPORT.findall(text) or None
     return out
