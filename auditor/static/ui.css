@@ -273,6 +273,20 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-night) td.why { font-size: 12px; color: var(--text-secondary); max-width: 520px; overflow-wrap: anywhere; }
 :where(.page-night) tr.sel td { background: var(--surface-2); }
 :where(.page-night) .problems li.clear { border: 0; }
+/* ── outcome_labels.html (body.page-outcome-labels) ── */
+:where(.page-outcome-labels) .progress { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin-bottom: 10px; }
+:where(.page-outcome-labels) .progress i { display: block; height: 100%; width: 0; background: var(--text-secondary); transition: width .2s; }
+:where(.page-outcome-labels) .progress i.done { background: var(--text-primary); }
+:where(.page-outcome-labels) .item .meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; margin-bottom: 8px; }
+:where(.page-outcome-labels) .item h2 { font-size: 15px; margin-bottom: 10px; }
+:where(.page-outcome-labels) .item .text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; background: var(--surface-0); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; max-height: 45vh; overflow-y: auto; }
+:where(.page-outcome-labels) .choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin-bottom: 14px; }
+:where(.page-outcome-labels) button.choice { display: flex; gap: 10px; align-items: baseline; text-align: left; font: inherit; font-size: 13px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+:where(.page-outcome-labels) button.choice:hover { background: var(--surface-2); }
+:where(.page-outcome-labels) button.choice.picked { border-color: var(--text-primary); background: var(--surface-2); font-weight: 600; }
+:where(.page-outcome-labels) button.choice .key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-muted); min-width: 1ch; }
+:where(.page-outcome-labels) .nav-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
 /* ── pack.html (body.page-pack) ── */
 :where(.page-pack) .status-form { display: grid; gap: 8px; }
 :where(.page-pack) .status-form textarea { width: 100%; min-height: 60px; resize: vertical; }

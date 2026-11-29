@@ -43,6 +43,8 @@ POST /audit/packs/gc                 Close stale finding packs as obsolete (auth
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
+GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
+GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -1192,6 +1194,12 @@ def get_trust_page() -> HTMLResponse:
     return HTMLResponse(render_page("trust.html", "/ui/trust"))
 
 
+@app.get("/ui/outcome-labels", response_class=HTMLResponse)
+def get_outcome_labels_page() -> HTMLResponse:
+    """Blind hand labels for the causes of unverified and waived packs (#165)."""
+    return HTMLResponse(render_page("outcome_labels.html", "/ui/outcome-labels"))
+
+
 @app.get("/ui/reports/{name}", response_class=HTMLResponse)
 def get_report_page(name: str) -> HTMLResponse:
     """One markdown report from the output dir, rendered server-side."""
@@ -1356,6 +1364,38 @@ def get_trust_json(history: bool = False) -> JSONResponse:
         raise HTTPException(status_code=404,
                             detail="No trust metrics yet: run `ai-audit trust` or POST /audit/trust/refresh.")
     return JSONResponse(report)
+
+
+@app.get("/audit/outcome-labels.json")
+def get_outcome_labels_json() -> JSONResponse:
+    """The labelling queue: each unverified or waived pack's text, never the rules' cause, plus saved labels.
+    Read from the file the trust refresh writes, so it costs the same at any pack count."""
+    from auditor.outcome_causes import blind_queue, load_labels
+
+    queue = blind_queue(_output_dir(), load_labels())
+    if queue is None:
+        raise HTTPException(status_code=404, detail="No labelling queue yet: run `ai-audit trust`.")
+    return JSONResponse(queue)
+
+
+class _OutcomeLabel(BaseModel):
+    pack_id: str = Field(min_length=1, max_length=200)
+    label: str = Field(default="", max_length=40)  # "" removes the label
+
+
+@app.post("/audit/outcome-labels", dependencies=[Depends(_require_mutating_auth)])
+def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
+    """Save one hand label to ``AI_AUDIT_EVAL_DIR/outcome_cause_labels.json`` (outside git)."""
+    from auditor.outcome_causes import save_label
+
+    try:
+        return JSONResponse(save_label(body.pack_id, body.label, output_dir=_output_dir()))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.pack_id} is not in the labelling queue") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 
 
 @app.get("/audit/trust/eval.json")

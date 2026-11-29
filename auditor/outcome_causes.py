@@ -34,6 +34,7 @@ Precision per cause is measured against hand labels in ``AI_AUDIT_EVAL_DIR/outco
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter, defaultdict
@@ -44,6 +45,10 @@ CAUSES = ("fix_is_the_test", "patch_or_base", "credentials", "validator", "envir
           "not_testable", "no_test_ran", "no_repro", "unknown")
 MIN_LABELS = 50
 EXAMPLES_PER_CAUSE = 25
+UNCLEAR = "unclear"  # a labeller's "can't tell": stored, never counted toward precision
+LABEL_CHOICES = (*CAUSES, UNCLEAR)
+QUEUE_NAME = "outcome_causes.json"  # the labelling queue, written by the trust refresh (host), read by the API
+TEXT_LIMIT = 2000
 
 # (rule id, cause, pattern), first match wins. Patterns are matched case-insensitively against the
 # evidence reason, the repro notes, the waiver and the last status note, joined.
@@ -133,9 +138,19 @@ def _last_note(history: list[dict[str, Any]], status: str) -> str:
     return ""
 
 
-def report(packs: list[Any], *, labels: dict[str, str] | None = None) -> dict[str, Any]:
+def shown_text(status: str, evidence: dict[str, Any] | None, note: str = "") -> str:
+    """What a labeller reads for one outcome: the waiver, or the validator's message and notes."""
+    ev = evidence or {}
+    if outcome(status, ev) == "waived":
+        return (str(ev.get("waiver") or "") or note)[:TEXT_LIMIT]
+    return _text(ev, note)[:TEXT_LIMIT]
+
+
+def report(packs: list[Any], *, labels: dict[str, str] | None = None,
+           items_out: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Counts by cause and by repo, examples linking to packs, and precision against *labels*.
-    *packs* are ``trust_metrics.PackView``s."""
+    *packs* are ``trust_metrics.PackView``s. When *items_out* is given, every classified outcome is
+    appended to it (with the text a labeller reads) for the labelling queue."""
     by_cause: Counter[str] = Counter()
     by_outcome: dict[str, Counter[str]] = defaultdict(Counter)
     by_repo: dict[str, Counter[str]] = defaultdict(Counter)
@@ -146,8 +161,12 @@ def report(packs: list[Any], *, labels: dict[str, str] | None = None) -> dict[st
         o = outcome(p.status, p.evidence)
         if not o:
             continue
-        cause, rule = classify(p.status, p.evidence, _last_note(p.history, p.status))
+        note = _last_note(p.history, p.status)
+        cause, rule = classify(p.status, p.evidence, note)
         predicted[p.id] = cause
+        if items_out is not None:
+            items_out.append({"pack_id": p.id, "repo": p.repo, "title": p.title, "outcome": o, "cause": cause,
+                              "rule": rule, "text": shown_text(p.status, p.evidence, note)})
         by_cause[cause] += 1
         by_outcome[o][cause] += 1
         by_repo[p.repo][cause] += 1
@@ -196,3 +215,84 @@ def load_labels(path: Path | None = None) -> dict[str, str]:
         return {}
     labels = data.get("labels") if isinstance(data, dict) else None
     return {str(k): str(v) for k, v in labels.items()} if isinstance(labels, dict) else {}
+
+
+# ── the labelling queue (/ui/outcome-labels) ─────────────────────────────────
+# The trust refresh writes every classified outcome to reports/outcome_causes.json, so the API serves
+# the page from one file instead of reading every pack. The page is blind: it never sends the rule's
+# cause, so a label measures the rules rather than agreeing with them.
+
+def write_queue(output_dir: str | Path, items: list[dict[str, Any]], *, at: str) -> None:
+    from auditor.fsutil import atomic_write_text
+
+    atomic_write_text(Path(output_dir) / QUEUE_NAME, json.dumps({"generated_at": at, "items": items}, indent=1))
+
+
+def _order_key(pack_id: str) -> str:
+    return hashlib.sha256(f"outcome-labels\0{pack_id}".encode()).hexdigest()
+
+
+def blind_queue(output_dir: str | Path, labels: dict[str, str]) -> dict[str, Any] | None:
+    """What the labelling page shows, or None when no trust refresh has written the queue yet.
+
+    Items come in a fixed order that takes the rules' causes in turn, so the first 50 labels cover every
+    cause rather than mostly the biggest; within a cause the order is a hash of the pack id. The cause
+    itself is dropped. The order says a little (neighbours are usually different causes), not which."""
+    try:
+        data = json.loads((Path(output_dir) / QUEUE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for it in data.get("items") or []:
+        groups[str(it.get("cause") or "unknown")].append(it)
+    lanes = [sorted(g, key=lambda it: _order_key(str(it.get("pack_id")))) for _, g in sorted(groups.items())]
+    ordered = [lane[i] for i in range(max(map(len, lanes), default=0)) for lane in lanes if i < len(lane)]
+    keep = ("pack_id", "repo", "title", "outcome", "text")
+    items = [{**{k: it.get(k) for k in keep}, "label": labels.get(str(it.get("pack_id")), "")} for it in ordered]
+    return {"generated_at": data.get("generated_at"), "items": items,
+            "choices": [{"id": c, "label": CAUSE_LABELS[c]} for c in LABEL_CHOICES],
+            "labelled": sum(1 for it in items if it["label"] in CAUSES), "min_sample": MIN_LABELS}
+
+
+CAUSE_LABELS = {
+    "fix_is_the_test": "The fix is the test (no test can fail on dev)",
+    "patch_or_base": "Patch or base (didn't apply, already merged)",
+    "credentials": "Permission or credentials",
+    "validator": "Validator gap or fault (timeout, crash, can't read results)",
+    "environment": "Validator environment (deps, import, interpreter)",
+    "not_testable": "Not testable by design (DOM, hardware, live service, no behaviour)",
+    "no_test_ran": "No test could run (lint only, all skipped)",
+    "no_repro": "Tests ran but don't show the bug",
+    "unknown": "None of these",
+    UNCLEAR: "Can't tell (skip)",
+}
+
+
+def save_label(pack_id: str, label: str, *, output_dir: str | Path, path: Path | None = None) -> dict[str, Any]:
+    """Record one hand label. The pack must be in the queue, and the label one of ``LABEL_CHOICES``
+    (``""`` removes it). Read, change and write happen under a lock, so two tabs can't drop each other's."""
+    import fcntl
+
+    from auditor.fsutil import atomic_write_text
+
+    if label and label not in LABEL_CHOICES:
+        raise ValueError(f"unknown label {label!r}")
+    queue = blind_queue(output_dir, {})
+    if queue is None or pack_id not in {it["pack_id"] for it in queue["items"]}:
+        raise KeyError(pack_id)
+    target = path or labels_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target.with_name(f".{target.name}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
+        # an unreadable file raises here rather than being replaced by one holding only this label
+        labels = dict(data.get("labels") or {})
+        if label:
+            labels[pack_id] = label
+        else:
+            labels.pop(pack_id, None)
+        atomic_write_text(target, json.dumps({**data, "labels": labels}, indent=1, sort_keys=True))
+    return {"pack_id": pack_id, "label": label, "labelled": sum(1 for v in labels.values() if v in CAUSES)}
