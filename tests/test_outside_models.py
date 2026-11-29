@@ -1,0 +1,247 @@
+"""Outside models (Gemini, Grok): public repos only, opsec-gated, a control with no vote,
+recorded in the ledger, and a usage panel per provider whose key is set. Never calls an API."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import requests
+
+from auditor import finding_class_council as council
+from auditor import finding_class_review as review
+from auditor import outside_models as om
+from auditor.providers import PROVIDERS, provider_of
+from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
+from wiki.batch import Result, StageStats
+
+PUBLIC, PRIVATE = "argus-open", "argus-secret"
+
+
+@pytest.fixture(autouse=True)
+def _no_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for p in PROVIDERS:
+        monkeypatch.delenv(p.key_env, raising=False)
+    monkeypatch.delenv("AI_AUDIT_FREE_TIER_PROVIDERS", raising=False)
+    monkeypatch.delenv("AI_AUDIT_OUTSIDE_MODELS", raising=False)
+
+
+@pytest.mark.parametrize("model,provider", [
+    ("gemini/gemini-2.5-flash", "gemini"), ("gemini-2.5-pro", "gemini"), ("xai/grok-4", "xai"),
+    ("grok-code-fast-1", "xai"), ("claude-opus-5-5", "anthropic"), ("anthropic/claude-haiku-5-5", "anthropic"),
+    ("openai/gpt-4o", "openai"), ("ollama/qwen2.5-coder:7b", "local"), ("manual", "manual"), ("mystery", ""),
+])
+def test_provider_of(model: str, provider: str) -> None:
+    assert provider_of(model) == provider
+
+
+def test_free_tier_is_zero_and_paid_gemini_is_priced(monkeypatch: pytest.MonkeyPatch) -> None:
+    paid = cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000)
+    assert paid == pytest.approx(0.30 + 2.50)
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    assert cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000) == 0
+    assert cost_usd("claude-haiku-5-5", 1_000_000, 0) == pytest.approx(0.10)  # only the listed provider
+
+
+def scope(**kw) -> om.PublicScope:
+    vis = {PUBLIC: "public", PRIVATE: "private", "argus-unknown": None}
+    return om.PublicScope(visibility=vis.get, denylist=kw.pop("denylist", ["gandalf-box"]),
+                          repos=list(vis), **kw)
+
+
+def test_scope_sends_only_clean_text_from_public_repos() -> None:
+    s = scope()
+    assert s.refusal(PUBLIC, "a plain finding") is None
+    assert s.refusal(PRIVATE, "a plain finding") == "repo not public"
+    assert s.refusal("argus-unknown", "x") == "repo not public"      # a failed lookup is private
+    assert s.refusal("", "x") == "repo not public"
+    assert s.refusal(PUBLIC, f"calls {PRIVATE} over http") == "opsec gate: private repo named"
+    assert s.refusal(PUBLIC, "runs on gandalf-box") == "opsec gate: deny-listed term"
+    assert s.refusal(PUBLIC, "reads /home/alice/.env") == "opsec gate: home or mount path"
+
+
+def test_scope_fails_closed_without_a_denylist(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        scope(denylist=[])
+    monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(tmp_path / "missing"))
+    with pytest.raises(FileNotFoundError):
+        om.PublicScope(visibility=lambda r: "public", repos=[])
+
+
+class FakePost:
+    def __init__(self, text: str = "answer", status: int = 200):
+        self.calls: list[dict] = []
+        self.text, self.status = text, status
+
+    def __call__(self, url, json=None, headers=None, timeout=None):
+        self.calls.append({"url": url, "body": json, "headers": headers})
+        resp = requests.Response()
+        resp.status_code = self.status
+        resp._content = (__import__("json").dumps({
+            "choices": [{"message": {"content": self.text}}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}).encode())
+        return resp
+
+
+def test_client_records_caches_and_skips_the_budget_on_a_free_tier(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    monkeypatch.setenv("AI_AUDIT_BUDGET_CLASSES_USD", "0")           # a spent lane
+    post = FakePost()
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete("S", "U", note="n") == "answer"
+    assert c.complete("S", "U") == "answer"                            # cached: one call
+    assert len(post.calls) == 1 and c.sent == 1 and c.cached == 1
+    call = post.calls[0]
+    assert call["url"] == om.ENDPOINTS["gemini"] and call["body"]["model"] == "gemini-2.5-flash"
+    assert call["headers"]["Authorization"] == "Bearer k"
+    rows = get_ledger().rows_since(0)
+    assert [(r[1], r[2], r[4], r[5], r[7]) for r in rows] == [("classes", "gemini-2.5-flash", 1000, 100, 0.0)]
+    # a fresh client reads the cache from disk
+    again = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert again.complete("S", "U") == "answer" and len(post.calls) == 1
+
+
+def test_a_paid_outside_call_respects_the_lane_budget(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_BUDGET_CLASSES_USD", "0")
+    post = FakePost()
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    with pytest.raises(BudgetExceeded):
+        c.complete("S", "U")
+    assert post.calls == []
+
+
+def test_no_key_no_call_and_an_empty_reply_is_not_cached(monkeypatch, tmp_path) -> None:
+    post = FakePost(text="")
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        c.complete("S", "U")
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    c.complete("S", "U")
+    c.complete("S", "U")
+    assert len(post.calls) == 2
+
+
+def test_configured_models_need_their_key(monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_OUTSIDE_MODELS", "gemini/gemini-2.5-flash, xai/grok-4, openai/gpt-4o")
+    assert om.configured_models() == []
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("OPENAI_API_KEY", "k")                           # no outside endpoint for it
+    assert om.configured_models() == ["gemini/gemini-2.5-flash"]
+
+
+# ── the council control ──────────────────────────────────────────────────────
+
+class AgreeRunner:
+    def run(self, stage, requests):
+        out = {}
+        for req in requests:
+            n = req.params["messages"][0]["content"].count("## Finding")
+            out[req.custom_id] = Result(req.custom_id, stop_reason="end_turn", text=json.dumps(
+                {"verdicts": [{"i": i, "verdict": "agree"} for i in range(n)]}))
+        return out, StageStats(requested=len(requests), cost_usd=0.0)
+
+
+class FakeOutside:
+    model = "gemini/gemini-2.5-flash"
+
+    def __init__(self):
+        self.seen: list[str] = []
+        self.sent = self.cached = 0
+
+    def complete(self, system, user, *, note=""):
+        self.seen.append(user)
+        self.sent += 1
+        n = user.count("## Finding")
+        return json.dumps({"verdicts": [{"i": i, "verdict": "disagree", "better": "ssrf"} for i in range(n)]})
+
+
+def _pack(d: Path, pid: str, repo: str, snippet: str = "x = 1") -> None:
+    root = f"/home/someone/mirrors/{repo}"                              # packs cite mirror paths
+    (d / f"{pid}.yaml").write_text(json.dumps({
+        "repo": {"name": repo, "path": root},
+        "location": {"file_path": f"{root}/src/a.py", "code_snippet": snippet},
+        "narrative": {"description": f"finding {pid}"}}))
+
+
+def test_outside_sees_public_clean_items_only_and_never_votes(tmp_path: Path) -> None:
+    _pack(tmp_path, "pub", PUBLIC)
+    _pack(tmp_path, "priv", PRIVATE)
+    _pack(tmp_path, "leaky", PUBLIC, snippet=f"requests.get(f'http://{PRIVATE}/x')")
+    gold = [{"id": i, "title": i.upper(), "label": "logic_error", "set": "test"} for i in ("pub", "priv", "leaky")]
+    outside = FakeOutside()
+    out = council.run(gold, tmp_path, tmp_path, runner_factory=AgreeRunner, directory=tmp_path,
+                      outside=[outside], scope=scope())
+    # the council's decisions and the review log are the Claude members' alone
+    assert out["outcomes"] == {"confirmed": 3}
+    assert {k: r["council"] for k, r in review.load_reviews(tmp_path).items()} == {
+        "pub": "confirmed", "priv": "confirmed", "leaky": "confirmed"}
+    # only the clean public finding was sent
+    assert len(outside.seen) == 1
+    sent = outside.seen[0]
+    assert "finding pub" in sent and "finding priv" not in sent and PRIVATE not in sent
+    assert "Code (src/a.py)" in sent and "/home/" not in sent           # made repo-relative, then gated
+    o = out["outside"]["gemini/gemini-2.5-flash"]
+    assert o["eligible"] == 1 and o["skipped"] == {"repo not public": 1, "opsec gate: private repo named": 1}
+    assert o["agreement"] == 0.0 and o["decisions"][0]["final"] == "ssrf"
+
+
+def test_outside_final() -> None:
+    assert council.outside_final("ssrf", {"verdict": "agree", "better": "", "why": ""}) == "ssrf"
+    assert council.outside_final("ssrf", {"verdict": "disagree", "better": "injection", "why": ""}) == "injection"
+    assert council.outside_final("ssrf", {"verdict": "disagree", "better": "", "why": ""}) is None
+    assert council.outside_final("ssrf", {"verdict": "unclear", "better": "", "why": ""}) is None
+    assert council.outside_final("ssrf", None) is None
+
+
+# ── usage panels ─────────────────────────────────────────────────────────────
+
+def test_a_provider_panel_shows_only_with_a_key_or_spend(monkeypatch) -> None:
+    from auditor.usage_dashboard import usage_data
+
+    get_ledger().record("audit", "claude-haiku-5-5", 1000, 10)
+    assert [p["id"] for p in usage_data("7d")["providers"]] == ["anthropic"]   # spend, no key: still shown
+    assert usage_data("7d")["providers"][0]["key_set"] is False
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    ids = [p["id"] for p in usage_data("7d")["providers"]]
+    assert ids == ["anthropic", "gemini"]                                       # key set, no calls yet
+    get_ledger().record("classes", "gemini-2.5-flash", 2000, 200, note="classes:council-outside:v1")
+    gem = usage_data("7d")["providers"][1]
+    assert gem["free_tier"] and gem["month"]["calls"] == 1 and gem["month"]["cost"] == 0
+    assert gem["today_calls"] == 1 and gem["models"][0]["model"] == "gemini-2.5-flash"
+    assert "xai" not in ids and "openai" not in ids
+
+
+def test_a_path_outside_the_packs_own_repo_is_still_refused(tmp_path: Path) -> None:
+    _pack(tmp_path, "pub", PUBLIC, snippet="open('/home/someone/mirrors/argus-other/x')")
+    gold = [{"id": "pub", "title": "T", "label": "logic_error", "set": "test"}]
+    out = council.run(gold, tmp_path, tmp_path, runner_factory=AgreeRunner, directory=tmp_path,
+                      outside=[FakeOutside()], scope=scope())
+    assert out["outside"]["gemini/gemini-2.5-flash"]["skipped"] == {"opsec gate: home or mount path": 1}
+
+
+@pytest.mark.parametrize("usage,billed", [
+    ({"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}, (100, 50)),   # reasoning included
+    ({"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 450}, (100, 350)),  # reasoning outside it
+    ({"prompt_tokens": 100, "completion_tokens": 50}, (100, 50)),
+    ({}, (0, 0)),
+])
+def test_reasoning_tokens_are_billed_once(usage, billed) -> None:
+    assert om.billed_tokens(usage) == billed
+
+
+def test_the_trialled_grok_models_are_priced() -> None:
+    assert cost_usd("grok-4.7", 1_000_000, 1_000_000) == pytest.approx(8.00)
+    assert cost_usd("xai/grok-4.20-0309-reasoning", 1_000_000, 1_000_000) == pytest.approx(3.75)
+
+
+def test_a_scheduled_price_change_applies_from_its_date() -> None:
+    from datetime import date
+
+    from auditor.spend_ledger import model_rates
+
+    assert model_rates("gemini/gemini-3.8-flash", date(2026, 12, 31)) == (0.75, 3.75)
+    assert model_rates("gemini-3.8-flash", date(2027, 1, 1)) == (1.50, 7.50)

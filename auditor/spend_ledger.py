@@ -27,6 +27,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from auditor.providers import free_tier, provider_of
+
 # $ per 1M tokens: (input, output). Cache writes bill at 1.25x input (5-minute TTL) or 2x
 # (1-hour TTL); reads at 0.1x, except the models in CACHE_READ_MULT.
 PRICES: dict[str, tuple[float, float]] = {
@@ -36,6 +38,24 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-opus-5": (5.00, 25.00),
     "claude-opus-4-5": (5.00, 25.00),
     "claude-fable-5-2": (8.00, 40.00),
+    # Outside models (auditor/outside_models.py), standard paid-tier list prices. A provider in
+    # AI_AUDIT_FREE_TIER_PROVIDERS is charged $0 instead (auditor/providers.py).
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-pro": (1.25, 10.00),
+    # xAI, from its /v1/language-models listing on 2026-11-29 (price units / 10,000 = $ per 1M).
+    "grok-4.7": (2.00, 6.00),
+    "grok-4.6": (2.00, 6.00),
+    "grok-4.5": (2.00, 6.00),
+    "grok-4.3": (1.25, 2.50),
+    "grok-4.20-0309-reasoning": (1.25, 2.50),
+    "grok-4.20-0309-non-reasoning": (1.25, 2.50),
+    # Google's model page, read 2026-11-29: an introductory price until 2026-12-31 (see PRICE_CHANGES).
+    "gemini-3.8-flash": (0.75, 3.75),
+}
+# Announced price changes: from each date on, the model is charged the new (input, output) rate.
+PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = {
+    "gemini-3.8-flash": [(date(2027, 1, 1), (1.50, 7.50))],
 }
 # wiki: generated repo wiki (ai-code-auditor#8), ~$20-30/mo with incremental rebuilds
 # classes: LLM finding classifier (#53); evals + backfill approved up to $5 on 2026-11-16
@@ -70,14 +90,19 @@ def _priced_name(model: str) -> str | None:
     return undated if undated in PRICES else None
 
 
-def model_rates(model: str) -> tuple[float, float]:
+def model_rates(model: str, today: date | None = None) -> tuple[float, float]:
     """$ per 1M (input, output) tokens. A model missing from PRICES is charged the dearest known
     rate, with a warning, so an unpriced model can never slip past a budget cap as $0."""
-    if model.startswith(LOCAL_PROVIDERS):
+    if model.startswith(LOCAL_PROVIDERS) or free_tier(provider_of(model)):
         return (0.0, 0.0)
     name = _priced_name(model)
     if name is not None:
-        return PRICES[name]
+        today = today or date.today()
+        rates = PRICES[name]
+        for since, changed in sorted(PRICE_CHANGES.get(name, [])):
+            if today >= since:
+                rates = changed
+        return rates
     if model not in _WARNED_UNPRICED:
         _WARNED_UNPRICED.add(model)
         logger.warning("no price for model %r; charging the highest known rate — add it to "

@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor.providers import PROVIDERS, free_tier, key_set, provider_of
 from auditor.spend_ledger import budget_month_start, get_ledger
 
 HTML_PATH = Path(__file__).parent / "static" / "usage_dashboard.html"
@@ -137,6 +138,7 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
                     "projected": round(running, 4) if dd == today else None})
 
     out = {
+        "providers": providers(rows, m_start, r_start, today),
         "generated_at": now.isoformat(timespec="seconds"),
         "range": range_key,
         "range_start": r_start.isoformat(),
@@ -168,6 +170,58 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
         "cumulative": cum,
     }
     out.update(usage_status(out))
+    return out
+
+
+def providers(rows: list[tuple], m_start: date, r_start: date, today: date) -> list[dict[str, Any]]:
+    """One entry per cloud provider whose key is set or that has spend this budget month, in
+    ``PROVIDERS`` order. A provider with neither is left out, so its panel stays hidden."""
+    def blank() -> dict[str, Any]:
+        return {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
+
+    stats: dict[str, dict[str, Any]] = {}
+    for ts, lane, model, _note, tin, tout, _batch, usd in rows:
+        pid = provider_of(model)
+        if not pid or pid in ("local", "manual"):
+            continue
+        d = datetime.fromtimestamp(ts).date()
+        s = stats.setdefault(pid, {"month": blank(), "range": blank(), "today_calls": 0, "last_used": None,
+                                   "models": defaultdict(blank), "lanes": defaultdict(float)})
+        for bucket, on in (("month", d >= m_start), ("range", d >= r_start)):
+            if on:
+                b = s[bucket]
+                b["calls"] += 1
+                b["input_tokens"] += tin
+                b["output_tokens"] += tout
+                b["cost"] += usd
+        if d >= r_start:
+            m = s["models"][model]
+            m["calls"] += 1
+            m["input_tokens"] += tin
+            m["output_tokens"] += tout
+            m["cost"] += usd
+            s["lanes"][lane] += usd
+        s["today_calls"] += d == today
+        s["last_used"] = max(s["last_used"] or 0.0, ts)
+    out = []
+    for p in PROVIDERS:
+        s = stats.get(p.id)
+        if not key_set(p.id) and not (s and s["month"]["calls"]):
+            continue
+        s = s or {"month": blank(), "range": blank(), "today_calls": 0, "last_used": None,
+                  "models": {}, "lanes": {}}
+        out.append({
+            "id": p.id, "label": p.label, "key_env": p.key_env, "key_set": key_set(p.id),
+            "free_tier": free_tier(p.id),
+            "month": {**s["month"], "cost": round(s["month"]["cost"], 4)},
+            "range": {**s["range"], "cost": round(s["range"]["cost"], 4)},
+            "today_calls": s["today_calls"],
+            "last_used": (datetime.fromtimestamp(s["last_used"]).isoformat(timespec="seconds")
+                          if s["last_used"] else None),
+            "models": sorted(({"model": k, **v, "cost": round(v["cost"], 4)} for k, v in s["models"].items()),
+                             key=lambda m: (-m["cost"], -m["calls"])),
+            "lanes": {k: round(v, 4) for k, v in s["lanes"].items()},
+        })
     return out
 
 

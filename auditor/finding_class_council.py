@@ -16,10 +16,17 @@ Each result is appended to ``review_classes.jsonl`` as a ``council`` entry (with
 the label changed), so ``load_gold()`` uses it. A summary goes to ``council_classes.json`` in the
 eval dir, which also stays out of the repo because it quotes findings. Scores measured against
 these labels mean "agreement with a better-informed judge", not ground truth.
+
+Because every member is a Claude model, ``outside=`` adds a control: each outside model
+(``auditor/outside_models.py``, e.g. Gemini) answers the same question for the findings it may see
+(public repos, opsec gate passed), and the summary records how often it lands on the council's
+label. It has no vote: ``decide`` sees the Claude members only, and nothing it says reaches
+``review_classes.jsonl``.
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from pathlib import Path
@@ -30,6 +37,8 @@ import yaml
 from auditor import finding_class_review as review
 from auditor.finding_class import Taxonomy, eval_dir, taxonomy
 from auditor.finding_class_llm import EXTRA_LABELS, LANE
+
+logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "v1"
 CHUNK = 10
@@ -71,7 +80,9 @@ def pack_context(pack_id: str, packs_dir: Path) -> dict[str, str]:
     d = yaml.load(p.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
     loc, nar = d.get("location") or {}, d.get("narrative") or {}
     snippet = "\n".join(str(loc.get("code_snippet") or "").splitlines()[:SNIPPET_LINES])
-    return {"file": str(loc.get("file_path") or ""), "snippet": snippet,
+    return {"repo": str((d.get("repo") or {}).get("name") or ""),
+            "repo_path": str((d.get("repo") or {}).get("path") or ""),
+            "file": str(loc.get("file_path") or ""), "snippet": snippet,
             "description": str(nar.get("description") or "")[:TEXT_CHARS],
             "recommendation": str(nar.get("recommendation") or "")[:TEXT_CHARS // 2]}
 
@@ -146,9 +157,85 @@ def decide(label: str, votes: list[dict[str, str] | None]) -> dict[str, Any]:
     return {"outcome": "split", "final": label}
 
 
+def outside_final(label: str, vote: dict[str, str] | None) -> str | None:
+    """The label an outside verdict settles on: the given one, its named replacement, or None."""
+    if not vote:
+        return None
+    if vote["verdict"] == "agree":
+        return label
+    if vote["verdict"] == "disagree" and vote["better"] and vote["better"] != label:
+        return vote["better"]
+    return None
+
+
+def _strip_root(text: str, root: str) -> str:
+    root = root.rstrip("/")
+    return text.replace(root + "/", "").replace(root, ".") if root else text
+
+
+def repo_relative(ctx: dict[str, str]) -> dict[str, str]:
+    """*ctx* with the pack's checkout path made repo-relative, for an outside model's copy only.
+
+    Packs cite files by their mirror path (a home path), which the opsec gate rightly refuses. The
+    Claude members keep the text as it is: changing it would change their batch request ids and pay
+    for the council again. Any other home path (another repo's checkout) is left for the gate.
+    """
+    root = ctx.get("repo_path", "")
+    return {k: (v if k in ("repo", "repo_path") else _strip_root(v, root)) for k, v in ctx.items()}
+
+
+def repo_relative_row(row: dict[str, Any], root: str) -> dict[str, Any]:
+    return {**row, **{k: _strip_root(str(row[k]), root) for k in ("title", "desc") if row.get(k)}}
+
+
+def run_outside(sub: list[dict[str, Any]], decisions: list[dict[str, Any]], system: str, valid: set[str],
+                packs_dir: Path, clients: list[Any], scope: Any) -> dict[str, Any]:
+    """Each outside client's verdicts on the items *scope* lets it see, against the council's."""
+    by_id = {d["id"]: d for d in decisions}
+    items, skipped = [], Counter()
+    for i, r in enumerate(sub):
+        ctx = repo_relative(pack_context(r["id"], packs_dir))
+        rel = repo_relative_row(r, ctx.get("repo_path", ""))
+        text = _item(0, rel, ctx)
+        why = scope.refusal(ctx.get("repo", ""), text)
+        if why:
+            skipped[why] += 1
+        else:
+            items.append((i, rel, ctx))
+    out: dict[str, Any] = {}
+    for client in clients:
+        rows_out, failed = [], 0
+        for start in range(0, len(items), CHUNK):
+            chunk = items[start:start + CHUNK]
+            user = "\n\n".join(_item(k, rel, ctx) for k, (_i, rel, ctx) in enumerate(chunk))
+            try:
+                text = client.complete(system, user, note=f"classes:council-outside:{PROMPT_VERSION}")
+            except Exception as exc:  # noqa: BLE001 — one failed chunk leaves the rest to measure
+                logger.warning("outside model %s failed a chunk: %s", client.model, exc)
+                text = ""
+            parsed = parse_verdicts(text, len(chunk), valid)
+            failed += not any(parsed)
+            for k, (i, _rel, _ctx) in enumerate(chunk):
+                r, v = sub[i], parsed[k]
+                council = by_id[r["id"]]["final"]
+                mine = outside_final(r["label"], v)
+                rows_out.append({"id": r["id"], "label": r["label"], "council": council,
+                                 "outcome": by_id[r["id"]]["outcome"], "vote": v, "final": mine,
+                                 "agrees": None if mine is None else mine == council})
+        settled = [x for x in rows_out if x["agrees"] is not None]
+        out[client.model] = {
+            "eligible": len(items), "skipped": dict(skipped), "settled": len(settled),
+            "failed_requests": failed, "sent": client.sent, "cached": client.cached,
+            "agreement": round(sum(x["agrees"] for x in settled) / len(settled), 4) if settled else None,
+            "decisions": rows_out,
+        }
+    return out
+
+
 def run(rows: list[dict[str, Any]], output_dir: str | Path, packs_dir: str | Path, *, models=MODELS,
         split: str = "test", mode: str = "batch", dry_run: bool = False, record: bool = True,
-        runner_factory: Any = None, directory: Path | None = None) -> dict[str, Any]:
+        runner_factory: Any = None, directory: Path | None = None,
+        outside: list[Any] | None = None, scope: Any = None) -> dict[str, Any]:
     from wiki.batch import Runner
 
     tax = taxonomy()
@@ -177,9 +264,12 @@ def run(rows: list[dict[str, Any]], output_dir: str | Path, packs_dir: str | Pat
         d = decide(r["label"], votes[r["id"]])
         decisions.append({"id": r["id"], "label": r["label"], **d, "votes": votes[r["id"]]})
     outcomes = Counter(d["outcome"] for d in decisions)
+    outside_summary = (run_outside(sub, decisions, system, valid, Path(packs_dir), outside, scope)
+                       if outside else {})
     summary = {"prompt": PROMPT_VERSION, "models": list(models), "n": len(sub), "est_usd": round(est, 4),
                "cost_usd": round(cost, 4), "failed_requests": failed, "outcomes": dict(outcomes),
-               "fidelity": round(outcomes["confirmed"] / len(sub), 4) if sub else None, "decisions": decisions}
+               "fidelity": round(outcomes["confirmed"] / len(sub), 4) if sub else None, "decisions": decisions,
+               "outside": outside_summary}
     if record:
         directory = directory or eval_dir()
         prior = review.load_reviews(directory)
