@@ -24,6 +24,8 @@
 
   <section class="grid" id="kpis" aria-label="Headline numbers"></section>
 
+  <section class="grid providers" id="providers" aria-label="Providers with an API key set" hidden></section>
+
   <section class="grid">
     <div class="card span-8">
       <h2>Spend per day, by lane</h2>
@@ -90,7 +92,11 @@ let range = "month";
 let data = null;
 const charts = {};
 
-const { css, money, int } = UI;
+const { css, money, int, esc } = UI;
+// Provider panels a viewer collapsed: kept in memory across the minutely refresh, and in
+// localStorage across visits when the browser allows it.
+const COLLAPSE_KEY = "usage.providers.collapsed";
+const shut = (() => { try { return new Set(JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "[]")); } catch { return new Set(); } })();
 const laneLabel = (l) => LANE_LABEL[l] || l;
 
 // Color follows the entity: fixed slot per lane / model, never by rank.
@@ -265,6 +271,40 @@ function hours() {
     : `<tr><td colspan="4" class="empty">No spend recorded in this range yet.</td></tr>`;
 }
 
+// One panel per provider whose key is set (or that spent this month); none set, no section.
+function providerPanels() {
+  const el = document.getElementById("providers");
+  const ps = data.providers || [];
+  el.hidden = !ps.length;
+  const span = ps.length === 1 ? 12 : 6;
+  el.innerHTML = ps.map((p) => {
+    const badges = [
+      p.free_tier ? `<span class="badge">free tier</span>` : "",
+      p.key_set ? "" : `<span class="status warn">${esc(p.key_env)} not set</span>`,
+    ].join(" ");
+    const models = p.models.length ? p.models.map((m) =>
+      `<tr><td>${esc(m.model)}</td><td class="num">${int(m.calls)}</td><td class="num">${int(m.input_tokens)}</td>
+       <td class="num">${int(m.output_tokens)}</td><td class="num">${money(m.cost)}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty">No calls in this range.</td></tr>`;
+    const lanes = Object.keys(p.lanes).map((l) => esc(laneLabel(l))).join(", ") || "none";
+    return `<details class="card span-${span} provider" data-provider="${esc(p.id)}"${shut.has(p.id) ? "" : " open"}>
+      <summary><b>${esc(p.label)}</b><span class="meta">${money(p.month.cost)} this month · ${int(p.month.calls)} calls</span> ${badges}</summary>
+      <div class="pstats">
+        <div><span class="label">Calls today</span><b>${int(p.today_calls)}</b></div>
+        <div><span class="label">Calls in range</span><b>${int(p.range.calls)}</b></div>
+        <div><span class="label">Tokens in / out</span><b>${int(p.range.input_tokens)} / ${int(p.range.output_tokens)}</b></div>
+        <div><span class="label">Last used</span><b>${p.last_used ? esc(p.last_used.replace("T", " ").slice(0, 16)) : "never"}</b></div>
+      </div>
+      <p class="hint">Lanes in range: ${lanes}</p>
+      <table><thead><tr><th>Model</th><th class="num">Calls</th><th class="num">Input tokens</th><th class="num">Output tokens</th><th class="num">Spend</th></tr></thead>
+      <tbody>${models}</tbody></table></details>`;
+  }).join("");
+  el.querySelectorAll("details.provider").forEach((d) => d.addEventListener("toggle", () => {
+    if (d.open) shut.delete(d.dataset.provider); else shut.add(d.dataset.provider);
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...shut])); } catch { /* per-viewer convenience only */ }
+  }));
+}
+
 function draw(id, type, chartData, options, plugins = []) {
   if (charts[id]) charts[id].destroy();
   charts[id] = new Chart(document.getElementById(id), { type, data: chartData, options, plugins });
@@ -272,7 +312,7 @@ function draw(id, type, chartData, options, plugins = []) {
 
 function render() {
   if (!data) return;
-  kpis(); daily(); laneBars(); heatmap(); burn(); processes(); hours();
+  kpis(); providerPanels(); daily(); laneBars(); heatmap(); burn(); processes(); hours();
   const lanes = data.lanes.filter((l) => l.cost > 0);
   donut("by-lane", "lane-legend", lanes, (e) => laneColor(e.lane), (e) => laneLabel(e.lane));
   donut("by-model", "model-legend", data.models.filter((m) => m.cost > 0), (e) => modelColor(e.model), (e) => e.model === "manual" ? "manual entries" : e.model.replace("claude-", ""));

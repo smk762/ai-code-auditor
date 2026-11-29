@@ -1,0 +1,185 @@
+"""Outside models: a non-Anthropic model (Gemini, Grok) as an independent judge, on public text only.
+
+Every model that labels, checks or grades findings here is a Claude model, so their agreement is
+correlated. An outside model is the control: it sees the same question and its agreement is
+measured, but it decides nothing.
+
+What it may see is decided here and nowhere else:
+
+- only findings in repos GitHub reports ``public`` (a failed lookup counts as private), and
+- only text the public-wiki opsec gate passes (``wiki.public.gate``: no private repo names,
+  deny-listed terms, private IPs, home paths or emails). The gate fails closed: no deny-list, no
+  calls. An item that fails is skipped whole, never redacted.
+
+Models come from ``AI_AUDIT_OUTSIDE_MODELS`` (comma-separated ``<provider>/<model>``, default
+``gemini/gemini-3.8-flash``); one whose provider key isn't set is left out. Calls go to the
+provider's OpenAI-compatible endpoint, are recorded in the spend ledger (at $0 for a provider in
+``AI_AUDIT_FREE_TIER_PROVIDERS``) and are paced by ``AI_AUDIT_OUTSIDE_PACE_S`` (default 7s, inside
+Gemini's free-tier requests-per-minute). Replies are cached by request hash, so a rerun sends only
+what changed.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from auditor.providers import BY_ID, api_key, free_tier, provider_of
+from auditor.retry import with_retries
+from auditor.spend_ledger import get_ledger
+
+logger = logging.getLogger(__name__)
+
+ENDPOINTS = {
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "xai": "https://api.x.ai/v1/chat/completions",
+}
+DEFAULT_MODELS = "gemini/gemini-3.8-flash"
+PUBLIC = "public"
+
+
+def configured_models() -> list[str]:
+    """Outside models to run: those named in ``AI_AUDIT_OUTSIDE_MODELS`` whose provider key is set."""
+    raw = os.getenv("AI_AUDIT_OUTSIDE_MODELS", DEFAULT_MODELS)
+    out = []
+    for m in (s.strip() for s in raw.split(",")):
+        if not m:
+            continue
+        provider = provider_of(m)
+        if provider not in ENDPOINTS:
+            logger.warning("outside model %r skipped: no endpoint for provider %r", m, provider)
+        elif not api_key(provider):
+            logger.info("outside model %r skipped: %s is not set", m, BY_ID[provider].key_env)
+        else:
+            out.append(m)
+    return out
+
+
+class PublicScope:
+    """Whether a piece of text from a repo may be sent to an outside model."""
+
+    def __init__(self, *, visibility: Callable[[str], str | None] | None = None,
+                 denylist: list[str] | None = None, repos: list[str] | None = None):
+        from wiki import public
+
+        if visibility is None:
+            from auditor.merge_poll import github_token
+
+            token = github_token()
+            visibility = lambda r: public.github_visibility(r, token)
+        if repos is None:
+            from auditor.config import load_ecosystem_config
+
+            repos = [r.name for r in load_ecosystem_config().repos]
+        self._lookup = visibility
+        self._vis: dict[str, str | None] = {}
+        # Raises without a deny-list: fail closed, as the public export does.
+        self.denylist = public.load_denylist() if denylist is None else denylist
+        if not self.denylist:
+            raise ValueError("outside models need a non-empty opsec deny-list")
+        self.private_names = public.private_repo_names({r: self.visibility(r) for r in repos})
+
+    def visibility(self, repo: str) -> str | None:
+        if repo not in self._vis:
+            self._vis[repo] = self._lookup(repo)
+        return self._vis[repo]
+
+    def refusal(self, repo: str, text: str) -> str | None:
+        """Why *text* from *repo* may not be sent, or None. The reason never quotes the match."""
+        from wiki.public import gate
+
+        if not repo or self.visibility(repo) != PUBLIC:
+            return "repo not public"
+        hit = gate(text, self.denylist, self.private_names)
+        return f"opsec gate: {hit[0]}" if hit else None
+
+
+def _transient(exc: Exception) -> bool:
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return True
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code >= 500 or exc.response.status_code == 429
+    return False
+
+
+def billed_tokens(usage: dict[str, Any]) -> tuple[int, int]:
+    """(input, output) tokens to charge. Reasoning tokens bill as output, and providers disagree on
+    whether ``completion_tokens`` includes them, so output is whichever is larger: the completion
+    count, or the total less the prompt."""
+    tin = int(usage.get("prompt_tokens") or 0)
+    tout = int(usage.get("completion_tokens") or 0)
+    total = int(usage.get("total_tokens") or 0)
+    return tin, max(tout, total - tin)
+
+
+class OutsideClient:
+    """Sync chat calls to one outside model, cached on disk and recorded in the ledger."""
+
+    def __init__(self, model: str, cache_dir: str | Path, *, lane: str, pace_s: float | None = None,
+                 post: Callable[..., Any] | None = None):
+        self.model, self.lane = model, lane
+        self.provider = provider_of(model)
+        if self.provider not in ENDPOINTS:
+            raise ValueError(f"no outside endpoint for {model!r}")
+        self.name = model.split("/", 1)[-1]
+        self.pace_s = float(os.getenv("AI_AUDIT_OUTSIDE_PACE_S", "7") if pace_s is None else pace_s)
+        self._post = post or requests.post
+        self._cache_path = Path(cache_dir) / f"outside-{self.provider}-{self.name}.json"
+        self._cache: dict[str, str] = (json.loads(self._cache_path.read_text(encoding="utf-8"))
+                                       if self._cache_path.is_file() else {})
+        self._last = 0.0
+        self.sent = self.cached = 0
+
+    @staticmethod
+    def key(system: str, user: str, model: str) -> str:
+        return hashlib.sha256(json.dumps([model, system, user]).encode("utf-8")).hexdigest()[:24]
+
+    def complete(self, system: str, user: str, *, note: str = "", max_tokens: int = 8000) -> str:
+        k = self.key(system, user, self.model)
+        if k in self._cache:
+            self.cached += 1
+            return self._cache[k]
+        key = api_key(self.provider)
+        if not key:
+            raise RuntimeError(f"{BY_ID[self.provider].key_env} is not set")
+        if not free_tier(self.provider):
+            get_ledger().check(self.lane)
+        wait = self.pace_s - (time.monotonic() - self._last)
+        if self._last and wait > 0:
+            time.sleep(wait)
+        body = {"model": self.name, "max_tokens": max_tokens, "temperature": 0,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+
+        def call() -> dict[str, Any]:
+            resp = self._post(ENDPOINTS[self.provider], json=body, timeout=180,
+                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            resp.raise_for_status()
+            return resp.json()
+
+        try:
+            data = with_retries(call, retries=4, base_delay_s=15.0, retry_if=_transient)
+        finally:
+            self._last = time.monotonic()
+        tin, tout = billed_tokens(data.get("usage") or {})
+        try:
+            get_ledger().record(self.lane, self.name, tin, tout, note=note)
+        except Exception:
+            logger.exception("spend ledger record failed")
+        choices = data.get("choices") or [{}]
+        text = str((choices[0].get("message") or {}).get("content") or "")
+        self.sent += 1
+        if not text.strip():
+            return text  # no answer is not cached: the next run asks again
+        self._cache[k] = text
+        self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._cache_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._cache, indent=1), encoding="utf-8")
+        tmp.replace(self._cache_path)
+        return text

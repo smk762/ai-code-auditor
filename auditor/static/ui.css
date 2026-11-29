@@ -474,6 +474,12 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-usage-dashboard) .tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.15); display: none; max-width: 260px; }
 :where(.page-usage-dashboard) .scale .lo { margin-right: 6px; }
 :where(.page-usage-dashboard) .scale .hi { margin-left: 6px; }
+:where(.page-usage-dashboard) .providers { margin-bottom: 16px; }
+:where(.page-usage-dashboard) details.provider summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+:where(.page-usage-dashboard) details.provider summary .meta { color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+:where(.page-usage-dashboard) details.provider .pstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 12px 0 4px; }
+:where(.page-usage-dashboard) details.provider .pstats .label { display: block; font-size: 12px; color: var(--text-secondary); }
+:where(.page-usage-dashboard) details.provider .pstats b { font-variant-numeric: tabular-nums; }
 /* ── wiki_home.html (body.page-wiki-home) ── */
 :where(.page-wiki-home) .wiki-card h2 { font-size: 15px; margin-bottom: 4px; }
 :where(.page-wiki-home) .wiki-card h2 a { color: var(--text-primary); text-decoration: none; }

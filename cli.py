@@ -381,6 +381,9 @@ def _build_parser() -> argparse.ArgumentParser:
     evc.add_argument("--limit", type=int, default=0, help="With --review: stop after this many findings")
     evc.add_argument("--council", action="store_true",
                      help="Three models check each held-out label against the pack's code (Batch API, classes lane)")
+    evc.add_argument("--outside", action="store_true",
+                     help="With --council: outside models (AI_AUDIT_OUTSIDE_MODELS) answer too, on public repos only, "
+                          "as a control with no vote")
 
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
@@ -631,8 +634,19 @@ def _run_eval_classes(args) -> None:
         from auditor import finding_class_council as council
 
         first = review.load_gold(reviewed=False)
+        clients, scope = [], None
+        if args.outside and not args.dry_run:
+            from auditor import outside_models as om
+
+            models = om.configured_models()
+            if not models:
+                raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS, GEMINI_API_KEY)")
+            scope = om.PublicScope()
+            cache = Path(_output_dir_default()) / "_classes"
+            clients = [om.OutsideClient(m, cache, lane=council.LANE) for m in models]
         out = council.run(first, _output_dir_default(), Path(_output_dir_default()) / "agent_packs",
-                          mode="sync" if args.sync else "batch", dry_run=args.dry_run)
+                          mode="sync" if args.sync else "batch", dry_run=args.dry_run,
+                          outside=clients, scope=scope)
         if args.dry_run:
             print(f"council: {out['n']} findings, {out['requests']} requests, estimated ${out['est_usd']:.4f}")
             return
@@ -640,6 +654,12 @@ def _run_eval_classes(args) -> None:
         print(f"council on {out['n']} held-out labels: confirmed {oc.get('confirmed', 0)}, relabelled "
               f"{oc.get('relabelled', 0)}, contested {oc.get('contested', 0)}, split {oc.get('split', 0)} "
               f"(fidelity {out['fidelity']:.0%}); spent ${out['cost_usd']:.4f}, {out['failed_requests']} failed")
+        for model, o in out["outside"].items():
+            agree = "n/a" if o["agreement"] is None else f"{o['agreement']:.0%}"
+            skipped = ", ".join(f"{n} {why}" for why, n in o["skipped"].items()) or "none"
+            print(f"outside {model}: agrees with the council on {agree} of {o['settled']} settled "
+                  f"({o['eligible']} eligible; skipped {skipped}; {o['sent']} sent, {o['cached']} cached, "
+                  f"{o['failed_requests']} failed)")
         print(f"details: {fc.eval_dir() / council.SUMMARY_NAME}")
         return
     if args.review or args.adjudicate:

@@ -36,6 +36,7 @@ here and in code. Don't add a rule to remember.
 | A class guard closing a child its rule never fired on, a noqa-waived hit counting as gone, or a silence-only closure counting toward `class_packs.lifecycle` | `test_class_packs::test_child_closes_only_when_its_rule_hit_is_gone`, `::test_a_waived_hit_is_not_a_closure`, `::test_rule_hits_ignores_noqa_and_never_reads_a_failure_as_clean`, `::test_lifecycle_gate_counts_rule_attributed_closures_only` |
 | Write a finding class onto a pack without all three models agreeing, or with an unmeasured prompt | `test_pack_classes::test_consensus_needs_every_model`, `::test_no_frozen_prompt_skips` |
 | The write-time guard hook counting as evidence or writing a pack, blocking an edit when it can't run, showing an unproven guard's rule, reading a failed check or a commit as a fix, or installing where its settings file (a host path) could be committed | `test_guard_hook::test_nothing_that_resolves_or_closes_packs_reads_the_hook`, `::test_the_hook_never_writes_a_pack`, `::test_a_rule_that_cannot_run_shows_nothing_and_exits_zero`, `::test_an_unproven_guards_rule_is_never_loaded`, `::test_an_unavailable_or_partial_run_never_reads_as_a_fix`, `::test_a_hit_counts_as_handled_only_when_the_whole_file_count_falls`, `::test_install_refuses_the_hook_when_it_cannot_keep_it_out_of_git` |
+| A non-Anthropic model seeing a private repo's findings or code, text the opsec gate refuses, or anything when the deny-list is missing; or an outside model's verdict moving a council decision | `test_outside_models::test_outside_sees_public_clean_items_only_and_never_votes`, `::test_scope_sends_only_clean_text_from_public_repos`, `::test_scope_fails_closed_without_a_denylist`. **UNENFORCED** for the older xAI/OpenAI options in the scan and conductor paths (`llm_client.py`, `conductor/llm.py`), which have no repo scope |
 | A gate passing below its minimum sample | `test_trust_eval::test_failing_and_insufficient`, `::test_stale_or_missing_seeded_eval_is_insufficient`, `test_guard_seeded::test_min_sample_scales_with_proven_guards`, `::test_stale_or_missing_results_are_insufficient` |
 | Count a guard seed as caught or missed when the guard's check already fails on the unplanted export, or count an unproven guard toward `guards.seeded_recall` | `test_guard_seeded::test_a_check_that_already_fails_unplanted_is_invalid_not_a_miss`, `::test_no_proven_guards_is_insufficient`, `::test_a_rule_that_cannot_run_makes_the_seed_invalid` |
 | Count a guard seed's variant (`dodges`, `fixes`) toward `guards.seeded_recall`, or a dodge of a seed the guard missed | `test_guard_seeded::test_a_missed_dodge_leaves_seeded_recall_alone`, `::test_a_dodge_of_a_seed_the_guard_misses_is_not_counted` |
@@ -155,6 +156,14 @@ only when all three models agree, the class has a guard, and the frozen prompt i
 own rule (`--guard --rule ruff:B905,…`) fired on the child's code just before the guard, by shared identifiers, never
 line numbers, and no longer fires on `dev`, noqa ignored. The scan's silence alone closes nothing. A guard with no
 static rule closes no children, and semantic fixes go through `validate_patch` (`auditor/class_packs.py`).
+
+**Outside models** (`auditor/outside_models.py`, `auditor/providers.py`). The council and classifier are all Claude, so
+their agreement is correlated. `ai-audit eval classes --council --outside` has each model in `AI_AUDIT_OUTSIDE_MODELS`
+whose key is set (default `gemini/gemini-3.8-flash`) answer the council's question on the held-out findings from
+public repos that pass the opsec gate, and records how often it lands on the council's label (`outside` in
+`council_classes.json`). It has no vote. Replies are cached in `reports/_classes/`, calls are paced for free-tier rate
+limits, and a provider in `AI_AUDIT_FREE_TIER_PROVIDERS` is recorded at $0. The usage page shows a collapsible panel per
+provider whose key is set or that spent this month.
 
 **Write-time guard hook** (`auditor/guard_hook.py`, `ai-audit guard-check`). A Claude Code `PostToolUse` hook on
 `Edit|Write|MultiEdit` runs the suite guard rules and every proven class guard's ruff rule (from any repo that proved it)
