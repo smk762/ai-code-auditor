@@ -105,10 +105,12 @@ def create_draft_pr(
     base_branch: str | None = None,
     dry_run: bool = False,
     draft: bool = True,
+    agent: str = "",
 ) -> DraftPrResult:
     """Create repair branch, notes commit, push, open draft PR: all in a throwaway clone of
     *repo_path* (``scratch_clone``), which is never itself branched, committed to or checked out.
-    ``draft=False`` opens it ready for review: only where trust-gated autonomy allows (#61)."""
+    ``draft=False`` opens it ready for review: only where trust-gated autonomy allows (#61).
+    *agent* goes on the commit as an ``Agent:`` trailer, so the PR counts towards that agent's scope."""
     if dry_run:
         return DraftPrResult(
             draft=DraftPr(
@@ -127,7 +129,8 @@ def create_draft_pr(
         return DraftPrResult(draft=None, error=f"scratch clone failed: {exc}")
     try:
         return _draft_pr_in(work, repo_name=repo_name, title=title, body=body, slug=slug,
-                            severity=severity, action=action, base_branch=base_branch, draft=draft)
+                            severity=severity, action=action, base_branch=base_branch, draft=draft,
+                            agent=agent)
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)
 
@@ -143,6 +146,7 @@ def _draft_pr_in(
     action: str,
     base_branch: str | None,
     draft: bool = True,
+    agent: str = "",
 ) -> DraftPrResult:
     """The draft PR flow inside *repo_path*, a scratch clone already at the base.
 
@@ -161,7 +165,8 @@ def _draft_pr_in(
     try:
         intent.parent.mkdir(parents=True, exist_ok=True)
         intent.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
-        commit_repair(repo_path, message=f"audit: {title[:60]}", paths=[intent_rel])
+        message = f"audit: {title[:60]}" + (f"\n\nAgent: {agent}" if agent else "")
+        commit_repair(repo_path, message=message, paths=[intent_rel])
         push = push_repair_branch(repo_path, branch=br.branch)
     except (GitError, OSError, TypeError, ValueError) as exc:
         return DraftPrResult(draft=None, branch=br.branch, error=str(exc))

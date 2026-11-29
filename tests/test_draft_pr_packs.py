@@ -141,10 +141,13 @@ def test_draft_pr_never_writes_the_source_checkout(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(dp, "_gh_available", lambda: True)
     monkeypatch.setattr(dp.subprocess, "run", fake_run)
 
-    res = dp.create_draft_pr(mirror, repo_name="r", title="Fix it", body="notes", slug="fix it", base_branch="dev")
+    res = dp.create_draft_pr(mirror, repo_name="r", title="Fix it", body="notes", slug="fix it", base_branch="dev",
+                             agent="conductor:claude-opus-4-5")
     assert res.error == "", res.error
     assert _state(mirror) == before  # same branch, commit, refs and clean tree
     pushed = _git(hub, "rev-parse", f"refs/heads/{res.branch}").strip()
+    from auditor.trailers import agents
+    assert agents(_git(hub, "log", "-1", "--format=%B", pushed)) == ["conductor:claude-opus-4-5"]  # its scope (#61)
     assert _git(hub, "rev-parse", f"{pushed}^").strip() == _git(hub, "rev-parse", "dev").strip()
     assert gh_cwd and not Path(gh_cwd[0]).exists()  # the scratch clone is gone
 

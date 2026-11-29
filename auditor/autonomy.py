@@ -1,7 +1,12 @@
 """Trust-gated autonomy (#61): the conductor's scope grows only where measured trust allows.
 
-Each (repo, finding class) scope has a level: ``report`` (findings only), ``draft_pr``,
-``ready_pr``, and later ``auto_merge``. Every scope starts at the config's ``default``.
+Each (repo, finding class, agent) scope has a level: ``report`` (findings only), ``draft_pr``,
+``ready_pr``, and later ``auto_merge``. Every scope starts at the config's ``default``. The agent
+is who made the fix (``trailers.agents``: ``claude-code:claude-opus-5.5``, ``cursor``,
+``conductor:claude-opus-4-5``), so each agent earns and loses its own level: one agent's revert
+never demotes another, and one agent's clean record never promotes another. A model upgrade is a
+new agent and starts again at the default. PRs no commit attributes count as ``unknown``, which
+is measured but never promoted, and ``decide`` without an agent answers for it.
 ``refresh`` runs nightly after the trust metrics and moves each scope at most one level:
 
 - **Demote** when any threshold is breached over the scope's window (``trust_metrics.scope_metric``:
@@ -11,11 +16,12 @@ Each (repo, finding class) scope has a level: ``report`` (findings only), ``draf
   PRs without making anything safer. A scope goes to ``report`` only by an override.
 - **Promote** when the window is full, no threshold is breached, every pack in it was resolved
   with validate_patch evidence (no lint-only, no waiver), the scope has held its level for
-  ``min_days_at_level``, and the next level is within ``ceiling``.
+  ``min_days_at_level``, the next level is within ``ceiling``, and the agent is named.
 
 ``decide`` is what the conductor asks before opening a PR. It caps a change touching an
 irreversible area (auth, secrets, migrations, data deletion: ``irreversible`` in the config) at
-``draft_pr``, whatever the metrics say, and applies the config's ``overrides``.
+``draft_pr``, whatever the metrics say, and applies the config's ``overrides`` (by repo, and
+optionally class and agent).
 
 State is ``reports/autonomy.json`` (levels, since when, why, the metrics). Each refresh appends one
 line to ``reports/autonomy_history.jsonl``, which is never overwritten: it is the record of a month
@@ -46,6 +52,7 @@ CONFIG_PATH = "config/autonomy.yaml"
 STATE_NAME = "autonomy.json"
 HISTORY_NAME = "autonomy_history.jsonl"
 UNCLASSIFIED = "unclassified"
+UNKNOWN_AGENT = "unknown"  # trailers.UNKNOWN_AGENT
 
 
 @dataclass(frozen=True)
@@ -120,7 +127,11 @@ def load_config(path: str | Path | None = None) -> Config:
         if _rank(o["level"]) > _rank(ceiling):  # below the floor is allowed: that is how a scope gets `report`
             errors.append(f"overrides[{i}]: level {o['level']!r} is above the ceiling {ceiling!r}")
             continue
-        overrides.append({"repo": str(o["repo"]), "class": str(o.get("class") or "*"),
+        agent = str(o.get("agent") or "*")
+        if agent != "*" and _agent(agent) != agent:
+            errors.append(f"overrides[{i}]: agent {agent!r} is not a canonical agent id (<tool>[:<model>])")
+            continue
+        overrides.append({"repo": str(o["repo"]), "class": str(o.get("class") or "*"), "agent": agent,
                           "level": str(o["level"]), "reason": str(o["reason"])})
     for key in ("window_prs", "min_days_at_level"):
         if not isinstance(raw.get(key, 1), int) or raw.get(key, 1) < 0:
@@ -136,14 +147,29 @@ def load_config(path: str | Path | None = None) -> Config:
         irreversible_titles=tuple(titles), overrides=tuple(overrides))
 
 
-def scope_key(repo: str, finding_class: str) -> str:
-    return f"{repo}/{finding_class or UNCLASSIFIED}"
+def _agent(agent: str) -> str:
+    """The canonical agent id, or ``unknown`` for none or one that can't be an id."""
+    from auditor.trailers import parse_agent
+
+    return parse_agent(agent) or UNKNOWN_AGENT
 
 
-def _override(cfg: Config, repo: str, finding_class: str) -> dict[str, str] | None:
-    cls = finding_class or UNCLASSIFIED
-    exact = [o for o in cfg.overrides if o["repo"] == repo and o["class"] == cls]
-    return (exact or [o for o in cfg.overrides if o["repo"] == repo and o["class"] == "*"] or [None])[0]
+def scope_key(repo: str, finding_class: str, agent: str = "") -> str:
+    return f"{repo}/{finding_class or UNCLASSIFIED}/{_agent(agent)}"
+
+
+def split_scope(key: str) -> tuple[str, str, str] | None:
+    """``(repo, class, agent)`` of a scope key, or None for a key from before per-agent scopes."""
+    parts = key.split("/", 2)
+    return (parts[0], parts[1], parts[2]) if len(parts) == 3 and all(parts) else None
+
+
+def _override(cfg: Config, repo: str, finding_class: str, agent: str = "") -> dict[str, str] | None:
+    """The most specific override for the scope: an exact class beats ``*``, then an exact agent."""
+    cls, ag = finding_class or UNCLASSIFIED, _agent(agent)
+    hits = [o for o in cfg.overrides if o["repo"] == repo and o["class"] in (cls, "*")
+            and o.get("agent", "*") in (ag, "*")]
+    return max(hits, key=lambda o: (o["class"] != "*", o.get("agent", "*") != "*"), default=None)
 
 
 # ── the nightly step ─────────────────────────────────────────────────────────
@@ -153,8 +179,9 @@ def _pct(x: float) -> str:
 
 
 def step(level: str, since: datetime, metrics: dict[str, Any] | None, cfg: Config,
-         now: datetime) -> tuple[str, str]:
-    """One night's move for a scope: (new level, why)."""
+         now: datetime, *, agent: str = "") -> tuple[str, str]:
+    """One night's move for a scope: (new level, why). The ``unknown`` agent is never promoted:
+    unattributed PRs are any agent's, so they can't earn a named one autonomy."""
     m = metrics or {}
     breaches = [f"{k.replace('_rate', '').replace('_', ' ')} {_pct(m[k])} > {_pct(t)}"
                 for k, t in cfg.thresholds.items() if isinstance(m.get(k), (int, float)) and m[k] > t]
@@ -165,6 +192,8 @@ def step(level: str, since: datetime, metrics: dict[str, Any] | None, cfg: Confi
     if _rank(level) >= _rank(cfg.ceiling):
         return level, f"at the ceiling ({cfg.ceiling})"
     missing = []
+    if _agent(agent) == UNKNOWN_AGENT:
+        missing.append("PRs that name no agent earn no autonomy (add an Agent: trailer)")
     prs = int(m.get("prs") or 0)
     if prs < cfg.window_prs:
         missing.append(f"{prs} of {cfg.window_prs} mature agent PRs")
@@ -208,15 +237,20 @@ def refresh(output_dir: str | Path, *, trust_report: dict[str, Any] | None = Non
     scopes: dict[str, Any] = {}
     changes = []
     for key in sorted(set(by_scope) | set(prev)):
-        repo, _, cls = key.partition("/")
+        parts = split_scope(key)
+        if parts is None:  # a (repo, class) scope from before per-agent scopes: no agent earned it
+            changes.append({"scope": key, "from": (prev.get(key) or {}).get("level"), "to": None,
+                            "reason": "retired: scopes are per agent now"})
+            continue
+        repo, cls, agent = parts
         old = prev.get(key) or {}
         level = old.get("level") if old.get("level") in LEVELS else cfg.default
         since = _parse(old.get("since")) or now
-        pin = _override(cfg, repo, cls)
+        pin = _override(cfg, repo, cls, agent)
         if pin:
             new, why = pin["level"], f"pinned: {pin['reason']}"
         else:
-            new, why = step(level, since, by_scope.get(key), cfg, now)
+            new, why = step(level, since, by_scope.get(key), cfg, now, agent=agent)
             if _rank(new) > _rank(cfg.ceiling):  # the ceiling was lowered since
                 new, why = cfg.ceiling, f"lowered to the ceiling ({cfg.ceiling})"
         if new != level:
@@ -275,12 +309,13 @@ def irreversible_reason(cfg: Config, finding_class: str, paths: list[str] | tupl
     return ""
 
 
-def decide(repo: str, finding_class: str = "", *, paths: list[str] | tuple[str, ...] = (), title: str = "",
-           output_dir: str | Path | None = None, cfg: Config | None = None) -> Decision:
-    """The level the conductor may act at for this change, and why."""
+def decide(repo: str, finding_class: str = "", *, agent: str = "", paths: list[str] | tuple[str, ...] = (),
+           title: str = "", output_dir: str | Path | None = None, cfg: Config | None = None) -> Decision:
+    """The level *agent* may act at for this change, and why. Without an agent the answer is the
+    ``unknown`` scope's, which is never promoted."""
     cfg = cfg or load_config()
-    key = scope_key(repo, finding_class)
-    pin = _override(cfg, repo, finding_class)
+    key = scope_key(repo, finding_class, agent)
+    pin = _override(cfg, repo, finding_class, agent)
     if pin:
         level, why = pin["level"], f"pinned: {pin['reason']}"
     else:

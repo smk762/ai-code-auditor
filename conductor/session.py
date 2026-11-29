@@ -44,15 +44,24 @@ from conductor.wrapup import build_status, top_findings_from_worker_results, wra
 logger = logging.getLogger(__name__)
 
 
-def _autonomy(repo: str, pack_id: str, file_path: str, title: str, output_dir: str | Path):
-    """Trust-gated autonomy's answer for this PR (#61). The pack's class when the classifier
-    has set one, else the repo's ``unclassified`` scope."""
+def conductor_agent() -> str:
+    """The conductor's agent id (#61): its worker model, so a model change is a new agent that
+    earns its autonomy again. It goes on each PR's commit and into ``decide``."""
+    from auditor.trailers import agent_id
+    from conductor.llm import load_conductor_models
+
+    return agent_id("conductor", load_conductor_models().workers)
+
+
+def _autonomy(repo: str, pack_id: str, file_path: str, title: str, output_dir: str | Path, agent: str):
+    """Trust-gated autonomy's answer for this PR (#61), for this agent. The pack's class when the
+    classifier has set one, else the repo's ``unclassified`` scope."""
     from auditor.agent_pack import load_pack
     from auditor.autonomy import decide
 
     cls = (((load_pack(output_dir, pack_id) or {}).get("governance") or {}).get("finding_class") or {})
-    return decide(repo, str(cls.get("id") or "") if isinstance(cls, dict) else "", paths=[file_path],
-                  title=title, output_dir=output_dir)
+    return decide(repo, str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
+                  paths=[file_path], title=title, output_dir=output_dir)
 
 
 @dataclass
@@ -192,6 +201,11 @@ def run_rest_session(
         should_cancel=_cancel,
     )
     by_id = {r.task_id: r for r in results}
+    try:
+        agent = conductor_agent()
+    except ValueError as exc:  # a model id that can't be an agent id: still attributed, to the tool
+        logger.warning("conductor agent id: %s", exc)
+        agent = "conductor"
     for task in pending_tasks:
         result = by_id.get(task.id) or WorkerResult(task_id=task.id, status="FAILED", summary="missing")
         write_worker_handoff(task, result, handoff_dir)
@@ -237,7 +251,8 @@ def run_rest_session(
                 finding_id=str(top.get("id") or ""),
             )
             title = str(top.get("title") or task.title)[:70]
-            gate = _autonomy(task.repo, pack_id, str(top.get("file") or top.get("file_path") or ""), title, out)
+            gate = _autonomy(task.repo, pack_id, str(top.get("file") or top.get("file_path") or ""), title, out,
+                             agent)
             if not gate.may_open_pr:
                 # Still confirmed and still a pack; the scope hasn't earned a PR (#61).
                 logger.info("no PR for %s (%s): %s", task.repo, gate.scope, gate.reason)
@@ -255,6 +270,7 @@ def run_rest_session(
                 base_branch="dev",
                 dry_run=dry_run,
                 draft=gate.draft,
+                agent=agent,
             )
             if pr_res.draft:
                 draft = pr_res.draft

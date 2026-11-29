@@ -194,17 +194,19 @@ def _test_env_by_repo(out_dir: Path) -> dict[str, dict[str, Any]] | None:
 
 
 def _autonomy_by_repo(out_dir: Path) -> dict[str, Any]:
-    """Trust-gated autonomy (#61): the default level, and each measured (repo, class) scope."""
-    from auditor.autonomy import load_config, load_state
+    """Trust-gated autonomy (#61): the default level, and each measured (repo, class, agent) scope."""
+    from auditor.autonomy import load_config, load_state, split_scope
 
     cfg = load_config()
     by_repo: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for key, sc in (load_state(out_dir).get("scopes") or {}).items():
-        repo, _, cls = key.partition("/")
+        if not (parts := split_scope(key)):
+            continue
+        repo, cls, agent = parts
         m = sc.get("metrics") or {}
-        by_repo[repo].append({"class": cls, "level": sc.get("level"), "since": sc.get("since"),
+        by_repo[repo].append({"class": cls, "agent": agent, "level": sc.get("level"), "since": sc.get("since"),
                               "reason": sc.get("reason"), "prs": m.get("prs", 0)})
-    pins = {o["repo"]: o for o in cfg.overrides if o["class"] == "*"}
+    pins = {o["repo"]: o for o in cfg.overrides if o["class"] == "*" and o.get("agent", "*") == "*"}
     return {"default": cfg.default, "ceiling": cfg.ceiling, "window_prs": cfg.window_prs,
             "by_repo": dict(by_repo), "pinned": pins}
 

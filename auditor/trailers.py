@@ -7,12 +7,17 @@ Trailers survive squash merges, show in ``git log``, and parse with ``git interp
     Pack: pack-argus-lens-77c1d2e3f4
     Evidence: repro
     Class: path_traversal
+    Agent: claude-code:claude-opus-5.5
 
 * ``Pack`` (one line per pack the commit fixes): the key one. A revert of the commit then maps to
   exactly these packs.
 * ``Evidence``: the kind ``validate_patch`` reported (repro, tests, test_only, non_code, waiver).
 * ``Class``: the packs' finding class (#53), when they have one.
 * ``Waiver``: the reason, when the fix went through on an ``evidence_waiver``.
+* ``Agent``: who made the fix, as ``<tool>:<model>`` (``antigravity:gemini-3.1-pro``) or just
+  ``<tool>``. Trust is measured and autonomy earned per agent (#61), so a scope one agent earned
+  never carries another. A commit without one is attributed from a ``Co-Authored-By:`` line a
+  known agent writes (:data:`CO_AUTHOR_AGENTS`), else to ``unknown``.
 
 ``Evidence`` and ``Class`` describe the commit as its author saw it. The pack store stays the
 truth: the PR summary looks every pack up, so it shows the current status, class and evidence.
@@ -24,10 +29,17 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-KEYS = ("Pack", "Evidence", "Class", "Waiver")
+KEYS = ("Pack", "Evidence", "Class", "Waiver", "Agent", "Co-Authored-By")
 EVIDENCE_KINDS = ("repro", "tests", "test_only", "non_code", "structure", "waiver")
 _TRAILER_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)\s*:\s*(.*)$")
 _PACK_RE = re.compile(r"^pack-[a-z0-9][a-z0-9-]*$")
+UNKNOWN_AGENT = "unknown"
+# An agent id is a scope-key segment (``repo/class/agent``): never a "/", and short.
+_AGENT_PART_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
+# Co-author addresses only an agent writes, and the tool behind each. A person's address is
+# never an agent, so it attributes nothing. ``None`` takes the model from the co-author's name.
+CO_AUTHOR_AGENTS = {"noreply@anthropic.com": "claude-code", "cursoragent@cursor.com": "cursor"}
+_CO_AUTHOR_RE = re.compile(r"^(.*?)\s*<([^>]+)>\s*$")
 
 
 def parse(message: str) -> dict[str, list[str]]:
@@ -64,6 +76,57 @@ def pack_ids(message: str) -> list[str]:
     return list(dict.fromkeys(v for v in parse(message).get("Pack", []) if _PACK_RE.match(v)))
 
 
+def _slug(text: str) -> str:
+    """``Claude Opus 5.5`` → ``claude-opus-5.5``."""
+    text = str(text or "").strip().lower()
+    return re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9._-]+", "-", text)).strip("-.")
+
+
+def agent_id(tool: str, model: str = "") -> str:
+    """The canonical ``<tool>:<model>`` (or ``<tool>``). Raises ValueError for an id that can't be
+    one: it is a scope-key segment, so a bad one would split or merge scopes. A LiteLLM model id
+    drops its provider (``anthropic/claude-opus-4-5`` → ``claude-opus-4-5``)."""
+    if "/" in str(tool):
+        raise ValueError(f"not an agent id: {tool!r} (a tool name has no '/')")
+    t, m = _slug(tool), _slug(str(model or "").rsplit("/", 1)[-1])
+    if not _AGENT_PART_RE.match(t) or (m and not _AGENT_PART_RE.match(m)):
+        raise ValueError(f"not an agent id: {tool!r} {model!r} (want <tool>[:<model>], letters, digits, . _ -)")
+    return f"{t}:{m}" if m else t
+
+
+def parse_agent(value: str) -> str:
+    """An ``Agent:`` trailer value as an agent id, or "" when it can't be one."""
+    if "/" in str(value or ""):
+        return ""
+    tool, _, model = str(value or "").strip().partition(":")
+    try:
+        return agent_id(tool, model)
+    except ValueError:
+        return ""
+
+
+def agents(message: str) -> list[str]:
+    """Who made the commit: its ``Agent:`` trailers, else the known agents among its
+    ``Co-Authored-By:`` lines, in order. Empty when neither says (a person, or an unmarked agent)."""
+    t = parse(message)
+    explicit = [a for v in t.get("Agent", []) if (a := parse_agent(v))]
+    if explicit:
+        return list(dict.fromkeys(explicit))
+    out = []
+    for v in t.get("Co-Authored-By", []):
+        m = _CO_AUTHOR_RE.match(v)
+        tool = CO_AUTHOR_AGENTS.get(m.group(2).strip().lower()) if m else None
+        if not tool:
+            continue
+        name = m.group(1).strip()
+        model = name if tool == "claude-code" else ""  # "Claude Opus 5.5"; Cursor's name is just "Cursor"
+        try:
+            out.append(agent_id(tool, model))
+        except ValueError:
+            out.append(tool)
+    return list(dict.fromkeys(out))
+
+
 def _pack_facts(output_dir: str | Path, pack_id: str) -> dict[str, Any]:
     from auditor.agent_pack import load_pack
 
@@ -83,9 +146,10 @@ def _pack_facts(output_dir: str | Path, pack_id: str) -> dict[str, Any]:
     }
 
 
-def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver: str = "") -> str:
+def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver: str = "", agent: str = "") -> str:
     """The trailer block for a commit fixing *ids*. *evidence* overrides what the packs record
-    (the agent knows it from ``validate_patch`` before the pack is updated)."""
+    (the agent knows it from ``validate_patch`` before the pack is updated). *agent* is who made
+    the fix (``<tool>[:<model>]``); a bad one raises ValueError rather than be dropped."""
     ids = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))
     bad = [i for i in ids if not _PACK_RE.match(i)]
     if bad:
@@ -100,6 +164,11 @@ def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver
     reason = waiver or next((f["waiver"] for f in facts if f["waiver"]), "")
     if reason:
         lines.append(f"Waiver: {' '.join(reason.split())}")
+    if agent.strip():
+        aid = parse_agent(agent)
+        if not aid:
+            raise ValueError(f"not an agent id: {agent[:60]!r} (want <tool>[:<model>], e.g. antigravity:gemini-3.1-pro)")
+        lines.append(f"Agent: {aid}")
     return "\n".join(lines)
 
 

@@ -71,8 +71,9 @@ The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`. The real host/IP is in th
    the pack becomes `unverified` and the response's `pack.reason` says what's missing. If no test
    can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted).
 5. **Commit:** end each fix commit with trailers, one `Pack: <id>` per pack it fixes, plus
-   `Evidence: <kind>` (from validate_patch) and `Class: <class>` when the pack has one.
-   `GET {base}/audit/pr-summary?packs=<id>,<id>&evidence=<kind>` returns the exact trailer block and
+   `Evidence: <kind>` (from validate_patch), `Class: <class>` when the pack has one, and
+   `Agent: <tool>:<model>` unless your `Co-Authored-By:` line already names you (Claude Code, Cursor).
+   `GET {base}/audit/pr-summary?packs=<id>,<id>&evidence=<kind>&agent=<tool>:<model>` returns the exact trailer block and
    the table for the PR's "Audit packs" section. A revert then maps to exactly those packs.
 
 **Guard tasks:** a `pack-class-<class>` pack eliminates a whole class of finding with one guard
