@@ -30,6 +30,10 @@ SITE = "Auditor"
 REPO_URL = "https://github.com/smk762/ai-code-auditor"
 DOCS_URL = "https://docs.dragonhound.dev/packages/auditor/"
 POST_URL = "https://dragonhound.dev/updates/2026-11-28-auditor-one-night/"
+ORIGIN = "https://auditor.dragonhound.dev"  # where the demo is served: link preview tags need absolute URLs
+OG_IMAGE_ALT = ("The Auditor demo in dark mode: 27 tiles, one per finding, 11 green for fixes proven by a failing test, "
+                "1 blue test-only, 10 amber resolved on a waiver and 5 dashed for wrong findings, above a timeline from "
+                "the nightly scan to the merged pull request")
 SHORT = {"repro": "Proven", "test_only": "Test-only", "waiver": "Waiver", "wontfix": "Wontfix"}
 
 
@@ -59,7 +63,35 @@ def chip(outcome: str) -> str:
     return f'<span class="chip chip-{outcome}">{e(SHORT[outcome])}</span>'
 
 
-def page(title: str, description: str, body: str, *, depth: int = 0) -> str:
+def preview_tags(title: str, description: str, path: str | None) -> str:
+    """Open Graph and X/Twitter card tags, so a shared link gets a preview (crawlers don't run JS, so they go in the
+    HTML). ``path`` is the page's site-relative URL ("" for the run page, "packs/<id>/"); None (the 404 page) leaves
+    out og:url and the canonical link. demo/og.png is the 1200x630 card image."""
+    image, alt = f"{ORIGIN}/og.png", OG_IMAGE_ALT
+    url = None if path is None else f"{ORIGIN}/{path}"
+    tags = [
+        ("property", "og:type", "website"),
+        ("property", "og:site_name", "Dragonhound Labs"),
+        ("property", "og:title", title),
+        ("property", "og:description", description),
+        *([("property", "og:url", url)] if url else []),
+        ("property", "og:image", image),
+        ("property", "og:image:width", "1200"),
+        ("property", "og:image:height", "630"),
+        ("property", "og:image:alt", alt),
+        ("name", "twitter:card", "summary_large_image"),
+        ("name", "twitter:title", title),
+        ("name", "twitter:description", description),
+        ("name", "twitter:image", image),
+        ("name", "twitter:image:alt", alt),
+    ]
+    lines = [f'<meta {attr}="{key}" content="{e(value)}">' for attr, key, value in tags]
+    if url:
+        lines.append(f'<link rel="canonical" href="{e(url)}">')
+    return "\n".join(lines)
+
+
+def page(title: str, description: str, body: str, *, depth: int = 0, path: str | None = "") -> str:
     up = "../" * depth
     return f"""<!doctype html>
 <html lang="en">
@@ -69,6 +101,7 @@ def page(title: str, description: str, body: str, *, depth: int = 0) -> str:
 <meta name="color-scheme" content="light dark">
 <title>{e(title)}</title>
 <meta name="description" content="{e(description)}">
+{preview_tags(title, description, path)}
 <meta name="build" content="{e(os.getenv('BUILD_SHA', 'local'))}">
 <script src="{up}vendor/dh/dh-theme.js"></script>
 <link rel="stylesheet" href="{up}vendor/dh/dh-tokens.css">
@@ -318,7 +351,7 @@ def pack_page(p: dict, prev: dict | None, nxt: dict | None, tape: dict) -> str:
 </article>
 {pager}
 """
-    return page(f"{p['title']} · {SITE}", f"{SHORT[p['outcome']]}: {p['title']}", body, depth=2)
+    return page(f"{p['title']} · {SITE}", f"{SHORT[p['outcome']]}: {p['title']}", body, depth=2, path=f"packs/{p['id']}/")
 
 
 def build(out: Path, tape: dict) -> None:
@@ -334,7 +367,7 @@ def build(out: Path, tape: dict) -> None:
     (out / "vendor" / "dh").mkdir(parents=True)
     for f in (*DH_FILES, "dh-mark.svg"):
         shutil.copy2(HERE / "vendor" / "dh" / f, out / "vendor" / "dh" / f)
-    for f in ("demo.css", "demo.js"):
+    for f in ("demo.css", "demo.js", "og.png"):
         shutil.copy2(HERE / f, out / f)
     (out / "index.html").write_text(index_page(tape), encoding="utf-8")
     packs = tape["packs"]
@@ -344,7 +377,8 @@ def build(out: Path, tape: dict) -> None:
         (d / "index.html").write_text(pack_page(p, packs[i - 1] if i else None, packs[i + 1] if i + 1 < len(packs) else None, tape),
                                       encoding="utf-8")
     (out / "404.html").write_text(page(f"Not found · {SITE}", "No such page.",
-                                       '<section class="hero"><h1>No such page</h1><p class="lede"><a href="/">Back to the run</a></p></section>'),
+                                       '<section class="hero"><h1>No such page</h1><p class="lede"><a href="/">Back to the run</a></p></section>',
+                                       path=None),
                                   encoding="utf-8")
     (out / "_headers").write_text(
         "/*\n"
