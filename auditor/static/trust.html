@@ -168,7 +168,8 @@ function renderCauses(oc) {
   document.getElementById("causes-hint").innerHTML =
     `${int(oc.total)} packs that are unverified now or resolved on a waiver, one cause each (rules, no model calls). A report only: it changes no pack or gate. ` +
     (p.status === "measured" ? `Agreement with hand labels: ${pct(p.overall)} over ${int(p.n)}.`
-      : `Precision: insufficient (${int(p.n || 0)} of ${int(p.min_sample || 50)} hand labels).`);
+      : `Precision: insufficient (${int(p.n || 0)} of ${int(p.min_sample || 50)} hand labels).`) +
+    ` <a href="/ui/outcome-labels">Label them</a>.`;
   const un = oc.by_outcome.unverified || {}, wv = oc.by_outcome.waived || {};
   document.querySelector("#causes tbody").innerHTML = oc.causes.filter((c) => oc.by_cause[c]).map((c) => {
     const ex = (oc.examples[c] || []).slice(0, 8).map((e) =>

@@ -139,3 +139,97 @@ def test_causes_change_no_status_headline_or_gate(monkeypatch) -> None:
     assert with_causes["outcome_causes"]["total"] == 2
     strip = lambda r: {k: v for k, v in r.items() if k != "outcome_causes"}  # noqa: E731
     assert strip(with_causes) == strip(other_causes)  # headline and every metric the gates read are unchanged
+
+
+# ── the blind labelling queue (/ui/outcome-labels) ───────────────────────────
+
+def _queue(tmp_path: Path) -> list[dict]:
+    w = lambda text: {"kind": "waiver", "waiver": text}  # noqa: E731
+    packs = [view(f"t{i}", "resolved", w("Test-only change: the test was too weak to fail.")) for i in range(4)]
+    packs += [view("e1", "resolved", w("The validator env lacks the deps (ImportError at collection).")),
+              view("u1", "unverified", note="validate_patch passed, unverified (repo=x, tool=lint_only): only lint ran")]
+    items: list[dict] = []
+    oc.report(packs, items_out=items)
+    oc.write_queue(tmp_path, items, at="2026-11-29T00:00:00+00:00")
+    return items
+
+
+def test_the_queue_never_shows_the_rules_cause(tmp_path: Path) -> None:
+    items = _queue(tmp_path)
+    assert {it["cause"] for it in items} == {"fix_is_the_test", "environment", "no_test_ran"}  # written for the queue
+    q = oc.blind_queue(tmp_path, {})
+    assert q is not None and len(q["items"]) == 6
+    assert all(set(it) == {"pack_id", "repo", "title", "outcome", "text", "label"} for it in q["items"])
+    raw = json.dumps(q)
+    assert "fix_is_the_test" not in raw.replace('"id": "fix_is_the_test"', "")  # only as a choice, never per item
+    assert "test_only_fix" not in raw  # nor the rule
+
+
+def test_the_queue_takes_causes_in_turn_so_early_labels_cover_every_cause(tmp_path: Path) -> None:
+    _queue(tmp_path)
+    first = [it["pack_id"] for it in oc.blind_queue(tmp_path, {})["items"][:3]]
+    assert {p[0] for p in first} == {"t", "e", "u"}
+    assert oc.blind_queue(tmp_path, {})["items"] == oc.blind_queue(tmp_path, {})["items"]  # a fixed order
+
+
+def test_no_queue_until_a_trust_refresh_writes_one(tmp_path: Path) -> None:
+    assert oc.blind_queue(tmp_path, {}) is None
+
+
+def test_save_label_records_clears_and_refuses_what_it_cannot_place(tmp_path: Path) -> None:
+    _queue(tmp_path)
+    path = tmp_path / "eval" / "labels.json"
+    assert oc.save_label("t0", "fix_is_the_test", output_dir=tmp_path, path=path)["labelled"] == 1
+    assert oc.save_label("e1", "unclear", output_dir=tmp_path, path=path)["labelled"] == 1  # unclear doesn't count
+    assert oc.load_labels(path) == {"t0": "fix_is_the_test", "e1": "unclear"}
+    oc.save_label("t0", "", output_dir=tmp_path, path=path)
+    assert oc.load_labels(path) == {"e1": "unclear"}
+    with pytest.raises(ValueError):
+        oc.save_label("t1", "made_up", output_dir=tmp_path, path=path)
+    with pytest.raises(KeyError):
+        oc.save_label("not-in-queue", "environment", output_dir=tmp_path, path=path)
+    assert oc.blind_queue(tmp_path, oc.load_labels(path))["items"][0]["label"] in {"", "unclear"}
+
+
+def test_an_unreadable_labels_file_is_never_replaced(tmp_path: Path) -> None:
+    _queue(tmp_path)
+    path = tmp_path / "labels.json"
+    path.write_text("{half written")
+    with pytest.raises(ValueError):
+        oc.save_label("t0", "environment", output_dir=tmp_path, path=path)
+    assert path.read_text() == "{half written"
+
+
+def test_the_trust_refresh_writes_the_queue(tmp_path: Path, monkeypatch) -> None:
+    w = {"kind": "waiver", "waiver": "Test-only change: the test was too weak to fail on anything."}
+
+    def build(out, *, outcome_items, **kw):
+        return tm.compute([view("a", "resolved", w)], [], None, None, outcome_items=outcome_items)
+
+    monkeypatch.setattr(tm, "build", build)
+    tm.refresh(tmp_path)
+    items = json.loads((tmp_path / oc.QUEUE_NAME).read_text())["items"]
+    assert [(it["pack_id"], it["cause"]) for it in items] == [("a", "fix_is_the_test")]
+
+
+def test_label_endpoints(client, tmp_path: Path) -> None:
+    assert client.get("/audit/outcome-labels.json").status_code == 404
+    assert client.get("/ui/outcome-labels").status_code == 200
+    _queue(tmp_path)
+    q = client.get("/audit/outcome-labels.json").json()
+    assert q["labelled"] == 0 and q["min_sample"] == oc.MIN_LABELS and len(q["choices"]) == len(oc.LABEL_CHOICES)
+    r = client.post("/audit/outcome-labels", json={"pack_id": "e1", "label": "environment"})
+    assert r.status_code == 200 and r.json()["labelled"] == 1
+    assert oc.load_labels() == {"e1": "environment"}  # in AI_AUDIT_EVAL_DIR (a temp dir under test)
+    assert client.get("/audit/outcome-labels.json").json()["labelled"] == 1
+    assert client.post("/audit/outcome-labels", json={"pack_id": "e1", "label": "bogus"}).status_code == 422
+    assert client.post("/audit/outcome-labels", json={"pack_id": "nope", "label": "environment"}).status_code == 404
+
+
+def test_saving_a_label_needs_the_token(client, tmp_path: Path, monkeypatch) -> None:
+    _queue(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret-token-value")
+    assert client.post("/audit/outcome-labels", json={"pack_id": "e1", "label": "environment"}).status_code == 401
+    ok = client.post("/audit/outcome-labels", json={"pack_id": "e1", "label": "environment"},
+                     headers={"X-API-Token": "s3cret-token-value"})
+    assert ok.status_code == 200

@@ -21,11 +21,16 @@ x-auditor-base: &auditor-base
     # under ~/mirrors (synced by scripts/sync_repo_mirrors.sh), never a working checkout.
     # Add a line here when a repo's path in ecosystem.yaml is outside it.
     - ${HOME}/mirrors:${HOME}/mirrors:ro
+    # Eval labels and gold sets quote real findings, so they live outside git (AI_AUDIT_EVAL_DIR, set
+    # below to the same host path). Writable for /ui/outcome-labels; a directory, because a bind-mounted
+    # file can't be replaced by the atomic rename every writer uses.
+    - ${HOME}/.config/ai-code-auditor/eval:${HOME}/.config/ai-code-auditor/eval
   environment:
     # Match the host clock so ledger/dashboard hours line up with the systemd timers.
     - TZ=${TZ:-Australia/Perth}
     # "~" in config/*.yaml means the host's home (mounted above); HOME is "/" in here.
     - AI_AUDIT_HOST_HOME=${HOME}
+    - AI_AUDIT_EVAL_DIR=${HOME}/.config/ai-code-auditor/eval
     - DATABASE_URL=${DATABASE_URL}
     - DB_POOL_SIZE=${DB_POOL_SIZE}
     - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}

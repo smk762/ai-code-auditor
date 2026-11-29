@@ -1004,7 +1004,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             git_log: GitLog | None, *, now: datetime | None = None,
             pack_commits: dict[str, Any] | None = None,
             landed: dict[str, datetime | None] | None = None,
-            outcome_labels: dict[str, str] | None = None) -> dict[str, Any]:
+            outcome_labels: dict[str, str] | None = None,
+            outcome_items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     from auditor import outcome_causes
 
     now = now or datetime.now(UTC)
@@ -1027,7 +1028,7 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "by_scope": scope_metric(packs, events, outcomes, pr_rows),
         "flow": flow_metric(scans),
         # why packs end unverified or waived (#165): a report, outside the headline and every gate
-        "outcome_causes": outcome_causes.report(packs, labels=outcome_labels),
+        "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),
         "inputs": {
             "packs": len(packs), "finding_packs": sum(p.is_finding for p in packs),
             "status_counts": dict(Counter(p.status for p in packs)),
@@ -1090,7 +1091,8 @@ def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "
 
 
 def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
-          mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None) -> dict[str, Any]:
+          mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None,
+          outcome_items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     out = Path(output_dir)
     packs = load_packs(out)
     if session is None:
@@ -1126,14 +1128,19 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         landed = None
     from auditor.outcome_causes import load_labels
 
-    return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels())
+    return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels(),
+                   outcome_items=outcome_items)
 
 
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     """Compute, write ``trust.json`` and append the headline to ``trust_history.jsonl``."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
-    report = build(out, **kw)
+    items: list[dict[str, Any]] = []
+    report = build(out, outcome_items=items, **kw)
     atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1, default=str))
+    from auditor.outcome_causes import write_queue
+
+    write_queue(out, items, at=report["generated_at"])
     with (out / HISTORY_NAME).open("a") as fh:
         fh.write(json.dumps(report["headline"], default=str) + "\n")
     return report
