@@ -47,6 +47,15 @@
     </div>
   </section>
 
+  <section class="grid" id="causes-card" hidden>
+    <div class="card span-12">
+      <h2>Why packs end unverified or waived</h2>
+      <p class="hint" id="causes-hint"></p>
+      <div class="table-wrap"><table id="causes"><thead><tr><th>Cause</th><th class="num">Unverified</th><th class="num">Waived</th><th>Packs</th></tr></thead><tbody></tbody></table></div>
+      <div class="table-wrap"><table id="causes-repo"></table></div>
+    </div>
+  </section>
+
   <section class="grid">
     <div class="card span-12">
       <h2>Recurrences</h2>
@@ -146,6 +155,33 @@ function render() {
     : `<tbody><tr><td class="empty">Needs two scans of a repo.</td></tr></tbody>`;
 }
 
+// #165: one cause per unverified or waived pack, by rules over the validator's messages and the waiver text
+const CAUSE_LABEL = {
+  fix_is_the_test: "the fix is the test", patch_or_base: "patch or base", credentials: "permission or credentials",
+  validator: "validator gap or fault", environment: "validator environment", not_testable: "not testable by design",
+  no_test_ran: "no test could run", no_repro: "test doesn't show the bug", unknown: "unknown",
+};
+function renderCauses(oc) {
+  if (!oc || !oc.total) return;
+  document.getElementById("causes-card").hidden = false;
+  const p = oc.precision || {};
+  document.getElementById("causes-hint").innerHTML =
+    `${int(oc.total)} packs that are unverified now or resolved on a waiver, one cause each (rules, no model calls). A report only: it changes no pack or gate. ` +
+    (p.status === "measured" ? `Agreement with hand labels: ${pct(p.overall)} over ${int(p.n)}.`
+      : `Precision: insufficient (${int(p.n || 0)} of ${int(p.min_sample || 50)} hand labels).`);
+  const un = oc.by_outcome.unverified || {}, wv = oc.by_outcome.waived || {};
+  document.querySelector("#causes tbody").innerHTML = oc.causes.filter((c) => oc.by_cause[c]).map((c) => {
+    const ex = (oc.examples[c] || []).slice(0, 8).map((e) =>
+      `<a href="/ui/packs/${encodeURIComponent(e.pack_id)}" title="${esc(e.title)}">${esc(e.repo)}</a>`).join(", ");
+    const more = oc.by_cause[c] > 8 ? ` <span class="muted">+${int(oc.by_cause[c] - 8)}</span>` : "";
+    const prec = p.by_cause?.[c] ? ` <span class="muted">${pct(p.by_cause[c].precision)} of ${int(p.by_cause[c].n)} labelled</span>` : "";
+    return `<tr><td>${esc(CAUSE_LABEL[c] || c)}${prec}</td><td class="num">${int(un[c] || 0)}</td><td class="num">${int(wv[c] || 0)}</td><td>${ex}${more}</td></tr>`;
+  }).join("");
+  const cols = oc.causes.filter((c) => oc.by_cause[c]);
+  document.getElementById("causes-repo").innerHTML = `<thead><tr><th>Repo</th>${cols.map((c) => `<th class="num">${esc(CAUSE_LABEL[c] || c)}</th>`).join("")}</tr></thead><tbody>` +
+    Object.entries(oc.by_repo).map(([r, m]) => `<tr><td>${esc(r)}</td>${cols.map((c) => `<td class="num">${m[c] ? int(m[c]) : "—"}</td>`).join("")}</tr>`).join("") + "</tbody>";
+}
+
 function renderTrend() {
   document.querySelector("#history tbody").innerHTML = [...history].reverse().map((h) => `<tr><td>${esc(new Date(h.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))}</td>
     <td class="num">${pct(h.false_resolve_rate)}</td><td class="num">${pct(h.recurrence_rate)}</td><td class="num">${pct(h.dispute_rate)}</td>
@@ -235,6 +271,7 @@ async function load() {
     } else {
       report = await r.json();
       render();
+      renderCauses(report.outcome_causes);
     }
     renderTrend();
   } catch (e) {

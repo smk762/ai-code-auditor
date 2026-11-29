@@ -114,6 +114,7 @@ class PackView:
     snippet: str = ""  # location.code_snippet: numbered lines ("  17| code") around the finding
     finding_class: str = ""  # governance.finding_class.id (#53); "" when unclassified
     path_anchored: bool = True  # False: ``path`` may still start with part of the checkout (#171)
+    evidence: dict[str, Any] = field(default_factory=dict)  # verification.evidence: the last validate_patch decision
 
     @property
     def is_finding(self) -> bool:
@@ -149,6 +150,8 @@ def pack_view(data: dict[str, Any]) -> PackView:
         snippet=str(loc.get("code_snippet") or ""),
         finding_class=str((gov.get("finding_class") or {}).get("id") or "")
         if isinstance(gov.get("finding_class"), dict) else "",
+        evidence=ev if isinstance(ev := (data.get("verification") or {}).get("evidence")
+                                  if isinstance(data.get("verification"), dict) else None, dict) else {},
     )
 
 
@@ -1000,7 +1003,10 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
 def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] | None,
             git_log: GitLog | None, *, now: datetime | None = None,
             pack_commits: dict[str, Any] | None = None,
-            landed: dict[str, datetime | None] | None = None) -> dict[str, Any]:
+            landed: dict[str, datetime | None] | None = None,
+            outcome_labels: dict[str, str] | None = None) -> dict[str, Any]:
+    from auditor import outcome_causes
+
     now = now or datetime.now(UTC)
     events = resolution_events(packs)
     outcomes: dict[str, str] = {}
@@ -1020,6 +1026,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "agent_prs": prs_metric,
         "by_scope": scope_metric(packs, events, outcomes, pr_rows),
         "flow": flow_metric(scans),
+        # why packs end unverified or waived (#165): a report, outside the headline and every gate
+        "outcome_causes": outcome_causes.report(packs, labels=outcome_labels),
         "inputs": {
             "packs": len(packs), "finding_packs": sum(p.is_finding for p in packs),
             "status_counts": dict(Counter(p.status for p in packs)),
@@ -1116,7 +1124,9 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     except Exception as exc:  # noqa: BLE001 — without history, recurrence dates fixes by resolution
         logger.warning("fix landing lookup failed: %s", exc)
         landed = None
-    return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed)
+    from auditor.outcome_causes import load_labels
+
+    return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels())
 
 
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
