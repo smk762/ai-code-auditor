@@ -34,6 +34,7 @@ Night conductor scans `dev` on every `smk762/argus-*` repo except `argus-docs` (
 | Infra | [argus-halo](https://github.com/smk762/argus-halo) | Public demo infra (Hetzner, Terraform, Cloudflare) |
 | CI | [argus-ci](https://github.com/smk762/argus-ci) | Reusable GitHub Actions for the suite |
 | Package template | [argus-pkg-template](https://github.com/smk762/argus-pkg-template) | Copier template for Argus Python packages |
+| Website | [dragonhound-site](https://github.com/smk762/dragonhound-site) | dragonhound.dev (Astro, static): demo cards, package pages, updates; pins the docs bundle and public topology this repo exports |
 | Night auditor | [ai-code-auditor](https://github.com/smk762/ai-code-auditor) | Nightly scans of the suite, agent coding packs, patch validation, the docs wiki export |
 | Chat / RAG | [agent-composer](https://github.com/smk762/agent-composer) | Ollama chat, rag-ingest, Qdrant — consumed by Argus for AI/RAG |
 | ComfyUI | [voluptas](https://github.com/smk762/voluptas) | ComfyUI inference node — consumed by Argus generation paths |
@@ -66,6 +67,7 @@ Night conductor scans `dev` on every `smk762/argus-*` repo except `argus-docs` (
   curator / darkroom / proof / lens ──► retina (detectors)
 
   cortex (shared contracts)     ci / pkg-template (tooling)     handbook (docs)
+  dragonhound-site (dragonhound.dev: demo cards, pinned docs + topology)
 
   Shared AI / RAG:  argus-* ──► agent-composer (rag-chat :9150, rag-ingest :9050, Qdrant :6333)
   Night auditor:    ai-code-auditor (Dragon :8765) ──► mithrandir (Jarrah :8400)

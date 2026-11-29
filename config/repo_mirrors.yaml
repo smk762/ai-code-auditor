@@ -102,6 +102,9 @@ mirrors:
   - name: voluptas
     url: https://github.com/smk762/voluptas.git
     path: ~/mirrors/voluptas
+  - name: dragonhound-site
+    url: https://github.com/smk762/dragonhound-site.git
+    path: ~/mirrors/dragonhound-site
   - name: ai-code-auditor
     url: https://github.com/smk762/ai-code-auditor.git
     path: ~/mirrors/ai-code-auditor

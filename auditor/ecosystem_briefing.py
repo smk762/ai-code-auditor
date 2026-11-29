@@ -111,7 +111,7 @@ def build_ecosystem_overview(max_chars: int = 2000) -> str:
         return ""
     head = [
         "## Ecosystem Overview",
-        "This codebase is the Argus suite (argus-*) plus shared deps agent-composer and voluptas.",
+        "This codebase is the Argus suite (argus-*) plus shared deps agent-composer and voluptas, and the dragonhound.dev site (dragonhound-site).",
         "",
     ]
     body = [f"- **{repo}** ({info['label']}): {info['role']}" for repo, info in roles.items()]

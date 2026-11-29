@@ -1,6 +1,6 @@
 # Night conductor scan set: all https://github.com/smk762/argus-* repos except argus-docs
 # (the generated docs bundle this tool writes), plus shared deps the suite consumes
-# (agent-composer, voluptas) and this repo. mithrandir is omitted (HTTP status handoff only).
+# (agent-composer, voluptas), the dragonhound.dev site (dragonhound-site) and this repo. mithrandir is omitted (HTTP status handoff only).
 # Keep in step with config/repo_mirrors.yaml (tests/test_repo_sets.py).
 # Every repo is scanned from its mirror under ~/mirrors/<name>, never a working checkout under ~
 # (see config/repo_mirrors.yaml + scripts/sync_repo_mirrors.sh). Scan branch: dev.
@@ -211,6 +211,14 @@ repos:
 
   - name: voluptas
     path: ~/mirrors/voluptas
+    branch: dev
+    enabled: true
+    provider: local
+    subpath: ""
+
+  # The public site (dragonhound.dev): demo cards, package pages, the docs and topology it pins
+  - name: dragonhound-site
+    path: ~/mirrors/dragonhound-site
     branch: dev
     enabled: true
     provider: local

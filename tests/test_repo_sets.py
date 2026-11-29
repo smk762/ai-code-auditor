@@ -49,8 +49,8 @@ def test_generated_docs_bundle_is_not_scanned() -> None:
     assert "argus-docs" not in _names("config/ecosystem.yaml", "repos")
 
 
-# Scanned repos that are not argus packages: shared deps and this repo. They have no brand stage by design.
-NOT_ARGUS = {"agent-composer", "voluptas", "ai-code-auditor"}
+# Scanned repos that are not argus packages: shared deps, the public site and this repo. They have no brand stage by design.
+NOT_ARGUS = {"agent-composer", "voluptas", "dragonhound-site", "ai-code-auditor"}
 
 
 def _scanned() -> list[str]:

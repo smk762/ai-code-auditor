@@ -86,6 +86,8 @@ service_roles:
     role: worker
   - name: voluptas
     role: worker
+  - name: dragonhound-site
+    role: tooling
   - name: ai-code-auditor
     role: tooling
 
