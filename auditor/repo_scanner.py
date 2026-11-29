@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 SOURCE_EXTENSIONS = {
     ".py",
     ".js",
+    ".mjs",  # ES-module scripts: build, CSP and shared-asset tooling in the web repos and dragonhound-site
     ".ts",
     ".tsx",
     ".jsx",

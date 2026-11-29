@@ -27,6 +27,7 @@ def test_scan_repo_finds_source_files(tmp_path: Path) -> None:
     """Sanity-check: scanner picks up known extensions and ignores vendor dirs."""
     (tmp_path / "app.py").write_text("x = 1")
     (tmp_path / "lib.js").write_text("const x = 1;")
+    (tmp_path / "build.mjs").write_text("export const x = 1;")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "dep.ts").write_text("export {};")
 
@@ -35,6 +36,7 @@ def test_scan_repo_finds_source_files(tmp_path: Path) -> None:
     names = {f.name for f in files}
     assert "app.py" in names
     assert "lib.js" in names
+    assert "build.mjs" in names
     assert "dep.ts" not in names
 
 
