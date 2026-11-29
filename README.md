@@ -1,5 +1,9 @@
 # AI Code Auditor
 
+[![dragonhound.dev](https://img.shields.io/badge/dragonhound.dev-ai--code--auditor-1d5f74)](https://dragonhound.dev/packages/auditor/)
+[![Docs](https://img.shields.io/badge/docs-docs.dragonhound.dev-2a4a7a)](https://docs.dragonhound.dev/packages/auditor/)
+[![Live demo](https://img.shields.io/badge/live_demo-auditor.dragonhound.dev-8f6210)](https://auditor.dragonhound.dev/)
+
 Scans a set of git repositories for bugs, security problems and structural drift, and writes each one as a work pack for a
 coding agent. When an agent submits a code fix for a bug or security pack, validation resolves the pack only if the patch
 includes a test that fails before it and passes after it, or a written waiver.

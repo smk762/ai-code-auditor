@@ -47,6 +47,13 @@ dev = [
 [project.scripts]
 ai-audit = "cli:main"
 
+[project.urls]
+Homepage = "https://dragonhound.dev/packages/auditor/"
+Documentation = "https://docs.dragonhound.dev/packages/auditor/"
+Demo = "https://auditor.dragonhound.dev/"
+Repository = "https://github.com/smk762/ai-code-auditor"
+Issues = "https://github.com/smk762/ai-code-auditor/issues"
+
 [build-system]
 requires = ["setuptools>=77.0"]  # SPDX license string
 build-backend = "setuptools.build_meta"
