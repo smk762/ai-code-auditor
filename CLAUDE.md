@@ -87,10 +87,10 @@ Config lives in `config/*.yaml`. Every key in `auditor/config.py` can be overrid
 ## Facts the code doesn't make obvious
 
 **Mirrors.** The scan set is every `smk762/argus-*` except `argus-docs` (generated output), plus `agent-composer`,
-`voluptas` and this repo, each from its mirror at `~/mirrors/<name>` (`config/repo_mirrors.yaml`), never a working
+`voluptas`, `dragonhound-site` and this repo, each from its mirror at `~/mirrors/<name>` (`config/repo_mirrors.yaml`), never a working
 checkout under `~`. `ai-audit rest-run` syncs them to `dev` first, and
 `scripts/sync_repo_mirrors.sh` does it by hand. A mirror is fast-forwarded, or reset with a backup branch after an
-upstream rewrite, and a mirror with a unique local commit is never touched (`conductor/mirrors.py`). Mirrors only sync nightly, so `validate_patch` fetches `dev` itself (`auditor/validate_base.py`); the container has no git credential helper, so private repos (argus-iris, voluptas) fetch with `GITHUB_TOKEN`, offered only to `https://github.com`. SSHFS mounts
+upstream rewrite, and a mirror with a unique local commit is never touched (`conductor/mirrors.py`). Mirrors only sync nightly, so `validate_patch` fetches `dev` itself (`auditor/validate_base.py`); the container has no git credential helper, so private repos (argus-iris, voluptas, dragonhound-site) fetch with `GITHUB_TOKEN`, offered only to `https://github.com`. SSHFS mounts
 are deprecated. `../argus-core` is a symlink alias for the cortex mirror: suite repos import `@../argus-core/SUITE.md`
 on purpose. Topology: [`ecosystem/ecosystem.md`](ecosystem/ecosystem.md).
 
