@@ -127,7 +127,7 @@ def test_a_scope_at_report_gets_no_pr_and_says_why(monkeypatch: pytest.MonkeyPat
     out = cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
     assert created == []
     [held] = out["status"]["worker_stats"]["autonomy_held"]
-    assert held["scope"] == "a/unclassified" and "release freeze" in held["reason"]
+    assert held["scope"] == f"a/unclassified/{cs.conductor_agent()}" and "release freeze" in held["reason"]
     assert out["status"]["findings"]["confirmed"] == 1  # still confirmed, just no PR
 
 
@@ -146,7 +146,33 @@ def test_a_promoted_scope_opens_its_pr_ready_for_review(monkeypatch: pytest.Monk
     monkeypatch.setattr(cs, "create_draft_pr", spy)
     (tmp_path / "out").mkdir(exist_ok=True)
     (tmp_path / "out" / "autonomy.json").write_text(json.dumps(
-        {"scopes": {"a/unclassified": {"level": "ready_pr", "reason": "promoted: 20 PRs"}}}))
+        {"scopes": {f"a/unclassified/{cs.conductor_agent()}": {"level": "ready_pr", "reason": "promoted: 20 PRs"}}}))
     out = cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
-    assert created and seen["draft"] is False
+    assert created and seen["draft"] is False and seen["agent"] == cs.conductor_agent()
     assert out["status"]["draft_prs"][0]["autonomy"] == "ready_pr: promoted: 20 PRs"
+
+
+def test_the_conductors_scope_is_its_own_and_follows_its_model(monkeypatch: pytest.MonkeyPatch,
+                                                               tmp_path: Path) -> None:
+    """Another agent's promoted scope never opens the conductor's PR ready, and a new worker model
+    is a new agent (#61)."""
+    import json
+
+    _setup(monkeypatch, tmp_path, [_task("t1", "a", tmp_path)], [_found("t1", "bug in a")],
+           freeze_after_first=False, pr_repos={"a"})
+    seen: dict[str, Any] = {}
+    real = cs.create_draft_pr
+
+    def spy(*a: Any, **k: Any) -> DraftPrResult:
+        seen.update(k)
+        return real(*a, **k)
+
+    monkeypatch.setattr(cs, "create_draft_pr", spy)
+    monkeypatch.setenv("AI_AUDIT_WORKER_MODEL", "anthropic/claude-opus-5-5")
+    assert cs.conductor_agent() == "conductor:claude-opus-5-5"
+    (tmp_path / "out").mkdir(exist_ok=True)
+    (tmp_path / "out" / "autonomy.json").write_text(json.dumps({"scopes": {
+        "a/unclassified/claude-code:claude-opus-5.5": {"level": "ready_pr", "reason": "promoted"},
+        "a/unclassified/conductor:claude-opus-4-5": {"level": "ready_pr", "reason": "promoted"}}}))
+    cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
+    assert seen["draft"] is True and seen["agent"] == "conductor:claude-opus-5-5"

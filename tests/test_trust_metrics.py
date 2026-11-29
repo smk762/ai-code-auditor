@@ -386,7 +386,9 @@ def test_fetch_agent_prs_filters_and_paginates() -> None:
     def node(n: int, title: str, body: str = "", merged: bool = True, repo: str = "x") -> dict:
         return {"number": n, "title": title, "body": body, "url": f"https://g/{repo}/{n}",
                 "mergedAt": at(n) if merged else None, "repository": {"name": repo, "nameWithOwner": f"o/{repo}"},
-                "mergeCommit": {"oid": f"m{n}"}, "commits": {"nodes": [{"commit": {"oid": f"c{n}"}}]}}
+                "mergeCommit": {"oid": f"m{n}"},
+                "commits": {"nodes": [{"commit": {"oid": f"c{n}", "message": f"fix\n\nAgent: cursor\nPack: pack-x-{n}"
+                                                  if n == 3 else "fix"}}]}}
     pages = {
         None: {"pageInfo": {"hasNextPage": True, "endCursor": "p2"},
                "nodes": [node(1, "Fix 2 ai-code-auditor findings"), node(2, "docs: ai-code-auditor packs")]},
@@ -401,8 +403,11 @@ def test_fetch_agent_prs_filters_and_paginates() -> None:
                 {"pageInfo": {"hasNextPage": False}, "nodes": [node(3, "fix: x", "pack-x-0123456789")]}}
 
     prs = tm.fetch_agent_prs(gql, "o", repos={"x"})
-    assert [(p["number"], p["pack_ids"]) for p in prs] == [(1, []), (3, ["pack-x-0123456789"])]
+    assert [(p["number"], p["pack_ids"]) for p in prs] == [(1, []), (3, ["pack-x-0123456789", "pack-x-3"])]
     assert prs[0]["commit_shas"] == ["c1"] and prs[0]["merge_sha"] == "m1"
+    assert [p["agents"] for p in prs] == [[], ["cursor"]]
+    # a row with no attribution, or cached before it, counts as the unknown agent
+    assert tm.pr_agents(prs[0]) == tm.pr_agents({}) == ["unknown"]
 
 
 # ── end to end ───────────────────────────────────────────────────────────────

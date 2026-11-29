@@ -66,6 +66,34 @@ def test_render_trailers_from_the_pack_store(tmp_path: Path) -> None:
         tr.render(tmp_path, ["pack-l-1"], evidence="vibes")
 
 
+def test_agents_from_the_agent_trailer_else_a_known_co_author() -> None:
+    assert tr.agents(FIX) == ["claude-code:claude-opus-5.5"]
+    assert tr.agents("S\n\nPack: pack-a-1\nCo-authored-by: Cursor <cursoragent@cursor.com>") == ["cursor"]
+    explicit = "S\n\nPack: pack-a-1\nAgent: antigravity:Gemini 3.1 Pro\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+    assert tr.agents(explicit) == ["antigravity:gemini-3.1-pro"]       # the Agent: trailer wins
+    assert tr.agents("S\n\nCo-authored-by: smk <smk@example.com>") == []   # a person is no agent
+    assert tr.agents("S\n\nAgent: not/an id") == []                     # can't be a scope segment
+    assert tr.agents("S\n\nAgent: claude-code: Fable 5.2\nAgent: cursor") == ["claude-code:fable-5.2", "cursor"]
+    assert tr.agents("Subject only") == []
+
+
+def test_agent_ids_are_scope_segments() -> None:
+    assert tr.agent_id("conductor", "anthropic/claude-opus-4-5") == "conductor:claude-opus-4-5"
+    assert tr.agent_id("Cursor") == "cursor"
+    for bad in [("a/b", ""), ("", "x"), ("tool", "m" * 60)]:
+        with pytest.raises(ValueError):
+            tr.agent_id(*bad)
+
+
+def test_render_writes_a_canonical_agent_trailer(tmp_path: Path) -> None:
+    pack(tmp_path, "pack-l-1", cls="path_traversal")
+    block = tr.render(tmp_path, ["pack-l-1"], agent="Antigravity:Gemini 3.1 Pro")
+    assert block.splitlines()[-1] == "Agent: antigravity:gemini-3.1-pro"
+    assert tr.agents(f"Fix\n\n{block}") == ["antigravity:gemini-3.1-pro"]  # what we write, we read
+    with pytest.raises(ValueError, match="not an agent id"):
+        tr.render(tmp_path, ["pack-l-1"], agent="team/me")
+
+
 def test_summary_table(tmp_path: Path) -> None:
     pack(tmp_path, "pack-l-1", cls="path_traversal", ev={"kind": "repro", "repro": {"repro": ["tests/t.py::a"]}})
     md = tr.summary_markdown(tmp_path, ["pack-l-1", "pack-gone-9"])

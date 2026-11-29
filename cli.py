@@ -156,6 +156,9 @@ def _build_parser() -> argparse.ArgumentParser:
     repair_cmd.add_argument("--override-autonomy", default="", metavar="REASON",
                             help="Push even where trust-gated autonomy (#61) keeps the pack's scope at `report`; "
                                  "the reason is logged")
+    repair_cmd.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
+                            help="Who is making the fix, for the autonomy gate (#61), e.g. antigravity:gemini-3.1-pro "
+                                 "(default $AI_AUDIT_AGENT; none answers for the never-promoted `unknown` scope)")
     repair_cmd.add_argument("--base-branch", default="", help="Base branch for the repair branch (default: repo default)")
     repair_cmd.add_argument("--remote", default="origin", help="Remote name for push (default: origin)")
     repair_cmd.add_argument("--author-name", default="ai-code-auditor", help="Git commit author name")
@@ -393,6 +396,8 @@ def _build_parser() -> argparse.ArgumentParser:
     prs_.add_argument("--trailers", action="store_true", help="Print the commit trailer block instead of the table")
     prs_.add_argument("--evidence", default="", help="With --trailers: evidence kind from validate_patch")
     prs_.add_argument("--waiver", default="", help="With --trailers: the evidence waiver reason")
+    prs_.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
+                      help="With --trailers: who made the fix, as an Agent: trailer (default $AI_AUDIT_AGENT)")
 
     tr = sub.add_parser(
         "trust",
@@ -1124,6 +1129,7 @@ def _run_repair(
     audit_api_base: str = "",
     rag_chat_api_key: str = "",
     override_autonomy: str = "",
+    agent: str = "",
 ) -> None:
     """Forward a repair request to the rag-chat repair API and stream SSE output.
 
@@ -1189,7 +1195,7 @@ def _run_repair(
 
         cls = ((pk.get("governance") or {}).get("finding_class") or {})
         gate = decide(repo_name,
-                      str(cls.get("id") or "") if isinstance(cls, dict) else "",
+                      str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
                       paths=[str((pk.get("location") or {}).get("file_path") or "")],
                       title=str((pk.get("narrative") or {}).get("title") or ""), output_dir=cfg.output_dir)
         if not gate.may_open_pr:
@@ -1715,6 +1721,7 @@ def main() -> None:
             audit_api_base=args.repair_audit_api_base,
             rag_chat_api_key=args.rag_chat_api_key,
             override_autonomy=args.override_autonomy,
+            agent=args.agent,
         )
     elif args.command == "merge-refresh":
         from auditor.merge_hook import MergeEvent, get_scheduler, run_merge_refresh
@@ -1816,7 +1823,11 @@ def main() -> None:
         if args.rev_range:
             ids += trailers.range_pack_ids(args.repo_path, args.rev_range)
         if args.trailers:
-            print(trailers.render(_output_dir_default(), ids, evidence=args.evidence, waiver=args.waiver))
+            try:
+                print(trailers.render(_output_dir_default(), ids, evidence=args.evidence, waiver=args.waiver,
+                                      agent=args.agent))
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
         else:
             print(trailers.summary_markdown(_output_dir_default(), ids))
     elif args.command == "trust":

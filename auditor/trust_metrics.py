@@ -25,6 +25,9 @@ agent_prs              Merged PRs that fix audit packs (they reference a pack id
                        that reverts one of the PR's commits, names the PR, or is titled
                        ``Revert "<PR title>"``. Fix-forwards are counted the same way,
                        as a later commit that names the PR and starts with "fix".
+                       Each PR is attributed to the agents its commits name
+                       (``trailers.agents``), and ``by_scope`` splits the metrics per
+                       (repo, class, agent), the scopes autonomy moves (#61).
 flow                   Per ISO week and finding type: findings new to a repo's scan and
                        findings gone since its previous scan (rewordings paired). Class
                        ids from #53 will replace the type.
@@ -771,6 +774,7 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
     for pr in prs:
         row = {k: pr.get(k) for k in ("repo", "number", "title", "url", "merged_at")}
         row["pack_ids"] = list(pr.get("pack_ids") or [])
+        row["agents"] = pr_agents(pr)
         merged = _parse_ts(pr.get("merged_at"))
         row["mature"] = bool(merged and now - merged >= timedelta(days=window_days))
         try:
@@ -927,6 +931,7 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
                 repo = (n.get("repository") or {}).get("name") or ""
                 if repos is not None and repo not in repos:
                     continue
+                from auditor.trailers import agents as trailer_agents
                 from auditor.trailers import pack_ids as trailer_ids
 
                 msgs = [c["commit"].get("message") or "" for c in ((n.get("commits") or {}).get("nodes") or [])
@@ -943,6 +948,8 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
                                     if c and c.get("commit")],
                     "pack_ids": sorted(set(PACK_ID_RE.findall(n.get("body") or "")) | set(trailed)),
                     "trailers": bool(trailed),
+                    # who made it (#61): Agent trailers, else known agents' Co-Authored-By lines
+                    "agents": sorted({a for m in msgs for a in trailer_agents(m)}),
                 }
             info = data.get("pageInfo") or {}
             if not info.get("hasNextPage"):
@@ -956,16 +963,28 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
 SCOPE_WINDOW_PRS = 20  # the trust-gated autonomy window (#61)
 
 
-def scope_key(repo: str, finding_class: str) -> str:
-    return f"{repo}/{finding_class or 'unclassified'}"
+def scope_key(repo: str, finding_class: str, agent: str = "") -> str:
+    """``repo/class/agent``: trust is measured per agent (#61), so one agent's record never
+    promotes or demotes another's."""
+    from auditor.trailers import UNKNOWN_AGENT
+
+    return f"{repo}/{finding_class or 'unclassified'}/{agent or UNKNOWN_AGENT}"
+
+
+def pr_agents(pr: dict[str, Any]) -> list[str]:
+    """The agents a PR row is attributed to. A row cached before attribution (no ``agents`` key)
+    or one no commit attributes is ``unknown``: it counts, but towards no named agent."""
+    from auditor.trailers import UNKNOWN_AGENT
+
+    return list(pr.get("agents") or []) or [UNKNOWN_AGENT]
 
 
 def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: dict[str, str],
                  pr_rows: list[dict[str, Any]], *, window: int = SCOPE_WINDOW_PRS) -> dict[str, Any]:
-    """The trust metrics per (repo, finding class): what trust-gated autonomy (#61) promotes on.
+    """The trust metrics per (repo, finding class, agent): what trust-gated autonomy (#61) promotes on.
 
-    A scope's window is its last *window* mature, observed agent PRs (a PR fixing packs of
-    several classes counts in each). Over the window's packs: ``reverted`` PRs, ``regressed``
+    A scope's window is its last *window* mature, observed PRs by that agent (a PR fixing packs
+    of several classes, or made by several agents, counts in each). Over the window's packs: ``reverted`` PRs, ``regressed``
     resolutions (of those a later scan observed), ``no_tests`` resolutions (lint only), and
     ``unproven`` packs: resolved without validate_patch evidence, or on a waiver."""
     by_id = {p.id: p for p in packs}
@@ -976,14 +995,16 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
     for r in pr_rows:
         if not (r.get("mature") and r.get("observed")):
             continue
-        keys = {scope_key(p.repo, p.finding_class) for pid in r.get("pack_ids") or [] if (p := by_id.get(pid))}
+        keys = {scope_key(p.repo, p.finding_class, a) for pid in r.get("pack_ids") or [] if (p := by_id.get(pid))
+                for a in pr_agents(r)}
         for k in keys:
             scoped[k].append(r)
     out: dict[str, Any] = {}
     for key, rows in sorted(scoped.items()):
         rows = sorted(rows, key=lambda r: str(r.get("merged_at") or ""), reverse=True)[:window]
+        repo_class = key.rsplit("/", 1)[0]
         pids = sorted({pid for r in rows for pid in r.get("pack_ids") or []
-                       if (p := by_id.get(pid)) and scope_key(p.repo, p.finding_class) == key})
+                       if (p := by_id.get(pid)) and scope_key(p.repo, p.finding_class).rsplit("/", 1)[0] == repo_class})
         evs = [last_event[pid] for pid in pids if pid in last_event]
         observed = [pid for pid in pids if pid in outcomes]
         reverted = sum(1 for r in rows if r.get("reverts"))

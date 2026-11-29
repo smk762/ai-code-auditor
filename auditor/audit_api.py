@@ -2661,13 +2661,14 @@ def get_pr_summary(
     packs: str = Query(..., min_length=1, description="comma-separated pack ids the change fixes"),
     evidence: str = Query(default="", description="evidence kind validate_patch reported"),
     waiver: str = Query(default="", max_length=500),
+    agent: str = Query(default="", max_length=100, description="who made the fix: <tool>[:<model>] (#61)"),
 ) -> JSONResponse:
     """Commit trailers and the visible PR-body table for a fix (#73). Read-only, no auth."""
     from auditor import trailers
 
     ids = [p.strip() for p in packs.split(",") if p.strip()][:100]
     try:
-        block = trailers.render(_output_dir(), ids, evidence=evidence, waiver=waiver)
+        block = trailers.render(_output_dir(), ids, evidence=evidence, waiver=waiver, agent=agent)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({"packs": ids, "trailers": block,
