@@ -1,4 +1,4 @@
-"""Earlier validate_patch attempts kept on a pack and shown in its brief (#225).
+"""Earlier validate_patch attempts kept on a pack and shown in its brief (#225), with who made them (#231).
 
 History for the next agent, never evidence: recording one changes no status, no status history and no
 evidence, and nothing that resolves or closes packs reads them.
@@ -154,6 +154,37 @@ def test_a_failed_run_is_kept_with_what_failed_and_the_claim_stands(tmp_path: Pa
     assert a["outcome"] == "failed" and a["tool"] == "pytest" and a["base_sha"] == body["base_sha"][:12]
     assert any("test_add" in f for f in a["failures"]), a
     assert "attempts" not in load_pack(out, "pack-other")["verification"]  # another repo's pack: untouched
+    assert a["agent"] == "unknown"  # nobody said who
+
+
+def test_an_attempt_says_who_made_it_and_the_brief_shows_it(tmp_path: Path, monkeypatch, host_python) -> None:
+    client, out = _endpoint(tmp_path, monkeypatch)
+    client.post("/audit/validate_patch", json={"repo": "mono", "patch": BREAKS, "pack_id": "pack-a", "agent": "Cursor"})
+    client.post("/audit/validate_patch", json={"repo": "mono", "patch": BREAKS, "pack_id": "pack-a",
+                                               "agent": "Claude-Code:claude-opus-5.5"})
+    first, second = load_pack(out, "pack-a")["verification"]["attempts"]
+    assert (first["agent"], second["agent"]) == ("cursor", "claude-code:claude-opus-5.5")  # canonical, as trailers
+    brief = _pack(out).to_brief_md()
+    assert "by claude-code:claude-opus-5.5" in brief and "by cursor" in brief
+
+
+@pytest.mark.parametrize("agent", ["evil/../x", "claude-code:anthropic/opus", ":model", "!!!", "x" * 60, "tool:" + "m" * 60])
+def test_an_agent_that_is_not_an_agent_id_is_refused(tmp_path: Path, monkeypatch, agent: str) -> None:
+    client, out = _endpoint(tmp_path, monkeypatch)
+    r = client.post("/audit/validate_patch", json={"repo": "mono", "patch": BREAKS, "pack_id": "pack-a", "agent": agent})
+    assert r.status_code == 422, r.text
+    assert "attempts" not in load_pack(out, "pack-a")["verification"]
+
+
+def test_a_requests_agent_never_reaches_what_autonomy_reads(tmp_path: Path, monkeypatch, host_python) -> None:
+    """Autonomy scores agents from commit trailers; trust metrics read status-history notes. A self-reported
+    ``agent`` lands on the attempt only (#231), and the attempts never reach those modules (the test above)."""
+    client, out = _endpoint(tmp_path, monkeypatch)
+    body = client.post("/audit/validate_patch", json={"repo": "mono", "patch": "", "pack_id": "pack-a",
+                                                      "agent": "spoofed-agent:model-x"}).json()
+    pack = load_pack(out, "pack-a")
+    assert "spoofed-agent" not in str(pack.get("status_history")) and "spoofed-agent" not in str(body)
+    assert "spoofed-agent" not in str({k: v for k, v in pack["verification"].items() if k != "attempts"})
 
 
 def test_a_patch_that_does_not_apply_is_kept_and_a_revalidation_is_not(tmp_path: Path, monkeypatch) -> None:

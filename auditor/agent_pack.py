@@ -993,8 +993,9 @@ def record_validation_attempt(output_dir: str | Path, pack_id: str, attempt: dic
 
 def _attempt_line(a: dict[str, Any], *, short: bool = False) -> str:
     """One attempt as a brief line: when, outcome, evidence, why, and (full brief) what failed."""
+    agent = a.get("agent") or ""
     head = " · ".join(str(x) for x in (str(a.get("at") or "")[:10], a.get("outcome") or "?",
-                                       a.get("evidence"), a.get("tool"),
+                                       f"by {agent}" if agent else "", a.get("evidence"), a.get("tool"),
                                        f"base {a['base_sha']}" if a.get("base_sha") else "") if x)
     why = str(a.get("reason") or "")
     if short:
