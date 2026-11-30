@@ -57,6 +57,8 @@ GET  /audit/packs/bundle              Mission bundle: world model + ranked speci
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|resolved|wontfix|obsolete)
+POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
+GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 
 Start:
     .venv/bin/uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
@@ -2862,6 +2864,36 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     })
 
 
+class _PackFeedbackRequest(BaseModel):
+    category: Literal["false_positive", "cant_reproduce", "blocked_by_env", "too_big", "unclear", "other"]
+    message: str = Field(..., min_length=10, max_length=2000)
+    agent: str = Field(default="", max_length=100, description="who is reporting: <tool>[:<model>] (#61)")
+
+
+@app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
+def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONResponse:
+    """Record why an agent couldn't fix a pack (#242). Never changes the pack's status or any gate."""
+    from auditor import pack_feedback
+    from auditor.agent_pack import pack_file_path
+
+    if not pack_file_path(_output_dir(), pack_id).exists():
+        raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
+    try:
+        entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
+                                     message=request.message, agent=request.agent)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})
+
+
+@app.get("/audit/feedback.json")
+def get_pack_feedback_json(limit: int = Query(default=100, ge=1, le=1000)) -> JSONResponse:
+    """Agent feedback across packs (#242): counts by category and pack, latest entries first."""
+    from auditor import pack_feedback
+
+    return JSONResponse(pack_feedback.summary(_output_dir(), limit=limit))
+
+
 @app.get("/audit/packs/{pack_id}")
 def get_agent_pack(pack_id: str) -> JSONResponse:
     """Return the full agent coding pack for *pack_id*."""
@@ -2876,17 +2908,20 @@ def get_agent_pack(pack_id: str) -> JSONResponse:
 @app.get("/audit/packs/{pack_id}/brief", response_class=PlainTextResponse)
 def get_agent_pack_brief(pack_id: str) -> PlainTextResponse:
     """Markdown brief for a coding agent (also written as ``.md`` beside the YAML)."""
+    from auditor import pack_feedback
     from auditor.agent_pack import AgentCodingPack, load_pack, pack_file_path
 
     out = _output_dir()
     md_path = pack_file_path(out, pack_id).with_suffix(".md")
     if md_path.exists():
-        return PlainTextResponse(md_path.read_text(encoding="utf-8"))
-    data = load_pack(out, pack_id)
-    if data is None:
-        raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
-    pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
-    return PlainTextResponse(pack.to_brief_md())
+        brief = md_path.read_text(encoding="utf-8")
+    else:
+        data = load_pack(out, pack_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
+        brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md()
+    # what earlier agents reported (#242), so the next one starts from it
+    return PlainTextResponse(brief + pack_feedback.brief_section(pack_feedback.for_pack(out, pack_id)))
 
 
 def _ingest_timeout_s() -> int:

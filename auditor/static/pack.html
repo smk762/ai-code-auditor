@@ -42,6 +42,11 @@
         <h2 id="class-h">Class</h2>
         <div id="class-body"></div>
       </div>
+      <div class="card stacked" id="feedback-card" hidden>
+        <h2>Agent feedback</h2>
+        <p class="hint">What agents reported when they couldn't fix this pack. It never changes the status.</p>
+        <ul id="feedback"></ul>
+      </div>
       <div class="card stacked">
         <h2>History</h2>
         <table id="history"><thead><tr><th>When</th><th>Status</th><th>Note</th></tr></thead><tbody></tbody></table>
@@ -61,10 +66,20 @@ function render() {
     ` · <a href="/audit/packs/${encodeURIComponent(pack.id)}">JSON</a> · <a href="/audit/packs/${encodeURIComponent(pack.id)}/brief">brief (markdown)</a> · <a href="/ui/packs">board</a>`;
   renderEvidence();
   renderClass();
+  renderFeedback();
   const rows = [...(pack.history || [])].reverse();
   document.querySelector("#history tbody").innerHTML = rows.length ? rows.map((h) =>
     `<tr><td title="${esc(h.at || "")}">${UI.ago(h.at)}</td><td>${esc(String(h.status || "").replace("_", " "))}</td><td>${esc(h.note || "")}</td></tr>`).join("")
     : `<tr><td colspan="3" class="muted">No changes yet.</td></tr>`;
+}
+
+// Agent feedback (#242), newest first.
+function renderFeedback() {
+  const fb = [...(pack.feedback || [])].reverse();
+  document.getElementById("feedback-card").hidden = !fb.length;
+  document.getElementById("feedback").innerHTML = fb.map((f) =>
+    `<li><b>${esc(String(f.category || "other").replace(/_/g, " "))}</b>${f.agent ? ` <span class="mono">${esc(f.agent)}</span>` : ""}
+      <span class="muted" title="${esc(f.at || "")}">${UI.ago(f.at)}</span><div>${esc(f.message || "")}</div></li>`).join("");
 }
 
 // Class packs (#54): a guard task's children and per-repo guards, or a child's guard task.

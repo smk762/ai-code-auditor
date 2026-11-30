@@ -69,6 +69,18 @@ curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
   -d '{"repo":"argus-cortex","patch":"<unified diff>","pack_id":"<id>"}'                 # 4
 ```
 
+**Stuck, or the pack is wrong?** Say why before you move on, so the next agent and the person reviewing packs
+see it: `POST /audit/packs/<id>/feedback` (token) with `"category"` (`false_positive`, `cant_reproduce`,
+`blocked_by_env`, `too_big`, `unclear`, `other`), a `"message"` of what you saw and tried (10–2000 chars) and
+`"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
+`GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
+separately.
+
+```bash
+curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_API_TOKEN" \
+  -d '{"category":"cant_reproduce","message":"no input reaches the cited branch: the caller validates it first","agent":"claude-code:claude-opus-5.5"}'
+```
+
 Give up on a pack with `status: wontfix` (+ `note`). Other repos get this flow via
 `bash scripts/install_agent_pack_awareness.sh` (idempotent `AGENTS.md` section +
 `.cursor/rules/agent-coding-packs.mdc` + the write-time guard hook in the untracked `.claude/settings.local.json`).
