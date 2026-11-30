@@ -13,6 +13,14 @@ def window(xs):
     return list(zip(xs, xs[1:], strict=False))  # shorter by design: says so
 
 
+def names(xs):
+    return list(map(str, xs))  # one iterable: nothing to truncate
+
+
+def pair_map(labels, scores):
+    return dict(map(lambda label, score: (label, score), labels, scores, strict=True))  # 3.14+: raises
+
+
 def load(paths, read):
     out = []
     for p in paths:
