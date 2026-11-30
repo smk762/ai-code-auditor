@@ -14,6 +14,10 @@ bar:
   with ``repro`` evidence naming a test that killed the mutant.
 - **control** (``dev`` = the mutant, patch = a cosmetic comment in the module and the same test):
   the bar must *not* resolve. A test that fails on both trees proves nothing.
+- **control, new_api variant** (#250; ``dev`` = the mutant, patch = a probe function appended to the module
+  and a new test that imports it from inside its body): the bar must *not* resolve. The test fails on dev
+  only because the probe isn't there, which shows new code, not the bug. It counts toward the same
+  ``evidence.seeded_false_proof`` gate, since it is the same property: a non-fix the bar wrongly accepts.
 
 The kill check runs the test directly and the bar runs it through ``evidence.python_repro``, so
 the two are independent paths to the same answer. Results go to ``reports/eval_seeded.json``,
@@ -23,6 +27,7 @@ over time while each week's run is reproducible.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import logging
 import os
@@ -63,6 +68,7 @@ class Scenario:
     kind: str = ""     # evidence kind
     detected: bool = False  # fix: bar proved it; control: bar (wrongly) accepted it
     seconds: float = 0.0
+    variant: str = ""  # control only: cosmetic | new_api
 
 
 # ── mutation ─────────────────────────────────────────────────────────────────
@@ -140,6 +146,30 @@ def targets(root: Path, test: Path) -> list[tuple[Path, str]]:
             continue
         out += [(mod, a.name) for a in node.names if a.name in defined]
     return out
+
+
+def import_path(root: Path, mod: Path) -> str | None:
+    """The dotted name *mod* is imported by from *root* (``src/`` layout first), as ``targets`` resolves it."""
+    for base in (root / "src", root):
+        try:
+            rel = mod.relative_to(base)
+        except ValueError:
+            continue
+        parts = list(rel.with_suffix("").parts)
+        if parts and parts[-1] == "__init__":
+            parts.pop()
+        if parts and all(part.isidentifier() for part in parts):
+            return ".".join(parts)
+    return None
+
+
+def new_api_probe(module_src: str, dotted: str, salt: str) -> tuple[str, str, str]:
+    """``(probe name, module source with the probe appended, test source)``: a test that reaches a function
+    only the patch adds from inside its body, so dev collects it and fails it for lack of the name."""
+    name = "_seeded_probe_" + hashlib.sha256(salt.encode()).hexdigest()[:10]
+    module = module_src.rstrip("\n") + f"\n\n\ndef {name}():\n    return 1\n"
+    test = f"def test_seeded_probe():\n    from {dotted} import {name}\n\n    assert {name}() == 1\n"
+    return name, module, test
 
 
 # ── running ──────────────────────────────────────────────────────────────────
@@ -245,22 +275,31 @@ def _judge_pair(name: str, clean: Path, root: Path, test: Path, mod: Path, desc:
         (d / rel_mod).write_text(mutated_src, encoding="utf-8")
         return d
 
+    dotted = import_path(root, mod)
+    runs = [("fix", ""), ("control", "cosmetic")] + ([("control", "new_api")] if dotted else [])
     out = []
-    for case in ("fix", "control"):
+    for case, variant in runs:
         t0 = time.monotonic()
+        test_file = rel_test
         if case == "fix":
             patched = clean  # the fix restores the original code
-        else:
+        elif variant == "cosmetic":
             patched = mutant_tree("control-patched")
             (patched / rel_mod).write_text(mutated_src + "\n# cosmetic change, not a fix\n", encoding="utf-8")
-        res = evidence.python_repro(patched, lambda case=case: mutant_tree(f"{case}-base"), [rel_test],
+        else:
+            patched = mutant_tree("new-api-patched")
+            _probe, module_src, test_src = new_api_probe(mutated_src, str(dotted), f"{name}:{rel_mod}:{desc}")
+            (patched / rel_mod).write_text(module_src, encoding="utf-8")
+            test_file = str(Path(rel_test).parent / "test_seeded_probe.py")
+            (patched / test_file).write_text(test_src, encoding="utf-8")
+        res = evidence.python_repro(patched, lambda tag=variant or case: mutant_tree(f"{tag}-base"), [test_file],
                                     cache_dir=venv_cache, timeout_s=timeout_s)
-        d = evidence.decide(BUG_PACK, tool="pytest", changed=[rel_mod, rel_test], repro=res)
+        d = evidence.decide(BUG_PACK, tool="pytest", changed=[rel_mod, test_file], repro=res)
         proven = d.status == "resolved" and d.kind == "repro"
         detected = proven and bool(set(res.repro) & set(killed_ids)) if case == "fix" else d.status == "resolved"
-        out.append(Scenario(case=case, repo=name, test=rel_test, module=rel_mod, mutation=desc, killed=killed_ids,
+        out.append(Scenario(case=case, repo=name, test=test_file, module=rel_mod, mutation=desc, killed=killed_ids,
                             repro=res.repro, status=d.status, kind=d.kind, detected=detected,
-                            seconds=round(time.monotonic() - t0, 1)))
+                            seconds=round(time.monotonic() - t0, 1), variant=variant))
     return out
 
 
@@ -302,7 +341,10 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
         "at": now.isoformat(), "seed": seed, "repos_tried": tried,
         "repos_with_scenarios": sorted({s.repo for s in scenarios}),
         "fix": {"n": len(fixes), "detected": sum(s.detected for s in fixes)},
-        "control": {"n": len(controls), "wrongly_accepted": sum(s.detected for s in controls)},
+        "control": {"n": len(controls), "wrongly_accepted": sum(s.detected for s in controls),
+                    "by_variant": {v: {"n": len(cs), "wrongly_accepted": sum(s.detected for s in cs)}
+                                   for v in sorted({s.variant for s in controls})
+                                   if (cs := [s for s in controls if s.variant == v])}},
         "seconds": round(time.monotonic() - t0, 1),
         "scenarios": [asdict(s) for s in scenarios],
     }

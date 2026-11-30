@@ -15,7 +15,8 @@ Evidence kind      Resolves when
                    adds) doesn't count, because it shows a new API, not a fixed bug. Nor does one
                    that fails on dev only for a missing name (ImportError, AttributeError, NameError,
                    an unexpected keyword) that the patch's code adds and dev's code never mentions:
-                   the same new API, reached from inside the test body (``new_api_failures``).
+                   the same new API, reached from inside the test body (``new_api_failures``; vitest
+                   failures read the same way through ``js_missing_name``).
                    The files are copied whole, so a helper defined inside a test file runs patched
                    on dev too and can't show the bug. Taking dev's helpers into the patched test file
                    would let a test-side change manufacture the dev failure, so that case needs a
@@ -212,9 +213,20 @@ _MISSING_NAME_RES = tuple(re.compile(p) for p in (
     r"^NameError: name '([^']+)' is not defined",
     r"^TypeError: .*got an unexpected keyword argument '([^']+)'",
 ))
+# The same in TS/JS, as vitest reports it. A named import of something the module doesn't export is undefined
+# under vite, so it shows up as "not a function", the same as a missing property.
+_JS_MISSING_NAME_RES = tuple(re.compile(p) for p in (
+    r"^TypeError: .*?([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)\b",
+    r"^ReferenceError: ([A-Za-z_$][\w$]*) is not defined",
+    r"does not provide an export named '([^']+)'",
+    r"Failed to (?:resolve|load url) (?:import )?\"?([^\"\s]+)",
+    r"Cannot find module '([^']+)'",
+))
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+_JS_IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
+_JS_SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs", ".vue", ".svelte")
 _SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "site-packages", "__pycache__", ".tox", "build",
-                        "dist"})
+                        "dist", "coverage"})
 _VOCAB_FILE_CAP = 5000
 
 
@@ -232,42 +244,64 @@ def missing_name(message: str) -> str | None:
     return None
 
 
-def code_vocabulary(root: Path) -> set[str]:
-    """Every identifier in *root*'s non-test Python, plus its module and package names. Test files are left
-    out: the patch's tests are copied onto the dev tree, so they would make any name they use look old."""
+def js_missing_name(message: str) -> str | None:
+    """:func:`missing_name` for a vitest failure. A module path gives its file name without the extension."""
+    for rx in _JS_MISSING_NAME_RES:
+        m = rx.search(message)
+        if m:
+            name = m.group(1).rstrip("/").rsplit("/", 1)[-1]
+            return name.split(".", 1)[0] or None
+    return None
+
+
+def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
+    """Every identifier in *root*'s non-test Python (TS/JS with *js*), plus its module and directory names.
+    Test files are left out: the patch's tests are copied onto the dev tree, so they would make any name they
+    use look old."""
     words: set[str] = set()
     root = root.resolve()
+    suffixes, ident = (_JS_SOURCE_SUFFIXES, _JS_IDENT_RE) if js else ((".py",), _IDENT_RE)
     n = 0
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
         rel_dir = Path(dirpath).relative_to(root)
         for name in filenames:
             rel = (rel_dir / name).as_posix()
-            if not name.endswith(".py") or is_test_file(rel):
+            if not name.endswith(suffixes) or is_test_file(rel):
                 continue
             n += 1
             if n > _VOCAB_FILE_CAP:
                 return words
             words.update(PurePosixPath(rel).parts[:-1])
-            words.add(name[:-3])
+            words.add(name.split(".", 1)[0])
             try:
-                words.update(_IDENT_RE.findall((Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
+                words.update(ident.findall((Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
             except OSError:
                 continue
     return words
 
 
-def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Path) -> dict[str, str]:
+def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Path, *,
+                     js: bool = False) -> dict[str, str]:
     """Tests whose dev failure only says a name is missing, where the name is in the patched code and nowhere
     in dev's: test id -> that name. Such a test fails on dev because it calls something the patch adds, the
     same as one that can't be collected there, so it shows a new API, not a fixed bug. A missing name that dev's
     code already uses (a fix that adds a function its callers already call, or ``None`` lacking an attribute)
     is a real failure and stays."""
-    wanted = {tid: name for tid, msg in messages.items() if (name := missing_name(msg))}
+    namer = js_missing_name if js else missing_name
+    wanted = {tid: name for tid, msg in messages.items() if (name := namer(msg))}
     if not wanted:
         return {}
-    dev_words, patched_words = code_vocabulary(dev_root), code_vocabulary(patched_root)
+    dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
     return {tid: name for tid, name in wanted.items() if name in patched_words and name not in dev_words}
+
+
+def _record_new_api(res: ReproResult, label: str, prefix: str, new_api: dict[str, str]) -> None:
+    res.new_api.update({prefix + k: v for k, v in new_api.items()})
+    if new_api:
+        names = ", ".join(sorted(set(new_api.values()))[:5])
+        res.notes.append(f"{label}: {len(new_api)} test(s) fail on dev only because they use {names}, "
+                         "which the patch adds, so they prove nothing there")
 
 
 def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str, str]:
@@ -364,12 +398,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         res.base.update({prefix + k: v for k, v in base_out.items()})
         dev_failures = {k: m for k, m in parse_pytest_failure_messages(full_b).items()
                         if base_out.get(k) == "failed" and patched.get(k) == "passed"}
-        new_api = new_api_failures(dev_failures, root, base_root)
-        res.new_api.update({prefix + k: v for k, v in new_api.items()})
-        if new_api:
-            names = ", ".join(sorted(set(new_api.values()))[:5])
-            res.notes.append(f"{label}: {len(new_api)} test(s) fail on dev only because they use {names}, "
-                             "which the patch adds, so they prove nothing there")
+        _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
         uncollected = sorted(set(runnable) - {k.split("::")[0] for k in base_out})
         if uncollected:
             res.notes.append(f"{label}: {', '.join(uncollected)} couldn't be collected on dev (it likely imports "
@@ -381,25 +410,41 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
 _VITEST_RANK = {"passed": 0, "skipped": 1, "failed": 2}
 
 
+def _vitest_key(f: dict[str, Any], a: dict[str, Any], i: int, root: Path) -> str:
+    name = str(f.get("name") or "")
+    try:
+        rel = str(Path(name).resolve().relative_to(root.resolve()))
+    except ValueError:
+        rel = name
+    return f"{rel}::{a.get('fullName') or a.get('title') or f'#{i}'}"
+
+
+def parse_vitest_failure_messages(data: dict[str, Any], root: Path) -> dict[str, str]:
+    """Test id -> the first line of its first failure message, keyed as :func:`parse_vitest_json` keys it."""
+    out: dict[str, str] = {}
+    for f in data.get("testResults") or []:
+        for i, a in enumerate(f.get("assertionResults") or []):
+            msgs = [str(m) for m in a.get("failureMessages") or [] if str(m).strip()]
+            if str(a.get("status") or "") == "failed" and msgs:
+                out.setdefault(_vitest_key(f, a, i, root), msgs[0].strip().splitlines()[0])
+    return out
+
+
 def parse_vitest_json(data: dict[str, Any], root: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for f in data.get("testResults") or []:
-        name = str(f.get("name") or "")
-        try:
-            rel = str(Path(name).resolve().relative_to(root.resolve()))
-        except ValueError:
-            rel = name
         for i, a in enumerate(f.get("assertionResults") or []):
             st = str(a.get("status") or "")
             status = "passed" if st == "passed" else "failed" if st == "failed" else "skipped"
-            key = f"{rel}::{a.get('fullName') or a.get('title') or f'#{i}'}"
+            key = _vitest_key(f, a, i, root)
             # vitest allows duplicate names (repeated it() titles, test.each): keep the worst outcome
             if _VITEST_RANK[status] > _VITEST_RANK.get(out.get(key, ""), -1):
                 out[key] = status
     return out
 
 
-def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str]:
+def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str, dict[str, str]]:
+    """Outcomes, the run's output, and each failing test's message (:func:`parse_vitest_failure_messages`)."""
     from auditor.validate_node import _run
 
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as fh:
@@ -411,7 +456,7 @@ def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str
             data = json.loads(report.read_text() or "{}")
         except (OSError, ValueError):
             data = {}
-        return parse_vitest_json(data, root), res.raw_output
+        return parse_vitest_json(data, root), res.raw_output, parse_vitest_failure_messages(data, root)
     finally:
         report.unlink(missing_ok=True)
 
@@ -465,7 +510,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
                 runnable.append(rel)
         if not runnable:
             continue
-        patched, out_p = _vitest(root, runnable, timeout_s)
+        patched, out_p, _ = _vitest(root, runnable, timeout_s)
         if not patched:
             res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
             res.output += f"\n== patched {label}\n{out_p}"
@@ -481,10 +526,12 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             res.notes.append(f"{label}: npm ci failed on the dev tree")
             continue
         _link_modules(base_root, base_modules)
-        base_out, out_b = _vitest(base_root, runnable, timeout_s)
+        base_out, out_b, msgs_b = _vitest(base_root, runnable, timeout_s)
         prefix = "" if label == "." else f"{label}/"
         res.patched.update({prefix + k: v for k, v in patched.items()})
         res.base.update({prefix + k: v for k, v in base_out.items()})
+        dev_failures = {k: m for k, m in msgs_b.items() if base_out.get(k) == "failed" and patched.get(k) == "passed"}
+        _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root, js=True))
         res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
     return res
 

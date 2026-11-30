@@ -356,7 +356,7 @@ def test_node_repro_copies_material_and_compares(tmp_path: Path, monkeypatch) ->
     def fake_vitest(root: Path, files: list[str], timeout_s: int):
         assert (root / "src/__tests__/fixture.json").exists()  # test material copied to dev too
         fixed = "a + b" in (root / "src/sum.ts").read_text()
-        return {"src/sum.test.ts::adds": "passed" if fixed else "failed"}, ""
+        return {"src/sum.test.ts::adds": "passed" if fixed else "failed"}, "", {}
     monkeypatch.setattr(evidence, "_vitest", fake_vitest)
     res = evidence.node_repro(patched, _fresh(base, tmp_path), ["web/src/sum.test.ts", "web/src/__tests__/fixture.json"],
                               cache_dir=tmp_path / "nc")
@@ -368,6 +368,80 @@ def test_node_repro_needs_vitest(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(evidence.shutil, "which", lambda name: "/usr/bin/" + name)
     res = evidence.node_repro(tmp_path / "p", lambda: None, ["web/a.test.ts"], cache_dir=tmp_path / "nc")
     assert not res.ran and "isn't vitest" in res.notes[0]
+
+
+def test_parse_vitest_failure_messages_and_js_missing_names(tmp_path: Path) -> None:
+    data = {"testResults": [{"name": str(tmp_path / "src/a.test.ts"), "assertionResults": [
+        {"title": "t1", "fullName": "a t1", "status": "failed",
+         "failureMessages": ["TypeError: (0 , __vi_import_0__.add3) is not a function\n    at src/a.test.ts:4:5"]},
+        {"title": "t2", "status": "failed", "failureMessages": ["AssertionError: expected 1 to be 2"]},
+        {"title": "t3", "status": "passed", "failureMessages": []},
+        {"title": "t4", "status": "failed", "failureMessages": []},
+    ]}]}
+    assert evidence.parse_vitest_failure_messages(data, tmp_path) == {
+        "src/a.test.ts::a t1": "TypeError: (0 , __vi_import_0__.add3) is not a function",
+        "src/a.test.ts::t2": "AssertionError: expected 1 to be 2"}
+    name = evidence.js_missing_name
+    # vitest 3.2.4's own messages for a named import, a namespace call and a dynamic import of what dev lacks
+    assert name("TypeError: (0 , add3) is not a function") == "add3"
+    assert name("TypeError: add3 is not a function") == "add3"
+    assert name("Error: Cannot find module './extra' imported from '/w/src/calc.test.ts'") == "extra"
+    assert name("TypeError: (0 , __vi_import_0__.add3) is not a function") == "add3"
+    assert name("TypeError: calc.add3 is not a function") == "add3"
+    assert name("TypeError: Parser is not a constructor") == "Parser"
+    assert name("ReferenceError: $helper is not defined") == "$helper"
+    assert name("SyntaxError: The requested module './calc.js' does not provide an export named 'add3'") == "add3"
+    assert name('Error: Failed to resolve import "./extra" from "src/a.test.ts". Does the file exist?') == "extra"
+    assert name("Error: Cannot find module '../lib/extra.js'") == "extra"
+    assert name("AssertionError: expected 1 to be 2") is None
+    assert name("TypeError: Cannot read properties of undefined (reading 'x')") is None
+
+
+JS_PKG = {"web/package.json": json.dumps({"name": "w", "version": "1.0.0", "scripts": {"test": "vitest run"}}),
+          "web/package-lock.json": json.dumps({"name": "w", "version": "1.0.0", "lockfileVersion": 3,
+                                               "packages": {"": {"name": "w", "version": "1.0.0"}}})}
+
+
+def _node_run(tmp_path: Path, monkeypatch, dev_src: str, fixed_src: str, dev_message: str):
+    """node_repro with vitest faked: the test passes patched and fails on dev with *dev_message*."""
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {**JS_PKG, "web/src/calc.ts": dev_src})
+    _write(patched, {**JS_PKG, "web/src/calc.ts": fixed_src, "web/src/calc.test.ts": "it('t')\n"})
+    monkeypatch.setattr(evidence.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr("auditor.validate_node.ensure_node_modules",
+                        lambda root, cache: ((tmp_path / "nm").mkdir(exist_ok=True) or tmp_path / "nm", ""))
+
+    def fake_vitest(root: Path, files: list[str], timeout_s: int):
+        if (root / "src/calc.ts").read_text() == fixed_src:
+            return {"src/calc.test.ts::t": "passed"}, "", {}
+        return {"src/calc.test.ts::t": "failed"}, "", {"src/calc.test.ts::t": dev_message}
+    monkeypatch.setattr(evidence, "_vitest", fake_vitest)
+    return evidence.node_repro(patched, _fresh(base, tmp_path), ["web/src/calc.test.ts"], cache_dir=tmp_path / "nc")
+
+
+def test_a_vitest_test_calling_what_the_patch_adds_proves_nothing(tmp_path: Path, monkeypatch) -> None:
+    res = _node_run(tmp_path, monkeypatch, "export const add = (a, b) => a + b\n",
+                    "export const add = (a, b) => a + b\nexport const add3 = (a, b, c) => a + b + c\n",
+                    "TypeError: (0 , __vi_import_0__.add3) is not a function")
+    assert res.repro == [] and res.new_api == {"web/src/calc.test.ts::t": "add3"}
+    assert any("use add3, which the patch adds" in n for n in res.notes)
+
+
+def test_a_vitest_missing_name_dev_already_uses_is_still_a_repro(tmp_path: Path, monkeypatch) -> None:
+    """The fix defines the helper dev's code already calls: the ReferenceError on dev is the bug."""
+    res = _node_run(tmp_path, monkeypatch, "export const total = (xs) => helper(xs)\n",
+                    "const helper = (xs) => xs.length\nexport const total = (xs) => helper(xs)\n",
+                    "ReferenceError: helper is not defined")
+    assert res.repro == ["web/src/calc.test.ts::t"] and res.new_api == {}
+
+
+def test_js_vocabulary_leaves_out_tests_and_dependencies(tmp_path: Path) -> None:
+    _write(tmp_path, {"src/calc.ts": "export const add = 1\n", "src/calc.test.ts": "import { inTest } from './x'\n",
+                      "src/__tests__/h.ts": "const inTestDir = 1\n", "node_modules/dep/index.js": "var inDep\n",
+                      "src/view.vue": "<script>const inVue = 1</script>\n", "src/x.py": "in_python = 1\n"})
+    words = evidence.code_vocabulary(tmp_path, js=True)
+    assert {"add", "calc", "view", "inVue", "src"} <= words
+    assert not words & {"inTest", "inTestDir", "inDep", "in_python"}
 
 
 # ── the endpoint ─────────────────────────────────────────────────────────────
