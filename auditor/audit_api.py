@@ -85,7 +85,7 @@ from dataclasses import asdict
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select, update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -1815,6 +1815,22 @@ class _ValidatePatchRequest(BaseModel):
     # re-check a fix that was resolved on a waiver or left unverified (``ai-audit revalidate``):
     # stronger evidence is recorded on the pack, anything else leaves it exactly as it was
     revalidate: bool = False
+    # who made the patch, as ``<tool>[:<model>]`` (the ``Agent:`` trailer's form): kept on each pack's
+    # attempt so the next agent can tell its own tries from another's (#231). Self-reported, so it is
+    # display only: autonomy rests on commit trailers and never reads it. None: ``unknown``.
+    agent: str | None = None
+
+    @field_validator("agent")
+    @classmethod
+    def _agent_id(cls, value: str | None) -> str | None:
+        from auditor.trailers import parse_agent
+
+        if value is None or not value.strip():
+            return None
+        if not (aid := parse_agent(value)):
+            raise ValueError("not an agent id: want <tool>[:<model>] (letters, digits, . _ -), e.g. cursor or "
+                             "claude-code:claude-opus-5.5")
+        return aid
 
 
 def _load_pack_for_repo(pack_id: str, repo: str) -> tuple[dict[str, Any] | None, str]:
@@ -1954,6 +1970,7 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
     from datetime import datetime, timezone
 
     from auditor.agent_pack import record_validation_attempt
+    from auditor.trailers import UNKNOWN_AGENT
 
     if request.revalidate:
         return
@@ -1971,6 +1988,7 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
             record_validation_attempt(_output_dir(), pid, {
                 "at": at,
                 "outcome": outcome,
+                "agent": request.agent or UNKNOWN_AGENT,
                 "tool": response.get("tool") or "",
                 "base_sha": str(response.get("base_sha") or "")[:12],
                 "evidence": res.get("evidence", {}).get("kind") if isinstance(res.get("evidence"), dict) else "",

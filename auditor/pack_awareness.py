@@ -69,7 +69,8 @@ The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`. The real host/IP is in th
    — a pass resolves the pack only with evidence: for a bug or security pack, include a test that
    **fails on `dev` and passes with your fix** (validate_patch runs it on both trees). Otherwise
    the pack becomes `unverified` and the response's `pack.reason` says what's missing. If no test
-   can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted).
+   can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted). Add `"agent":"<tool>:<model>"`
+   (as in the `Agent:` trailer) so the pack's earlier attempts in its brief say whose they were.
 5. **Commit:** end each fix commit with trailers, one `Pack: <id>` per pack it fixes, plus
    `Evidence: <kind>` (from validate_patch), `Class: <class>` when the pack has one, and
    `Agent: <tool>:<model>` unless your `Co-Authored-By:` line already names you (Claude Code, Cursor).
