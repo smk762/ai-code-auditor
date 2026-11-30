@@ -121,7 +121,7 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                  .judge(sum(x["detected"] for x in bugs) / len(bugs) if bugs and fresh else None,
                         len(bugs) if fresh else 0, stale))
     gates.append(Gate("evidence.seeded_false_proof", "evidence bar", 58,
-                      "Cosmetic non-fixes the bar wrongly accepts as proven", "<=", 0.0, 5)
+                      "Non-fixes the bar wrongly accepts as proven (a cosmetic edit, or a test of a probe the patch adds)", "<=", 0.0, 5)
                  .judge(sum(x["detected"] for x in controls) / len(controls) if controls and fresh else None,
                         len(controls) if fresh else 0, stale))
 
