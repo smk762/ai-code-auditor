@@ -376,6 +376,6 @@ def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
                 limit=int(os.getenv("AI_AUDIT_REVALIDATE_LIMIT", "20")),
                 retry_days=float(os.getenv("AI_AUDIT_REVALIDATE_RETRY_DAYS", "7")))
         return {k: r[k] for k in ("candidates", "skipped_recent", "counts")}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
         logger.warning("revalidate failed: %s", exc)
         return {"error": str(exc)[:300]}

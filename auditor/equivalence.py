@@ -86,7 +86,7 @@ def classify_patch(diff_text: str, llm: Any = None) -> dict[str, Any]:
 
             llm = LLMClient(lane=os.getenv("AI_AUDIT_SPEND_LANE", "audit"))
         raw = llm.generate(prompt)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — never raises: a model failure reads as not checked
         logger.warning("equivalence check failed: %s", exc)
         return {"ok": False, "error": str(exc)}
     changes = parse_changes(raw)

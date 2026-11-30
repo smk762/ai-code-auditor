@@ -242,7 +242,7 @@ def _ecosystem_repos() -> list[tuple[str, Path, list[Path]]]:
             continue
         try:
             out.append((repo.name, resolve_repo_path(repo), scan_repo(repo)))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — a repo that can't be scanned is left out of the metric
             logger.warning("pack savings: cannot scan %s: %s", repo.name, exc)
     return out
 
@@ -280,7 +280,7 @@ def refresh_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     try:
         s = refresh(output_dir=output_dir)["summary"]
         return {"session_saving": s["session_saving"], "median_saving_vs_targeted": s["median_saving_vs_targeted"]}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the metric
         logger.warning("pack savings refresh failed: %s", exc)
         return {"error": str(exc)[:300]}
 

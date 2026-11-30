@@ -302,7 +302,7 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
         try:
             return r.name, check_repo(r.name, resolve_repo_path(r), output_dir=out, venv_cache=venv_cache,
                                       node_cache=node_cache, timeout_s=timeout_s)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — one repo's failure is its row's error, not the run's
             logger.warning("test env check failed for %s: %s", r.name, exc)
             return r.name, {"error": str(exc)[:600], "projects": []}
 
@@ -355,6 +355,6 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
     except InterpreterMismatch as exc:
         logger.warning("test env check skipped: %s", exc)
         return {"skipped": str(exc)[:300]}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller
         logger.warning("test env check failed: %s", exc)
         return {"error": str(exc)[:300]}

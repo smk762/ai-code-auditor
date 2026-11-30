@@ -93,7 +93,7 @@ def run_workers_parallel(
 def _result_of(fut: Future[WorkerResult], task: WorkerTask) -> WorkerResult:
     try:
         return fut.result()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — whatever a worker raised is that task's FAILED result
         return WorkerResult(task_id=task.id, status="FAILED", summary=str(exc))
 
 

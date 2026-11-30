@@ -153,7 +153,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         try:
             root = resolve_scan_root(repo)
             files = scan_repo(repo)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — one unreadable repo must not stop the prefetch
             logger.warning("batch prefetch: skip %s (%s)", repo.name, exc)
             continue
         llm = LLMClient(provider_config=probe.provider_config,

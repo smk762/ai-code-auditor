@@ -191,7 +191,7 @@ def _record_litellm_usage(lane: str, model: str, resp: Any, note: str = "") -> N
             int(getattr(u, "completion_tokens", 0) or 0),
             note=note,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("spend ledger record failed")
 
 

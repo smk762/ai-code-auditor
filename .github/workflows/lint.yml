@@ -27,3 +27,9 @@ jobs:
       # is the same rule in stdlib and also requires a reason on each noqa for it.
       - name: Run ruff (silent-failure guard)
         run: ruff check . --select B905,S110,S112 --exclude tests/fixtures
+
+      # Blind except (#241): a catch-all that neither re-raises nor logs the traceback names its reason
+      # in '# noqa: BLE001 <why>'. Tests are in scope (none needs a catch-all); the fixtures are seeded.
+      # tests/test_blind_except_guard.py is the same rule in stdlib and also requires the reason.
+      - name: Run ruff (blind-except guard)
+        run: ruff check . --select BLE001 --exclude tests/fixtures
