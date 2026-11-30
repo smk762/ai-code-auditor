@@ -1,0 +1,13 @@
+# Keeps the pinned action shas and image digests current (scripts/check_pinned_refs.py). PRs target dev.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly

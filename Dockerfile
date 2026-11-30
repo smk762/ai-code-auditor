@@ -4,7 +4,7 @@ ARG PYTHON_VERSION=3.11
 
 # GDAL, PDAL and PROJ: without them validate_patch skips every argus-atlas and argus-survey test that
 # runs a geo tool (docker/geo/geo.yml). Pinned by exact URL and md5; the datum grids by sha256.
-FROM debian:trixie-slim AS geo
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS geo
 ARG MICROMAMBA_SHA256=e7274528ceb9c20d048a428d6c22d7e02e268f8ffb762c4c365422347c8b8ba2
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates bzip2 curl \
@@ -25,7 +25,8 @@ RUN MAMBA_ROOT_PREFIX=/opt/mamba micromamba create -y -q -p /opt/geo -f /tmp/geo
     && cp /tmp/proj-grids.sha256 /opt/geo/share/proj/argus-survey-grids.sha256 \
     && bash /tmp/wrap.sh /opt/geo /opt/geo-bin
 
-FROM python:${PYTHON_VERSION}-slim
+# Pinned to python:3.11-slim's digest (scripts/check_pinned_refs.py): change the digest with ARG PYTHON_VERSION.
+FROM python:${PYTHON_VERSION}-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 ARG PYTHON_VERSION
 ENV AI_AUDIT_VALIDATOR_PYTHON=${PYTHON_VERSION}
 
@@ -37,8 +38,8 @@ RUN apt-get update \
 
 # node + npm: validate_patch runs TS/JS projects' typecheck, lint, *:check and tests (vitest 4 needs node 20+,
 # Debian's nodejs is 18). Copied from the official image instead of apt.
-COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && node --version && npm --version
