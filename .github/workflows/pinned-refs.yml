@@ -1,0 +1,48 @@
+name: Pinned refs
+
+# Every workflow action names a commit sha and every image a digest, since a tag can be moved after review
+# (scripts/check_pinned_refs.py, tests/test_pinned_refs.py). On a PR the base branch's copy of the checker runs,
+# so a PR can't weaken the check it is judged by; the PR's copy runs only while the base has none.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Actions and images are pinned
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Checkout the base branch's checker
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.base_ref }}
+          path: .base
+          persist-credentials: false
+          sparse-checkout: scripts/check_pinned_refs.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Check pinned refs
+        run: |
+          checker=scripts/check_pinned_refs.py
+          if [ -f .base/scripts/check_pinned_refs.py ]; then
+            checker=.base/scripts/check_pinned_refs.py
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "::warning::the base branch has no checker yet; running the PR's copy"
+          fi
+          python3 "$checker" .
