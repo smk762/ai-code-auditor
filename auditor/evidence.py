@@ -12,7 +12,10 @@ Evidence kind      Resolves when
                    the patched tree**. The patch's test files are copied onto a clean dev tree
                    and run there (pytest; vitest for TS/JS projects whose test script uses it).
                    A test that can't even be collected on dev (it imports something the patch
-                   adds) doesn't count, because it shows a new API, not a fixed bug.
+                   adds) doesn't count, because it shows a new API, not a fixed bug. Nor does one
+                   that fails on dev only for a missing name (ImportError, AttributeError, NameError,
+                   an unexpected keyword) that the patch's code adds and dev's code never mentions:
+                   the same new API, reached from inside the test body (``new_api_failures``).
                    The files are copied whole, so a helper defined inside a test file runs patched
                    on dev too and can't show the bug. Taking dev's helpers into the patched test file
                    would let a test-side change manufacture the dev failure, so that case needs a
@@ -126,10 +129,14 @@ class ReproResult:
     output: str = ""
     # repro tests of a shared multi-pack run that belong to other packs, not this one (for_pack)
     scoped_out: list[str] = field(default_factory=list)
+    # test id -> the name it uses that only the patch defines: it fails on dev for lack of that name,
+    # which shows new code, not the bug (new_api_failures)
+    new_api: dict[str, str] = field(default_factory=dict)
 
     @property
     def repro(self) -> list[str]:
-        return sorted(t for t, s in self.patched.items() if s == "passed" and self.base.get(t) == "failed")
+        return sorted(t for t, s in self.patched.items()
+                      if s == "passed" and self.base.get(t) == "failed" and t not in self.new_api)
 
     @property
     def ran(self) -> bool:
@@ -139,6 +146,7 @@ class ReproResult:
         self.tool = "+".join(dict.fromkeys(t for t in (self.tool, other.tool) if t))
         self.patched.update(other.patched)
         self.base.update(other.base)
+        self.new_api.update(other.new_api)
         self.notes += other.notes
         self.output = (self.output + "\n" + other.output).strip()[-_OUTPUT_LIMIT:]
 
@@ -195,19 +203,93 @@ def parse_pytest_outcomes(output: str) -> dict[str, str]:
     return out
 
 
-def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str]:
+_PYTEST_FAIL_MSG_RE = re.compile(rf"^FAILED\s+({TEST_ID})\s+-\s+(.+)$", re.MULTILINE)
+# A failure that only says a name is missing. On dev, that is what a test calling code the patch adds hits.
+_MISSING_NAME_RES = tuple(re.compile(p) for p in (
+    r"^ImportError: cannot import name '([^']+)'",
+    r"^ModuleNotFoundError: No module named '([^']+)'",
+    r"^AttributeError: .*has no attribute '([^']+)'",
+    r"^NameError: name '([^']+)' is not defined",
+    r"^TypeError: .*got an unexpected keyword argument '([^']+)'",
+))
+_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+_SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "site-packages", "__pycache__", ".tox", "build",
+                        "dist"})
+_VOCAB_FILE_CAP = 5000
+
+
+def parse_pytest_failure_messages(output: str) -> dict[str, str]:
+    """Test id -> the first line of its failure, from ``pytest -rA``'s ``FAILED id - Exc: msg`` lines."""
+    return {tid: msg.strip() for tid, msg in _PYTEST_FAIL_MSG_RE.findall(output) if "::" in tid}
+
+
+def missing_name(message: str) -> str | None:
+    """The name a failure says is missing (the last part of a dotted module), or None for any other failure."""
+    for rx in _MISSING_NAME_RES:
+        m = rx.search(message)
+        if m:
+            return m.group(1).rsplit(".", 1)[-1]
+    return None
+
+
+def code_vocabulary(root: Path) -> set[str]:
+    """Every identifier in *root*'s non-test Python, plus its module and package names. Test files are left
+    out: the patch's tests are copied onto the dev tree, so they would make any name they use look old."""
+    words: set[str] = set()
+    root = root.resolve()
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+        rel_dir = Path(dirpath).relative_to(root)
+        for name in filenames:
+            rel = (rel_dir / name).as_posix()
+            if not name.endswith(".py") or is_test_file(rel):
+                continue
+            n += 1
+            if n > _VOCAB_FILE_CAP:
+                return words
+            words.update(PurePosixPath(rel).parts[:-1])
+            words.add(name[:-3])
+            try:
+                words.update(_IDENT_RE.findall((Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
+    return words
+
+
+def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Path) -> dict[str, str]:
+    """Tests whose dev failure only says a name is missing, where the name is in the patched code and nowhere
+    in dev's: test id -> that name. Such a test fails on dev because it calls something the patch adds, the
+    same as one that can't be collected there, so it shows a new API, not a fixed bug. A missing name that dev's
+    code already uses (a fix that adds a function its callers already call, or ``None`` lacking an attribute)
+    is a real failure and stays."""
+    wanted = {tid: name for tid, msg in messages.items() if (name := missing_name(msg))}
+    if not wanted:
+        return {}
+    dev_words, patched_words = code_vocabulary(dev_root), code_vocabulary(patched_root)
+    return {tid: name for tid, name in wanted.items() if name in patched_words and name not in dev_words}
+
+
+def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str, str]:
+    """``_pytest`` plus the whole output, whose failure lines a long run would push out of the kept tail."""
     paths = [str(root / "src")] if (root / "src").is_dir() else []
-    env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
+    # a wide terminal, or the summary cuts a failure message (and the missing name in it) at 80 columns
+    env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1", COLUMNS="4000")
     try:
         proc = proc_run([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
                          "--", *files],  # a file name from the patch is never read as an option
                               cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired:
-        return {}, f"timed out after {timeout_s}s"
+        return {}, f"timed out after {timeout_s}s", ""
     except OSError as exc:
-        return {}, str(exc)
+        return {}, str(exc), ""
     out = proc.stdout + proc.stderr
-    return parse_pytest_outcomes(out), out[-_OUTPUT_LIMIT:]
+    return parse_pytest_outcomes(out), out[-_OUTPUT_LIMIT:], out
+
+
+def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str]:
+    outcomes, tail, _ = _pytest_run(root, python, files, timeout_s)
+    return outcomes, tail
 
 
 def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, cache_dir: Path,
@@ -276,10 +358,18 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         base_root = base.resolve() / root_label
         _copy_into(tree, base, material)
         stub_version_files(base_root)
-        base_out, out_b = _pytest(base_root, python, runnable, timeout_s)
+        base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s)
         prefix = "" if root_label == "." else f"{root_label}/"
         res.patched.update({prefix + k: v for k, v in patched.items()})
         res.base.update({prefix + k: v for k, v in base_out.items()})
+        dev_failures = {k: m for k, m in parse_pytest_failure_messages(full_b).items()
+                        if base_out.get(k) == "failed" and patched.get(k) == "passed"}
+        new_api = new_api_failures(dev_failures, root, base_root)
+        res.new_api.update({prefix + k: v for k, v in new_api.items()})
+        if new_api:
+            names = ", ".join(sorted(set(new_api.values()))[:5])
+            res.notes.append(f"{label}: {len(new_api)} test(s) fail on dev only because they use {names}, "
+                             "which the patch adds, so they prove nothing there")
         uncollected = sorted(set(runnable) - {k.split("::")[0] for k in base_out})
         if uncollected:
             res.notes.append(f"{label}: {', '.join(uncollected)} couldn't be collected on dev (it likely imports "
@@ -516,7 +606,8 @@ def for_pack(repro: ReproResult, pack: dict[str, Any], tree: Path, *, named: lis
         keep = {t for t in repro.patched if pat is not None and pat.search(source(t))}
     return ReproResult(tool=repro.tool, patched={t: s for t, s in repro.patched.items() if t in keep},
                        base={t: s for t, s in repro.base.items() if t in keep}, notes=list(repro.notes),
-                       output=repro.output, scoped_out=sorted(set(repro.repro) - keep))
+                       output=repro.output, scoped_out=sorted(set(repro.repro) - keep),
+                       new_api={t: n for t, n in repro.new_api.items() if t in keep})
 
 
 def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproResult | None,
@@ -579,6 +670,11 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
             return done("unverified", "none", f"{len(repro.scoped_out)} test(s) fail on dev and pass with the fix, "
                         "but none is this pack's own: their test files don't name the pack's module, or they "
                         "aren't among the tests pack_tests names for it. Name this pack's tests in pack_tests")
+        if repro is not None and repro.new_api:
+            names = ", ".join(sorted(set(repro.new_api.values()))[:5])
+            return done("unverified", "none", f"{len(repro.new_api)} test(s) fail on dev only because they use "
+                        f"{names}, which the patch adds: that shows new code, not the bug. Make a test fail on dev "
+                        "through code that is already there, or pass evidence_waiver")
         if repro is None or not repro.ran:
             why = "; ".join(repro.notes) if repro and repro.notes else "the patch's tests didn't run"
             return done("unverified", "none", f"couldn't run the patch's tests on both trees: {why}")

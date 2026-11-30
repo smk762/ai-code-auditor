@@ -234,6 +234,94 @@ def test_test_importing_new_code_proves_nothing(tmp_path: Path, host_python) -> 
     assert any("couldn't be collected on dev" in n for n in res.notes)
 
 
+ADD3 = "def add(a, b):\n    return a + b\n\ndef add3(a, b, c):\n    return a + b + c\n"
+
+
+@pytest.mark.parametrize("test_src, name", [
+    ("def test_t():\n    from app.calc import add3\n    assert add3(1, 2, 3) == 6\n", "add3"),
+    ("from app import calc\n\ndef test_t():\n    assert calc.add3(1, 2, 3) == 6\n", "add3"),
+    ("from app.calc import *  # noqa: F403\n\ndef test_t():\n    assert add3(1, 2, 3) == 6  # noqa: F405\n", "add3"),
+    ("def test_t():\n    import app.extra\n    assert app.extra.ONE == 1\n", "extra"),
+])
+def test_a_test_reaching_new_code_from_its_body_proves_nothing(tmp_path: Path, host_python, test_src, name) -> None:
+    """The collection-error rule moved one line down: the test imports or calls what the patch adds from inside
+    its body, so it is collected on dev and fails there with a missing name. That is new code, not the bug."""
+    base, patched = _trees(tmp_path, {"svc/app/calc.py": ADD3, "svc/app/extra.py": "ONE = 1\n",
+                                      "svc/tests/test_new.py": test_src})
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_new.py"], cache_dir=tmp_path / "c")
+    tid = "svc/tests/test_new.py::test_t"
+    assert res.base[tid] == "failed" and res.patched[tid] == "passed"
+    assert res.repro == [] and res.new_api == {tid: name}
+    assert any(f"use {name}, which the patch adds" in n for n in res.notes)
+
+
+def test_a_new_keyword_argument_is_new_api(tmp_path: Path, host_python) -> None:
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b, strict_mode=False):\n    return a + b\n",
+        "svc/tests/test_kw.py": "from app.calc import add\n\ndef test_kw():\n    assert add(2, 3, strict_mode=True) == 5\n",
+    })
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_kw.py"], cache_dir=tmp_path / "c")
+    assert res.repro == [] and res.new_api == {"svc/tests/test_kw.py::test_kw": "strict_mode"}
+
+
+@pytest.mark.parametrize("dev_src, fixed_src, test_src", [
+    # an attribute only set on one branch: dev's code already names it, so the AttributeError is the bug
+    ("class R:\n    pass\n\ndef make(flag):\n    r = R()\n    if flag:\n        r.value = 1\n    return r\n",
+     "class R:\n    pass\n\ndef make(flag):\n    r = R()\n    r.value = 1 if flag else 0\n    return r\n",
+     "from app.calc import make\n\ndef test_t():\n    assert make(False).value == 0\n"),
+    # the fix adds the helper its caller already calls: the NameError is the bug
+    ("def total(xs):\n    return helper(xs)  # noqa: F821\n",
+     "def helper(xs):\n    return sum(xs)\n\ndef total(xs):\n    return helper(xs)\n",
+     "from app.calc import total\n\ndef test_t():\n    assert total([1, 2]) == 3\n"),
+])
+def test_a_missing_name_dev_already_uses_is_still_a_repro(tmp_path: Path, host_python, dev_src, fixed_src,
+                                                          test_src) -> None:
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {**BASE_FILES, "svc/app/calc.py": dev_src})
+    _write(patched, {**BASE_FILES, "svc/app/calc.py": fixed_src, "svc/tests/test_new.py": test_src})
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_new.py"], cache_dir=tmp_path / "c")
+    assert res.repro == ["svc/tests/test_new.py::test_t"] and res.new_api == {}
+
+
+def test_parse_failure_messages_and_missing_names() -> None:
+    out = ("FAILED t.py::test_a - AttributeError: module 'app.calc' has no attribute 'add3'\n"
+           "FAILED t.py::test_b[x y] - assert 1 == 2\n"
+           "FAILED t.py - ImportError while importing\n"
+           "PASSED t.py::test_c\n")
+    msgs = evidence.parse_pytest_failure_messages(out)
+    assert msgs == {"t.py::test_a": "AttributeError: module 'app.calc' has no attribute 'add3'",
+                    "t.py::test_b[x y]": "assert 1 == 2"}
+    assert evidence.missing_name(msgs["t.py::test_a"]) == "add3"
+    assert evidence.missing_name("ModuleNotFoundError: No module named 'app.extra'") == "extra"
+    assert evidence.missing_name("ImportError: cannot import name 'f' from 'm' (/x/m.py)") == "f"
+    assert evidence.missing_name("NameError: name 'g' is not defined") == "g"
+    assert evidence.missing_name("TypeError: add() got an unexpected keyword argument 'k'") == "k"
+    assert evidence.missing_name("TypeError: unsupported operand") is None
+    assert evidence.missing_name("assert 1 == 2") is None
+
+
+def test_decide_says_a_new_api_test_is_no_repro() -> None:
+    from auditor import outcome_causes
+
+    tid = "svc/tests/test_calc.py::test_add3"
+    repro = ReproResult(tool="pytest", patched={tid: "passed"}, base={tid: "failed"}, new_api={tid: "add3"})
+    d = decide({"narrative": {"finding_type": "bug"}}, tool="pytest", changed=CODE_AND_TEST, repro=repro,
+               tests={"passed": 1})
+    assert (d.status, d.kind) == ("unverified", "none")
+    assert "use add3, which the patch adds" in d.reason and "evidence_waiver" in d.reason
+    assert d.evidence["repro"]["new_api"] == {tid: "add3"} and d.evidence["repro"]["repro"] == []
+    assert outcome_causes.classify("unverified", d.evidence) == ("no_repro", "new_api_only")
+
+
+def test_for_pack_keeps_the_packs_own_new_api_tests(tmp_path: Path) -> None:
+    _write(tmp_path, {"tests/test_calc.py": "from app import calc\n", "tests/test_other.py": "from app import other\n"})
+    mine, theirs = "tests/test_calc.py::t", "tests/test_other.py::t"
+    repro = ReproResult(tool="pytest", patched=dict.fromkeys((mine, theirs), "passed"),
+                        base=dict.fromkeys((mine, theirs), "failed"), new_api={mine: "add3", theirs: "x"})
+    own = evidence.for_pack(repro, _pack_at("/m/r/app/calc.py"), tmp_path)
+    assert own.new_api == {mine: "add3"} and own.repro == []
+
+
 def test_a_helper_changed_inside_a_test_file_never_manufactures_a_repro(tmp_path: Path, host_python) -> None:
     """The dev run takes the patched test file whole, its helpers too. Mixing dev's helper into it
     would let this patch's test-side change (the helper now raises on dev's signature) pass for

@@ -56,6 +56,7 @@ _R = re.IGNORECASE
 RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple((rid, cause, re.compile(p, _R)) for rid, cause, p in (
     # the validator's fixed messages (evidence.decide), most specific first
     ("scoped_out", "no_repro", r"but none is this pack's own"),
+    ("new_api_only", "no_repro", r"fail on dev only because they use"),
     ("no_dev_failure", "no_repro", r"none of the patch's tests fails on dev"),
     ("no_test_added", "no_repro", r"no test added or changed"),
     ("cited_test_unchanged", "no_repro", r"the pack cites \S+, which the patch doesn't change"),
