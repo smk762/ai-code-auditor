@@ -342,6 +342,12 @@ def _build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--timeout", type=int, default=300, help="validate_patch timeout per pack, seconds")
     rv.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    pg = sub.add_parser("prompt-gate", help="Prompt promotion gate (#224): decide a model_eval --compare run "
+                        "again, waiving MEDIUM+ losses a reviewer accepts")
+    pg.add_argument("eval_dir", help="reports/model_eval/<run> written by scripts/model_eval.py --compare")
+    pg.add_argument("--waive", action="append", default=[], metavar="UNIT::ISSUE=WHY",
+                    help="accept losing this issue, with why (at least 20 characters); repeatable")
+
     hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
                                                "and what it did")
     hc_sub = hc.add_subparsers(dest="hc_command", required=True)
@@ -1901,6 +1907,10 @@ def main() -> None:
                 print("  no measured scope yet: every scope is at the default")
     elif args.command == "revalidate":
         _run_revalidate(args)
+    elif args.command == "prompt-gate":
+        from auditor import prompt_gate
+
+        sys.exit(prompt_gate.main([args.eval_dir, *(x for w in args.waive for x in ("--waive", w))]))
     elif args.command == "harness-change":
         _run_harness_change(args)
     elif args.command == "pack-savings":

@@ -264,6 +264,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
 | `ai-audit autonomy` | Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
+| `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
 | `ai-audit harness-change` | Harness change log (#223): what changed, the metric that judges it, and what it did |
 | `ai-audit harness-change add` | Record a change to a prompt, guard, seed, evidence rule or autonomy setting |
 | `ai-audit harness-change observe` | Record the metric's value now (a gate metric is read from the gate) |
