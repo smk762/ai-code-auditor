@@ -118,6 +118,7 @@ class PackView:
     finding_class: str = ""  # governance.finding_class.id (#53); "" when unclassified
     path_anchored: bool = True  # False: ``path`` may still start with part of the checkout (#171)
     evidence: dict[str, Any] = field(default_factory=dict)  # verification.evidence: the last validate_patch decision
+    description: str = ""  # narrative.description: what a repro-fidelity labeller reads (#251)
 
     @property
     def is_finding(self) -> bool:
@@ -144,6 +145,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         path_anchored=anchored(repo, str(loc.get("file_path") or "")),
         line=int(loc.get("line") or 0),
         title=str((data.get("narrative") or {}).get("title") or ""),
+        description=str((data.get("narrative") or {}).get("description") or ""),
         status=str(data.get("status") or "open"),
         detected_at=_parse_ts(prov.get("detected_at")),
         run_id=str(prov.get("run_id") or ""),
@@ -1032,8 +1034,9 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             pack_commits: dict[str, Any] | None = None,
             landed: dict[str, datetime | None] | None = None,
             outcome_labels: dict[str, str] | None = None,
-            outcome_items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    from auditor import outcome_causes
+            outcome_items: list[dict[str, Any]] | None = None,
+            fidelity_labels: dict[str, str] | None = None) -> dict[str, Any]:
+    from auditor import outcome_causes, repro_fidelity
 
     now = now or datetime.now(UTC)
     events = resolution_events(packs)
@@ -1056,6 +1059,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "flow": flow_metric(scans),
         # why packs end unverified or waived (#165): a report, outside the headline and every gate
         "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),
+        # whether repro tests exercise the bug their pack describes (#251): hand labels, outside every gate
+        "repro_fidelity": repro_fidelity.report(packs, labels=fidelity_labels),
         "inputs": {
             "packs": len(packs), "finding_packs": sum(p.is_finding for p in packs),
             "status_counts": dict(Counter(p.status for p in packs)),
@@ -1119,7 +1124,8 @@ def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "
 
 def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
           mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None,
-          outcome_items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+          outcome_items: list[dict[str, Any]] | None = None,
+          fidelity_items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     out = Path(output_dir)
     packs = load_packs(out)
     if session is None:
@@ -1144,7 +1150,15 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         pc = pack_commit_metric(commits, merged_by, now=now_)
     except Exception as exc:  # noqa: BLE001 — a mirror problem leaves this metric empty, not the report
         logger.warning("pack commit metric failed: %s", exc)
-        pc = None
+        commits, pc = {}, None
+    if fidelity_items is not None:
+        from auditor import repro_fidelity
+
+        try:
+            fidelity_items += repro_fidelity.queue_items(packs, mirrors=paths,
+                                                         commits=repro_fidelity.fix_commits(commits))
+        except Exception as exc:  # noqa: BLE001 — the labelling queue is a side output: never the report
+            logger.warning("repro fidelity queue failed: %s", exc, exc_info=True)
     try:
         since = now_ - timedelta(days=lookback_days())
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
@@ -1153,21 +1167,25 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     except Exception as exc:  # noqa: BLE001 — without history, recurrence dates fixes by resolution
         logger.warning("fix landing lookup failed: %s", exc)
         landed = None
+    from auditor import repro_fidelity
     from auditor.outcome_causes import load_labels
 
     return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels(),
-                   outcome_items=outcome_items)
+                   outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels())
 
 
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     """Compute, write ``trust.json`` and append the headline to ``trust_history.jsonl``."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     items: list[dict[str, Any]] = []
-    report = build(out, outcome_items=items, **kw)
+    fidelity: list[dict[str, Any]] = []
+    report = build(out, outcome_items=items, fidelity_items=fidelity, **kw)
     atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1, default=str))
+    from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
 
     write_queue(out, items, at=report["generated_at"])
+    repro_fidelity.write_queue(out, fidelity, at=report["generated_at"])
     with (out / HISTORY_NAME).open("a") as fh:
         fh.write(json.dumps(report["headline"], default=str) + "\n")
     return report
