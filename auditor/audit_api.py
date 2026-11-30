@@ -45,6 +45,8 @@ GET  /audit/test-env.json             Test-env readiness: can validate_patch col
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
 GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
+GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
+GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -1206,6 +1208,12 @@ def get_outcome_labels_page() -> HTMLResponse:
     return HTMLResponse(render_page("outcome_labels.html", "/ui/outcome-labels"))
 
 
+@app.get("/ui/repro-labels", response_class=HTMLResponse)
+def get_repro_labels_page() -> HTMLResponse:
+    """Hand labels for whether a repro test exercises the bug its pack describes (#251)."""
+    return HTMLResponse(render_page("repro_labels.html", "/ui/repro-labels"))
+
+
 @app.get("/ui/reports/{name}", response_class=HTMLResponse)
 def get_report_page(name: str) -> HTMLResponse:
     """One markdown report from the output dir, rendered server-side."""
@@ -1396,6 +1404,33 @@ def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
 
     try:
         return JSONResponse(save_label(body.pack_id, body.label, output_dir=_output_dir()))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.pack_id} is not in the labelling queue") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+
+
+@app.get("/audit/repro-labels.json")
+def get_repro_labels_json() -> JSONResponse:
+    """The repro-fidelity labelling queue plus saved labels. Read from the file the trust refresh writes, so it
+    costs the same at any pack count."""
+    from auditor import repro_fidelity
+
+    q = repro_fidelity.queue(_output_dir(), repro_fidelity.load_labels())
+    if q is None:
+        raise HTTPException(status_code=404, detail="No labelling queue yet: run `ai-audit trust`.")
+    return JSONResponse(q)
+
+
+@app.post("/audit/repro-labels", dependencies=[Depends(_require_mutating_auth)])
+def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
+    """Save one hand label to ``AI_AUDIT_EVAL_DIR/repro_fidelity_labels.json`` (outside git)."""
+    from auditor import repro_fidelity
+
+    try:
+        return JSONResponse(repro_fidelity.save_label(body.pack_id, body.label, output_dir=_output_dir()))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except KeyError as exc:

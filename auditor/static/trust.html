@@ -65,6 +65,14 @@
     </div>
   </section>
 
+  <section class="grid" id="fidelity-card" hidden>
+    <div class="card span-12">
+      <h2>Do repro tests exercise the bug?</h2>
+      <p class="hint" id="fidelity-hint"></p>
+      <div class="table-wrap"><table id="fidelity"><thead><tr><th>Label</th><th class="num">Packs</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
   <section class="grid" id="runtime-card" hidden>
     <div class="card span-12">
       <h2>Runtime-unchecked resolutions</h2>
@@ -199,6 +207,20 @@ function renderCauses(oc) {
   const cols = oc.causes.filter((c) => oc.by_cause[c]);
   document.getElementById("causes-repo").innerHTML = `<thead><tr><th>Repo</th>${cols.map((c) => `<th class="num">${esc(CAUSE_LABEL[c] || c)}</th>`).join("")}</tr></thead><tbody>` +
     Object.entries(oc.by_repo).map(([r, m]) => `<tr><td>${esc(r)}</td>${cols.map((c) => `<td class="num">${m[c] ? int(m[c]) : "—"}</td>`).join("")}</tr>`).join("") + "</tbody>";
+}
+
+const FIDELITY_LABEL = { exercises_the_bug: "exercises the bug", adjacent: "adjacent: right code, wrong property",
+  unrelated: "unrelated to the finding", unclear: "can't tell (not counted)" };
+function renderFidelity(rf) {
+  if (!rf || !rf.repro_resolved) return;
+  document.getElementById("fidelity-card").hidden = false;
+  document.getElementById("fidelity-hint").innerHTML =
+    `${int(rf.repro_resolved)} packs resolved on a test that fails on dev and passes with the fix. That proves <i>a</i> test, not that it tests the finding (#251). Informational only: it changes no pack or gate. ` +
+    (rf.status === "measured" ? `${pct(rf.exercises_rate)} of ${int(rf.n)} labelled exercise the bug.`
+      : `Share: insufficient (${int(rf.n || 0)} of ${int(rf.min_sample || 50)} hand labels).`) +
+    ` <a href="/ui/repro-labels">Label them</a>.`;
+  document.querySelector("#fidelity tbody").innerHTML = Object.entries(rf.labels || {}).map(([k, n]) =>
+    `<tr><td>${esc(FIDELITY_LABEL[k] || k)}</td><td class="num">${int(n)}</td></tr>`).join("");
 }
 
 function renderRuntime(ru) {
@@ -342,6 +364,7 @@ async function load() {
       report = await r.json();
       render();
       renderCauses(report.outcome_causes);
+      renderFidelity(report.repro_fidelity);
       renderRuntime(report.runtime_unchecked);
     }
     renderTrend();
