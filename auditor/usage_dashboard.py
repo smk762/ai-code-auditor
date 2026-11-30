@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor.providers import PROVIDERS, free_tier, key_set, provider_of
-from auditor.spend_ledger import budget_month_start, get_ledger
+from auditor.spend_ledger import OUTSIDE_PROVIDERS, budget_month_start, get_ledger
 
 HTML_PATH = Path(__file__).parent / "static" / "usage_dashboard.html"
 TOP_PROCESSES = 12
@@ -55,10 +55,13 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
             days = 14
         r_start = today - timedelta(days=days - 1)
     since = min(r_start, m_start)
-    rows = ledger.rows_since(datetime(since.year, since.month, since.day).timestamp())
+    all_rows = ledger.rows_since(datetime(since.year, since.month, since.day).timestamp())
+    # The month figures, burn and projection are measured against the total cap, which counts
+    # Anthropic spend only; outside providers have their own caps (their panels).
+    rows = [r for r in all_rows if provider_of(r[2]) not in OUTSIDE_PROVIDERS]
 
     month_spent = sum(r[7] for r in rows if datetime.fromtimestamp(r[0]).date() >= m_start)
-    in_range = [r for r in rows if datetime.fromtimestamp(r[0]).date() >= r_start]
+    in_range = [r for r in all_rows if datetime.fromtimestamp(r[0]).date() >= r_start]
 
     # Burn rate from the last 7 days (or since month start if shorter), counting only recurring
     # spend: manual entries (evals) and one-offs (note "baseline:…", e.g. a full-repo Opus sweep)
@@ -138,7 +141,7 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
                     "projected": round(running, 4) if dd == today else None})
 
     out = {
-        "providers": providers(rows, m_start, r_start, today),
+        "providers": providers(all_rows, m_start, r_start, today, ledger.provider_caps(), caps.get("total")),
         "generated_at": now.isoformat(timespec="seconds"),
         "range": range_key,
         "range_start": r_start.isoformat(),
@@ -173,7 +176,9 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
     return out
 
 
-def providers(rows: list[tuple], m_start: date, r_start: date, today: date) -> list[dict[str, Any]]:
+def providers(rows: list[tuple], m_start: date, r_start: date, today: date,
+              provider_caps: dict[str, float | None] | None = None,
+              total_cap: float | None = None) -> list[dict[str, Any]]:
     """One entry per cloud provider whose key is set or that has spend this budget month, in
     ``PROVIDERS`` order. A provider with neither is left out, so its panel stays hidden."""
     def blank() -> dict[str, Any]:
@@ -212,6 +217,8 @@ def providers(rows: list[tuple], m_start: date, r_start: date, today: date) -> l
                   "models": {}, "lanes": {}}
         out.append({
             "id": p.id, "label": p.label, "key_env": p.key_env, "key_set": key_set(p.id),
+            # Anthropic spends against the total cap; every other provider against its own.
+            "cap": total_cap if p.id == "anthropic" else (provider_caps or {}).get(p.id),
             "free_tier": free_tier(p.id),
             "month": {**s["month"], "cost": round(s["month"]["cost"], 4)},
             "range": {**s["range"], "cost": round(s["range"]["cost"], 4)},

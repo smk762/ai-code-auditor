@@ -49,7 +49,7 @@ here and in code. Don't add a rule to remember.
 | Keep calling a local LLM backend after it failed 5 times in a row (each unit paying its timeout), or retry a 4xx | `test_llm_client::test_dead_backend_trips_the_breaker_for_every_client`, `::test_only_transient_errors_are_retried`. `AI_AUDIT_LLM_BREAKER_FAILURES` / `_COOLDOWN_S` (5, 600s) |
 | Take a GPU lease for a cloud LLM provider, let a broker that's down or answers 4xx block or fail a run, count a refused or timed-out lease as an LLM-backend failure, or call a broker-supplied node URL that is a cloud metadata address | `test_gpu_lease::test_a_cloud_provider_never_leases`, `::test_unreachable_broker_fails_open_to_the_configured_endpoint`, `::test_broker_4xx_fails_open_and_is_logged`, `::test_a_refused_lease_skips_the_model_without_tripping_the_breaker`, `::test_unsafe_node_urls_are_refused_and_the_lease_released` |
 | A wiki build crashing, and publishing nothing, when Anthropic refuses it for the workspace usage limit (it stops like the lane budget) | `test_wiki_usage_limit::test_a_usage_limited_stage_stops_the_build_instead_of_crashing`, `::test_a_usage_limited_sync_request_stops_the_stage` |
-| Spend past a lane budget, or a conductor call that isn't recorded (cloud models; local ones are free. **UNENFORCED** for OpenAI and xAI in the scan path, `llm_client.py`) | `test_spend_ledger::test_lane_and_total_caps`, `::test_batch_prefetch_trims_to_budget`; `test_llm_batch4::test_a_spent_lane_refuses_every_cloud_model`, `::test_a_spent_lane_skips_cloud_fallbacks_and_runs_a_local_one`, `::test_every_litellm_call_is_recorded` |
+| Spend past a lane budget, or a conductor call that isn't recorded (cloud models; local ones are free. **UNENFORCED** for OpenAI and xAI in the scan path, `llm_client.py`) | `test_spend_ledger::test_lane_and_total_caps`, `::test_batch_prefetch_trims_to_budget`, `::test_a_spent_claude_budget_leaves_outside_providers_their_own_caps`; `test_llm_batch4::test_a_spent_lane_refuses_every_cloud_model`, `::test_a_spent_lane_skips_cloud_fallbacks_and_runs_a_local_one`, `::test_every_litellm_call_is_recorded` |
 | Suite-rule findings that disagree with argus-ci's CI (a different catalogue or checker) | `test_suite_rules::test_catalogue_is_read_from_dev_not_the_checkout`; the scanner runs argus-ci's own `check.py` |
 | A patch's tests, installs or checks seeing the host env (API keys, tokens, `DATABASE_URL`, live service URLs such as the RAG ingest URL) | `auditor/proc.py` `child_env` allowlist at every child that runs audited code; `test_validate_child_env` |
 | A container without an init process (git's detached gc leaves zombies that exhaust its pids) | `test_compose_init::test_every_service_runs_under_init` |
@@ -167,7 +167,12 @@ whose key is set (default `gemini/gemini-3.8-flash`) answer the council's questi
 public repos that pass the opsec gate, and records how often it lands on the council's label (`outside` in
 `council_classes.json`). It has no vote. Replies are cached in `reports/_classes/`, calls are paced for free-tier rate
 limits, and a provider in `AI_AUDIT_FREE_TIER_PROVIDERS` is recorded at $0. The usage page shows a collapsible panel per
-provider whose key is set or that spent this month.
+provider whose key is set or that spent this month. Spend caps are per provider: `AI_AUDIT_BUDGET_TOTAL_USD` counts
+Anthropic spend only (it mirrors the Console workspace limit), each outside provider has `AI_AUDIT_BUDGET_<PROVIDER>_USD`
+(default $10), and lane caps count every provider. A lane caps only if it is in `DEFAULT_LANE_CAPS`, so `eval` has none.
+`scripts/overflow_eval.py` measures an outside model as a stand-in for the Claude scan on the same opsec-gated public
+prompts: step one needs no Claude budget (cost, latency, retries, parse rate), `--judge` adds the production Haiku
+baseline and the blind Opus judge from `scripts/model_eval.py`.
 
 **Write-time guard hook** (`auditor/guard_hook.py`, `ai-audit guard-check`). A Claude Code `PostToolUse` hook on
 `Edit|Write|MultiEdit` runs the suite guard rules and every proven class guard's ruff rule (from any repo that proved it)

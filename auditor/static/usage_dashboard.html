@@ -288,7 +288,7 @@ function providerPanels() {
       : `<tr><td colspan="5" class="empty">No calls in this range.</td></tr>`;
     const lanes = Object.keys(p.lanes).map((l) => esc(laneLabel(l))).join(", ") || "none";
     return `<details class="card span-${span} provider" data-provider="${esc(p.id)}"${shut.has(p.id) ? "" : " open"}>
-      <summary><b>${esc(p.label)}</b><span class="meta">${money(p.month.cost)} this month · ${int(p.month.calls)} calls</span> ${badges}</summary>
+      <summary><b>${esc(p.label)}</b><span class="meta">${money(p.month.cost)}${p.cap != null ? ` of ${money(p.cap)} cap` : " · no cap"} this month · ${int(p.month.calls)} calls</span> ${badges}</summary>
       <div class="pstats">
         <div><span class="label">Calls today</span><b>${int(p.today_calls)}</b></div>
         <div><span class="label">Calls in range</span><b>${int(p.range.calls)}</b></div>
