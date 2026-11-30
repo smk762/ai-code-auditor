@@ -26,13 +26,17 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from auditor.agent_pack import (  # noqa: E402
-    AgentCodingPack, load_pack, pack_lock, packs_dir, write_pack,
+from auditor.agent_pack import (
+    AgentCodingPack,
+    load_pack,
+    pack_lock,
+    packs_dir,
+    write_pack,
 )
 
 _TOOL = re.compile(r"\btool=([a-z_+]+)")
 _KIND = re.compile(r"\bevidence=([a-z_]+)")
-_UNVERIFIED = re.compile(r"^validate_patch passed, unverified \([^)]*\): (.*)$", re.S)
+_UNVERIFIED = re.compile(r"^validate_patch passed, unverified \([^)]*\): (.*)$", re.DOTALL)
 BACKFILLED = "from the validate_patch status note (#230)"
 
 
