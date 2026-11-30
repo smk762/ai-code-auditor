@@ -19,6 +19,10 @@ Returns `world_model` (ecosystem + architecture memory + `pack-world-<repo>`), r
 and `discovery`. Lowest-ranked specialists are dropped first; the ecosystem pack is never dropped.
 Optional: `q=<keyword>` boosts matches, `status=open,claimed,in_progress` (default) hides closed packs.
 
+**MCP.** The API also serves this flow as MCP tools at `/mcp` (`packs_bundle`, `pack_set_status`, `validate_patch`,
+`pr_summary`, `search`, `pack_feedback`, …), with the same auth and rules. [docs/mcp.md](docs/mcp.md) says how to
+connect a client.
+
 ### Preferred consuming-agent flow
 
 1. **Bundle** — `GET /audit/packs/bundle?repo=<name>` (or `ai-audit packs --bundle --repo <name>`).
@@ -67,6 +71,18 @@ ai-audit repair --repo argus-cortex --pack-id <id> --mode review                
 curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
   -H "X-API-Token: $AI_AUDIT_API_TOKEN" \
   -d '{"repo":"argus-cortex","patch":"<unified diff>","pack_id":"<id>"}'                 # 4
+```
+
+**Stuck, or the pack is wrong?** Say why before you move on, so the next agent and the person reviewing packs
+see it: `POST /audit/packs/<id>/feedback` (token) with `"category"` (`false_positive`, `cant_reproduce`,
+`blocked_by_env`, `too_big`, `unclear`, `other`), a `"message"` of what you saw and tried (10–2000 chars) and
+`"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
+`GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
+separately.
+
+```bash
+curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_API_TOKEN" \
+  -d '{"category":"cant_reproduce","message":"no input reaches the cited branch: the caller validates it first","agent":"claude-code:claude-opus-5.5"}'
 ```
 
 Give up on a pack with `status: wontfix` (+ `note`). Other repos get this flow via

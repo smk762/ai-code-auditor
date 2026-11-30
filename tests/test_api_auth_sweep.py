@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.routing import APIRoute
+from starlette.routing import Route
 from fastapi.testclient import TestClient
 
 from auditor import audit_api
@@ -15,6 +16,9 @@ from auditor.diff_auditor import git_ref_arg
 # Routes that authenticate another way. Each needs its reason.
 OWN_AUTH = {
     ("POST", "/audit/hooks/github"): "GitHub HMAC signature, else the same token check inline",
+    ("POST", "/mcp"): "each write tool forwards the caller's token to its route's _require_mutating_auth "
+                      "(test_mcp_server::test_a_write_tool_is_refused_without_the_token_and_works_with_it)",
+    ("DELETE", "/mcp"): "a stateless MCP server holds no session to delete; tool calls arrive by POST",
 }
 
 
@@ -26,15 +30,19 @@ def _calls(dependant) -> set:
 
 
 def _non_get_routes():
+    """Every route that takes more than GET, FastAPI's and plain Starlette ones (the /mcp endpoint) alike."""
     for r in audit_api.app.routes:
-        if isinstance(r, APIRoute):
-            for m in sorted(r.methods - {"GET", "HEAD", "OPTIONS"}):
+        if isinstance(r, Route):  # APIRoute is one too
+            for m in sorted((r.methods or set()) - {"GET", "HEAD", "OPTIONS"}):
                 yield m, r
 
 
+def _guarded(r: Route) -> bool:
+    return isinstance(r, APIRoute) and audit_api._require_mutating_auth in _calls(r.dependant)
+
+
 def test_every_non_get_route_requires_the_token() -> None:
-    missing = [f"{m} {r.path}" for m, r in _non_get_routes()
-               if (m, r.path) not in OWN_AUTH and audit_api._require_mutating_auth not in _calls(r.dependant)]
+    missing = [f"{m} {r.path}" for m, r in _non_get_routes() if (m, r.path) not in OWN_AUTH and not _guarded(r)]
     assert missing == []
 
 

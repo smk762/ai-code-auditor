@@ -77,12 +77,19 @@ The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`. The real host/IP is in th
    `GET {base}/audit/pr-summary?packs=<id>,<id>&evidence=<kind>&agent=<tool>:<model>` returns the exact trailer block and
    the table for the PR's "Audit packs" section. A revert then maps to exactly those packs.
 
+**Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
+`POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|too_big|unclear|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
+It never changes the pack's status (release your claim separately); the next agent sees it in the brief.
+
 **Guard tasks:** a `pack-class-<class>` pack eliminates a whole class of finding with one guard
 (a lint rule or a shared helper). When the bundle offers one, prefer it over fixing its children
 one by one; its brief says how to record the guard.
 
 **Search** before crawling: `GET {base}/audit/search?q=<question>&repo={repo}&kind=wiki`
 (wiki sections and packs with links; CLI `ai-audit search "<question>" --repo {repo}`).
+
+**MCP:** if your client has the `ai-audit` MCP server (`{base}/mcp`), its tools (`packs_bundle`, `pack_set_status`,
+`validate_patch`, `pr_summary`, `search`, `pack_feedback`) do these same steps with the same rules.
 
 World-model constraints (ownership, boundaries, scan branch `dev`) win over guesswork.
 Full flow: ai-code-auditor `AGENTS.md`."""
