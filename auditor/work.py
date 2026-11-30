@@ -1,0 +1,326 @@
+"""The work page (``/ui/work``): every pack a repo needs done, of every kind, to select and hand to an agent.
+
+The findings page only lists the findings of one repo-audit run, so packs of other kinds (diff
+reviews, architecture violations, module cycles, extractions, class guards, invariants) and finding
+packs a later run didn't re-report had no hand-off and piled up. This page lists them all for one
+repo, with the progress over time above them.
+
+Two parts, split by cost:
+
+* :func:`work_data` serves the page from the pack index, like the packs board: one JSON read, no
+  pack files, so it costs the same however many packs a repo has accumulated.
+* :func:`refresh` runs inside the nightly trust refresh, which has already loaded every pack with its
+  ``status_history``. It writes ``work_trend.json`` (closures per week by outcome, from the status
+  history, so it goes back to the start) and appends one backlog snapshot per repo per day to
+  ``work_history.jsonl`` (append-only). A pack that was never touched carries no reliable date it
+  was opened (``provenance.detected_at`` moves with every rescan), so the backlog's history is the
+  snapshots, from the first night this ran, not a reconstruction.
+
+Nothing here changes a pack, its status or a gate.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from collections import Counter, defaultdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from auditor.fsutil import atomic_write_text
+
+logger = logging.getLogger(__name__)
+
+TREND_NAME = "work_trend.json"
+HISTORY_NAME = "work_history.jsonl"
+TREND_WEEKS = 26
+SNAPSHOT_DAYS = 180
+
+# Context, not work: the world model is what every bundle opens with.
+NOT_WORK = frozenset({"world_model"})
+KIND_LABEL = {
+    "nightly": "Finding", "finding": "Finding", "diff_audit": "Diff review", "architecture": "Architecture",
+    "module_cycle": "Module cycle", "private_import": "Private import", "extraction": "Extraction",
+    "class_guard": "Class guard", "invariants": "Invariant",
+}
+# Status → the group the page counts it in. Unknown statuses count as open work.
+GROUP = {"open": "todo", "claimed": "in_flight", "in_progress": "in_flight", "unverified": "unverified",
+         "resolved": "resolved", "wontfix": "wontfix", "obsolete": "obsolete"}
+SNAPSHOT_GROUPS = ("todo", "in_flight", "unverified")
+OUTCOMES = ("resolved", "wontfix", "obsolete")
+_SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+
+
+def kind_label(kind: str) -> str:
+    return KIND_LABEL.get(kind, kind.replace("_", " ").capitalize() if kind else "Other")
+
+
+def is_work(entry_kind: str) -> bool:
+    return entry_kind not in NOT_WORK
+
+
+def _ts(v: Any) -> datetime | None:
+    if not v:
+        return None
+    try:
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=UTC)
+
+
+def _week(d: datetime) -> str:
+    """The Monday that starts *d*'s ISO week."""
+    return (d - timedelta(days=d.weekday())).date().isoformat()
+
+
+def _index_entries(out: Path) -> list[dict[str, Any]]:
+    """The pack index's entries. Read here, not through the UI modules: the trust refresh imports this module,
+    and the UI modules import the trust metrics (test_own_structure)."""
+    try:
+        data = json.loads((out / "agent_packs" / "INDEX.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return list(data.get("packs") or []) if isinstance(data, dict) else []
+
+
+def _rel(repo: str, path: str) -> str:
+    """Repo-relative path: stored paths are absolute on the audit host (the same rule as the findings page)."""
+    marker = f"/{repo}/"
+    return path.split(marker, 1)[1] if marker in path else path
+
+
+# ── nightly: closures per week and backlog snapshots ─────────────────────────
+
+def closures(packs: list[Any], now: datetime, weeks: int = TREND_WEEKS) -> dict[str, list[dict[str, Any]]]:
+    """Repo → one row per week (oldest first, the last *weeks* weeks): how many packs moved into each
+    closed outcome. A pack that moves into the same outcome twice in a row counts once; one reopened and
+    closed again counts each time it closed."""
+    start = _week(now - timedelta(weeks=weeks - 1))
+    span = [_week(now - timedelta(weeks=i)) for i in range(weeks - 1, -1, -1)]
+    by_repo: dict[str, dict[str, Counter]] = defaultdict(lambda: defaultdict(Counter))
+    for p in packs:
+        if not p.repo or not is_work(p.kind):
+            continue
+        prev = None
+        for h in p.history:
+            st = h.get("status")
+            if st is None:
+                continue
+            if st in OUTCOMES and st != prev:
+                at = _ts(h.get("at"))
+                if at and _week(at) >= start:
+                    by_repo[p.repo][_week(at)][st] += 1
+            prev = st
+    return {repo: [{"week": w, **{o: wk[w][o] for o in OUTCOMES}} for w in span]
+            for repo, wk in sorted(by_repo.items())}
+
+
+def snapshot(packs: list[Any]) -> dict[str, dict[str, int]]:
+    """Repo → how many packs sit in each open group right now."""
+    out: dict[str, Counter] = defaultdict(Counter)
+    for p in packs:
+        if p.repo and is_work(p.kind):
+            g = GROUP.get(p.status, "todo")
+            if g in SNAPSHOT_GROUPS:
+                out[p.repo][g] += 1
+    return {repo: {g: c[g] for g in SNAPSHOT_GROUPS} for repo, c in sorted(out.items())}
+
+
+def _read_history(path: Path) -> list[dict[str, Any]]:
+    rows = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("date") and row.get("repo"):
+            rows.append(row)
+    return rows
+
+
+def refresh(output_dir: str | Path, packs: list[Any], *, now: datetime | None = None) -> dict[str, Any]:
+    """Append today's backlog snapshot (once per repo per day) and rewrite ``work_trend.json``."""
+    out = Path(output_dir)
+    now = now or datetime.now(UTC)
+    today = now.date().isoformat()
+    hist_path = out / HISTORY_NAME
+    rows = _read_history(hist_path)
+    have = {(r["date"], r["repo"]) for r in rows}
+    snap = snapshot(packs)
+    # Repos that had open work before and have none now get a zero row, so their line reaches the floor.
+    known = {r["repo"] for r in rows}
+    new = [{"date": today, "repo": repo, **snap.get(repo, dict.fromkeys(SNAPSHOT_GROUPS, 0))}
+           for repo in sorted(set(snap) | known) if (today, repo) not in have]
+    if new:
+        with hist_path.open("a", encoding="utf-8") as fh:  # append-only: a line is never rewritten
+            for r in new:
+                fh.write(json.dumps(r) + "\n")
+        rows += new
+    since = (now - timedelta(days=SNAPSHOT_DAYS)).date().isoformat()
+    snaps: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in sorted(rows, key=lambda r: r["date"]):
+        if r["date"] >= since:
+            snaps[r["repo"]].append({"date": r["date"], **{g: int(r.get(g) or 0) for g in SNAPSHOT_GROUPS}})
+    weekly = closures(packs, now)
+    trend = {"generated_at": now.isoformat(), "weeks": TREND_WEEKS,
+             "repos": {repo: {"closed": weekly.get(repo, []), "backlog": snaps.get(repo, [])}
+                       for repo in sorted(set(weekly) | set(snaps))}}
+    atomic_write_text(out / TREND_NAME, json.dumps(trend, indent=1))
+    return trend
+
+
+def refresh_quietly(output_dir: str | Path, packs: list[Any], **kw: Any) -> None:
+    """:func:`refresh`, for the trust refresh: the work page's trend failing never fails the trust report."""
+    try:
+        refresh(output_dir, packs, **kw)
+    except Exception:  # noqa: BLE001 — the trend is a page's chart; the trust report it rides with must still be written
+        logger.exception("work trend refresh failed")
+
+
+# ── the page's data ──────────────────────────────────────────────────────────
+
+def _load_trend(out: Path) -> dict[str, Any]:
+    try:
+        data = json.loads((out / TREND_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+MAX_HANDOFF = 25
+# What closes a pack of each kind, said once per kind present in a hand-off. The brief says it again in full.
+KIND_NOTES = {
+    "extraction": "Extraction packs take several PRs: a passing validate_patch moves one to in_progress, and the "
+                  "nightly sync resolves it once no copy is left on dev.",
+    "module_cycle": "Module-cycle packs resolve only when the structure scan finds no cycle on the patched tree and the "
+                    "tests ran; follow the approved note on what to move.",
+    "private_import": "Private-import packs resolve only when the structure scan no longer finds the import on the "
+                      "patched tree and the tests ran.",
+    "architecture": "Architecture packs are policy violations from the ecosystem run: fix the call or import the "
+                    "brief names; the next ecosystem run closes the pack once it no longer reports it.",
+    "class_guard": "Class-guard packs ask for one guard (a check) for a whole finding class; its child packs close as "
+                   "the proven guard's rule stops firing on them.",
+    "invariants": "Invariant packs ask you to verify or record an ownership or contract fact; the brief says how.",
+    "diff_audit": "Diff-review packs come from a review of one change; check the finding still applies on dev first.",
+}
+
+
+def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str) -> dict[str, Any]:
+    """The agent instructions for working the packs *ids* in *repo*: the text the work page copies, and what
+    an agent or an autonomous loop reads from ``GET /audit/work/handoff`` without the page.
+
+    Only work packs of *repo* that are open or unverified are handed over; anything else is listed in
+    ``skipped`` with why. Reads the pack index, not the pack files."""
+    wanted = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))[:MAX_HANDOFF]
+    by_id = {e.get("id"): e for e in _index_entries(Path(output_dir))}
+    packs, skipped = [], []
+    for pid in wanted:
+        e = by_id.get(pid)
+        if e is None:
+            skipped.append({"id": pid, "why": "no such pack"})
+        elif e.get("repo") != repo:
+            skipped.append({"id": pid, "why": f"belongs to {e.get('repo')}, not {repo}"})
+        elif not is_work(str(e.get("kind") or "")):
+            skipped.append({"id": pid, "why": "context for agents, not work"})
+        elif str(e.get("status") or "open") not in ("open", "unverified"):
+            skipped.append({"id": pid, "why": f"status is {e.get('status')}: only open or unverified packs are handed over"})
+        else:
+            packs.append(e)
+    packs.sort(key=lambda e: (_SEV_RANK.get(str(e.get("severity") or "").upper(), 5), -float(e.get("score") or 0)))
+    base = base_url.rstrip("/")
+    auth = '-H "X-API-Token: $AI_AUDIT_API_TOKEN"'
+    kinds = list(dict.fromkeys(str(e.get("kind") or "") for e in packs))
+    n = len(packs)
+    lines = [
+        f"Work {'this pack' if n == 1 else f'these {n} packs'} from the ai-code-auditor in {repo}. "
+        f"{'It has' if n == 1 else 'Each has'} a brief with the code, what to change and what proves it done.",
+        "",
+        f"Audit API: {base}. Status changes, feedback and validate_patch need {auth}. The token is in your "
+        "environment (Claude Code sets it from ~/.claude/settings.json); if it is empty or you get a 401, ask the "
+        "user for it. Don't search .env files for it. If this API is connected as the ai-audit MCP server, its "
+        "tools (pack_brief, pack_set_status, validate_patch, pack_feedback, pr_summary) do the same as the curl "
+        "commands below.",
+        f"Work on a branch cut from origin/dev of {repo}.",
+        "",
+        "For each pack:",
+        f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
+        f"2. Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
+        "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
+        "3. Check it against the current code. If it is wrong, already fixed or blocked, say why with "
+        f"POST {base}/audit/packs/<id>/feedback, then set status \"wontfix\" (wrong) or back to \"open\" "
+        "(blocked) with a note, and move on.",
+        "4. Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all.",
+        f"5. Validate: POST {base}/audit/validate_patch "
+        "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. A pass with evidence "
+        "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: wait Retry-After "
+        "seconds and resend.",
+        f"6. Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
+        "(the evidence kind validate_patch reported).",
+    ]
+    notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
+    if notes:
+        lines += ["", "By kind:", *[f"- {t}" for t in notes]]
+    lines += ["", "Packs, most severe first:"]
+    for e in packs:
+        # repo-relative: the agent works in its own checkout, and a host path names this machine's layout
+        path = _rel(repo, str(e.get("file_path") or "")) if e.get("file_path") else ""
+        loc = f" · {path}{':' + str(e['line']) if e.get('line') else ''}" if path else ""
+        lines.append(f"- {e.get('id')} · {kind_label(str(e.get('kind') or ''))} · "
+                     f"{str(e.get('severity') or '').upper() or 'n/a'}{loc} — {e.get('title') or ''}")
+    if not packs:
+        lines = [f"Nothing to hand over in {repo}: none of the selected packs is open or unverified."]
+    query = f"repo={repo}&ids={','.join(str(e.get('id')) for e in packs)}"
+    return {"repo": repo, "ids": [e.get("id") for e in packs], "skipped": skipped, "prompt": "\n".join(lines),
+            "url": f"{base}/audit/work/handoff?{query}",
+            # what the page copies: one line pointing at this route, so the text an agent works from comes
+            # from the API, the same path a loop without the page would use
+            "instruction": (f"Fetch your instructions from the ai-code-auditor and follow them: "
+                            f"curl -s '{base}/audit/work/handoff?{query}&format=text'") if packs else ""}
+
+
+def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
+    """Every work pack in *repo* (all statuses: the page filters), its counts, and its trend.
+
+    Without *repo*, only the repo list with each repo's open-work counts, for the picker."""
+    out = Path(output_dir)
+    entries = [e for e in _index_entries(out) if e.get("repo") and is_work(str(e.get("kind") or ""))]
+    per_repo: dict[str, Counter] = defaultdict(Counter)
+    for e in entries:
+        per_repo[e["repo"]][GROUP.get(str(e.get("status") or "open"), "todo")] += 1
+    repos = [{"repo": r, "todo": c["todo"], "in_flight": c["in_flight"], "unverified": c["unverified"]}
+             for r, c in sorted(per_repo.items())]
+    trend = _load_trend(out)
+    res: dict[str, Any] = {"repos": repos, "repo": repo, "trend_at": trend.get("generated_at")}
+    if not repo:
+        return res
+    items = []
+    for e in entries:
+        if e["repo"] != repo:
+            continue
+        kind, status = str(e.get("kind") or ""), str(e.get("status") or "open")
+        items.append({
+            "id": e.get("id"), "title": e.get("title") or e.get("id"), "kind": kind, "kind_label": kind_label(kind),
+            "severity": str(e.get("severity") or "").upper(), "score": e.get("score"), "status": status,
+            "group": GROUP.get(status, "todo"), "status_updated_at": e.get("status_updated_at"),
+            "path": _rel(repo, str(e.get("file_path") or "")) if e.get("file_path") else "",
+            "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
+            "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",
+        })
+    items.sort(key=lambda i: (_SEV_RANK.get(i["severity"], 5), -float(i["score"] or 0), i["id"] or ""))
+    by_kind: dict[str, Counter] = defaultdict(Counter)
+    for i in items:
+        by_kind[i["kind_label"]][i["group"]] += 1
+    t = (trend.get("repos") or {}).get(repo) or {}
+    res.update({
+        "items": items,
+        "counts": dict(Counter(i["group"] for i in items)),
+        "by_kind": {k: dict(v) for k, v in sorted(by_kind.items())},
+        "closed": t.get("closed") or [],
+        "backlog": t.get("backlog") or [],
+    })
+    return res

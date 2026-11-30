@@ -553,3 +553,41 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
   :where(.page-wiki-page) .wiki { grid-template-columns: 1fr; }
   :where(.page-wiki-page) .wiki aside { position: static; }
 }
+/* ── work.html (body.page-work) ── */
+:where(.page-work) .filter-bar .toolbar { margin-bottom: 8px; }
+:where(.page-work) .toolbar input[type="search"] { min-width: 200px; flex: 1; }
+:where(.page-work) .filters.show { margin-left: 0; justify-content: flex-start; }
+:where(.page-work) .filters.show .n { font-variant-numeric: tabular-nums; opacity: .75; margin-left: 2px; }
+:where(.page-work) .hint.flush { margin: 0; }
+:where(.page-work) .handoff { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 10px; }
+:where(.page-work) .flash { font-size: 12px; }
+:where(.page-work) #prompt-box[hidden] { display: none; }
+:where(.page-work) #prompt-box textarea { width: 100%; box-sizing: border-box; font: 12px/1.45 var(--font-mono, ui-monospace, monospace); background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--grid); border-radius: 6px; padding: 8px; }
+:where(.page-work) #prompt-box #prompt { min-height: 240px; margin-top: 6px; }
+:where(.page-work) #prompt-box details { margin: 6px 0 12px; }
+:where(.page-work) #prompt-box summary, :where(.page-work) details.tbl summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; margin-top: 6px; }
+:where(.page-work) #handoff-link { word-break: break-all; }
+:where(.page-work) details.group { margin-top: 12px; }
+:where(.page-work) details.group > summary { display: flex; align-items: baseline; gap: 10px; cursor: pointer; list-style: revert; }
+:where(.page-work) details.group h3 { font-size: 13px; margin: 0; display: inline; }
+:where(.page-work) th.pick, :where(.page-work) td.pick { width: 28px; padding-right: 0; }
+:where(.page-work) td.title a { font-weight: 500; }
+:where(.page-work) td.title .mono { font-size: 11px; margin-top: 2px; }
+:where(.page-work) td.loc { max-width: 280px; overflow-wrap: anywhere; }
+:where(.page-work) .legend i { width: 10px; height: 10px; border-radius: 2px; }
+:where(.page-work) .chart { position: relative; }
+:where(.page-work) .chart svg { display: block; width: 100%; overflow: visible; }
+:where(.page-work) .chart .hit { fill: transparent; }
+:where(.page-work) .chart .col:hover .hit { fill: var(--surface-2); }
+:where(.page-work) .chart text { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+:where(.page-work) .chart text.lbl { fill: var(--text-secondary); font-weight: 600; }
+:where(.page-work) .chart line.grid { stroke: var(--grid); }
+:where(.page-work) .chart line.base { stroke: var(--text-muted); }
+:where(.page-work) .chart line.cross { stroke: var(--text-muted); stroke-dasharray: 3 3; }
+:where(.page-work) .chart path.line { fill: none; stroke: var(--series-7); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+:where(.page-work) .chart circle.end { fill: var(--series-7); stroke: var(--surface-1); stroke-width: 2; }
+:where(.page-work) .chart .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.12); white-space: nowrap; z-index: 2; }
+:where(.page-work) .chart .tip table { border-collapse: collapse; width: auto; }
+:where(.page-work) .chart .tip td { padding: 1px 4px; border: 0; }
+:where(.page-work) .chart .tip td.n { text-align: right; }
+:where(.page-work) .chart .tip i.sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
