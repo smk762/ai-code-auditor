@@ -27,6 +27,15 @@
     </div>
   </section>
 
+  <section class="grid" id="changes-card" hidden>
+    <div class="card span-12">
+      <h2>Harness changes</h2>
+      <p class="hint">Each change to a prompt, guard, seed, evidence rule or autonomy setting, the metric that judges it, and what it did (<span class="mono">ai-audit harness-change</span>, #223). A gate metric is observed nightly once its judge date passes. Below the gate's minimum sample, on either side, the verdict is <b>insufficient</b>, never a confirmation.</p>
+      <div class="exit" id="changes-counts"></div>
+      <div class="table-wrap"><table id="changes"><thead><tr><th>Change</th><th>Metric</th><th>Expected</th><th class="num">Before</th><th class="num">After</th><th>Verdict</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
   <section class="grid">
     <div class="card span-12">
       <h2>Over time</h2>
@@ -259,9 +268,29 @@ function renderGates(ev) {
     <td><a href="https://github.com/smk762/ai-code-auditor/issues/${int(g.issue)}">${esc(g.component)} #${int(g.issue)}</a></td></tr>`).join("");
 }
 
+function renderChanges(rep) {
+  if (!rep.changes.length) return;
+  document.getElementById("changes-card").hidden = false;
+  const label = { waiting: "waiting", as_expected: "as expected", no_change: "no change", contrary: "contrary",
+                  insufficient: "needs data" };
+  const cls = { as_expected: "pass", contrary: "fail", insufficient: "insufficient", no_change: "pending", waiting: "pending" };
+  document.getElementById("changes-counts").innerHTML = Object.entries(rep.counts).filter(([, n]) => n)
+    .map(([k, n]) => `<span>${int(n)} ${esc(label[k] || k)}</span>`).join("");
+  const val = (r) => !r || r.value == null ? "—" : `${r.value <= 1 ? pct(r.value) : esc(r.value)}` +
+    (r.n == null ? "" : ` <span class="muted">n=${int(r.n)}</span>`);
+  document.querySelector("#changes tbody").innerHTML = rep.changes.map((c) => `<tr>
+    <td>${esc(c.change)}<div class="muted mono">${esc(c.id)} · ${esc(c.component)}${c.problem ? ` · ${esc(c.problem)}` : ""}</div>
+      <div class="muted">${esc(c.rationale)}</div></td>
+    <td class="mono">${esc(c.metric)}</td><td>${esc(c.expect)} <span class="muted">(${c.better === "down" ? "lower" : "higher"} is better)</span></td>
+    <td class="num">${val(c.before)}</td><td class="num">${val(c.latest && c.latest.after)}</td>
+    <td><span class="gate ${cls[c.state] || "pending"}">${esc(label[c.state] || c.state)}</span>` +
+    `${c.state === "waiting" ? ` <span class="muted">after ${esc(String(c.judge_after).slice(0, 10))}</span>` : ""}</td></tr>`).join("");
+}
+
 async function load() {
   const sub = document.getElementById("sub");
   fetch("/audit/trust/eval.json").then((r) => r.ok ? r.json() : null).then((ev) => { if (ev) renderGates(ev); }).catch(() => {});
+  fetch("/audit/trust/harness-changes.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderChanges(rep); }).catch(() => {});
   try {
     const [r, h] = await Promise.all([fetch("/audit/trust.json"), UI.getJSON("/audit/trust.json?history=1")]);
     history = h.history || [];

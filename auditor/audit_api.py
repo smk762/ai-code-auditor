@@ -1409,6 +1409,14 @@ def get_trust_eval_json() -> JSONResponse:
     return JSONResponse(json.loads(path.read_text()))
 
 
+@app.get("/audit/trust/harness-changes.json")
+def get_harness_changes_json() -> JSONResponse:
+    """Harness change log (#223): each change, the metric that judges it, and its latest verdict."""
+    from auditor.harness_changes import report
+
+    return JSONResponse(report(_output_dir()))
+
+
 @app.post("/audit/trust/refresh", dependencies=[Depends(_require_mutating_auth)])
 def post_trust_refresh(github: bool = False) -> JSONResponse:
     """Recompute trust metrics now (``?github=1`` also re-lists agent PRs); appends to the history."""

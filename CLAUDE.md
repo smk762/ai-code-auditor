@@ -32,6 +32,7 @@ here and in code. Don't add a rule to remember.
 | An unverified or waived pack's cause (#165) changing its status, the trust headline or a gate | `test_outcome_causes::test_causes_change_no_status_headline_or_gate` |
 | Revalidation demoting a pack, or touching one not resolved on a waiver or unverified | `test_evidence::test_revalidate_never_demotes`, `::test_revalidate_leaves_a_proven_resolution_alone`, `::test_revalidate_does_nothing_with_the_bar_off` |
 | Two agents holding the same pack, or a pack writer overwriting another's change | `test_pack_write_integrity::test_concurrent_claims_have_exactly_one_winner`, `::test_a_second_claim_gets_409_unless_forced`. Writers that load, check and write a pack hold `pack_lock` for the whole step |
+| Rewrite a line of `harness_changes.jsonl`, or read a harness change's observation below either side's minimum sample as anything but `insufficient` (#223) | `test_harness_changes::test_the_log_is_append_only`, `::test_a_thin_sample_is_never_a_confirmation` |
 | A rescan dropping or rewriting a pack's `validate_patch` evidence (#230), or the evidence backfill guessing what the status note doesn't say or moving a pack | `test_rescan_keeps_evidence::test_a_rescan_keeps_the_evidence_exactly`, `::test_backfill_guesses_nothing`, `::test_backfill_is_a_dry_run_until_applied_and_never_moves_a_pack` |
 | A pack's kept `validate_patch` attempts (#225) changing its status or evidence, being read by anything that resolves or closes packs, or growing its brief with the number of attempts | `test_pack_attempts::test_recording_keeps_the_last_attempts_and_moves_nothing`, `::test_nothing_that_resolves_or_closes_packs_reads_attempts`, `::test_brief_shows_the_newest_few_and_costs_the_same_however_many` |
 | Record a class guard by a sha prefix (a mistyped one waits as `pending` forever, like an unsynced mirror) | `test_class_packs::test_record_guard_validates` |
@@ -137,7 +138,7 @@ with headline metrics not worse over 4 weekly snapshots. `trust.json`'s `outcome
 planted bugs in real mirrors, and `auditor/guard_seeded.py` plants each guarded class's seeds (`config/guard_seeds.yaml`)
 in a scratch export to measure every proven class guard's recall (`guards.seeded_recall`); both refresh weekly inside
 the gates step. Never tune a seed to make a guard pass: a miss is a finding about the guard. The same goes for a seed's variants (#155). These run nightly after the repo audit, in this order: pack GC, pack classes, class
-packs, test-env readiness, the structure scan, revalidation, trust metrics, gates. The evidence gates judge the last 14 days of resolutions
+packs, test-env readiness, the structure scan, revalidation, trust metrics, autonomy, gates, harness-change observations. The evidence gates judge the last 14 days of resolutions
 (`GATE_WINDOW_DAYS`).
 
 **Autonomy** (#61, `auditor/autonomy.py`, `config/autonomy.yaml`). The conductor asks `autonomy.decide` before each
@@ -151,6 +152,13 @@ own commits. A breach of any threshold demotes it, never below the floor;
 promotion needs the full window clean, every pack resolved with evidence (no lint-only, no waiver), and 30 days at its
 level. Auth, secrets, migrations and data deletion never go above `draft_pr`. `reports/autonomy_history.jsonl` is
 append-only: it is the record a promotion rests on.
+
+**Harness change log** (#223, `auditor/harness_changes.py`, `ai-audit harness-change`). Record every change to a prompt, guard,
+seed, evidence rule or autonomy setting with `harness-change add`: why, the metric that judges it (a gate id, or
+`manual:<name>` for an offline eval such as the scan prompt's model eval), and whether it should get `better` or
+`hold`. A gate metric is observed nightly once its judge date passes (the gate window by default); a manual one with
+`harness-change observe --value --n --min-n`. Below the minimum sample on either side the verdict is `insufficient`.
+`reports/harness_changes.jsonl` is append-only. Shown on `/ui/trust`.
 
 **Finding classes** (#53, `auditor/finding_class.py`, `config/finding_classes.yaml`). The gold set quotes real
 findings, so it lives outside the repo in `~/.config/ai-code-auditor/eval/` (`AI_AUDIT_EVAL_DIR`), and tests point that

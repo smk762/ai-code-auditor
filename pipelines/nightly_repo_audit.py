@@ -189,6 +189,10 @@ def run() -> None:
     from auditor.trust_eval import evaluate_quietly
 
     logger.info("trust eval: %s", evaluate_quietly(cfg.output_dir))
+    # Then the harness change log (#223): observe each change whose judge date has passed, on those gates.
+    from auditor.harness_changes import observe_quietly as observe_harness_changes
+
+    logger.info("harness changes: %s", observe_harness_changes(cfg.output_dir))
 
 
 if __name__ == "__main__":
