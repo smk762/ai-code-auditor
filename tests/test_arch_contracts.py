@@ -51,6 +51,22 @@ def test_the_checked_in_rules_load() -> None:
      "can match nothing"),
     ({"rules": [_rule(forbid=[{"from_roles": ["ui"], "to_roles": ["worker"]}], exclude_paths="tests/*")],
       "service_roles": ROLES}, "exclude_paths"),
+    # an exemption names a pair the rule forbids, part of the repo, and why
+    ({"rules": [_rule(forbid=[{"from_roles": ["ui"], "to_roles": ["worker"]}],
+                      exempt=[{"from": "argus-lightbox", "to": "argus-lens", "paths": ["bake/*"]}])],
+      "service_roles": ROLES}, "needs a reason"),
+    ({"rules": [_rule(forbid=[{"from_roles": ["ui"], "to_roles": ["worker"]}],
+                      exempt=[{"from": "argus-lightbox", "to": "argus-lens", "reason": "r"}])],
+      "service_roles": ROLES}, "paths must be a non-empty list"),
+    ({"rules": [_rule(forbid=[{"from_roles": ["ui"], "to_roles": ["worker"]}],
+                      exempt=[{"from": "argus-lightbox", "to": "argus-lens", "paths": ["*"], "reason": "r"}])],
+      "service_roles": ROLES}, "not all of it"),
+    ({"rules": [_rule(forbid=[{"from_roles": ["ui"], "to_roles": ["worker"]}],
+                      exempt=[{"from": "argus-ghost", "to": "argus-lens", "paths": ["bake/*"], "reason": "r"}])],
+      "service_roles": ROLES}, "unknown repo 'argus-ghost'"),
+    ({"rules": [_rule(forbid=[{"from_roles": ["ui"], "to_roles": ["worker"]}],
+                      exempt=[{"from": "argus-lens", "to": "argus-lightbox", "paths": ["bake/*"], "reason": "r"}])],
+      "service_roles": ROLES}, "waives nothing"),
     ({"rules": [_rule(required_imports=["x"], applies_to=["argus-ghost"])], "service_roles": ROLES},
      "unknown repo 'argus-ghost'"),
     ({"rules": [], "service_roles": ROLES,
@@ -171,3 +187,28 @@ def test_excluded_sites_alone_raise_nothing() -> None:
     rule = _rule(forbid=[{"from_roles": ["ui"], "to_roles": ["worker"]}], exclude_paths=["tests/*"])
     deps = {("argus-lightbox", "argus-lens"): [ImportSite("tests/test_a.py", 3, "argus_lens")]}
     assert arch_contracts.evaluate_rule(rule, ROLES, deps) == []
+
+
+def test_an_exemption_waives_only_its_pair_in_its_paths() -> None:
+    rule = _rule(forbid=[{"from_roles": ["ui"], "to_roles": ["worker"]}],
+                 exempt=[{"from": "argus-lightbox", "to": "argus-lens", "paths": ["bake/*"], "reason": "r"}])
+    roles = [*ROLES, {"name": "argus-cull", "role": "ui"}]
+    bake = ImportSite("bake/src/lightbox_bake/explain.py", 32, "argus_lens.assembly.composer")
+    web = ImportSite("src/argus_lightbox/view.py", 1, "argus_lens")
+    assert arch_contracts.evaluate_rule(rule, roles, {("argus-lightbox", "argus-lens"): [bake]}) == []
+    # the same import outside the exempt paths still fires, and only that site is cited
+    [v] = arch_contracts.evaluate_rule(rule, roles, {("argus-lightbox", "argus-lens"): [bake, web]})
+    assert "src/argus_lightbox/view.py:1" in v.evidence and "bake/" not in v.evidence
+    # another UI importing lens from its own bake/ isn't covered
+    [other] = arch_contracts.evaluate_rule(rule, roles, {("argus-cull", "argus-lens"): [bake]})
+    assert other.violating_path == "argus-cull -> argus-lens"
+
+
+def test_the_checked_in_lightbox_bake_exemption_still_leaves_the_rule_firing() -> None:
+    [rule] = [r for r in RULES["rules"] if r["name"] == "service_boundary"]
+    roles = RULES["service_roles"]
+    bake = [ImportSite("bake/src/lightbox_bake/explain.py", 32, "argus_lens.assembly.composer"),
+            ImportSite("bake/src/lightbox_bake/index.py", 42, "argus_lens.connectors.xmp")]
+    assert arch_contracts.evaluate_rule(rule, roles, {("argus-lightbox", "argus-lens"): bake}) == []
+    web = ImportSite("web/server.py", 1, "argus_lens")
+    assert len(arch_contracts.evaluate_rule(rule, roles, {("argus-lightbox", "argus-lens"): [web]})) == 1

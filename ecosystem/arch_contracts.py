@@ -8,6 +8,14 @@ A rule in ``config/architecture_rules.yaml`` forbids imports between service rol
         - from_roles: [ui]
           to_roles: [worker]
       exclude_paths: ["tests/*", "*/tests/*", "scripts/*"]
+      exempt:
+        - from: argus-lightbox
+          to: argus-lens
+          paths: ["bake/*"]
+          reason: the offline bake re-runs lens's pure assembly
+
+``exclude_paths`` applies to every repo. ``exempt`` waives one (importer, imported) pair, and only
+in the paths it names, with a reason, so the same import anywhere else still fires.
 
 Roles come from ``service_roles``. A repo depends on another when one of its Python files imports
 the other's top-level package (the repo name with ``-`` as ``_``: ``argus-cortex`` is
@@ -116,9 +124,16 @@ def _excluded(path: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(path, p) for p in patterns)
 
 
+def _exempt_paths(rule: dict[str, Any], src: str, tgt: str) -> list[str]:
+    """The path globs the rule's ``exempt`` entries waive for the (src, tgt) pair."""
+    return [str(p) for e in rule.get("exempt") or [] if isinstance(e, dict)
+            and e.get("from") == src and e.get("to") == tgt for p in e.get("paths") or []]
+
+
 def evaluate_rule(rule: dict[str, Any], service_roles: list[dict[str, Any]],
                   deps: Dependencies) -> list[RuleViolation]:
-    """One violation per forbidden (importer, imported) repo pair with an import outside ``exclude_paths``."""
+    """One violation per forbidden (importer, imported) repo pair with an import outside ``exclude_paths``
+    and the pair's ``exempt`` paths."""
     forbid = rule.get(ROLE_KEY) or []
     if not forbid:
         return []
@@ -134,7 +149,8 @@ def evaluate_rule(rule: dict[str, Any], service_roles: list[dict[str, Any]],
         if not any(src_role in (f.get("from_roles") or []) and tgt_role in (f.get("to_roles") or [])
                    for f in forbid):
             continue
-        kept = sorted((s for s in sites if not _excluded(s.path, exclude)), key=lambda s: (s.path, s.line))
+        skip = exclude + _exempt_paths(rule, src, tgt)
+        kept = sorted((s for s in sites if not _excluded(s.path, skip)), key=lambda s: (s.path, s.line))
         if not kept:
             continue
         shown = "; ".join(str(s) for s in kept[:_MAX_EVIDENCE_SITES])
@@ -260,6 +276,31 @@ def validate(data: dict[str, Any], repos: set[str] | None) -> None:
                     errors.append(f"{where}: no two different repos have these roles, so it can match nothing")
             if "exclude_paths" in rule and _str_list(rule["exclude_paths"]) is None:
                 errors.append(f"{rn}: exclude_paths must be a list of glob patterns")
+            exempt = rule.get("exempt")
+            if exempt is not None and not isinstance(exempt, list):
+                errors.append(f"{rn}: exempt must be a list of {{from, to, paths, reason}}")
+                exempt = []
+            for j, e in enumerate(exempt or []):
+                where = f"{rn} exempt[{j}]"
+                if not isinstance(e, dict):
+                    errors.append(f"{where}: must be a mapping with from, to, paths and reason")
+                    continue
+                for side in ("from", "to"):
+                    if not isinstance(e.get(side), str) or not e[side].strip():
+                        errors.append(f"{where}: {side} must be a repo")
+                    else:
+                        repo_ok(e[side], f"{where} {side}")
+                if _str_list(e.get("paths")) is None:
+                    errors.append(f"{where}: paths must be a non-empty list of glob patterns "
+                                  f"(a waiver for a whole repo pair is a role change, not an exemption)")
+                elif any(p.strip() in ("*", "**", "**/*") for p in e["paths"]):
+                    errors.append(f"{where}: paths must name part of the repo, not all of it")
+                if not isinstance(e.get("reason"), str) or not e["reason"].strip():
+                    errors.append(f"{where}: needs a reason")
+                if isinstance(e.get("from"), str) and isinstance(e.get("to"), str) \
+                        and not _forbids(rule, roles, e["from"], e["to"]):
+                    errors.append(f"{where}: the rule doesn't forbid {e['from']} -> {e['to']}, "
+                                  f"so the exemption waives nothing")
 
     for i, d in enumerate(data.get("domain_ownership") or []):
         if not isinstance(d, dict):
