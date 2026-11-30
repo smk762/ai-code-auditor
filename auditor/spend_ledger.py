@@ -12,6 +12,10 @@ credit renews. Caps (USD, per budget month):
                                    AUDIT_BATCH (nightly Opus batch, default 100),
                                    CONDUCTOR (default 80), WIKI (generated wiki, default 30);
                                    unset/empty = no lane cap
+Providers: the total cap counts Anthropic spend only (it mirrors the Console workspace limit), so a
+spent Claude budget doesn't stop an outside model. Each outside provider (auditor/providers.py:
+gemini, xai, openai) has its own monthly cap, AI_AUDIT_BUDGET_<PROVIDER>_USD (default 10; empty =
+none), and a call names its model to be checked against it. Lane caps count every provider.
 Storage: AI_AUDIT_SPEND_DB (default index/llm_spend.db — shared with the audit-api container).
 """
 from __future__ import annotations
@@ -27,7 +31,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor.providers import free_tier, provider_of
+from auditor.providers import PROVIDERS, free_tier, provider_of
 
 # $ per 1M tokens: (input, output). Cache writes bill at 1.25x input (5-minute TTL) or 2x
 # (1-hour TTL); reads at 0.1x, except the models in CACHE_READ_MULT.
@@ -64,6 +68,10 @@ CACHE_READ_MULT: dict[str, float] = {
     "claude-opus-5-5": 0.05,
     "claude-fable-5-2": 0.025,
 }
+# Providers with their own monthly cap; spend on anything else (Anthropic, manual entries) counts
+# toward the total cap.
+OUTSIDE_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != "anthropic")
+DEFAULT_PROVIDER_CAP = 10.0
 DEFAULT_LANE_CAPS = {"audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0}
 DEFAULT_PATH = "index/llm_spend.db"
 # Providers that run on our own hardware: their calls really are free.
@@ -208,27 +216,57 @@ class SpendLedger:
         with self._lock:
             return float(self._conn.execute(q, args).fetchone()[0])
 
+    def spent_by_provider(self, lane: str | None = None) -> dict[str, float]:
+        """Spend this budget month per outside provider, plus ``total``: everything else, which the
+        total cap counts."""
+        q, args = "SELECT model, COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?", [self._since()]
+        if lane:
+            q += " AND lane = ?"
+            args.append(lane)
+        with self._lock:
+            rows = self._conn.execute(q + " GROUP BY model", args).fetchall()
+        out = {p: 0.0 for p in OUTSIDE_PROVIDERS} | {"total": 0.0}
+        for model, usd in rows:
+            pid = provider_of(model)
+            out[pid if pid in OUTSIDE_PROVIDERS else "total"] += float(usd)
+        return out
+
+    def spent_toward_total(self) -> float:
+        """What the total cap counts: this month's spend on anything but an outside provider."""
+        return self.spent_by_provider()["total"]
+
+    def provider_caps(self) -> dict[str, float | None]:
+        return {p: _cap(f"AI_AUDIT_BUDGET_{p.upper()}_USD", DEFAULT_PROVIDER_CAP) for p in OUTSIDE_PROVIDERS}
+
     def caps(self) -> dict[str, float | None]:
         caps = {"total": _cap("AI_AUDIT_BUDGET_TOTAL_USD", 190.0)}
         for lane, default in DEFAULT_LANE_CAPS.items():
             caps[lane] = _cap(f"AI_AUDIT_BUDGET_{lane.upper()}_USD", default)
         return caps
 
-    def remaining(self, lane: str) -> float:
-        """USD left for this lane: the tighter of its own cap and the overall cap."""
+    def remaining(self, lane: str, model: str | None = None) -> float:
+        """USD left for a call in *lane*: the tighter of the lane's cap and, for an outside
+        provider's *model*, that provider's cap, else the total cap. No model means Anthropic."""
         caps = self.caps()
+        provider = provider_of(model) if model else "anthropic"
         left = []
-        if caps.get("total") is not None:
-            left.append(caps["total"] - self.spent())
+        if provider in OUTSIDE_PROVIDERS:
+            cap = self.provider_caps()[provider]
+            if cap is not None:
+                left.append(cap - self.spent_by_provider()[provider])
+        elif caps.get("total") is not None:
+            left.append(caps["total"] - self.spent_toward_total())
         if caps.get(lane) is not None:
             left.append(caps[lane] - self.spent(lane))
         return min(left) if left else float("inf")
 
-    def check(self, lane: str) -> None:
-        if self.remaining(lane) <= 0:
+    def check(self, lane: str, model: str | None = None) -> None:
+        if self.remaining(lane, model) <= 0:
+            by = self.spent_by_provider()
             raise BudgetExceeded(
-                f"monthly budget reached for lane '{lane}' "
-                f"(lane ${self.spent(lane):.2f}, total ${self.spent():.2f}; caps {self.caps()})"
+                f"monthly budget reached for lane '{lane}'{f' ({model})' if model else ''} "
+                f"(lane ${self.spent(lane):.2f}, total ${by['total']:.2f}; "
+                f"caps {self.caps()}, providers {self.provider_caps()})"
             )
 
     def rows_since(self, ts: float) -> list[tuple]:
@@ -256,7 +294,9 @@ class SpendLedger:
         lanes = sorted({r[0] for r in rows} | set(DEFAULT_LANE_CAPS))
         return {
             "month_start": budget_month_start().isoformat(),
-            "total_spent": round(self.spent(), 4),
+            "total_spent": round(self.spent_toward_total(), 4),
+            "providers": {pid: {"spent": round(v, 4), "cap": self.provider_caps()[pid]}
+                          for pid, v in self.spent_by_provider().items() if pid != "total"},
             "total_cap": caps["total"],
             "lanes": {
                 lane: {"spent": round(self.spent(lane), 4), "cap": caps.get(lane),

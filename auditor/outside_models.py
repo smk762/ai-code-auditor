@@ -33,7 +33,7 @@ import requests
 
 from auditor.providers import BY_ID, api_key, free_tier, provider_of
 from auditor.retry import with_retries
-from auditor.spend_ledger import get_ledger
+from auditor.spend_ledger import cost_usd, get_ledger
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,8 @@ class OutsideClient:
                                        if self._cache_path.is_file() else {})
         self._last = 0.0
         self.sent = self.cached = 0
+        # The latest call: tokens, cost, latency, attempts (1 + retries), cached.
+        self.last: dict[str, Any] = {}
 
     @staticmethod
     def key(system: str, user: str, model: str) -> str:
@@ -145,29 +147,40 @@ class OutsideClient:
         k = self.key(system, user, self.model)
         if k in self._cache:
             self.cached += 1
+            self.last = {"cached": True, "input_tokens": 0, "output_tokens": 0, "cost": 0.0,
+                         "latency_s": 0.0, "attempts": 0}
             return self._cache[k]
         key = api_key(self.provider)
         if not key:
             raise RuntimeError(f"{BY_ID[self.provider].key_env} is not set")
         if not free_tier(self.provider):
-            get_ledger().check(self.lane)
+            get_ledger().check(self.lane, self.model)
         wait = self.pace_s - (time.monotonic() - self._last)
         if self._last and wait > 0:
             time.sleep(wait)
         body = {"model": self.name, "max_tokens": max_tokens, "temperature": 0,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+                "messages": ([{"role": "system", "content": system}] if system else [])
+                + [{"role": "user", "content": user}]}
+
+        attempts = 0
 
         def call() -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
             resp = self._post(ENDPOINTS[self.provider], json=body, timeout=180,
                               headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
             resp.raise_for_status()
             return resp.json()
 
+        t0 = time.monotonic()
         try:
             data = with_retries(call, retries=4, base_delay_s=15.0, retry_if=_transient)
         finally:
             self._last = time.monotonic()
+            self.last = {"cached": False, "latency_s": round(self._last - t0, 2), "attempts": attempts,
+                         "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
         tin, tout = billed_tokens(data.get("usage") or {})
+        self.last.update(input_tokens=tin, output_tokens=tout, cost=cost_usd(self.name, tin, tout))
         try:
             get_ledger().record(self.lane, self.name, tin, tout, note=note)
         except Exception:

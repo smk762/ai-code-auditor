@@ -79,7 +79,7 @@ def completion(
     elif _is_openai_reasoning(chosen):
         temperature = None  # OpenAI reasoning models reject a non-default temperature
     if _is_metered(chosen):
-        get_ledger().check(lane)
+        get_ledger().check(lane, chosen)
     extra: dict[str, Any] = {}
     if temperature is not None:
         extra["temperature"] = temperature
@@ -117,7 +117,7 @@ def completion(
             fb_temperature = None if fb_anthropic or _is_openai_reasoning(fb) else requested_temperature
             if _is_metered(fb):
                 try:
-                    get_ledger().check(lane)
+                    get_ledger().check(lane, fb)
                 except BudgetExceeded as be:
                     # Only this fallback is blocked: a later local one still runs.
                     logger.warning("fallback %s skipped: %s", fb, be)

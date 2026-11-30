@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Overflow eval: could an outside model (Gemini, Grok) stand in for the Claude scan when the
+Claude budget is spent? Measured on public repos only, in two steps.
+
+    python scripts/overflow_eval.py --n 40 --dry-run   # sample + opsec gate, no API calls
+    python scripts/overflow_eval.py --n 40             # outside models review every unit
+    python scripts/overflow_eval.py --judge reports/model_eval/<dir>
+                                                       # Claude baseline + blind Opus judge
+
+Step 1 needs no Claude budget: it records each outside model's real cost, latency, retries and
+parse rate. Step 2 runs the production scan model (claude-haiku-5-5, V2 prompt) on the *same
+prompts* and has the Opus judge from scripts/model_eval.py label every model's findings blind,
+which gives precision and pooled recall.
+
+What an outside model may see is decided as for the label council (auditor/outside_models.py):
+units from repos GitHub reports public, with the production prompt made repo-relative and passed
+through the public wiki's scrubber, then the opsec gate. A unit whose prompt fails the gate is
+skipped, never redacted. All arms, Claude included, get that same public prompt, so they compare
+like for like (it differs from production only in the scrubbed names). Every call is recorded in
+the spend ledger's ``eval`` lane.
+
+Writes reports/model_eval/<timestamp>-overflow/{prompts.json, raw.jsonl, summary.md}, and after
+--judge also judgements.jsonl and judged.md. reports/model_eval/ is gitignored.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import sys
+import threading
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import model_eval as me
+
+from auditor.chunker import extract_code_units
+from auditor.config import ModelProviderConfig, load_ecosystem_config
+from auditor.contracts import CodeUnit
+from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.llm_client import LLMClient, _parse_findings_json
+from auditor.outside_models import OutsideClient, PublicScope, configured_models
+from auditor.repo_resolver import resolve_scan_root
+from auditor.repo_scanner import scan_repo
+from auditor.spend_ledger import get_ledger
+from wiki.pages import ECOSYSTEM_DOC
+from wiki.public import scrubber_for
+
+LANE = "eval"
+BASELINE = me.Arm("claude-haiku-v2", "claude-haiku-5-5", "low")  # the production scan model
+OUT_ROOT = Path(os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports") / "model_eval"
+
+
+def relative(text: str, root: str) -> str:
+    root = root.rstrip("/")
+    return text.replace(root + "/", "").replace(root, ".") if root else text
+
+
+def public_prompts(n: int, seed: int, risky_share: float, scope: PublicScope) -> tuple[dict, Counter, int]:
+    """({uid: {unit, prompt}}, skip reasons, public pool size): n units from public repos whose
+    public prompt passes the gate, weighted toward security-relevant code like model_eval."""
+    raw = ECOSYSTEM_DOC.read_text(encoding="utf-8") if ECOSYSTEM_DOC.is_file() else ""
+    scrub = scrubber_for(scope.denylist, scope.private_names, raw)
+    pool: list[tuple[CodeUnit, str]] = []
+    briefings: dict[str, str] = {}
+    skipped: Counter = Counter()
+    for repo in load_ecosystem_config().repos:
+        if not repo.enabled:
+            continue
+        if scope.visibility(repo.name) != "public":
+            skipped["repo not public"] += 1
+            continue
+        try:
+            root = resolve_scan_root(repo)
+            files = scan_repo(repo)
+        except Exception as exc:  # noqa: BLE001 — one unreadable repo leaves the rest to sample
+            print(f"skip {repo.name}: {exc}", file=sys.stderr)
+            continue
+        briefings[repo.name] = build_repo_briefing(repo.name, root)
+        for f in files:
+            for u in extract_code_units(repo.name, f):
+                if me.TEST_PATH.search(u.file_path) or not 300 <= len(u.raw_text) <= 6000:
+                    continue
+                pool.append((u, str(root)))
+    rng = random.Random(seed)
+    risky = [p for p in pool if me.RISKY.search(p[0].raw_text)]
+    other = [p for p in pool if not me.RISKY.search(p[0].raw_text)]
+    rng.shuffle(risky)
+    rng.shuffle(other)
+    want_risky = round(n * risky_share)
+    picked: dict[str, dict[str, Any]] = {}
+
+    def take(cands: list[tuple[CodeUnit, str]], limit: int) -> None:
+        for unit, root in cands:
+            if len(picked) >= limit:
+                return
+            llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
+                            repo_briefing=briefings[unit.repo])
+            prompt = scrub(relative(llm.build_prompt(unit, repo_path=root), root))
+            why = scope.refusal(unit.repo, prompt)
+            if why:
+                skipped[why] += 1
+                continue
+            picked[unit.id] = {"unit": {**asdict(unit), "file_path": relative(unit.file_path, root)},
+                               "prompt": prompt}
+
+    take(risky, want_risky)
+    take(other, n)
+    take(risky, n)  # top up when there were too few others
+    return picked, skipped, len(pool)
+
+
+def _unit(d: dict[str, Any]) -> CodeUnit:
+    return CodeUnit(**d)
+
+
+def run_outside(out: Path, prompts: dict[str, dict], models: list[str], pace_s: float) -> dict[tuple[str, str], dict]:
+    results: dict[tuple[str, str], dict] = {}
+    lock = threading.Lock()
+
+    def one_model(model: str) -> None:
+        client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
+        for i, (uid, p) in enumerate(prompts.items(), 1):
+            r: dict[str, Any]
+            try:
+                text = client.complete("", p["prompt"], note=f"overflow-eval:{out.name}", max_tokens=8192)
+                parsed = _parse_findings_json(text, _unit(p["unit"]))
+                r = {**client.last, "parse_ok": parsed is not None,
+                     "findings": [asdict(f) for f in (parsed or [])]}
+            except Exception as exc:  # noqa: BLE001 — an error is a result: it is what overflow looks like
+                r = {**client.last, "error": f"{type(exc).__name__}: {str(exc)[:200]}", "parse_ok": False,
+                     "findings": []}
+            with lock:
+                results[(model, uid)] = r
+            if i % 10 == 0:
+                print(f"  {model}: {i}/{len(prompts)}", flush=True)
+
+    with ThreadPoolExecutor(len(models)) as pool:
+        list(pool.map(one_model, models))
+    return results
+
+
+def arm_rows(arms: list[str], uids: list[str], results: dict[tuple[str, str], dict]) -> list[dict[str, Any]]:
+    rows = []
+    for arm in arms:
+        rs = [results.get((arm, uid), {}) for uid in uids]
+        sent = [r for r in rs if not r.get("cached")]
+        cost = sum(r.get("cost", 0.0) for r in rs)
+        rows.append({
+            "arm": arm, "units": len(rs),
+            "findings": sum(len(r.get("findings", [])) for r in rs),
+            "errors": sum(1 for r in rs if "error" in r),
+            "parse_fail": sum(1 for r in rs if "error" not in r and not r.get("parse_ok")),
+            "retried": sum(1 for r in sent if r.get("attempts", 1) > 1),
+            "cost": cost, "cost_per_unit": cost / len(rs) if rs else 0.0,
+            "latency_s": sum(r.get("latency_s", 0.0) for r in sent) / len(sent) if sent else 0.0,
+            "out_tokens": sum(r.get("output_tokens", 0) for r in rs),
+        })
+    return rows
+
+
+def write_raw(out: Path, results: dict[tuple[str, str], dict], mode: str = "w") -> None:
+    with (out / "raw.jsonl").open(mode) as fh:
+        for (arm, uid), r in results.items():
+            fh.write(json.dumps({"arm": arm, "unit": uid, **r}) + "\n")
+
+
+def read_raw(out: Path) -> dict[tuple[str, str], dict]:
+    res = {}
+    for line in (out / "raw.jsonl").read_text().splitlines():
+        if line.strip():
+            d = json.loads(line)
+            res[(d.pop("arm"), d.pop("unit"))] = d
+    return res
+
+
+def step_outside(args: argparse.Namespace) -> int:
+    models = [m.strip() for m in args.models.split(",") if m.strip()] if args.models else configured_models()
+    scope = PublicScope()
+    prompts, skipped, pool_size = public_prompts(args.n, args.seed, args.risky_share, scope)
+    if not prompts:
+        print(f"no unit passed (skipped: {dict(skipped)})", file=sys.stderr)
+        return 1
+    approx_in = sum(len(p["prompt"]) for p in prompts.values()) / 3.5
+    print(f"{len(prompts)} public units (pool {pool_size}), ~{approx_in / len(prompts):.0f} input tokens each; "
+          f"skipped {dict(skipped)}; models {models}")
+    out = OUT_ROOT / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-overflow")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "prompts.json").write_text(json.dumps(prompts, indent=1, default=str))
+    if args.dry_run:
+        print(f"dry run: prompts written to {out}")
+        return 0
+    if not models:
+        print("no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS)", file=sys.stderr)
+        return 1
+    results = run_outside(out, prompts, models, args.pace)
+    write_raw(out, results)
+    rows = arm_rows(models, list(prompts), results)
+    md = [f"# Overflow eval — {out.name}", "",
+          (f"{len(prompts)} units from public repos (of {pool_size} public units), seed {args.seed}; "
+          f"skipped {dict(skipped) or 'none'}. Not judged yet: run `--judge {out}`."), "",
+          "| Model | Findings | Errors | Parse fails | Retried | Spend | $/unit | Public sweep | Avg latency | Output tokens |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        md.append(f"| {r['arm']} | {r['findings']} | {r['errors']} | {r['parse_fail']} | {r['retried']} | "
+                  f"${r['cost']:.2f} | ${r['cost_per_unit']:.4f} | ${r['cost_per_unit'] * pool_size:.2f} | "
+                  f"{r['latency_s']:.1f}s | {r['out_tokens']} |")
+    md += ["", ("'Public sweep' = $/unit × every public unit, at sync prices (no batch discount). Retried = a "
+           "429/5xx answered on a later attempt; errors = still failing after the retries.")]
+    (out / "summary.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md) + f"\n\nwritten to {out}")
+    return 0
+
+
+def step_judge(args: argparse.Namespace) -> int:
+    import anthropic
+
+    out = Path(args.judge)
+    prompts: dict[str, dict] = json.loads((out / "prompts.json").read_text())
+    results = read_raw(out)
+    client = anthropic.Anthropic(max_retries=4)
+    ledger = get_ledger()
+    lock = threading.Lock()
+
+    def charged(arm: me.Arm, r: dict) -> dict:
+        if "input_tokens" in r:
+            ledger.check(LANE)
+            ledger.record(LANE, arm.model, r["input_tokens"], r["output_tokens"], note=f"overflow-eval:{out.name}")
+        return r
+
+    def baseline(uid: str) -> None:
+        if (BASELINE.name, uid) in results:
+            return
+        ledger.check(LANE)
+        r = charged(BASELINE, me.call(client, BASELINE, prompts[uid]["prompt"], max_tokens=8192))
+        parsed = _parse_findings_json(r.get("text", ""), _unit(prompts[uid]["unit"])) if "text" in r else None
+        r.pop("text", None)
+        with lock:
+            results[(BASELINE.name, uid)] = {**r, "parse_ok": parsed is not None,
+                                             "findings": [asdict(f) for f in (parsed or [])]}
+
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(baseline, list(prompts)))
+    write_raw(out, results)
+    arms = sorted({a for a, _ in results}, key=lambda a: (a != BASELINE.name, a))
+
+    judgements: dict[str, dict] = {}
+    labels: dict[str, dict[str, str]] = {}
+
+    def judge(uid: str) -> None:
+        pooled = [{**f, "arm": a} for a in arms for f in results.get((a, uid), {}).get("findings", [])]
+        random.Random(uid).shuffle(pooled)
+        labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+        ledger.check(LANE)
+        r = charged(me.JUDGE, me.call(client, me.JUDGE, me.judge_prompt(prompts[uid]["prompt"], labelled),
+                                      max_tokens=16000, schema=me.JUDGE_SCHEMA))
+        try:
+            r["judgement"] = json.loads(r.pop("text", ""))
+        except json.JSONDecodeError:
+            r["judgement"] = None
+        with lock:
+            labels[uid] = {f["id"]: f["arm"] for f in labelled}
+            judgements[uid] = r
+
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(judge, list(prompts)))
+    with (out / "judgements.jsonl").open("w") as fh:
+        for uid, r in judgements.items():
+            fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **r}) + "\n")
+
+    verdicts: dict[str, Counter] = {a: Counter() for a in arms}
+    found: dict[str, set] = defaultdict(set)
+    found_high: dict[str, set] = defaultdict(set)
+    all_real, all_high = set(), set()
+    judged = 0
+    for uid, r in judgements.items():
+        j = r.get("judgement")
+        if not j:
+            continue
+        judged += 1
+        for f in j["findings"]:
+            arm = labels[uid].get(f["id"])
+            if not arm:
+                continue
+            verdicts[arm][f["verdict"]] += 1
+            if f["verdict"] == "real":
+                key = (uid, f["issue_key"])
+                all_real.add(key)
+                found[arm].add(key)
+                if f["true_severity"] in ("CRITICAL", "HIGH"):
+                    all_high.add(key)
+                    found_high[arm].add(key)
+        for m in j["missed_issues"]:
+            all_real.add((uid, m["issue_key"]))
+            if m["severity"] in ("CRITICAL", "HIGH"):
+                all_high.add((uid, m["issue_key"]))
+    rows = {r["arm"]: r for r in arm_rows(arms, list(prompts), results)}
+    judge_cost = sum(r.get("cost", 0.0) for r in judgements.values())
+    md = [f"# Overflow eval, judged — {out.name}", "",
+          (f"{len(prompts)} public units, {judged} judged by {me.JUDGE.model} @ {me.JUDGE.effort} (${judge_cost:.2f}). "
+          f"Known real issues {len(all_real)} ({len(all_high)} HIGH/CRITICAL). Baseline: {BASELINE.model}, "
+          "the production scan model."), "",
+          "| Model | Findings | Precision | Recall | Recall HIGH+ | Real | $/unit | Errors | Parse fails |",
+          "|---|---|---|---|---|---|---|---|---|"]
+    for a in arms:
+        v, r = verdicts[a], rows[a]
+        prec = v["real"] / (v["real"] + v["false_positive"]) if v["real"] + v["false_positive"] else 0.0
+        md.append(f"| {a} | {r['findings']} | {prec:.0%} | "
+                  f"{len(found[a]) / len(all_real) if all_real else 0:.0%} | "
+                  f"{len(found_high[a]) / len(all_high) if all_high else 0:.0%} | {len(found[a])} | "
+                  f"${r['cost_per_unit']:.4f} | {r['errors']} | {r['parse_fail']} |")
+    md += ["", ("Recall is relative to the pooled real issues (every model + the judge's missed issues). The judge "
+           "is a Claude model and may favour Claude-style findings despite anonymisation. Precision is the bar: "
+           "V2 on Claude measured 76% on 2026-11-13.")]
+    (out / "judged.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md) + f"\n\nwritten to {out}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--n", type=int, default=40)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--risky-share", type=float, default=0.7)
+    ap.add_argument("--models", default="", help="Comma-separated <provider>/<model>; default AI_AUDIT_OUTSIDE_MODELS")
+    ap.add_argument("--pace", type=float, default=1.0, help="Seconds between one model's calls")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--judge", default="", help="A step-1 output dir: add the Claude baseline and judge it")
+    args = ap.parse_args()
+    return step_judge(args) if args.judge else step_outside(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
