@@ -638,9 +638,12 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> No
     # A draft PR outlives every status path, an explicit re-emit status included (#7fb8684665)
     if not pack.repair.get("draft_pr_url") and prev.repair.get("draft_pr_url"):
         pack.repair["draft_pr_url"] = prev.repair["draft_pr_url"]
-    # So do earlier validate_patch attempts (#225): a rescan rebuilds `verification` from the finding
-    if prev.verification.get("attempts") and not pack.verification.get("attempts"):
-        pack.verification["attempts"] = prev.verification["attempts"]
+    # So do the last validate_patch decision and earlier attempts (#230, #225): a rescan rebuilds
+    # `verification` from the finding, and the evidence is what revalidation and outcome causes read.
+    # Carried exactly as written: a rescan never rewrites evidence.
+    for key in ("evidence", "attempts"):
+        if prev.verification.get(key) and not pack.verification.get(key):
+            pack.verification[key] = prev.verification[key]
     if prev.status == DEFAULT_PACK_STATUS and not prev.status_history:
         return
     if pack.status != DEFAULT_PACK_STATUS:
