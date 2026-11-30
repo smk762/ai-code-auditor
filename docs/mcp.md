@@ -1,0 +1,65 @@
+# MCP server
+
+The audit API serves the agent pack loop as MCP tools at `/mcp`: fetch a bundle, claim a pack, validate a patch, get
+the commit trailers, search the wiki and say why a pack couldn't be fixed. It is the same flow as
+[AGENTS.md](../AGENTS.md) describes over HTTP, with typed arguments and errors that say what to do next.
+
+## Connect a client
+
+The transport is streamable HTTP, stateless, on the API's own port. `$AI_AUDIT_PUBLIC_BASE_URL` is the API base from
+your local `.env`.
+
+```bash
+claude mcp add --transport http --scope user ai-audit "$AI_AUDIT_PUBLIC_BASE_URL/mcp" \
+  --header "X-API-Token: $AI_AUDIT_API_TOKEN"
+```
+
+Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp` and send the token header.
+
+- **Auth.** Read-only tools need no token, like the GET routes they wrap. Tools that change state forward the
+  connection's `X-API-Token` (or `X-Auth-Code`, or `Authorization: Bearer`) to the route's own check, so without it
+  they answer with a message saying the token is missing.
+- **Same rules as HTTP.** Each tool calls the HTTP route in-process: a claim another agent holds is refused, a pack
+  resolves only through `validate_patch` with evidence, and full validation slots ask you to wait and retry.
+  `pack_set_status` can claim, start, release or close a pack as `wontfix`, never resolve one.
+- **Errors.** A route's 4xx comes back as its own message. Anything else comes back as "internal error", with the
+  details in the audit-api log.
+- **Long calls.** `validate_patch` runs the repo's tests twice and can take several minutes. Give your client a
+  tool timeout to match (Claude Code: `MCP_TOOL_TIMEOUT`, in milliseconds), and don't call it again while one may
+  still be running.
+
+## Tools
+
+Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it.
+
+### `pack_brief(pack_id)`
+
+**Read-only.** One pack's brief in markdown: what's wrong, where, what to change, what proves it ("Done means"), earlier validate_patch attempts and agent feedback.
+
+### `packs_bundle(repo, token_budget, q, limit_specialists)`
+
+**Read-only.** Start here: the repo's world model and its top-ranked open specialist packs, with briefs capped at about token_budget tokens (briefs_markdown). q boosts packs matching a keyword. Pick one specialist and claim it with pack_set_status before you start.
+
+### `packs_list(repo, status, kind, q, limit)`
+
+**Read-only.** List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved, wontfix, obsolete), kind or a substring of id/title/path. packs_bundle is the better start.
+
+### `pr_summary(packs, evidence, waiver, agent)`
+
+**Read-only.** The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix and the table for the PR's "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro).
+
+### `search(q, repo, kind, top_k)`
+
+**Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.
+
+### `pack_feedback(pack_id, category, message, agent)`
+
+**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), it needs more than one PR (too_big), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
+
+### `pack_set_status(pack_id, status, note, force)`
+
+**Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A pack resolves only through validate_patch, never here.
+
+### `validate_patch(repo, patch, pack_id, pack_ids, pack_tests, evidence_waiver, base_ref, agent)`
+
+**Changes state (needs the token).** Apply a unified diff to a clean copy of the repo's dev tip and run its tests, before and after. With pack_id (or pack_ids, up to 25), a pass resolves each pack only with evidence; otherwise it becomes unverified and pack.reason says what's missing. For a bug or security pack, include a test that fails on dev and passes with the fix. pack_tests names each pack's tests when they live outside a file named for its module. evidence_waiver (20+ chars) says why no test can exercise it. base_ref is the dev commit a fix that already merged was built on. agent is who made the fix, as `<tool>:<model>`. Takes up to several minutes; don't call it again while one may still be running.

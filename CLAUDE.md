@@ -67,6 +67,7 @@ here and in code. Don't add a rule to remember.
 | README commands that differ from `cli.py`, or a scanned repo's name, internal host, private address or home path in the README (text; check screenshots by eye) | `test_readme::test_readme_commands_match_the_cli`, `::test_readme_names_no_scanned_repo_or_internal_host`, `::test_no_private_addresses_or_home_paths`; rebuild the table with `scripts/update_readme_cli.py` |
 | A README or `docs/*.md` change the handbook (docs.dragonhound.dev) would refuse to import: an opsec-gate hit (private address, home or server path, real email), no `#` title, raw HTML other than the README's generated-table markers, a relative link that doesn't resolve, or a guide the README doesn't link | `test_docs_publishable` (argus-scout's copy, with argus-handbook's `opsec.mjs` rules minus its private deny-list) |
 | A non-GET endpoint without `_require_mutating_auth`, or a request value spliced into git as an option | `test_api_auth_sweep::test_every_non_get_route_requires_the_token` (exemptions listed with a reason in `OWN_AUTH`), `::test_refs_that_could_become_git_options_are_refused` |
+| An MCP tool that bypasses the route it wraps (its auth, validation or claim check), resolves a pack outside `validate_patch`, or shows the model an internal error's text | `test_mcp_server::test_every_write_tool_needs_the_token`, `::test_a_pack_cannot_be_resolved_except_through_validate_patch`, `::test_an_internal_error_never_reaches_the_model`; `test_api_auth_sweep` lists `/mcp` in `OWN_AUTH` |
 | A status webhook sent without the bearer token its target names, or one failing target stopping the others or the wrap-up | `test_status_webhooks::test_a_target_whose_token_is_unset_is_skipped_not_sent_bare`, `::test_a_failing_target_never_stops_the_others`, `::test_bad_config_is_reported_and_never_fatal` |
 | Work pushed to `main`, a PR into `main` other than the release, or `main` ahead of `dev` except the release merge commit | `scripts/check_branch_rules.py` in the `Branch rules` workflow: `pr-base` fails a PR into `main` whose head isn't this repo's `dev`; `main-tree` fails when `main`'s tree differs from its merge base with `dev` (`test_branch_rules`). A direct push to `main` is caught after the fact, not refused: that needs branch protection |
 | Deploy hooks in dragonhound-site, or docs committed into it | **UNENFORCED** here (another repo). Docs go live only by a `docs.lock.json` pin bump on its `dev` |
@@ -100,6 +101,11 @@ checkout under `~`. `ai-audit rest-run` syncs them to `dev` first, and
 upstream rewrite, and a mirror with a unique local commit is never touched (`conductor/mirrors.py`). Mirrors only sync nightly, so `validate_patch` fetches `dev` itself (`auditor/validate_base.py`); the container has no git credential helper, so private repos (voluptas, dragonhound-site) fetch with `GITHUB_TOKEN`, offered only to `https://github.com`. SSHFS mounts
 are deprecated. `../argus-core` is a symlink alias for the cortex mirror: suite repos import `@../argus-core/SUITE.md`
 on purpose. Topology: [`ecosystem/ecosystem.md`](ecosystem/ecosystem.md).
+
+**MCP** (#239, `auditor/mcp_server.py`, [docs/mcp.md](docs/mcp.md)). `/mcp` on the API serves the pack loop as tools
+(streamable HTTP, stateless). Each tool calls its HTTP route in-process and forwards the caller's token header, so
+it adds no rules of its own. `mcp<2` because the pinned semgrep requires `mcp==1.29.0`. After adding a tool, run
+`python scripts/gen_mcp_docs.py`.
 
 **Auth.** Read-only pages and JSON need no auth. Every action goes through `_require_mutating_auth`: on this host,
 `AI_AUDIT_API_TOKEN` as `X-API-Token`. The same value is in agent-composer's `.env` and in the `env` block of

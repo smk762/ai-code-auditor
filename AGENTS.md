@@ -19,6 +19,10 @@ Returns `world_model` (ecosystem + architecture memory + `pack-world-<repo>`), r
 and `discovery`. Lowest-ranked specialists are dropped first; the ecosystem pack is never dropped.
 Optional: `q=<keyword>` boosts matches, `status=open,claimed,in_progress` (default) hides closed packs.
 
+**MCP.** The API also serves this flow as MCP tools at `/mcp` (`packs_bundle`, `pack_set_status`, `validate_patch`,
+`pr_summary`, `search`, `pack_feedback`, …), with the same auth and rules. [docs/mcp.md](docs/mcp.md) says how to
+connect a client.
+
 ### Preferred consuming-agent flow
 
 1. **Bundle** — `GET /audit/packs/bundle?repo=<name>` (or `ai-audit packs --bundle --repo <name>`).

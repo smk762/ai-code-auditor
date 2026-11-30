@@ -53,7 +53,8 @@ flowchart LR
    review them. Units that haven't changed come from a cache.
 2. **Pack.** A finding becomes a pack: a short brief with its location, acceptance criteria and what "done" means.
    Findings are matched across runs by repo, file, type and title, so a re-found issue reopens the same pack.
-3. **Patch.** An agent fetches a bundle for its repo, claims one pack and writes a fix. [AGENTS.md](AGENTS.md) has the flow.
+3. **Patch.** An agent fetches a bundle for its repo, claims one pack and writes a fix. [AGENTS.md](AGENTS.md) has the flow,
+   and the API serves it as MCP tools too ([docs/mcp.md](docs/mcp.md)).
    The night conductor can also open draft PRs.
 4. **Evidence.** `POST /audit/validate_patch` applies the patch to a clean copy of the base branch and runs the project's
    tests there. Failures the base already has don't count against it.
@@ -304,6 +305,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | Guide | What it covers |
 |---|---|
 | [docs/deployment.md](docs/deployment.md) | Patch validation, nightly timers, Docker, several repos |
+| [docs/mcp.md](docs/mcp.md) | The MCP server: the agent pack loop as tools, and how to connect a client |
 | [docs/repair-quickstart.md](docs/repair-quickstart.md) | Generating, applying and pushing a repair patch |
 | [docs/spec.md](docs/spec.md) | The product spec: what each part does today |
 

@@ -57,6 +57,7 @@ GET  /audit/packs/bundle              Mission bundle: world model + ranked speci
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|resolved|wontfix|obsolete)
+GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 
@@ -92,6 +93,7 @@ from sqlalchemy import delete, select, update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from auditor import mcp_server
 from auditor.agent_pack import CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
@@ -103,12 +105,14 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="ai-code-auditor API", version="1.0.0")
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
+mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), calling the routes below
 
 # ── slow-request monitor ─────────────────────────────────────────────────────
 # Every request over AI_AUDIT_SLOW_REQUEST_MS is logged and counted per route, and /audit/health
 # reports the counts, so a hot path that degrades shows up without someone noticing a stall.
 # Routes that are slow by design (they run test suites, start jobs or stream) are exempt.
-SLOW_BY_DESIGN = frozenset({"/audit/validate_patch", "/audit/runs/{run_id}/stream"})
+# /mcp wraps those routes (its tool calls are timed again under their own route), so it is exempt too.
+SLOW_BY_DESIGN = frozenset({"/audit/validate_patch", "/audit/runs/{run_id}/stream", "/mcp"})
 _slow_lock = threading.Lock()
 _slow_requests: dict[str, dict[str, Any]] = {}
 

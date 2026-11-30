@@ -88,6 +88,9 @@ one by one; its brief says how to record the guard.
 **Search** before crawling: `GET {base}/audit/search?q=<question>&repo={repo}&kind=wiki`
 (wiki sections and packs with links; CLI `ai-audit search "<question>" --repo {repo}`).
 
+**MCP:** if your client has the `ai-audit` MCP server (`{base}/mcp`), its tools (`packs_bundle`, `pack_set_status`,
+`validate_patch`, `pr_summary`, `search`, `pack_feedback`) do these same steps with the same rules.
+
 World-model constraints (ownership, boundaries, scan branch `dev`) win over guesswork.
 Full flow: ai-code-auditor `AGENTS.md`."""
 
