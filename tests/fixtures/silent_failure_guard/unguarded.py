@@ -5,6 +5,10 @@ def pair(labels, scores):
     return list(zip(labels, scores))  # a short list silently drops the rest
 
 
+def pair_map(labels, scores):
+    return dict(map(lambda label, score: (label, score), labels, scores))  # map truncates like zip
+
+
 def load(paths, read):
     out = []
     for p in paths:

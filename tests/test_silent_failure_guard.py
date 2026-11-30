@@ -5,6 +5,9 @@ rule in stdlib, plus one thing ruff doesn't check: a ``noqa`` for it must give a
 
 * ``zip()`` with arguments says ``strict=``: ``True`` when the lengths must match (a mismatch
   raises), ``False`` when shorter is intended.
+* So does ``map()`` over two or more iterables, which truncates exactly as ``zip()`` does
+  (ai-code-auditor#227). It is reported as ``B912``, ruff's rule for it; before Python 3.14, which
+  added ``map(strict=)``, write ``itertools.starmap(f, zip(a, b, strict=True))``.
 * An ``except`` (bare, ``Exception`` or ``BaseException``) whose whole body is ``pass`` or
   ``continue`` swallows the error. Log it, narrow it, or mark the ``except`` line
   ``# noqa: S110 <why nothing is lost>`` (``S112`` for ``continue``).
@@ -118,6 +121,9 @@ def findings(path: Path) -> list[str]:
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "zip"
                 and node.args and not any(k.arg == "strict" for k in node.keywords)):
             hit(node.lineno, "B905")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "map"
+                and len(node.args) > 2 and not any(k.arg == "strict" for k in node.keywords)):
+            hit(node.lineno, "B912")
         elif isinstance(node, ast.Call) and _broad_suppress(node):
             hit(node.lineno, "S110")
         elif isinstance(node, ast.ExceptHandler) and _broad(node):
@@ -133,8 +139,9 @@ def repo_files() -> list[Path]:
 
 def test_fires_on_the_positive_fixture() -> None:
     hits = findings(FIXTURES / "unguarded.py")
-    # zip, except-continue, bare except-pass, a noqa that gives no reason, and two empty returns, then the rewrites
-    assert sorted(h.rsplit(" ", 1)[1] for h in hits) == ["B905", *["S110"] * 9, "S112"], hits
+    # zip, map over two lists, except-continue, bare except-pass, a noqa that gives no reason, and two
+    # empty returns, then the rewrites
+    assert sorted(h.rsplit(" ", 1)[1] for h in hits) == ["B905", "B912", *["S110"] * 9, "S112"], hits
 
 
 def test_silent_on_the_negative_fixture() -> None:
@@ -163,4 +170,4 @@ def test_repo_has_no_silent_failure() -> None:
     files = repo_files()
     assert len(files) > 100, "the scan found too few files: REPO moved?"
     hits = [h for f in files for h in findings(f)]
-    assert hits == [], "say zip(strict=...), log or narrow the except, or add '# noqa: S110 <reason>'"
+    assert hits == [], "say zip(strict=...) or map(strict=...), log or narrow the except, or add '# noqa: S110 <reason>'"
