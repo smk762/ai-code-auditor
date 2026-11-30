@@ -12,7 +12,7 @@ Fetches are bounded by a timeout and skipped when the cache fetched less than
 one fetch. When a fetch fails, the mirror's own ``origin/dev`` (else ``HEAD``) is used and the
 error is reported.
 
-A private repo (argus-iris, voluptas, dragonhound-site) needs credentials. On the host the mirror sync gets them from
+A private repo (voluptas, dragonhound-site) needs credentials. On the host the mirror sync gets them from
 ``gh auth git-credential``, but the audit-api container has no credential helper, only
 ``GITHUB_TOKEN`` (or ``GH_TOKEN`` / ``AI_AUDIT_GITHUB_TOKEN``) from ``.env``. So a fetch from an
 ``https://github.com/`` URL offers that token through an askpass script (never in the URL or the
