@@ -50,6 +50,7 @@ here and in code. Don't add a rule to remember.
 | The structure scan reading an unreadable repo or file as clean, writing a mirror, or losing a cycle to a lazy import, re-export, relay or package `__init__` | `test_structure::test_an_unreadable_repo_or_file_is_never_clean`, `::test_run_reads_origin_dev_and_never_writes_the_mirror`, `test_structure_python::test_an_unusable_interpreter_is_an_error_never_a_fallback`, `::test_the_image_parses_every_python_it_can_test`, `::test_a_cycle_stays_one_however_it_is_dressed`, `::test_a_relay_module_joins_the_cycle`, `::test_a_cycle_through_a_package_init_is_found` |
 | A new module cycle in this repo (imports inside functions count; the known list may only shrink) | `test_own_structure::test_no_new_module_cycle_in_this_repo` |
 | Resolve a structural pack whose violation is still there, moved, or unread, or on a waiver alone | `test_structural_evidence::test_a_dodge_is_not_gone`, `::test_unknown_is_never_gone`, `::test_no_shortcut_or_waiver_resolves_a_cycle_that_is_still_there`, `::test_a_patchs_tests_cannot_rewrite_the_tree_that_is_judged` |
+| The work page or its agent hand-off (`/audit/work/handoff`, MCP `work_handoff`) writing a pack, handing over a pack that isn't open or unverified, or from another repo, or rewriting a line of `work_history.jsonl`; its trend failing the trust refresh | `test_work::test_nothing_on_the_page_or_the_hand_off_writes_a_pack`, `::test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not`, `::test_refresh_snapshots_once_a_day_and_never_rewrites_the_log`, `::test_the_trust_refresh_writes_the_work_trend_and_a_failure_there_never_stops_it` |
 | Overwrite `trust_history.jsonl`, `trust_eval_history.jsonl`, `pack_savings_history.jsonl` or `autonomy_history.jsonl` | `test_trust_metrics::test_refresh_writes_report_and_appends_history`, `test_trust_eval::test_evaluate_writes_report_and_history`, `test_pack_savings::test_refresh_writes_report_and_appends_history`, `test_autonomy::test_refresh_moves_each_scope_one_step_and_appends_history` |
 | A partial RAG send retiring other docs | `test_rag_retire::test_sync_retires_only_what_the_send_replaced`, `::test_failed_delete_is_retried_and_failed_send_retires_nothing` |
 | Remove a GitHub label this tool didn't add, or label an external item | `test_linchpin::test_apply_labels_adds_removes_only_its_own_and_records_ledger` |
@@ -291,7 +292,10 @@ GitHub is the only GitHub write, and it is opt-in (`--label-p0`, or `AI_AUDIT_LI
 
 ## Packs
 
-Loop: scan → world model → specialist coding packs, in `reports/agent_packs/` (`INDEX.json`). Agents fetch them
+Loop: scan → world model → specialist coding packs, in `reports/agent_packs/` (`INDEX.json`). `/ui/work` lists every
+pack a repo needs done, of every kind, and hands a selection to an agent through `GET /audit/work/handoff` (MCP
+`work_handoff`): the page copies one line that fetches the instructions from that route, so a loop can call it without
+the page. Every agent hand-off works this way, a UI form plus an API route (`auditor/work.py`). Agents fetch them
 themselves; [AGENTS.md](AGENTS.md) has the bundle → claim → fix → `validate_patch` flow.
 `python scripts/emit_agent_packs.py` rebuilds world-model and architecture packs, syncs extraction packs, and leaves
 finding packs and their status alone. Extraction candidates are proposals: only one approved on `/ui/architecture`

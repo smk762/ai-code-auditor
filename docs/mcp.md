@@ -52,6 +52,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.
 
+### `work_handoff(repo, ids)`
+
+**Read-only.** Instructions for working the given packs (comma-separated ids, up to 25, any kind) in one repo: the same text the work page copies for a person to paste. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown).
+
 ### `pack_feedback(pack_id, category, message, agent)`
 
 **Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), it needs more than one PR (too_big), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.

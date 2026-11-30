@@ -1127,9 +1127,12 @@ def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "
 def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
           mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None,
           outcome_items: list[dict[str, Any]] | None = None,
-          fidelity_items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+          fidelity_items: list[dict[str, Any]] | None = None,
+          packs_out: list[PackView] | None = None) -> dict[str, Any]:
     out = Path(output_dir)
     packs = load_packs(out)
+    if packs_out is not None:  # the work page's trend reads the same load (auditor/work.py)
+        packs_out.extend(packs)
     if session is None:
         from auditor import ui
 
@@ -1181,7 +1184,8 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     items: list[dict[str, Any]] = []
     fidelity: list[dict[str, Any]] = []
-    report = build(out, outcome_items=items, fidelity_items=fidelity, **kw)
+    packs: list[PackView] = []
+    report = build(out, outcome_items=items, fidelity_items=fidelity, packs_out=packs, **kw)
     atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1, default=str))
     from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
@@ -1190,6 +1194,9 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     repro_fidelity.write_queue(out, fidelity, at=report["generated_at"])
     with (out / HISTORY_NAME).open("a") as fh:
         fh.write(json.dumps(report["headline"], default=str) + "\n")
+    from auditor import work
+
+    work.refresh_quietly(out, packs, now=kw.get("now"))  # the work page's trend: a chart, never the trust report
     return report
 
 

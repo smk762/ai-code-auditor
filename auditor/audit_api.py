@@ -23,6 +23,8 @@ GET  /ui/reports/{name}               A markdown report from output_dir, rendere
 GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack-savings.json)
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
+GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
+GET  /audit/work/handoff              Agent instructions for chosen packs (?repo=&ids=&format=text): what the work page copies
 GET  /ui/packs, /ui/packs/{id}        Packs board and pack page (data: /audit/packs/board.json)
 GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]])
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
@@ -796,6 +798,39 @@ def get_findings_page() -> HTMLResponse:
 def get_repos_page() -> HTMLResponse:
     """Repo summary cards: dev tip, last audit, findings, packs, architecture violations."""
     return HTMLResponse(render_page("repos.html", "/ui/repos"))
+
+
+@app.get("/ui/work", response_class=HTMLResponse)
+def get_work_page() -> HTMLResponse:
+    """Work page: pick a repo, select any of its packs (every kind), copy the agent hand-off; trend above."""
+    return HTMLResponse(render_page("work.html", "/ui/work"))
+
+
+@app.get("/audit/work.json")
+def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse:
+    """Every work pack in a repo (all kinds and statuses), its counts and its trend; without repo, the repo list."""
+    from auditor.work import work_data
+
+    return JSONResponse(work_data(_output_dir(), repo.strip()))
+
+
+@app.get("/audit/work/handoff")
+def get_work_handoff(
+    repo: str = Query(..., min_length=1, max_length=200),
+    ids: str = Query(..., min_length=1, max_length=4000, description="comma-separated pack ids (up to 25)"),
+    format: Literal["json", "text"] = Query(default="json"),  # noqa: A002 — query-parameter name
+):
+    """Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.
+
+    Read-only, no auth: it names packs and routes, and every step it describes needs the token."""
+    from conductor.publish import public_base_url
+
+    from auditor.work import handoff
+
+    res = handoff(_output_dir(), repo.strip(), ids.split(","), base_url=public_base_url())
+    if format == "text":
+        return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
 
 
 @app.get("/ui/packs", response_class=HTMLResponse)
