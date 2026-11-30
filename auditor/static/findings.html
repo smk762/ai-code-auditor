@@ -61,13 +61,14 @@
     <div class="card span-12" data-panel="findings">
       <h2>Findings</h2>
       <div class="handoff">
-        <button class="primary" id="copy-all" disabled>Copy agent prompt</button>
+        <button class="primary" id="copy-all" disabled>Copy agent instruction</button>
         <span class="hint" id="pack-summary"></span>
         <span class="flash" id="flash" role="status"></span>
       </div>
       <div id="prompt-box" hidden>
-        <p class="hint">Paste this into a coding agent (Claude Code, Cursor) opened in the repo. It points at the packs rather than copying them, so the agent reads each brief, claims the pack and closes it with <span class="mono">validate_patch</span>, and this page shows the progress.</p>
-        <textarea id="prompt-text" readonly aria-label="Agent prompt"></textarea>
+        <p class="hint">Paste this into a coding agent (Claude Code, Cursor) opened in the repo. It fetches the instructions from the audit API (<span class="mono">/audit/work/handoff</span>, the same route an agent can call itself), so the agent reads each brief, claims the pack and closes it with <span class="mono">validate_patch</span>, and this page shows the progress. At most 25 packs per repo go in one hand-off, most severe first.</p>
+        <textarea id="prompt-text" readonly rows="3" aria-label="Agent instruction"></textarea>
+        <details><summary>Full instructions the agent will fetch</summary><textarea id="prompt-full" readonly aria-label="Full agent instructions"></textarea></details>
       </div>
       <div class="table-wrap">
         <table id="table">
@@ -314,66 +315,44 @@ function packCell(f) {
   if (!pk) return `<span class="muted">none</span>`;
   const st = pk.status.replace("_", " ");
   return `<a class="status ${PACK_CLASS[pk.status] || ""}" href="/ui/packs/${encodeURIComponent(pk.id)}" title="${esc(pk.id)} (${esc(pk.kind)})">${esc(st)}</a>` +
-    (pk.status === "open" ? `<button class="secondary" data-copy="${esc(pk.id)}" title="Copy an agent prompt for this pack">copy</button>` : "");
-}
-
-// The handoff prompt names the packs and the loop; the agent fetches each brief itself.
-function agentPrompt(packs, total) {
-  const base = location.origin;
-  const repos = [...new Set(packs.map((pk) => pk.repo))];
-  const auth = `-H "X-API-Token: $AI_AUDIT_API_TOKEN"`;
-  const lines = [
-    `Fix ${packs.length === 1 ? "this finding" : `these ${packs.length} findings`} from the ai-code-auditor. ${packs.length === 1 ? "It has" : "Each has"} an agent coding pack with the code, the recommendation and acceptance criteria.`,
-    ``,
-    `Audit API: ${base}. Status changes and validate_patch need ${auth}. The token is in your environment (Claude Code sets it from ~/.claude/settings.json); if it is empty or you get a 401, ask the user for it. Don't search .env files for it.`,
-    repos.length === 1 ? `Repo: ${repos[0]}. Work on a branch cut from origin/dev.`
-                       : `Repos: ${repos.join(", ")}. One branch per repo, cut from origin/dev; do one repo at a time.`,
-    ``,
-    `For each pack:`,
-    `1. Read the brief: curl -s ${base}/audit/packs/<id>/brief`,
-    `2. Claim it: curl -s -X POST ${base}/audit/packs/<id>/status -H 'Content-Type: application/json' ${auth} -d '{"status":"claimed"}'. A 409 means another agent holds it: skip that pack.`,
-    `3. Check the finding against the current code. If it is wrong or already fixed, set status "wontfix" (or "resolved") with a note saying why, and move on.`,
-    `4. Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all.`,
-    `5. Validate: POST ${base}/audit/validate_patch {"repo": "<repo>", "patch": "<unified diff>", "pack_id": "<id>"}. A pass marks the pack resolved; on a fail, fix and re-run. A 429 means the validator is busy: wait Retry-After seconds and resend.`,
-    ``,
-    `Packs, most severe first:`,
-    ...packs.map((pk) => `- ${pk.id} · ${pk.severity} ${pk.type} · ${pk.repo}/${pk.path}${pk.line ? ":" + pk.line : ""} — ${pk.title}`),
-  ];
-  if (total > packs.length) lines.push(``, `(${total - packs.length} more open packs match the same filter; list them with GET ${base}/audit/packs?status=open after these.)`);
-  return lines.join("\n");
+    (pk.status === "open" ? `<button class="secondary" data-copy="${esc(pk.id)}" title="Copy an agent instruction for this pack">copy</button>` : "");
 }
 
 // What the prompt box shows: "all" (the filtered open packs) or one pack id; null when hidden.
 let shownPrompt = null;
+const shownIds = (which) => which === "all" ? openPacks.list.map((pk) => pk.id) : (rowPacks.has(which) ? [which] : []);
 
-// Keep an open prompt box in step with the filters; the clipboard is only written on a click.
-function refreshPrompt() {
-  if (!shownPrompt) return;
+// Fill the prompt box from the API's hand-off (/audit/work/handoff), so the text is the same one an agent
+// gets from the API. The clipboard is only written on a click (copy); a filter change just updates the box.
+async function showPrompt(which, copy) {
   const box = document.getElementById("prompt-box"), ta = document.getElementById("prompt-text");
-  const pk = shownPrompt === "all" ? null : rowPacks.get(shownPrompt);
-  const text = shownPrompt === "all"
-    ? (openPacks.list.length ? agentPrompt(openPacks.list, openPacks.total) : "")
-    : (pk ? agentPrompt([pk], 1) : "");
-  if (text === ta.value) return;
-  if (!text) { box.hidden = true; ta.value = ""; shownPrompt = null; }
-  else ta.value = text;
-  document.getElementById("flash").innerHTML = text
-    ? `<span class="status warn">Filters changed: prompt updated, not copied yet</span>` : "";
-}
-
-async function showPrompt(text, label, which) {
-  const box = document.getElementById("prompt-box"), ta = document.getElementById("prompt-text");
+  const full = document.getElementById("prompt-full"), flash = document.getElementById("flash");
+  const ids = shownIds(which);
+  if (!ids.length) {
+    box.hidden = true; ta.value = full.value = ""; shownPrompt = null;
+    if (!copy) flash.innerHTML = "";
+    return;
+  }
   shownPrompt = which;
-  box.hidden = false;
-  ta.value = text;
-  ta.focus(); ta.select();
-  let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; }  // needs a secure context (https or localhost)
-  catch (_) { try { ok = document.execCommand("copy"); } catch (_) { ok = false; } }
-  document.getElementById("flash").innerHTML = ok
-    ? `<span class="status ok">Copied ${esc(label)}</span>`
-    : `<span class="status warn">Select the text below and copy it</span>`;
+  let res;
+  try { res = await UI.handoff(ids); }
+  catch (e) { flash.innerHTML = `<span class="status warn">Couldn't build the hand-off: ${esc(String(e.message || e))}</span>`; return; }
+  if (shownPrompt !== which) return;  // another click or filter change got there first
+  const text = res.instruction || res.prompt;
+  if (!copy && text === ta.value) return;
+  box.hidden = false; ta.value = text; full.value = res.prompt;
+  const notes = [UI.skippedNote(res.skipped),
+                 which === "all" && openPacks.total > openPacks.list.length
+                   ? `${int(openPacks.total - openPacks.list.length)} more match: narrow the filters to reach them` : ""]
+    .filter(Boolean).map((t) => ` · ${t}`).join("");
+  if (!copy) { flash.innerHTML = `<span class="status warn">Filters changed: instruction updated, not copied yet</span>${notes}`; return; }
+  const ok = await UI.copyText(ta);
+  const what = `${UI.plural(res.ids.length, "pack")}${res.repos && res.repos.length > 1 ? ` in ${int(res.repos.length)} repos` : ""}`;
+  flash.innerHTML = (ok ? `<span class="status ok">Copied: ${esc(what)}</span>`
+                        : `<span class="status warn">Select the text below and copy it</span>`) + notes;
 }
+
+function refreshPrompt() { if (shownPrompt) showPrompt(shownPrompt, false); }
 
 function render(d) {
   if (!d.run) {
@@ -416,7 +395,7 @@ function render(d) {
   copyAll.disabled = !ps.open_total;
   const scope = [state.repo, state.severity && state.severity.toLowerCase()].filter(Boolean).join(" · ");
   copyAll.textContent = ps.open_total
-    ? `Copy agent prompt (${int(ps.open_total)} open ${ps.open_total === 1 ? "pack" : "packs"}${scope ? ` · ${scope}` : ""})`
+    ? `Copy agent instruction (${int(ps.open_total)} open ${ps.open_total === 1 ? "pack" : "packs"}${scope ? ` · ${scope}` : ""})`
     : d.pack_matrix && !openInRun(d) ? "All packs in this run are handled: nothing open"
     : "No open packs match these filters";
   document.getElementById("pack-summary").textContent = PACK_STATUSES.filter((s) => ps.by_status[s])
@@ -441,13 +420,11 @@ function load() {
   UI.load(`/audit/findings.json?${qs}`, render, document.getElementById("sub"));
 }
 
-document.getElementById("copy-all").addEventListener("click", () => {
-  if (openPacks.list.length) showPrompt(agentPrompt(openPacks.list, openPacks.total), `a prompt for ${UI.plural(openPacks.list.length, "pack")}`, "all");
-});
+document.getElementById("copy-all").addEventListener("click", () => { if (openPacks.list.length) showPrompt("all", true); });
 document.querySelector("#table tbody").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-copy]");
   const pk = b && rowPacks.get(b.dataset.copy);
-  if (pk) showPrompt(agentPrompt([pk], 1), pk.id, pk.id);
+  if (pk) showPrompt(pk.id, true);
 });
 for (const k of ["repo", "severity", "source", "type", "pack_status"]) els[k].addEventListener("change", () => { state[k] = els[k].value; load(); });
 let typing = null;
