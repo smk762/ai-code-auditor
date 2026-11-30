@@ -60,7 +60,7 @@ with a unique local commit is never reset.
 
 ```bash
 docker compose up -d --build audit-api        # HTTP API and web UI on port 8765
-docker compose run --rm --no-deps auditor     # one ecosystem pass, then exit
+docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then exit
 ```
 
 - Paths in `config/ecosystem.yaml` must exist inside the container. Bind-mount the mirrors at the same absolute paths,
