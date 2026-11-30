@@ -85,7 +85,7 @@ def test_a_spent_lane_with_no_local_fallback_keeps_the_primary_failure_as_cause(
 
 @pytest.mark.parametrize("fail", [set(), {"openai/gpt-x"}])
 def test_every_litellm_call_is_recorded(ledger: None, monkeypatch: pytest.MonkeyPatch, fail: set[str]) -> None:
-    _litellm(monkeypatch, ["xai/grok-x"], fail=fail)
+    _litellm(monkeypatch, ["anthropic/claude-opus-5-5"], fail=fail)
     used = cl.completion([{"role": "user", "content": "hi"}], note="n1")
     rows = get_ledger().rows_since(0)
     assert [(r[1], r[2], r[3], r[4], r[5]) for r in rows] == [("conductor", used.split("/")[1], "n1", 1, 1)]
@@ -96,3 +96,23 @@ def test_a_local_call_is_recorded_as_free(ledger: None, monkeypatch: pytest.Monk
     _litellm(monkeypatch, [], fail=set())
     cl.completion([{"role": "user", "content": "hi"}], model=OLLAMA)
     assert [r[7] for r in get_ledger().rows_since(0)] == [0.0]
+
+
+@pytest.mark.parametrize("outside", ["xai/grok-x", "openai/gpt-x", "gemini/gemini-x", "grok-4", "mystery-model"])
+def test_a_fallback_never_sends_code_to_an_outside_provider(
+    ledger: None, monkeypatch: pytest.MonkeyPatch, outside: str
+) -> None:
+    primary = "anthropic/claude-opus-5-5"
+    calls = _litellm(monkeypatch, [outside, "ollama/local"], fail={primary})
+    monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
+        conductor=primary, workers="x", pr_review="x", fallbacks=[outside, "ollama/local"],
+    ))
+    assert cl.completion([{"role": "user", "content": "hi"}]) == "ollama/local"
+    assert calls == [primary, "ollama/local"]                      # the outside model was never called
+
+
+def test_the_checked_in_fallbacks_are_all_allowed() -> None:
+    import yaml
+
+    raw = yaml.safe_load((Path(cl.__file__).parent.parent / "config" / "generator.yaml").read_text())
+    assert raw["fallbacks"] and cl.fallbacks_allowed(raw["fallbacks"]) == raw["fallbacks"]
