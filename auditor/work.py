@@ -192,7 +192,8 @@ def _load_trend(out: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-MAX_HANDOFF = 25
+MAX_HANDOFF = 25      # packs per repo in one hand-off: agents stall on long lists
+MAX_IDS = 500         # ids read from one request
 # What closes a pack of each kind, said once per kind present in a hand-off. The brief says it again in full.
 KIND_NOTES = {
     "extraction": "Extraction packs take several PRs: a passing validate_patch moves one to in_progress, and the "
@@ -214,10 +215,14 @@ def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str)
     """The agent instructions for working the packs *ids* in *repo*: the text the work page copies, and what
     an agent or an autonomous loop reads from ``GET /audit/work/handoff`` without the page.
 
-    Only work packs of *repo* that are open or unverified are handed over; anything else is listed in
-    ``skipped`` with why. Reads the pack index, not the pack files."""
-    wanted = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))[:MAX_HANDOFF]
-    by_id = {e.get("id"): e for e in _index_entries(Path(output_dir))}
+    Only work packs of *repo* that are open or unverified are handed over, the :data:`MAX_HANDOFF` most severe
+    of them; anything else is listed in ``skipped`` with why. Reads the pack index, not the pack files."""
+    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url)
+
+
+def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str) -> dict[str, Any]:
+    wanted = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))[:MAX_IDS]
+    by_id = {e.get("id"): e for e in entries}
     packs, skipped = [], []
     for pid in wanted:
         e = by_id.get(pid)
@@ -232,6 +237,10 @@ def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str)
         else:
             packs.append(e)
     packs.sort(key=lambda e: (_SEV_RANK.get(str(e.get("severity") or "").upper(), 5), -float(e.get("score") or 0)))
+    # The cap after the sort, so the most severe go first however the ids were ordered.
+    skipped += [{"id": e.get("id"), "why": f"over the {MAX_HANDOFF}-pack cap: hand it over in the next batch"}
+                for e in packs[MAX_HANDOFF:]]
+    packs = packs[:MAX_HANDOFF]
     base = base_url.rstrip("/")
     auth = '-H "X-API-Token: $AI_AUDIT_API_TOKEN"'
     kinds = list(dict.fromkeys(str(e.get("kind") or "") for e in packs))
@@ -281,6 +290,37 @@ def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str)
             # from the API, the same path a loop without the page would use
             "instruction": (f"Fetch your instructions from the ai-code-auditor and follow them: "
                             f"curl -s '{base}/audit/work/handoff?{query}&format=text'") if packs else ""}
+
+
+def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> dict[str, Any]:
+    """:func:`handoff` for ids from any number of repos (the findings page's batch can span several): one hand-off
+    per repo, and one instruction that fetches each in turn. ``parts`` holds the per-repo hand-offs."""
+    entries = _index_entries(Path(output_dir))
+    by_id = {e.get("id"): e for e in entries}
+    wanted = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))[:MAX_IDS]
+    groups: dict[str, list[str]] = {}
+    unknown = []
+    for pid in wanted:
+        repo = (by_id.get(pid) or {}).get("repo")
+        if repo:
+            groups.setdefault(repo, []).append(pid)
+        else:
+            unknown.append({"id": pid, "why": "no such pack"})
+    parts = [_handoff(entries, repo, group, base_url=base_url) for repo, group in sorted(groups.items())]
+    live = [p for p in parts if p["ids"]]
+    if len(live) == 1:
+        instruction = live[0]["instruction"]
+    elif live:
+        instruction = "\n".join(["Fetch your instructions from the ai-code-auditor and follow them, one repo at a time "
+                                 "(a branch per repo, cut from its origin/dev):",
+                                 *[f"- {p['repo']}: curl -s '{p['url']}&format=text'" for p in live]])
+    else:
+        instruction = ""
+    prompt = "\n\n---\n\n".join(p["prompt"] for p in live) or \
+        "Nothing to hand over: none of the selected packs is open or unverified."
+    return {"repo": "", "repos": [p["repo"] for p in live], "ids": [i for p in live for i in p["ids"]],
+            "skipped": unknown + [s for p in parts for s in p["skipped"]], "prompt": prompt,
+            "url": live[0]["url"] if len(live) == 1 else "", "instruction": instruction, "parts": parts}
 
 
 def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:

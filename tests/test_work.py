@@ -125,9 +125,14 @@ def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_no
         "curl -s 'http://h:8765/audit/work/handoff?repo=r&ids=u1,f1,m1&format=text'"
 
 
-def test_handoff_caps_the_batch_and_says_when_nothing_can_go(tmp_path: Path) -> None:
-    write_index(tmp_path, [entry(f"p{i}") for i in range(40)] + [entry("done", status="resolved")])
-    assert len(work.handoff(tmp_path, "r", [f"p{i}" for i in range(40)], base_url="http://h")["ids"]) == work.MAX_HANDOFF
+def test_handoff_caps_the_batch_after_sorting_and_says_when_nothing_can_go(tmp_path: Path) -> None:
+    # 35 LOW packs listed first, then 5 CRITICAL: the cap keeps the CRITICAL ones however the ids were ordered.
+    write_index(tmp_path, [entry(f"low{i}", severity="LOW") for i in range(35)]
+                + [entry(f"crit{i}", severity="CRITICAL") for i in range(5)] + [entry("done", status="resolved")])
+    res = work.handoff(tmp_path, "r", [f"low{i}" for i in range(35)] + [f"crit{i}" for i in range(5)], base_url="http://h")
+    assert len(res["ids"]) == work.MAX_HANDOFF and res["ids"][:5] == [f"crit{i}" for i in range(5)]
+    over = [s for s in res["skipped"] if s["why"].startswith(f"over the {work.MAX_HANDOFF}-pack cap")]
+    assert len(over) == 15
     res = work.handoff(tmp_path, "r", ["done"], base_url="http://h")
     assert res["ids"] == [] and res["instruction"] == "" and res["prompt"].startswith("Nothing to hand over")
 
@@ -139,6 +144,23 @@ def test_nothing_on_the_page_or_the_hand_off_writes_a_pack(tmp_path: Path) -> No
     work.handoff(tmp_path, "r", ["f1", "u1"], base_url="http://h")
     assert (tmp_path / "agent_packs" / "INDEX.json").read_bytes() == before
     assert sorted(p.name for p in (tmp_path / "agent_packs").iterdir()) == ["INDEX.json"]
+
+
+def test_handoff_many_gives_each_repo_its_part_and_one_instruction(tmp_path: Path) -> None:
+    write_index(tmp_path, [entry("a1"), entry("a2", severity="CRITICAL"), entry("b1", repo="other"),
+                           entry("b2", repo="other", status="claimed")])
+    res = work.handoff_many(tmp_path, ["a1", "b1", "b2", "a2", "ghost"], base_url="http://h")
+    assert res["repos"] == ["other", "r"] and res["ids"] == ["b1", "a2", "a1"]
+    assert [p["repo"] for p in res["parts"]] == ["other", "r"]
+    assert {s["id"] for s in res["skipped"]} == {"ghost", "b2"}
+    assert res["instruction"].splitlines()[1:] == [
+        "- other: curl -s 'http://h/audit/work/handoff?repo=other&ids=b1&format=text'",
+        "- r: curl -s 'http://h/audit/work/handoff?repo=r&ids=a2,a1&format=text'"]
+    assert res["prompt"].count("Work these") + res["prompt"].count("Work this") == 2
+    # One repo: exactly the single-repo hand-off's instruction.
+    one = work.handoff_many(tmp_path, ["a1", "a2"], base_url="http://h")
+    assert one["instruction"] == work.handoff(tmp_path, "r", ["a1", "a2"], base_url="http://h")["instruction"]
+    assert work.handoff_many(tmp_path, ["b2"], base_url="http://h")["instruction"] == ""
 
 
 # ── the routes ───────────────────────────────────────────────────────────────
@@ -156,4 +178,18 @@ def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: P
     assert j["ids"] == ["f1"]
     t = c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1", "format": "text"})
     assert t.headers["content-type"].startswith("text/plain") and t.text == j["prompt"]
-    assert c.get("/audit/work/handoff", params={"repo": "r"}).status_code == 422
+    assert c.get("/audit/work/handoff", params={"repo": "r"}).status_code == 422  # ids are required
+    many = c.get("/audit/work/handoff", params={"ids": "f1"}).json()  # no repo: grouped by repo
+    assert many["repos"] == ["r"] and many["instruction"] == j["instruction"]
+
+
+@pytest.mark.parametrize("page", ["findings.html", "work.html"])
+def test_pages_take_their_agent_instructions_from_the_api(page: str) -> None:
+    """Every agent hand-off has a UI path and an API path, and the UI's text comes from the API: a page that
+    wrote its own instructions would drift from what an agent calling /audit/work/handoff gets."""
+    from auditor import ui
+
+    html = (ui.STATIC_DIR / page).read_text(encoding="utf-8")
+    assert "UI.handoff(" in html
+    for own in ("/audit/validate_patch", "/brief", '"status":"claimed"', "X-API-Token"):
+        assert own not in html, f"{page} builds its own agent instructions ({own}); fetch them with UI.handoff"

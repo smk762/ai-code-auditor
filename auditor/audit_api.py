@@ -24,7 +24,7 @@ GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
-GET  /audit/work/handoff              Agent instructions for chosen packs (?repo=&ids=&format=text): what the work page copies
+GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text]): what the work and findings pages copy
 GET  /ui/packs, /ui/packs/{id}        Packs board and pack page (data: /audit/packs/board.json)
 GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]])
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
@@ -816,8 +816,9 @@ def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse
 
 @app.get("/audit/work/handoff")
 def get_work_handoff(
-    repo: str = Query(..., min_length=1, max_length=200),
-    ids: str = Query(..., min_length=1, max_length=4000, description="comma-separated pack ids (up to 25)"),
+    repo: str = Query(default="", max_length=200, description="omit to hand over ids from several repos, one part each"),
+    ids: str = Query(..., min_length=1, max_length=40000,
+                     description="comma-separated pack ids; the 25 most severe per repo are handed over"),
     format: Literal["json", "text"] = Query(default="json"),  # noqa: A002 — query-parameter name
 ):
     """Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.
@@ -825,9 +826,10 @@ def get_work_handoff(
     Read-only, no auth: it names packs and routes, and every step it describes needs the token."""
     from conductor.publish import public_base_url
 
-    from auditor.work import handoff
+    from auditor.work import handoff, handoff_many
 
-    res = handoff(_output_dir(), repo.strip(), ids.split(","), base_url=public_base_url())
+    res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=public_base_url()) if repo.strip()
+           else handoff_many(_output_dir(), ids.split(","), base_url=public_base_url()))
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)

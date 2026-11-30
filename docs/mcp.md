@@ -52,9 +52,9 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.
 
-### `work_handoff(repo, ids)`
+### `work_handoff(ids, repo)`
 
-**Read-only.** Instructions for working the given packs (comma-separated ids, up to 25, any kind) in one repo: the same text the work page copies for a person to paste. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown).
+**Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
 
 ### `pack_feedback(pack_id, category, message, agent)`
 

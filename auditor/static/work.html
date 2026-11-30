@@ -299,11 +299,8 @@ async function copyHandoff() {
   const ids = visible().filter((i) => selected.has(i.id)).map((i) => i.id)
     .concat([...selected].filter((id) => !visible().some((i) => i.id === id)));
   let res;
-  try {
-    const r = await fetch(`/audit/work/handoff?repo=${encodeURIComponent(state.repo)}&ids=${encodeURIComponent(ids.join(","))}`);
-    res = await r.json();
-    if (!r.ok) throw new Error(res.detail || r.status);
-  } catch (e) {
+  try { res = await UI.handoff(ids, state.repo); }
+  catch (e) {
     $("flash").innerHTML = `<span class="status warn">Couldn't build the hand-off: ${esc(String(e.message || e))}</span>`;
     return;
   }
@@ -311,14 +308,10 @@ async function copyHandoff() {
   $("instruction").value = res.instruction || res.prompt;
   $("prompt").value = res.prompt;
   $("handoff-link").textContent = res.url; $("handoff-link").href = res.url;
-  const ta = $("instruction");
-  ta.focus(); ta.select();
-  let ok = false;
-  try { await navigator.clipboard.writeText(ta.value); ok = true; }  // needs a secure context (https or localhost)
-  catch (_) { try { ok = document.execCommand("copy"); } catch (_) { ok = false; } }
-  const skipped = res.skipped?.length ? ` · ${UI.plural(res.skipped.length, "pack")} left out (${esc(res.skipped.map((s) => s.why).filter((v, i, a) => a.indexOf(v) === i).join("; "))})` : "";
+  const ok = await UI.copyText($("instruction"));
+  const skipped = UI.skippedNote(res.skipped);
   $("flash").innerHTML = (ok ? `<span class="status ok">Copied: ${UI.plural(res.ids.length, "pack")}</span>`
-                             : `<span class="status warn">Select the text below and copy it</span>`) + skipped;
+                             : `<span class="status warn">Select the text below and copy it</span>`) + (skipped ? ` · ${skipped}` : "");
 }
 
 $("f-repo").addEventListener("change", (e) => { state.repo = e.target.value; selected.clear(); state.kind = ""; $("prompt-box").hidden = true; $("flash").textContent = ""; load(); });

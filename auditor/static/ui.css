@@ -218,7 +218,10 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-findings) td.pack-col button { margin-left: 6px; padding: 1px 6px; font-size: 11px; }
 :where(.page-findings) .handoff { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
 :where(.page-findings) #prompt-box[hidden] { display: none; }
-:where(.page-findings) #prompt-box textarea { width: 100%; min-height: 220px; font: 12px/1.45 var(--font-mono, ui-monospace, monospace); background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--grid); border-radius: 6px; padding: 8px; box-sizing: border-box; }
+:where(.page-findings) #prompt-box textarea { width: 100%; min-height: 60px; font: 12px/1.45 var(--font-mono, ui-monospace, monospace); background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--grid); border-radius: 6px; padding: 8px; box-sizing: border-box; }
+:where(.page-findings) #prompt-box #prompt-full { min-height: 240px; margin-top: 6px; }
+:where(.page-findings) #prompt-box details { margin: 6px 0 12px; }
+:where(.page-findings) #prompt-box summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; margin-top: 6px; }
 :where(.page-findings) #matrix .dl { font-size: 11px; margin-left: 4px; font-weight: 600; }
 :where(.page-findings) .dl.up { color: var(--critical); }
 :where(.page-findings) .dl.down { color: var(--ok); }
