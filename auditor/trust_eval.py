@@ -49,6 +49,8 @@ INFORMATIONAL: dict[str, str] = {
     # The write-time guard hook (auditor/guard_hook.py): advice to the agent while it edits, never
     # evidence. Measured to see whether it changes what reaches the nightly scan before it decides anything.
     "guards.write_time": "informational: the write-time hook is advice, never evidence",
+    # The prompt promotion gate (#224): a candidate prompt may replace the incumbent. Switching stays a commit.
+    "prompts.promotion": "informational: a pass allows promoting the candidate prompt, by a commit (#224)",
 }
 
 
@@ -95,7 +97,8 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                 rules_fixtures: dict[str, Any] | None = None,
                 arch_contracts: dict[str, Any] | None = None,
                 guard_seeded: dict[str, Any] | None = None,
-                guard_hook: dict[str, Any] | None = None) -> list[Gate]:
+                guard_hook: dict[str, Any] | None = None,
+                prompt_promotion: dict[str, Any] | None = None) -> list[Gate]:
     t = trust or {}
     gates: list[Gate] = []
 
@@ -201,7 +204,22 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                       ">=", 0.8, 20)
                  .judge(gh.get("rate"), int(gh.get("n") or 0),
                         "" if gh.get("n") else "no write-time hook history (guard_hook_history.jsonl)"))
+    # ── #224 prompt promotion: the newest candidate against its incumbent, item by item ──
+    pp = prompt_promotion or {}
+    verdict = {"pass": 1.0, "fail": 0.0}.get(str(pp.get("status")))
+    gates.append(Gate("prompts.promotion", "scanner", 224,
+                      "The newest candidate scan prompt gains more than it loses on the eval set, losing no "
+                      "MEDIUM+ issue the incumbent finds", ">=", 1.0, 20)
+                 .judge(verdict, int(pp.get("medium_known") or 0) if verdict is not None else 0,
+                        f"{pp.get('candidate')} against {pp.get('incumbent')} ({pp.get('eval')}): {pp.get('reason')}"
+                        if pp else "no prompt gate run (scripts/model_eval.py --compare)"))
     return gates
+
+
+def _prompt_promotion(out: Path) -> dict[str, Any] | None:
+    from auditor.prompt_gate import latest
+
+    return latest(out)
 
 
 def _age(at: Any) -> timedelta:
@@ -364,7 +382,7 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
 
     gates = build_gates(_read_json(out / TRUST_REPORT), _read_json(out / SEEDED_NAME), classes_eval(out),
                         class_lifecycle_eval(out), rules_fixtures(out), arch_contracts_eval(),
-                        _read_json(out / GUARD_SEEDED_NAME), guard_hook_eval(out))
+                        _read_json(out / GUARD_SEEDED_NAME), guard_hook_eval(out), _prompt_promotion(out))
     for g in gates:
         if g.id in INFORMATIONAL:
             g.informational = True

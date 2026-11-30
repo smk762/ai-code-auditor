@@ -11,6 +11,18 @@ issues nobody found. Recall is measured against that pooled set of known issues,
 relative, not absolute.
 
 Writes reports/model_eval/<timestamp>/{sample.json,raw.jsonl,judgements.jsonl,summary.md}.
+
+Prompts are compared the same way: an arm may name a scan-prompt version (``haiku-v2``, ``haiku-v3``).
+When the arms' prompts differ, the judge sees the code and context without any arm's instructions.
+
+    python scripts/model_eval.py --n 120 --arms haiku-v2,haiku-v3,opus-medium \
+        --compare haiku-v2:haiku-v3 --harness-change hc-20261130-d2e811
+
+``--compare <incumbent>:<candidate>`` is the prompt promotion gate (#224, ``auditor/prompt_gate.py``):
+each unit where the two disagree on a MEDIUM+ issue is reviewed again by both and judged once more with
+both runs pooled, then ``outcomes.jsonl`` and ``prompt_gate.json`` are written. The summary table stays
+first-run only. ``--harness-change <id>`` records the candidate's first-run MEDIUM+ recall on that
+harness change (#223).
 """
 from __future__ import annotations
 
@@ -32,11 +44,12 @@ sys.path.insert(0, str(ROOT))
 
 import anthropic  # noqa: E402
 
+from auditor import prompt_gate  # noqa: E402
 from auditor.chunker import extract_code_units  # noqa: E402
 from auditor.config import ModelProviderConfig, load_ecosystem_config  # noqa: E402
 from auditor.contracts import CodeUnit  # noqa: E402
 from auditor.ecosystem_briefing import build_repo_briefing  # noqa: E402
-from auditor.llm_client import LLMClient, _parse_findings_json  # noqa: E402
+from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json  # noqa: E402
 from auditor.repo_resolver import resolve_scan_root  # noqa: E402
 from auditor.repo_scanner import scan_repo  # noqa: E402
 
@@ -53,6 +66,7 @@ class Arm:
     name: str
     model: str
     effort: str
+    prompt: str = ""  # a scan-prompt version (llm_client.PROMPTS); "": the production default
 
 
 ARMS = [
@@ -60,7 +74,11 @@ ARMS = [
     Arm("sonnet-low", "claude-sonnet-5-5", "low"),
     Arm("sonnet-medium", "claude-sonnet-5-5", "medium"),
     Arm("opus-medium", "claude-opus-5-5", "medium"),
+    # the same model on two scan prompts, for the prompt promotion gate (#224)
+    Arm("haiku-v2", "claude-haiku-5-5", "low", "v2"),
+    Arm("haiku-v3", "claude-haiku-5-5", "low", "v3"),
 ]
+RERUN_SHARE = 0.4  # units expected to disagree on a MEDIUM+ issue, for the estimate
 JUDGE = Arm("judge", "claude-opus-5-5", "high")
 
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_|_test\.|\.(test|spec)\.")
@@ -209,6 +227,66 @@ def judge_prompt(audit_prompt: str, labelled: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], arms: list[Arm],
+                results: dict[tuple[str, str], dict], arm_prompts: dict[tuple[str, str], str],
+                judgements: dict[str, dict], labels: dict[str, dict[str, str]],
+                first_judgements: dict[str, dict], first_labels: dict[str, dict[str, str]],
+                run_judge: Any, out: Path, concurrency: int, unit_of: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    """The prompt gate (#224): rerun the units the two arms disagree on, judge them again with both runs
+    pooled, decide on the final judgements, and write ``outcomes.jsonl`` / ``prompt_gate.json``."""
+    names = [a.name for a in arms]
+    first_issues, first_fps = prompt_gate.item_outcomes(first_judgements, first_labels, names)
+    redo = prompt_gate.disagreements(first_issues, *compare)
+    cost = 0.0
+    if redo:
+        units = set(redo)
+        again: dict[tuple[str, str], dict] = {}
+
+        def rerun(job: tuple[str, str]) -> None:
+            name, uid = job
+            arm = by_name[name]
+            r = call(client, arm, arm_prompts[(arm.prompt, uid)], max_tokens=8192)
+            parsed = _parse_findings_json(r.get("text", ""), unit_of[uid]) if "text" in r else None
+            r["findings"] = [asdict(f) for f in (parsed or [])]
+            again[job] = r
+
+        with ThreadPoolExecutor(concurrency) as pool:
+            list(pool.map(rerun, [(n, uid) for n in compare for uid in sorted(units)]))
+        cost += sum(r.get("cost", 0.0) for r in again.values())
+        with ThreadPoolExecutor(concurrency) as pool:
+            list(pool.map(lambda uid: run_judge(uid, [{**f, "arm": n} for n in compare
+                                                      for f in again[(n, uid)].get("findings", [])]),
+                          sorted(units)))
+        cost += sum(judgements[uid].get("cost", 0.0) for uid in units)
+        with (out / "judgements_rerun.jsonl").open("w") as fh:
+            for uid in sorted(units):
+                fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **judgements[uid]}) + "\n")
+    issues, fps = prompt_gate.item_outcomes(judgements, labels, names)
+    result = prompt_gate.decide(issues, fps, *compare)
+    first = prompt_gate.decide(first_issues, first_fps, *compare)
+    result["reruns"] = len(redo)
+    prompt_gate.write(out, issues, fps, result, extra={
+        "first_run_medium_recall": first["medium_recall"], "first_run_medium_known": first["medium_known"],
+        "prompts": {n: by_name[n].prompt for n in compare}})
+    return result, cost
+
+
+def record_harness_change(change_id: str, gate: dict[str, Any], out: Path) -> None:
+    """The candidate's first-run MEDIUM+ recall on the harness change (#223): one review per unit, as the
+    change's ``before`` was measured."""
+    from auditor import harness_changes
+
+    rep = json.loads((out / prompt_gate.GATE_NAME).read_text(encoding="utf-8"))
+    value = (rep.get("first_run_medium_recall") or {}).get(gate["candidate"])
+    try:
+        row = harness_changes.observe(ROOT / "reports", change_id, source=f"model_eval:{out.name}",
+                                      after={"value": value, "n": rep.get("first_run_medium_known"),
+                                             "min_n": prompt_gate.MIN_MEDIUM})
+        print(f"harness change {change_id}: {row['verdict']}")
+    except harness_changes.HarnessChangeError as exc:
+        print(f"harness change {change_id} not recorded: {exc}", file=sys.stderr)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n", type=int, default=50)
@@ -217,9 +295,28 @@ def main() -> int:
     ap.add_argument("--arms", default=",".join(a.name for a in ARMS))
     ap.add_argument("--concurrency", type=int, default=6)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--compare", default="", metavar="INCUMBENT:CANDIDATE",
+                    help="run the prompt promotion gate (#224) between two of the arms")
+    ap.add_argument("--harness-change", default="", metavar="ID",
+                    help="with --compare: record the candidate's first-run MEDIUM+ recall on this change (#223)")
     args = ap.parse_args()
 
     arms = [a for a in ARMS if a.name in args.arms.split(",")]
+    by_name = {a.name: a for a in arms}
+    compare: tuple[str, str] | None = None
+    if args.compare:
+        inc, _, cand = args.compare.partition(":")
+        if inc not in by_name or cand not in by_name or inc == cand:
+            print(f"--compare {args.compare!r}: name two different arms from --arms", file=sys.stderr)
+            return 2
+        compare = (inc, cand)
+    elif args.harness_change:
+        print("--harness-change needs --compare", file=sys.stderr)
+        return 2
+    for a in arms:
+        if a.prompt and a.prompt not in PROMPTS:
+            print(f"arm {a.name}: no prompt {a.prompt!r} (have {', '.join(PROMPTS)})", file=sys.stderr)
+            return 2
     out = ROOT / "reports" / "model_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
 
@@ -228,21 +325,39 @@ def main() -> int:
         # Every cost and per-unit average below divides by the sample size.
         print("no code units sampled (--n 0, or no unit matched the filters); nothing to evaluate", file=sys.stderr)
         return 1
+    versions = sorted({a.prompt for a in arms})
+    # the judge's view: the arms' common prompt, or the code and context alone when their prompts differ
+    neutral = len(versions) > 1
     prompts: dict[str, str] = {}
+    arm_prompts: dict[tuple[str, str], str] = {}  # (prompt version, unit) -> what that arm is sent
     for unit, root, briefing in sample:
         llm = LLMClient(
             provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
             repo_briefing=briefing,
         )
-        prompts[unit.id] = llm.build_prompt(unit, repo_path=root)
+        for v in versions:
+            arm_prompts[(v, unit.id)] = llm.build_prompt(unit, repo_path=root,
+                                                         instructions=PROMPTS[v] if v else None)
+        prompts[unit.id] = (llm.build_prompt(unit, repo_path=root, instructions="") if neutral
+                            else arm_prompts[(versions[0], unit.id)])
     (out / "sample.json").write_text(
         json.dumps([{**asdict(u), "raw_text": None} for u, _, _ in sample], indent=1, default=str)
     )
 
     approx_in = sum(len(p) for p in prompts.values()) / 3.5
-    est = sum(
-        (approx_in * PRICES[a.model][0] + len(sample) * 1500 * PRICES[a.model][1]) / 1e6 for a in arms
-    ) + (approx_in * 1.3 * PRICES[JUDGE.model][0] + len(sample) * 4000 * PRICES[JUDGE.model][1]) / 1e6
+
+    def arm_cost(a: Arm, units: float) -> float:
+        tokens = sum(len(arm_prompts[(a.prompt, uid)]) for uid in prompts) / 3.5 * units / len(sample)
+        return (tokens * PRICES[a.model][0] + units * 1500 * PRICES[a.model][1]) / 1e6
+
+    def judge_cost_for(units: float) -> float:
+        return (approx_in * units / len(sample) * 1.3 * PRICES[JUDGE.model][0]
+                + units * 4000 * PRICES[JUDGE.model][1]) / 1e6
+
+    est = sum(arm_cost(a, len(sample)) for a in arms) + judge_cost_for(len(sample))
+    if compare:  # the disagreeing units: both compared arms again, and one more judge pass
+        reruns = len(sample) * RERUN_SHARE
+        est += sum(arm_cost(by_name[n], reruns) for n in compare) + judge_cost_for(reruns)
     print(f"{len(sample)} units, ~{approx_in / len(sample):.0f} input tokens each; "
           f"arms: {[a.name for a in arms]}; rough cost estimate ${est:.2f}")
     if args.dry_run:
@@ -258,7 +373,7 @@ def main() -> int:
 
     def run_arm(job: tuple[Arm, str]) -> None:
         arm, uid = job
-        r = call(client, arm, prompts[uid], max_tokens=8192)
+        r = call(client, arm, arm_prompts[(arm.prompt, uid)], max_tokens=8192)
         parsed = _parse_findings_json(r.get("text", ""), units[uid]) if "text" in r else None
         r["parse_ok"] = parsed is not None
         r["findings"] = [asdict(f) for f in (parsed or [])]
@@ -276,10 +391,10 @@ def main() -> int:
     judgements: dict[str, dict] = {}
     labels: dict[str, dict[str, str]] = {}  # uid -> {label: arm}
 
-    def run_judge(uid: str) -> None:
+    def run_judge(uid: str, extra: list[dict] | None = None) -> None:
         pooled = [
             {**f, "arm": a.name} for a in arms for f in results[(a.name, uid)].get("findings", [])
-        ]
+        ] + list(extra or [])
         random.Random(uid).shuffle(pooled)
         labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
         labels[uid] = {f["id"]: f["arm"] for f in labelled}
@@ -295,6 +410,13 @@ def main() -> int:
     with (out / "judgements.jsonl").open("w") as fh:
         for uid, r in judgements.items():
             fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **r}) + "\n")
+    first_judgements, first_labels = dict(judgements), dict(labels)
+    rerun_cost = 0.0
+    gate: dict[str, Any] | None = None
+    if compare:
+        gate, rerun_cost = run_compare(client, compare, by_name, arms, results, arm_prompts, judgements, labels,
+                                       first_judgements, first_labels, run_judge, out, args.concurrency,
+                                       units)
 
     # 3) Score.
     stats: dict[str, dict[str, Any]] = {a.name: defaultdict(float) for a in arms}
@@ -304,14 +426,14 @@ def main() -> int:
     found_high: dict[str, set] = {a.name: set() for a in arms}
     judge_cost = 0.0
     judged_units = 0
-    for uid, r in judgements.items():
+    for uid, r in first_judgements.items():
         judge_cost += r.get("cost", 0.0)
         j = r.get("judgement")
         if not j:
             continue
         judged_units += 1
         for f in j["findings"]:
-            arm = labels[uid].get(f["id"])
+            arm = first_labels[uid].get(f["id"])
             if not arm:
                 continue
             s = stats[arm]
@@ -349,14 +471,14 @@ def main() -> int:
             "parse_fail": sum(1 for r in rs if "error" not in r and not r["parse_ok"]),
         })
 
-    total = sum(r["cost"] for r in rows) + judge_cost
+    total = sum(r["cost"] for r in rows) + judge_cost + rerun_cost
     md = [
         f"# Model eval — {out.name}",
         "",
         f"{len(prompts)} units ({args.risky_share:.0%} security-relevant), seed {args.seed}. "
         f"Judge: {JUDGE.model} @ {JUDGE.effort} ({judged_units}/{len(prompts)} units judged). "
         f"Known real issues: {len(all_real)} ({len(all_high)} HIGH/CRITICAL). Total spend ${total:.2f} "
-        f"(judge ${judge_cost:.2f}).",
+        f"(judge ${judge_cost:.2f}{f', reruns ${rerun_cost:.2f}' if rerun_cost else ''}).",
         "",
         "| Arm | Findings | Precision | Recall (all) | Recall (HIGH+) | Real issues | $/unit | Full sweep via batch | Avg latency | Errors | Parse fails |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
@@ -373,7 +495,15 @@ def main() -> int:
         "not absolute. The judge is an Opus model and may favour Opus-style findings despite anonymisation. "
         "'Full sweep via batch' = $/unit × 6357 units × 0.5.",
     ]
+    if gate:
+        md += ["", f"## Prompt gate: {gate['candidate']} against {gate['incumbent']}: **{gate['status']}**", "",
+               f"{gate['reason']}. Known MEDIUM+ issues: {gate['medium_known']}; MEDIUM+ recall "
+               + ", ".join(f"{k} {v:.0%}" if v is not None else f"{k} -" for k, v in gate["medium_recall"].items())
+               + f". Gained {len(gate['gained'])}, lost {len(gate['lost'])}; blocking: "
+               + (", ".join(gate["blocking"]) or "none") + f". Units rerun: {gate['reruns']}."]
     (out / "summary.md").write_text("\n".join(md) + "\n")
+    if gate and args.harness_change:
+        record_harness_change(args.harness_change, gate, out)
     print("\n".join(md))
     print(f"\nwritten to {out}")
     return 0
