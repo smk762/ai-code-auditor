@@ -277,7 +277,7 @@ def poll_dev_tips(
         result.checked += 1
         try:
             tip = fetch_branch_tip(slug, br, token=tok)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — one repo's poll failure must not stop the others
             logger.warning("poll failed for %s (%s): %s", name, slug, exc)
             result.errors.append({"repo": name, "error": str(exc)[:400]})
             time.sleep(0.05)
@@ -319,7 +319,7 @@ def poll_dev_tips(
                     )
                     try:
                         queued = send(event)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 — keeps the old sha, so the merge is retried next poll
                         logger.warning("dispatch failed for %s: %s", name, exc)
                         result.errors.append({"repo": name, "error": str(exc)[:400]})
                         recorded_sha = prev_sha

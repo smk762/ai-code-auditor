@@ -417,7 +417,7 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
 
         r = run(output_dir, public_base_url=public_base_url(), **kw)
         return {k: r[k] for k in ("planned", "closed", "by_rule", "held", "skipped")}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over housekeeping
         logger.warning("pack gc failed: %s", exc)
         return {"error": str(exc)[:300]}
 

@@ -90,7 +90,7 @@ def run() -> None:
                         meta.scanned_files += n_files
                         meta.code_units += len(units)
                         all_findings.extend(findings)
-                    except Exception as repo_exc:
+                    except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the nightly pass
                         attempts = tries[0]
                         upsert_repo_run(meta.run_id, repo.name, "failed", attempts=attempts, error_message=str(repo_exc))
                         write_checkpoint("repo-audit", meta.run_id, repo.name, "failed", {"error": str(repo_exc)})

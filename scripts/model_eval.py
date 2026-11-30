@@ -192,7 +192,7 @@ def sample_units(n: int, seed: int, risky_share: float) -> list[tuple[CodeUnit, 
         try:
             root = resolve_scan_root(repo)
             files = scan_repo(repo)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — a repo that can't be scanned is left out of the sample
             print(f"skip {repo.name}: {exc}", file=sys.stderr)
             continue
         briefings[repo.name] = build_repo_briefing(repo.name, root)

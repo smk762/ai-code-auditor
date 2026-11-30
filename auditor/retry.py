@@ -23,7 +23,7 @@ def with_retries(
     for attempt in range(1, retries + 1):
         try:
             return func()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — retry_if picks what to retry; the last error is re-raised
             last_error = exc
             if attempt == retries or (retry_if is not None and not retry_if(exc)):
                 break

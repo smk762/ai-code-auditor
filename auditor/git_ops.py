@@ -810,7 +810,7 @@ def rollback_repair_branch(
     """
     try:
         _best_effort_checkout(repo_path, original_branch)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — rollback is advisory and never raises
         log.warning("rollback: could not restore %r: %s", original_branch, exc)
         return
 
@@ -818,7 +818,7 @@ def rollback_repair_branch(
         try:
             _git(["branch", "-D", repair_branch], repo_path, check=False)
             log.info("rollback: deleted repair branch %r", repair_branch)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — rollback is advisory and never raises
             log.warning("rollback: could not delete %r: %s", repair_branch, exc)
 
 
@@ -877,5 +877,5 @@ def _best_effort_checkout(repo_path: Path, branch: str) -> None:
         return
     try:
         _git(["checkout", branch], repo_path, check=False)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — a best-effort checkout never raises
         log.debug("_best_effort_checkout %r failed: %s", branch, exc)

@@ -203,7 +203,7 @@ _cancel_event = threading.Event()
 def _output_dir() -> str:
     try:
         return load_ecosystem_config().output_dir
-    except Exception:
+    except Exception:  # noqa: BLE001 — any config error falls back to the default reports dir
         return "reports"
 
 
@@ -1873,7 +1873,7 @@ def _resolve_pack_after_validation(
             verification_updates=ver,
             expect=expect,
         )
-    except Exception as exc:  # closure is best-effort; the validation result stands
+    except Exception as exc:  # noqa: BLE001 — closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc)
         return {"id": pack_id, "updated": False, "reason": str(exc)}
     if updated is None:  # an expect/status mismatch: nothing changed, nothing to re-send
@@ -1882,7 +1882,7 @@ def _resolve_pack_after_validation(
     # The status is persisted by now, so a RAG outage must not report it as not updated.
     try:
         refresh_pack_rag(out, updated)  # a resolved pack leaves the RAG collection; unverified stays
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — the status is saved; a RAG outage only marks it unrefreshed
         logger.warning("pack %s set to %s, but its RAG refresh failed: %s", pack_id, status, exc)
         result["rag_refreshed"] = False
     return result
@@ -2313,7 +2313,7 @@ def repos_status() -> JSONResponse:
 
         try:
             repo_path = resolve_repo_path(repo)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — one repo's path error goes in its row, not the whole list
             entry["diff_error"] = f"path error: {exc}"
             entry["path_missing"] = True
             results.append(entry)
@@ -2352,7 +2352,7 @@ def repos_status() -> JSONResponse:
                     entry["deletions"]     = int(dels.group(1)) if dels else 0
         except subprocess.TimeoutExpired:
             entry["diff_error"] = "git diff timed out"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — one repo's git failure goes in its row, not the whole list
             entry["diff_error"] = str(exc)[:200]
 
         results.append(entry)
@@ -2400,7 +2400,7 @@ def git_raw_diff(request: _RawDiffRequest) -> JSONResponse:
 
     try:
         repo_path = resolve_repo_path(repo_cfg)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — any resolve failure (clone, auth, name) is the 400 reply
         return JSONResponse({
             "diff": "", "is_empty": True,
             "base_branch": request.compare_branch,

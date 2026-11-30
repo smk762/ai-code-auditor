@@ -434,6 +434,6 @@ def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Cal
         logger.warning("guard seeded eval failed: %s", exc)
     try:
         return evaluate(out)["summary"]
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the gates
         logger.warning("trust eval failed: %s", exc)
         return {"error": str(exc)[:300]}

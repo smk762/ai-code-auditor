@@ -113,7 +113,7 @@ def _scan_and_extract(
             units: list[CodeUnit] = []
             for file_path in files:
                 units.extend(extract_code_units(repo.name, file_path))
-        except Exception as repo_exc:
+        except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the ecosystem pass
             upsert_repo_run(meta.run_id, repo.name, "failed", attempts=1, error_message=str(repo_exc))
             write_checkpoint("ecosystem-audit", meta.run_id, repo.name, "failed", {"error": str(repo_exc)})
             meta.add_error(f"{repo.name}: {repo_exc}")

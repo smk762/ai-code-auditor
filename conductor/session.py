@@ -381,5 +381,5 @@ def _refresh_pr_intel(output_dir: str | Path) -> None:
         return
     try:
         refresh(output_dir=output_dir)
-    except Exception as exc:  # the briefing falls back to the hourly cache
+    except Exception as exc:  # noqa: BLE001 — best-effort: the briefing falls back to the hourly cache
         logger.warning("pr intel refresh failed: %s", exc)

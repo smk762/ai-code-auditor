@@ -128,7 +128,7 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
     target = url or f"{chat_url()}/search"
     try:
         resp = session.post(target, data=json.dumps(body), headers=headers, timeout=timeout)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise RuntimeError(f"rag-chat unreachable at {target}: {exc}") from exc
     if resp.status_code == 404:
         raise RuntimeError(f"{target} returned 404: this rag-chat predates POST /search (agent-composer#25)")
@@ -137,7 +137,7 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
     if not 200 <= resp.status_code < 300:
         try:
             detail = resp.json().get("detail")
-        except Exception:  # noqa: BLE001
+        except (ValueError, AttributeError):  # not JSON, or not an object
             detail = (resp.text or "")[:300]
         raise RuntimeError(f"rag-chat search HTTP {resp.status_code}: {detail}")
     try:
@@ -186,7 +186,7 @@ def delete_documents(doc_ids: list[str], *, source: str = SOURCE, session: Any =
                    "X-Signature": sign(secret, ts, nonce, body)}
         try:
             resp = session.post(url or delete_url(), data=body, headers=headers, timeout=120)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — a transport failure is the result's error, not raised
             logger.warning("RAG delete failed: %s", exc)
             return {**result, "deleted": False, "error": str(exc)[:300]}
         if not 200 <= resp.status_code < 300:

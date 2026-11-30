@@ -1187,7 +1187,7 @@ def refresh_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str
 
         kw.setdefault("refresh_github", bool(github_token()))
         return refresh(output_dir, **kw)["headline"]
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the metric
         logger.warning("trust metrics refresh failed: %s", exc)
         return {"error": str(exc)[:300]}
 
