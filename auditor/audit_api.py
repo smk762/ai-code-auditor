@@ -1926,6 +1926,56 @@ def _judge_evidence(
     return {"pack": out, "evidence": d.evidence}
 
 
+def _attempt_outcome(response: dict[str, Any], pack_result: dict[str, Any]) -> str:
+    """What became of one pack in one validate_patch run, as the next agent needs it."""
+    if not response.get("patch_applied"):
+        return "not_applied"
+    if response.get("skipped"):
+        return "skipped"
+    if not response.get("passed"):
+        return "failed"
+    if pack_result.get("updated") and pack_result.get("status"):
+        return str(pack_result["status"])  # resolved, unverified or in_progress
+    return "passed"  # tests passed, the pack didn't move (a refuted "trust me" change, a status race)
+
+
+def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
+                     results: list[dict[str, Any]]) -> None:
+    """Keep this run on each pack it names, whatever the outcome (#225), so an agent retrying the pack
+    sees what was tried. History only, never evidence; a revalidation is not an attempt. Never raises."""
+    from datetime import datetime, timezone
+
+    from auditor.agent_pack import record_validation_attempt
+
+    if request.revalidate:
+        return
+    by_id = {str(r.get("pack", {}).get("id") or ""): r for r in results}
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for pid in _request_pack_ids(request):
+        res = by_id.get(pid) or {}
+        pack_result = res.get("pack") or {}
+        try:
+            if _load_pack_for_repo(pid, request.repo)[0] is None:
+                continue  # a missing pack, or one for another repo, has no history to keep
+            outcome = _attempt_outcome(response, pack_result)
+            reason = (response.get("patch_error") or response.get("skipped_reason") if outcome in
+                      ("not_applied", "skipped") else pack_result.get("reason") or "")
+            record_validation_attempt(_output_dir(), pid, {
+                "at": at,
+                "outcome": outcome,
+                "tool": response.get("tool") or "",
+                "base_sha": str(response.get("base_sha") or "")[:12],
+                "evidence": res.get("evidence", {}).get("kind") if isinstance(res.get("evidence"), dict) else "",
+                "waiver": bool(request.evidence_waiver) or None,
+                # a failure's own lines say more than "did not pass"; a runner error with none, its errors
+                "reason": reason if outcome != "failed" else
+                ("" if response.get("failure_summary") else "; ".join(map(str, (response.get("errors") or [])[:2]))),
+                "failures": list(response.get("failure_summary") or []) if outcome == "failed" else [],
+            })
+        except Exception as exc:  # noqa: BLE001 — history is best-effort; the validation result stands
+            logger.warning("could not record a validate_patch attempt on pack %s: %s", pid, exc)
+
+
 # Packs a revalidation may touch: resolved on a waiver, or left unverified. Evidence it may record.
 REVALIDATE_FROM = frozenset({"resolved", "unverified"})
 REVALIDATE_TO = frozenset({"repro", "tests", "test_only", "non_code", "structure"})
@@ -2057,7 +2107,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             # Don't run the validator against the unmodified repo — the resulting
             # raw_output / failure_summary would describe code unrelated to the
             # patch under review.
-            return JSONResponse({
+            not_applied = {
                 "repo":            request.repo,
                 "patch_applied":   False,
                 "patch_error":     apply_result.stderr.strip()[:600],
@@ -2070,7 +2120,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 "failure_summary": [],
                 "raw_output":      "",
                 "skipped_reason":  "patch did not apply",
-            })
+            }
+            _record_attempts(request, not_applied, [])
+            return JSONResponse(not_applied)
         patch_applied = True
         changed = _patch_paths(patch_file, repo_copy)
 
@@ -2182,6 +2234,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         if len(results) > 1:
             response["packs"] = [{**r["pack"], **({"evidence_record": r["evidence"]} if "evidence" in r else {})}
                                  for r in results]
+        _record_attempts(request, response, results)
         return JSONResponse(response)
     except HTTPException:
         raise
