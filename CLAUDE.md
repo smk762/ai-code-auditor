@@ -32,6 +32,7 @@ here and in code. Don't add a rule to remember.
 | An unverified or waived pack's cause (#165) changing its status, the trust headline or a gate | `test_outcome_causes::test_causes_change_no_status_headline_or_gate` |
 | Revalidation demoting a pack, or touching one not resolved on a waiver or unverified | `test_evidence::test_revalidate_never_demotes`, `::test_revalidate_leaves_a_proven_resolution_alone`, `::test_revalidate_does_nothing_with_the_bar_off` |
 | Two agents holding the same pack, or a pack writer overwriting another's change | `test_pack_write_integrity::test_concurrent_claims_have_exactly_one_winner`, `::test_a_second_claim_gets_409_unless_forced`. Writers that load, check and write a pack hold `pack_lock` for the whole step |
+| A pack's kept `validate_patch` attempts (#225) changing its status or evidence, being read by anything that resolves or closes packs, or growing its brief with the number of attempts | `test_pack_attempts::test_recording_keeps_the_last_attempts_and_moves_nothing`, `::test_nothing_that_resolves_or_closes_packs_reads_attempts`, `::test_brief_shows_the_newest_few_and_costs_the_same_however_many` |
 | Record a class guard by a sha prefix (a mistyped one waits as `pending` forever, like an unsynced mirror) | `test_class_packs::test_record_guard_validates` |
 | A class guard closing a child its rule never fired on, a noqa-waived hit counting as gone, or a silence-only closure counting toward `class_packs.lifecycle` | `test_class_packs::test_child_closes_only_when_its_rule_hit_is_gone`, `::test_a_waived_hit_is_not_a_closure`, `::test_rule_hits_ignores_noqa_and_never_reads_a_failure_as_clean`, `::test_lifecycle_gate_counts_rule_attributed_closures_only` |
 | Write a finding class onto a pack without all three models agreeing, or with an unmeasured prompt | `test_pack_classes::test_consensus_needs_every_model`, `::test_no_frozen_prompt_skips` |
@@ -263,7 +264,7 @@ themselves; [AGENTS.md](AGENTS.md) has the bundle → claim → fix → `validat
 finding packs and their status alone. Extraction candidates are proposals: only one approved on `/ui/architecture`
 (a decision in `rules/extraction_decisions.json`, outside git) has a pack, and that pack is several PRs, so
 `validate_patch` moves it to `in_progress` and the nightly sync resolves it once every copy is gone from `dev`
-(`auditor/extraction.py`). Candidate ids follow their units across runs, not their rank. Each candidate carries a `copy_risk` (non-test copies,
+(`auditor/extraction.py`). Each `validate_patch` run on a pack, failed or not, is kept on it (`verification.attempts`, the last 10, carried over a rescan), and its brief lists the newest 3 so a retry sees what was tried; it is history, never evidence. Candidate ids follow their units across runs, not their rank. Each candidate carries a `copy_risk` (non-test copies,
 churn, agent PRs touching the copies), which orders "To decide". In a bundle, a consolidation pack (an approved
 extraction, or a `workaround` finding from `auditor/workaround.py`) goes ahead of fixes in the same directory (#60). `bash scripts/install_agent_pack_awareness.sh` writes the flow into the working checkout at `~/<name>` of
 each scanned repo, or each `--path`, never a scan mirror (local files only, never git). Re-run it after changing the API base or the flow text.

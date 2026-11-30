@@ -267,6 +267,10 @@ class AgentCodingPack:
         last = verify.get("evidence") or {}
         if self.status == "unverified" and last.get("reason"):
             lines.append(f"- Last validate_patch passed but didn't prove the fix: {last['reason']}")
+        attempts = self.attempts()
+        if attempts:
+            lines.extend(["", f"## Earlier attempts ({len(attempts)}, newest first)",
+                          *[f"- {_attempt_line(a)}" for a in attempts[-BRIEF_ATTEMPTS:][::-1]]])
         rules = (self.governance or {}).get("architecture_rules_hit") or []
         if rules:
             lines.append("")
@@ -327,7 +331,14 @@ class AgentCodingPack:
             lines.extend(["", "Acceptance:", *[f"- {c}" for c in criteria[:4]]])
         if cmds:
             lines.extend(["", "Verify: " + "; ".join(f"`{c}`" for c in cmds[:2])])
+        if attempts := self.attempts():
+            lines.extend(["", f"Tried {len(attempts)}x before; last: {_attempt_line(attempts[-1], short=True)}"])
         return "\n".join(lines)
+
+    def attempts(self) -> list[dict[str, Any]]:
+        """Earlier validate_patch attempts on this pack, oldest first (#225). History only: nothing
+        that sets a status or judges evidence reads them."""
+        return [a for a in (self.verification or {}).get("attempts") or [] if isinstance(a, dict)]
 
     def to_rag_text(self) -> str:
         """Slim text for audit_docs retrieval (not a full dump)."""
@@ -627,6 +638,9 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> No
     # A draft PR outlives every status path, an explicit re-emit status included (#7fb8684665)
     if not pack.repair.get("draft_pr_url") and prev.repair.get("draft_pr_url"):
         pack.repair["draft_pr_url"] = prev.repair["draft_pr_url"]
+    # So do earlier validate_patch attempts (#225): a rescan rebuilds `verification` from the finding
+    if prev.verification.get("attempts") and not pack.verification.get("attempts"):
+        pack.verification["attempts"] = prev.verification["attempts"]
     if prev.status == DEFAULT_PACK_STATUS and not prev.status_history:
         return
     if pack.status != DEFAULT_PACK_STATUS:
@@ -945,6 +959,48 @@ def update_pack_status(
         write_pack(pack, output_dir, preserve_status=False)
         _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
     return pack.to_dict()
+
+
+# Earlier validate_patch attempts kept on a pack, and how many a full brief shows (#225). Both are
+# fixed, so a brief costs the same however often a pack has been tried.
+MAX_ATTEMPTS = 10
+BRIEF_ATTEMPTS = 3
+_ATTEMPT_TEXT = 300  # chars per reason / failure line
+
+
+def record_validation_attempt(output_dir: str | Path, pack_id: str, attempt: dict[str, Any]) -> bool:
+    """Append *attempt* to the pack's ``verification.attempts``, keeping the last ``MAX_ATTEMPTS``.
+
+    History for the next agent, never a lifecycle change: status, status history and evidence are left
+    exactly as they were. Returns False when the pack doesn't exist."""
+    rec = {k: v for k, v in attempt.items() if v not in (None, "", [], {})}
+    if isinstance(rec.get("reason"), str):
+        rec["reason"] = _one_line(rec["reason"])[:_ATTEMPT_TEXT]
+    if rec.get("failures"):
+        rec["failures"] = [_one_line(str(f))[:_ATTEMPT_TEXT] for f in rec["failures"][:5]]
+    with pack_lock(output_dir):
+        data = load_pack(output_dir, pack_id)
+        if data is None:
+            return False
+        pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
+        pack.verification["attempts"] = [*pack.attempts(), rec][-MAX_ATTEMPTS:]
+        write_pack(pack, output_dir, preserve_status=False)
+    return True
+
+
+def _attempt_line(a: dict[str, Any], *, short: bool = False) -> str:
+    """One attempt as a brief line: when, outcome, evidence, why, and (full brief) what failed."""
+    head = " · ".join(str(x) for x in (str(a.get("at") or "")[:10], a.get("outcome") or "?",
+                                       a.get("evidence"), a.get("tool"),
+                                       f"base {a['base_sha']}" if a.get("base_sha") else "") if x)
+    why = str(a.get("reason") or "")
+    if short:
+        return f"{head}: {why[:120]}" if why else head
+    fails = a.get("failures") or []
+    tail = f": {why}" if why else ""
+    if fails:
+        tail += ("; " if tail else ": ") + "failed: " + " | ".join(str(f) for f in fails[:3])
+    return head + tail
 
 
 def snapshot_pack_lifecycle(output_dir: str | Path) -> dict[str, dict[str, Any]]:
