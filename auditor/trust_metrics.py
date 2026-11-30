@@ -1036,7 +1036,7 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             outcome_labels: dict[str, str] | None = None,
             outcome_items: list[dict[str, Any]] | None = None,
             fidelity_labels: dict[str, str] | None = None) -> dict[str, Any]:
-    from auditor import outcome_causes, repro_fidelity
+    from auditor import outcome_causes, repro_fidelity, runtime_unchecked
 
     now = now or datetime.now(UTC)
     events = resolution_events(packs)
@@ -1061,6 +1061,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),
         # whether repro tests exercise the bug their pack describes (#251): hand labels, outside every gate
         "repro_fidelity": repro_fidelity.report(packs, labels=fidelity_labels),
+        # waived because the behaviour needs the running system (#252): a report, outside the headline and every gate
+        "runtime_unchecked": runtime_unchecked.report(packs),
         "inputs": {
             "packs": len(packs), "finding_packs": sum(p.is_finding for p in packs),
             "status_counts": dict(Counter(p.status for p in packs)),
