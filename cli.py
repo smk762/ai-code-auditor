@@ -342,6 +342,31 @@ def _build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--timeout", type=int, default=300, help="validate_patch timeout per pack, seconds")
     rv.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
+                                               "and what it did")
+    hc_sub = hc.add_subparsers(dest="hc_command", required=True)
+    hca = hc_sub.add_parser("add", help="Record a change to a prompt, guard, seed, evidence rule or autonomy setting")
+    hca.add_argument("--component", required=True,
+                     choices=["scan_prompt", "class_prompt", "guard", "guard_seed", "evidence_bar", "autonomy", "other"])
+    hca.add_argument("--change", required=True, help="What changed: a commit, config key or prompt version")
+    hca.add_argument("--why", required=True, help="Why (at least 20 characters)")
+    hca.add_argument("--metric", required=True, help="A gate id from `ai-audit eval trust`, or manual:<name>")
+    hca.add_argument("--expect", choices=["better", "hold"], default="better",
+                     help="better: the metric moves its good way; hold: it doesn't get worse")
+    hca.add_argument("--problem", default="", help="Tag shared by changes aimed at the same recurring problem")
+    hca.add_argument("--judge-days", type=int, default=None, help="Judge after this many days (default: the gate window)")
+    hca.add_argument("--better", choices=["up", "down"], default="", help="Manual metric: which way is good")
+    hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now")
+    hca.add_argument("--n", type=int, default=None, help="Manual metric: sample behind --before")
+    hca.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
+    hco = hc_sub.add_parser("observe", help="Record the metric's value now (a gate metric is read from the gate)")
+    hco.add_argument("id", help="The change id (hc-…)")
+    hco.add_argument("--value", type=float, default=None, help="Manual metric: its value now")
+    hco.add_argument("--n", type=int, default=None, help="Manual metric: sample behind --value")
+    hco.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
+    hcl = hc_sub.add_parser("list", help="Every change with its latest verdict")
+    hcl.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -902,6 +927,33 @@ def _run_revalidate(args: argparse.Namespace) -> None:
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
+
+
+def _run_harness_change(args: argparse.Namespace) -> None:
+    from auditor import harness_changes as hc
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    try:
+        if args.hc_command == "add":
+            row = hc.add(out, component=args.component, change=args.change, rationale=args.why, metric=args.metric,
+                         expect=args.expect, problem=args.problem, judge_days=args.judge_days, better=args.better,
+                         before={"value": args.before, "n": args.n, "min_n": args.min_n})
+            print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}")
+            return
+        if args.hc_command == "observe":
+            manual = args.value is not None
+            row = hc.observe(out, args.id, after={"value": args.value, "n": args.n, "min_n": args.min_n} if manual else None)
+            print(f"{args.id}: {row['verdict']} ({row['after']})")
+            return
+    except hc.HarnessChangeError as exc:
+        raise SystemExit(f"harness-change: {exc}") from exc
+    rep = hc.report(out)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return
+    print(", ".join(f"{n} {k}" for k, n in rep["counts"].items()))
+    for c in rep["changes"]:
+        print(f"  {c['state']:12s} {c['id']}  {c['component']:12s} {c['metric']}  {c['change'][:80]}")
 
 
 def _run_pack_savings(*, as_json: bool, cached: bool, history: bool) -> None:
@@ -1849,6 +1901,8 @@ def main() -> None:
                 print("  no measured scope yet: every scope is at the default")
     elif args.command == "revalidate":
         _run_revalidate(args)
+    elif args.command == "harness-change":
+        _run_harness_change(args)
     elif args.command == "pack-savings":
         _run_pack_savings(as_json=args.json, cached=args.cached, history=args.history)
     elif args.command == "test-env":
