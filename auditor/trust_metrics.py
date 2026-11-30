@@ -1033,7 +1033,7 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             landed: dict[str, datetime | None] | None = None,
             outcome_labels: dict[str, str] | None = None,
             outcome_items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    from auditor import outcome_causes
+    from auditor import outcome_causes, runtime_unchecked
 
     now = now or datetime.now(UTC)
     events = resolution_events(packs)
@@ -1056,6 +1056,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "flow": flow_metric(scans),
         # why packs end unverified or waived (#165): a report, outside the headline and every gate
         "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),
+        # waived because the behaviour needs the running system (#252): a report, outside the headline and every gate
+        "runtime_unchecked": runtime_unchecked.report(packs),
         "inputs": {
             "packs": len(packs), "finding_packs": sum(p.is_finding for p in packs),
             "status_counts": dict(Counter(p.status for p in packs)),
