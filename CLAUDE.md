@@ -12,7 +12,7 @@ here and in code. Don't add a rule to remember.
 | Never | Enforced by |
 |---|---|
 | Write to a repo mirror or a configured scan path (validation, scans and the API only read them; draft PRs are built in a throwaway clone) | `:ro` mounts in `docker-compose.yml`; `test_validate_base::test_fetches_code_merged_after_the_nightly_sync_without_touching_the_mirror`; `git_ops.refuse_scan_source` in every branch/commit/push helper (`test_draft_pr_packs::test_git_writes_refuse_a_scan_source`, `::test_every_configured_mirror_and_repo_path_is_a_scan_source`, `::test_draft_pr_never_writes_the_source_checkout`); `test_guard_seeded::test_the_mirror_is_never_written`; `test_pack_awareness::test_a_scan_mirror_is_never_written` (the agent-awareness install) |
-| Scan a working checkout (a repo whose scan path isn't `~/mirrors/<name>`) | `test_repo_sets::test_every_repo_is_scanned_from_its_mirror_never_a_working_checkout`; one `~/mirrors:ro` mount in `docker-compose.yml` |
+| Scan a working checkout (a repo whose scan path isn't `~/mirrors/<name>`), including through an ecosystem image built before the config said so | `test_repo_sets::test_every_repo_is_scanned_from_its_mirror_never_a_working_checkout`; one `~/mirrors:ro` mount in `docker-compose.yml`; every ecosystem run builds its image first (`test_ecosystem_run_builds::test_every_ecosystem_run_builds_the_image_first`) |
 | Mirror sync discarding a unique local commit | `test_mirror_sync::test_unique_local_commit_is_never_reset` |
 | Resolve a pack without evidence (lint-only, or a bug/security fix with no test that fails on `dev` and passes patched, or one that fails on `dev` only for lack of a name the patch adds, or tests that were all skipped) | `test_evidence::test_decide`, `::test_a_test_reaching_new_code_from_its_body_proves_nothing`, `::test_a_missing_name_dev_already_uses_is_still_a_repro`, `::test_a_vitest_test_calling_what_the_patch_adds_proves_nothing`, `::test_a_vitest_missing_name_dev_already_uses_is_still_a_repro`, `test_evidence_skips::test_a_run_where_nothing_passed_is_unverified`; the seeded-defect eval's control gate, cosmetic and new-API probe (`auditor/eval_seeded.py`; `test_trust_eval::test_seeded_run_end_to_end`) |
 | A pack resolved on another pack's test in a `validate_patch`, alone or with others, or a pack citing a test file resolved on anything but a change to that file | `test_evidence::test_a_pack_never_resolves_on_another_packs_test`, `::test_for_pack_keeps_only_the_tests_naming_the_packs_module`, `::test_a_pack_about_a_test_is_proven_by_changing_that_test` |
@@ -85,7 +85,7 @@ alembic upgrade head             # audit DB (Postgres or SQLite)
 python -m pytest tests/ -v
 
 docker compose up -d --build audit-api        # API on :8765
-docker compose run --rm --no-deps auditor     # one-off ecosystem audit
+docker compose run --rm --no-deps --build auditor   # one-off ecosystem audit
 bash scripts/install_overnight_timers.sh      # rest 00:30 + ecosystem 02:00 user timers
 ```
 
