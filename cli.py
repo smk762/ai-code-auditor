@@ -354,7 +354,7 @@ def _build_parser() -> argparse.ArgumentParser:
     hca.add_argument("--expect", choices=["better", "hold"], default="better",
                      help="better: the metric moves its good way; hold: it doesn't get worse")
     hca.add_argument("--problem", default="", help="Tag shared by changes aimed at the same recurring problem")
-    hca.add_argument("--judge-days", type=int, default=None, help="Judge after this many days (default: the gate window)")
+    hca.add_argument("--judge-days", type=int, default=None, help="Judge no sooner than this many days (default: 3 for a counted or point gate, 14 for a rolling one)")
     hca.add_argument("--better", choices=["up", "down"], default="", help="Manual metric: which way is good")
     hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now")
     hca.add_argument("--n", type=int, default=None, help="Manual metric: sample behind --before")

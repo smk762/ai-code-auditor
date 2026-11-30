@@ -329,14 +329,20 @@ def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
     return events
 
 
-def _bar_window(bar: list[dict[str, Any]], now: datetime, days: int) -> dict[str, Any]:
-    """Resolutions under the evidence bar in the last *days*: what the evidence gates judge."""
-    since = now - timedelta(days=days)
-    recent = [e for e in bar if (t := _parse_ts(e["at"])) and t >= since]
+def bar_since(events: list[dict[str, Any]], since: datetime, until: datetime | None = None) -> dict[str, Any]:
+    """Resolutions under the evidence bar from *since* (inclusive) to *until*: what the evidence gates count.
+    The harness change log (#223) counts them from a change onward."""
+    recent = [e for e in events if e["evidence"] and (t := _parse_ts(e["at"])) and t >= since
+              and (until is None or t < until)]
     lint = sum(_no_tests(e) for e in recent)
     waived = sum(e["evidence"] == "waiver" for e in recent)
-    return {"days": days, "since": since.isoformat(), "resolutions": len(recent), "lint_only": lint,
-            "waived": waived, "rate": _rate(lint, len(recent)), "waiver_rate": _rate(waived, len(recent))}
+    return {"since": since.isoformat(), "resolutions": len(recent), "lint_only": lint, "waived": waived,
+            "rate": _rate(lint, len(recent)), "waiver_rate": _rate(waived, len(recent))}
+
+
+def _bar_window(bar: list[dict[str, Any]], now: datetime, days: int) -> dict[str, Any]:
+    """Resolutions under the evidence bar in the last *days*: what the evidence gates judge."""
+    return {"days": days, **bar_since(bar, now - timedelta(days=days))}
 
 
 def _no_tests(e: dict[str, Any]) -> bool:

@@ -268,6 +268,18 @@ function renderGates(ev) {
     <td><a href="https://github.com/smk762/ai-code-auditor/issues/${int(g.issue)}">${esc(g.component)} #${int(g.issue)}</a></td></tr>`).join("");
 }
 
+// What a change still waits for: work since it (a counted gate), a fresh run (a point gate), or a date.
+function waitingFor(c) {
+  const day = (t) => esc(String(t).slice(0, 10));
+  const by = c.give_up_after ? `, by ${day(c.give_up_after)}` : "";
+  if (c.window === "since_change") {
+    const n = c.before && c.before.min_n;
+    return `${n ? `${int(n)} resolutions` : "enough resolutions"} since it, after ${day(c.judge_after)}${by}`;
+  }
+  if (c.window === "point") return `a run after it, after ${day(c.judge_after)}${by}`;
+  return `after ${day(c.judge_after)}`;
+}
+
 function renderChanges(rep) {
   if (!rep.changes.length) return;
   document.getElementById("changes-card").hidden = false;
@@ -284,7 +296,7 @@ function renderChanges(rep) {
     <td class="mono">${esc(c.metric)}</td><td>${esc(c.expect)} <span class="muted">(${c.better === "down" ? "lower" : "higher"} is better)</span></td>
     <td class="num">${val(c.before)}</td><td class="num">${val(c.latest && c.latest.after)}</td>
     <td><span class="gate ${cls[c.state] || "pending"}">${esc(label[c.state] || c.state)}</span>` +
-    `${c.state === "waiting" ? ` <span class="muted">after ${esc(String(c.judge_after).slice(0, 10))}</span>` : ""}</td></tr>`).join("");
+    `${c.state === "waiting" ? ` <span class="muted">${waitingFor(c)}</span>` : ""}</td></tr>`).join("");
 }
 
 async function load() {

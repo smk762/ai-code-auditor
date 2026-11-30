@@ -32,7 +32,7 @@ here and in code. Don't add a rule to remember.
 | An unverified or waived pack's cause (#165) changing its status, the trust headline or a gate | `test_outcome_causes::test_causes_change_no_status_headline_or_gate` |
 | Revalidation demoting a pack, or touching one not resolved on a waiver or unverified | `test_evidence::test_revalidate_never_demotes`, `::test_revalidate_leaves_a_proven_resolution_alone`, `::test_revalidate_does_nothing_with_the_bar_off` |
 | Two agents holding the same pack, or a pack writer overwriting another's change | `test_pack_write_integrity::test_concurrent_claims_have_exactly_one_winner`, `::test_a_second_claim_gets_409_unless_forced`. Writers that load, check and write a pack hold `pack_lock` for the whole step |
-| Rewrite a line of `harness_changes.jsonl`, or read a harness change's observation below either side's minimum sample as anything but `insufficient` (#223) | `test_harness_changes::test_the_log_is_append_only`, `::test_a_thin_sample_is_never_a_confirmation` |
+| Rewrite a line of `harness_changes.jsonl`, read a harness change's observation below either side's minimum sample as anything but `insufficient` (#223), or judge it on work or a measurement from before the change | `test_harness_changes::test_the_log_is_append_only`, `::test_a_thin_sample_is_never_a_confirmation`, `::test_a_counted_gate_is_judged_on_resolutions_since_the_change_once_there_are_enough`, `::test_a_point_gate_waits_for_a_measurement_taken_after_the_change` |
 | A rescan dropping or rewriting a pack's `validate_patch` evidence (#230), or the evidence backfill guessing what the status note doesn't say or moving a pack | `test_rescan_keeps_evidence::test_a_rescan_keeps_the_evidence_exactly`, `::test_backfill_guesses_nothing`, `::test_backfill_is_a_dry_run_until_applied_and_never_moves_a_pack` |
 | A pack's kept `validate_patch` attempts (#225) changing its status or evidence, being read by anything that resolves or closes packs, growing its brief with the number of attempts, or a request's self-reported `agent` (#231) reaching anything but the attempt, or one that isn't an agent id being stored | `test_pack_attempts::test_recording_keeps_the_last_attempts_and_moves_nothing`, `::test_nothing_that_resolves_or_closes_packs_reads_attempts`, `::test_brief_shows_the_newest_few_and_costs_the_same_however_many`, `::test_a_requests_agent_never_reaches_what_autonomy_reads`, `::test_an_agent_that_is_not_an_agent_id_is_refused` |
 | Record a class guard by a sha prefix (a mistyped one waits as `pending` forever, like an unsynced mirror) | `test_class_packs::test_record_guard_validates` |
@@ -156,7 +156,12 @@ append-only: it is the record a promotion rests on.
 **Harness change log** (#223, `auditor/harness_changes.py`, `ai-audit harness-change`). Record every change to a prompt, guard,
 seed, evidence rule or autonomy setting with `harness-change add`: why, the metric that judges it (a gate id, or
 `manual:<name>` for an offline eval such as the scan prompt's model eval), and whether it should get `better` or
-`hold`. A gate metric is observed nightly once its judge date passes (the gate window by default); a manual one with
+`hold`. When a gate metric is judged depends on how it is measured, since work arrives unevenly. The evidence gates
+(`since_change`) are recounted over the resolutions since the change only, and judged once those reach the gate's
+minimum sample. Gates measured afresh each run (`point`: seeded evals, fixtures, the gold set) take the first
+measurement made after the change. Every other gate (`rolling`) waits out the gate window. Nothing is judged before
+3 nightly runs (`FLOOR`), and a counted or point change still short at 30 days (`CEILING`) is a final
+`insufficient`. A manual metric is observed with
 `harness-change observe --value --n --min-n`. Below the minimum sample on either side the verdict is `insufficient`.
 `reports/harness_changes.jsonl` is append-only. Shown on `/ui/trust`.
 
