@@ -124,6 +124,15 @@ def _excluded(path: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(path, p) for p in patterns)
 
 
+# Paths no exemption may name: one a pattern matches here would match any file at that depth (``*``,
+# ``*.py`` and ``*/*`` all do, since fnmatch's ``*`` crosses ``/``), so it waives the whole repo pair.
+_EXEMPT_PROBES = ("zz_exempt_probe.py", "zz_exempt_probe/zz_exempt_probe.py", "a/b/zz_exempt_probe.py")
+
+
+def _covers_any_path(pattern: str) -> bool:
+    return any(fnmatch.fnmatch(p, pattern.strip()) for p in _EXEMPT_PROBES)
+
+
 def _exempt_paths(rule: dict[str, Any], src: str, tgt: str) -> list[str]:
     """The path globs the rule's ``exempt`` entries waive for the (src, tgt) pair."""
     return [str(p) for e in rule.get("exempt") or [] if isinstance(e, dict)
@@ -290,10 +299,10 @@ def validate(data: dict[str, Any], repos: set[str] | None) -> None:
                         errors.append(f"{where}: {side} must be a repo")
                     else:
                         repo_ok(e[side], f"{where} {side}")
-                if _str_list(e.get("paths")) is None:
+                if not _str_list(e.get("paths")):
                     errors.append(f"{where}: paths must be a non-empty list of glob patterns "
                                   f"(a waiver for a whole repo pair is a role change, not an exemption)")
-                elif any(p.strip() in ("*", "**", "**/*") for p in e["paths"]):
+                elif any(_covers_any_path(p) for p in e["paths"]):
                     errors.append(f"{where}: paths must name part of the repo, not all of it")
                 if not isinstance(e.get("reason"), str) or not e["reason"].strip():
                     errors.append(f"{where}: needs a reason")

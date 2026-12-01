@@ -823,6 +823,7 @@ def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse
 
 @app.get("/audit/work/handoff")
 def get_work_handoff(
+    request: Request,
     repo: str = Query(default="", max_length=200, description="omit to hand over ids from several repos, one part each"),
     ids: str = Query(..., min_length=1, max_length=40000,
                      description="comma-separated pack ids; the 25 most severe per repo are handed over"),
@@ -835,8 +836,11 @@ def get_work_handoff(
 
     from auditor.work import handoff, handoff_many
 
-    res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=public_base_url()) if repo.strip()
-           else handoff_many(_output_dir(), ids.split(","), base_url=public_base_url()))
+    # The instruction is a curl an agent runs from its own shell, so it needs an absolute URL. Without
+    # AI_AUDIT_PUBLIC_BASE_URL, use the base this request reached the API on (what the page's origin was).
+    base = public_base_url() or str(request.base_url).rstrip("/")
+    res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=base) if repo.strip()
+           else handoff_many(_output_dir(), ids.split(","), base_url=base))
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)

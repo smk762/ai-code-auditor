@@ -294,6 +294,12 @@ def _judge_pair(name: str, clean: Path, root: Path, test: Path, mod: Path, desc:
             (patched / test_file).write_text(test_src, encoding="utf-8")
         res = evidence.python_repro(patched, lambda tag=variant or case: mutant_tree(f"{tag}-base"), [test_file],
                                     cache_dir=venv_cache, timeout_s=timeout_s)
+        if variant == "new_api" and not any(s == "passed" and res.base.get(t) == "failed"
+                                            for t, s in res.patched.items()):
+            # The probe must pass patched and fail on dev, or the new-API rule was never what stopped it:
+            # counting it would add a control the bar didn't face to the gate's sample.
+            logger.info("seeded %s: new_api probe didn't pass patched and fail on dev; not counted", name)
+            continue
         d = evidence.decide(BUG_PACK, tool="pytest", changed=[rel_mod, test_file], repro=res)
         proven = d.status == "resolved" and d.kind == "repro"
         detected = proven and bool(set(res.repro) & set(killed_ids)) if case == "fix" else d.status == "resolved"
