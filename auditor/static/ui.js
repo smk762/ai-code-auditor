@@ -117,6 +117,29 @@
       return r.json();
     },
     forgetToken: () => forgetToken(),
+    // Agent hand-off: the instructions come from GET /audit/work/handoff, so a page and an agent calling the
+    // API get the same text. Without repo, ids may span repos (one part each, the 25 most severe per repo).
+    async handoff(ids, repo = "") {
+      const qs = new URLSearchParams({ ids: ids.join(",") });
+      if (repo) qs.set("repo", repo);
+      const r = await fetch(`/audit/work/handoff?${qs}`);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail ? JSON.stringify(j.detail).slice(0, 200) : `HTTP ${r.status}`);
+      return j;
+    },
+    // Copy a textarea's text. The clipboard API needs a secure context (https or localhost); over plain http
+    // on the LAN it falls back to selecting the text and execCommand. True when copied.
+    async copyText(ta) {
+      ta.focus(); ta.select();
+      try { await navigator.clipboard.writeText(ta.value); return true; }
+      catch (_) { try { return document.execCommand("copy"); } catch (_) { return false; } }
+    },
+    // "3 left out (why; why)" for a hand-off's skipped list, or "".
+    skippedNote(skipped) {
+      if (!skipped || !skipped.length) return "";
+      const whys = [...new Set(skipped.map((s) => String(s.why).split(":")[0]))];
+      return `${skipped.length.toLocaleString()} left out (${esc(whys.join("; "))})`;
+    },
     // Called on OS or manual theme change, so canvas charts can re-read tokens.
     onThemeChange(fn) {
       matchMedia("(prefers-color-scheme: dark)").addEventListener("change", fn);

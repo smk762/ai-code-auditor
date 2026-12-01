@@ -69,7 +69,7 @@ def test_an_unreported_pack_closes_and_a_comeback_reopens_it(tmp_path: Path) -> 
 def test_only_open_architecture_packs_are_closed(tmp_path: Path, status: str) -> None:
     emit(tmp_path, [call()], "run-1")
     pid = architecture_findings([call()])[0].id
-    update_pack_status(tmp_path, pid, status, "someone is on it" if status != "resolved" else "fixed")
+    update_pack_status(tmp_path, pid, status, "someone is on it" if status != "resolved" else "fixed", via_validate_patch=True)
     assert emit(tmp_path, [], "run-2")["planned"] == 0
     assert load_pack(tmp_path, pid)["status"] == status
 

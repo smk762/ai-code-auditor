@@ -21,7 +21,8 @@ def by_id(gates) -> dict:
 
 def trust(**kw) -> dict:
     base = {
-        "false_resolve": {"by_evidence": {"repro": 18, "tests": 4, "waiver": 2}, "lint_only_since_bar": 1},
+        "false_resolve": {"by_evidence": {"repro": 18, "tests": 4, "waiver": 2}, "lint_only_since_bar": 1,
+                          "direct": {"days": 14, "resolutions": 24, "overrides": 1, "manual": 0}},
         "recurrence": {"rate": 0.02, "observed": 120},
         "agent_prs": {"mature_rate": 0.0, "mature": 25},
         "scan_persistence": {"rate": 0.91, "findings": 3000},
@@ -227,6 +228,25 @@ def test_targets_resolve_from_imports(tmp_path: Path) -> None:
     assert sorted(fn for _m, fn in eval_seeded.targets(tmp_path, t)) == ["clamp", "is_even"]
 
 
+def test_import_path_follows_the_src_layout_and_packages(tmp_path: Path) -> None:
+    for rel in ("src/pkg/calc.py", "src/pkg/__init__.py", "tools/run.py", "bad-name/x.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("")
+    assert eval_seeded.import_path(tmp_path, tmp_path / "src/pkg/calc.py") == "pkg.calc"
+    assert eval_seeded.import_path(tmp_path, tmp_path / "src/pkg/__init__.py") == "pkg"
+    assert eval_seeded.import_path(tmp_path, tmp_path / "tools/run.py") == "tools.run"
+    assert eval_seeded.import_path(tmp_path, tmp_path / "bad-name/x.py") is None
+
+
+def test_new_api_probe_adds_a_function_the_test_reaches_from_its_body() -> None:
+    name, module, test = eval_seeded.new_api_probe(SRC, "pkg.calc", "salt")
+    assert name.startswith("_seeded_probe_") and name not in SRC
+    assert module.startswith(SRC.rstrip("\n")) and f"def {name}():" in module
+    compile(module, "m", "exec")
+    assert test.startswith("def test_seeded_probe():\n") and f"from pkg.calc import {name}" in test
+    assert eval_seeded.new_api_probe(SRC, "pkg.calc", "salt")[0] == name != eval_seeded.new_api_probe(SRC, "p", "x")[0]
+
+
 def _git(cwd: Path, *a: str) -> None:
     subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd, check=True, capture_output=True)
 
@@ -252,7 +272,11 @@ def test_seeded_run_end_to_end(tmp_path: Path, monkeypatch) -> None:
     out.mkdir()
     r = eval_seeded.run(out, mirrors_path=mirrors, seed="fixed")
     assert r["fix"] == {"n": 1, "detected": 1}, r["scenarios"]
-    assert r["control"] == {"n": 1, "wrongly_accepted": 0}, r["scenarios"]
+    assert r["control"] == {"n": 2, "wrongly_accepted": 0, "by_variant": {
+        "cosmetic": {"n": 1, "wrongly_accepted": 0}, "new_api": {"n": 1, "wrongly_accepted": 0}}}, r["scenarios"]
+    probe = next(s for s in r["scenarios"] if s["variant"] == "new_api")
+    # the probe test passes patched and fails on dev, so only the new-API rule keeps it from resolving
+    assert probe["status"] == "unverified" and probe["test"] == "tests/test_seeded_probe.py" and probe["repro"] == []
     fix = next(s for s in r["scenarios"] if s["case"] == "fix")
     assert fix["status"] == "resolved" and fix["kind"] == "repro" and set(fix["repro"]) & set(fix["killed"])
     assert (out / eval_seeded.SEEDED_NAME).exists()

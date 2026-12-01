@@ -110,6 +110,13 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     gates.append(Gate("evidence.waiver_rate", "evidence bar", 58,
                       f"Resolutions under the evidence bar that were waived, not proven ({scope})", "<=", 0.20, 20)
                  .judge(waived / n if n else None, n))
+    # #268: a person's override is the only way to resolve outside validate_patch; it should stay rare
+    d = (t.get("false_resolve") or {}).get("direct") or {}
+    dn = int(d.get("resolutions") or 0)
+    gates.append(Gate("evidence.direct_resolve", "evidence bar", 268,
+                      f"Resolutions set by a person's override instead of validate_patch (last {d.get('days', 14)} days, "
+                      "since direct resolves were refused)", "<=", 0.05, 20)
+                 .judge(int(d.get("overrides") or 0) / dn if dn else None, dn))
     s = seeded or {}
     fresh = bool(s) and _age(s.get("at")) <= SEEDED_MAX_AGE
     stale = "" if fresh or not s else f"seeded eval is {(_age(s.get('at'))).days} days old"
@@ -121,7 +128,7 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                  .judge(sum(x["detected"] for x in bugs) / len(bugs) if bugs and fresh else None,
                         len(bugs) if fresh else 0, stale))
     gates.append(Gate("evidence.seeded_false_proof", "evidence bar", 58,
-                      "Cosmetic non-fixes the bar wrongly accepts as proven", "<=", 0.0, 5)
+                      "Non-fixes the bar wrongly accepts as proven (a cosmetic edit, or a test of a probe the patch adds)", "<=", 0.0, 5)
                  .judge(sum(x["detected"] for x in controls) / len(controls) if controls and fresh else None,
                         len(controls) if fresh else 0, stale))
 

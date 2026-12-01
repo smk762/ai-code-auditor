@@ -23,6 +23,8 @@ GET  /ui/reports/{name}               A markdown report from output_dir, rendere
 GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack-savings.json)
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
+GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
+GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text]): what the work and findings pages copy
 GET  /ui/packs, /ui/packs/{id}        Packs board and pack page (data: /audit/packs/board.json)
 GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]])
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
@@ -45,6 +47,8 @@ GET  /audit/test-env.json             Test-env readiness: can validate_patch col
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
 GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
+GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
+GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -56,7 +60,7 @@ GET  /audit/packs                     List/search agent coding packs (repo, seve
 GET  /audit/packs/bundle              Mission bundle: world model + ranked specialists, token-capped briefs
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
-POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|resolved|wontfix|obsolete)
+POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
@@ -79,6 +83,8 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any, Literal
@@ -103,7 +109,12 @@ from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="ai-code-auditor API", version="1.0.0")
+try:
+    _VERSION = _pkg_version("ai-code-auditor")  # the release, in /openapi.json
+except PackageNotFoundError:  # a source tree that was never installed
+    _VERSION = "0+unknown"
+
+app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
 mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), calling the routes below
 
@@ -796,6 +807,45 @@ def get_repos_page() -> HTMLResponse:
     return HTMLResponse(render_page("repos.html", "/ui/repos"))
 
 
+@app.get("/ui/work", response_class=HTMLResponse)
+def get_work_page() -> HTMLResponse:
+    """Work page: pick a repo, select any of its packs (every kind), copy the agent hand-off; trend above."""
+    return HTMLResponse(render_page("work.html", "/ui/work"))
+
+
+@app.get("/audit/work.json")
+def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse:
+    """Every work pack in a repo (all kinds and statuses), its counts and its trend; without repo, the repo list."""
+    from auditor.work import work_data
+
+    return JSONResponse(work_data(_output_dir(), repo.strip()))
+
+
+@app.get("/audit/work/handoff")
+def get_work_handoff(
+    request: Request,
+    repo: str = Query(default="", max_length=200, description="omit to hand over ids from several repos, one part each"),
+    ids: str = Query(..., min_length=1, max_length=40000,
+                     description="comma-separated pack ids; the 25 most severe per repo are handed over"),
+    format: Literal["json", "text"] = Query(default="json"),  # noqa: A002 — query-parameter name
+):
+    """Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.
+
+    Read-only, no auth: it names packs and routes, and every step it describes needs the token."""
+    from conductor.publish import public_base_url
+
+    from auditor.work import handoff, handoff_many
+
+    # The instruction is a curl an agent runs from its own shell, so it needs an absolute URL. Without
+    # AI_AUDIT_PUBLIC_BASE_URL, use the base this request reached the API on (what the page's origin was).
+    base = public_base_url() or str(request.base_url).rstrip("/")
+    res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=base) if repo.strip()
+           else handoff_many(_output_dir(), ids.split(","), base_url=base))
+    if format == "text":
+        return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
+
+
 @app.get("/ui/packs", response_class=HTMLResponse)
 def get_packs_board_page() -> HTMLResponse:
     """Packs board: columns by lifecycle status, filters, status change (auth)."""
@@ -1206,6 +1256,12 @@ def get_outcome_labels_page() -> HTMLResponse:
     return HTMLResponse(render_page("outcome_labels.html", "/ui/outcome-labels"))
 
 
+@app.get("/ui/repro-labels", response_class=HTMLResponse)
+def get_repro_labels_page() -> HTMLResponse:
+    """Hand labels for whether a repro test exercises the bug its pack describes (#251)."""
+    return HTMLResponse(render_page("repro_labels.html", "/ui/repro-labels"))
+
+
 @app.get("/ui/reports/{name}", response_class=HTMLResponse)
 def get_report_page(name: str) -> HTMLResponse:
     """One markdown report from the output dir, rendered server-side."""
@@ -1396,6 +1452,33 @@ def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
 
     try:
         return JSONResponse(save_label(body.pack_id, body.label, output_dir=_output_dir()))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.pack_id} is not in the labelling queue") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+
+
+@app.get("/audit/repro-labels.json")
+def get_repro_labels_json() -> JSONResponse:
+    """The repro-fidelity labelling queue plus saved labels. Read from the file the trust refresh writes, so it
+    costs the same at any pack count."""
+    from auditor import repro_fidelity
+
+    q = repro_fidelity.queue(_output_dir(), repro_fidelity.load_labels())
+    if q is None:
+        raise HTTPException(status_code=404, detail="No labelling queue yet: run `ai-audit trust`.")
+    return JSONResponse(q)
+
+
+@app.post("/audit/repro-labels", dependencies=[Depends(_require_mutating_auth)])
+def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
+    """Save one hand label to ``AI_AUDIT_EVAL_DIR/repro_fidelity_labels.json`` (outside git)."""
+    from auditor import repro_fidelity
+
+    try:
+        return JSONResponse(repro_fidelity.save_label(body.pack_id, body.label, output_dir=_output_dir()))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except KeyError as exc:
@@ -1878,6 +1961,7 @@ def _resolve_pack_after_validation(
             public_base_url=public_base_url(),
             verification_updates=ver,
             expect=expect,
+            via_validate_patch=True,
         )
     except Exception as exc:  # noqa: BLE001 — closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc)
@@ -2803,6 +2887,8 @@ class _PackStatusRequest(BaseModel):
     expect_status: list[str] | None = None
     # A claim fails with 409 when the pack is already claimed or in progress; force takes it over.
     force: bool = False
+    # "resolved" only: a person's reason for resolving without validate_patch (>= 20 chars), recorded and counted.
+    override_reason: str = Field(default="", max_length=1000)
 
 
 class _ClassGuardRequest(BaseModel):
@@ -2834,7 +2920,13 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
     """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
-    from auditor.agent_pack import CLAIMABLE_STATUSES, PackStatusConflict, refresh_pack_rag, update_pack_status
+    from auditor.agent_pack import (
+        CLAIMABLE_STATUSES,
+        DirectResolveRefused,
+        PackStatusConflict,
+        refresh_pack_rag,
+        update_pack_status,
+    )
     from conductor.publish import public_base_url
 
     expect = request.expect_status
@@ -2848,7 +2940,10 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
             request.note,
             public_base_url=public_base_url(),
             expect=expect,
+            override_reason=request.override_reason,
         )
+    except DirectResolveRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PackStatusConflict as exc:
         raise HTTPException(status_code=409, detail={
             "error": f"pack {pack_id} is already {exc.current}; pick another pack",

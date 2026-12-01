@@ -65,6 +65,23 @@
     </div>
   </section>
 
+  <section class="grid" id="fidelity-card" hidden>
+    <div class="card span-12">
+      <h2>Do repro tests exercise the bug?</h2>
+      <p class="hint" id="fidelity-hint"></p>
+      <div class="table-wrap"><table id="fidelity"><thead><tr><th>Label</th><th class="num">Packs</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="runtime-card" hidden>
+    <div class="card span-12">
+      <h2>Runtime-unchecked resolutions</h2>
+      <p class="hint" id="runtime-hint"></p>
+      <div class="table-wrap"><table id="runtime"><thead><tr><th>Pack</th><th>Repo</th><th>Needs</th><th>Waiver</th><th>Resolved</th></tr></thead><tbody></tbody></table></div>
+      <div class="table-wrap"><table id="runtime-repo"></table></div>
+    </div>
+  </section>
+
   <section class="grid">
     <div class="card span-12">
       <h2>Recurrences</h2>
@@ -192,6 +209,39 @@ function renderCauses(oc) {
     Object.entries(oc.by_repo).map(([r, m]) => `<tr><td>${esc(r)}</td>${cols.map((c) => `<td class="num">${m[c] ? int(m[c]) : "—"}</td>`).join("")}</tr>`).join("") + "</tbody>";
 }
 
+const FIDELITY_LABEL = { exercises_the_bug: "exercises the bug", adjacent: "adjacent: right code, wrong property",
+  unrelated: "unrelated to the finding", unclear: "can't tell (not counted)" };
+function renderFidelity(rf) {
+  if (!rf || !rf.repro_resolved) return;
+  document.getElementById("fidelity-card").hidden = false;
+  document.getElementById("fidelity-hint").innerHTML =
+    `${int(rf.repro_resolved)} packs resolved on a test that fails on dev and passes with the fix. That proves <i>a</i> test, not that it tests the finding (#251). Informational only: it changes no pack or gate. ` +
+    (rf.status === "measured" ? `${pct(rf.exercises_rate)} of ${int(rf.n)} labelled exercise the bug.`
+      : `Share: insufficient (${int(rf.n || 0)} of ${int(rf.min_sample || 50)} hand labels).`) +
+    ` <a href="/ui/repro-labels">Label them</a>.`;
+  document.querySelector("#fidelity tbody").innerHTML = Object.entries(rf.labels || {}).map(([k, n]) =>
+    `<tr><td>${esc(FIDELITY_LABEL[k] || k)}</td><td class="num">${int(n)}</td></tr>`).join("");
+}
+
+function renderRuntime(ru) {
+  // #252: waivers whose behaviour needs the running system. A report: it moves no pack, headline or gate.
+  if (!ru || !ru.total) return;
+  document.getElementById("runtime-card").hidden = false;
+  const other = Object.values(ru.not_runtime || {}).reduce((a, b) => a + b, 0);
+  document.getElementById("runtime-hint").textContent =
+    `${int(ru.total)} packs resolved on a waiver because the behaviour needs a running system (a live service, GPU, hardware, database, network or a check by hand). ` +
+    `validate_patch runs hermetically, so nothing has checked these fixes against what is deployed; #254 will run their live tests on the dev deployments. ` +
+    `Kept apart from repro and tests resolutions, and a report only: it changes no pack, headline or gate.` +
+    (other ? ` ${int(other)} other not-testable or environment waivers are harness gaps or have nothing to test, so they aren't listed.` : "") +
+    (ru.total > ru.items.length ? ` Showing the newest ${int(ru.items.length)}.` : "");
+  document.querySelector("#runtime tbody").innerHTML = ru.items.map((it) =>
+    `<tr><td class="title"><a href="/ui/packs/${encodeURIComponent(it.pack_id)}">${esc(it.title || it.pack_id)}</a></td>` +
+    `<td>${esc(it.repo)}</td><td><span class="tag">${esc(it.needs)}</span></td><td class="waiver">${esc(it.waiver)}</td>` +
+    `<td>${it.resolved_at ? esc(new Date(it.resolved_at).toLocaleDateString()) : "—"}</td></tr>`).join("");
+  document.getElementById("runtime-repo").innerHTML = `<thead><tr><th>Repo</th><th class="num">Runtime-unchecked</th></tr></thead><tbody>` +
+    Object.entries(ru.by_repo).map(([r, n]) => `<tr><td>${esc(r)}</td><td class="num">${int(n)}</td></tr>`).join("") + "</tbody>";
+}
+
 function renderTrend() {
   document.querySelector("#history tbody").innerHTML = [...history].reverse().map((h) => `<tr><td>${esc(new Date(h.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))}</td>
     <td class="num">${pct(h.false_resolve_rate)}</td><td class="num">${pct(h.recurrence_rate)}</td><td class="num">${pct(h.dispute_rate)}</td>
@@ -314,6 +364,8 @@ async function load() {
       report = await r.json();
       render();
       renderCauses(report.outcome_causes);
+      renderFidelity(report.repro_fidelity);
+      renderRuntime(report.runtime_unchecked);
     }
     renderTrend();
   } catch (e) {

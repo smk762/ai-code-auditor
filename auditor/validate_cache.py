@@ -6,7 +6,8 @@ and sometimes ``.<entry>.txt``.
 ``.ready``'s mtime is the entry's last use (``touch`` on every reuse). After a build,
 ``evict`` removes entries unused for ``max_age_days``, then the least recently used until the
 cache is under ``max_bytes``. It never removes an entry used in the last hour or one whose lock
-another process holds, and it runs at most once an hour per cache. An entry loses its ``.ready``
+another process holds, rechecking the last use under that lock (a run reuses an entry, then tests from it
+without the lock), and it runs at most once an hour per cache. An entry loses its ``.ready``
 before anything else is deleted, so an interrupted removal is never reused as a built env."""
 from __future__ import annotations
 
@@ -66,8 +67,11 @@ def _last_used(entry: Path) -> float:
     return 0.0
 
 
-def _remove(cache_dir: Path, entry: Path) -> bool:
-    """Delete *entry* if nobody holds its lock. True when removed."""
+def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
+    """Delete *entry* if nobody holds its lock and it is still unused since *idle_before*. True when removed.
+
+    The last use is read again under the lock: the listing that chose *entry* can be seconds old, and a
+    validate_patch that reused it since then is running its tests from it, without the lock."""
     lock_path = cache_dir / f".{entry.name}.lock"
     try:
         with open(lock_path, "a") as fh:
@@ -75,6 +79,8 @@ def _remove(cache_dir: Path, entry: Path) -> bool:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 return False  # being built or used right now
+            if _last_used(entry) > idle_before:
+                return False  # reused after the listing: a run may be using it now
             # The marker goes first. A removal that stops part way (a daemon thread killed when its CLI
             # exits, a file it can't delete) then leaves an unfinished build, which the next use
             # rebuilds, rather than a ready-marked env missing half its packages, which it would reuse.
@@ -115,7 +121,7 @@ def evict(cache_dir: Path, *, now: float | None = None, force: bool = False,
         idle = now - used
         if idle < MIN_IDLE_S:
             continue
-        if (idle > age_s or total > limit) and _remove(cache_dir, entry):
+        if (idle > age_s or total > limit) and _remove(cache_dir, entry, idle_before=now - MIN_IDLE_S):
             out["removed"].append(entry.name)
             out["freed_bytes"] += sizes[entry]
             total -= sizes[entry]

@@ -166,6 +166,15 @@ async def packs_list(ctx: Context, repo: str = "", status: str = "", kind: str =
 
 
 @_tool("read")
+async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]:
+    """Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are
+    handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from
+    other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs
+    handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap)."""
+    return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids})).json()
+
+
+@_tool("read")
 async def pack_brief(ctx: Context, pack_id: str) -> str:
     """One pack's brief in markdown: what's wrong, where, what to change, what proves it ("Done means"),
     earlier validate_patch attempts and agent feedback."""

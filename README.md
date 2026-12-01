@@ -54,7 +54,9 @@ flowchart LR
 2. **Pack.** A finding becomes a pack: a short brief with its location, acceptance criteria and what "done" means.
    Findings are matched across runs by repo, file, type and title, so a re-found issue reopens the same pack.
 3. **Patch.** An agent fetches a bundle for its repo, claims one pack and writes a fix. [AGENTS.md](AGENTS.md) has the flow,
-   and the API serves it as MCP tools too ([docs/mcp.md](docs/mcp.md)).
+   and the API serves it as MCP tools too ([docs/mcp.md](docs/mcp.md)). A person can also pick packs of any kind on the
+   Work page (`/ui/work`) and copy one line for an agent. That line fetches its instructions from
+   `GET /audit/work/handoff`, the same route an agent or a loop can call itself.
    The night conductor can also open draft PRs.
 4. **Evidence.** `POST /audit/validate_patch` applies the patch to a clean copy of the base branch and runs the project's
    tests there. Failures the base already has don't count against it.

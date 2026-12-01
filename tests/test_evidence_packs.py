@@ -67,7 +67,7 @@ def test_node_repro_skips_a_test_outside_its_project_with_a_note(tmp_path: Path,
 
     def fake_vitest(root: Path, files: list[str], timeout_s: int):
         seen.append(files)
-        return {"src/ok.test.ts::ok": "passed"}, ""
+        return {"src/ok.test.ts::ok": "passed"}, "", {}
     monkeypatch.setattr(evidence, "_vitest", fake_vitest)
     res = evidence.node_repro(patched, _fresh(base, tmp_path), ["web/src/escape.test.ts", "web/src/ok.test.ts"],
                               cache_dir=tmp_path / "nc")

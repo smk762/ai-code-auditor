@@ -10,7 +10,9 @@ Type=oneshot
 WorkingDirectory=%h/ai-code-auditor
 # User must be in the `docker` group (or use root — not recommended).
 # --no-deps: do not start audit-api; only run the auditor container.
-ExecStart=/usr/bin/docker compose run --rm --no-deps auditor
+# --build: the image bakes in the code and config/, so a run without it scans with whatever was
+# built last (it once scanned with a config three days old, which named working checkouts).
+ExecStart=/usr/bin/docker compose run --rm --no-deps --build auditor
 
 [Install]
 WantedBy=default.target

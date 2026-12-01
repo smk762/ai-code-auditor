@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repro labels</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-repro-labels">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Does the repro test exercise the bug?</h1>
+    <div class="sub" id="sub">Loading…</div>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12">
+      <div class="progress" role="progressbar" aria-label="Labels toward the minimum sample" aria-valuemin="0" id="bar"><i id="bar-fill"></i></div>
+      <p class="hint">Read the finding, then the test that resolved it. <b>Exercises the bug</b>: it drives the cited code into the state the finding describes and checks it. <b>Adjacent</b>: right code, wrong property. <b>Unrelated</b>: it would fail on dev for some other reason. These labels measure the evidence bar (#251). They never move a pack. Keys: <span class="mono">1</span>–<span class="mono">4</span> to choose, <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled.</p>
+    </div>
+  </section>
+
+  <section class="grid" id="item-card" hidden>
+    <div class="card span-6 item">
+      <div class="meta">
+        <span class="tag" id="ftype"></span>
+        <span id="repo" class="mono"></span>
+        <a id="pack-link" target="_blank" rel="noopener">open pack</a>
+        <span class="muted" id="pos"></span>
+      </div>
+      <h2 id="title"></h2>
+      <div class="muted mono" id="where"></div>
+      <div class="text" id="description"></div>
+      <pre class="code" id="snippet"></pre>
+    </div>
+    <div class="card span-6 item">
+      <div class="meta"><span class="muted" id="proof"></span></div>
+      <p class="hint" id="note"></p>
+      <div id="tests"></div>
+      <details><summary>Every repro test id</summary><ul class="mono" id="ids"></ul></details>
+    </div>
+    <div class="card span-12">
+      <div class="choices" id="choices" role="group" aria-label="Label"></div>
+      <div class="nav-row">
+        <button class="secondary" type="button" id="prev">← Previous</button>
+        <button class="secondary" type="button" id="next-unlabelled">Next unlabelled (n)</button>
+        <button class="secondary" type="button" id="next">Next →</button>
+        <span class="muted" id="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const { esc, int } = UI;
+let q = null, i = 0;
+const KEYS = ["1", "2", "3", "4"];
+
+function counted() { return q.items.filter((it) => it.label && it.label !== "unclear").length; }
+
+function renderProgress() {
+  const n = counted(), min = q.min_sample;
+  const bar = document.getElementById("bar");
+  bar.setAttribute("aria-valuemax", String(min));
+  bar.setAttribute("aria-valuenow", String(Math.min(n, min)));
+  document.getElementById("bar-fill").className = n >= min ? "done" : "";
+  document.getElementById("bar-fill").style.width = `${Math.min(100, (100 * n) / min)}%`;
+  document.getElementById("sub").innerHTML =
+    `${int(n)} labelled of ${int(min)} needed (${int(q.items.length)} recent repro resolutions in the queue, built ${UI.ago(q.generated_at)}).` +
+    (n >= min ? " Enough: the share appears on the <a href=\"/ui/trust\">trust page</a> after the next trust refresh." : "") +
+    " Labels are saved outside git, in the eval dir.";
+}
+
+function render() {
+  const it = q.items[i];
+  document.getElementById("item-card").hidden = false;
+  document.getElementById("ftype").textContent = it.finding_type || "finding";
+  document.getElementById("repo").textContent = it.repo;
+  document.getElementById("pack-link").href = `/ui/packs/${encodeURIComponent(it.pack_id)}`;
+  document.getElementById("pos").textContent = `${i + 1} of ${q.items.length}`;
+  document.getElementById("title").textContent = it.title || it.pack_id;
+  document.getElementById("where").textContent = `${it.path}${it.line ? `:${it.line}` : ""}`;
+  document.getElementById("description").textContent = it.description || "(no description recorded)";
+  document.getElementById("snippet").textContent = it.snippet || "";
+  document.getElementById("snippet").hidden = !it.snippet;
+  document.getElementById("proof").textContent =
+    `${int(it.repro_count)} test(s) failed on dev and passed with the fix` + (it.fix_sha ? ` · fix ${it.fix_sha.slice(0, 10)}` : "");
+  document.getElementById("note").textContent = it.note || "";
+  document.getElementById("note").hidden = !it.note;
+  document.getElementById("tests").innerHTML = (it.tests || []).map((t) =>
+    `<div class="test"><div class="mono id">${esc(t.id)}</div><pre class="code">${esc(t.source)}</pre></div>`).join("");
+  document.getElementById("ids").innerHTML = (it.repro_tests || []).map((t) => `<li>${esc(t)}</li>`).join("") +
+    (it.repro_count > (it.repro_tests || []).length ? `<li class="muted">and ${int(it.repro_count - it.repro_tests.length)} more</li>` : "");
+  document.getElementById("choices").innerHTML = q.choices.map((c, k) =>
+    `<button type="button" class="choice${it.label === c.id ? " picked" : ""}" data-id="${esc(c.id)}" aria-pressed="${it.label === c.id}">` +
+    `<span class="key">${KEYS[k] || ""}</span>${esc(c.label)}</button>`).join("");
+  document.getElementById("prev").disabled = i === 0;
+  document.getElementById("next").disabled = i >= q.items.length - 1;
+  renderProgress();
+}
+
+function nextUnlabelled() {
+  const n = q.items.length;
+  for (let k = 1; k <= n; k++) {
+    const j = (i + k) % n;
+    if (!q.items[j].label) { i = j; render(); return true; }
+  }
+  return false;
+}
+
+async function pick(id) {
+  const it = q.items[i];
+  const label = it.label === id ? "" : id;  // picking the chosen label again clears it
+  const status = document.getElementById("status");
+  status.textContent = "Saving…";
+  try {
+    await UI.send("POST", "/audit/repro-labels", { pack_id: it.pack_id, label });
+    it.label = label;
+    status.textContent = label ? "Saved." : "Cleared.";
+    if (label && !nextUnlabelled()) { render(); status.textContent = "Saved. Every item has a label."; }
+    else if (!label) render();
+  } catch (e) {
+    status.innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+}
+
+document.getElementById("choices").addEventListener("click", (e) => {
+  const b = e.target.closest("button.choice");
+  if (b) pick(b.dataset.id);
+});
+document.getElementById("prev").addEventListener("click", () => { if (i > 0) { i--; render(); } });
+document.getElementById("next").addEventListener("click", () => { if (i < q.items.length - 1) { i++; render(); } });
+document.getElementById("next-unlabelled").addEventListener("click", () => {
+  if (!nextUnlabelled()) document.getElementById("status").textContent = "Every item has a label.";
+});
+document.addEventListener("keydown", (e) => {
+  if (!q || e.target.closest("input, textarea, dialog, details") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = KEYS.indexOf(e.key);
+  if (k >= 0 && k < q.choices.length) { e.preventDefault(); pick(q.choices[k].id); }
+  else if (e.key === "ArrowLeft") document.getElementById("prev").click();
+  else if (e.key === "ArrowRight") document.getElementById("next").click();
+  else if (e.key === "n") document.getElementById("next-unlabelled").click();
+});
+
+async function load() {
+  const sub = document.getElementById("sub");
+  try {
+    const r = await fetch("/audit/repro-labels.json");
+    if (r.status === 404) { sub.innerHTML = "No labelling queue yet. Run <code>ai-audit trust</code> (it also runs after every nightly repo audit)."; return; }
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+    q = await r.json();
+    if (!q.items.length) { sub.textContent = "No pack is resolved on a repro test right now."; return; }
+    i = Math.max(0, q.items.findIndex((it) => !it.label));
+    render();
+  } catch (e) {
+    sub.innerHTML = `<span class="err">Could not load the queue: ${esc(e.message)}</span>`;
+  }
+}
+load();
+</script>
+</body>
+</html>

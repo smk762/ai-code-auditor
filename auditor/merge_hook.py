@@ -163,6 +163,21 @@ def parse_github_push_event(payload: dict[str, Any]) -> MergeEvent | None:
     )
 
 
+def _is_ancestor(repo_path, older: str, newer: str) -> bool:
+    """Whether *older* is an ancestor of *newer*. False when git can't say (an unknown object, say), so a
+    range is never built on a commit that may not lead to the merge."""
+    import subprocess
+    from pathlib import Path
+
+    try:
+        r = subprocess.run(["git", "-C", str(Path(repo_path)), "merge-base", "--is-ancestor", "--", older, newer],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("ancestry check %s..%s in %s failed: %s", older[:12], newer[:12], repo_path, exc)
+        return False
+    return r.returncode == 0
+
+
 def _git_rev(repo_path, rev: str = "HEAD") -> str:
     import subprocess
     from pathlib import Path
@@ -251,6 +266,13 @@ def run_merge_refresh(
         # The mirror already had the merge (a redelivered webhook, or an earlier sync fetched
         # it): the pre-sync tip says nothing about where the merge started, so don't read
         # before == after as an empty diff.
+        before = ""
+    elif before_is_pre_sync_tip and before and after and not _is_ancestor(repo_path, before, after):
+        # The sync reset the mirror after an upstream rewrite (or it sat on another line of history):
+        # a diff from the old tip would audit code the merge never touched. Say so and fall back.
+        sync_info["pre_sync_tip_not_ancestor"] = before
+        logger.warning("pre-sync tip %s of %s is not an ancestor of %s; merge range falls back to after~1",
+                       before[:12], repo_cfg.name, after[:12])
         before = ""
     if not before or before == _ZERO_SHA:
         # Fall back to the parent of the commit being audited, not of the mirror's HEAD

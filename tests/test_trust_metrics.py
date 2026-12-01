@@ -266,19 +266,21 @@ def test_code_time_comes_from_the_mirror_reflog_and_head_commit(tmp_path: Path) 
     repo = tmp_path / "x"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "dev")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "one", date="2026-11-01T02:00:00+00:00")
+    # Relative to now: a fixed date went stale once "30 days ago" passed it (2026-12-01).
+    now = datetime.now(UTC)
+    committed = (now - timedelta(days=1)).replace(microsecond=0)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "one", date=committed.isoformat())
     code = head_commit(repo)
     assert code["sha"] == _git(repo, "rev-parse", "HEAD")
-    assert tm._parse_ts(code["committed_at"]) == datetime(2026, 11, 1, 2, tzinfo=UTC)  # git may write Z or +00:00
+    assert tm._parse_ts(code["committed_at"]) == committed  # git may write Z or +00:00
     assert head_commit(tmp_path / "nope") == {}
 
-    now = datetime.now(UTC)
     later, before_reflog = scan("s", 0), scan("s0", 0)
     later.at, before_reflog.at = now + timedelta(minutes=5), now - timedelta(days=30)
     recorded = scan("s1", 0)
     recorded.code_at = T0
     tm.attach_code_times([later, before_reflog, recorded], {"x": repo})
-    assert later.code_at == datetime(2026, 11, 1, 2, tzinfo=UTC)  # the commit's time, not the scan's
+    assert later.code_at == committed  # the commit's time, not the scan's
     assert before_reflog.code_at is None  # the reflog doesn't reach back: unknown, not the oldest entry
     assert recorded.code_at == T0  # the run's own record wins
 
@@ -418,7 +420,7 @@ def test_refresh_writes_report_and_appends_history(tmp_path: Path, memdb, monkey
                 title="Missing timeout on HTTP call", description="d", evidence="e", recommendation="r", source="llm")
     [p] = emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id="run-1")
     update_pack_status(tmp_path, p.work_item_id, "claimed")
-    update_pack_status(tmp_path, p.work_item_id, "resolved", LINT)
+    update_pack_status(tmp_path, p.work_item_id, "resolved", LINT, via_validate_patch=True)
     (tmp_path / tm.PRS_CACHE_NAME).write_text(json.dumps({"prs": [PR]}))
     mirrors = tmp_path / "mirrors.yaml"
     mirrors.write_text("mirrors: []\n")
@@ -440,7 +442,7 @@ def test_emit_links_a_comeback_to_its_resolved_pack(tmp_path: Path, monkeypatch)
 
     [fixed] = emit_packs_from_findings([f("Pickle loaded with weights_only=False")], output_dir=tmp_path,
                                        kind="nightly", run_id="run-1")
-    update_pack_status(tmp_path, fixed.work_item_id, "resolved", PYTEST)
+    update_pack_status(tmp_path, fixed.work_item_id, "resolved", PYTEST, via_validate_patch=True)
     [back] = emit_packs_from_findings([f("Pickle loaded with weights_only=False here too", 12)],
                                       output_dir=tmp_path, kind="nightly", run_id="run-2")
     assert back.work_item_id != fixed.work_item_id

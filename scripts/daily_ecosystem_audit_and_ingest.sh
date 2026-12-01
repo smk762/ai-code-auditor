@@ -10,9 +10,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 echo "[daily] $(date -Iseconds) starting ecosystem audit …"
-docker compose run --rm --no-deps auditor
+docker compose run --rm --no-deps --build auditor
 
 echo "[daily] $(date -Iseconds) starting RAG ingest …"
-docker compose run --rm --no-deps auditor sh -lc 'exec python scripts/ingest_ecosystem_to_rag.py'
+docker compose run --rm --no-deps --build auditor sh -lc 'exec python scripts/ingest_ecosystem_to_rag.py'
 
 echo "[daily] $(date -Iseconds) done."

@@ -67,7 +67,7 @@ def test_a_second_claim_gets_409_unless_forced(tmp_path: Path, monkeypatch) -> N
     forced = client.post("/audit/packs/pack-a/status", json={"status": "claimed", "note": "B", "force": True})
     assert forced.status_code == 200
     # explicit compare-and-set on any transition
-    cas = client.post("/audit/packs/pack-a/status", json={"status": "resolved", "expect_status": ["in_progress"]})
+    cas = client.post("/audit/packs/pack-a/status", json={"status": "wontfix", "expect_status": ["in_progress"]})
     assert cas.status_code == 409
 
 

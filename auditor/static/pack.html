@@ -19,7 +19,7 @@
     <aside class="span-4">
       <div class="card">
         <h2>Lifecycle</h2>
-        <p class="hint">Changing status needs the API token or auth code. The note is kept in the pack's history.</p>
+        <p class="hint">Changing status needs the API token or auth code. The note is kept in the pack's history. A pack resolves through <span class="mono">validate_patch</span> with evidence; resolving it here is your override, and the note must say why (at least 20 characters). Overrides are counted by the <span class="mono">evidence.direct_resolve</span> gate.</p>
         <form class="status-form" id="status-form">
           <div class="row">
             <select id="status" aria-label="Status">
@@ -135,8 +135,10 @@ document.getElementById("status-form").addEventListener("submit", async (e) => {
   const btn = e.target.querySelector("button");
   btn.disabled = true;
   try {
+    const status = document.getElementById("status").value, note = document.getElementById("note").value.trim();
+    if (status === "resolved" && note.length < 20) throw new Error("Resolving here is an override: say why in the note (at least 20 characters), or resolve it through validate_patch.");
     const out = await UI.send("POST", `/audit/packs/${encodeURIComponent(pack.id)}/status`,
-      { status: document.getElementById("status").value, note: document.getElementById("note").value.trim() });
+      status === "resolved" ? { status, override_reason: note } : { status, note });
     pack.history = [...(pack.history || []), { status: out.status, note: out.status_note, at: out.status_updated_at }];
     pack.status = out.status;
     pack.evidence = (out.verification || {}).evidence || pack.evidence;
