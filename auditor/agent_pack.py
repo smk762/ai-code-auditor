@@ -1704,11 +1704,15 @@ def emit_world_model_packs(
     include_ecosystem: bool = True,
     include_memory: bool = True,
     repos: list[str] | None = None,
+    code_roots: dict[str, str | Path] | None = None,
 ) -> list[AgentCodingPack]:
     """Compressed world model: ecosystem overview + per-repo briefings + architecture memory.
 
     Pass ``repos=["argus-cortex"]`` (and usually ``include_ecosystem=False``,
-    ``include_memory=False``) for a lightweight single-repo refresh after a merge.
+    ``include_memory=False``) for a lightweight single-repo refresh after a merge. *code_roots*
+    maps a repo name to the tree its briefing is read from instead of its checkout (the merge
+    refresh's export of the merge commit, which the mirror hasn't synced yet); the pack still
+    names the checkout.
     """
     from auditor.config import load_ecosystem_config
     from auditor.ecosystem_briefing import (
@@ -1814,10 +1818,11 @@ def emit_world_model_packs(
                     continue
                 if not root.exists():
                     continue
-                briefing = build_repo_briefing(repo.name, root, graph=graph, max_chars=4000)
+                code = Path((code_roots or {}).get(repo.name) or root)
+                briefing = build_repo_briefing(repo.name, code, graph=graph, max_chars=4000)
                 role = roles.get(repo.name, {})
                 pack_id = f"pack-world-{repo.name}"
-                tool, cmds = suggest_test_commands(root)
+                tool, cmds = suggest_test_commands(code)
                 pack = AgentCodingPack(
                     work_item_id=pack_id,
                     kind="world_model",

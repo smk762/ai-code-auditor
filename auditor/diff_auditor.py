@@ -100,6 +100,8 @@ def run_diff_audit(
     diff_text: str,
     llm: LLMClient | None = None,
     graph=None,
+    *,
+    path_root: Path | None = None,
 ) -> DiffAuditResult:
     """Audit only the files touched by a unified diff.
 
@@ -108,6 +110,10 @@ def run_diff_audit(
         diff_text: unified diff string (git diff or diff -u format).
         llm: optional shared LLMClient; a repo-scoped one is created if absent.
         graph: optional ecosystem GraphBuilder for cross-repo briefing context.
+        path_root: the checkout units and findings are named under, when the code is read from a copy
+            of it (the merge refresh reads an export of the merge commit, #285). The model's prompt and
+            the review cache key carry the file path, so naming units by the copy's temporary path
+            would show the model that path and miss every cached review of the same code.
     """
     repo_path = resolve_repo_path(repo)
 
@@ -153,9 +159,13 @@ def run_diff_audit(
             repo_briefing=briefing,
         )
 
+    named_root = Path(path_root) if path_root is not None else repo_path
+    if path_root is not None:
+        relevant_units = [_renamed_unit(u, repo_path, named_root) for u in relevant_units]
+
     findings: list[Finding] = []
     for unit in relevant_units:
-        findings.extend(audit_llm.analyze_code(unit, repo_path=str(repo_path)))
+        findings.extend(audit_llm.analyze_code(unit, repo_path=str(named_root)))
 
     # 6. Static analysis on the directly changed files only
     changed_abs = [
@@ -163,7 +173,10 @@ def run_diff_audit(
         for p in _contained_paths(repo_path, sorted(impact.directly_changed))
         if (repo_path / p).is_file()
     ]
-    findings.extend(run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path)))
+    static = run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path))
+    if path_root is not None:
+        static = [_renamed_finding(f, repo_path, named_root) for f in static]
+    findings.extend(static)
 
     return DiffAuditResult(
         repo=repo.name,
@@ -175,6 +188,30 @@ def run_diff_audit(
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _moved(path: str, src: Path, dest: Path) -> str:
+    """*path* under *src* as the same path under *dest*; anything else unchanged."""
+    if not path or not Path(path).is_absolute():
+        return path
+    for root in (src, src.resolve()):
+        try:
+            return str(dest / Path(path).relative_to(root))
+        except ValueError:
+            continue
+    return path
+
+
+def _renamed_unit(unit: CodeUnit, src: Path, dest: Path) -> CodeUnit:
+    import dataclasses
+
+    return dataclasses.replace(unit, file_path=_moved(unit.file_path, src, dest))
+
+
+def _renamed_finding(finding: Finding, src: Path, dest: Path) -> Finding:
+    import dataclasses
+
+    return dataclasses.replace(finding, file_path=_moved(finding.file_path, src, dest))
+
 
 def _contained_paths(repo_path: Path, paths: list[str]) -> list[str]:
     """Keep only repo-relative paths that stay inside *repo_path*.

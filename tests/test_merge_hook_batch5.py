@@ -77,31 +77,40 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                                                 output_dir=str(tmp_path / "out")))
     monkeypatch.setattr(rr, "resolve_repo_path", lambda cfg: Path(cfg.path))
     monkeypatch.setattr(ap, "pack_rag_ingest_enabled", lambda _x=None: False)
-    monkeypatch.setattr(ap, "emit_world_model_packs", lambda **kw: [])
 
-    rec: dict[str, Any] = {"ranges": [], "audits": [], "packs": []}
+    rec: dict[str, Any] = {"ranges": [], "audits": [], "packs": [], "world": []}
     real_diff = da.get_diff_between_refs
 
     def diff(path, b, a="HEAD", **kw):
         rec["ranges"].append((b, a))
         return real_diff(path, b, a, **kw)
 
-    def audit(cfg, diff_text):
-        tree = Path(cfg.path)
-        rec["audits"].append({"tree": tree, "code": (tree / "f.py").read_text(encoding="utf-8"), "diff": diff_text})
-        finding = Finding(id="f1", type="bug", severity="MEDIUM", repo="r", file_path=str(tree / "f.py"), line=1,
-                          title="t", description="d", evidence="e", recommendation="r", source="llm")
-        return SimpleNamespace(findings=[finding], impact=SimpleNamespace(directly_changed=frozenset({"f.py"}),
-                                                                          transitively_affected=frozenset()))
+    class FakeLLM:  # the real diff audit, with the model call recorded instead of made
+        def __init__(self, **_kw: Any) -> None:
+            self.unreviewed_files: set[str] = set()
+
+        def analyze_code(self, unit, repo_path: str = ""):
+            rec["audits"].append({"file_path": unit.file_path, "code": unit.raw_text, "repo_path": repo_path})
+            return [Finding(id="f1", type="bug", severity="MEDIUM", repo="r", file_path=unit.file_path, line=1,
+                            title="t", description="d", evidence="e", recommendation="r", source="llm")]
 
     def emit(findings, **kw):
         rec["packs"].extend(ap.build_pack_from_finding(f, repo_path=kw["repo_path"], code_root=kw.get("code_root", ""))
                             for f in findings)
+        rec["code_root"] = Path(kw["code_root"])
         return rec["packs"]
 
+    def world(**kw):
+        tree = Path(kw["code_roots"]["r"])
+        rec["world"].append({"code": (tree / "f.py").read_text(encoding="utf-8"), "run_id": kw["run_id"]})
+        return []
+
     monkeypatch.setattr(da, "get_diff_between_refs", diff)
-    monkeypatch.setattr(da, "run_diff_audit", audit)
+    monkeypatch.setattr(da, "LLMClient", FakeLLM)
+    monkeypatch.setattr(da, "run_static_checks_on_files", lambda *a, **kw: [])
+    monkeypatch.setattr(da, "build_repo_briefing", lambda *a, **kw: "")
     monkeypatch.setattr(ap, "emit_packs_from_findings", emit)
+    monkeypatch.setattr(ap, "emit_world_model_packs", world)
     yield SimpleNamespace(upstream=upstream, mirror=mirror, base=base, rec=rec)
     _set_writable(mirror, True)
 
@@ -119,14 +128,17 @@ def test_a_merge_is_audited_from_the_cache_and_the_mirror_is_never_written(world
     assert out["ok"] is True and out["audited"] is True, out
     assert out["fetch"]["source"] == "fetched"
     assert world.rec["ranges"] == [(world.base, merged)]  # from the mirror's tip: both merged commits
-    assert "+x = 2  # merged" in world.rec["audits"][0]["diff"]
-    assert world.rec["audits"][0]["code"] == "x = 2  # merged\n"  # the merge commit, not the mirror's tree
+    audit = world.rec["audits"][0]
+    assert "x = 2  # merged" in audit["code"]  # the merge commit, not the mirror's tree
+    # named as the nightly scan names it: the prompt and the review cache key never see the export
+    assert audit["file_path"] == str(world.mirror / "f.py") and audit["repo_path"] == str(world.mirror)
     pack = world.rec["packs"][0]
-    assert pack.location["file_path"] == str(world.mirror / "f.py")  # named in the mirror, like nightly packs
+    assert pack.location["file_path"] == str(world.mirror / "f.py")
     assert "merged" in pack.location["code_snippet"]  # quoted from the merged code
+    assert world.rec["world"] == [{"code": "x = 2  # merged\n", "run_id": out["run_id"]}]  # the merged code
     assert _snapshot(world.mirror) == before
     assert _git(world.mirror, "rev-parse", "HEAD") == world.base
-    assert not world.rec["audits"][0]["tree"].exists()  # the export is cleaned up
+    assert not world.rec["code_root"].exists()  # the export is cleaned up
 
 
 def test_a_merge_that_cannot_be_reached_is_not_audited(world) -> None:
@@ -136,6 +148,7 @@ def test_a_merge_that_cannot_be_reached_is_not_audited(world) -> None:
     assert "not found" in out["error"] and out["findings"] == 0
     assert "not audited" in out["message"]
     assert world.rec["ranges"] == [] and world.rec["audits"] == []
+    assert world.rec["world"] == []  # the world pack is not rebuilt from the unsynced mirror
 
 
 def test_a_fetch_within_the_ttl_is_redone_for_a_newer_merge(world, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,3 +182,60 @@ def test_a_mirror_tip_off_the_new_history_falls_back_to_the_parent(world) -> Non
     out = run_merge_refresh(MergeEvent(repo="r", before="", after=""), sync_mirror=True)
     assert world.rec["ranges"] == [(parent, merged)]  # not (old_tip, merged)
     assert out["fetch"]["mirror_tip_not_ancestor"] == old_tip
+
+
+def test_no_merge_commit_named_fetches_the_tip_now(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``merge-refresh --now`` with no SHAs: a cache fetched within the TTL would make an old tip "the merge"."""
+    from auditor.validate_base import resolve_base
+
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_FETCH_TTL_S", "3600")
+    assert resolve_base(world.mirror).source == "fetched"
+    merged = _commit(world.upstream, "x = 6\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before="", after=""), sync_mirror=True)
+    assert out["ok"] is True and out["after"] == merged, out
+
+
+def test_no_merge_commit_named_and_no_fetch_is_not_audited(world, tmp_path: Path) -> None:
+    import shutil
+
+    _commit(world.upstream, "x = 7\n")
+    shutil.move(str(world.upstream), str(tmp_path / "gone"))  # the fetch fails
+    out = run_merge_refresh(MergeEvent(repo="r", before="", after=""), sync_mirror=True)
+    assert out["ok"] is False and "could not fetch" in out["error"]
+    assert world.rec["audits"] == [] and world.rec["world"] == []
+
+
+def test_a_force_pushed_before_falls_back_to_the_parent(world) -> None:
+    """A push's ``before`` after a force-push is the overwritten tip: diffing from it crosses the rewrite."""
+    overwritten = _commit(world.upstream, "x = 1  # force-pushed away\n")
+    _git(world.mirror, "fetch", "-q")  # the overwritten tip is known locally
+    _git(world.upstream, "reset", "-q", "--hard", world.base)
+    parent = _commit(world.upstream, "x = 2\n")
+    merged = _commit(world.upstream, "x = 3\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before=overwritten, after=merged), sync_mirror=True)
+    assert world.rec["ranges"] == [(parent, merged)]
+    assert out["fetch"]["before_not_ancestor"] == overwritten
+
+
+def test_a_shaless_refresh_starts_where_the_last_audited_one_ended(world) -> None:
+    first = _commit(world.upstream, "x = 1\n")
+    run_merge_refresh(MergeEvent(repo="r", before="", after=""), sync_mirror=True)
+    second = _commit(world.upstream, "x = 2\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before="", after=""), sync_mirror=True)
+    assert world.rec["ranges"] == [(world.base, first), (first, second)]  # not base..second again
+    assert out["fetch"]["range_start"] == "last_audited"
+
+
+def test_an_unaudited_merge_stays_pending_until_one_is_audited(world, tmp_path: Path) -> None:
+    from auditor.merge_hook import load_refresh_state, refresh_state_path
+
+    state = refresh_state_path(tmp_path / "out")
+    missing = "cd" * 20
+    for _ in range(2):
+        run_merge_refresh(MergeEvent(repo="r", before=world.base, after=missing), sync_mirror=True)
+    pending = load_refresh_state(state)["r"]["pending"]
+    assert pending["after"] == missing and pending["before"] == world.base and pending["attempts"] == 2
+    merged = _commit(world.upstream, "x = 8\n")
+    run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
+    entry = load_refresh_state(state)["r"]
+    assert "pending" not in entry and entry["audited_after"] == merged

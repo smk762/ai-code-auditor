@@ -185,3 +185,50 @@ def test_the_poller_never_saves_over_a_state_it_could_not_read(tmp_path: Path, m
     state.write_text("[1, 2]")
     with pytest.raises(StateUnreadable, match="not an object"):
         load_state(state, strict=True)
+
+
+def test_a_merge_its_refresh_did_not_audit_is_retried_and_covered(tmp_path: Path, monkeypatch):
+    """#285 review: the poll advanced its baseline on enqueue, so a refresh that audited nothing was never
+    retried before the nightly run. The refresh leaves it pending; the poll re-queues it, at most
+    MAX_RETRIES times, and a newer merge's range starts where the pending one did."""
+    import json
+
+    from auditor.merge_hook import MAX_RETRIES
+
+    monkeypatch.setenv("AI_AUDIT_MERGE_POLL_ENABLED", "1")
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    state = tmp_path / "state.json"
+    refresh = tmp_path / "merge_refresh_state.json"
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors:\n  - name: r\n    url: https://github.com/o/r.git\n    path: /tmp/unused\n",
+                       encoding="utf-8")
+    state.write_text(json.dumps({"repos": {"r": {"sha": "b" * 40, "branch": "dev"}}}), encoding="utf-8")
+    tip = {"sha": "b" * 40}
+    sent: list = []
+
+    def poll():
+        with (
+            patch("auditor.merge_poll.fetch_branch_tip", side_effect=lambda *a, **k: tip["sha"]),
+        ):
+            return poll_dev_tips(mirrors_path=mirrors, state_path=state, enqueue=True, force_queue=True,
+                                 dispatch=lambda ev: sent.append(ev) or {"accepted": True, "repo": ev.repo})
+
+    def pending(attempts: int) -> None:
+        refresh.write_text(json.dumps({"r": {"pending": {"before": "a" * 40, "after": "b" * 40,
+                                                         "attempts": attempts}}}), encoding="utf-8")
+
+    assert poll().retried == [] and sent == []  # nothing pending
+
+    pending(1)
+    out = poll()
+    assert out.retried == ["r"] and out.unchanged == ["r"]
+    assert (sent[-1].before, sent[-1].after, sent[-1].source) == ("a" * 40, "b" * 40, "poll-retry")
+
+    pending(MAX_RETRIES)
+    sent.clear()
+    assert poll().retried == [] and sent == []  # gives up; the nightly run covers it
+
+    pending(1)
+    tip["sha"] = "c" * 40
+    poll()
+    assert (sent[-1].before, sent[-1].after) == ("a" * 40, "c" * 40)  # the new range covers the pending merge
