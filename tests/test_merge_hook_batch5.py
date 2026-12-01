@@ -346,3 +346,64 @@ def test_a_shallow_boundary_is_not_a_root(tmp_path: Path, world) -> None:
                    check=True)
     assert _is_root_commit(shallow / ".git", merged) is False
     assert _is_root_commit(world.upstream / ".git", world.base) is True
+
+
+def test_a_subdirectory_repo_never_diffs_a_sibling_with_the_same_prefix(tmp_path: Path) -> None:
+    """git's --relative is a string prefix: --relative=sub also took subway/b.py, printed as way/b.py."""
+    from auditor.diff_auditor import get_diff_between_refs
+
+    repo = tmp_path / "top"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    for d in ("sub", "subway"):
+        (repo / d).mkdir()
+        (repo / d / "a.py").write_text("x = 0\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "one")
+    one = _git(repo, "rev-parse", "HEAD")
+    for d in ("sub", "subway"):
+        (repo / d / "a.py").write_text(f"x = 1  # {d}\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "two")
+    two = _git(repo, "rev-parse", "HEAD")
+
+    for prefix in ("sub", "sub/"):
+        diff = get_diff_between_refs(repo, one, two, relative=prefix)
+        assert "# sub\n" in diff and "subway" not in diff and "way/" not in diff, diff
+
+
+def test_a_tar_error_exporting_the_merge_is_not_audited(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """export_tree re-raises tarfile's own errors (a member data_filter refuses); they are not a crash."""
+    import tarfile
+
+    import auditor.validate_base as vb
+
+    merged = _commit(world.upstream, "x = 1\n")
+
+    def refuse(*_a, **_kw):
+        raise tarfile.TarError("member leaves the tree")
+
+    monkeypatch.setattr(vb, "export_tree", refuse)
+    out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
+    assert out["ok"] is False and out["audited"] is False and "export of" in out["error"], out
+    assert world.rec["packs"] == [] and world.rec["world"] == []
+
+
+def test_a_merge_pack_suggests_the_checks_the_merged_code_declares(tmp_path: Path) -> None:
+    """The mirror isn't synced before a refresh: a project the merge adds is read from the export."""
+    import json
+
+    from auditor.agent_pack import build_pack_from_finding
+
+    mirror, tree = tmp_path / "mirror", tmp_path / "export"
+    mirror.mkdir()
+    (tree / "web" / "src").mkdir(parents=True)
+    (tree / "web" / "src" / "x.ts").write_text("export const x = 1\n", encoding="utf-8")
+    (tree / "web" / "package.json").write_text(json.dumps({"scripts": {"typecheck": "tsc --noEmit"}}),
+                                               encoding="utf-8")
+    f = Finding(id="f1", type="bug", severity="MEDIUM", repo="r", file_path=str(mirror / "web" / "src" / "x.ts"),
+                line=1, title="t", description="d", evidence="e", recommendation="r", source="llm")
+    pack = build_pack_from_finding(f, repo_path=mirror, code_root=tree)
+    cmds = pack.verification["suggested_test_commands"]
+    assert any("npm" in c and "typecheck" in c for c in cmds), cmds

@@ -502,7 +502,13 @@ def build_pack_from_finding(
                 code_file = str(Path(code_file).relative_to(root))
             except ValueError:
                 pass
-        snippet = read_code_snippet(Path(code_root), code_file, finding.line) if Path(code_root).exists() else ""
+        if Path(code_root).exists():
+            # The checkout may predate the merge (it isn't synced first): its projects and test
+            # scripts are read from the exported tree too.
+            tool, cmds = suggest_test_commands(Path(code_root), code_file)
+            snippet = read_code_snippet(Path(code_root), code_file, finding.line)
+        else:
+            snippet = ""
     else:
         snippet = read_code_snippet(root, finding.file_path, finding.line) if have_root else ""
     pack_url = f"{public_base_url.rstrip('/')}/audit/packs/{pack_id}" if public_base_url else ""
