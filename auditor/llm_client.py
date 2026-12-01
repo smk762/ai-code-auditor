@@ -99,7 +99,65 @@ AUDIT_INSTRUCTIONS_V3 = AUDIT_INSTRUCTIONS_V2.replace(
     "\n\nDo NOT report:", _V3_LENSES + "\n\nDo NOT report:", 1
 ).replace("type (security|bug|contract)", "type (security|bug|contract|state)", 1)
 
-PROMPTS = {"v1": AUDIT_INSTRUCTIONS, "v2": AUDIT_INSTRUCTIONS_V2, "v3": AUDIT_INSTRUCTIONS_V3}
+# v4: v3's lenses with a reachability rule for every finding. The first prompt gate run (#224, 2026-12-01,
+# reports/model_eval/20261201-085144) found v3's extra recall paid for with 12 more false positives, nearly all of
+# one shape: a trigger the code shown never produces ("if any caller passes…", "if ids can be 0", "if a caller
+# mutates the returned dict"), or hardening against values nothing shown creates. v3's "name the concrete input"
+# was met by inventing one. v4 asks where the input comes from instead. Opt-in (AI_AUDIT_LLM_PROMPT=v4) until
+# the gate judges it against v2 on a fresh sample.
+_V4_REACH = """
+
+Every finding needs a trigger the code shown can actually receive or produce:
+- a value the code shown itself creates, or
+- input that crosses a boundary visible in the code: a request or its body, a response from another \
+service, a CLI argument, an environment variable, a file or message it reads.
+Do not report what would happen "if a caller passes", "if this value can be zero/negative/huge" or "if \
+a caller mutates the returned object" when nothing shown passes, produces or mutates it that way. Do not \
+report missing guards (bounds, timeouts, size limits, atomic writes) as hardening advice; report one only \
+when the code shown reaches the failure. In the description, say where the triggering input comes from."""
+
+AUDIT_INSTRUCTIONS_V4 = AUDIT_INSTRUCTIONS_V3.replace(
+    """
+
+For any finding of this kind, the description MUST give the concrete input, interleaving or failure \
+point that breaks it (e.g. "batch 2 of 3 fails → batch 1's ids are in the collection but not the \
+ledger"). If you cannot name one, do not report it.""",
+    """
+
+For any finding of this kind, the description MUST give the interleaving or failure point that breaks \
+it (e.g. "batch 2 of 3 fails → batch 1's ids are in the collection but not the ledger").""" + _V4_REACH, 1)
+
+# v5: v2 plus v3's state lenses narrowed to state that persists or is shared, ranked after security and correctness
+# findings, with room for 7. In the v4 gate run (#224, reports/model_eval/20261201-090336) the state lenses found
+# every MEDIUM issue v2 missed, but they took the 5 slots from LOW bugs (real bug findings 116 → 92) and 16 of their
+# 38 judged findings were false: mostly in-memory state that dies with the call (stale fields, a cache pinning None,
+# a buffer not cleared), and the model rated most state findings MEDIUM where the judge said LOW. v4's
+# reachability rule did not cut false positives, so v5 drops it. Opt-in (AI_AUDIT_LLM_PROMPT=v5) until the gate
+# judges it against v2 on a fresh sample.
+_V5_STATE = """
+Then, only where the code shown makes it evident, look for state that is left wrong after the call. Report \
+one only when the bad state is persisted (a file, database row, object store, external service, or a cache \
+or record later runs read) or shared between concurrent calls; state that dies with the call is not a finding:
+- a partial failure that leaves two persisted records disagreeing, or one step's side effects in place \
+after a later step fails, with no rollback or cleanup
+- a retry or re-run that duplicates, overwrites or destroys what an earlier run stored
+- read-modify-write or check-then-act on persisted or shared state with no lock, where concurrent calls \
+are possible in the code shown
+- writes to os.environ or module globals that change what later, unrelated calls do
+For each, the description MUST name the failure point or interleaving and what is left wrong \
+(e.g. "batch 2 of 3 fails → batch 1's ids are in the collection but not the ledger"). Rate it MEDIUM only \
+if it loses or corrupts data a user relies on; otherwise LOW."""
+
+AUDIT_INSTRUCTIONS_V5 = AUDIT_INSTRUCTIONS_V2.replace(
+    "\n\nDo NOT report:", _V5_STATE + "\n\nDo NOT report:", 1
+).replace(
+    "Return a JSON array of at most 5 findings, most important first.",
+    "Return a JSON array of at most 7 findings: security and correctness findings first, most important first, "
+    "then state findings in the slots that remain.", 1,
+).replace("type (security|bug|contract)", "type (security|bug|contract|state)", 1)
+
+PROMPTS = {"v1": AUDIT_INSTRUCTIONS, "v2": AUDIT_INSTRUCTIONS_V2, "v3": AUDIT_INSTRUCTIONS_V3,
+           "v4": AUDIT_INSTRUCTIONS_V4, "v5": AUDIT_INSTRUCTIONS_V5}
 
 
 def _safe_line(value: Any, default: int) -> int:

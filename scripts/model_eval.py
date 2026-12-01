@@ -77,6 +77,8 @@ ARMS = [
     # the same model on two scan prompts, for the prompt promotion gate (#224)
     Arm("haiku-v2", "claude-haiku-5-5", "low", "v2"),
     Arm("haiku-v3", "claude-haiku-5-5", "low", "v3"),
+    Arm("haiku-v4", "claude-haiku-5-5", "low", "v4"),
+    Arm("haiku-v5", "claude-haiku-5-5", "low", "v5"),
 ]
 RERUN_SHARE = 0.4  # units expected to disagree on a MEDIUM+ issue, for the estimate
 JUDGE = Arm("judge", "claude-opus-5-5", "high")
