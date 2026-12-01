@@ -37,7 +37,7 @@ def anchored(repo: str, path: str) -> bool:
     return repo not in p.split("/")[:-1]
 
 
-def mirror_paths(mirrors_path: str | Path = "config/repo_mirrors.yaml") -> dict[str, Path]:
+def mirror_paths(mirrors_path: str | Path | None = None) -> dict[str, Path]:
     try:
         from conductor.mirrors import load_mirrors_config
 

@@ -126,6 +126,9 @@ def build(repos: list[Any], info: dict[str, dict[str, Any] | None], doc: str,
 
 def export(out: str | Path, *, denylist_path: str | Path | None = None, info: Info | None = None) -> dict[str, Any]:
     """Write the public topology to *out* and return it. Raises, writing nothing, when the gate refuses it."""
+    from auditor.profile import refuse
+
+    refuse("the public topology export")  # public or suite-only (auditor/profile.py)
     from auditor.config import load_ecosystem_config
     from auditor.merge_poll import github_token
 

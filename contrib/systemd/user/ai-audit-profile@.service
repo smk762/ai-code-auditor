@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Code Auditor — nightly repo audit for audit profile %i
+Documentation=file://%h/ai-code-auditor/CLAUDE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# --profile %i: the profile under ~/.config/ai-code-auditor/profiles/%i. Its activation overrides the
+# suite's state paths, DB and outbound targets from .env (auditor/profile.py). --sync-mirrors brings the
+# profile's mirrors to dev first; the batch review is trimmed to the profile's budget_usd.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit --profile %i repo-run --sync-mirrors --batch --model claude-opus-5-5 --effort medium
+TimeoutStartSec=8h
+
+[Install]
+WantedBy=default.target

@@ -30,6 +30,13 @@ from auditor.brand import STAGES, has_mark, stage_of
 logger = logging.getLogger(__name__)
 
 ECOSYSTEM_DOC = Path(__file__).resolve().parents[1] / "ecosystem" / "ecosystem.md"
+
+
+def _ecosystem_doc() -> Path:
+    """``ECOSYSTEM_DOC``, or in an audit profile only the profile's own ``ecosystem.md`` (``auditor/profile.py``)."""
+    from auditor.profile import active, ecosystem_doc
+
+    return ECOSYSTEM_DOC if active() is None else ecosystem_doc()
 MIN_FILES = 2  # a service mentioned in a single file is shown in details, not drawn
 MAX_EVIDENCE = 3
 
@@ -306,7 +313,7 @@ def _build_isolated(out: Path, repos: list[Any], side: Path) -> dict[str, Any]:
     ex = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
     try:
         # Inputs go in as arguments: the child imports this module afresh and sees only defaults.
-        result = ex.submit(_build, out, repos, side, ECOSYSTEM_DOC).result(timeout=BUILD_TIMEOUT_S)
+        result = ex.submit(_build, out, repos, side, _ecosystem_doc()).result(timeout=BUILD_TIMEOUT_S)
     except FutureTimeout:
         # A running future can't be cancelled and shutdown(wait=True) would wait for it, so the
         # timeout only bounds anything if the hung child is killed.
@@ -328,8 +335,9 @@ def topology_data(output_dir: str | Path, *, isolate: bool = False) -> dict[str,
     out = Path(output_dir)
     repos = [r for r in load_ecosystem_config().repos if r.enabled]
     side = out / "service_topology.json"
+    doc = _ecosystem_doc()
     key = (str(out.resolve()), tuple((r.name, _head(r.path)) for r in repos),
-           ECOSYSTEM_DOC.stat().st_mtime if ECOSYSTEM_DOC.is_file() else 0,
+           doc.stat().st_mtime if doc.is_file() else 0,
            side.stat().st_mtime if side.is_file() else 0)
     with _lock:
         if _cache["key"] == key:
@@ -355,7 +363,7 @@ def _build(out: Path, repos: list[Any], side: Path, doc_path: Path | None = None
     from auditor.merge_poll import load_state, merge_poll_state_path
 
     names = {r.name for r in repos}
-    doc_path = doc_path or ECOSYSTEM_DOC
+    doc_path = doc_path or _ecosystem_doc()
     doc = doc_path.read_text(encoding="utf-8") if doc_path.is_file() else ""
     meta, flow_short = parse_ecosystem_doc(doc)
     try:  # optional enrichment: a half-written or malformed sidecar just adds nothing

@@ -161,7 +161,7 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
                          "input_tokens": tokens_in, "output_tokens": tokens_out},
         "lanes": [
             {"lane": name, "cost": round(by_lane.get(name, 0.0), 4),
-             "month_spent": round(ledger.spent(name), 4), "cap": caps.get(name)}
+             "month_spent": round(ledger.spent(name, profile=ledger.scope()), 4), "cap": caps.get(name)}
             for name in lanes
         ],
         "models": [{"model": k, "cost": round(v, 4)} for k, v in sorted(by_model.items(), key=lambda kv: -kv[1])],

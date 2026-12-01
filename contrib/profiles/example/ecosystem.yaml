@@ -1,0 +1,9 @@
+# The profile's repo set: the schema of config/ecosystem.yaml. Each repo is scanned from its
+# mirror at ~/mirrors/<name>, never a working checkout, and no repo here may be a suite repo.
+repos:
+  - name: example-app
+    path: ~/mirrors/example-app
+    branch: dev
+    enabled: true
+    provider: local
+    subpath: ""

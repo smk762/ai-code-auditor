@@ -8,20 +8,30 @@ from pathlib import Path
 import sys
 import yaml
 
-from auditor.auth import enforce_role
-from auditor.config import load_ecosystem_config
-from auditor.runtime import require_auth
-from copilot.copilot_engine import CopilotEngine
-from ecosystem.graph_builder import GraphBuilder
-from pipelines.ecosystem_audit import run as run_ecosystem_audit
-from pipelines.nightly_repo_audit import run as run_repo_audit
-from qa.benchmark import run_benchmark
-from semantic.embedding_index import EmbeddingIndex
-from semantic.semantic_search import SemanticSearch
+# First, before anything imports auditor.config or auditor.settings: `--profile` sets AI_AUDIT_PROFILE_DIR, which
+# env_loader applies before the findings DB engine binds (auditor/profile.py).
+from auditor.profile import select_from_argv
+
+select_from_argv(sys.argv[1:])
+
+from auditor.auth import enforce_role  # noqa: E402
+from auditor.config import load_ecosystem_config  # noqa: E402
+from auditor.runtime import require_auth  # noqa: E402
+from copilot.copilot_engine import CopilotEngine  # noqa: E402
+from ecosystem.graph_builder import GraphBuilder  # noqa: E402
+from pipelines.ecosystem_audit import run as run_ecosystem_audit  # noqa: E402
+from pipelines.nightly_repo_audit import run as run_repo_audit  # noqa: E402
+from qa.benchmark import run_benchmark  # noqa: E402
+from semantic.embedding_index import EmbeddingIndex  # noqa: E402
+from semantic.semantic_search import SemanticSearch  # noqa: E402
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI Code Auditor CLI")
+    parser.add_argument("--profile", default="", metavar="NAME|DIR",
+                        help="Audit profile: a repo set run apart from the default one, with its own config, state, DB "
+                             "and spend cap (a name under ~/.config/ai-code-auditor/profiles/, or a directory). "
+                             "Goes before the command; AI_AUDIT_PROFILE_DIR does the same")
     sub = parser.add_subparsers(dest="command", required=True)
 
     repo = sub.add_parser("repo-run", help="Run nightly repo audit pipeline")
@@ -39,6 +49,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --batch: print how many units would be reviewed and the estimated cost, then exit",
     )
+    repo.add_argument("--sync-mirrors", action="store_true",
+                      help="Sync the repo set's mirrors to dev first (rest-run does it for the default profile's)")
+
+    prof = sub.add_parser("profile", help="Audit profiles: show the active one, or check a timer's start time")
+    prof_sub = prof.add_subparsers(dest="profile_command", required=True)
+    prof_sub.add_parser("show", help="Validate the active profile (--profile) and print its repos, state dir, cap and "
+                                     "autonomy")
+    psched = prof_sub.add_parser("schedule", help="Check a daily start time (HH:MM, the timer host's local time) "
+                                                  "against the rest window, the other overnight timers and GPU "
+                                                  "lease windows; exit 1 on a conflict")
+    psched.add_argument("--at", required=True, metavar="HH:MM")
 
     budget = sub.add_parser("budget", help="Show this budget month's Claude API spend by lane and model")
     budget.add_argument("--json", action="store_true", help="Machine-readable output")
@@ -89,7 +110,9 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Append an external/paid-agent briefing section to the answer",
     )
-    ask.add_argument("--notes-path", default="memory/context_notes.md", help="Path to persistent context notes")
+    ask.add_argument("--notes-path", default="",
+                     help="Path to persistent context notes (default: AI_AUDIT_CONTEXT_NOTES_PATH, else "
+                          "memory/context_notes.md)")
     ask.add_argument("--auth-code", default="", help="Auth code when auth mode is enabled")
     ask.add_argument("--auth-token", default="", help="JWT token with analyst role")
 
@@ -610,7 +633,7 @@ def _run_wiki(args) -> None:
         except (OSError, ValueError):
             idx = {"repos": {}}
         led = get_ledger()
-        payload = {**idx, "wiki_spent_usd": round(led.spent("wiki"), 2), "wiki_cap_usd": led.caps().get("wiki"),
+        payload = {**idx, "wiki_spent_usd": round(led.spent("wiki", profile=led.scope()), 2), "wiki_cap_usd": led.caps().get("wiki"),
                    "wiki_left_usd": round(led.remaining("wiki"), 2)}
         if args.json:
             print(_json.dumps(payload, indent=2))
@@ -1507,6 +1530,13 @@ def _budget(args: argparse.Namespace) -> None:
         lane_cap = f"${info['cap']:.2f}" if info["cap"] is not None else "no cap"
         left = f"${info['remaining']:.2f}" if info["remaining"] is not None else "unlimited"
         print(f"  {lane:12s} ${info['spent']:8.2f}  cap {lane_cap:>8s}  left {left}")
+    if "profile_cap" in summary:
+        pc = summary["profile_cap"]
+        print(f"Profile {summary['profile']}: ${pc['spent']:.2f} of ${pc['cap']:.2f} (${pc['remaining']:.2f} left); "
+              "lanes below are this profile's")
+    others = {k: v for k, v in summary.get("by_profile", {}).items() if k != "default"}
+    if others:
+        print("By profile: " + ", ".join(f"{k} ${v:.2f}" for k, v in sorted(summary["by_profile"].items())))
     if summary["by_model"]:
         print("By lane/model:")
         for r in summary["by_model"]:
@@ -1514,9 +1544,41 @@ def _budget(args: argparse.Namespace) -> None:
                   f"{r['input_tokens'] or 0:>11,} in  {r['output_tokens'] or 0:>10,} out  ${r['cost']:.2f}")
 
 
+def _run_profile(args: argparse.Namespace) -> None:
+    from auditor import profile
+
+    if args.profile_command == "schedule":
+        clashes = profile.schedule_conflicts(args.at)
+        for c in clashes:
+            print(f"overlaps {c}")
+        if clashes:
+            raise SystemExit(1)
+        print(f"{args.at} is clear of every busy window (a run is assumed to take {profile.PROFILE_RUN_MIN} min)")
+        return
+    p = profile.active()
+    if p is None:
+        raise SystemExit("no profile selected: ai-audit --profile <name|dir> profile show")
+    print(json.dumps(profile.describe(p), indent=2))
+
+
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
+    if args.profile:
+        from auditor import profile
+
+        # select_from_argv already set it, before the imports above; anything else is a flag argparse moved
+        if os.environ.get(profile.PROFILE_ENV) != str(profile.resolve_dir(args.profile)):
+            raise SystemExit("--profile must come before the command (ai-audit --profile NAME repo-run)")
+    if args.command == "profile":
+        _run_profile(args)
+        return
+    from auditor import profile as _profile
+    from auditor.db import normalized_database_url
+
+    _profile.check_db_bound(normalized_database_url)
+    if args.command in {"ecosystem-run", "wiki"}:
+        _profile.refuse(f"ai-audit {args.command}")
     cfg = load_ecosystem_config()
     provided_auth = getattr(args, "auth_code", "") or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
@@ -1543,6 +1605,11 @@ def main() -> None:
             stats = prefetch_reviews(cfg.repos, dry_run=True)
             print(json.dumps(stats.__dict__, indent=2, default=str))
             return
+        if args.sync_mirrors:
+            from conductor.mirrors import sync_mirrors
+
+            for r in sync_mirrors():
+                print(f"mirror {r.name}: {'ok' if r.ok else 'FAILED'} {r.action} {r.branch or ''} {r.error}".rstrip())
         run_repo_audit()
     elif args.command == "ecosystem-run":
         run_ecosystem_audit()
@@ -1746,7 +1813,7 @@ def main() -> None:
             disable_notes=args.disable_notes,
             enable_subagents=args.enable_subagents,
             agent_brief=args.agent_brief,
-            notes_path=args.notes_path,
+            notes_path=args.notes_path or os.getenv("AI_AUDIT_CONTEXT_NOTES_PATH") or "memory/context_notes.md",
             auth_code=args.auth_code,
             auth_token=args.auth_token,
         )

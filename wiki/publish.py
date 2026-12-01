@@ -85,6 +85,9 @@ def _private_names(visibility: Callable[[str], str | None] | None) -> list[str]:
 def publish(bundle_dir: str | Path, *, repo: str = DEFAULT_REPO, checkout: str | Path | None = None,
             push: bool = False, denylist_path: str | Path | None = None,
             visibility: Callable[[str], str | None] | None = None) -> dict[str, Any]:
+    from auditor.profile import refuse
+
+    refuse("publishing the docs bundle")  # public or suite-only (auditor/profile.py)
     bundle = Path(bundle_dir)
     manifest = verify_bundle(bundle, denylist_path=denylist_path, private_names=_private_names(visibility))
     co = Path(checkout or os.getenv("AI_AUDIT_DOCS_CHECKOUT") or DEFAULT_CHECKOUT)

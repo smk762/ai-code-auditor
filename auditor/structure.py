@@ -658,7 +658,7 @@ def scan_mirror(path: Path | None) -> dict[str, Any]:
     return scan if scan.get("error") else {"dev_sha": sha, **_with_skipped(scan, skipped)}
 
 
-def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path = "config/repo_mirrors.yaml",
+def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None = None,
         repos: list[str] | None = None) -> dict[str, Any]:
     """Scan every mirror's dev into ``structure.json``. With *repos*, the others keep their last result."""
     from auditor.pack_gc import mirror_paths

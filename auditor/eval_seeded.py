@@ -311,7 +311,7 @@ def _judge_pair(name: str, clean: Path, root: Path, test: Path, mod: Path, desc:
 
 def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None, want_per_repo: int = 1,
         max_repos: int = 6, timeout_s: int = 180, budget_s_per_repo: float = 300,
-        mirrors_path: str | Path = "config/repo_mirrors.yaml", seed: str | None = None) -> dict[str, Any]:
+        mirrors_path: str | Path | None = None, seed: str | None = None) -> dict[str, Any]:
     """Seed bugs into up to *max_repos* repos and record how the evidence bar judged them."""
     from auditor.repo_paths import mirror_paths
 

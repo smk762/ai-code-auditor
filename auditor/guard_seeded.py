@@ -451,7 +451,7 @@ def _check_seed(seed: Seed, clean: Path, work: Path, site: str, tests: list[str]
 
 
 def run(output_dir: str | Path | None = None, *, packs_from: str | Path | None = None,
-        mirrors_path: str | Path = "config/repo_mirrors.yaml", seeds_path: str | Path = SEEDS_PATH,
+        mirrors_path: str | Path | None = None, seeds_path: str | Path = SEEDS_PATH,
         statuses: tuple[str, ...] = ("proven",), runner: Any = None, tracer: Tracer | None = None,
         rule_runner: Any = None, seed: str | None = None) -> dict[str, Any]:
     """Plant every seed for each guard's class and record what its check caught."""

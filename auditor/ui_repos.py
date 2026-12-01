@@ -164,7 +164,9 @@ def _github_slugs() -> dict[str, str]:
     import yaml
 
     try:
-        cfg = yaml.safe_load(Path("config/repo_mirrors.yaml").read_text(encoding="utf-8")) or {}
+        from auditor.profile import config_path
+
+        cfg = yaml.safe_load(config_path("repo_mirrors.yaml").read_text(encoding="utf-8")) or {}
     except (OSError, ValueError, yaml.YAMLError):
         return {}
     out = {}

@@ -1,0 +1,6 @@
+# Without an autonomy.yaml a profile is report-only: packs, no PRs (auditor/autonomy.py PROFILE_BASE).
+# To let the conductor open draft PRs for this profile, rename this file to autonomy.yaml.
+# Missing keys stay at report; a missing `irreversible` section keeps the suite's.
+default: draft_pr
+floor: report
+ceiling: draft_pr

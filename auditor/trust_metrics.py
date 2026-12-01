@@ -1128,7 +1128,7 @@ def load_prs_cache(output_dir: str | Path) -> list[dict[str, Any]] | None:
 
 
 def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "",
-                mirrors_path: str | Path = "config/repo_mirrors.yaml") -> list[dict[str, Any]]:
+                mirrors_path: str | Path | None = None) -> list[dict[str, Any]]:
     from auditor.merge_poll import github_token
     from auditor.pr_intel import github_graphql
 
@@ -1143,7 +1143,7 @@ def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "
 
 
 def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
-          mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None,
+          mirrors_path: str | Path | None = None, now: datetime | None = None,
           outcome_items: list[dict[str, Any]] | None = None,
           fidelity_items: list[dict[str, Any]] | None = None,
           packs_out: list[PackView] | None = None) -> dict[str, Any]:

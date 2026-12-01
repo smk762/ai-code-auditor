@@ -342,7 +342,7 @@ def guard_hook_eval(out: Path) -> dict[str, Any] | None:
         return None
 
 
-def arch_contracts_eval(rules_path: str | Path = "config/architecture_rules.yaml") -> dict[str, Any]:
+def arch_contracts_eval(rules_path: str | Path | None = None) -> dict[str, Any]:
     """Every architecture rule against its seeded fixture (cheap: no scan). A rules file that fails
     to load is reported as an error with no rules, so the gate is insufficient, never passing."""
     from auditor.config import load_architecture_rules

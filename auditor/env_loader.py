@@ -5,6 +5,15 @@ from pathlib import Path
 
 
 def load_env_file() -> None:
+    """Load ``.env`` (never overriding the process env), then apply the audit profile, if one is selected
+    (``auditor/profile.py``): every entry point runs this before the DB engine binds."""
+    _load_dotenv()
+    from auditor import profile
+
+    profile.apply_from_env()
+
+
+def _load_dotenv() -> None:
     candidates = [
         Path.cwd() / ".env",
         Path(__file__).resolve().parents[1] / ".env",

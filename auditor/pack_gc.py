@@ -372,7 +372,7 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
 
 
 def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: bool = False, repo: str = "",
-        session=None, mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None,
+        session=None, mirrors_path: str | Path | None = None, now: datetime | None = None,
         public_base_url: str = "") -> dict[str, Any]:
     """Plan (and unless *dry_run*, apply) a GC pass; writes ``pack_gc.json``."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")

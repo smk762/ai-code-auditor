@@ -181,12 +181,15 @@ def evaluate(rules: dict[str, Any], deps: Dependencies) -> list[RuleViolation]:
 
 # ── validation ───────────────────────────────────────────────────────────────
 
-def known_repos(ecosystem_path: str | Path = "config/ecosystem.yaml",
-                mirrors_path: str | Path = "config/repo_mirrors.yaml") -> set[str] | None:
+def known_repos(ecosystem_path: str | Path | None = None,
+                mirrors_path: str | Path | None = None) -> set[str] | None:
     """Every repo the auditor knows (ecosystem repos, enabled or not, and mirrors); None if neither file exists."""
     names: set[str] = set()
     found = False
-    for path, key in ((Path(ecosystem_path), "repos"), (Path(mirrors_path), "mirrors")):
+    from auditor.profile import config_path
+
+    for path, key in ((Path(ecosystem_path or config_path("ecosystem.yaml")), "repos"),
+                      (Path(mirrors_path or config_path("repo_mirrors.yaml")), "mirrors")):
         if not path.exists():
             continue
         found = True

@@ -538,7 +538,7 @@ def judge_child(child: Any, proof: dict[str, Any], scans: list[Any], mirror: Any
     return "close", f"rule {where} fired before the guard and not on dev{clause}"
 
 
-def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str | Path = "config/repo_mirrors.yaml",
+def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str | Path | None = None,
         runner: ProofRunner | None = None, dry_run: bool = False, public_base_url: str = "") -> dict[str, Any]:
     """Emit class packs, prove recorded guards, close children whose guard holds."""
     from auditor.agent_pack import (

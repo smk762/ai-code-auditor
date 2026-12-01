@@ -27,8 +27,10 @@ class ReviewConfig:
     max_fix_rounds: dict[str, int] | None = None
 
 
-def load_review_config(path: str | Path = "config/code_review.yaml") -> ReviewConfig:
-    p = Path(path)
+def load_review_config(path: str | Path | None = None) -> ReviewConfig:
+    from auditor.profile import config_path
+
+    p = Path(path or config_path("code_review.yaml"))
     raw: dict[str, Any] = {}
     if p.exists():
         raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}

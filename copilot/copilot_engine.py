@@ -34,7 +34,7 @@ class CopilotEngine:
         enable_notes: bool = True,
         enable_subagents: bool = False,
         external_agent_brief: bool = False,
-        notes_path: str = "memory/context_notes.md",
+        notes_path: str = "",
     ) -> CopilotResponse:
         # Only an explicit ask for the extraction report takes the shortcut. Topic words such as
         # "retry logic" or "shared package" are ordinary questions and go through search.
@@ -51,7 +51,8 @@ class CopilotEngine:
                 enable_compaction=enable_compaction,
                 enable_notes=enable_notes,
                 enable_subagents=enable_subagents,
-                notes_path=notes_path,
+                # AI_AUDIT_CONTEXT_NOTES_PATH: an audit profile keeps its notes under its state dir
+                notes_path=notes_path or os.getenv("AI_AUDIT_CONTEXT_NOTES_PATH") or "memory/context_notes.md",
             )
         )
         context_payload = orchestrator.orchestrate(query=query, semantic_hits=semantic_hits)

@@ -114,6 +114,9 @@ def _ingest_document(
 
 
 def main() -> None:
+    from auditor.profile import refuse
+
+    refuse("ingesting the suite's ecosystem docs")  # they describe the suite, not a profile's repos
     parser = argparse.ArgumentParser(description="Ingest ecosystem docs into the RAG ingest service.")
     parser.add_argument("--dry-run", action="store_true", help="Print what would be sent without posting.")
     args = parser.parse_args()

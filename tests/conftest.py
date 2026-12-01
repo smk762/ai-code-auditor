@@ -10,6 +10,22 @@ import pytest
 # module imports auditor.*. Without it, the pipeline smoke test wrote two runs into the
 # production Postgres on every suite run from a checkout with a real .env.
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="ai-audit-test-db-"), "audit.db")
+# Nor run as an audit profile selected in the developer's shell: activation would move every state path.
+os.environ.pop("AI_AUDIT_PROFILE_DIR", None)
+
+
+@pytest.fixture(autouse=True)
+def _default_profile(monkeypatch: pytest.MonkeyPatch):
+    """Every test runs as the default profile; a test that activates one (``tests/profile_helpers.py``) has its
+    environment put back afterwards, since activation writes os.environ directly."""
+    from auditor import profile
+
+    monkeypatch.delenv("AI_AUDIT_PROFILE_DIR", raising=False)
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    profile._APPLIED = None
 
 
 @pytest.fixture(autouse=True)

@@ -303,7 +303,7 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
 
 def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool = False,
         refresh_prs: bool = False, post: Poster | None = None, timeout_s: int = 300,
-        mirrors_path: str | Path = "config/repo_mirrors.yaml",
+        mirrors_path: str | Path | None = None,
         git_dirs: dict[str, Path | None] | None = None, retry_days: float = 0) -> dict[str, Any]:
     """Re-check every candidate (or *limit*). With *retry_days*, skip packs whose PR was sent less
     than that many days ago and nothing came of it: re-running the same tests on the same code

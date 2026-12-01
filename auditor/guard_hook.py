@@ -93,8 +93,10 @@ def proven_rules(out: Path) -> list[dict[str, Any]]:
 def suite_hits(repo: str, root: Path, rel: str, out: Path) -> list[Hit] | None:
     """Suite guard-rule hits in *rel*; None when the catalogue isn't there (never "no hits")."""
     from auditor import suite_rules
+    from auditor.profile import config_path
 
-    cdir = suite_rules.catalogue_dir(ROOT / "config" / "repo_mirrors.yaml", cache_root=out / "_suite_rules")
+    cdir = suite_rules.catalogue_dir(config_path("repo_mirrors.yaml", ROOT / "config" / "repo_mirrors.yaml"),
+                                     cache_root=out / "_suite_rules")
     if cdir is None:
         return None
     found = suite_rules.scan_or_none(repo, root, [rel], cdir=cdir)

@@ -47,6 +47,28 @@ def sign(secret: str, ts: str, nonce: str, body: bytes) -> str:
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
+def profile_block(url: str | None = None) -> str:
+    """Why a send or delete must not happen in the active audit profile, or "" (also "" without a profile).
+
+    A profile sends only to its own collection at its own ingest URL (``profile.yaml`` ``rag``), never the suite's
+    (``auditor/profile.py``); activation set both variables, and an explicit *url* must be that one."""
+    from auditor.profile import active
+
+    p = active()
+    if p is None:
+        return ""
+    if not p.rag_enabled:
+        return f"audit profile {p.name!r} has no RAG target of its own (profile.yaml rag): nothing is sent"
+    own = (os.getenv("AI_AUDIT_RAG_INGEST_URL") or "").strip()
+    if not own:
+        return f"audit profile {p.name!r}: {p.rag_ingest_url_env} (its RAG ingest URL) is unset"
+    if os.getenv("AI_AUDIT_RAG_COLLECTION") != p.rag_collection:
+        return f"audit profile {p.name!r}: the RAG collection is not the profile's own"
+    if url and url.rstrip("/") not in {own.rstrip("/"), delete_url().rstrip("/")}:
+        return f"audit profile {p.name!r}: {url} is not the profile's RAG ingest URL"
+    return ""
+
+
 def post_documents(docs: list[dict[str, Any]], *, tags: list[str] | None = None, source: str = SOURCE,
                    batch_size: int = BATCH_SIZE, session: Any = None, url: str | None = None,
                    on_sent: Callable[[list[dict[str, Any]]], None] | None = None) -> dict[str, Any]:
@@ -56,6 +78,9 @@ def post_documents(docs: list[dict[str, Any]], *, tags: list[str] | None = None,
     docs even when a later batch fails (they are in the collection either way)."""
     if not docs:
         return {"ingested": False, "skipped": True, "count": 0}
+    blocked = profile_block(url)
+    if blocked:
+        return {"ingested": False, "skipped": True, "count": 0, "error": blocked}
     secret = os.getenv("INGEST_SHARED_SECRET", "")
     if not secret:
         return {"ingested": False, "skipped": True, "count": 0,
@@ -113,6 +138,9 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
     query = (query or "").strip()
     if not query:
         raise ValueError("empty query")
+    from auditor.profile import refuse
+
+    refuse("RAG search (rag-chat searches the suite's collection)")
     if session is None:
         import requests as session  # noqa: N811
 
@@ -170,6 +198,9 @@ def delete_documents(doc_ids: list[str], *, source: str = SOURCE, session: Any =
     ids = list(dict.fromkeys(i for i in doc_ids if i))
     if not ids:
         return {"deleted": True, "count": 0, "points": 0}
+    blocked = profile_block(url)
+    if blocked:
+        return {"deleted": False, "count": 0, "error": blocked}
     secret = os.getenv("INGEST_SHARED_SECRET", "")
     if not secret:
         return {"deleted": False, "count": 0, "error": "INGEST_SHARED_SECRET is not set"}

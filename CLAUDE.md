@@ -77,6 +77,14 @@ here and in code. Don't add a rule to remember.
 | A status webhook sent without the bearer token its target names, or one failing target stopping the others or the wrap-up | `test_status_webhooks::test_a_target_whose_token_is_unset_is_skipped_not_sent_bare`, `::test_a_failing_target_never_stops_the_others`, `::test_bad_config_is_reported_and_never_fatal` |
 | Work pushed to `main`, a PR into `main` other than the release, or `main` ahead of `dev` except the release merge commit | `scripts/check_branch_rules.py` in the `Branch rules` workflow: `pr-base` fails a PR into `main` whose head isn't this repo's `dev`; `main-tree` fails when `main`'s tree differs from its merge base with `dev` (`test_branch_rules`). A direct push to `main` is caught after the fact, not refused: that needs branch protection |
 | A workflow action, Dockerfile base image or compose/workflow `image:` named by a moveable tag instead of a commit sha or digest (`# pin-exempt: <reason>` only for a locally built image) | `scripts/check_pinned_refs.py` in the `Pinned refs` workflow (a PR runs the base branch's copy); `test_pinned_refs::test_this_repo_is_pinned`, `::test_a_tag_pinned_action_is_flagged`, `::test_a_var_from_without_a_digest_is_flagged`. Dependabot (`.github/dependabot.yml`) bumps the pins |
+| An audit profile reading the default profile's repo set, mirrors, rules or autonomy, or writing its reports, packs, caches, decisions, graph or findings DB where the default profile keeps them (or a profile selected after the DB engine bound) | `auditor/profile.py`: activation in `env_loader` overwrites every state path; `test_profile::test_every_repo_set_file_resolves_through_the_profile` (no repo-set path outside `config_path`), `::test_activation_moves_every_state_path_and_blanks_every_outbound_target`, `::test_a_profile_run_writes_only_under_its_state_dir`, `::test_a_db_bound_before_the_profile_stops_the_run`, `::test_the_cli_selects_the_profile_before_the_db_binds`, `::test_a_profile_takes_its_own_pipeline_lock`, `::test_the_api_never_falls_back_to_the_suites_reports` |
+| A profile that can't be read, names a suite repo, scans a working checkout, lives (or keeps its state) inside this repo, or shares the suite's DB or RAG collection, running anyway, or as the default profile | `profile.load` refuses it at activation; `test_profile::test_a_bad_profile_is_an_error_never_the_default` |
+| A profile publishing or reaching a suite target: wiki build, export, refresh, publish or RAG ingest, the public topology, the demo tape, P0 labels, the agent-awareness install, the ecosystem run, mithrandir or the suite's status webhooks, RAG outside its own collection, the suite-rules scanner, or the suite's overview in its scan prompt | `profile.refuse` at each entry point; `test_profile::test_suite_only_actions_are_refused_in_a_profile`, `::test_the_cli_refuses_suite_only_commands_in_a_profile`, `::test_status_goes_only_to_the_profiles_own_webhooks`, `::test_rag_sends_only_to_the_profiles_own_collection`, `::test_no_suite_rules_or_suite_overview_in_a_profile`, `::test_world_model_packs_leave_out_the_suite_pack` |
+| A profile PR above `report` unless the profile's own `autonomy.yaml` raises it, or one that drops the suite's irreversible floor | `autonomy.PROFILE_BASE`; `test_profile::test_autonomy_is_report_only_unless_the_profile_raises_it` |
+| Profile spend untagged, past its `budget_usd`, or counted in the default profile's lane caps (it still counts toward the total) | `test_profile::test_profile_spend_is_tagged_and_capped_and_leaves_the_suite_lanes_alone`, `::test_an_old_ledger_gains_the_profile_column` |
+| A profile's name or repo checked in (only the generic `contrib/profiles/example` is), or the suite's containers selecting a profile | `test_profile::test_the_checked_in_tree_names_no_profile_repo` (reads the profiles on the machine running it), `::test_compose_never_selects_or_mounts_a_profile`. **UNENFORCED** for commit messages and PR text |
+| The default profile behaving differently because profiles exist | `test_profile::test_without_a_profile_nothing_changes`; the rest of the suite runs as the default profile (`conftest._default_profile`) |
+| A profile timer whose run overlaps the rest window, another overnight timer or a GPU lease window | `install_overnight_timers.sh --profile` runs `ai-audit profile schedule`; `test_profile::test_a_profile_timer_never_overlaps_a_busy_window`, `::test_every_overnight_timer_and_gpu_window_is_read` |
 | Deploy hooks in dragonhound-site, or docs committed into it | **UNENFORCED** here (another repo). Docs go live only by a `docs.lock.json` pin bump on its `dev` |
 
 ## Setup and commands
@@ -90,6 +98,7 @@ python -m pytest tests/ -v
 docker compose up -d --build audit-api        # API on :8765
 docker compose run --rm --no-deps --build auditor   # one-off ecosystem audit
 bash scripts/install_overnight_timers.sh      # rest 00:30 + ecosystem 02:00 user timers
+bash scripts/install_overnight_timers.sh --profile <name> --at 06:30 --no-enable   # one audit profile's timer
 ```
 
 `ai-audit --help` lists every command. The ones agents use most: `packs --bundle --repo <r>`, `packs --id <id> --brief`,
@@ -108,6 +117,20 @@ checkout under `~`. `ai-audit rest-run` syncs them to `dev` first, and
 upstream rewrite, and a mirror with a unique local commit is never touched (`conductor/mirrors.py`). Mirrors only sync nightly, so `validate_patch` fetches `dev` itself (`auditor/validate_base.py`); the container has no git credential helper, so private repos (voluptas, dragonhound-site) fetch with `GITHUB_TOKEN`, offered only to `https://github.com`. SSHFS mounts
 are deprecated. `../argus-core` is a symlink alias for the cortex mirror: suite repos import `@../argus-core/SUITE.md`
 on purpose. Topology: [`ecosystem/ecosystem.md`](ecosystem/ecosystem.md).
+
+**Audit profiles** (`auditor/profile.py`, [docs/deployment.md](docs/deployment.md#audit-profiles)). A profile is a repo
+set audited apart from `config/`: a directory outside git (`~/.config/ai-code-auditor/profiles/<name>/`, like the eval
+gold set) with `profile.yaml`, `ecosystem.yaml` and `repo_mirrors.yaml`; only the generic `contrib/profiles/example` is
+checked in, and no profile repo may be named anywhere in the tree. `ai-audit --profile <name>` or `AI_AUDIT_PROFILE_DIR`
+selects it; `env_loader.load_env_file` activates it in every process before `auditor/db.py` binds, overwriting every
+state path (`profile._STATE_FILES`, `DATABASE_URL`) and outbound target from `.env`. Every config reader resolves
+through `profile.config_path`: a repo-set file (`REPO_SET_FILES`) is only ever the profile's. Spend is tagged in the
+shared ledger (`spend.profile`): lane caps count the current profile's rows, the total counts everyone's, and
+`budget_usd` caps the profile. Its lock keys are its own. Public exports and suite targets call `profile.refuse`; add
+that call to any new one. Profile timers run on the host with the other user timers (`~/ai-code-auditor`), from the
+host venv, never in compose; 06:30 local clears the rest window (00:30-06:00), batch review (01:30) and ecosystem
+(02:00). `validate_patch` for a profile needs an API started in that profile (`api_base_url`); without one, revalidation
+is skipped.
 
 **MCP** (#239, `auditor/mcp_server.py`, [docs/mcp.md](docs/mcp.md)). `/mcp` on the API serves the pack loop as tools
 (streamable HTTP, stateless). Each tool calls its HTTP route in-process and forwards the caller's token header, so
