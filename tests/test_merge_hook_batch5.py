@@ -227,7 +227,7 @@ def test_a_merge_the_model_reviewed_none_of_is_not_audited(world) -> None:
     world.rec["blind"] = {"f.py"}
     merged = _commit(world.upstream, "x = 1\n")
     out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
-    assert out["ok"] is False and "couldn't review 1 of the 1 changed" in out["error"]
+    assert out["ok"] is False and "couldn't review 1 of the 1 changed file(s) with code to review" in out["error"]
     assert out["unreviewed_files"] == [str(world.mirror / "f.py")]
     assert world.rec["world"] == [] and world.rec["packs"] == []  # nothing emitted on silence
 
@@ -309,3 +309,40 @@ def test_a_short_sha_for_the_merge_itself_is_not_an_empty_diff(world) -> None:
     out = run_merge_refresh(MergeEvent(repo="r", before=merged[:10].upper(), after=merged), sync_mirror=True)
     assert world.rec["ranges"] == [(world.base, merged)]  # the commit is the merge: its parent starts it
     assert out["ok"] is True
+
+
+def test_unreviewed_importers_of_a_change_with_no_code_unit_are_not_audited(world) -> None:
+    """A change to an import line leaves no changed unit; if every importer then goes unreviewed, nothing
+    of the merge was reviewed."""
+    (world.upstream / "g.py").write_text("from f import x\n\n\ndef y():\n    return x\n", encoding="utf-8")
+    _git(world.upstream, "add", "g.py")
+    body = "\n\n\n\n\n\n\ndef x():\n    return 0\n"
+    start = _commit(world.upstream, "import os" + body)
+    world.rec["blind"] = {"g.py"}
+    merged = _commit(world.upstream, "import sys" + body)  # an import line, far from any def
+    out = run_merge_refresh(MergeEvent(repo="r", before=start, after=merged), sync_mirror=True)
+    assert out["unreviewed_files"] == [str(world.mirror / "g.py")], out
+    assert out["ok"] is False and "reviewed none of the 1 file(s) the change affects" in out["error"]
+    assert world.rec["packs"] == [] and world.rec["world"] == []
+
+
+def test_an_ambiguous_short_before_is_unknown_not_a_no(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """rev-parse exits 1 for an ambiguous prefix too: only a full sha's absence is a definite no."""
+    from auditor.merge_hook import _is_ancestor
+
+    merged = _commit(world.upstream, "x = 1\n")
+    _git(world.mirror, "fetch", "-q")
+    git_dir = world.mirror / ".git"
+    assert _is_ancestor(git_dir, "ef" * 20, merged) is False
+    assert _is_ancestor(git_dir, "efefefe", merged) is None  # a short sha it can't find: unknown
+
+
+def test_a_shallow_boundary_is_not_a_root(tmp_path: Path, world) -> None:
+    from auditor.merge_hook import _is_root_commit
+
+    merged = _commit(world.upstream, "x = 1\n")
+    shallow = tmp_path / "shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "-b", "dev", f"file://{world.upstream}", str(shallow)],
+                   check=True)
+    assert _is_root_commit(shallow / ".git", merged) is False
+    assert _is_root_commit(world.upstream / ".git", world.base) is True

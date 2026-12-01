@@ -168,15 +168,17 @@ def parse_github_push_event(payload: dict[str, Any]) -> MergeEvent | None:
 
 def _is_ancestor(git_dir, older: str, newer: str) -> bool | None:
     """Whether *older* is an ancestor of *newer* in the repository at *git_dir*: True or False when git
-    answers, None when it can't (a timeout, a missing object, any other error). The caller must not
-    read None as either answer."""
+    answers, None when it can't (a timeout, an ambiguous or unknown short sha, any other error). The
+    caller must not read None as either answer. A full sha the repository lacks while it holds *newer*
+    is False: the repository was just fetched with *newer*'s whole history."""
     from auditor.validate_base import _git
 
     try:
         def resolves(rev: str) -> int:  # git's exit code: 0 found, 1 not there, else an error
             return _git("rev-parse", "-q", "--verify", f"{rev}^{{commit}}", git_dir=git_dir).returncode
 
-        if resolves(older) == 1 and resolves(newer) == 0:
+        # Only a full sha: rev-parse also exits 1 for an ambiguous prefix, which may well be an ancestor.
+        if re.fullmatch(r"[0-9a-fA-F]{40}", older) and resolves(older) == 1 and resolves(newer) == 0:
             # The repository holds *newer*'s whole history (it was just fetched), so a commit it lacks
             # can't be in it: a tip a force-push overwrote before it was ever fetched.
             return False
@@ -191,14 +193,18 @@ def _is_ancestor(git_dir, older: str, newer: str) -> bool | None:
 
 
 def _is_root_commit(git_dir, sha: str) -> bool:
-    """Whether *sha* is a commit with no parents. False when git can't say."""
+    """Whether *sha* is a commit with no parents, read from the commit object itself (``rev-list`` would
+    honour a shallow graft and call a boundary commit a root). False when git can't say."""
     from auditor.validate_base import _git
 
     try:
-        r = _git("rev-list", "--parents", "-n", "1", sha, "--", git_dir=git_dir)
+        r = _git("cat-file", "-p", f"{sha}^{{commit}}", git_dir=git_dir)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return r.returncode == 0 and len(r.stdout.split()) == 1
+    if r.returncode != 0:
+        return False
+    header = r.stdout.split("\n\n", 1)[0]
+    return not any(line.startswith("parent ") for line in header.splitlines())
 
 
 def _git_rev(repo_path, rev: str = "HEAD", *, git_dir=None) -> str:
@@ -380,11 +386,16 @@ def run_merge_refresh(
                 changed = {str(mirror / p) for p in result.impact.directly_changed}
                 changed_with_units = changed & {u.file_path for u in result.units_analyzed}
                 blind = sorted(changed_with_units & set(unreviewed))
+                reviewed = {u.file_path for u in result.units_analyzed} - set(unreviewed)
                 if blind:
                     # Silence about code the model never saw is not a clean merge (a blind scan). Its
                     # other findings wait for a full audit rather than stand in for one.
                     not_audited = (f"the model couldn't review {len(blind)} of the {len(changed_with_units)} "
-                                   f"changed file(s); no packs emitted")
+                                   f"changed file(s) with code to review; no packs emitted")
+                elif result.units_analyzed and not reviewed:
+                    # No changed file had a unit (an import line, say) and every importer went unreviewed.
+                    not_audited = (f"the model reviewed none of the {len(unreviewed)} file(s) the change "
+                                   f"affects; no packs emitted")
                 else:
                     packs = emit_packs_from_findings(
                         result.findings,
