@@ -184,6 +184,7 @@ def run_diff_audit(
         impact=impact,
         units_analyzed=relevant_units,
         findings=findings,
+        unreviewed_files=sorted(getattr(audit_llm, "unreviewed_files", None) or []),
     )
 
 

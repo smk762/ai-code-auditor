@@ -68,7 +68,7 @@ curl -s http://127.0.0.1:8765/audit/merge | jq
 ## What a refresh does (lightweight)
 
 1. Fetch `dev` into the `validate_patch` cache repo (`reports/_validate_git`), never into the mirror, which the API mounts read-only and only the nightly run syncs  
-2. Diff-audit `before..after` there, reading the code from an export of the merge commit (units keep their mirror paths, so the review cache and the prompt match the nightly scan). Without SHAs, `before` is the last merge a refresh audited (`reports/merge_refresh_state.json`), else the mirror's tip (what the nightly audit last saw); a `before` that isn't an ancestor of the merge (a force-push) falls back to `after~1`. A merge that can't be fetched, found or diffed is reported as not audited (`ok: false`), never as `findings=0`, and stays pending there: `merge-poll` re-queues it (up to 6 polls), and a newer merge's range starts where it did  
+2. Diff-audit `before..after` there, reading the code from an export of the merge commit (units keep their mirror paths, so the review cache and the prompt match the nightly scan). Without SHAs, `before` is the mirror's tip (what the nightly audit last saw); a `before` that isn't an ancestor of the merge (a force-push) falls back to `after~1`. A merge that can't be fetched, found, placed or diffed, or whose code the model reviewed none of, is reported as not audited (`ok: false`), never as `findings=0`; files the model couldn't review in an audited merge are listed in `unreviewed_files`  
 3. Emit specialist packs + `pack-world-<repo>` from the merged code (a merge not audited leaves the world pack alone)  
 4. Slim-ingest to `audit_docs` when `AI_AUDIT_PACK_RAG_INGEST` is on  
 

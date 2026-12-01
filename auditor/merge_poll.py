@@ -91,7 +91,6 @@ class PollResult:
     baselined: list[str] = field(default_factory=list)
     errors: list[dict[str, str]] = field(default_factory=list)
     queued: list[dict[str, Any]] = field(default_factory=list)
-    retried: list[str] = field(default_factory=list)  # unchanged, but its last refresh audited nothing
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -234,15 +233,7 @@ def poll_dev_tips(
     event, the previous SHA is kept in state so the change is retried on the
     next poll instead of being silently dropped.
     """
-    from auditor.merge_hook import (
-        MAX_RETRIES,
-        MergeEvent,
-        get_scheduler,
-        load_refresh_state,
-        merge_branch,
-        merge_hook_enabled,
-        refresh_state_path,
-    )
+    from auditor.merge_hook import MergeEvent, get_scheduler, merge_branch, merge_hook_enabled
 
     br = (branch or merge_branch()).strip() or "dev"
     path = state_path or merge_poll_state_path()
@@ -273,9 +264,6 @@ def poll_dev_tips(
         result.errors.append({"repo": "*", "error": "merge poll disabled"})
         return result
 
-    # A refresh that audited nothing (#285) left its merge pending: re-queue it while the tip stays, and
-    # start a newer merge's range where the pending one started, so neither goes unaudited till the night.
-    refresh_state = load_refresh_state(refresh_state_path(path.parent if state_path else None))
     targets = list_poll_targets(mirrors_path)
     for name, slug in targets:
         result.checked += 1
@@ -295,25 +283,10 @@ def poll_dev_tips(
             prev_sha = ""
         recorded_sha = tip
 
-        pending = (refresh_state.get(name) or {}).get("pending") or {}
         if not prev_sha:
             result.baselined.append(name)
         elif prev_sha == tip:
             result.unchanged.append(name)
-            if (enqueue and not baseline_only and pending.get("after") == tip
-                    and int(pending.get("attempts") or 0) < MAX_RETRIES
-                    and (dispatch is not None or merge_hook_enabled())):
-                send = dispatch or get_scheduler().enqueue
-                retry = MergeEvent(repo=name, before=str(pending.get("before") or ""), after=tip,
-                                   ref=f"refs/heads/{br}", source="poll-retry", force=force_queue)
-                try:
-                    queued = send(retry)
-                except Exception as exc:  # noqa: BLE001 — the merge stays pending; the next poll retries
-                    logger.warning("retry dispatch failed for %s: %s", name, exc)
-                    result.errors.append({"repo": name, "error": f"retry: {exc}"[:400]})
-                else:
-                    if isinstance(queued, dict) and queued.get("accepted"):
-                        result.retried.append(name)
         else:
             result.changed.append(name)
             result.changes.append({"repo": name, "before": prev_sha, "after": tip})
@@ -330,8 +303,7 @@ def poll_dev_tips(
                     send = dispatch or get_scheduler().enqueue
                     event = MergeEvent(
                         repo=name,
-                        # a merge still pending since its refresh audited nothing: cover it too
-                        before=str(pending.get("before") or prev_sha) if pending.get("after") == prev_sha else prev_sha,
+                        before=prev_sha,
                         after=tip,
                         ref=f"refs/heads/{br}",
                         source="poll",
