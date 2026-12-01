@@ -26,6 +26,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from auditor.fsutil import atomic_write_text
 
@@ -220,10 +221,17 @@ def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str)
     return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url)
 
 
+def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
+    """The distinct ids, the first :data:`MAX_IDS` of them, and a skipped entry for each one past that."""
+    distinct = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))
+    return distinct[:MAX_IDS], [{"id": i, "why": f"over the {MAX_IDS}-id limit of one request"}
+                                for i in distinct[MAX_IDS:]]
+
+
 def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str) -> dict[str, Any]:
-    wanted = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))[:MAX_IDS]
+    wanted, skipped = _wanted(ids)
     by_id = {e.get("id"): e for e in entries}
-    packs, skipped = [], []
+    packs = []
     for pid in wanted:
         e = by_id.get(pid)
         if e is None:
@@ -285,7 +293,8 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                      f"{str(e.get('severity') or '').upper() or 'n/a'}{loc} — {e.get('title') or ''}")
     if not packs:
         lines = [f"Nothing to hand over in {repo}: none of the selected packs is open or unverified."]
-    query = f"repo={repo}&ids={','.join(str(e.get('id')) for e in packs)}"
+    # quoted: the URL goes inside a single-quoted curl the agent runs
+    query = f"repo={quote(repo, safe='')}&ids={quote(','.join(str(e.get('id')) for e in packs), safe=',')}"
     return {"repo": repo, "ids": [e.get("id") for e in packs], "skipped": skipped, "prompt": "\n".join(lines),
             "url": f"{base}/audit/work/handoff?{query}",
             # what the page copies: one line pointing at this route, so the text an agent works from comes
@@ -299,9 +308,8 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
     per repo, and one instruction that fetches each in turn. ``parts`` holds the per-repo hand-offs."""
     entries = _index_entries(Path(output_dir))
     by_id = {e.get("id"): e for e in entries}
-    wanted = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))[:MAX_IDS]
+    wanted, unknown = _wanted(ids)
     groups: dict[str, list[str]] = {}
-    unknown = []
     for pid in wanted:
         repo = (by_id.get(pid) or {}).get("repo")
         if repo:

@@ -169,8 +169,12 @@ def _is_ancestor(repo_path, older: str, newer: str) -> bool:
     import subprocess
     from pathlib import Path
 
-    r = subprocess.run(["git", "-C", str(Path(repo_path)), "merge-base", "--is-ancestor", "--", older, newer],
-                       capture_output=True, text=True, timeout=30)
+    try:
+        r = subprocess.run(["git", "-C", str(Path(repo_path)), "merge-base", "--is-ancestor", "--", older, newer],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("ancestry check %s..%s in %s failed: %s", older[:12], newer[:12], repo_path, exc)
+        return False
     return r.returncode == 0
 
 

@@ -931,8 +931,9 @@ MIN_OVERRIDE_CHARS = 20
 DIRECT_RESOLVE_REFUSAL = (
     "a pack resolves through validate_patch, with evidence: POST /audit/validate_patch with the fix and its test. "
     "For a fix already merged to dev, validate its commit: the commit's diff as the patch and base_ref set to its "
-    "parent. If there is no fix to prove, set obsolete or wontfix with a note. A person can override with a reason of "
-    f"at least {MIN_OVERRIDE_CHARS} characters (override_reason); it is recorded and counted (evidence.direct_resolve)")
+    "parent. If there is no fix to prove, set obsolete or wontfix with a note. An agent never resolves a pack "
+    "any other way: overriding the evidence bar is a person's call, made on the pack page, and every override is "
+    "counted (evidence.direct_resolve)")
 
 
 class DirectResolveRefused(ValueError):
