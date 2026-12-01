@@ -256,7 +256,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     merge = sub.add_parser(
         "merge-refresh",
-        help="Lightweight merge-to-dev refresh: sync mirror → diff packs → RAG (debounced via API, or --now)",
+        help="Lightweight merge-to-dev refresh: fetch the merge (never into the mirror) → diff packs → RAG (debounced via API, or --now)",
     )
     merge.add_argument("--repo", required=True, help="Repo name from ecosystem / mirrors config")
     merge.add_argument("--before", default="", help="Pre-merge SHA (optional)")
@@ -272,7 +272,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="POST /audit/merge on the local API (honours debounce + global gap)",
     )
     merge.add_argument("--api-base", default="", help="Audit API base (default AI_AUDIT_PUBLIC_BASE_URL)")
-    merge.add_argument("--no-sync", action="store_true", help="Skip mirror fetch (local path only)")
+    merge.add_argument("--no-sync", action="store_true", help="Skip fetching dev (the merge range must already be in the mirror)")
     merge.add_argument("--no-rag", action="store_true", help="Skip pack RAG ingest")
     merge.add_argument("--json", action="store_true")
 
@@ -1521,7 +1521,7 @@ def main() -> None:
     provided_auth = getattr(args, "auth_code", "") or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
     token = getattr(args, "auth_token", "") or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
-    # merge-refresh / merge-poll sync mirrors, move dev-tip baselines and force re-audits, and
+    # merge-refresh / merge-poll fetch dev, move dev-tip baselines and force re-audits, and
     # `autonomy --refresh` rewrites the autonomy state: the same admin gate as the runs
     if args.command in {"repo-run", "ecosystem-run", "rest-run", "merge-refresh", "merge-poll"} or (
             args.command == "autonomy" and getattr(args, "refresh", False)):

@@ -51,6 +51,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
+from auditor import validate_cache
 from auditor.proc import child_env, run as proc_run
 
 logger = logging.getLogger(__name__)
@@ -309,6 +310,7 @@ def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> t
     paths = [str(root / "src")] if (root / "src").is_dir() else []
     # a wide terminal, or the summary cuts a failure message (and the missing name in it) at 80 columns
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1", COLUMNS="4000")
+    validate_cache.touch_venv(python)  # in use again: eviction must not take it mid-run
     try:
         proc = proc_run([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
                          "--", *files],  # a file name from the patch is never read as an option

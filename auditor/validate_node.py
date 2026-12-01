@@ -328,6 +328,7 @@ def project_checks(root: Path) -> list[tuple[str, list[str]]]:
 
 def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL) -> ValidationResult:
     """Run *cmd*; on timeout kill its whole process group (npm leaves node children behind)."""
+    validate_cache.touch_linked(cwd)  # in use again: eviction must not take it mid-run
     t0 = time.monotonic()
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

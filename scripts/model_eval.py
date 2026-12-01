@@ -10,7 +10,8 @@ real / false_positive / unclear, groups duplicates under one issue_key, and list
 issues nobody found. Recall is measured against that pooled set of known issues, so it is
 relative, not absolute.
 
-Writes reports/model_eval/<timestamp>/{sample.json,raw.jsonl,judgements.jsonl,summary.md}.
+Writes reports/model_eval/<timestamp>/{sample.json,raw.jsonl,judgements.jsonl,summary.md}. Each
+judgement keeps the findings the judge was shown (``shown``).
 
 Prompts are compared the same way: an arm may name a scan-prompt version (``haiku-v2``, ``haiku-v3``).
 When the arms' prompts differ, the judge sees the code and context without any arm's instructions.
@@ -20,7 +21,8 @@ When the arms' prompts differ, the judge sees the code and context without any a
 
 ``--compare <incumbent>:<candidate>`` is the prompt promotion gate (#224, ``auditor/prompt_gate.py``):
 each unit where the two disagree on a MEDIUM+ issue is reviewed again by both and judged once more with
-both runs pooled, then ``outcomes.jsonl`` and ``prompt_gate.json`` are written. The summary table stays
+both runs pooled: the rerun's findings go to ``raw_rerun.jsonl`` and its judgements to
+``judgements_rerun.jsonl``, then ``outcomes.jsonl`` and ``prompt_gate.json`` are written. The summary table stays
 first-run only. ``--harness-change <id>`` records the candidate's first-run MEDIUM+ recall on that
 harness change (#223).
 """

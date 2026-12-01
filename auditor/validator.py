@@ -892,6 +892,7 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
 
     paths = [str(root / "src")] if (root / "src").is_dir() else []
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
+    validate_cache.touch_venv(python)  # in use again: eviction must not take it mid-run
     t0 = time.monotonic()
     try:
         proc = proc_run([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",

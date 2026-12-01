@@ -1,4 +1,4 @@
-"""Lightweight merge-to-dev refresh: sync one mirror → diff audit → packs + RAG.
+"""Lightweight merge-to-dev refresh: fetch the merge (never into the mirror) → diff audit → packs + RAG.
 
 Nightly / ecosystem runs remain the source of truth for full-suite world models.
 This path keeps agent pack + ``audit_docs`` RAG fresh after merges without
@@ -16,17 +16,20 @@ Debounce
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
 import uuid
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from auditor.config import _bool_env
@@ -163,34 +166,56 @@ def parse_github_push_event(payload: dict[str, Any]) -> MergeEvent | None:
     )
 
 
-def _is_ancestor(repo_path, older: str, newer: str) -> bool:
-    """Whether *older* is an ancestor of *newer*. False when git can't say (an unknown object, say), so a
-    range is never built on a commit that may not lead to the merge."""
-    import subprocess
-    from pathlib import Path
+def _is_ancestor(git_dir, older: str, newer: str) -> bool | None:
+    """Whether *older* is an ancestor of *newer* in the repository at *git_dir*: True or False when git
+    answers, None when it can't (a timeout, an ambiguous or unknown short sha, any other error). The
+    caller must not read None as either answer. A full sha the repository lacks while it holds *newer*
+    is False: the repository was just fetched with *newer*'s whole history."""
+    from auditor.validate_base import _git
 
     try:
-        r = subprocess.run(["git", "-C", str(Path(repo_path)), "merge-base", "--is-ancestor", "--", older, newer],
-                           capture_output=True, text=True, timeout=30)
+        def resolves(rev: str) -> int:  # git's exit code: 0 found, 1 not there, else an error
+            return _git("rev-parse", "-q", "--verify", f"{rev}^{{commit}}", git_dir=git_dir).returncode
+
+        # Only a full sha: rev-parse also exits 1 for an ambiguous prefix, which may well be an ancestor.
+        if re.fullmatch(r"[0-9a-fA-F]{40}", older) and resolves(older) == 1 and resolves(newer) == 0:
+            # The repository holds *newer*'s whole history (it was just fetched), so a commit it lacks
+            # can't be in it: a tip a force-push overwrote before it was ever fetched.
+            return False
+        r = _git("merge-base", "--is-ancestor", "--", older, newer, git_dir=git_dir)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("ancestry check %s..%s in %s failed: %s", older[:12], newer[:12], repo_path, exc)
+        logger.warning("ancestry check %s..%s in %s failed: %s", older[:12], newer[:12], git_dir, exc)
+        return None
+    if r.returncode in (0, 1):
+        return r.returncode == 0
+    logger.warning("ancestry check %s..%s in %s failed: %s", older[:12], newer[:12], git_dir, r.stderr.strip()[:200])
+    return None
+
+
+def _is_root_commit(git_dir, sha: str) -> bool:
+    """Whether *sha* is a commit with no parents, read from the commit object itself (``rev-list`` would
+    honour a shallow graft and call a boundary commit a root). False when git can't say."""
+    from auditor.validate_base import _git
+
+    try:
+        r = _git("cat-file", "-p", f"{sha}^{{commit}}", git_dir=git_dir)
+    except (OSError, subprocess.TimeoutExpired):
         return False
-    return r.returncode == 0
-
-
-def _git_rev(repo_path, rev: str = "HEAD") -> str:
-    import subprocess
-    from pathlib import Path
-
-    r = subprocess.run(
-        ["git", "-C", str(Path(repo_path)), "rev-parse", rev],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
     if r.returncode != 0:
+        return False
+    header = r.stdout.split("\n\n", 1)[0]
+    return not any(line.startswith("parent ") for line in header.splitlines())
+
+
+def _git_rev(repo_path, rev: str = "HEAD", *, git_dir=None) -> str:
+    """*rev* as a commit sha, read in the checkout at *repo_path* or the repository at *git_dir*; "" when it
+    doesn't resolve. Read-only."""
+    from auditor.validate_base import _verify
+
+    try:
+        return _verify(rev, cwd=None if git_dir else Path(repo_path), git_dir=git_dir)
+    except (OSError, subprocess.TimeoutExpired):
         return ""
-    return (r.stdout or "").strip()
 
 
 def run_merge_refresh(
@@ -200,7 +225,28 @@ def run_merge_refresh(
     sync_mirror: bool = True,
     ingest_rag: bool | None = None,
 ) -> dict[str, Any]:
-    """Sync one repo mirror, diff-audit the merge range, emit packs (+ optional RAG)."""
+    """Diff-audit one repo's merge range and emit packs (+ optional RAG).
+
+    The mirror is never written (#285): in the audit-api container it is mounted read-only, and only the
+    nightly ``rest-run`` syncs it on the host. Instead the merge branch is fetched into the cache repo
+    ``validate_patch`` uses (:func:`auditor.validate_base.resolve_base`, which borrows the mirror's
+    objects), the range is diffed there, and the merged code is read from an export of the merge commit:
+    the audit (whose units keep their mirror paths, so prompts and the review cache see the same path as
+    the nightly scan) and the repo's world pack. *sync_mirror* (the name the API and CLI still use) turns
+    that fetch on; off, the range must already be in the mirror.
+
+    Without a ``before`` the range starts at the mirror's tip (what the nightly audit last saw). A
+    ``before`` that isn't an ancestor of the merge (a force-push, a rewrite) is not where it started, and
+    the range falls back to ``after~1``, recorded in ``fetch``.
+
+    A merge that couldn't be fetched, found, placed or diffed, or with a changed file the model couldn't
+    review (a spent budget, a backend down, a cache-only miss), is reported as not audited (``ok`` False,
+    with the reason, no packs emitted), never as a clean ``findings=0``; its world pack is left as the
+    last audited run built it. Importers of the change the model couldn't review are listed in
+    ``unreviewed_files``."""
+    import shutil
+    import tempfile
+
     from auditor.agent_pack import (
         emit_packs_from_findings,
         emit_world_model_packs,
@@ -209,7 +255,7 @@ def run_merge_refresh(
     from auditor.config import load_ecosystem_config
     from auditor.diff_auditor import get_diff_between_refs, run_diff_audit
     from auditor.repo_resolver import resolve_repo_path
-    from conductor.mirrors import sync_one_mirror
+    from auditor.validate_base import BaseRef, export_tree, resolve_base
     from conductor.publish import public_base_url
 
     cfg = load_ecosystem_config()
@@ -227,117 +273,182 @@ def run_merge_refresh(
 
     # The suffix keeps two merges of one repo in the same second from sharing a run_id.
     run_id = f"merge-{repo_cfg.name}-{int(time.time())}-{uuid.uuid4().hex[:8]}"
-    sync_info: dict[str, Any] = {"skipped": not sync_mirror}
     before = _require_sha("before", event.before)
     after = _require_sha("after", event.after)
+    mirror = resolve_repo_path(repo_cfg)
 
-    pre_sync_error = ""
-    before_is_pre_sync_tip = False
-    if sync_mirror:
-        # Capture tip before fetch when webhook did not supply SHAs.
-        try:
-            path_pre = resolve_repo_path(repo_cfg)
-            if path_pre.exists() and not before:
-                before = _git_rev(path_pre, "HEAD")
-                before_is_pre_sync_tip = bool(before)
-        except Exception as exc:  # noqa: BLE001 — recorded below; the range falls back to after~1
-            # Without the pre-sync tip the range falls back to after~1, which misses all but the
-            # last commit of a multi-commit merge: say so rather than audit a narrower range quietly.
-            pre_sync_error = str(exc)[:300] or exc.__class__.__name__
-            logger.warning("pre-sync tip capture failed for %s; merge range falls back to after~1: %s",
-                           repo_cfg.name, exc)
-        sync_result = sync_one_mirror(repo_cfg.name, branch=merge_branch())
-        sync_info = {
-            "ok": sync_result.ok,
-            "action": sync_result.action,
-            "branch": sync_result.branch,
-            "path": sync_result.path,
-            "error": sync_result.error,
-        }
-        if pre_sync_error:
-            sync_info["pre_sync_tip_error"] = pre_sync_error
-        if not sync_result.ok:
-            raise RuntimeError(f"mirror sync failed: {sync_result.error}")
+    # No merge commit named: the tip is the merge, so it must be fetched now, not taken from a cache
+    # up to a TTL old.
+    base = resolve_base(mirror, branch=merge_branch(), output_dir=out, fetch=sync_mirror,
+                        force=sync_mirror and not after)
+    if sync_mirror and after and base.source == "cached" and not _git_rev(mirror, after, git_dir=base.git_dir):
+        # The cache fetched within its TTL, before this merge landed: fetch again.
+        base = resolve_base(mirror, branch=merge_branch(), output_dir=out, fetch=True, force=True)
+    fetch_info: dict[str, Any] = {"skipped": not sync_mirror, **base.describe()}
+    git_dir = base.git_dir
 
-    repo_path = resolve_repo_path(repo_cfg)
-    if not after:
-        after = _git_rev(repo_path, "HEAD")
-    if before_is_pre_sync_tip and before == after:
-        # The mirror already had the merge (a redelivered webhook, or an earlier sync fetched
-        # it): the pre-sync tip says nothing about where the merge started, so don't read
-        # before == after as an empty diff.
+    not_audited = ""
+    if git_dir is None:
+        not_audited = f"{mirror} is not a git checkout"
+    elif sync_mirror and not after and base.fetch_error:
+        # The mirror's own origin/dev is only as new as the nightly sync: auditing it as "the merge"
+        # would call an old tip audited.
+        not_audited = f"could not fetch {merge_branch()} to find the merge: {base.fetch_error}"
+    else:
+        after = after or base.sha
+        after_sha = _git_rev(mirror, after, git_dir=git_dir) if after else ""
+        if not after_sha:
+            not_audited = f"merge commit {after[:12] or '(none)'} not found"
+            if base.fetch_error:
+                not_audited += f"; fetch failed: {base.fetch_error}"
+        after = after_sha or after
+
+    if not not_audited:
+        if before == _ZERO_SHA:
+            start, label = "", "before"  # a new branch: audit the merge commit itself
+        elif before:
+            start, label = before, "before"
+        else:
+            # No SHAs: start at what the nightly audit last saw.
+            start, label = _git_rev(mirror, "HEAD"), "mirror_tip"
+            if not start:
+                # Without it the range falls back to after~1, narrower than a multi-commit merge: say so.
+                fetch_info["mirror_tip_error"] = "mirror HEAD unreadable; merge range falls back to after~1"
+                logger.warning("mirror HEAD of %s unreadable; merge range falls back to after~1", repo_cfg.name)
         before = ""
-    elif before_is_pre_sync_tip and before and after and not _is_ancestor(repo_path, before, after):
-        # The sync reset the mirror after an upstream rewrite (or it sat on another line of history):
-        # a diff from the old tip would audit code the merge never touched. Say so and fall back.
-        sync_info["pre_sync_tip_not_ancestor"] = before
-        logger.warning("pre-sync tip %s of %s is not an ancestor of %s; merge range falls back to after~1",
-                       before[:12], repo_cfg.name, after[:12])
-        before = ""
-    if not before or before == _ZERO_SHA:
-        # Fall back to the parent of the commit being audited, not of the mirror's HEAD
-        # (which may be another branch or already past *after*).
-        parent = _git_rev(repo_path, f"{after}~1") if after else ""
-        before = parent or before
+        # A short or upper-case sha names the same commit: compare commits, not strings.
+        start = (_git_rev(mirror, start, git_dir=git_dir) or start) if start else ""
+        if start and start == after:
+            # The mirror already had the merge (a redelivered webhook, a sync that got there first), or the
+            # push named no change: it says nothing about where this merge started.
+            pass
+        elif start:
+            ancestor = _is_ancestor(git_dir, start, after)
+            if ancestor is None:
+                not_audited = f"could not check whether {start[:12]} leads to {after[:12]}"
+            elif ancestor:
+                before = start
+            else:
+                # A force-push or an upstream rewrite: a diff from it would audit across the rewrite,
+                # code the merge never touched.
+                fetch_info[f"{label}_not_ancestor"] = start
+                logger.warning("%s %s of %s is not an ancestor of %s; merge range falls back to after~1",
+                               label, start[:12], repo_cfg.name, after[:12])
+        if not not_audited and not before:
+            # The parent of the commit being audited, not of the mirror's HEAD (which may be another
+            # branch or already past *after*).
+            before = _git_rev(mirror, f"{after}~1", git_dir=git_dir)
+            if not before and _is_root_commit(git_dir, after):
+                before = _ZERO_SHA  # a new repo's first push: the whole tree is the change
+            elif not before:
+                not_audited = f"could not find where the merge {after[:12]} started (no parent of it resolves)"
 
     diff_text = ""
-    diff_error = ""
-    if before and after and before != after:
+    if not not_audited:
         try:
-            diff_text = get_diff_between_refs(repo_path, before, after)
+            diff_text = get_diff_between_refs(git_dir, before, after, relative=base.prefix.rstrip("/"))
         except RuntimeError as exc:
             # Not an empty diff: the merge was never audited, and the result must say so.
-            diff_error = str(exc)[:500] or exc.__class__.__name__
+            not_audited = f"diff failed: {str(exc)[:500] or exc.__class__.__name__}"
             logger.warning("merge diff failed for %s (%s..%s): %s", repo_cfg.name, before, after, exc)
 
     findings_count = 0
+    unreviewed: list[str] = []
     packs_ids: list[str] = []
     files_changed = 0
     message = ""
 
-    if diff_text.strip():
-        result = run_diff_audit(repo_cfg, diff_text)
-        files_changed = len(result.impact.directly_changed)
-        findings_count = len(result.findings)
-        packs = emit_packs_from_findings(
-            result.findings,
-            output_dir=out,
-            repo_path=repo_path,
-            kind="diff_audit",
-            run_id=run_id,
-            directly_changed=sorted(result.impact.directly_changed),
-            transitively_affected=sorted(result.impact.transitively_affected),
-            public_base_url=public_base_url(),
-            ingest_rag=do_rag,
-        )
-        packs_ids.extend(p.work_item_id for p in packs)
-    elif diff_error:
-        message = "diff failed — merge not audited; refreshed world pack only"
-    else:
-        message = "empty diff — refreshed world pack only"
-
-    world = emit_world_model_packs(
-        output_dir=out,
-        run_id=run_id,
-        public_base_url=public_base_url(),
-        ingest_rag=do_rag,
-        include_ecosystem=False,
-        include_memory=False,
-        include_repos=True,
-        repos=[repo_cfg.name],
-    )
-    packs_ids.extend(p.work_item_id for p in world)
+    tmp = Path(tempfile.mkdtemp(prefix="merge-refresh-")) if not not_audited else None
+    try:
+        tree = tmp / repo_cfg.name if tmp else None
+        if tree is not None:
+            try:
+                export_tree(BaseRef(git_dir=git_dir, ref=after[:12], sha=after, prefix=base.prefix,
+                                    source=base.source), mirror, tree)
+            except (OSError, RuntimeError) as exc:
+                not_audited = f"export of {after[:12]} failed: {str(exc)[:400] or exc.__class__.__name__}"
+                logger.warning("merge refresh export failed for %s: %s", repo_cfg.name, exc)
+        if not_audited:
+            message = "merge not audited; world pack left as the last audited run built it"
+        else:
+            assert tree is not None
+            if diff_text.strip():
+                audit_cfg = copy.copy(repo_cfg)
+                audit_cfg.path = str(tree)
+                audit_cfg.provider = "local"
+                audit_cfg.subpath = ""
+                result = run_diff_audit(audit_cfg, diff_text, path_root=mirror)
+                files_changed = len(result.impact.directly_changed)
+                findings_count = len(result.findings)
+                unreviewed = sorted(result.unreviewed_files)
+                # Judged on the changed files alone: their importers are mostly cached reviews, which
+                # would make a merge whose own code went unreviewed look audited.
+                changed = {str(mirror / p) for p in result.impact.directly_changed}
+                changed_with_units = changed & {u.file_path for u in result.units_analyzed}
+                blind = sorted(changed_with_units & set(unreviewed))
+                reviewed = {u.file_path for u in result.units_analyzed} - set(unreviewed)
+                if blind:
+                    # Silence about code the model never saw is not a clean merge (a blind scan). Its
+                    # other findings wait for a full audit rather than stand in for one.
+                    not_audited = (f"the model couldn't review {len(blind)} of the {len(changed_with_units)} "
+                                   f"changed file(s) with code to review; no packs emitted")
+                elif result.units_analyzed and not reviewed:
+                    # No changed file had a unit (an import line, say) and every importer went unreviewed.
+                    not_audited = (f"the model reviewed none of the {len(unreviewed)} file(s) the change "
+                                   f"affects; no packs emitted")
+                else:
+                    packs = emit_packs_from_findings(
+                        result.findings,
+                        output_dir=out,
+                        repo_path=mirror,
+                        code_root=tree,
+                        kind="diff_audit",
+                        run_id=run_id,
+                        directly_changed=sorted(result.impact.directly_changed),
+                        transitively_affected=sorted(result.impact.transitively_affected),
+                        public_base_url=public_base_url(),
+                        ingest_rag=do_rag,
+                    )
+                    packs_ids.extend(p.work_item_id for p in packs)
+            else:
+                message = "empty diff — refreshed world pack only"
+            if unreviewed and not not_audited:
+                # Only files importing the change can be left here: a changed one makes it not audited.
+                message = (f"audited; {len(unreviewed)} file(s) importing the change couldn't be reviewed "
+                           f"(unreviewed_files)")
+            if not_audited:
+                findings_count = 0  # none were emitted
+                message = "merge not audited; world pack left as the last audited run built it"
+            else:
+                # The world pack describes the merged code, read before the export goes.
+                world = emit_world_model_packs(
+                    output_dir=out,
+                    run_id=run_id,
+                    public_base_url=public_base_url(),
+                    ingest_rag=do_rag,
+                    include_ecosystem=False,
+                    include_memory=False,
+                    include_repos=True,
+                    repos=[repo_cfg.name],
+                    code_roots={repo_cfg.name: tree},
+                )
+                packs_ids.extend(p.work_item_id for p in world)
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     return {
         "repo": repo_cfg.name,
-        "ok": not diff_error,
-        "error": f"diff failed: {diff_error}" if diff_error else "",
+        "ok": not not_audited,
+        "audited": not not_audited,
+        "error": not_audited,
         "run_id": run_id,
         "before": before,
         "after": after,
-        "sync": sync_info,
+        "fetch": fetch_info,
         "files_changed": files_changed,
         "findings": findings_count,
+        "unreviewed_files": unreviewed,
         "agent_packs": packs_ids,
         "ingest_rag": do_rag,
         "message": message,
@@ -520,12 +631,16 @@ class MergeHookScheduler:
                     if not ok:
                         st.error = str(result.get("error") or "merge refresh not ok")[:500]
                     self._history.appendleft({"repo": repo, **result, "ok": ok})
-                logger.info(
-                    "merge refresh done for %s: findings=%s packs=%s",
-                    repo,
-                    result.get("findings"),
-                    len(result.get("agent_packs") or []),
-                )
+                if result.get("ok", True) is False:
+                    # Not "findings=0": nothing was audited, and the log must not read as a clean merge.
+                    logger.warning("merge refresh for %s NOT AUDITED: %s", repo, result.get("error") or "unknown")
+                else:
+                    logger.info(
+                        "merge refresh done for %s: findings=%s packs=%s",
+                        repo,
+                        result.get("findings"),
+                        len(result.get("agent_packs") or []),
+                    )
             except Exception as exc:
                 logger.exception("merge refresh failed for %s", repo)
                 with self._lock:

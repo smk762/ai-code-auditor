@@ -21,6 +21,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from auditor.config import _bool_env
+from auditor.github_auth import github_token  # noqa: F401 — callers import it from here too
 
 logger = logging.getLogger(__name__)
 
@@ -40,15 +41,6 @@ def merge_poll_state_path(output_dir: str | Path | None = None) -> Path:
         return Path(explicit)
     root = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     return root / "merge_poll_state.json"
-
-
-def github_token() -> str:
-    return (
-        os.getenv("GITHUB_TOKEN")
-        or os.getenv("GH_TOKEN")
-        or os.getenv("AI_AUDIT_GITHUB_TOKEN")
-        or ""
-    ).strip()
 
 
 def parse_github_slug(url: str) -> str | None:
