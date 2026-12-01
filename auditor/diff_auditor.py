@@ -65,8 +65,10 @@ def get_diff_between_refs(repo_path: Path, before: str, after: str = "HEAD", *, 
 
     Null / zero SHAs (GitHub ``before`` on a new branch) fall back to empty-tree
     vs *after*. *repo_path* may be a git directory (a bare cache repo). *relative* limits the
-    diff to that subdirectory, with paths relative to it.
+    diff to that subdirectory, with paths relative to it. It is passed with a trailing slash: git
+    matches ``--relative`` as a plain string prefix, so ``sub`` would also take ``subway/b`` as ``way/b``.
     """
+    relative = relative.strip("/")
     zero = "0" * 40
     before_ref = (before or "").strip()
     after_ref = (after or "HEAD").strip() or "HEAD"
@@ -76,7 +78,7 @@ def get_diff_between_refs(repo_path: Path, before: str, after: str = "HEAD", *, 
     try:
         result = subprocess.run(
             ["git", "-C", str(repo_path), "diff",
-             *([f"--relative={relative}"] if relative else []),
+             *([f"--relative={relative}/"] if relative else []),
              f"{git_ref_arg(before_ref)}..{git_ref_arg(after_ref)}"],
             capture_output=True,
             encoding="utf-8",

@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import subprocess
+import tarfile
 import threading
 import time
 import uuid
@@ -365,7 +366,7 @@ def run_merge_refresh(
             try:
                 export_tree(BaseRef(git_dir=git_dir, ref=after[:12], sha=after, prefix=base.prefix,
                                     source=base.source), mirror, tree)
-            except (OSError, RuntimeError) as exc:
+            except (OSError, RuntimeError, tarfile.TarError) as exc:  # FilterError is a TarError
                 not_audited = f"export of {after[:12]} failed: {str(exc)[:400] or exc.__class__.__name__}"
                 logger.warning("merge refresh export failed for %s: %s", repo_cfg.name, exc)
         if not_audited:

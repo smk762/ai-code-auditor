@@ -148,3 +148,18 @@ def test_a_stamp_that_fails_is_logged_not_silent(tmp_path: Path, monkeypatch, ca
     monkeypatch.undo()
     validate_cache.touch(tmp_path / "not-an-entry")  # missing .ready: nothing to protect, nothing logged
     assert caplog.text == ""
+
+
+def test_a_relative_node_modules_link_stamps_the_entry_it_names(tmp_path: Path, monkeypatch) -> None:
+    now = time.time()
+    cache = tmp_path / "cache"
+    entry = _entry(cache, "web-1", used_days_ago=2, now=now)
+    (entry / "node_modules").mkdir()
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "node_modules").symlink_to(os.path.relpath(entry / "node_modules", root), target_is_directory=True)
+    elsewhere = tmp_path / "a" / "b"
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)  # a relative target must not be read against the cwd
+    validate_cache.touch_linked(root)
+    assert time.time() - (entry / ".ready").stat().st_mtime < 60

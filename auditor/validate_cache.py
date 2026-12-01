@@ -66,7 +66,7 @@ def touch_linked(root: Path) -> None:
     link = root / "node_modules"
     try:
         if link.is_symlink():
-            touch(Path(os.readlink(link)).parent)
+            touch((link.parent / os.readlink(link)).parent)  # a relative target is relative to the link
     except OSError:
         pass
 
