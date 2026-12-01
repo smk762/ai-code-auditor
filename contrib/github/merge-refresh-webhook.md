@@ -67,8 +67,8 @@ curl -s http://127.0.0.1:8765/audit/merge | jq
 
 ## What a refresh does (lightweight)
 
-1. Sync that repo’s local mirror / checkout `dev`  
-2. Diff-audit `before..after`  
+1. Fetch `dev` into the `validate_patch` cache repo (`reports/_validate_git`), never into the mirror, which the API mounts read-only and only the nightly run syncs  
+2. Diff-audit `before..after` there, reading the code from an export of the merge commit. Without SHAs, `before` is the mirror's tip (what the nightly audit last saw). A merge that can't be fetched, found or diffed is reported as not audited (`ok: false`), never as `findings=0`  
 3. Emit specialist packs + `pack-world-<repo>`  
 4. Slim-ingest to `audit_docs` when `AI_AUDIT_PACK_RAG_INGEST` is on  
 

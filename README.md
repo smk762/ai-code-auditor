@@ -261,7 +261,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit repair` | Run agentic repair loop via rag-chat repair API |
 | `ai-audit diff-audit` | Audit only files touched by a diff |
 | `ai-audit packs` | List/search agent packs (world model + specialist coding packs) |
-| `ai-audit merge-refresh` | Lightweight merge-to-dev refresh: sync mirror → diff packs → RAG (debounced via API, or --now) |
+| `ai-audit merge-refresh` | Lightweight merge-to-dev refresh: fetch the merge (never into the mirror) → diff packs → RAG (debounced via API, or --now) |
 | `ai-audit merge-poll` | Poll GitHub API for dev tip changes across mirrors; enqueue merge-refresh for moved SHAs |
 | `ai-audit pr-intel` | Blocked-PR intel across mirrors: blockers, resolution path, spoken brief (read-only) |
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -231,18 +230,16 @@ def test_not_a_checkout_is_a_copy(tmp_path) -> None:
 def test_staleness_against_the_merge_poll_tip(repos, tmp_path, monkeypatch) -> None:
     _, mirror, pusher = repos
     monkeypatch.setenv("AI_AUDIT_VALIDATE_FETCH", "0")
-    state = tmp_path / "merge_poll_state.json"
     old = resolve_base(mirror)
-    assert staleness(old, "m", state_path=state) == {"base_stale": None}  # merge-poll hasn't seen it
+    assert staleness(old, "") == {"base_stale": None}  # merge-poll hasn't seen it
 
     tip = _merge_upstream(pusher)
-    state.write_text(json.dumps({"repos": {"m": {"sha": tip}}}))
-    assert staleness(old, "m", state_path=state) == {"base_stale": True, "dev_tip": tip}  # unknown locally
+    assert staleness(old, tip) == {"base_stale": True, "dev_tip": tip}  # unknown locally
 
     _git(mirror, "fetch", "-q", "origin")
-    assert staleness(old, "m", state_path=state) == {"base_stale": True, "dev_tip": tip, "behind_by": 1}
+    assert staleness(old, tip) == {"base_stale": True, "dev_tip": tip, "behind_by": 1}
     monkeypatch.setenv("AI_AUDIT_VALIDATE_FETCH", "1")
-    assert staleness(resolve_base(mirror), "m", state_path=state) == {"base_stale": False, "dev_tip": tip}
+    assert staleness(resolve_base(mirror), tip) == {"base_stale": False, "dev_tip": tip}
 
 
 # ── a pinned base (#91) ──────────────────────────────────────────────────────

@@ -478,7 +478,10 @@ def build_pack_from_finding(
     handoff_path: str = "",
     public_base_url: str = "",
     missing_evidence: str = "",
+    code_root: str | Path = "",
 ) -> AgentCodingPack:
+    """*code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
+    refresh audits an export of the merge commit, which the mirror may not have checked out yet)."""
     # No repo_path means no checkout to read: never fall back to the auditor's own cwd.
     root = Path(repo_path) if repo_path else None
     sev = _normalize_severity(finding.severity)
@@ -492,7 +495,16 @@ def build_pack_from_finding(
     )
     have_root = root is not None and root.exists()
     tool, cmds = suggest_test_commands(root, finding.file_path) if have_root else ("skipped", [])
-    snippet = read_code_snippet(root, finding.file_path, finding.line) if have_root else ""
+    if code_root:
+        code_file = finding.file_path
+        if root is not None and Path(code_file).is_absolute():
+            try:  # a path in the checkout names the same file in the exported tree
+                code_file = str(Path(code_file).relative_to(root))
+            except ValueError:
+                pass
+        snippet = read_code_snippet(Path(code_root), code_file, finding.line) if Path(code_root).exists() else ""
+    else:
+        snippet = read_code_snippet(root, finding.file_path, finding.line) if have_root else ""
     pack_url = f"{public_base_url.rstrip('/')}/audit/packs/{pack_id}" if public_base_url else ""
     return AgentCodingPack(
         work_item_id=pack_id,
@@ -1527,6 +1539,7 @@ def emit_packs_from_findings(
     public_base_url: str = "",
     ingest_rag: bool = False,
     repo_paths: dict[str, str | Path] | None = None,
+    code_root: str | Path = "",
 ) -> list[AgentCodingPack]:
     packs: list[AgentCodingPack] = []
     paths = repo_paths or {}
@@ -1535,6 +1548,7 @@ def emit_packs_from_findings(
         packs.append(build_pack_from_finding(
             finding,
             repo_path=root,
+            code_root=code_root,
             kind=kind,
             run_id=run_id,
             directly_changed=directly_changed,

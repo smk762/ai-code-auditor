@@ -1838,7 +1838,7 @@ def _lazy_clean_tree(repo_path: Path, dest: Path, base: Any, *, what: str, repo:
 
 def _base_fields(base: Any, repo: str, output_dir: str | Path) -> dict[str, Any]:
     """Response fields naming the commit a patch was validated on and whether it is current."""
-    from auditor.merge_poll import merge_poll_state_path
+    from auditor.merge_poll import load_state, merge_poll_state_path
     from auditor.validate_base import staleness
 
     out: dict[str, Any] = {
@@ -1847,7 +1847,8 @@ def _base_fields(base: Any, repo: str, output_dir: str | Path) -> dict[str, Any]
     if base.fetch_error:
         out["base_fetch_error"] = base.fetch_error
     try:
-        out.update(staleness(base, repo, state_path=merge_poll_state_path(output_dir)))
+        polled = (load_state(merge_poll_state_path(output_dir)).get("repos") or {}).get(repo) or {}
+        out.update(staleness(base, str(polled.get("sha") or "")))
     except Exception as exc:  # noqa: BLE001 — staleness is informational
         logger.warning("validate_patch: staleness check failed for %s: %s", repo, exc)
     return out

@@ -130,7 +130,7 @@ def _sanitize_git_output(text: str, token: str) -> str:
 def _fetch_auth(url: str) -> tuple[dict[str, str], str]:
     """``(extra env, token)`` for fetching *url*: the GitHub token through an askpass script for an
     ``https://github.com/`` URL when one is set, else nothing (a public repo needs none)."""
-    from auditor.merge_poll import github_token
+    from auditor.github_auth import github_token
     from auditor.repo_resolver import _askpass_script  # also used by the remote-repo cache clones
 
     token = github_token()
@@ -160,11 +160,12 @@ def cache_root(output_dir: str | Path | None = None) -> Path:
 
 
 def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path | None = None,
-                 fetch: bool | None = None) -> BaseRef:
+                 fetch: bool | None = None, force: bool = False) -> BaseRef:
     """The commit a patch for *repo_path* should be validated on, fetching *branch* first.
 
     Never writes to *repo_path*'s repository. *fetch* ``None`` reads ``AI_AUDIT_VALIDATE_FETCH``
-    (default on)."""
+    (default on). *force* fetches even when the cache fetched within the TTL (the merge hook, whose
+    merge may be newer than that fetch)."""
     repo_path = Path(repo_path)
     top_r = _git("rev-parse", "--show-toplevel", cwd=repo_path)
     if top_r.returncode != 0:
@@ -212,7 +213,7 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
                 age = time.time() - stamp.stat().st_mtime
             except OSError:
                 age = float("inf")
-            if sha and age < ttl:
+            if sha and age < ttl and not force:
                 return BaseRef(git_dir=cache, ref=f"origin/{branch}", sha=sha, prefix=prefix, source="cached")
 
             fetch_url = _fetchable_url(url, top)
@@ -269,18 +270,14 @@ def pin_base(tip: BaseRef, base_ref: str, repo_path: Path) -> BaseRef:
                    fetch_error=tip.fetch_error)
 
 
-def staleness(base: BaseRef, repo: str, *, state_path: Path | None = None) -> dict[str, Any]:
-    """Compare *base* with the ``dev`` tip merge-poll last saw on GitHub for *repo*.
+def staleness(base: BaseRef, tip: str) -> dict[str, Any]:
+    """Compare *base* with *tip*, the ``dev`` tip merge-poll last saw on GitHub (``""`` when it has none).
 
     ``base_stale`` is True when that tip is not contained in the base (a commit that isn't even
-    known locally counts), ``None`` when merge-poll has no tip for the repo. ``behind_by`` is the
-    commit count when the tip is known locally."""
-    from auditor.merge_poll import load_state, merge_poll_state_path
-
-    if base.git_dir is None or not base.sha:
-        return {"base_stale": None}
-    tip = str(((load_state(state_path or merge_poll_state_path()).get("repos") or {}).get(repo) or {}).get("sha") or "")
-    if not tip:
+    known locally counts), ``None`` when there is no tip. ``behind_by`` is the commit count when the
+    tip is known locally. The caller reads the tip, so this module never imports the merge poller
+    (which imports the merge hook, which reads merge ranges through this module)."""
+    if base.git_dir is None or not base.sha or not tip:
         return {"base_stale": None}
     if tip == base.sha or _git("merge-base", "--is-ancestor", tip, base.sha, git_dir=base.git_dir).returncode == 0:
         return {"base_stale": False, "dev_tip": tip}
