@@ -3,7 +3,9 @@
 Each entry is ``<cache_dir>/<name>-<hash>/`` with a ``.ready`` marker once built, a lock file
 ``<cache_dir>/.<entry>.lock`` held while it is built or used (never deleted, see :func:`_remove`),
 and sometimes ``.<entry>.txt``.
-``.ready``'s mtime is the entry's last use (``touch`` on every reuse). After a build,
+``.ready``'s mtime is the entry's last use: ``touch`` on every reuse, and ``touch_venv`` /
+``touch_linked`` again before each test process a run starts from it, so a run that keeps an env
+busy longer than an hour still reads as using it. After a build,
 ``evict`` removes entries unused for ``max_age_days``, then the least recently used until the
 cache is under ``max_bytes``. It never removes an entry used in the last hour or one whose lock
 another process holds, rechecking the last use under that lock (a run reuses an entry, then tests from it
@@ -40,9 +42,31 @@ def _env_float(name: str, default: float) -> float:
 
 
 def touch(entry: Path) -> None:
-    """Record a use of *entry* (its ``.ready`` mtime is the last-used time)."""
+    """Record a use of *entry* (its ``.ready`` mtime is the last-used time).
+
+    A stamp that fails is logged: eviction reads the old mtime, so an env in use looks idle."""
     try:
         os.utime(entry / ".ready")
+    except FileNotFoundError:
+        pass  # not a cache entry (or not built): nothing to protect
+    except OSError as exc:
+        logger.warning("could not stamp the last use of %s, so eviction may read it as idle: %s", entry, exc)
+
+
+def touch_venv(python: Path) -> None:
+    """Record a use of the cached venv whose interpreter is *python* (``<entry>/bin/python``), if it is one.
+
+    Called before each test process: ``ensure_test_venv`` stamps an env once, and a run's patched,
+    base, flake and repro passes can go on using it for longer than the idle window."""
+    touch(Path(python).parent.parent)  # not resolved: bin/python is a symlink to the base interpreter
+
+
+def touch_linked(root: Path) -> None:
+    """Record a use of the cached ``node_modules`` entry *root*'s ``node_modules`` links to, if any."""
+    link = root / "node_modules"
+    try:
+        if link.is_symlink():
+            touch(Path(os.readlink(link)).parent)
     except OSError:
         pass
 
