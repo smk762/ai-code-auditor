@@ -475,6 +475,9 @@ def apply_labels(
     A ledger that exists but can't be read or isn't a JSON object stops the run before any
     GitHub call, and is left as it is: treating it as empty and rewriting it would forget
     every label this tool added, so none could ever be taken off."""
+    from auditor.profile import refuse
+
+    refuse("P0 labels on GitHub")  # public or suite-only (auditor/profile.py)
     label = label_name()
     call = rest or (lambda method, path, body=None: _rest(token, method, path, body))
     path = _ledger_path(output_dir)

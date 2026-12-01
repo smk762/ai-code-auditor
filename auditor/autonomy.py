@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 LEVELS = ("report", "draft_pr", "ready_pr", "auto_merge")
 THRESHOLDS = ("revert_rate", "recurrence_rate", "false_resolve_rate")
-CONFIG_PATH = "config/autonomy.yaml"
+CONFIG_PATH = "config/autonomy.yaml"  # the default profile's; a profile reads only its own (auditor/profile.py)
 STATE_NAME = "autonomy.json"
 HISTORY_NAME = "autonomy_history.jsonl"
 UNCLASSIFIED = "unclassified"
@@ -74,14 +74,24 @@ def _rank(level: str) -> int:
     return LEVELS.index(level)
 
 
+# A profile (auditor/profile.py) starts at the lowest level, and stays there: no PR opens unless the profile's own
+# autonomy.yaml raises default and ceiling. Its missing keys take these values, not the suite's draft_pr.
+PROFILE_BASE = Config(default="report", floor="report", ceiling="report")
+
+
 def load_config(path: str | Path | None = None) -> Config:
-    """Read and validate the config (``AI_AUDIT_AUTONOMY_CONFIG``, else ``config/autonomy.yaml``).
-    A missing file is the defaults; a bad one raises ValueError."""
-    path = path or os.getenv("AI_AUDIT_AUTONOMY_CONFIG", "").strip() or CONFIG_PATH
+    """Read and validate the config (``AI_AUDIT_AUTONOMY_CONFIG``, else ``config/autonomy.yaml``, or in a profile
+    only the profile's ``autonomy.yaml``). A missing file is the defaults (``PROFILE_BASE`` in a profile); a bad
+    one raises ValueError."""
+    from auditor.profile import active, config_path
+
+    in_profile = active() is not None
+    base = PROFILE_BASE if in_profile else Config()
+    path = path or os.getenv("AI_AUDIT_AUTONOMY_CONFIG", "").strip() or config_path("autonomy.yaml", CONFIG_PATH)
     try:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
-        return Config()
+        return base
     except (yaml.YAMLError, OSError) as exc:  # broken YAML, a directory, unreadable: a bad config
         raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(raw, dict):
@@ -95,8 +105,8 @@ def load_config(path: str | Path | None = None) -> Config:
             return fallback
         return v
 
-    default, ceiling = level("default", "draft_pr"), level("ceiling", "ready_pr")
-    floor = level("floor", "draft_pr")
+    default, ceiling = level("default", base.default), level("ceiling", base.ceiling)
+    floor = level("floor", base.floor)
     if not _rank(floor) <= _rank(default) <= _rank(ceiling):
         errors.append(f"need floor <= default <= ceiling, got {floor!r}, {default!r}, {ceiling!r}")
     raw_th = raw.get("thresholds") or {}
@@ -110,6 +120,12 @@ def load_config(path: str | Path | None = None) -> Config:
         elif not isinstance(v, (int, float)) or not 0 <= v <= 1:
             errors.append(f"thresholds.{k}: must be a rate between 0 and 1")
     irr = raw.get("irreversible") or {}
+    if in_profile and "irreversible" not in raw:
+        # The irreversible floor is a safety rule, not a repo-set one: a profile that says nothing keeps the suite's.
+        try:
+            irr = (yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}).get("irreversible") or {}
+        except (OSError, yaml.YAMLError, AttributeError):
+            irr = {}
     if not isinstance(irr, dict):
         errors.append("irreversible: must be a mapping")
         irr = {}

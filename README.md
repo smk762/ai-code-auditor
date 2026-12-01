@@ -154,6 +154,11 @@ into the workspace's `config/` first, then set `AI_AUDIT_LLM_PROVIDER`, `AI_AUDI
 
 Patch validation, nightly timers, Docker and several repos are in [docs/deployment.md](docs/deployment.md).
 
+To audit a repo that isn't part of your main repo set, give it an audit profile: its own repo list, mirrors, findings
+DB, reports and monthly spend cap, kept outside git and run with `ai-audit --profile <name> repo-run`. A profile
+publishes nothing, opens no PRs until its own config allows them, and shares nothing with the main set. See
+[Audit profiles](docs/deployment.md#audit-profiles).
+
 ## What data leaves the machine
 
 | Provider | Scan review | Night conductor |
@@ -251,6 +256,9 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | Command | What it does |
 |---|---|
 | `ai-audit repo-run` | Run nightly repo audit pipeline |
+| `ai-audit profile` | Audit profiles: show the active one, or check a timer's start time |
+| `ai-audit profile show` | Validate the active profile (--profile) and print its repos, state dir, cap and autonomy |
+| `ai-audit profile schedule` | Check a daily start time (HH:MM, the timer host's local time) against the rest window, the other overnight timers and GPU lease windows; exit 1 on a conflict |
 | `ai-audit budget` | Show this budget month's Claude API spend by lane and model |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → draft PRs → status report) |
@@ -306,7 +314,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 
 | Guide | What it covers |
 |---|---|
-| [docs/deployment.md](docs/deployment.md) | Patch validation, nightly timers, Docker, several repos |
+| [docs/deployment.md](docs/deployment.md) | Patch validation, nightly timers, Docker, several repos, audit profiles |
 | [docs/mcp.md](docs/mcp.md) | The MCP server: the agent pack loop as tools, and how to connect a client |
 | [docs/repair-quickstart.md](docs/repair-quickstart.md) | Generating, applying and pushing a repair patch |
 | [docs/spec.md](docs/spec.md) | The product spec: what each part does today |

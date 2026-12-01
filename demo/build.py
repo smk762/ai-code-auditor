@@ -355,6 +355,9 @@ def pack_page(p: dict, prev: dict | None, nxt: dict | None, tape: dict) -> str:
 
 
 def build(out: Path, tape: dict) -> None:
+    from auditor.profile import refuse
+
+    refuse("the demo tape")  # public or suite-only (auditor/profile.py)
     denylist_path = os.getenv("AI_AUDIT_OPSEC_DENYLIST", "")
     denylist = []
     if denylist_path and Path(denylist_path).is_file():

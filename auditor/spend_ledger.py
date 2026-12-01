@@ -16,6 +16,10 @@ Providers: the total cap counts Anthropic spend only (it mirrors the Console wor
 spent Claude budget doesn't stop an outside model. Each outside provider (auditor/providers.py:
 gemini, xai, openai) has its own monthly cap, AI_AUDIT_BUDGET_<PROVIDER>_USD (default 10; empty =
 none), and a call names its model to be checked against it. Lane caps count every provider.
+Profiles: one ledger for every audit profile (auditor/profile.py), since it is one bill. Each row
+records the profile that spent it ('' for the default). Lane caps count the current profile's rows
+only, so a profile never eats the suite's lanes; the total and provider caps count everyone's; and a
+profile is also held to its own monthly cap (profile.yaml budget_usd) across every lane.
 Storage: AI_AUDIT_SPEND_DB (default index/llm_spend.db — shared with the audit-api container).
 """
 from __future__ import annotations
@@ -164,7 +168,17 @@ class SpendLedger:
                )"""
         )
         self._conn.execute("CREATE INDEX IF NOT EXISTS spend_ts ON spend(ts)")
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(spend)")}
+        if "profile" not in cols:  # ledgers from before audit profiles: every row was the default's
+            self._conn.execute("ALTER TABLE spend ADD COLUMN profile TEXT NOT NULL DEFAULT ''")
         self._conn.commit()
+
+    @staticmethod
+    def scope() -> str:
+        """The audit profile this process spends for: its name, or '' for the default profile."""
+        from auditor.profile import name
+
+        return name()
 
     # ── recording ────────────────────────────────────────────────────────────
     def record(self, lane: str, model: str, input_tokens: int, output_tokens: int, *,
@@ -174,9 +188,9 @@ class SpendLedger:
                        cache_read=cache_read, cache_write_1h=cache_write_1h, batch=batch)
         with self._lock:
             self._conn.execute(
-                "INSERT INTO spend VALUES (?,?,?,?,?,?,?,?,?,?)",
+                f"INSERT INTO spend ({_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (time.time(), lane, bare_model(model), input_tokens, output_tokens,
-                 cache_write, cache_read, int(batch), usd, note),
+                 cache_write, cache_read, int(batch), usd, note, self.scope()),
             )
             self._conn.commit()
         return usd
@@ -198,8 +212,8 @@ class SpendLedger:
     def record_manual(self, lane: str, usd: float, note: str = "") -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT INTO spend VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (time.time(), lane, "manual", 0, 0, 0, 0, 0, usd, note),
+                f"INSERT INTO spend ({_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (time.time(), lane, "manual", 0, 0, 0, 0, 0, usd, note, self.scope()),
             )
             self._conn.commit()
 
@@ -208,11 +222,15 @@ class SpendLedger:
         start = budget_month_start()
         return datetime(start.year, start.month, start.day).timestamp()
 
-    def spent(self, lane: str | None = None) -> float:
+    def spent(self, lane: str | None = None, *, profile: str | None = None) -> float:
+        """This budget month's spend, in *lane* if given, for one *profile* if given ('' = the default's)."""
         q, args = "SELECT COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?", [self._since()]
         if lane:
             q += " AND lane = ?"
             args.append(lane)
+        if profile is not None:
+            q += " AND profile = ?"
+            args.append(profile)
         with self._lock:
             return float(self._conn.execute(q, args).fetchone()[0])
 
@@ -244,10 +262,26 @@ class SpendLedger:
             caps[lane] = _cap(f"AI_AUDIT_BUDGET_{lane.upper()}_USD", default)
         return caps
 
+    def profile_cap(self) -> float | None:
+        """The active audit profile's monthly cap (profile.yaml ``budget_usd``); None for the default profile."""
+        from auditor.profile import active
+
+        p = active()
+        return p.budget_usd if p is not None else None
+
+    def spent_by_profile(self) -> dict[str, float]:
+        """This budget month's spend per profile, every lane and provider ('default' for the default's)."""
+        with self._lock:
+            rows = self._conn.execute("SELECT profile, COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ? "
+                                      "GROUP BY profile", (self._since(),)).fetchall()
+        return {(p or "default"): round(float(usd), 4) for p, usd in rows}
+
     def remaining(self, lane: str, model: str | None = None) -> float:
-        """USD left for a call in *lane*: the tighter of the lane's cap and, for an outside
-        provider's *model*, that provider's cap, else the total cap. No model means Anthropic."""
+        """USD left for a call in *lane*: the tighter of the lane's cap (this profile's spend in it) and, for an
+        outside provider's *model*, that provider's cap, else the total cap; in an audit profile, also its own cap.
+        No model means Anthropic."""
         caps = self.caps()
+        scope = self.scope()
         provider = provider_of(model) if model else "anthropic"
         left = []
         if provider in OUTSIDE_PROVIDERS:
@@ -257,35 +291,43 @@ class SpendLedger:
         elif caps.get("total") is not None:
             left.append(caps["total"] - self.spent_toward_total())
         if caps.get(lane) is not None:
-            left.append(caps[lane] - self.spent(lane))
+            left.append(caps[lane] - self.spent(lane, profile=scope))
+        pcap = self.profile_cap()
+        if pcap is not None:
+            left.append(pcap - self.spent(profile=scope))
         return min(left) if left else float("inf")
 
     def check(self, lane: str, model: str | None = None) -> None:
         if self.remaining(lane, model) <= 0:
             by = self.spent_by_provider()
+            scope = self.scope()
+            prof = (f"; profile {scope} ${self.spent(profile=scope):.2f} of ${self.profile_cap():.2f}"
+                    if scope else "")
             raise BudgetExceeded(
                 f"monthly budget reached for lane '{lane}'{f' ({model})' if model else ''} "
-                f"(lane ${self.spent(lane):.2f}, total ${by['total']:.2f}; "
+                f"(lane ${self.spent(lane, profile=scope):.2f}, total ${by['total']:.2f}{prof}; "
                 f"caps {self.caps()}, providers {self.provider_caps()})"
             )
 
     def rows_since(self, ts: float) -> list[tuple]:
-        """(ts, lane, model, note, input_tokens, output_tokens, batch, cost_usd) rows since ts."""
+        """(ts, lane, model, note, input_tokens, output_tokens, batch, cost_usd) rows since ts, this profile's."""
         with self._lock:
             return self._conn.execute(
                 "SELECT ts, lane, model, COALESCE(note,''), input_tokens, output_tokens, batch, cost_usd "
-                "FROM spend WHERE ts >= ? ORDER BY ts",
-                (ts,),
+                "FROM spend WHERE ts >= ? AND profile = ? ORDER BY ts",
+                (ts, self.scope()),
             ).fetchall()
 
     def summary(self) -> dict[str, Any]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT lane, model, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cost_usd) "
-                "FROM spend WHERE ts >= ? GROUP BY lane, model ORDER BY SUM(cost_usd) DESC",
-                (self._since(),),
+                "FROM spend WHERE ts >= ? AND profile = ? GROUP BY lane, model ORDER BY SUM(cost_usd) DESC",
+                (self._since(), self.scope()),
             ).fetchall()
         caps = self.caps()
+        scope = self.scope()
+        pcap = self.profile_cap()
 
         def left(lane: str) -> float | None:  # None = uncapped (inf is not valid JSON)
             r = self.remaining(lane)
@@ -298,8 +340,13 @@ class SpendLedger:
             "providers": {pid: {"spent": round(v, 4), "cap": self.provider_caps()[pid]}
                           for pid, v in self.spent_by_provider().items() if pid != "total"},
             "total_cap": caps["total"],
+            # lanes and by_model: this profile's rows (the default's without one); total: everyone's
+            "profile": scope or "default",
+            **({"profile_cap": {"spent": round(self.spent(profile=scope), 4), "cap": pcap,
+                                "remaining": round(pcap - self.spent(profile=scope), 4)}} if pcap is not None else {}),
+            "by_profile": self.spent_by_profile(),
             "lanes": {
-                lane: {"spent": round(self.spent(lane), 4), "cap": caps.get(lane),
+                lane: {"spent": round(self.spent(lane, profile=scope), 4), "cap": caps.get(lane),
                        "remaining": left(lane)}
                 for lane in lanes
             },
@@ -311,6 +358,7 @@ class SpendLedger:
         }
 
 
+_COLS = "ts, lane, model, input_tokens, output_tokens, cache_write, cache_read, batch, cost_usd, note, profile"
 _LEDGER: SpendLedger | None = None
 _LEDGER_LOCK = threading.Lock()
 

@@ -157,6 +157,11 @@ def notify_mithrandir(
     Prefer sending the full LATEST envelope so mithrandir can merge without
     an immediate GET. Poll-only still works if webhook unset/fails.
     """
+    from auditor.profile import active
+
+    if active() is not None:  # mithrandir is the suite's inbox; a profile reports only to its status_webhooks
+        logger.info("mithrandir webhook not sent: audit profile %s", active().name)
+        return {"sent": False, "skipped": True, "reason": "audit_profile"}
     url = (webhook_url if webhook_url is not None else mithrandir_webhook_url()).strip()
     if not url:
         logger.info("mithrandir webhook not sent: %s is unset", MITHRANDIR_WEBHOOK_ENV)

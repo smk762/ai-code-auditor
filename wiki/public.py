@@ -280,6 +280,9 @@ def _check_replaceable(dest: Path) -> None:
 
 def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_path: str | Path | None = None,
            visibility: Callable[[str], str | None] | None = None) -> ExportReport:
+    from auditor.profile import refuse
+
+    refuse("the public wiki export")  # public or suite-only (auditor/profile.py)
     from auditor.config import load_ecosystem_config
     from auditor.ui import render_markdown
     from auditor.ui_wiki import link_citations

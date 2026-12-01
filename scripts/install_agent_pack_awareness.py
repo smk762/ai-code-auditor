@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dry-run", action="store_true", help="Show what would change; write nothing")
     ap.add_argument("--repo", default="", metavar="NAME", help="Install into a single ecosystem repo")
-    ap.add_argument("--config", default="config/ecosystem.yaml", help="Ecosystem config path")
+    ap.add_argument("--config", default=None, help="Ecosystem config path (default: config/ecosystem.yaml)")
     ap.add_argument("--api-base", default="", metavar="URL",
                     help=f"Audit API base written into the files (default: literal {DEFAULT_API_BASE}, resolved by agents from their local .env)")
     ap.add_argument("--force", action="store_true",

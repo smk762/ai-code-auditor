@@ -297,6 +297,9 @@ def last_run(output_dir: str | Path) -> dict[str, Any] | None:
 def refresh(output_dir: str | Path, repo_names: list[str] | None = None, *, force: bool = False,
             mode: str = "batch", dry_run: bool = False, publish: bool = True, push: bool = True,
             all_public: bool = False, runner=None) -> dict[str, Any]:
+    from auditor.profile import refuse
+
+    refuse("a wiki refresh (rebuild, export and publish)")  # public or suite-only (auditor/profile.py)
     from wiki.build import build
 
     out = Path(output_dir)

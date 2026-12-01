@@ -132,6 +132,9 @@ def _scan_and_extract(
 
 
 def run() -> None:
+    from auditor.profile import refuse
+
+    refuse("the ecosystem run")  # public or suite-only (auditor/profile.py)
     cfg = load_ecosystem_config()
     setup_logging(level=cfg.log_level, log_file_path=cfg.log_file_path, output_dir=cfg.output_dir)
     rules = load_architecture_rules()

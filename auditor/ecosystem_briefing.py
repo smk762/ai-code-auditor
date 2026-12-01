@@ -30,6 +30,13 @@ if TYPE_CHECKING:
 
 _ECOSYSTEM_MD = Path(__file__).resolve().parents[1] / "ecosystem" / "ecosystem.md"
 
+
+def _ecosystem_md() -> Path:
+    """The suite's ``ecosystem.md``, or in an audit profile only the profile's own (``auditor/profile.py``)."""
+    from auditor.profile import active, ecosystem_doc
+
+    return _ECOSYSTEM_MD if active() is None else ecosystem_doc()
+
 # Matches table rows like: | Taxonomy | [argus-cortex](url) | Shared foundation ... |
 _TABLE_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*\[?(\w[\w-]*)\]?[^|]*\|\s*([^|]+?)\s*\|", re.MULTILINE)
 
@@ -37,9 +44,10 @@ _TABLE_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*\[?(\w[\w-]*)\]?[^|]*\|\s*([^|]+
 def _load_repo_roles() -> dict[str, dict[str, str]]:
     """Return {repo_name: {label, role}} parsed from ecosystem.md repos table."""
     roles: dict[str, dict[str, str]] = {}
-    if not _ECOSYSTEM_MD.exists():
+    doc = _ecosystem_md()
+    if not doc.exists():
         return roles
-    text = _ECOSYSTEM_MD.read_text(encoding="utf-8")
+    text = doc.read_text(encoding="utf-8")
     # Prefer the scanned-repos section so other markdown tables are ignored.
     # Headings are matched as whole lines, so "### Repos", "## Repository layout" or
     # a mention in prose never select the wrong section.
@@ -66,14 +74,14 @@ def _load_repo_roles() -> dict[str, dict[str, str]]:
     return roles
 
 
-_REPO_ROLES: dict[str, dict[str, str]] | None = None
+_REPO_ROLES: dict[Path, dict[str, dict[str, str]]] = {}
 
 
 def _get_repo_roles() -> dict[str, dict[str, str]]:
-    global _REPO_ROLES
-    if _REPO_ROLES is None:
-        _REPO_ROLES = _load_repo_roles()
-    return _REPO_ROLES
+    doc = _ecosystem_md()
+    if doc not in _REPO_ROLES:
+        _REPO_ROLES[doc] = _load_repo_roles()
+    return _REPO_ROLES[doc]
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +117,13 @@ def build_ecosystem_overview(max_chars: int = 2000) -> str:
     roles = _get_repo_roles()
     if not roles:
         return ""
+    from auditor.profile import active
+
+    prof = active()
+    if prof is not None:  # a profile's repos are not the suite: its own roles, none of the suite's wiring
+        body = [f"- **{repo}** ({info['label']}): {info['role']}" for repo, info in roles.items()]
+        return _fit_lines(["## Ecosystem Overview", f"The repos audited together in profile {prof.name}:", ""],
+                          body, [], max_chars, lambda n: f"- … and {n} more repos")
     head = [
         "## Ecosystem Overview",
         "This codebase is the Argus suite (argus-*) plus shared deps agent-composer and voluptas, and the dragonhound.dev site (dragonhound-site).",

@@ -1729,6 +1729,10 @@ def emit_world_model_packs(
     from auditor.repo_resolver import resolve_repo_path
     from ecosystem.graph_builder import GraphBuilder
 
+    from auditor.profile import active
+
+    if active() is not None:
+        include_ecosystem = False  # the ecosystem pack describes the suite; a profile's repos aren't in it
     cfg = load_ecosystem_config()
     base = public_base_url.rstrip("/") if public_base_url else ""
     packs: list[AgentCodingPack] = []

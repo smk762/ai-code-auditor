@@ -42,11 +42,16 @@ _SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}
 PRUNE_GRACE_S = 3600
 
 
-def catalogue_dir(mirrors_path: str | Path = "config/repo_mirrors.yaml", *,
+def catalogue_dir(mirrors_path: str | Path | None = None, *,
                   cache_root: str | Path | None = None) -> Path | None:
     """The catalogue as merged on argus-ci's ``dev``: exported from the mirror's ``origin/dev`` into
     ``<output_dir>/_suite_rules/<sha>/``, so whatever branch the mirror has checked out doesn't
-    matter. ``AI_AUDIT_SUITE_RULES_DIR`` points at a directory instead."""
+    matter. ``AI_AUDIT_SUITE_RULES_DIR`` points at a directory instead. None in an audit profile: the catalogue is
+    the suite's CI, and a profile's repos don't run it (``auditor/profile.py``)."""
+    from auditor.profile import active
+
+    if active() is not None:
+        return None
     env = os.getenv("AI_AUDIT_SUITE_RULES_DIR")
     if env:
         d = Path(env)

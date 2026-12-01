@@ -10,6 +10,7 @@ import yaml
 
 from auditor.env_loader import load_env_file
 from auditor.fsutil import host_path
+from auditor.profile import config_path
 
 load_env_file()
 
@@ -102,7 +103,9 @@ def _opt(raw: dict[str, Any], key: str, default: Any) -> Any:
     return default if v is None else v
 
 
-def load_ecosystem_config(path: str | Path = "config/ecosystem.yaml") -> EcosystemConfig:
+def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
+    """The repo set: ``config/ecosystem.yaml``, or the active profile's (``auditor.profile.config_path``)."""
+    path = path or config_path("ecosystem.yaml")
     raw = _read_yaml(path)
     repos = [
         RepoConfig(
@@ -119,7 +122,7 @@ def load_ecosystem_config(path: str | Path = "config/ecosystem.yaml") -> Ecosyst
     ]
     enabled = [r for r in repos if r.enabled]
     if not enabled:
-        raise ValueError("config/ecosystem.yaml must define at least one enabled repository in repos[].")
+        raise ValueError(f"{path} must define at least one enabled repository in repos[].")
     return EcosystemConfig(
         repos=enabled,
         output_dir=os.getenv("AI_AUDIT_OUTPUT_DIR", _opt(raw, "output_dir", "reports")),
@@ -168,7 +171,7 @@ def approved_rules(path: str | Path | None = None) -> list[dict[str, Any]]:
     return kept
 
 
-def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml", *,
+def load_architecture_rules(path: str | Path | None = None, *,
                             approved: str | Path | None = None,
                             repos: set[str] | None = None) -> dict[str, Any]:
     """The rules file plus the approved rules (``approved_rules_path``) it doesn't already name.
@@ -176,6 +179,7 @@ def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml",
     Validated on load (``ecosystem.arch_contracts.validate``): a role or repo that doesn't resolve,
     or a rule that could match nothing, raises ValueError. *repos* is the set of known repo names,
     by default every repo in ``config/ecosystem.yaml`` and ``config/repo_mirrors.yaml``."""
+    path = path or config_path("architecture_rules.yaml")
     raw = _read_yaml(path)
     rules = raw.get("rules", [])
     if not isinstance(rules, list):
@@ -201,8 +205,8 @@ def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml",
     return data
 
 
-def load_prompts(path: str | Path = "config/prompts.yaml") -> dict[str, str]:
-    raw = _read_yaml(path)
+def load_prompts(path: str | Path | None = None) -> dict[str, str]:
+    raw = _read_yaml(path or config_path("prompts.yaml"))
     prompts = raw.get("prompts", {})
     if not isinstance(prompts, dict):
         raise ValueError("prompts.yaml must contain prompts map")
@@ -231,8 +235,8 @@ def _select_provider(raw: dict[str, Any], provider: str, default_provider: str, 
     return selected
 
 
-def load_model_provider_config(path: str | Path = "config/generator.yaml") -> ModelProviderConfig:
-    raw = _read_yaml(path)
+def load_model_provider_config(path: str | Path | None = None) -> ModelProviderConfig:
+    raw = _read_yaml(path or config_path("generator.yaml"))
     provider = str(os.getenv("AI_AUDIT_LLM_PROVIDER", raw.get("provider", "ollama"))).lower()
     selected = _select_provider(raw, provider, "ollama", "LLM")
     if not selected:
@@ -253,8 +257,8 @@ def load_model_provider_config(path: str | Path = "config/generator.yaml") -> Mo
     )
 
 
-def load_embedder_provider_config(path: str | Path = "config/embedder.yaml") -> EmbedderProviderConfig:
-    raw = _read_yaml(path)
+def load_embedder_provider_config(path: str | Path | None = None) -> EmbedderProviderConfig:
+    raw = _read_yaml(path or config_path("embedder.yaml"))
     provider = str(os.getenv("AI_AUDIT_EMBEDDER_PROVIDER", raw.get("provider", "local-hash"))).lower()
     selected = _select_provider(raw, provider, "local-hash", "embedder")
     if not selected:

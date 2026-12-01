@@ -1,0 +1,29 @@
+# An audit profile (auditor/profile.py): a repo set audited apart from the default one in config/.
+# Copy this directory to ~/.config/ai-code-auditor/profiles/<name>/ (outside git) and edit the copy;
+# never commit a real profile. Select it with `ai-audit --profile <name> ...` or AI_AUDIT_PROFILE_DIR.
+
+# Required: this profile's monthly cap in USD, every lane and provider together. Its spend is tagged
+# with the profile in the shared ledger (`ai-audit --profile <name> budget`) and also counts toward
+# the overall AI_AUDIT_BUDGET_TOTAL_USD.
+budget_usd: 10
+
+# Optional. Default: <this directory>/state. Reports, packs, caches, decisions, the graph and the
+# findings DB all go here. Must be outside the auditor's checkout.
+# state_dir: ~/.local/share/ai-code-auditor/profiles/example
+
+# Optional: the env var holding a database URL for this profile. Default: sqlite in state_dir.
+# Refused if it is the suite's DATABASE_URL.
+# database_url_env: EXAMPLE_AUDIT_DATABASE_URL
+
+# Optional: an audit API serving this profile (pack links, revalidation). Default: none, so links
+# are relative and revalidation is skipped.
+# api_base_url: http://127.0.0.1:8766
+
+# Optional: this profile's own RAG collection. Default: nothing is sent to RAG.
+# rag:
+#   collection: example_audit_docs        # never audit_docs or project_docs
+#   ingest_url_env: EXAMPLE_RAG_INGEST_URL
+
+# Optional: status webhook targets, the AI_AUDIT_STATUS_WEBHOOKS format. Default: none.
+# status_webhooks:
+#   - {name: example-inbox, url: https://inbox.example.invalid/hook, token_env: EXAMPLE_HOOK_TOKEN}

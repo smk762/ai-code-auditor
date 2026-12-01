@@ -221,6 +221,10 @@ def _output_dir() -> str:
     try:
         return load_ecosystem_config().output_dir
     except Exception:  # noqa: BLE001 — any config error falls back to the default reports dir
+        from auditor.profile import active
+
+        if active() is not None:
+            raise  # an audit profile's API never falls back to the suite's reports (auditor/profile.py)
         return "reports"
 
 

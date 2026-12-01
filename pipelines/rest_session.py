@@ -24,6 +24,10 @@ def run(
     no_draft_prs: bool = False,
     no_pr_review: bool = False,
 ) -> dict:
+    from auditor.db import normalized_database_url
+    from auditor.profile import check_db_bound
+
+    check_db_bound(normalized_database_url)  # an audit profile's findings never go into another profile's DB (auditor/profile.py)
     cfg = load_ecosystem_config()
     setup_logging(level=cfg.log_level, log_file_path=cfg.log_file_path, output_dir=cfg.output_dir)
     logger.info("Starting night conductor rest session (dry_run=%s force=%s)", dry_run, force)

@@ -105,6 +105,9 @@ def documents_for_repo(output_dir: str | Path, repo: str, pages: set[str] | None
 
 def ingest(output_dir: str | Path, repos: dict[str, set[str] | None] | None = None) -> dict[str, Any]:
     """Post wiki sections per repo. ``repos`` maps repo → pages (None = all); default every built repo."""
+    from auditor.profile import refuse
+
+    refuse("wiki RAG ingest")  # public or suite-only (auditor/profile.py)
     from auditor.rag_client import sync_documents
     from conductor.publish import public_base_url
 

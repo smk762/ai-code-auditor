@@ -364,8 +364,8 @@ def install_into_repo(
     return result
 
 
-def scan_sources(ecosystem_config: str | Path = "config/ecosystem.yaml",
-                 mirrors_config: str | Path = "config/repo_mirrors.yaml") -> tuple[set[Path], list[Path]]:
+def scan_sources(ecosystem_config: str | Path | None = None,
+                 mirrors_config: str | Path | None = None) -> tuple[set[Path], list[Path]]:
     """Resolved scan-source directories (every configured repo path and mirror) and the mirror roots.
     The installer never writes into one: scans and validation only read them (CLAUDE.md)."""
     from conductor.mirrors import load_mirrors_config
@@ -384,8 +384,8 @@ def _scan_source(path: Path, dirs: set[Path], roots: list[Path]) -> bool:
 
 def install_all(
     *,
-    ecosystem_config: str | Path = "config/ecosystem.yaml",
-    mirrors_config: str | Path = "config/repo_mirrors.yaml",
+    ecosystem_config: str | Path | None = None,
+    mirrors_config: str | Path | None = None,
     repo: str = "",
     paths: list[str | Path] | None = None,
     home: str | Path | None = None,
@@ -399,7 +399,10 @@ def install_all(
     repo (or just *repo*), or the given *paths* instead. Never into a scan source: every configured
     repo path is a mirror (``test_repo_sets``), and anything that resolves into one is skipped."""
     from auditor.fsutil import host_path
+    from auditor.profile import refuse
 
+    # It writes the suite's agent flow into working checkouts under ~: a profile's repos get none of it.
+    refuse("the agent pack-awareness install")
     # Deliberately not os.getenv("AI_AUDIT_PUBLIC_BASE_URL"): that would bake the real LAN
     # address into public repos. Pass --api-base explicitly to override.
     base = (api_base or DEFAULT_API_BASE).rstrip("/")
@@ -412,7 +415,7 @@ def install_all(
         if repo:
             repos = [r for r in repos if r.name == repo]
             if not repos:
-                raise ValueError(f"repo {repo!r} not found among enabled repos in {ecosystem_config}")
+                raise ValueError(f"repo {repo!r} not found among enabled repos in {ecosystem_config or 'the ecosystem config'}")
         root = Path(home) if home is not None else Path(host_path("~"))
         targets = [(r.name, root / r.name) for r in repos]
     results: list[InstallResult] = []

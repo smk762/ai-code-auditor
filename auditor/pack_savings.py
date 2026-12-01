@@ -256,7 +256,9 @@ def refresh(
     """Measure, write the report and append the summary to the history file."""
     out = _out(output_dir)
     if ecosystem_md is None:
-        default = Path(__file__).resolve().parents[1] / "ecosystem" / "ecosystem.md"
+        from auditor.profile import ecosystem_doc
+
+        default = ecosystem_doc()
         ecosystem_md = default if default.is_file() else None
     report = build_report(out, repos if repos is not None else _ecosystem_repos(), ecosystem_md=ecosystem_md)
     out.mkdir(parents=True, exist_ok=True)

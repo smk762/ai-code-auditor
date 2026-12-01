@@ -189,7 +189,7 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
 
 
 def list_poll_targets(
-    mirrors_path: str | Path = "config/repo_mirrors.yaml",
+    mirrors_path: str | Path | None = None,
 ) -> list[tuple[str, str]]:
     """Return ``[(name, owner/repo), ...]`` from mirrors config."""
     from conductor.mirrors import load_mirrors_config
@@ -212,7 +212,7 @@ def list_poll_targets(
 def poll_dev_tips(
     *,
     branch: str | None = None,
-    mirrors_path: str | Path = "config/repo_mirrors.yaml",
+    mirrors_path: str | Path | None = None,
     state_path: Path | None = None,
     enqueue: bool = True,
     baseline_only: bool = False,

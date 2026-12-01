@@ -141,7 +141,9 @@ def run_rest_session(
         if not sr.ok:
             logger.warning("mirror sync failed: %s — %s", sr.name, sr.error)
 
-    arch_rules = Path("config/architecture_rules.yaml")
+    from auditor.profile import config_path
+
+    arch_rules = config_path("architecture_rules.yaml")
     dispositions = load_dispositions()
     pending_tasks: list[WorkerTask] = []
     awareness_by_repo: dict[str, RepoAwareness] = {}

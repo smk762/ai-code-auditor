@@ -545,7 +545,7 @@ def report_path(output_dir: str | Path | None = None) -> Path:
 def refresh(
     *,
     output_dir: str | Path | None = None,
-    mirrors_path: str | Path = "config/repo_mirrors.yaml",
+    mirrors_path: str | Path | None = None,
     token: str | None = None,
     label: bool | None = None,
     label_dry_run: bool = False,

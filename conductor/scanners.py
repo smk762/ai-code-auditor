@@ -261,8 +261,13 @@ def _int_or_zero(value: Any) -> int:
         return 0
 
 
-def load_dispositions(path: str | Path = "security/dispositions.yaml") -> dict[str, dict[str, Any]]:
-    p = Path(path)
+def load_dispositions(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Scanner dispositions by fingerprint: ``security/dispositions.yaml``, or an audit profile's own
+    ``dispositions.yaml`` (the suite's decisions never mute a profile's findings)."""
+    from auditor.profile import active
+
+    prof = active()
+    p = Path(path or (prof.dir / "dispositions.yaml" if prof else "security/dispositions.yaml"))
     if not p.exists():
         return {}
     import yaml
