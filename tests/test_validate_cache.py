@@ -70,3 +70,24 @@ def test_an_interrupted_removal_never_leaves_a_ready_entry(tmp_path: Path, monke
 
     assert r["removed"] == []  # not counted as removed: the entry is still there
     assert e.exists() and not (e / ".ready").exists()
+
+
+def test_an_entry_reused_after_the_listing_is_never_removed(tmp_path: Path, monkeypatch) -> None:
+    """Eviction lists entries with their last use, then walks gigabytes before it removes any. A
+    validate_patch that reuses an entry in between stamps it and runs its tests from it without the
+    lock. Removing it on the stale listing pulled the interpreter out from under a running test
+    (2026-12-01: a run failed and the next call rebuilt the env). The last use is read again under
+    the lock, just before removal."""
+    now = time.time()
+    stale = _entry(tmp_path, "reused", used_days_ago=30, now=now)
+    real_size = validate_cache._size
+
+    def size_then_reuse(path: Path) -> int:
+        n = real_size(path)
+        if path == stale:
+            validate_cache.touch(stale)  # a request picks it up while the evictor is still measuring
+        return n
+
+    monkeypatch.setattr(validate_cache, "_size", size_then_reuse)
+    r = validate_cache.evict(tmp_path, now=now, force=True, age_days=7, limit_bytes=0)
+    assert r["removed"] == [] and (stale / ".ready").exists()
