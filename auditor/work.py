@@ -260,9 +260,11 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
         f"2. Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
         "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
-        "3. Check it against the current code. If it is wrong, already fixed or blocked, say why with "
+        "3. Check it against the current code. If it is wrong or blocked, say why with "
         f"POST {base}/audit/packs/<id>/feedback, then set status \"wontfix\" (wrong) or back to \"open\" "
-        "(blocked) with a note, and move on.",
+        "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
+        "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
+        "the API refuses it, because a pack resolves only with evidence.",
         "4. Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all.",
         f"5. Validate: POST {base}/audit/validate_patch "
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. A pass with evidence "

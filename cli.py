@@ -224,6 +224,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Set lifecycle status on --id PACK_ID",
     )
     packs.add_argument("--note", default="", help="Optional note with --set-status")
+    packs.add_argument("--override-reason", default="",
+                       help="With --set-status resolved: why it resolves without validate_patch (>= 20 chars; counted)")
     packs.add_argument(
         "--dedupe",
         action="store_true",
@@ -1671,13 +1673,19 @@ def main() -> None:
 
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
-            updated = update_pack_status(
-                out,
-                args.pack_id,
-                args.set_status,
-                args.note,
-                public_base_url=public_base_url(),
-            )
+            from auditor.agent_pack import DirectResolveRefused
+
+            try:
+                updated = update_pack_status(
+                    out,
+                    args.pack_id,
+                    args.set_status,
+                    args.note,
+                    public_base_url=public_base_url(),
+                    override_reason=args.override_reason,
+                )
+            except DirectResolveRefused as exc:
+                raise SystemExit(str(exc)) from exc
             if updated is None:
                 raise SystemExit(f"Pack not found: {args.pack_id}")
             refresh_pack_rag(out, updated)

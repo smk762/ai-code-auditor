@@ -54,6 +54,10 @@ connect a client.
    If the fix has already merged (the patch no longer applies to `dev`), send `"base_ref": "<sha>"`, the
    `dev` commit your diff was built on. The patch and the "fails on `dev`" run then both use that commit.
    It must be an ancestor of the `dev` tip (else 400), and the pack records it.
+   **Already fixed on `dev`?** Prove it the same way: the fixing commit's diff as `patch` and its parent as
+   `base_ref`. Don't set `resolved` through the status route: it refuses (422), because a pack resolves only with
+   evidence. Only a person may override, with `override_reason` (at least 20 characters), and every override is
+   counted by the `evidence.direct_resolve` gate (#268).
    Say who you are with `"agent": "<tool>:<model>"`, the same value as an `Agent:` trailer
    (`claude-code:claude-opus-5.5`, `cursor`). Every run is kept on the pack, pass or fail, and its brief shows the
    last few with who made them, so the next agent sees what was tried. It is display only (anyone can send
@@ -110,7 +114,7 @@ Each hit has `title`, `url` (the wiki section), `tags` and `text`. Wiki text cit
 
 ### Status lifecycle (claim → fix → close)
 
-Statuses: `open` (default) · `claimed` · `in_progress` · `unverified` (passed, but without the evidence the pack needs; still open work) · `resolved` · `wontfix` · `obsolete` (closed by pack GC because no scan reports the issue any more; reopens if it's found again).
+Statuses: `open` (default) · `claimed` · `in_progress` · `unverified` (passed, but without the evidence the pack needs; still open work) · `resolved` (only through `validate_patch`, or a person's override) · `wontfix` · `obsolete` (closed by pack GC because no scan reports the issue any more; reopens if it's found again).
 
 ```bash
 curl -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/packs/<id>/status" \

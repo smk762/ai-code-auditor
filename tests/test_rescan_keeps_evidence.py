@@ -27,7 +27,8 @@ UNVERIFIED_NOTE = "validate_patch passed, unverified (repo=argus-cortex, tool=li
 def _validated(out: Path, pid: str, status: str, note: str, evidence: dict | None = None) -> None:
     write_pack(_mk_pack(pid), out)
     update_pack_status(out, pid, "claimed", "agent A")
-    update_pack_status(out, pid, status, note, verification_updates={"evidence": evidence} if evidence else None)
+    update_pack_status(out, pid, status, note, verification_updates={"evidence": evidence} if evidence else None,
+                       via_validate_patch=True)  # stands in for a validate_patch result
 
 
 def test_a_rescan_keeps_the_evidence_exactly(tmp_path: Path) -> None:

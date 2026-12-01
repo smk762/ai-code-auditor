@@ -77,7 +77,7 @@ def test_merge_rules(tmp_path: Path) -> None:
 
     # resolved packs are not merge targets: a comeback after a fix gets a fresh open pack
     [fixed] = _emit(tmp_path, [_f("Pickle loaded with weights_only=False", file="/m/x/s3.py")], "run-1")
-    update_pack_status(tmp_path, fixed, "resolved")
+    update_pack_status(tmp_path, fixed, "resolved", via_validate_patch=True)
     [back] = _emit(tmp_path, [_f("Pickle loaded with weights_only=False", file="/m/x/s3.py")], "run-3")
     assert back != fixed and load_pack(tmp_path, back)["status"] == "open"
 

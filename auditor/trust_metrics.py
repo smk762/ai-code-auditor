@@ -69,6 +69,10 @@ REVERT_WINDOW_DAYS = 14
 # proven now. Two weeks matches the exit criteria's two green weeks; older resolutions stay in the
 # all-time and since-bar numbers.
 GATE_WINDOW_DAYS = 14
+# From here on a "resolved" outside validate_patch needs a person's override reason (#268). Before it, any
+# caller with the token could resolve a pack with a note, and the evidence gates never saw those.
+DIRECT_RESOLVE_REFUSED_AT = datetime(2026, 12, 1, tzinfo=UTC)
+OVERRIDE_PREFIX = "manual override: "  # agent_pack.OVERRIDE_PREFIX; not imported, to keep this module's imports light
 
 # Pack kinds that describe one finding. The others describe topology or proposals, not a bug.
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
@@ -306,8 +310,8 @@ def _same_issue(a_title: str, a_line: int, b_title: str, b_line: int) -> bool:
 def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
     """Each transition into ``resolved``, with how it was justified.
 
-    ``method`` is ``validator:<tool>`` when validate_patch closed it (tool from its note),
-    otherwise ``manual``. Repeated ``resolved`` entries without a status in between are one
+    ``method`` is ``validator:<tool>`` when validate_patch closed it (tool from its note), ``override`` when a
+    person resolved it with a reason (#268), otherwise ``manual``. Repeated ``resolved`` entries without a status in between are one
     resolution, dated by the first. A later validator entry in that run (``ai-audit revalidate``
     recording stronger evidence for a waived fix) replaces how it was justified."""
     events = []
@@ -319,7 +323,8 @@ def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
                 note = str(h.get("note") or "")
                 m = _TOOL_RE.search(note) if note.startswith("validate_patch passed") else None
                 ev = _EVIDENCE_RE.search(note) if m else None
-                how = {"method": f"validator:{m.group(1)}" if m else "manual",
+                how = {"method": f"validator:{m.group(1)}" if m else
+                       "override" if note.startswith(OVERRIDE_PREFIX) else "manual",
                        # evidence kind under the #58 bar; "" for resolutions from before it
                        "evidence": ev.group(1) if ev else ""}
                 if prev != "resolved":
@@ -345,6 +350,18 @@ def bar_since(events: list[dict[str, Any]], since: datetime, until: datetime | N
 def _bar_window(bar: list[dict[str, Any]], now: datetime, days: int) -> dict[str, Any]:
     """Resolutions under the evidence bar in the last *days*: what the evidence gates judge."""
     return {"days": days, **bar_since(bar, now - timedelta(days=days))}
+
+
+def direct_resolve_window(events: list[dict[str, Any]], now: datetime, days: int) -> dict[str, Any]:
+    """Resolutions in the last *days*, from the day direct resolves were refused (#268): how many were a person's
+    override instead of validate_patch. What ``evidence.direct_resolve`` judges. ``manual`` counts the rest that
+    didn't come through validate_patch (closures written by a sync, or from before the refusal shipped)."""
+    since = max(now - timedelta(days=days), DIRECT_RESOLVE_REFUSED_AT)
+    recent = [e for e in events if (at := _parse_ts(e.get("at"))) is not None and since <= at <= now]
+    return {"days": days, "since": since.isoformat(), "resolutions": len(recent),
+            "overrides": sum(e["method"] == "override" for e in recent),
+            "manual": sum(e["method"] == "manual" for e in recent),
+            "override_ids": [e["pack_id"] for e in recent if e["method"] == "override"][:50]}
 
 
 def _no_tests(e: dict[str, Any]) -> bool:
@@ -378,6 +395,7 @@ def false_resolve_metric(events: list[dict[str, Any]], *, now: datetime | None =
         # pre-bar ones (before 2026-11-16, mostly lint-only) weigh on it for good
         "rate_since_bar": _rate(bar_lint, len(bar)),
         "window": _bar_window(bar, now or datetime.now(UTC), window_days),
+        "direct": direct_resolve_window(events, now or datetime.now(UTC), window_days),
         "waiver_rate": _rate(sum(e["evidence"] == "waiver" for e in events),
                              sum(1 for e in events if e["evidence"])),
         "rate": _rate(len(lint), len(validator)),

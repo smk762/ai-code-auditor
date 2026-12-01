@@ -21,7 +21,8 @@ def by_id(gates) -> dict:
 
 def trust(**kw) -> dict:
     base = {
-        "false_resolve": {"by_evidence": {"repro": 18, "tests": 4, "waiver": 2}, "lint_only_since_bar": 1},
+        "false_resolve": {"by_evidence": {"repro": 18, "tests": 4, "waiver": 2}, "lint_only_since_bar": 1,
+                          "direct": {"days": 14, "resolutions": 24, "overrides": 1, "manual": 0}},
         "recurrence": {"rate": 0.02, "observed": 120},
         "agent_prs": {"mature_rate": 0.0, "mature": 25},
         "scan_persistence": {"rate": 0.91, "findings": 3000},

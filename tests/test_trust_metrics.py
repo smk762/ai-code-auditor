@@ -418,7 +418,7 @@ def test_refresh_writes_report_and_appends_history(tmp_path: Path, memdb, monkey
                 title="Missing timeout on HTTP call", description="d", evidence="e", recommendation="r", source="llm")
     [p] = emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id="run-1")
     update_pack_status(tmp_path, p.work_item_id, "claimed")
-    update_pack_status(tmp_path, p.work_item_id, "resolved", LINT)
+    update_pack_status(tmp_path, p.work_item_id, "resolved", LINT, via_validate_patch=True)
     (tmp_path / tm.PRS_CACHE_NAME).write_text(json.dumps({"prs": [PR]}))
     mirrors = tmp_path / "mirrors.yaml"
     mirrors.write_text("mirrors: []\n")
@@ -440,7 +440,7 @@ def test_emit_links_a_comeback_to_its_resolved_pack(tmp_path: Path, monkeypatch)
 
     [fixed] = emit_packs_from_findings([f("Pickle loaded with weights_only=False")], output_dir=tmp_path,
                                        kind="nightly", run_id="run-1")
-    update_pack_status(tmp_path, fixed.work_item_id, "resolved", PYTEST)
+    update_pack_status(tmp_path, fixed.work_item_id, "resolved", PYTEST, via_validate_patch=True)
     [back] = emit_packs_from_findings([f("Pickle loaded with weights_only=False here too", 12)],
                                       output_dir=tmp_path, kind="nightly", run_id="run-2")
     assert back.work_item_id != fixed.work_item_id
