@@ -28,6 +28,27 @@ def test_v3_prompt_extends_v2_and_is_opt_in() -> None:
     assert "Do NOT report:" in AUDIT_INSTRUCTIONS_V3
 
 
+def test_v4_is_v3_with_a_reachability_rule_and_is_opt_in() -> None:
+    from auditor import llm_client
+
+    assert PROMPTS["v4"] is llm_client.AUDIT_INSTRUCTIONS_V4 != AUDIT_INSTRUCTIONS_V3
+    v4 = llm_client.AUDIT_INSTRUCTIONS_V4
+    assert "os.environ" in v4 and "contract|state" in v4  # v3's lenses stay
+    assert "crosses a boundary visible in the code" in v4 and "If you cannot name one" not in v4
+    assert v4.endswith("Return only the JSON array.")  # the output contract is unchanged
+
+
+
+def test_the_default_scan_prompt_is_still_v2(monkeypatch) -> None:
+    """Promoting a prompt is a commit made after the prompt gate passes it (#224), never a side effect."""
+    from auditor.config import ModelProviderConfig
+    from auditor.llm_client import LLMClient
+
+    monkeypatch.delenv("AI_AUDIT_LLM_PROMPT", raising=False)
+    llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""))
+    assert llm.instructions is AUDIT_INSTRUCTIONS_V2
+
+
 def test_classify_splits_refuted_and_unproven() -> None:
     llm = _FakeLLM("""```json
     [{"file": "a.py", "line": 3, "kind": "equivalent", "summary": "rename", "reason": "same body"},

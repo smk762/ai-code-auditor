@@ -99,7 +99,36 @@ AUDIT_INSTRUCTIONS_V3 = AUDIT_INSTRUCTIONS_V2.replace(
     "\n\nDo NOT report:", _V3_LENSES + "\n\nDo NOT report:", 1
 ).replace("type (security|bug|contract)", "type (security|bug|contract|state)", 1)
 
-PROMPTS = {"v1": AUDIT_INSTRUCTIONS, "v2": AUDIT_INSTRUCTIONS_V2, "v3": AUDIT_INSTRUCTIONS_V3}
+# v4: v3's lenses with a reachability rule for every finding. The first prompt gate run (#224, 2026-12-01,
+# reports/model_eval/20261201-085144) found v3's extra recall paid for with 12 more false positives, nearly all of
+# one shape: a trigger the code shown never produces ("if any caller passes…", "if ids can be 0", "if a caller
+# mutates the returned dict"), or hardening against values nothing shown creates. v3's "name the concrete input"
+# was met by inventing one. v4 asks where the input comes from instead. Opt-in (AI_AUDIT_LLM_PROMPT=v4) until
+# the gate judges it against v2 on a fresh sample.
+_V4_REACH = """
+
+Every finding needs a trigger the code shown can actually receive or produce:
+- a value the code shown itself creates, or
+- input that crosses a boundary visible in the code: a request or its body, a response from another \
+service, a CLI argument, an environment variable, a file or message it reads.
+Do not report what would happen "if a caller passes", "if this value can be zero/negative/huge" or "if \
+a caller mutates the returned object" when nothing shown passes, produces or mutates it that way. Do not \
+report missing guards (bounds, timeouts, size limits, atomic writes) as hardening advice; report one only \
+when the code shown reaches the failure. In the description, say where the triggering input comes from."""
+
+AUDIT_INSTRUCTIONS_V4 = AUDIT_INSTRUCTIONS_V3.replace(
+    """
+
+For any finding of this kind, the description MUST give the concrete input, interleaving or failure \
+point that breaks it (e.g. "batch 2 of 3 fails → batch 1's ids are in the collection but not the \
+ledger"). If you cannot name one, do not report it.""",
+    """
+
+For any finding of this kind, the description MUST give the interleaving or failure point that breaks \
+it (e.g. "batch 2 of 3 fails → batch 1's ids are in the collection but not the ledger").""" + _V4_REACH, 1)
+
+PROMPTS = {"v1": AUDIT_INSTRUCTIONS, "v2": AUDIT_INSTRUCTIONS_V2, "v3": AUDIT_INSTRUCTIONS_V3,
+           "v4": AUDIT_INSTRUCTIONS_V4}
 
 
 def _safe_line(value: Any, default: int) -> int:
