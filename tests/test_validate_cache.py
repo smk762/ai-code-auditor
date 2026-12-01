@@ -91,3 +91,60 @@ def test_an_entry_reused_after_the_listing_is_never_removed(tmp_path: Path, monk
     monkeypatch.setattr(validate_cache, "_size", size_then_reuse)
     r = validate_cache.evict(tmp_path, now=now, force=True, age_days=7, limit_bytes=0)
     assert r["removed"] == [] and (stale / ".ready").exists()
+
+
+def _stale_venv(cache: Path, now: float) -> Path:
+    e = _entry(cache, "proj-1", used_days_ago=2, now=now)
+    (e / "bin").mkdir()
+    (e / "bin" / "python").symlink_to("/usr/bin/python3")  # as a venv's is: never resolved
+    return e
+
+
+def test_every_test_process_restamps_the_env_it_runs_from(tmp_path: Path, monkeypatch) -> None:
+    """A run stamps its env once when it gets it, then may run tests from it for over an hour
+    (patched, base, flake rerun, repro). Each process restamps it, so eviction never reads it idle."""
+    import subprocess
+
+    from auditor import evidence, validate_node, validator
+
+    now = time.time()
+    cache = tmp_path / "cache"
+    venv = _stale_venv(cache, now)
+    root = tmp_path / "proj"
+    root.mkdir()
+    seen: list[float] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(time.time() - (venv / ".ready").stat().st_mtime)
+        return subprocess.CompletedProcess(cmd, 0, "1 passed", "")
+
+    for mod in (validator, evidence):
+        monkeypatch.setattr(mod, "proc_run", fake_run)
+    validator._run_project_tests(root, venv / "bin" / "python", 30)
+    os.utime(venv / ".ready", (now - 2 * DAY, now - 2 * DAY))
+    evidence._pytest_run(root, venv / "bin" / "python", ["tests/test_x.py"], 30)
+    assert len(seen) == 2 and all(age < 60 for age in seen)
+
+    modules_entry = _entry(cache, "web-1", used_days_ago=2, now=now)
+    (modules_entry / "node_modules").mkdir()
+    (root / "node_modules").symlink_to(modules_entry / "node_modules", target_is_directory=True)
+    validate_node._run(["true"], root, 30)
+    assert time.time() - (modules_entry / ".ready").stat().st_mtime < 60
+    r = validate_cache.evict(cache, now=time.time(), force=True, age_days=1, limit_bytes=10 ** 9)
+    assert r["removed"] == []
+
+
+def test_a_stamp_that_fails_is_logged_not_silent(tmp_path: Path, monkeypatch, caplog) -> None:
+    e = _entry(tmp_path, "proj-1", used_days_ago=2, now=time.time())
+
+    def refuse(*a, **k):
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(validate_cache.os, "utime", refuse)
+    with caplog.at_level("WARNING"):
+        validate_cache.touch(e)
+    assert "may read it as idle" in caplog.text
+    caplog.clear()
+    monkeypatch.undo()
+    validate_cache.touch(tmp_path / "not-an-entry")  # missing .ready: nothing to protect, nothing logged
+    assert caplog.text == ""
