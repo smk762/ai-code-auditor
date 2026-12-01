@@ -83,6 +83,8 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any, Literal
@@ -107,7 +109,12 @@ from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="ai-code-auditor API", version="1.0.0")
+try:
+    _VERSION = _pkg_version("ai-code-auditor")  # the release, in /openapi.json
+except PackageNotFoundError:  # a source tree that was never installed
+    _VERSION = "0+unknown"
+
+app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
 mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), calling the routes below
 
