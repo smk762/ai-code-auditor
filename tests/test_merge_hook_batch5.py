@@ -85,14 +85,14 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         rec["ranges"].append((b, a))
         return real_diff(path, b, a, **kw)
 
-    rec["blind"] = False  # the model reviews nothing (budget spent, backend down)
+    rec["blind"] = set()  # file names the model can't review (budget spent, backend down)
 
     class FakeLLM:  # the real diff audit, with the model call recorded instead of made
         def __init__(self, **_kw: Any) -> None:
             self.unreviewed_files: set[str] = set()
 
         def analyze_code(self, unit, repo_path: str = ""):
-            if rec["blind"]:
+            if Path(unit.file_path).name in rec["blind"]:
                 self.unreviewed_files.add(unit.file_path)
                 return []
             rec["audits"].append({"file_path": unit.file_path, "code": unit.raw_text, "repo_path": repo_path})
@@ -224,12 +224,26 @@ def test_a_force_pushed_before_falls_back_to_the_parent(world) -> None:
 
 def test_a_merge_the_model_reviewed_none_of_is_not_audited(world) -> None:
     """A spent budget or a dead backend reviews nothing: silence, never a clean findings=0."""
-    world.rec["blind"] = True
+    world.rec["blind"] = {"f.py"}
     merged = _commit(world.upstream, "x = 1\n")
     out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
-    assert out["ok"] is False and "reviewed none" in out["error"]
+    assert out["ok"] is False and "couldn't review 1 of the 1 changed" in out["error"]
     assert out["unreviewed_files"] == [str(world.mirror / "f.py")]
-    assert world.rec["world"] == []
+    assert world.rec["world"] == [] and world.rec["packs"] == []  # nothing emitted on silence
+
+
+def test_a_reviewed_importer_does_not_hide_an_unreviewed_change(world) -> None:
+    """The importers of a changed file are mostly cached reviews: they must not make the merge look audited."""
+    (world.upstream / "g.py").write_text("from f import x\n\n\ndef y():\n    return x\n", encoding="utf-8")
+    _git(world.upstream, "add", "g.py")
+    start = _commit(world.upstream, "x = 0  # g imports me\n")
+    _git(world.mirror, "pull", "-q", "--ff-only")
+    world.rec["blind"] = {"f.py"}
+    merged = _commit(world.upstream, "x = 1\n\n\ndef z():\n    return 2\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before=start, after=merged), sync_mirror=True)
+    assert any(a["file_path"].endswith("g.py") for a in world.rec["audits"]), world.rec["audits"]  # importer reviewed
+    assert out["ok"] is False and "changed file" in out["error"]
+    assert world.rec["packs"] == [] and world.rec["world"] == []
 
 
 def test_an_ancestry_check_git_cannot_answer_is_not_audited(world, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,11 +265,47 @@ def test_is_ancestor_tells_no_from_unknown(world) -> None:
     git_dir = world.mirror / ".git"
     assert _is_ancestor(git_dir, world.base, merged) is True
     assert _is_ancestor(git_dir, merged, world.base) is False
-    assert _is_ancestor(git_dir, "ef" * 20, merged) is None  # unknown object
+    # a commit the repository lacks while it holds the newer one's history: a definite no
+    assert _is_ancestor(git_dir, "ef" * 20, merged) is False
+    assert _is_ancestor(git_dir, "ef" * 20, "fe" * 20) is None  # neither is there: git can't say
 
 
-def test_a_merge_with_no_parent_to_start_from_is_not_audited(tmp_path: Path, world) -> None:
-    """A root commit, or a parent that doesn't resolve: "empty diff" would read as a clean merge."""
-    out = run_merge_refresh(MergeEvent(repo="r", before="", after=world.base), sync_mirror=True)
+def test_a_merge_with_no_parent_to_start_from_is_not_audited(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A parent that doesn't resolve (a git error, a timeout) on a commit that has one: "empty diff" would
+    read as a clean merge. (A root commit has none, and is diffed from the empty tree.)"""
+    import auditor.merge_hook as mh
+
+    merged = _commit(world.upstream, "x = 1\n")
+    real = mh._git_rev
+    monkeypatch.setattr(mh, "_git_rev", lambda path, rev="HEAD", **kw: "" if rev.endswith("~1") else real(path, rev, **kw))
+    # a redelivered push names the merge itself, so the range must start at its parent
+    out = run_merge_refresh(MergeEvent(repo="r", before=merged, after=merged), sync_mirror=True)
     assert out["ok"] is False and "could not find where the merge" in out["error"]
     assert world.rec["world"] == []
+
+
+def test_a_force_pushed_before_never_fetched_falls_back_to_the_parent(world) -> None:
+    """The overwritten tip never reached the cache or the mirror: it is not an ancestor, not an unknown."""
+    overwritten = "9" * 40
+    parent = _commit(world.upstream, "x = 2\n")
+    merged = _commit(world.upstream, "x = 3\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before=overwritten, after=merged), sync_mirror=True)
+    assert out["ok"] is True, out
+    assert world.rec["ranges"] == [(parent, merged)]
+    assert out["fetch"]["before_not_ancestor"] == overwritten
+
+
+def test_a_new_repos_first_push_is_diffed_from_the_empty_tree(world) -> None:
+    from auditor.merge_hook import _ZERO_SHA
+
+    out = run_merge_refresh(MergeEvent(repo="r", before=_ZERO_SHA, after=world.base), sync_mirror=True)
+    assert out["ok"] is True, out
+    assert world.rec["ranges"] == [(_ZERO_SHA, world.base)]
+    assert world.rec["audits"]  # the whole first tree is reviewed
+
+
+def test_a_short_sha_for_the_merge_itself_is_not_an_empty_diff(world) -> None:
+    merged = _commit(world.upstream, "x = 1\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before=merged[:10].upper(), after=merged), sync_mirror=True)
+    assert world.rec["ranges"] == [(world.base, merged)]  # the commit is the merge: its parent starts it
+    assert out["ok"] is True

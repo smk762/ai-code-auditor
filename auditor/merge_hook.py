@@ -173,6 +173,13 @@ def _is_ancestor(git_dir, older: str, newer: str) -> bool | None:
     from auditor.validate_base import _git
 
     try:
+        def resolves(rev: str) -> int:  # git's exit code: 0 found, 1 not there, else an error
+            return _git("rev-parse", "-q", "--verify", f"{rev}^{{commit}}", git_dir=git_dir).returncode
+
+        if resolves(older) == 1 and resolves(newer) == 0:
+            # The repository holds *newer*'s whole history (it was just fetched), so a commit it lacks
+            # can't be in it: a tip a force-push overwrote before it was ever fetched.
+            return False
         r = _git("merge-base", "--is-ancestor", "--", older, newer, git_dir=git_dir)
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("ancestry check %s..%s in %s failed: %s", older[:12], newer[:12], git_dir, exc)
@@ -181,6 +188,17 @@ def _is_ancestor(git_dir, older: str, newer: str) -> bool | None:
         return r.returncode == 0
     logger.warning("ancestry check %s..%s in %s failed: %s", older[:12], newer[:12], git_dir, r.stderr.strip()[:200])
     return None
+
+
+def _is_root_commit(git_dir, sha: str) -> bool:
+    """Whether *sha* is a commit with no parents. False when git can't say."""
+    from auditor.validate_base import _git
+
+    try:
+        r = _git("rev-list", "--parents", "-n", "1", sha, "--", git_dir=git_dir)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and len(r.stdout.split()) == 1
 
 
 def _git_rev(repo_path, rev: str = "HEAD", *, git_dir=None) -> str:
@@ -215,10 +233,11 @@ def run_merge_refresh(
     ``before`` that isn't an ancestor of the merge (a force-push, a rewrite) is not where it started, and
     the range falls back to ``after~1``, recorded in ``fetch``.
 
-    A merge that couldn't be fetched, found, placed or diffed, or whose code the model reviewed none of
-    (a spent budget, a backend down, a cache-only miss), is reported as not audited (``ok`` False, with
-    the reason), never as a clean ``findings=0``; its world pack is left as the last audited run built
-    it. Files the model couldn't review in an otherwise audited merge are listed in ``unreviewed_files``."""
+    A merge that couldn't be fetched, found, placed or diffed, or with a changed file the model couldn't
+    review (a spent budget, a backend down, a cache-only miss), is reported as not audited (``ok`` False,
+    with the reason, no packs emitted), never as a clean ``findings=0``; its world pack is left as the
+    last audited run built it. Importers of the change the model couldn't review are listed in
+    ``unreviewed_files``."""
     import shutil
     import tempfile
 
@@ -286,11 +305,13 @@ def run_merge_refresh(
         else:
             # No SHAs: start at what the nightly audit last saw.
             start, label = _git_rev(mirror, "HEAD"), "mirror_tip"
-            if not start and not before:
+            if not start:
                 # Without it the range falls back to after~1, narrower than a multi-commit merge: say so.
                 fetch_info["mirror_tip_error"] = "mirror HEAD unreadable; merge range falls back to after~1"
                 logger.warning("mirror HEAD of %s unreadable; merge range falls back to after~1", repo_cfg.name)
         before = ""
+        # A short or upper-case sha names the same commit: compare commits, not strings.
+        start = (_git_rev(mirror, start, git_dir=git_dir) or start) if start else ""
         if start and start == after:
             # The mirror already had the merge (a redelivered webhook, a sync that got there first), or the
             # push named no change: it says nothing about where this merge started.
@@ -311,7 +332,9 @@ def run_merge_refresh(
             # The parent of the commit being audited, not of the mirror's HEAD (which may be another
             # branch or already past *after*).
             before = _git_rev(mirror, f"{after}~1", git_dir=git_dir)
-            if not before:
+            if not before and _is_root_commit(git_dir, after):
+                before = _ZERO_SHA  # a new repo's first push: the whole tree is the change
+            elif not before:
                 not_audited = f"could not find where the merge {after[:12]} started (no parent of it resolves)"
 
     diff_text = ""
@@ -352,28 +375,38 @@ def run_merge_refresh(
                 files_changed = len(result.impact.directly_changed)
                 findings_count = len(result.findings)
                 unreviewed = sorted(result.unreviewed_files)
-                reviewed = {u.file_path for u in result.units_analyzed} - set(unreviewed)
-                if result.units_analyzed and not reviewed:
-                    # The model reviewed none of it: silence, not a clean merge (a blind scan).
-                    not_audited = f"the model reviewed none of the {len(unreviewed)} changed file(s)"
-                packs = emit_packs_from_findings(
-                    result.findings,
-                    output_dir=out,
-                    repo_path=mirror,
-                    code_root=tree,
-                    kind="diff_audit",
-                    run_id=run_id,
-                    directly_changed=sorted(result.impact.directly_changed),
-                    transitively_affected=sorted(result.impact.transitively_affected),
-                    public_base_url=public_base_url(),
-                    ingest_rag=do_rag,
-                )
-                packs_ids.extend(p.work_item_id for p in packs)
+                # Judged on the changed files alone: their importers are mostly cached reviews, which
+                # would make a merge whose own code went unreviewed look audited.
+                changed = {str(mirror / p) for p in result.impact.directly_changed}
+                changed_with_units = changed & {u.file_path for u in result.units_analyzed}
+                blind = sorted(changed_with_units & set(unreviewed))
+                if blind:
+                    # Silence about code the model never saw is not a clean merge (a blind scan). Its
+                    # other findings wait for a full audit rather than stand in for one.
+                    not_audited = (f"the model couldn't review {len(blind)} of the {len(changed_with_units)} "
+                                   f"changed file(s); no packs emitted")
+                else:
+                    packs = emit_packs_from_findings(
+                        result.findings,
+                        output_dir=out,
+                        repo_path=mirror,
+                        code_root=tree,
+                        kind="diff_audit",
+                        run_id=run_id,
+                        directly_changed=sorted(result.impact.directly_changed),
+                        transitively_affected=sorted(result.impact.transitively_affected),
+                        public_base_url=public_base_url(),
+                        ingest_rag=do_rag,
+                    )
+                    packs_ids.extend(p.work_item_id for p in packs)
             else:
                 message = "empty diff — refreshed world pack only"
             if unreviewed and not not_audited:
-                message = f"audited; {len(unreviewed)} file(s) the model couldn't review are in unreviewed_files"
+                # Only files importing the change can be left here: a changed one makes it not audited.
+                message = (f"audited; {len(unreviewed)} file(s) importing the change couldn't be reviewed "
+                           f"(unreviewed_files)")
             if not_audited:
+                findings_count = 0  # none were emitted
                 message = "merge not audited; world pack left as the last audited run built it"
             else:
                 # The world pack describes the merged code, read before the export goes.
