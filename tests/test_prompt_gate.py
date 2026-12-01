@@ -176,6 +176,13 @@ def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: 
     assert rep["status"] == "fail" and rep["blocking"] == ["u3::c"]  # "b" came back on the rerun: not lost
     assert [item_id for item_id in map(pg.item_id, rep["gained"])] == ["u4::d"]
     assert rep["reruns"] == 3 and rep["first_run_medium_recall"]["haiku-v3"] == 0.5  # a, d of a, b, c, d
+    # every verdict can be read against the finding it judged, reruns included
+    rerun = [json.loads(ln) for ln in (run_dir / "judgements_rerun.jsonl").read_text().splitlines()]
+    shown = {(r["unit"], f["id"]): f for r in rerun for f in r["shown"]}
+    u3 = next(r for r in rerun if r["unit"] == "u3")
+    assert {shown[("u3", j["id"])]["title"] for j in u3["judgement"]["findings"]} == {"c"}
+    again = [json.loads(ln) for ln in (run_dir / "raw_rerun.jsonl").read_text().splitlines()]
+    assert {(r["arm"], r["unit"]) for r in again} == {(a, u) for a in ("haiku-v2", "haiku-v3") for u in ("u2", "u3", "u4")}
     issues, _ = pg.read_outcomes(run_dir)
     assert {pg.item_id(i) for i in issues} == {"u1::a", "u2::b", "u3::c", "u4::d"}
     assert "Prompt gate: haiku-v3 against haiku-v2: **fail**" in (run_dir / "summary.md").read_text()

@@ -253,6 +253,9 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
         with ThreadPoolExecutor(concurrency) as pool:
             list(pool.map(rerun, [(n, uid) for n in compare for uid in sorted(units)]))
         cost += sum(r.get("cost", 0.0) for r in again.values())
+        with (out / "raw_rerun.jsonl").open("w") as fh:
+            for (name, uid), r in sorted(again.items()):
+                fh.write(json.dumps({"arm": name, "unit": uid, **{k: v for k, v in r.items() if k != "text"}}) + "\n")
         with ThreadPoolExecutor(concurrency) as pool:
             list(pool.map(lambda uid: run_judge(uid, [{**f, "arm": n} for n in compare
                                                       for f in again[(n, uid)].get("findings", [])]),
@@ -403,6 +406,10 @@ def main() -> int:
             r["judgement"] = json.loads(r.get("text", ""))
         except json.JSONDecodeError:
             r["judgement"] = None
+        # what the judge was shown, so each verdict can be read against its finding later (the labels index a
+        # shuffled pool, and a rerun's findings are kept nowhere else)
+        r["shown"] = [{k: f.get(k) for k in ("id", "arm", "severity", "line", "type", "title", "description")}
+                      for f in labelled]
         judgements[uid] = r
 
     with ThreadPoolExecutor(args.concurrency) as pool:
