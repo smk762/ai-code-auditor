@@ -924,6 +924,21 @@ class PackStatusConflict(Exception):
 CLAIMABLE_STATUSES = frozenset({"open", "unverified", "obsolete", "wontfix", "resolved"})
 
 
+# A pack resolves through validate_patch, with evidence (#58). Anything else that sets "resolved" is a person's
+# override: refused without a reason, and recorded with this prefix so the trust metrics count it (#268).
+OVERRIDE_PREFIX = "manual override: "
+MIN_OVERRIDE_CHARS = 20
+DIRECT_RESOLVE_REFUSAL = (
+    "a pack resolves through validate_patch, with evidence: POST /audit/validate_patch with the fix and its test. "
+    "For a fix already merged to dev, validate its commit: the commit's diff as the patch and base_ref set to its "
+    "parent. If there is no fix to prove, set obsolete or wontfix with a note. A person can override with a reason of "
+    f"at least {MIN_OVERRIDE_CHARS} characters (override_reason); it is recorded and counted (evidence.direct_resolve)")
+
+
+class DirectResolveRefused(ValueError):
+    """A ``resolved`` status set outside validate_patch without an override reason."""
+
+
 def update_pack_status(
     output_dir: str | Path,
     pack_id: str,
@@ -934,6 +949,8 @@ def update_pack_status(
     repair_updates: dict[str, Any] | None = None,
     verification_updates: dict[str, Any] | None = None,
     expect: Any = None,
+    via_validate_patch: bool = False,
+    override_reason: str = "",
 ) -> dict[str, Any] | None:
     """Persist a lifecycle status on the pack YAML and refresh INDEX.json.
 
@@ -941,9 +958,19 @@ def update_pack_status(
     status is not in it, nothing is written and ``PackStatusConflict`` is raised. Returns the
     updated pack dict, or ``None`` when the pack does not exist. Raises ``ValueError`` for an
     unknown status.
+
+    ``resolved`` is set only by validate_patch (*via_validate_patch*), or by a person's override with a reason
+    of at least :data:`MIN_OVERRIDE_CHARS`, which is written into the note behind :data:`OVERRIDE_PREFIX`.
+    Anything else raises ``DirectResolveRefused`` and writes nothing: this is the one writer every route, the
+    MCP server and the CLI go through, so the evidence bar holds whichever way a caller comes in.
     """
     if status not in PACK_STATUSES:
         raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
+    if status == "resolved" and not via_validate_patch:
+        reason = (override_reason or "").strip()
+        if len(reason) < MIN_OVERRIDE_CHARS:
+            raise DirectResolveRefused(f"not resolved: {DIRECT_RESOLVE_REFUSAL}")
+        note = OVERRIDE_PREFIX + reason + (f" ({note.strip()})" if note and note.strip() else "")
     # Locked end to end so two writers on one pack can't interleave, and the index is patched in
     # place: a full rebuild per claim took ~12 s of GIL-bound parsing and queued every other agent.
     with pack_lock(output_dir):

@@ -60,7 +60,7 @@ GET  /audit/packs                     List/search agent coding packs (repo, seve
 GET  /audit/packs/bundle              Mission bundle: world model + ranked specialists, token-capped briefs
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
-POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|resolved|wontfix|obsolete)
+POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
@@ -1950,6 +1950,7 @@ def _resolve_pack_after_validation(
             public_base_url=public_base_url(),
             verification_updates=ver,
             expect=expect,
+            via_validate_patch=True,
         )
     except Exception as exc:  # noqa: BLE001 — closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc)
@@ -2875,6 +2876,8 @@ class _PackStatusRequest(BaseModel):
     expect_status: list[str] | None = None
     # A claim fails with 409 when the pack is already claimed or in progress; force takes it over.
     force: bool = False
+    # "resolved" only: a person's reason for resolving without validate_patch (>= 20 chars), recorded and counted.
+    override_reason: str = Field(default="", max_length=1000)
 
 
 class _ClassGuardRequest(BaseModel):
@@ -2906,7 +2909,13 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
     """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
-    from auditor.agent_pack import CLAIMABLE_STATUSES, PackStatusConflict, refresh_pack_rag, update_pack_status
+    from auditor.agent_pack import (
+        CLAIMABLE_STATUSES,
+        DirectResolveRefused,
+        PackStatusConflict,
+        refresh_pack_rag,
+        update_pack_status,
+    )
     from conductor.publish import public_base_url
 
     expect = request.expect_status
@@ -2920,7 +2929,10 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
             request.note,
             public_base_url=public_base_url(),
             expect=expect,
+            override_reason=request.override_reason,
         )
+    except DirectResolveRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PackStatusConflict as exc:
         raise HTTPException(status_code=409, detail={
             "error": f"pack {pack_id} is already {exc.current}; pick another pack",

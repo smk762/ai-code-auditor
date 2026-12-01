@@ -119,6 +119,11 @@ document.getElementById("board").addEventListener("change", async (e) => {
   const sel = e.target.closest("select[data-id]");
   if (!sel) return;
   const flash = document.getElementById("flash");
+  if (sel.value === "resolved") {  // an override needs a reason: the pack page asks for one (#268)
+    sel.value = sel.dataset.was;
+    flash.innerHTML = `<span class="err">A pack resolves through validate_patch. To override, open <a href="/ui/packs/${encodeURIComponent(sel.dataset.id)}">the pack</a> and give a reason.</span>`;
+    return;
+  }
   sel.disabled = true;
   try {
     const out = await UI.send("POST", `/audit/packs/${encodeURIComponent(sel.dataset.id)}/status`, { status: sel.value, note: "set from the packs board" });

@@ -71,6 +71,8 @@ The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`. The real host/IP is in th
    the pack becomes `unverified` and the response's `pack.reason` says what's missing. If no test
    can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted). Add `"agent":"<tool>:<model>"`
    (as in the `Agent:` trailer) so the pack's earlier attempts in its brief say whose they were.
+   Already fixed on `dev`? Validate the fixing commit: its diff as `patch`, its parent as `"base_ref"`.
+   Never set `"resolved"` through the status route: it refuses, a pack resolves only with evidence.
 5. **Commit:** end each fix commit with trailers, one `Pack: <id>` per pack it fixes, plus
    `Evidence: <kind>` (from validate_patch), `Class: <class>` when the pack has one, and
    `Agent: <tool>:<model>` unless your `Co-Authored-By:` line already names you (Claude Code, Cursor).
