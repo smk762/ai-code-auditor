@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -190,6 +191,6 @@ def test_pages_take_their_agent_instructions_from_the_api(page: str) -> None:
     from auditor import ui
 
     html = (ui.STATIC_DIR / page).read_text(encoding="utf-8")
-    assert "UI.handoff(" in html
+    assert re.search(r"UI\.handoff(Copy)?\(", html)  # handoffCopy fetches through UI.handoff too
     for own in ("/audit/validate_patch", "/brief", '"status":"claimed"', "X-API-Token"):
         assert own not in html, f"{page} builds its own agent instructions ({own}); fetch them with UI.handoff"
