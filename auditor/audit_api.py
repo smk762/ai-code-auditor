@@ -43,6 +43,7 @@ GET  /audit/runs/{run_id}/summary.json  Run summary with findings delta vs the p
 GET  /audit/findings.json             Filtered findings + severity × repo matrix for a run
 POST /audit/packs/gc                 Close stale finding packs as obsolete (auth; dry run unless ?dry_run=0)
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
+GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
 GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
@@ -99,7 +100,7 @@ from sqlalchemy import delete, select, update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import mcp_server
+from auditor import action_log, mcp_server
 from auditor.agent_pack import CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
@@ -153,6 +154,44 @@ async def _time_requests(request: Request, call_next):
     return response
 
 
+def _route_template(request: Request) -> str:
+    """The route's template, never the raw path (which carries whatever the caller put in it). Plain
+    Starlette routes such as /mcp don't set ``scope["route"]``, so they are matched here."""
+    if path := getattr(request.scope.get("route"), "path", None):
+        return path
+    from starlette.routing import Match
+
+    for r in request.app.routes:
+        if r.matches(request.scope)[0] == Match.FULL and getattr(r, "path", None):
+            return r.path
+    return "(unmatched)"
+
+
+# ── action log (#269) ────────────────────────────────────────────────────────
+# One append-only line per write request, refused ones included (auditor/action_log.py). Added after the
+# timer, so it is the outer middleware and sees every status, a crash's 500 too.
+@app.middleware("http")
+async def _log_actions(request: Request, call_next):
+    if request.method in action_log.READ_METHODS:
+        return await call_next(request)
+    rid, token = action_log.new_request()
+    started = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["X-Request-Id"] = rid
+        return response
+    finally:
+        cur = action_log.current() or {}
+        action_log.end_request(token)
+        action_log.append(action_log.entry(
+            method=request.method, route=_route_template(request),
+            path_params=dict(request.path_params or {}), caller=cur.get("caller", ""),
+            client_host=request.client.host if request.client else None, status=status,
+            ms=(time.perf_counter() - started) * 1000, rid=rid), _output_dir())
+
+
 def slow_requests() -> dict[str, dict[str, Any]]:
     """Requests over the threshold since the server started, per ``METHOD /route``."""
     with _slow_lock:
@@ -178,15 +217,18 @@ def _require_mutating_auth(
     cfg = load_ecosystem_config()
     api_token = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
     if not cfg.auth_mode and not api_token:
+        action_log.set_caller("open")
         return
 
     if api_token and _secret_equal((x_api_token or "").strip(), api_token):
+        action_log.set_caller("token")
         return
 
     if cfg.auth_mode:
         expected_env = cfg.auth_code_env or "AI_AUDIT_AUTH_CODE"
         expected = os.getenv(expected_env, "")
         if expected and _secret_equal(x_auth_code or "", expected):
+            action_log.set_caller("auth_code")
             return
 
     bearer = (authorization or "").strip()
@@ -197,6 +239,7 @@ def _require_mutating_auth(
                 from auditor.auth import enforce_role
 
                 enforce_role(token, "admin", "api:mutating")
+                action_log.set_caller("jwt")
                 return
             except PermissionError as exc:
                 raise HTTPException(status_code=401, detail="Invalid or unauthorized JWT") from exc
@@ -1462,6 +1505,12 @@ def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
         raise HTTPException(status_code=404, detail=f"{body.pack_id} is not in the labelling queue") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+
+
+@app.get("/audit/actions.json")
+def get_actions_json(days: int = 14) -> JSONResponse:
+    """Write requests and refusals per route per day from the append-only action log (#269). Read-only."""
+    return JSONResponse(action_log.summary(_output_dir(), days=max(1, min(days, 90))))
 
 
 @app.get("/audit/repro-labels.json")

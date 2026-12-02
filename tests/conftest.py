@@ -51,6 +51,12 @@ def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolated_action_log(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never append test requests to the real API action log (#269)."""
+    monkeypatch.setenv("AI_AUDIT_ACTION_LOG", str(tmp_path_factory.mktemp("actions") / "api_actions.jsonl"))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_spend_ledger(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Never read or write the real spend ledger under index/."""
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path_factory.mktemp("spend") / "spend.db"))

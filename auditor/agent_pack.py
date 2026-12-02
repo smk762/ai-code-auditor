@@ -28,7 +28,7 @@ try:  # libyaml's C loader parses packs several times faster than the pure-Pytho
 except ImportError:  # pragma: no cover — PyYAML built without libyaml
     from yaml import SafeLoader as _YamlLoader
 
-from auditor import rule_fixes, workaround
+from auditor import action_log, rule_fixes, workaround
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
 from auditor.finding_match import reworded_score
@@ -151,10 +151,10 @@ class AgentCodingPack:
         self.status = status
         self.status_note = note
         self.status_updated_at = now
-        self.status_history = [
-            *self.status_history,
-            {"status": status, "note": note, "at": now},
-        ][-_STATUS_HISTORY_MAX:]
+        entry = {"status": status, "note": note, "at": now}
+        if rid := action_log.request_id():  # the API write that made this change (#269)
+            entry["request"] = rid
+        self.status_history = [*self.status_history, entry][-_STATUS_HISTORY_MAX:]
 
     def layer(self) -> str:
         """world_model = compressed topology/memory; specialist = actionable coding work."""
@@ -1023,6 +1023,8 @@ def record_validation_attempt(output_dir: str | Path, pack_id: str, attempt: dic
     History for the next agent, never a lifecycle change: status, status history and evidence are left
     exactly as they were. Returns False when the pack doesn't exist."""
     rec = {k: v for k, v in attempt.items() if v not in (None, "", [], {})}
+    if rid := action_log.request_id():  # the validate_patch request this attempt came from (#269)
+        rec.setdefault("request", rid)
     if isinstance(rec.get("reason"), str):
         rec["reason"] = _one_line(rec["reason"])[:_ATTEMPT_TEXT]
     if rec.get("failures"):
