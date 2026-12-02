@@ -139,7 +139,9 @@ it adds no rules of its own. `mcp<2` because the pinned semgrep requires `mcp==1
 
 **Auth.** Read-only pages and JSON need no auth. Every action goes through `_require_mutating_auth`: on this host,
 `AI_AUDIT_API_TOKEN` as `X-API-Token`. The same value is in agent-composer's `.env` and in the `env` block of
-`~/.claude/settings.json`, so coding agents in any repo have it.
+`~/.claude/settings.json`, so coding agents in any repo have it. The generated `AGENTS.md` block tells agents to read
+`AI_AUDIT_PUBLIC_BASE_URL` the same way, or from the Argus suite file, never from their repo's `.env` (#277); the
+awareness install says where they will find it, and warns when nowhere.
 
 **Findings and runs.** Only repo audits store findings rows; ecosystem runs store none, so they never count as scans
 (trust metrics, GC, the findings trend). A nightly run records the files it couldn't review per repo (`extra.unreviewed_files`), and a `Scan` doesn't `cover` them, so a budget-capped night is a blind spot rather than a night of fixes. Findings match on repo, file, type and title, never line, and LLM rewordings in

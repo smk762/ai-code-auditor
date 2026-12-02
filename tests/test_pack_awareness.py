@@ -153,3 +153,68 @@ def test_this_repos_own_agents_md_is_never_touched(tmp_path):
     repo_root = Path(pa.__file__).resolve().parents[1]
     res = pa.install_into_repo("ai-code-auditor", repo_root, dry_run=True, guard_hook=False)
     assert "AGENTS.md: skipped (source of the flow)" in res.actions
+
+
+def test_the_block_reads_the_api_base_from_the_environment_or_suite_file_never_the_repos_env():
+    """#277: the block sent agents to each repo's .env, so ~19 repos kept a variable no service reads."""
+    text = pa.render_agents_section("argus-x", pa.DEFAULT_API_BASE)
+    assert "~/.claude/settings.json" in text and "~/.config/argus/suite.env" in text
+    assert "python -m argus_cortex.settings" in text
+    assert "local `.env`" not in text and "read it there" not in text
+    assert "It is not kept in this repo's `.env`" in text
+
+
+def _home(tmp_path, settings_env=None):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    if settings_env is not None:
+        (home / ".claude" / "settings.json").write_text(json.dumps({"env": settings_env}), encoding="utf-8")
+    return home
+
+
+def test_base_url_source_names_where_agents_find_it_and_never_a_value(tmp_path):
+    secret = "http://10.9.8.7:8765"
+    home = _home(tmp_path, {"AI_AUDIT_API_TOKEN": "t"})
+    assert pa.base_url_source({"AI_AUDIT_PUBLIC_BASE_URL": secret}, home) == "environment"
+    assert pa.base_url_source({}, _home(tmp_path / "b", {"AI_AUDIT_PUBLIC_BASE_URL": secret})).startswith(
+        "Claude Code settings (")
+    suite = home / ".config" / "argus" / "suite.env"
+    suite.parent.mkdir(parents=True)
+    suite.write_text(f"# suite\nexport AI_AUDIT_PUBLIC_BASE_URL='{secret}'\n", encoding="utf-8")
+    found = pa.base_url_source({}, home)
+    assert found == f"suite file ({suite})" and secret not in found
+    xdg = tmp_path / "xdg"
+    (xdg / "argus").mkdir(parents=True)
+    (xdg / "argus" / "suite.env").write_text(f"AI_AUDIT_PUBLIC_BASE_URL={secret}\n", encoding="utf-8")
+    assert pa.base_url_source({"XDG_CONFIG_HOME": str(xdg)}, home) == f"suite file ({xdg / 'argus' / 'suite.env'})"
+
+
+def test_base_url_set_nowhere_is_reported_as_nowhere(tmp_path):
+    home = _home(tmp_path, {"AI_AUDIT_PUBLIC_BASE_URL": "  "})  # blank is unset, as cortex reads it
+    assert pa.base_url_source({"AI_AUDIT_PUBLIC_BASE_URL": ""}, home) == ""
+    suite = home / ".config" / "argus" / "suite.env"
+    suite.parent.mkdir(parents=True)
+    suite.write_text("AI_AUDIT_PUBLIC_BASE_URL=\nOTHER=x\n", encoding="utf-8")
+    assert pa.base_url_source({}, home) == ""
+    suite.write_text("AI_AUDIT_PUBLIC_BASE_URL=http://h:8765\n", encoding="utf-8")
+    assert pa.base_url_source({"ARGUS_ENV_FILE": "off"}, home) == ""  # the suite file switched off
+    named = tmp_path / "named.env"
+    named.write_text("OTHER=x\n", encoding="utf-8")
+    # cortex reads only the first file that exists, so one named file without it hides the default one
+    assert pa.base_url_source({"ARGUS_ENV_FILE": str(named)}, home) == ""
+
+
+def test_the_installer_says_where_agents_find_the_base_or_warns(tmp_path, monkeypatch, capsys):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "install_script", Path(pa.__file__).resolve().parents[1] / "scripts" / "install_agent_pack_awareness.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    assert script.base_url_note("environment") == "AI_AUDIT_PUBLIC_BASE_URL for agents: environment"
+    note = script.base_url_note("")
+    assert note.startswith("note:") and "before dropping it" in note
+    monkeypatch.setattr(script, "install_all", lambda **kw: [])
+    monkeypatch.setattr(script, "base_url_source", lambda: "")
+    assert script.main(["--dry-run"]) == 0
+    assert "agents following these instructions will ask for it" in capsys.readouterr().out

@@ -6,7 +6,7 @@ Do **not** wait for a pasted brief.
 
 ### Quick start: mission bundle (one call)
 
-`$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`http://<AUDIT_HOST>:8765`). The real host/IP is in the local `.env` (see `.env.example`); check it there.
+`$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`http://<AUDIT_HOST>:8765`). Read it from your environment (for Claude Code, the `env` block of `~/.claude/settings.json`, beside `AI_AUDIT_API_TOKEN`) or the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings` shows which file is in use, never a value). Other repos don't keep it in their `.env`; only this repo's own `.env` does, for running the API.
 
 ```bash
 ai-audit packs --bundle --repo argus-cortex            # markdown briefs
@@ -67,7 +67,7 @@ connect a client.
    duplicate run.
 
 ```bash
-B=$AI_AUDIT_PUBLIC_BASE_URL   # real value in local .env
+B=$AI_AUDIT_PUBLIC_BASE_URL   # from your environment or the suite file
 curl -s "$B/audit/packs/bundle?repo=argus-cortex&token_budget=2500"                      # 1
 curl -X POST "$B/audit/packs/<id>/status" -H 'Content-Type: application/json' \
   -H "X-API-Token: $AI_AUDIT_API_TOKEN" -d '{"status":"claimed","note":"agent X"}'       # 2

@@ -18,7 +18,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor.pack_awareness import DEFAULT_API_BASE, install_all  # noqa: E402
+from auditor.pack_awareness import (  # noqa: E402
+    BASE_URL_VAR,
+    DEFAULT_API_BASE,
+    base_url_source,
+    install_all,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default="", metavar="NAME", help="Install into a single ecosystem repo")
     ap.add_argument("--config", default=None, help="Ecosystem config path (default: config/ecosystem.yaml)")
     ap.add_argument("--api-base", default="", metavar="URL",
-                    help=f"Audit API base written into the files (default: literal {DEFAULT_API_BASE}, resolved by agents from their local .env)")
+                    help=f"Audit API base written into the files (default: literal {DEFAULT_API_BASE}, which agents read from their environment or the Argus suite file)")
     ap.add_argument("--force", action="store_true",
                     help="Overwrite an existing user-authored agent-coding-packs.mdc (no marker)")
     ap.add_argument("--path", action="append", default=[], metavar="DIR",
@@ -62,7 +67,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    {a}")
     mode = "dry-run" if args.dry_run else "installed"
     print(f"\n{mode}: {len(results)} repo(s) considered, {changed} with changes")
+    if not args.api_base:
+        print(base_url_note(base_url_source()))
     return 0
+
+
+def base_url_note(source: str) -> str:
+    """Where agents on this host will read the API base, or what to do when they can't (#277). Names only."""
+    if source:
+        return f"{BASE_URL_VAR} for agents: {source}"
+    return (f"note: {BASE_URL_VAR} is set neither in the environment, nor in the env block of "
+            f"~/.claude/settings.json, nor in an Argus suite file, so agents following these instructions will "
+            f"ask for it. Set it in one of those (python -m argus_cortex.settings --init creates "
+            f"~/.config/argus/suite.env) before dropping it from repos' .env files.")
 
 
 if __name__ == "__main__":
