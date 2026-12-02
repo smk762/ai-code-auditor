@@ -21,7 +21,7 @@
   <section class="grid" id="gates-card" hidden>
     <div class="card span-12">
       <h2>Reliability gates</h2>
-      <p class="hint">What "provably reliable" means for epic #64, as code (<span class="mono">ai-audit eval trust</span>). A gate below its minimum sample needs data rather than passing. A component not built yet is listed but never counts. The epic is done when every gate has passed two weeks running and the metrics above haven't got worse over four weekly snapshots.</p>
+      <p class="hint">What "provably reliable" means for epic #64, as code (<span class="mono">ai-audit eval trust</span>). A gate below its minimum sample needs data rather than passing. A component not built yet is listed but never counts. Under each value, the range the true rate lies in given the sample (exact bounds, each one-sided at 95%); a gate still passes on its value. The epic is done when every gate has passed two weeks running and the metrics above haven't got worse over four weekly snapshots.</p>
       <div class="exit" id="exit"></div>
       <div class="table-wrap"><table id="gates"><thead><tr><th>Gate</th><th>Status</th><th class="num">Value</th><th class="num">Needs</th><th class="num">Sample</th><th>Component</th></tr></thead><tbody></tbody></table></div>
     </div>
@@ -310,10 +310,13 @@ function renderGates(ev) {
     `<span>Metrics not worse over 4 weeks: ${yes(m4.met)}${m4.note ? ` <span class="muted">(${esc(m4.note)})</span>` : ""}</span>` +
     `<span>Epic done: ${yes(ev.exit.met)}</span> <span class="muted">evaluated ${UI.ago(ev.at)}</span>`;
   const fmt = (g) => g.value == null ? "—" : g.threshold <= 1 ? pct(g.value) : String(g.value);
+  // #271: exact bounds on the true rate, each one-sided at 95%. Shown only; a gate passes on its value.
+  const bounds = (g) => g.interval && g.threshold <= 1
+    ? `<div class="muted" title="Exact (Clopper-Pearson) bounds, each one-sided at 95%">${pct(g.interval[0])}–${pct(g.interval[1])}</div>` : "";
   document.querySelector("#gates tbody").innerHTML = ev.gates.map((g) => `<tr>
-    <td>${esc(g.description)}<div class="muted mono">${esc(g.id)}</div>${g.note ? `<div class="muted">${esc(g.note)}</div>` : ""}</td>
+    <td>${esc(g.description)}<div class="muted mono">${esc(g.id)}</div>${g.note ? `<div class="muted">${esc(g.note)}</div>` : ""}${g.bound_note ? `<div class="muted">${esc(g.bound_note)}</div>` : ""}</td>
     <td><span class="gate ${esc(g.status)}">${esc(label[g.status] || g.status)}</span>${g.informational ? ` <span class="muted">info only</span>` : ""}</td>
-    <td class="num">${fmt(g)}</td><td class="num">${esc(g.op)} ${g.threshold <= 1 ? pct(g.threshold) : esc(g.threshold)}</td>
+    <td class="num">${fmt(g)}${bounds(g)}</td><td class="num">${esc(g.op)} ${g.threshold <= 1 ? pct(g.threshold) : esc(g.threshold)}</td>
     <td class="num">${int(g.n)}${g.status === "insufficient" ? ` <span class="muted">/ ${int(g.min_n)}</span>` : ""}</td>
     <td><a href="https://github.com/smk762/ai-code-auditor/issues/${int(g.issue)}">${esc(g.component)} #${int(g.issue)}</a></td></tr>`).join("");
 }

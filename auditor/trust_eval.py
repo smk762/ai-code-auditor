@@ -2,7 +2,8 @@
 
 Each gate names a component, a measured value, a threshold, and a minimum sample. Below the
 minimum the gate is ``insufficient``, not passed. A gate whose component hasn't been built yet
-is ``pending`` (none today). An *informational* gate (``INFORMATIONAL``) is measured and shown
+is ``pending`` (none today). Each sampled rate also carries exact bounds
+(``auditor/binomial.py``, #271), shown beside it; a gate still passes on its value. An *informational* gate (``INFORMATIONAL``) is measured and shown
 like any other but kept out of the exit criteria. ``evaluate()`` writes ``reports/trust_eval.json`` and appends a line to
 ``trust_eval_history.jsonl``. The exit criteria for epic #64 are computed from that history:
 
@@ -27,7 +28,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import binomial
+
 logger = logging.getLogger(__name__)
+
+BOUND_LIMIT = 0.05  # #271: the bad rate a perfect gate's bound is reported against
 
 REPORT_NAME = "trust_eval.json"
 HISTORY_NAME = "trust_eval_history.jsonl"
@@ -68,6 +73,15 @@ class Gate:
     status: str = "pending"  # pass | fail | insufficient | pending
     note: str = ""
     informational: bool = False  # measured and shown, kept out of the exit criteria
+    # value is k of n sampled events, so it has an interval. Not for a verdict (prompts.promotion) or a census
+    # that counts every member, such as every rule's fixtures, where there is no sampling to bound.
+    rate: bool = True
+    # #271: exact bounds on the true rate, each one-sided at 95% (auditor/binomial.py). Shown only: a gate still
+    # passes on its point value; judging one on its bound is a per-gate decision recorded with harness-change.
+    interval: list[float] | None = None
+    # For a gate whose target is perfect (<= 0% or >= 100%): how far the worse bound is from it, and the
+    # sample that would bring the bad rate's upper bound under 5% if every trial from here on were good.
+    bound_note: str = ""
 
     def judge(self, value: float | None, n: int, note: str = "") -> Gate:
         self.value, self.n, self.note = value, n, note
@@ -76,7 +90,26 @@ class Gate:
         else:
             ok = value <= self.threshold if self.op == "<=" else value >= self.threshold
             self.status = "pass" if ok else "fail"
+        self._bounds()
         return self
+
+    def _bounds(self) -> None:
+        self.interval, self.bound_note = None, ""
+        if not self.rate or self.value is None or self.n <= 0 or not 0.0 <= self.value <= 1.0:
+            return
+        k = round(self.value * self.n)
+        lo, hi = binomial.interval(k, self.n)
+        self.interval = [lo, hi]
+        perfect = ((self.op == "<=" and self.threshold == 0.0) or (self.op == ">=" and self.threshold == 1.0))
+        if not perfect:
+            return
+        bad = k if self.op == "<=" else self.n - k
+        worst = hi if self.op == "<=" else 1.0 - lo
+        need = binomial.n_to_bound(bad, BOUND_LIMIT)
+        what, whats = ("failure", "failures") if self.op == "<=" else ("miss", "misses")
+        self.bound_note = (f"{bad} of {self.n}: the true {what} rate is below {worst:.1%} (95% one-sided); "
+                           + (f"n >= {need} with no more {whats} brings that under {BOUND_LIMIT:.0%}"
+                              if need else f"no sample brings it under {BOUND_LIMIT:.0%}"))
 
 
 def _since_bar(report: dict[str, Any]) -> tuple[int, int, int, str]:
@@ -171,7 +204,8 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     # ── #55 suite rules ──
     rf = rules_fixtures or {}
     gates.append(Gate("rules.fixtures", "suite rules", 55,
-                      "Every suite rule fires on its positive fixture and not its negative", ">=", 1.0, 5)
+                      "Every suite rule fires on its positive fixture and not its negative", ">=", 1.0, 5,
+                      rate=False)  # every rule, not a sample
                  .judge(rf.get("rate"), int(rf.get("n") or 0),
                         "" if rules_fixtures else "no suite-rules catalogue (argus-ci suite-rules/ on dev)"))
 
@@ -182,7 +216,7 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                                f"not firing: {', '.join(failing)}" if failing else "")
     gates.append(Gate("arch.contracts", "architecture contracts", 57,
                       "Every architecture rule fires once on its seeded violation and never on a clean graph",
-                      ">=", 1.0, 1)
+                      ">=", 1.0, 1, rate=False)  # every rule, not a sample
                  .judge(ac.get("rate"), int(ac.get("n") or 0), note))
 
     # ── #63 seeded recall of proven class guards ──
@@ -216,7 +250,7 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     verdict = {"pass": 1.0, "fail": 0.0}.get(str(pp.get("status")))
     gates.append(Gate("prompts.promotion", "scanner", 224,
                       "The newest candidate scan prompt gains more than it loses on the eval set, losing no "
-                      "MEDIUM+ issue the incumbent finds", ">=", 1.0, 20)
+                      "MEDIUM+ issue the incumbent finds", ">=", 1.0, 20, rate=False)
                  .judge(verdict, int(pp.get("medium_known") or 0) if verdict is not None else 0,
                         f"{pp.get('candidate')} against {pp.get('incumbent')} ({pp.get('eval')}): {pp.get('reason')}"
                         if pp else "no prompt gate run (scripts/model_eval.py --compare)"))

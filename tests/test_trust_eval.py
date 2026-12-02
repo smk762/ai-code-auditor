@@ -347,3 +347,76 @@ def test_arch_contracts_eval_reads_the_real_rules_and_reports_a_broken_file(tmp_
     assert rep["n"] == 0 and rep["rate"] is None and "gateway" in rep["error"]
     gate = by_id(build_gates(trust(), seeded(), arch_contracts=rep))["arch.contracts"]
     assert gate.status == "insufficient" and "gateway" in gate.note
+
+
+# ── #271: confidence bounds on gate rates ──
+
+def test_zero_of_n_is_bounded_by_the_rule_of_three():
+    from auditor import binomial
+
+    for n in (6, 20, 59, 300):
+        lo, hi = binomial.interval(0, n)
+        assert lo == 0.0
+        assert abs(hi - (1 - 0.05 ** (1 / n))) < 1e-9  # exact for 0 of n
+        assert hi < 3.0 / n  # the rule of three is the large-n limit, from above
+        assert n < 20 or hi > 2.7 / n  # and close to it once n is not tiny
+    assert binomial.interval(0, 300)[1] < 0.01  # 300 clean runs: about a 1% bound
+
+
+def test_known_clopper_pearson_bounds():
+    from auditor import binomial
+
+    # Reference values for the two-sided 95% exact interval (each side one-sided at 97.5%).
+    for k, n, lo, hi in ((5, 20, 0.0866, 0.4910), (1, 10, 0.0025, 0.4450), (0, 10, 0.0, 0.3085),
+                         (10, 10, 0.6915, 1.0), (50, 100, 0.3983, 0.6017)):
+        got = binomial.interval(k, n, conf=0.975)
+        assert abs(got[0] - lo) < 5e-4 and abs(got[1] - hi) < 5e-4, (k, n, got)
+
+
+def test_a_bound_holds_the_binomial_tail_it_claims():
+    from math import comb
+
+    from auditor import binomial
+
+    for k, n in ((3, 20), (0, 7), (40, 500), (499, 500)):
+        lo, hi = binomial.interval(k, n)
+        if k < n:  # P(X <= k | p = hi) is 5%
+            assert abs(sum(comb(n, i) * hi ** i * (1 - hi) ** (n - i) for i in range(k + 1)) - 0.05) < 1e-6
+        if k > 0:  # P(X >= k | p = lo) is 5%
+            assert abs(sum(comb(n, i) * lo ** i * (1 - lo) ** (n - i) for i in range(k, n + 1)) - 0.05) < 1e-6
+
+
+def test_the_sample_that_brings_a_perfect_gates_bound_under_five_percent():
+    from auditor import binomial
+
+    assert binomial.n_to_bound(0) == 59  # 1 - 0.05**(1/59) < 5% <= 1 - 0.05**(1/58)
+    for bad in (0, 1, 3):
+        n = binomial.n_to_bound(bad)
+        assert binomial.interval(bad, n)[1] < 0.05 <= binomial.interval(bad, n - 1)[1]
+
+
+def test_every_rate_gate_shows_its_interval_and_perfect_gates_their_bound():
+    gates = by_id(build_gates(trust(), seeded(), prompt_promotion={"status": "pass", "medium_known": 25}))
+    measured = [g for g in gates.values() if g.value is not None and g.n and g.rate]
+    assert measured
+    for g in measured:
+        lo, hi = g.interval
+        assert lo <= g.value <= hi
+    fp = gates["evidence.seeded_false_proof"]
+    assert fp.value == 0.0 and fp.interval[1] > 0.3  # 0 of a handful bounds little
+    assert "n >= 59 with no more failures" in fp.bound_note
+    assert gates["evidence.seeded_recall"].bound_note  # a >= 100% gate reports its miss bound
+    assert not gates["evidence.lint_only"].bound_note  # a 5% threshold isn't zero-tolerance
+    assert gates["prompts.promotion"].interval is None  # a verdict, not a rate
+
+
+def test_a_census_of_every_rule_has_no_interval():
+    g = by_id(build_gates(trust(), seeded(), rules_fixtures={"n": 6, "ok": 6, "rate": 1.0},
+                          arch_contracts={"n": 2, "fired": 2, "rate": 1.0, "rules": []}))
+    for gid in ("rules.fixtures", "arch.contracts"):
+        assert g[gid].status == "pass" and g[gid].interval is None and not g[gid].bound_note
+
+
+def test_bounds_never_change_a_gates_status():
+    g = trust_eval.Gate("x", "c", 1, "d", "<=", 0.0, 5).judge(0.0, 6)
+    assert g.status == "pass" and g.interval[1] > 0.05
