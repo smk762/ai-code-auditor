@@ -398,6 +398,19 @@ def _build_parser() -> argparse.ArgumentParser:
     hcl = hc_sub.add_parser("list", help="Every change with its latest verdict")
     hcl.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    at = sub.add_parser("agent-token", help="Per-agent API tokens (#270): add, revoke, list (the file keeps hashes only)")
+    at_sub = at.add_subparsers(dest="at_command", required=True)
+    ata = at_sub.add_parser("add", help="Make a token for one agent; it is printed once and never stored")
+    ata.add_argument("--agent", required=True, help="<tool>[:<model>], e.g. claude-code:claude-opus-5.5")
+    ata.add_argument("--scope", choices=["read", "work", "admin"], default="work",
+                     help="work: claim, status, feedback, validate_patch; admin: decisions and overrides too")
+    ata.add_argument("--expires-days", type=int, default=None, help="Refuse the token after this many days")
+    ata.add_argument("--note", default="", help="Why it exists")
+    atr = at_sub.add_parser("revoke", help="Refuse a token from the next request on")
+    atr.add_argument("--agent", default="", help="Revoke every live token of this agent")
+    atr.add_argument("--sha", default="", help="Revoke the token whose sha256 starts with this (from list)")
+    at_sub.add_parser("list", help="Every token: agent, scope, dates and a hash prefix")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -963,6 +976,26 @@ def _run_revalidate(args: argparse.Namespace) -> None:
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
+
+
+def _run_agent_token(args: argparse.Namespace) -> None:
+    from auditor import agent_tokens
+
+    try:
+        if args.at_command == "add":
+            token = agent_tokens.add(args.agent, args.scope, expires_days=args.expires_days, note=args.note)
+            print(token)
+            print(f"token for {args.agent} ({args.scope}) saved as a hash in {agent_tokens.path()}; this is the "
+                  "only time it is shown", file=sys.stderr)
+            return
+        if args.at_command == "revoke":
+            n = agent_tokens.revoke(agent=args.agent, sha_prefix=args.sha)
+            print(f"revoked {n} token(s)")
+            return
+    except ValueError as exc:
+        raise SystemExit(f"agent-token: {exc}") from exc
+    for row in agent_tokens.listing():
+        print("  ".join(f"{k}={v}" for k, v in row.items()))
 
 
 def _run_harness_change(args: argparse.Namespace) -> None:
@@ -1993,6 +2026,8 @@ def main() -> None:
         sys.exit(prompt_gate.main([args.eval_dir, *(x for w in args.waive for x in ("--waive", w))]))
     elif args.command == "harness-change":
         _run_harness_change(args)
+    elif args.command == "agent-token":
+        _run_agent_token(args)
     elif args.command == "pack-savings":
         _run_pack_savings(as_json=args.json, cached=args.cached, history=args.history)
     elif args.command == "test-env":

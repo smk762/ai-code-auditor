@@ -1,0 +1,112 @@
+"""Per-agent API tokens (#270): the server decides who an agent is and what it may do, and can cut one off."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import action_log, agent_tokens, audit_api
+from auditor.agent_pack import load_pack, rebuild_index, write_pack
+from tests.test_agent_pack import _mk_pack
+
+SHARED = "shared-" + "t" * 25
+
+
+@pytest.fixture
+def api(tmp_path: Path, monkeypatch) -> TestClient:
+    write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
+    rebuild_index(tmp_path)
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    return TestClient(audit_api.app, raise_server_exceptions=False)
+
+
+def _h(token: str) -> dict[str, str]:
+    return {"X-API-Token": token}
+
+
+def test_the_file_keeps_hashes_only_and_list_shows_none() -> None:
+    tok = agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
+    text = agent_tokens.path().read_text()
+    assert tok.startswith("aat_") and tok not in text and agent_tokens.digest(tok) in text
+    assert oct(agent_tokens.path().stat().st_mode & 0o777) == "0o600"
+    [row] = agent_tokens.listing()
+    assert row["agent"] == "claude-code:claude-opus-5.5" and len(row["sha256"]) == 12 and tok not in str(row)
+    with pytest.raises(ValueError):
+        agent_tokens.add("not an agent/id", "work")
+    with pytest.raises(ValueError):
+        agent_tokens.add("cursor", "root")
+
+
+def test_a_revoked_or_expired_token_is_refused_at_once(api: TestClient, tmp_path: Path) -> None:
+    tok = agent_tokens.add("cursor", "work")
+    assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "claimed"}).status_code == 200
+    assert agent_tokens.revoke(agent="cursor") == 1
+    r = api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "open"})
+    assert r.status_code == 401 and "revoked" in r.json()["detail"]
+
+    old = agent_tokens.add("codex", "work", expires_days=1, now=datetime.now(UTC) - timedelta(days=2))
+    r = api.post("/audit/packs/pack-a/status", headers=_h(old), json={"status": "open"})
+    assert r.status_code == 401 and "expired" in r.json()["detail"]
+    assert load_pack(tmp_path, "pack-a")["status"] == "claimed"
+
+
+def test_a_work_token_cant_decide_force_or_override(api: TestClient) -> None:
+    tok = agent_tokens.add("cursor", "work")
+    r = api.post("/audit/cycles/c1/decision", headers=_h(tok), json={"decision": "approve", "note": "x" * 30})
+    assert r.status_code == 403 and "scope 'work'" in r.json()["detail"]
+    for body in ({"status": "claimed", "force": True},
+                 {"status": "resolved", "override_reason": "fixed on dev by a person, see abc123"}):
+        r = api.post("/audit/packs/pack-a/status", headers=_h(tok), json=body)
+        assert r.status_code == 403, body
+    read = agent_tokens.add("reader", "read")
+    assert api.post("/audit/packs/pack-a/status", headers=_h(read), json={"status": "claimed"}).status_code == 403
+    admin = agent_tokens.add("person", "admin")
+    r = api.post("/audit/packs/pack-a/status", headers=_h(admin), json={"status": "claimed", "force": True})
+    assert r.status_code == 200
+
+
+def test_changes_record_the_tokens_agent_never_the_requests(api: TestClient, tmp_path: Path) -> None:
+    tok = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+    assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "claimed"}).status_code == 200
+    assert load_pack(tmp_path, "pack-a")["status_history"][-1]["agent"] == "claude-code:claude-opus-5.5"
+    r = api.post("/audit/packs/pack-a/feedback", headers=_h(tok),
+                 json={"category": "blocked_by_env", "message": "no database in the sandbox", "agent": "spoofed:x"})
+    assert r.status_code == 200
+    fb = str(load_pack(tmp_path, "pack-a").get("feedback") or "") + str(r.json())
+    assert "spoofed" not in fb
+    assert action_log.read()[-1]["caller"] == "agent:claude-code:claude-opus-5.5"
+
+
+def test_the_attempt_takes_the_tokens_agent() -> None:
+    """validate_patch's attempt record reads action_log.agent() before the request's own claim."""
+    import inspect
+
+    src = inspect.getsource(audit_api._record_attempts)
+    assert '"agent": action_log.agent() or request.agent' in src
+
+
+def test_the_shared_token_stays_admin_and_an_unknown_token_is_refused(api: TestClient) -> None:
+    agent_tokens.add("cursor", "work")
+    r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "claimed", "force": True})
+    assert r.status_code == 200
+    assert api.post("/audit/packs/pack-a/status", headers=_h("aat_unknown"), json={"status": "open"}).status_code == 401
+
+
+def test_agent_tokens_alone_turn_auth_on(tmp_path: Path, monkeypatch) -> None:
+    write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+    c = TestClient(audit_api.app)
+    assert c.post("/audit/packs/pack-a/status", json={"status": "claimed"}).status_code == 200  # no auth configured
+    agent_tokens.add("cursor", "work")
+    assert c.post("/audit/packs/pack-a/status", json={"status": "open"}).status_code == 401
+
+
+def test_an_unreadable_token_file_opens_nothing(api: TestClient) -> None:
+    agent_tokens.path().parent.mkdir(parents=True, exist_ok=True)
+    agent_tokens.path().write_text("tokens: [unclosed")
+    r = api.post("/audit/packs/pack-a/status", headers=_h("aat_anything"), json={"status": "claimed"})
+    assert r.status_code == 401

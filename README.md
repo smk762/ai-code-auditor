@@ -280,6 +280,10 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit harness-change add` | Record a change to a prompt, guard, seed, evidence rule or autonomy setting |
 | `ai-audit harness-change observe` | Record the metric's value now (a gate metric is read from the gate) |
 | `ai-audit harness-change list` | Every change with its latest verdict |
+| `ai-audit agent-token` | Per-agent API tokens (#270): add, revoke, list (the file keeps hashes only) |
+| `ai-audit agent-token add` | Make a token for one agent; it is printed once and never stored |
+| `ai-audit agent-token revoke` | Refuse a token from the next request on |
+| `ai-audit agent-token list` | Every token: agent, scope, dates and a hash prefix |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit guard-check` | Write-time guard rules on one file (the Claude Code PostToolUse hook; advice, never evidence) |

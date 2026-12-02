@@ -56,10 +56,22 @@ def request_id() -> str:
     return cur["id"] if cur else ""
 
 
-def set_caller(caller: str) -> None:
+def set_caller(caller: str, *, agent: str = "", scope: str = "") -> None:
+    """How the request authenticated; for a per-agent token (#270) also the agent and its scope."""
     cur = _request.get()
     if cur is not None:
-        cur["caller"] = caller
+        cur.update(caller=caller, agent=agent, scope=scope)
+
+
+def agent() -> str:
+    """The agent the server resolved from the request's token (#270), or "": never the request's own claim."""
+    cur = _request.get()
+    return (cur or {}).get("agent", "")
+
+
+def scope() -> str:
+    cur = _request.get()
+    return (cur or {}).get("scope", "")
 
 
 def address_class(host: str | None) -> str:

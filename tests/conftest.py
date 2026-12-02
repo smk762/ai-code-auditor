@@ -54,6 +54,8 @@ def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 def _isolated_action_log(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Never append test requests to the real API action log (#269)."""
     monkeypatch.setenv("AI_AUDIT_ACTION_LOG", str(tmp_path_factory.mktemp("actions") / "api_actions.jsonl"))
+    # nor read the host's per-agent tokens (#270): any token there would turn on auth for every write route
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path_factory.mktemp("agents") / "tokens.yaml"))
 
 
 @pytest.fixture(autouse=True)

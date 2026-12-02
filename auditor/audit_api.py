@@ -204,9 +204,23 @@ def _secret_equal(given: str, expected: str) -> bool:
 
 
 def _require_mutating_auth(
+    request: Request,
     authorization: str | None = Header(default=None),
     x_auth_code: str | None = Header(default=None, alias="X-Auth-Code"),
     x_api_token: str | None = Header(default=None, alias="X-API-Token"),
+) -> None:
+    """The write routes' dependency: ``_check_mutating_auth`` for this request's method and route."""
+    _check_mutating_auth(authorization, x_auth_code, x_api_token,
+                         method=request.method, route=_route_template(request))
+
+
+def _check_mutating_auth(
+    authorization: str | None = None,
+    x_auth_code: str | None = None,
+    x_api_token: str | None = None,
+    *,
+    method: str = "",
+    route: str = "",
 ) -> None:
     """Gate write endpoints (git mutate, validate_patch, run, ingest, cancel).
 
@@ -214,14 +228,28 @@ def _require_mutating_auth(
     is set. Accepts Bearer JWT (admin), ``X-Auth-Code``, or ``X-API-Token``.
     When neither mode is configured (local/dev), requests are allowed.
     """
+    from auditor import agent_tokens
+
     cfg = load_ecosystem_config()
     api_token = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-    if not cfg.auth_mode and not api_token:
+    if not cfg.auth_mode and not api_token and not agent_tokens.configured():
         action_log.set_caller("open")
         return
 
     if api_token and _secret_equal((x_api_token or "").strip(), api_token):
-        action_log.set_caller("token")
+        action_log.set_caller("token")  # the shared token: admin until it is retired (#270)
+        return
+
+    # A per-agent token (#270): the server decides who the agent is and what it may call.
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None:
+        action_log.set_caller(f"agent:{grant.agent}", agent=grant.agent, scope=grant.scope)
+        if not agent_tokens.allows(grant, method, route):
+            raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}, "
+                                                        f"which doesn't allow {method} {route}")
         return
 
     if cfg.auth_mode:
@@ -1737,10 +1765,11 @@ async def github_merge_webhook(
             raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
     else:
         # No dedicated webhook secret — require mutating auth headers if configured.
-        _require_mutating_auth(
+        _check_mutating_auth(
             authorization=request.headers.get("authorization"),
             x_auth_code=request.headers.get("x-auth-code"),
             x_api_token=request.headers.get("x-api-token"),
+            method=request.method, route=_route_template(request),
         )
 
     if not merge_hook_enabled():
@@ -2138,7 +2167,8 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
             record_validation_attempt(_output_dir(), pid, {
                 "at": at,
                 "outcome": outcome,
-                "agent": request.agent or UNKNOWN_AGENT,
+                # the token's agent when it has one (#270), else what the request says (#231)
+                "agent": action_log.agent() or request.agent or UNKNOWN_AGENT,
                 "tool": response.get("tool") or "",
                 "base_sha": str(response.get("base_sha") or "")[:12],
                 "evidence": res.get("evidence", {}).get("kind") if isinstance(res.get("evidence"), dict) else "",
@@ -2989,6 +3019,9 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     )
     from conductor.publish import public_base_url
 
+    if action_log.scope() == "work" and (request.force or request.override_reason):
+        raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
+                                                    "override_reason; ask a person (admin)")
     expect = request.expect_status
     if expect is None and request.status == "claimed" and not request.force:
         expect = CLAIMABLE_STATUSES
@@ -3039,7 +3072,7 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
-                                     message=request.message, agent=request.agent)
+                                     message=request.message, agent=action_log.agent() or request.agent)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})

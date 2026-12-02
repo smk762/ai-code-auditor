@@ -154,6 +154,8 @@ class AgentCodingPack:
         entry = {"status": status, "note": note, "at": now}
         if rid := action_log.request_id():  # the API write that made this change (#269)
             entry["request"] = rid
+        if who := action_log.agent():  # the agent its token names (#270), never a self-reported one
+            entry["agent"] = who
         self.status_history = [*self.status_history, entry][-_STATUS_HISTORY_MAX:]
 
     def layer(self) -> str:

@@ -25,12 +25,17 @@ x-auditor-base: &auditor-base
     # below to the same host path). Writable for /ui/outcome-labels; a directory, because a bind-mounted
     # file can't be replaced by the atomic rename every writer uses.
     - ${HOME}/.config/ai-code-auditor/eval:${HOME}/.config/ai-code-auditor/eval
+    # Per-agent API token hashes (#270), written only by `ai-audit agent-token` on the host; read-only here.
+    # A directory, so the CLI's atomic rename shows up in the container. Create it first
+    # (`ai-audit agent-token list` does), or docker makes it owned by root.
+    - ${HOME}/.config/ai-code-auditor/agents:${HOME}/.config/ai-code-auditor/agents:ro
   environment:
     # Match the host clock so ledger/dashboard hours line up with the systemd timers.
     - TZ=${TZ:-Australia/Perth}
     # "~" in config/*.yaml means the host's home (mounted above); HOME is "/" in here.
     - AI_AUDIT_HOST_HOME=${HOME}
     - AI_AUDIT_EVAL_DIR=${HOME}/.config/ai-code-auditor/eval
+    - AI_AUDIT_AGENT_TOKENS=${HOME}/.config/ai-code-auditor/agents/tokens.yaml
     - DATABASE_URL=${DATABASE_URL}
     - DB_POOL_SIZE=${DB_POOL_SIZE}
     - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}
