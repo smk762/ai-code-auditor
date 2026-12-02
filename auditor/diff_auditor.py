@@ -7,7 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from auditor import repo_resolver
+from auditor import repo_resolver, vendored
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit, DiffAuditResult, FileDiff, Finding, ImpactResult
@@ -15,6 +15,7 @@ from auditor.diff_parser import changed_files as diff_changed_files, hunk_new_ra
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.impact_analyzer import analyze_impact
 from auditor.llm_client import LLMClient
+from auditor.repo_scanner import IGNORE_DIRS
 from auditor.static_tools import run_static_checks_on_files
 
 logger = logging.getLogger(__name__)
@@ -146,6 +147,10 @@ def run_diff_audit(
     file_diffs = parse_diff(diff_text)
     # Paths come from the caller's diff text: never read anything outside the repo.
     changed = _contained_paths(repo_path, diff_changed_files(file_diffs))
+    # A vendored copy is fixed at its source, which is audited on its own (#303).
+    vend = vendored.for_checkout(repo_path, IGNORE_DIRS)
+    read = vendored.disk_reader(repo_path)
+    changed = [p for p in changed if not vend.why(str(p), read)]
 
     if not changed:
         return DiffAuditResult(
@@ -161,7 +166,8 @@ def run_diff_audit(
 
     # 2. Impact analysis — which other files import from the changed files?
     impact = analyze_impact(repo_path, changed)
-    all_paths = sorted(impact.directly_changed | impact.transitively_affected)
+    all_paths = sorted(p for p in impact.directly_changed | impact.transitively_affected
+                       if not vend.why(str(p), read))
 
     # 3. Extract CodeUnits from every affected file
     all_units: list[CodeUnit] = []

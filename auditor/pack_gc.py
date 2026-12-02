@@ -33,6 +33,9 @@ Rule                    Closes an open finding pack when
 ``not_rescanned``       (Nightly packs.) The last ``misses`` consecutive nightly scans of its repo
                         since it was last seen (``detected_at`` refreshes on every re-emit) don't
                         report it. The reason says whether the file changed in between.
+``vendored``            Its file is a vendored copy (#303, ``auditor/vendored.py``): pinned by a manifest
+                        and unedited, or under ``vendor/`` or ``third_party/``. The scanner no longer
+                        reads it; the finding belongs to the source repo. Wontfix packs stay.
 ``code_changed``        (Scan kinds.) The cited lines (the pack's line ±2, from its snippet) no longer
                         appear anywhere in the file at ``origin/dev``, so a move isn't a change. And,
                         for a file the nightly scanner covers, no nightly scan since the pack was last
@@ -62,6 +65,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import vendored
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths
 from auditor.trust_metrics import PackView, Scan, _same_issue, load_packs, load_scans
@@ -153,6 +157,28 @@ class Mirror:
             r = self._git("show", f"{self.ref}:{path}")
             self._text[path] = r.stdout.splitlines() if r.returncode == 0 else None
         return self._text[path]
+
+    def blob(self, path: str) -> bytes | None:
+        """The file's bytes at the ref, or None when it can't be read."""
+        if not self.ok:
+            return None
+        try:
+            r = subprocess.run(["git", "cat-file", "blob", f"{self.ref}:{path}"], cwd=self.path,
+                               capture_output=True, timeout=60, check=False)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            logger.warning("pack gc: git cat-file failed in %s: %s", self.path, exc)
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def vendored_why(self, path: str) -> str:
+        """Why *path* is a vendored copy on the ref (#303), or "" when it is the repo's own code or the
+        listing failed (unknown is never vendored)."""
+        if not self.ok:
+            return ""
+        if not hasattr(self, "_vendoring"):
+            files = self.files()
+            self._vendoring = None if files is None else vendored.load(vendored.manifests_in(files), self.blob)
+        return self._vendoring.why(path, self.blob) if self._vendoring is not None else ""
 
     def last_change(self, path: str) -> datetime | None:
         if not self.ok:
@@ -310,6 +336,9 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         return close("file_gone", f"{p.path} is not on {m.ref}")
     if p.kind in HUMAN_KINDS:
         return None
+    # The scanner no longer reads a vendored copy (#303): its finding belongs to the source repo.
+    if m is not None and p.path_anchored and (why := m.vendored_why(p.path)):
+        return close("vendored", f"{p.path} is {why}")
     seen = p.detected_at
     # A scan that couldn't review the pack's file says nothing about it (#blind-scans).
     seq = [s for s in seq if s.covers(p.path)]

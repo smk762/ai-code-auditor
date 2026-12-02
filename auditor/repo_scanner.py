@@ -90,7 +90,12 @@ def scan_repo(repo: RepoConfig) -> list[Path]:
         logger.warning("repo '%s': path not found, skipping (%s)", repo.name, root)
         return []
 
+    from auditor import vendored
+
     real_root = root.resolve()
+    vend = vendored.for_checkout(root, IGNORE_DIRS)
+    read = vendored.disk_reader(root)
+    skipped_vendored = 0
     results: list[Path] = []
     for path in root.rglob("*"):
         # Only components below the scan root count: a repo mirrored under e.g.
@@ -104,5 +109,11 @@ def scan_repo(repo: RepoConfig) -> list[Path]:
             # be read and sent to the audit backend.
             logger.warning("repo '%s': skipping symlink outside the repo: %s", repo.name, path)
             continue
+        # A vendored copy is fixed at its source, which is scanned on its own (#303).
+        if vend.why(path.relative_to(root).as_posix(), read):
+            skipped_vendored += 1
+            continue
         results.append(path)
+    if skipped_vendored:
+        logger.info("repo '%s': skipped %d vendored file(s)", repo.name, skipped_vendored)
     return results

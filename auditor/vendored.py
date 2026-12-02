@@ -1,0 +1,94 @@
+"""Vendored copies: code a repo carries from elsewhere, which it can't fix where it sits (#303).
+
+The suite's shared design layer is vendored from dragonhound-site into a dozen repos, each copy pinned by sha256
+in a ``.dh-shared.json`` manifest (``{"dest": "vendor/dh", "files": {"<name>": "<sha256>"}}``, ``dest`` relative to
+the manifest's directory) that the consumer's CI refuses to see edited. A finding on such a copy belongs to the
+source repo, which is scanned itself, so a pack on the copy is one more duplicate no agent can fix or prove
+(the vendoring code often doesn't even run in the consumer). Third-party code under a ``vendor/`` or
+``third_party/`` directory is the same: fixed upstream and re-vendored, never in place.
+
+A file is vendored when:
+
+- a manifest lists it and its bytes still hash to the pinned value. A copy that no longer matches has been
+  edited, so it is the repo's own code now and is scanned like any other (the skip never hides an edit);
+- or no manifest lists it and a directory on its path is named ``vendor`` or ``third_party``.
+
+Readers are callables from a repo-relative path to the file's bytes (None when it can't be read), so the same
+rule serves a checkout on disk (the scan, the diff audit) and a mirror's ``origin/dev`` (pack GC).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+logger = logging.getLogger(__name__)
+
+MANIFEST_NAMES = frozenset({".dh-shared.json"})
+VENDOR_DIRS = frozenset({"vendor", "third_party"})
+
+Reader = Callable[[str], "bytes | None"]
+
+
+@dataclass
+class Vendoring:
+    """What a repo's manifests pin: repo-relative path -> (sha256, manifest path)."""
+
+    pinned: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+    def why(self, rel: str, read: Reader) -> str:
+        """Why *rel* is a vendored copy, or "" when it is the repo's own code."""
+        rel = str(PurePosixPath(rel))
+        if rel in self.pinned:
+            want, manifest = self.pinned[rel]
+            data = read(rel)
+            if data is not None and hashlib.sha256(data).hexdigest() == want:
+                return f"a vendored copy pinned by {manifest}; fix it at its source and re-vendor"
+            return ""  # edited (or unreadable): the repo's own code, scanned as usual
+        if VENDOR_DIRS & set(PurePosixPath(rel).parts[:-1]):
+            return "vendored third-party code (a vendor/ or third_party/ directory); fix it upstream"
+        return ""
+
+
+def load(manifests: Iterable[str], read: Reader) -> Vendoring:
+    """Parse each manifest (repo-relative paths). One that can't be read or parsed pins nothing."""
+    v = Vendoring()
+    for m in manifests:
+        raw = read(m)
+        try:
+            j = json.loads(raw) if raw is not None else None
+            base = PurePosixPath(m).parent / str(j["dest"])
+            files = j["files"]
+            if not isinstance(files, dict):
+                raise TypeError("files is not a mapping")
+        except (ValueError, TypeError, KeyError) as exc:
+            logger.warning("vendored: ignoring manifest %s (%s)", m, exc)
+            continue
+        for name, sha in files.items():
+            if isinstance(sha, str):
+                v.pinned[str(base / name)] = (sha.lower(), m)
+    return v
+
+
+def manifests_in(paths: Iterable[str]) -> list[str]:
+    return sorted(p for p in paths if PurePosixPath(p).name in MANIFEST_NAMES)
+
+
+def disk_reader(root: Path) -> Reader:
+    def read(rel: str) -> bytes | None:
+        try:
+            return (root / rel).read_bytes()
+        except OSError:
+            return None
+    return read
+
+
+def for_checkout(root: Path, ignore_dirs: Iterable[str] = ()) -> Vendoring:
+    """The vendoring a checkout on disk declares."""
+    skip = set(ignore_dirs)
+    found = [str(p.relative_to(root)) for name in MANIFEST_NAMES for p in root.rglob(name)
+             if p.is_file() and not skip & set(p.relative_to(root).parts)]
+    return load(sorted(found), disk_reader(root))
