@@ -7,6 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from auditor import repo_resolver
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit, DiffAuditResult, FileDiff, Finding, ImpactResult
@@ -14,7 +15,6 @@ from auditor.diff_parser import changed_files as diff_changed_files, hunk_new_ra
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.impact_analyzer import analyze_impact
 from auditor.llm_client import LLMClient
-from auditor.repo_resolver import resolve_repo_path
 from auditor.static_tools import run_static_checks_on_files
 
 logger = logging.getLogger(__name__)
@@ -97,6 +97,28 @@ def get_diff_between_refs(repo_path: Path, before: str, after: str = "HEAD", *, 
     return result.stdout
 
 
+def blind_reason(result: DiffAuditResult, root: Path) -> str:
+    """Why *result* can't be read as an audit, or ``""`` when it can. *root* is the checkout its units are
+    named under (``path_root``, else the repo path).
+
+    Silence about code the model never saw is not a clean diff (a blind scan): a changed file with code to
+    review that went unreviewed, or nothing the change affects reviewed at all (no changed file had a unit,
+    an import line say, and every importer went unreviewed). Judged on the changed files first: their
+    importers are mostly cached reviews, which would make a change whose own code went unreviewed look
+    audited (#287, #289)."""
+    unreviewed = set(result.unreviewed_files)
+    unit_files = {u.file_path for u in result.units_analyzed}
+    changed = {str(Path(root) / p) for p in result.impact.directly_changed}
+    changed_with_units = changed & unit_files
+    blind = changed_with_units & unreviewed
+    if blind:
+        return (f"the model couldn't review {len(blind)} of the {len(changed_with_units)} "
+                f"changed file(s) with code to review")
+    if unit_files and not unit_files - unreviewed:
+        return f"the model reviewed none of the {len(unreviewed)} file(s) the change affects"
+    return ""
+
+
 def run_diff_audit(
     repo: RepoConfig,
     diff_text: str,
@@ -117,7 +139,8 @@ def run_diff_audit(
             the review cache key carry the file path, so naming units by the copy's temporary path
             would show the model that path and miss every cached review of the same code.
     """
-    repo_path = resolve_repo_path(repo)
+    # Looked up at call time, not bound at import: an import made while a test had it patched kept the patch.
+    repo_path = repo_resolver.resolve_repo_path(repo)
 
     # 1. Parse diff → changed files
     file_diffs = parse_diff(diff_text)

@@ -69,7 +69,7 @@ def test_diff_paths_outside_the_repo_are_never_read(monkeypatch, tmp_path):
             analyzed.append(unit.file_path)
             return []
 
-    monkeypatch.setattr(da, "resolve_repo_path", lambda repo: root)
+    monkeypatch.setattr(da.repo_resolver, "resolve_repo_path", lambda repo: root)
     monkeypatch.setattr(da, "analyze_impact", fake_impact)
     monkeypatch.setattr(da, "build_repo_briefing", lambda *a, **k: "")
     monkeypatch.setattr(da, "LLMClient", FakeLLM)
@@ -102,3 +102,12 @@ def test_non_utf8_diff_content_is_returned_not_raised(tmp_path):
     _git(root, "commit", "-qam", "latin1")
     for diff in (da.get_diff_from_branch(root, "dev"), da.get_diff_between_refs(root, "dev", "HEAD")):
         assert "latin-1" in diff and "�" in diff
+
+
+def test_the_repo_path_is_resolved_at_call_time() -> None:
+    """A `from repo_resolver import resolve_repo_path` bound whatever was there at first import. Imported while
+    a test had it patched, it kept the patch for the rest of the run and pointed later diff audits at a dead
+    tmp dir (found while fixing #289: test_audit_api_packs before test_merge_hook_batch5)."""
+    import auditor.diff_auditor as da
+
+    assert not hasattr(da, "resolve_repo_path")
