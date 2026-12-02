@@ -1,0 +1,12 @@
+# Projects whose tests genuinely need the network (#274, auditor/netns.py).
+#
+# validate_patch runs every pytest run and npm check of a patch in a network namespace with only its
+# own loopback: a patch's tests are code an agent wrote, and must not reach LAN services or the
+# internet. A project listed here runs its tests with network access instead, and the result says so.
+# List one only after measuring that its suite fails offline for a reason that can't be fixed in the
+# project (`ai-audit test-env` reports `needs_network_to_collect`). Every entry needs a reason (>= 20 chars).
+#
+#   - repo: argus-example          # the repo's name in config/ecosystem.yaml
+#     project: services/api        # path from the repo root; "." (or omitted) is the root project
+#     reason: "its tests call the vendor sandbox API, which has no local fake"
+allow: []

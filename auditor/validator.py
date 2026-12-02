@@ -22,7 +22,7 @@ from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
 from auditor.proc import child_env, run as proc_run
-from auditor import validate_cache
+from auditor import netns, validate_cache
 
 logger = logging.getLogger(__name__)
 
@@ -883,12 +883,21 @@ def _lint_files(tree: Path, files: list[str], timeout_s: int) -> ValidationResul
 
 def _run_project_tests(root: Path, python: Path, timeout_s: int,
                        only: list[str] | None = None) -> tuple[str, ValidationResult]:
-    """Run *root*'s tests. Returns ``(outcome, result)``: ``ran``, ``no_tests`` or ``env_gap``.
+    """Run *root*'s tests. Returns ``(outcome, result)``: ``ran``, ``no_tests``, ``env_gap`` or ``no_network``.
 
     ``env_gap``: collection failed on a missing module, so the env, not the patch, is the
     problem (a dependency the project doesn't declare, such as torch from a base image).
+    ``no_network``: the tests didn't run, because they couldn't be cut off from the network
+    (:mod:`auditor.netns`); ``skipped_reason`` says why. Never a pass or a failure.
     *only* limits the run to those test ids (a rerun of suspected flakes)."""
     import os
+
+    from auditor import netns
+
+    net = netns.plan_for(root)
+    if net.skip:
+        return "no_network", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[],
+                                              raw_output=net.skip, skipped_reason=net.skip)
 
     paths = [str(root / "src")] if (root / "src").is_dir() else []
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
@@ -899,16 +908,20 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
                                            raw_output=f"ImportError: cannot run tests: {validate_cache.ENV_GONE}")
     t0 = time.monotonic()
     try:
-        proc = proc_run([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",
-                         *(["--", *only] if only else [])],
-                              cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout_s)
+        proc = proc_run(net.wrap([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",
+                                  *(["--", *only] if only else [])]),
+                        cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
                                        errors=[f"tests timed out after {timeout_s}s"], raw_output="")
     except OSError as exc:  # the env's interpreter is gone or broken: an env problem, not the patch's
         return "env_gap", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[str(exc)],
                                            raw_output=f"ImportError: cannot run tests: {exc}")
+    if why := netns.setup_failed(proc.returncode, proc.stderr):
+        reason = f"network isolation failed, so the tests didn't run: {why}"
+        return "no_network", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[],
+                                              raw_output=reason, skipped_reason=reason)
     counts = pytest_counts(proc.stdout)
     # Counted, then dropped: a skip reason ("No module named …") must not read as an env gap or crowd out a failure.
     stdout = _SKIP_RE.sub("", proc.stdout)
@@ -920,6 +933,8 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
                            duration_ms=int((time.monotonic() - t0) * 1000),
                            errors=[] if proc.returncode == 0 else [error],
                            raw_output=out, tests=counts)
+    if net.isolate and proc.returncode not in (0, 5) and netns.NETWORK_FAILURE_RE.search(full):
+        res.skipped_reason = netns.NEEDS_NETWORK  # a failure still, unless the base fails the same way
     if proc.returncode == 5:  # pytest: no tests collected
         return "no_tests", res
     # only collection errors, at least one from a missing module, and no test ran at all. Judged on
@@ -1109,10 +1124,15 @@ def validate_patch_tree(
             if not lint.passed:
                 return lint
             duration += lint.duration_ms
-        py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes)
+        py_skips: list[str] = []
+        py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips)
         ran += py_ran
+        if py_skips:
+            skip_reasons.append("Python tests not run: " + "; ".join(py_skips))
         if py_ran:
             tools.append("pytest")
+        elif py_skips:  # lint alone never stands in for tests that couldn't be isolated
+            pass
         elif py:
             tools.append("lint_only")
         else:  # every changed .py was deleted: nothing to lint, and no tests ran either
@@ -1134,6 +1154,15 @@ def validate_patch_tree(
     tests = merge_counts([r.tests for _, r in ran if r.tool == "pytest"])
     base_failures = {lbl: lists for _, r in ran for lbl, lists in r.base_failures.items()}
     failed = [(lbl, r) for lbl, r in ran if not r.passed]
+    if failed and all(r.skipped_reason == netns.NEEDS_NETWORK for _, r in failed):
+        # every failure the patch is charged with reads as a test reaching for the network it doesn't have
+        # here: not judged either way (#274)
+        reason = "; ".join(f"{lbl}: {r.skipped_reason}" for lbl, r in failed)
+        return ValidationResult(
+            passed=False, tool="skipped", duration_ms=duration, errors=[e for _, r in failed for e in r.errors],
+            raw_output="\n".join([reason, *(f"== {lbl}\n{r.raw_output}" for lbl, r in failed)])[-_OUTPUT_LIMIT:],
+            skipped_reason=reason[:1000], tests=tests, base_failures=base_failures,
+        )
     if failed:
         return ValidationResult(
             passed=False, tool=tool, duration_ms=duration,
@@ -1169,9 +1198,11 @@ def validate_patch_tree(
 
 def _test_python_projects(
     tree: Path, py: list[str], cache: Path, base_tree: "Callable[[], Path | None] | None", timeout_s: int,
-    notes: list[str],
+    notes: list[str], skips: list[str],
 ) -> list[tuple[str, ValidationResult]]:
-    """Run the tests of each Python project *py* touches; returns (label, result) for those that ran."""
+    """Run the tests of each Python project *py* touches; returns (label, result) for those that ran.
+    A project whose tests couldn't be cut off from the network goes on *skips*, never on *notes*: lint
+    alone must not pass a patch whose tests were never run (#274)."""
     ran: list[tuple[str, ValidationResult]] = []
     for root in sorted({project_root(tree, f) for f in py}):
         label = str(root.relative_to(tree.resolve())) if root != tree.resolve() else "."
@@ -1182,7 +1213,7 @@ def _test_python_projects(
                 notes.append(f"{label}: no project (pyproject, setup.py, requirements or tests/) and no "
                              f"test_*.py beside {', '.join(mine)}; lint only")
                 continue
-            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes)
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips)
             continue
         python, err = ensure_test_venv(root, cache)
         if python is None:
@@ -1192,7 +1223,9 @@ def _test_python_projects(
         if stubbed:
             notes.append(f"{label}: wrote a stub for the build-generated {', '.join(stubbed)}")
         outcome, res = _run_project_tests(root, python, timeout_s)
-        if outcome == "no_tests":
+        if outcome == "no_network":
+            skips.append(f"{label}: {res.skipped_reason}")
+        elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected, lint only")
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
@@ -1201,12 +1234,14 @@ def _test_python_projects(
             ran.append((label, res))
         else:
             ran.append((label, res))
+        if outcome != "no_network" and (net_note := netns.plan_for(root).note):
+            notes.append(f"{label}: {net_note}")
     return ran
 
 
 def _test_loose(
     root: Path, tree: Path, groups: dict[str, list[str]], cache: Path,
-    base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str],
+    base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str], skips: list[str],
 ) -> list[tuple[str, ValidationResult]]:
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
     fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them."""
@@ -1218,7 +1253,9 @@ def _test_loose(
     for d, tests in groups.items():
         label = d if root == tree.resolve() else f"{_label(root, tree)}/{d}"
         outcome, res = _run_project_tests(root, python, timeout_s, only=tests)
-        if outcome == "no_tests":
+        if outcome == "no_network":
+            skips.append(f"{label}: {res.skipped_reason}")
+        elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected from {', '.join(tests)}, lint only")
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
@@ -1226,6 +1263,8 @@ def _test_loose(
             if not res.passed and base_tree is not None:
                 res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests)
             ran.append((label, res))
+    if ran and (net_note := netns.plan_for(root).note):
+        notes.append(f"{_label(root, tree)}: {net_note}")
     return ran
 
 
