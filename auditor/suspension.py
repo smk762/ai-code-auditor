@@ -1,0 +1,175 @@
+"""The autonomy kill switch (#273): suspend autonomous work, tell someone, resume only on green gates.
+
+A threshold breach demotes one autonomy scope a level (``auditor/autonomy.py``) and the lane budgets stop
+spend, but nothing stopped autonomous work across the board, nobody was told, and nothing had to pass before
+a scope rose again. A suspension covers a scope (repo, finding class, agent; ``*`` for any of them):
+
+- ``autonomy.decide`` answers ``report`` for it, so the conductor opens no PR there, and the conductor builds
+  no missions for a repo a suspension covers whole (any class) for its agent;
+- a write from a per-agent token (#270) whose agent and repo it covers is refused with 423, while reads,
+  and a person on the shared token, keep working;
+- after the nightly gates, a failed zero-tolerance gate (``<= 0%`` or ``>= 100%``, not informational) suspends
+  every scope (``auto:<gate>``) and sends the status webhooks;
+- ``resume`` needs a reason (20+ characters) and a fresh gate evaluation in which no non-informational gate
+  fails, and every gate an automatic suspension names passes.
+
+``reports/autonomy_suspensions.jsonl`` is the record: one line per suspend or resume, only ever appended. The
+current state is the fold of it.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+LOG_NAME = "autonomy_suspensions.jsonl"
+ANY = "*"
+MIN_REASON = 20
+
+
+class ResumeRefused(Exception):
+    pass
+
+
+def _out(output_dir: str | Path | None) -> Path:
+    return Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+
+
+def _read(output_dir: str | Path | None) -> list[dict[str, Any]]:
+    p = _out(output_dir) / LOG_NAME
+    if not p.exists():
+        return []
+    rows = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _append(output_dir: str | Path | None, row: dict[str, Any]) -> None:
+    p = _out(output_dir) / LOG_NAME
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def active(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
+    """Suspensions not yet resumed, oldest first."""
+    live: dict[str, dict[str, Any]] = {}
+    for row in _read(output_dir):
+        if row.get("action") == "suspend":
+            live[str(row.get("id"))] = row
+        elif row.get("action") == "resume":
+            live.pop(str(row.get("suspension")), None)
+    return list(live.values())
+
+
+def _field_covers(field: str, value: str) -> bool:
+    return field == ANY or (bool(value) and field == value)
+
+
+def covering(repo: str = "", finding_class: str = "", agent: str = "", *,
+             output_dir: str | Path | None = None) -> dict[str, Any] | None:
+    """The first active suspension covering this scope. An empty value is unknown and is covered only by ``*``."""
+    for s in active(output_dir):
+        if (_field_covers(str(s.get("repo", ANY)), repo) and _field_covers(str(s.get("finding_class", ANY)), finding_class)
+                and _field_covers(str(s.get("agent", ANY)), agent)):
+            return s
+    return None
+
+
+def suspend(*, reason: str, repo: str = ANY, finding_class: str = ANY, agent: str = ANY, by: str = "cli",
+            gates: list[str] | None = None, output_dir: str | Path | None = None,
+            now: datetime | None = None) -> dict[str, Any]:
+    if len((reason or "").strip()) < MIN_REASON and not by.startswith("auto:"):
+        raise ValueError(f"a suspension needs a reason of at least {MIN_REASON} characters")
+    row = {"action": "suspend", "id": "sus-" + uuid.uuid4().hex[:10],
+           "at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
+           "repo": repo or ANY, "finding_class": finding_class or ANY, "agent": agent or ANY,
+           "reason": reason.strip(), "by": by, "gates": list(gates or [])}
+    _append(output_dir, row)
+    logger.warning("autonomy suspended %s (%s/%s/%s): %s", row["id"], row["repo"], row["finding_class"],
+                   row["agent"], row["reason"])
+    return row
+
+
+def resume(suspension_id: str, *, reason: str, gates_report: dict[str, Any], by: str = "cli",
+           output_dir: str | Path | None = None, now: datetime | None = None) -> dict[str, Any]:
+    """Lift one suspension. *gates_report* must be a fresh ``trust_eval.evaluate`` result."""
+    if len((reason or "").strip()) < MIN_REASON:
+        raise ResumeRefused(f"resuming needs a reason of at least {MIN_REASON} characters")
+    sus = next((s for s in active(output_dir) if s.get("id") == suspension_id), None)
+    if sus is None:
+        raise ResumeRefused(f"no active suspension {suspension_id!r}")
+    gates = {g.get("id"): g for g in gates_report.get("gates") or []}
+    red = sorted(gid for gid, g in gates.items() if g.get("status") == "fail" and not g.get("informational"))
+    if red:
+        raise ResumeRefused(f"gates still failing on a fresh run: {', '.join(red)}")
+    unproven = sorted(gid for gid in sus.get("gates") or [] if (gates.get(gid) or {}).get("status") != "pass")
+    if unproven:
+        raise ResumeRefused(f"the gate(s) that suspended it haven't passed on a fresh run: {', '.join(unproven)}")
+    row = {"action": "resume", "id": "res-" + uuid.uuid4().hex[:10], "suspension": suspension_id,
+           "at": (now or datetime.now(UTC)).isoformat(timespec="seconds"), "reason": reason.strip(), "by": by,
+           "gates_at": gates_report.get("at")}
+    _append(output_dir, row)
+    return row
+
+
+def zero_tolerance_breaches(gates_report: dict[str, Any]) -> list[str]:
+    """Failed gates whose target is perfect (``<= 0`` or ``>= 1``), informational ones aside."""
+    out = []
+    for g in gates_report.get("gates") or []:
+        perfect = (g.get("op") == "<=" and g.get("threshold") == 0) or (g.get("op") == ">=" and g.get("threshold") == 1)
+        if perfect and g.get("status") == "fail" and not g.get("informational"):
+            out.append(str(g.get("id")))
+    return out
+
+
+def auto_suspend(gates_report: dict[str, Any], *, output_dir: str | Path | None = None,
+                 notify: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any] | None:
+    """Suspend everything when a zero-tolerance gate fails, once per breach, and notify. Returns the suspension
+    made, or None (nothing failed, or an automatic suspension for those gates is already active)."""
+    breached = zero_tolerance_breaches(gates_report)
+    if not breached:
+        return None
+    held = {g for s in active(output_dir) if str(s.get("by", "")).startswith("auto:") for g in s.get("gates") or []}
+    new = [g for g in breached if g not in held]
+    if not new:
+        return None
+    row = suspend(reason=f"zero-tolerance gate(s) failed: {', '.join(new)}", by=f"auto:{','.join(new)}",
+                  gates=new, output_dir=output_dir)
+    try:
+        (notify or _notify)(row)
+    except Exception:  # noqa: BLE001 — the suspension stands; a failed notice must not undo or stop it
+        logger.exception("autonomy suspension %s: notifying failed", row["id"])
+    return row
+
+
+def _notify(row: dict[str, Any]) -> list[dict[str, Any]]:
+    from conductor.webhook import notify_extra_targets
+
+    summary = f"Autonomy suspended ({row['id']}): {row['reason']}. Resume: ai-audit autonomy resume {row['id']}"
+    return notify_extra_targets(status={"type": "autonomy_suspended", "source": "ai-code-auditor",
+                                        "summary": summary, "summary_one_liner": summary, "suspension": row})
+
+
+def auto_suspend_quietly(output_dir: str | Path) -> str:
+    """The nightly step after the gates. Never raises."""
+    try:
+        rep = json.loads((_out(output_dir) / "trust_eval.json").read_text())
+        row = auto_suspend(rep, output_dir=output_dir)
+        return f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach"
+    except Exception as exc:  # noqa: BLE001 — reported, never fatal to the nightly run
+        logger.exception("autonomy auto-suspend failed")
+        return f"failed: {exc}"

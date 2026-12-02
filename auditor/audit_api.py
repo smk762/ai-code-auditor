@@ -211,7 +211,32 @@ def _require_mutating_auth(
 ) -> None:
     """The write routes' dependency: ``_check_mutating_auth`` for this request's method and route."""
     _check_mutating_auth(authorization, x_auth_code, x_api_token,
-                         method=request.method, route=_route_template(request))
+                         method=request.method, route=_route_template(request), repo=_path_repo(request))
+
+
+def _path_repo(request: Request) -> str:
+    """The repo a route's ``pack_id`` belongs to, or "" (unknown) when it names none."""
+    pid = (request.path_params or {}).get("pack_id")
+    if not pid:
+        return ""
+    from auditor.agent_pack import load_pack
+
+    try:
+        return str(((load_pack(_output_dir(), str(pid)) or {}).get("repo") or {}).get("name") or "")
+    except Exception:  # noqa: BLE001 — an unreadable pack is the route's error to give; here the repo is unknown
+        logger.info("suspension check: could not read pack %s's repo", pid, exc_info=True)
+        return ""
+
+
+def _refuse_if_suspended(repo: str = "") -> None:
+    """423 for a per-agent token's write while a suspension covers its agent and repo (#273). The shared
+    token (a person) and reads are never refused. An unknown repo is covered only by an every-repo one."""
+    from auditor import suspension
+
+    who = action_log.agent()
+    if who and (sus := suspension.covering(repo, "", who, output_dir=_output_dir())):
+        raise HTTPException(status_code=423, detail=f"autonomy is suspended for {who}"
+                                                    f"{' in ' + repo if repo else ''} ({sus['id']}): {sus['reason']}")
 
 
 def _check_mutating_auth(
@@ -221,6 +246,7 @@ def _check_mutating_auth(
     *,
     method: str = "",
     route: str = "",
+    repo: str = "",
 ) -> None:
     """Gate write endpoints (git mutate, validate_patch, run, ingest, cancel).
 
@@ -250,6 +276,7 @@ def _check_mutating_auth(
         if not agent_tokens.allows(grant, method, route):
             raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}, "
                                                         f"which doesn't allow {method} {route}")
+        _refuse_if_suspended(repo)
         return
 
     if cfg.auth_mode:
@@ -2257,6 +2284,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          entry per pack (plus its ``evidence_record``), each judged on its own evidence
                          from the one suite run; ``pack`` / ``evidence`` describe the first.
     """
+    _refuse_if_suspended(request.repo)  # the repo is in the body, so the auth step couldn't check it (#273)
     import shutil
     import tempfile
 

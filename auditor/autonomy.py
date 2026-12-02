@@ -331,6 +331,12 @@ def decide(repo: str, finding_class: str = "", *, agent: str = "", paths: list[s
     ``unknown`` scope's, which is never promoted."""
     cfg = cfg or load_config()
     key = scope_key(repo, finding_class, agent)
+    # The kill switch (#273) wins over everything: a suspended scope opens nothing.
+    from auditor import suspension
+
+    _, cls_k, agent_k = key.split("/", 2)
+    if sus := suspension.covering(repo, cls_k, agent_k, output_dir=output_dir):
+        return Decision("report", f"suspended ({sus['id']}): {sus['reason']}", key, False)
     pin = _override(cfg, repo, finding_class, agent)
     if pin:
         level, why = pin["level"], f"pinned: {pin['reason']}"

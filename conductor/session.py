@@ -148,8 +148,17 @@ def run_rest_session(
     pending_tasks: list[WorkerTask] = []
     awareness_by_repo: dict[str, RepoAwareness] = {}
 
+    from auditor import suspension
+
+    me = conductor_agent()
     for repo in cfg.repos:
         state.repos.append(repo.name)
+        # The kill switch (#273): no missions in a repo a suspension covers whole for this agent.
+        if sus := suspension.covering(repo.name, "", me, output_dir=out):
+            logger.warning("%s: suspended (%s), no missions: %s", repo.name, sus["id"], sus["reason"])
+            state.decisions.append(DecisionNeeded(id=f"suspended-{repo.name}", repo=repo.name,
+                                                  summary=f"Autonomy suspended for {repo.name}: {sus['reason']}"))
+            continue
         repo_path = Path(repo.path)
         if not repo_path.exists():
             logger.warning("repo path missing (configure local mirrors): %s", repo_path)
