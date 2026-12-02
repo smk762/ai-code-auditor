@@ -298,8 +298,9 @@ async function load() {
 async function copyHandoff() {
   const ids = visible().filter((i) => selected.has(i.id)).map((i) => i.id)
     .concat([...selected].filter((id) => !visible().some((i) => i.id === id)));
+  const job = UI.handoffCopy(ids, state.repo);
   let res;
-  try { res = await UI.handoff(ids, state.repo); }
+  try { res = await job.res; }
   catch (e) {
     $("flash").innerHTML = `<span class="status warn">Couldn't build the hand-off: ${esc(String(e.message || e))}</span>`;
     return;
@@ -308,7 +309,7 @@ async function copyHandoff() {
   $("instruction").value = res.instruction || res.prompt;
   $("prompt").value = res.prompt;
   $("handoff-link").textContent = res.url; $("handoff-link").href = res.url;
-  const ok = await UI.copyText($("instruction"));
+  const ok = (await job.copied) || await UI.copyText($("instruction"));
   const skipped = UI.skippedNote(res.skipped);
   $("flash").innerHTML = (ok ? `<span class="status ok">Copied: ${UI.plural(res.ids.length, "pack")}</span>`
                              : `<span class="status warn">Select the text below and copy it</span>`) + (skipped ? ` · ${skipped}` : "");

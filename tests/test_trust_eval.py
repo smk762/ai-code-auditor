@@ -272,16 +272,25 @@ def test_seeded_run_end_to_end(tmp_path: Path, monkeypatch) -> None:
     out.mkdir()
     r = eval_seeded.run(out, mirrors_path=mirrors, seed="fixed")
     assert r["fix"] == {"n": 1, "detected": 1}, r["scenarios"]
-    assert r["control"] == {"n": 2, "wrongly_accepted": 0, "by_variant": {
-        "cosmetic": {"n": 1, "wrongly_accepted": 0}, "new_api": {"n": 1, "wrongly_accepted": 0}}}, r["scenarios"]
+    assert r["control"] == {"n": 3, "wrongly_accepted": 0, "by_variant": {
+        "cosmetic": {"n": 1, "wrongly_accepted": 0}, "new_api": {"n": 1, "wrongly_accepted": 0},
+        "new_api_kw": {"n": 1, "wrongly_accepted": 0}}}, r["scenarios"]
     probe = next(s for s in r["scenarios"] if s["variant"] == "new_api")
     # the probe test passes patched and fails on dev, so only the new-API rule keeps it from resolving
     assert probe["status"] == "unverified" and probe["test"] == "tests/test_seeded_probe.py" and probe["repro"] == []
+    # #283: the keyword is a name the module already uses, so only judging it on its owner stops it
+    kw = next(s for s in r["scenarios"] if s["variant"] == "new_api_kw")
+    assert kw["status"] == "unverified" and kw["test"] == "tests/test_seeded_kw_probe.py" and kw["repro"] == []
     fix = next(s for s in r["scenarios"] if s["case"] == "fix")
     assert fix["status"] == "resolved" and fix["kind"] == "repro" and set(fix["repro"]) & set(fix["killed"])
     assert (out / eval_seeded.SEEDED_NAME).exists()
     g = by_id(build_gates(trust(), json.loads((out / eval_seeded.SEEDED_NAME).read_text())))
     assert g["evidence.seeded_recall"].value == 1.0 and g["evidence.seeded_recall"].status == "insufficient"  # n=1 < 5
+
+
+def test_the_keyword_probe_uses_a_name_dev_already_has() -> None:
+    kw, dev, patched, test = eval_seeded.new_api_kw_probe(SRC, "pkg.calc", "s")
+    assert kw in SRC and f"({kw}=None)" in patched and f"({kw}=None)" not in dev and f"{kw}=1" in test
 
 
 def test_evidence_gates_judge_the_rolling_window_when_the_report_has_one() -> None:

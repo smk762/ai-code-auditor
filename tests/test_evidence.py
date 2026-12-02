@@ -883,3 +883,55 @@ def test_a_pack_about_a_test_is_proven_by_changing_that_test(tmp_path: Path) -> 
     assert (d.status, d.kind) == ("resolved", "test_only")
     d = evidence.decide(pack, tool="pytest", changed=changed[:2], repro=other, tests=counts)
     assert d.status == "unverified" and "test_cli.py" in d.reason  # someone else's repro proves nothing here
+
+
+def _owner_trees(tmp_path: Path, dev: str, patched: str, other: str = "") -> tuple[Path, Path]:
+    roots = []
+    for tag, src in (("dev", dev), ("patched", patched)):
+        root = tmp_path / tag
+        (root / "pkg").mkdir(parents=True)
+        (root / "pkg" / "mod.py").write_text(src, encoding="utf-8")
+        (root / "pkg" / "other.py").write_text(other, encoding="utf-8")
+        roots.append(root)
+    return roots[1], roots[0]
+
+
+def test_a_common_keyword_the_patch_adds_to_its_function_is_new_api(tmp_path: Path) -> None:
+    """#283: "timeout" used anywhere in dev made a keyword the patch adds to f() look old, so a test calling
+    f(timeout=5) resolved as repro. The keyword is judged against f itself."""
+    patched, dev = _owner_trees(tmp_path, "def f(x):\n    return x\n", "def f(x, timeout=None):\n    return x\n",
+                          other="timeout = 3\n\ndef g(timeout):\n    return timeout\n")
+    msgs = {"t.py::test_kw": "TypeError: f() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_kw": "timeout"}
+
+
+def test_a_keyword_dev_already_accepts_is_still_a_real_failure(tmp_path: Path) -> None:
+    patched, dev = _owner_trees(tmp_path, "def f(x, **kw):\n    return x\n", "def f(x, timeout=None, **kw):\n    return x\n")
+    msgs = {"t.py::test_kw": "TypeError: f() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {}
+
+
+def test_an_attribute_is_judged_on_the_class_the_message_names(tmp_path: Path) -> None:
+    patched, dev = _owner_trees(tmp_path, "class Client:\n    def get(self):\n        return 1\n",
+                          "class Client:\n    def get(self):\n        return 1\n\n    def parse(self):\n        return 2\n",
+                          other="def parse(s):\n    return s\n")
+    msgs = {"t.py::test_a": "AttributeError: 'Client' object has no attribute 'parse'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_a": "parse"}
+    # set on self in dev already: the patch didn't add it, so the failure is a real one
+    patched, dev = _owner_trees(tmp_path / "b", "class Client:\n    def __init__(self):\n        self.parse = None\n",
+                          "class Client:\n    def __init__(self):\n        self.parse = len\n")
+    assert evidence.new_api_failures(msgs, patched, dev) == {}
+
+
+def test_a_word_only_in_dev_comments_or_strings_is_not_already_used(tmp_path: Path) -> None:
+    patched, dev = _owner_trees(tmp_path, "# frobnicate later\nMSG = 'frobnicate'\n",
+                          "def frobnicate():\n    return 1\n")
+    msgs = {"t.py::test_n": "NameError: name 'frobnicate' is not defined"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_n": "frobnicate"}
+
+
+def test_an_owner_outside_the_code_falls_back_to_the_vocabulary(tmp_path: Path) -> None:
+    """'dict' is no class of the repo's: the owner can't decide, so the old whole-code rule does."""
+    patched, dev = _owner_trees(tmp_path, "x = {}\n", "x = {}\n\ndef setup(d):\n    d.setup = 1\n")
+    msgs = {"t.py::test_d": "AttributeError: 'dict' object has no attribute 'setup'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_d": "setup"}

@@ -127,6 +127,22 @@
       if (!r.ok) throw new Error(j.detail ? JSON.stringify(j.detail).slice(0, 200) : `HTTP ${r.status}`);
       return j;
     },
+    // Fetch a hand-off and copy its instruction from one click. Safari and Firefox drop the click's user
+    // activation across an await, so the clipboard write starts here, before the fetch is awaited, with a
+    // ClipboardItem whose text is still on its way (#283). Returns {res, copied}: the hand-off promise and a
+    // promise of whether that write landed (false where ClipboardItem is missing; then use copyText).
+    handoffCopy(ids, repo = "") {
+      const res = UI.handoff(ids, repo);
+      let copied = Promise.resolve(false);
+      if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+        const blob = res.then((j) => new Blob([j.instruction || j.prompt], { type: "text/plain" }));
+        blob.catch(() => {});
+        try {
+          copied = navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]).then(() => true, () => false);
+        } catch (_) { /* no secure context or no promise support: copyText falls back */ }
+      }
+      return { res, copied };
+    },
     // Copy a textarea's text. The clipboard API needs a secure context (https or localhost); over plain http
     // on the LAN it falls back to selecting the text and execCommand. True when copied.
     async copyText(ta) {
