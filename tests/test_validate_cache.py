@@ -163,3 +163,44 @@ def test_a_relative_node_modules_link_stamps_the_entry_it_names(tmp_path: Path, 
     monkeypatch.chdir(elsewhere)  # a relative target must not be read against the cwd
     validate_cache.touch_linked(root)
     assert time.time() - (entry / ".ready").stat().st_mtime < 60
+
+
+def test_an_env_eviction_already_took_never_starts_a_test_process(tmp_path: Path, monkeypatch) -> None:
+    """#291: eviction unlinks .ready first, then rmtree. A run holding that env's python must not start
+    pytest in it: a dev run failing on half-deleted site-packages would read as fails-on-dev."""
+    import subprocess
+
+    from auditor import evidence, validate_node, validator
+
+    now = time.time()
+    cache = tmp_path / "cache"
+    venv = _stale_venv(cache, now)
+    (venv / ".ready").unlink()  # eviction's first step; the lock file stays
+    root = tmp_path / "proj"
+    root.mkdir()
+    started: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        started.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "1 passed", "")
+
+    for mod in (validator, evidence):
+        monkeypatch.setattr(mod, "proc_run", fake_run)
+    outcome, res = validator._run_project_tests(root, venv / "bin" / "python", 30)
+    assert outcome == "env_gap" and not res.passed and validate_cache.ENV_GONE in res.errors
+    outcomes, tail, _ = evidence._pytest_run(root, venv / "bin" / "python", ["tests/test_x.py"], 30)
+    assert outcomes == {} and tail == validate_cache.ENV_GONE
+
+    entry = _entry(cache, "web-1", used_days_ago=2, now=now)
+    (entry / "node_modules").mkdir()
+    (root / "node_modules").symlink_to(entry / "node_modules", target_is_directory=True)
+    (entry / ".ready").unlink()
+    r = validate_node._run(["true"], root, 30)
+    assert not r.passed and validate_node._env_gap_is_the_cause(root, "test", r.raw_output)  # skipped, not failed
+    assert started == []
+
+
+def test_a_venv_that_is_no_cache_entry_still_runs(tmp_path: Path) -> None:
+    """No .ready and no lock beside it: not a cache entry (a system interpreter), so nothing is refused."""
+    assert validate_cache.touch_venv(tmp_path / "usr" / "bin" / "python") is True
+    assert validate_cache.touch_linked(tmp_path) is True  # no node_modules link at all

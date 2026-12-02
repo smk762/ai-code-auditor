@@ -892,7 +892,11 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
 
     paths = [str(root / "src")] if (root / "src").is_dir() else []
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
-    validate_cache.touch_venv(python)  # in use again: eviction must not take it mid-run
+    if not validate_cache.touch_venv(python):  # in use again: eviction must not take it mid-run
+        # An env problem, not the patch's: never a test result in either direction (#291).
+        return "env_gap", ValidationResult(passed=False, tool="pytest", duration_ms=0,
+                                           errors=[validate_cache.ENV_GONE],
+                                           raw_output=f"ImportError: cannot run tests: {validate_cache.ENV_GONE}")
     t0 = time.monotonic()
     try:
         proc = proc_run([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",

@@ -41,34 +41,46 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def touch(entry: Path) -> None:
-    """Record a use of *entry* (its ``.ready`` mtime is the last-used time).
+ENV_GONE = "the cached test env was evicted while this run was using it, so its tests did not run; validate again"
 
-    A stamp that fails is logged: eviction reads the old mtime, so an env in use looks idle."""
+
+def touch(entry: Path) -> bool:
+    """Record a use of *entry* (its ``.ready`` mtime is the last-used time). False when *entry* is a cache
+    entry that eviction has taken: its ``.ready`` is gone but its lock file, never deleted, is there. A run
+    must not start a test process from it then, since ``rmtree`` may be emptying it (#291).
+
+    A stamp that fails otherwise is logged: eviction reads the old mtime, so an env in use looks idle."""
     try:
         os.utime(entry / ".ready")
     except FileNotFoundError:
-        pass  # not a cache entry (or not built): nothing to protect
+        # No .ready: an env eviction is removing (it unlinks .ready first), or no cache entry at all.
+        if (entry.parent / f".{entry.name}.lock").exists():
+            logger.warning("cached test env %s was evicted mid-run; its tests are not run", entry.name)
+            return False
     except OSError as exc:
         logger.warning("could not stamp the last use of %s, so eviction may read it as idle: %s", entry, exc)
+    return True
 
 
-def touch_venv(python: Path) -> None:
+def touch_venv(python: Path) -> bool:
     """Record a use of the cached venv whose interpreter is *python* (``<entry>/bin/python``), if it is one.
+    False when eviction has taken it: the caller runs nothing from it and reports :data:`ENV_GONE`.
 
     Called before each test process: ``ensure_test_venv`` stamps an env once, and a run's patched,
     base, flake and repro passes can go on using it for longer than the idle window."""
-    touch(Path(python).parent.parent)  # not resolved: bin/python is a symlink to the base interpreter
+    return touch(Path(python).parent.parent)  # not resolved: bin/python is a symlink to the base interpreter
 
 
-def touch_linked(root: Path) -> None:
-    """Record a use of the cached ``node_modules`` entry *root*'s ``node_modules`` links to, if any."""
+def touch_linked(root: Path) -> bool:
+    """Record a use of the cached ``node_modules`` entry *root*'s ``node_modules`` links to, if any. False when
+    eviction has taken it, as for :func:`touch_venv`."""
     link = root / "node_modules"
     try:
         if link.is_symlink():
-            touch((link.parent / os.readlink(link)).parent)  # a relative target is relative to the link
+            return touch((link.parent / os.readlink(link)).parent)  # a relative target is relative to the link
     except OSError:
         pass
+    return True
 
 
 def _size(path: Path) -> int:
