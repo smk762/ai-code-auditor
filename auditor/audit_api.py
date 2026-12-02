@@ -2311,6 +2311,10 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
     patch_applied = False
     patch_error = ""
+    from auditor import netns
+
+    # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
+    net_scope = netns.set_scope(request.repo, tmp_root)
 
     try:
         repo_copy = tmp_root / "repo"
@@ -2476,6 +2480,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         logger.exception("validate_patch failed for repo %r", request.repo)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
+        netns.reset_scope(net_scope)
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
@@ -3129,17 +3134,14 @@ def get_agent_pack(pack_id: str) -> JSONResponse:
 def get_agent_pack_brief(pack_id: str) -> PlainTextResponse:
     """Markdown brief for a coding agent (also written as ``.md`` beside the YAML)."""
     from auditor import pack_feedback
-    from auditor.agent_pack import AgentCodingPack, load_pack, pack_file_path
+    from auditor.agent_pack import AgentCodingPack, load_pack
 
     out = _output_dir()
-    md_path = pack_file_path(out, pack_id).with_suffix(".md")
-    if md_path.exists():
-        brief = md_path.read_text(encoding="utf-8")
-    else:
-        data = load_pack(out, pack_id)
-        if data is None:
-            raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
-        brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md()
+    # rendered from the pack, never the .md sidecar: a sidecar written before #272 quotes the repo's text unmarked
+    data = load_pack(out, pack_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
+    brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md()
     # what earlier agents reported (#242), so the next one starts from it
     return PlainTextResponse(brief + pack_feedback.brief_section(pack_feedback.for_pack(out, pack_id)))
 

@@ -52,7 +52,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from auditor import validate_cache
+from auditor import netns, validate_cache
 from auditor.proc import child_env, run as proc_run
 
 logger = logging.getLogger(__name__)
@@ -409,16 +409,21 @@ def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> t
     paths = [str(root / "src")] if (root / "src").is_dir() else []
     # a wide terminal, or the summary cuts a failure message (and the missing name in it) at 80 columns
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1", COLUMNS="4000")
+    net = netns.plan_for(root)
+    if net.skip:  # the patch's tests never run with a way out (#274): no outcomes, so no repro
+        return {}, net.skip, ""
     if not validate_cache.touch_venv(python):  # in use again: eviction must not take it mid-run
         return {}, validate_cache.ENV_GONE, ""  # no outcomes: nothing here can read as a repro (#291)
     try:
-        proc = proc_run([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
-                         "--", *files],  # a file name from the patch is never read as an option
-                              cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
+        proc = proc_run(net.wrap([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
+                                  "--", *files]),  # a file name from the patch is never read as an option
+                        cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired:
         return {}, f"timed out after {timeout_s}s", ""
     except OSError as exc:
         return {}, str(exc), ""
+    if why := netns.setup_failed(proc.returncode, proc.stderr):
+        return {}, f"network isolation failed, so the tests didn't run: {why}", ""
     out = proc.stdout + proc.stderr
     return parse_pytest_outcomes(out), out[-_OUTPUT_LIMIT:], out
 
@@ -495,8 +500,8 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         _copy_into(tree, base, material)
         stub_version_files(base_root)
         base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s)
-        if out_b == validate_cache.ENV_GONE:  # the dev side never ran: no repro, and no "uncollected" note
-            res.notes.append(f"{label}: {validate_cache.ENV_GONE}")
+        if out_b == validate_cache.ENV_GONE or (not full_b and out_b.startswith("network isolation")):
+            res.notes.append(f"{label}: {out_b}")  # the dev side never ran: no repro, and no "uncollected" note
             continue
         prefix = "" if root_label == "." else f"{root_label}/"
         res.patched.update({prefix + k: v for k, v in patched.items()})
