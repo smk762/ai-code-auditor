@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from auditor import untrusted
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,11 @@ def _index_entries(out: Path) -> list[dict[str, Any]]:
     except (OSError, ValueError):
         return []
     return list(data.get("packs") or []) if isinstance(data, dict) else []
+
+
+def _one_line(text: Any) -> str:
+    """*text* on one line, so a title or path can't add rows to the list it sits in."""
+    return " ".join(str(text or "").split())
 
 
 def _rel(repo: str, path: str) -> str:
@@ -284,13 +290,15 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
         lines += ["", "By kind:", *[f"- {t}" for t in notes]]
-    lines += ["", "Packs, most severe first:"]
+    rows = []
     for e in packs:
         # repo-relative: the agent works in its own checkout, and a host path names this machine's layout
-        path = _rel(repo, str(e.get("file_path") or "")) if e.get("file_path") else ""
+        path = _one_line(_rel(repo, str(e.get("file_path") or ""))) if e.get("file_path") else ""
         loc = f" · {path}{':' + str(e['line']) if e.get('line') else ''}" if path else ""
-        lines.append(f"- {e.get('id')} · {kind_label(str(e.get('kind') or ''))} · "
-                     f"{str(e.get('severity') or '').upper() or 'n/a'}{loc} — {e.get('title') or ''}")
+        rows.append(f"- {e.get('id')} · {kind_label(str(e.get('kind') or ''))} · "
+                    f"{str(e.get('severity') or '').upper() or 'n/a'}{loc} — {_one_line(e.get('title'))}")
+    # paths and titles are the scanned repo's text, so the list is one untrusted block (#272)
+    lines += ["", untrusted.NOTE, "", "Packs, most severe first:", untrusted.block("\n".join(rows))]
     if not packs:
         lines = [f"Nothing to hand over in {repo}: none of the selected packs is open or unverified."]
     # quoted: the URL goes inside a single-quoted curl the agent runs

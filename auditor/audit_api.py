@@ -3019,17 +3019,14 @@ def get_agent_pack(pack_id: str) -> JSONResponse:
 def get_agent_pack_brief(pack_id: str) -> PlainTextResponse:
     """Markdown brief for a coding agent (also written as ``.md`` beside the YAML)."""
     from auditor import pack_feedback
-    from auditor.agent_pack import AgentCodingPack, load_pack, pack_file_path
+    from auditor.agent_pack import AgentCodingPack, load_pack
 
     out = _output_dir()
-    md_path = pack_file_path(out, pack_id).with_suffix(".md")
-    if md_path.exists():
-        brief = md_path.read_text(encoding="utf-8")
-    else:
-        data = load_pack(out, pack_id)
-        if data is None:
-            raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
-        brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md()
+    # rendered from the pack, never the .md sidecar: a sidecar written before #272 quotes the repo's text unmarked
+    data = load_pack(out, pack_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
+    brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md()
     # what earlier agents reported (#242), so the next one starts from it
     return PlainTextResponse(brief + pack_feedback.brief_section(pack_feedback.for_pack(out, pack_id)))
 

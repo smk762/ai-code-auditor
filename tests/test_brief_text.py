@@ -46,7 +46,7 @@ def test_other_recommendations_are_left_alone(tmp_path: Path) -> None:
 def test_a_source_file_is_not_offered_as_a_test_command(tmp_path: Path) -> None:
     text = _pack(tmp_path / "a").to_brief_md()
     assert "pytest app/run.py" not in text and "pytest -x" in text
-    assert "`pytest tests/test_run.py -q" in _pack(tmp_path / "b", rel="tests/test_run.py").to_brief_md()
+    assert "- pytest tests/test_run.py -q" in _pack(tmp_path / "b", rel="tests/test_run.py").to_brief_md()
 
 
 def test_fixes_are_keyed_by_rule_and_bandit_findings_carry_the_generic_text() -> None:
