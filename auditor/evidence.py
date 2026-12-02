@@ -310,7 +310,8 @@ def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> t
     paths = [str(root / "src")] if (root / "src").is_dir() else []
     # a wide terminal, or the summary cuts a failure message (and the missing name in it) at 80 columns
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1", COLUMNS="4000")
-    validate_cache.touch_venv(python)  # in use again: eviction must not take it mid-run
+    if not validate_cache.touch_venv(python):  # in use again: eviction must not take it mid-run
+        return {}, validate_cache.ENV_GONE, ""  # no outcomes: nothing here can read as a repro (#291)
     try:
         proc = proc_run([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
                          "--", *files],  # a file name from the patch is never read as an option
@@ -395,6 +396,9 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         _copy_into(tree, base, material)
         stub_version_files(base_root)
         base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s)
+        if out_b == validate_cache.ENV_GONE:  # the dev side never ran: no repro, and no "uncollected" note
+            res.notes.append(f"{label}: {validate_cache.ENV_GONE}")
+            continue
         prefix = "" if root_label == "." else f"{root_label}/"
         res.patched.update({prefix + k: v for k, v in patched.items()})
         res.base.update({prefix + k: v for k, v in base_out.items()})

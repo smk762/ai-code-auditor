@@ -328,7 +328,10 @@ def project_checks(root: Path) -> list[tuple[str, list[str]]]:
 
 def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL) -> ValidationResult:
     """Run *cmd*; on timeout kill its whole process group (npm leaves node children behind)."""
-    validate_cache.touch_linked(cwd)  # in use again: eviction must not take it mid-run
+    if not validate_cache.touch_linked(cwd):  # in use again: eviction must not take it mid-run
+        # Read like a missing node (_env_gap_is_the_cause): the check is skipped, never passed or failed.
+        return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[validate_cache.ENV_GONE],
+                                raw_output=f"env: node: No such file: {validate_cache.ENV_GONE}")
     t0 = time.monotonic()
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -408,6 +411,9 @@ def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tre
     _link_modules(base_root, modules)
     base_res = _run(["npm", *args], base_root, timeout_s)
     if base_res.passed:
+        return res
+    if validate_cache.ENV_GONE in base_res.errors:  # the base never ran: nothing to discount, the failure stands
+        notes.append(f"{label}: {script} couldn't be compared with the base branch: {validate_cache.ENV_GONE}")
         return res
     new = patched - error_ids(script, base_res.raw_output, base_root)
     if new:
