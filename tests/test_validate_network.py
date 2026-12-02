@@ -47,6 +47,7 @@ def lint_passes(monkeypatch):
 
 @pytest.fixture
 def can_isolate(monkeypatch):
+    monkeypatch.setenv(netns.MODE_ENV, netns.ISOLATE)  # the suite's default is allow (conftest)
     reason = netns._run_probe()
     if reason:
         pytest.skip(f"this host can't make a network namespace: {reason}")
@@ -55,12 +56,14 @@ def can_isolate(monkeypatch):
 
 @pytest.fixture
 def cannot_isolate(monkeypatch):
+    monkeypatch.setenv(netns.MODE_ENV, netns.ISOLATE)  # the suite's default is allow (conftest)
     monkeypatch.setattr(netns, "probe", lambda: "unshare(CLONE_NEWUSER|CLONE_NEWNET) failed: Operation not permitted")
 
 
 @pytest.fixture
 def isolates(monkeypatch):
     """Isolation available, as far as the policy can tell; the runner is faked by the test."""
+    monkeypatch.setenv(netns.MODE_ENV, netns.ISOLATE)  # the suite's default is allow (conftest)
     monkeypatch.setattr(netns, "probe", lambda: "")
 
 
