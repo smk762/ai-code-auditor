@@ -28,7 +28,7 @@ try:  # libyaml's C loader parses packs several times faster than the pure-Pytho
 except ImportError:  # pragma: no cover — PyYAML built without libyaml
     from yaml import SafeLoader as _YamlLoader
 
-from auditor import action_log, rule_fixes, workaround
+from auditor import action_log, rule_fixes, untrusted, workaround
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
 from auditor.finding_match import reworded_score
@@ -217,16 +217,24 @@ class AgentCodingPack:
             cmds = [c for c in cmds if c != bare and not c.startswith(f"{bare} ")]
         return shown, criteria, cmds
 
-    def to_brief_md(self) -> str:
+    def _where(self) -> str:
+        loc = self.location or {}
+        return (f"`{_one_line(self.shown_path())}`:{loc.get('line', 0)}"
+                + (f" (`{_one_line(loc.get('symbol'))}`)" if loc.get("symbol") else ""))
+
+    def to_brief_md(self, *, note: bool = True) -> str:
+        """The full brief. Everything that comes from the scanned repo (title, path, the finding's text, evidence,
+        code, commands built from paths, earlier attempts' failures) is inside an :func:`untrusted.block` (#272);
+        the headings, ids and what closes the pack are ours."""
         recommendation, criteria, cmds = self._brief_text()
         sev = (self.priority or {}).get("severity", "MEDIUM")
         title = _one_line((self.narrative or {}).get("title", self.work_item_id))
         repo = (self.repo or {}).get("name", "")
         loc = self.location or {}
+        objective = (self.narrative or {}).get("description") or (self.narrative or {}).get("recommendation") or title
         lines = [
-            f"# Agent Work Pack: {title}",
+            f"# Agent Work Pack `{self.work_item_id}`",
             "",
-            f"- **id:** `{self.work_item_id}`",
             f"- **kind:** {self.kind}",
             f"- **severity:** {sev}",
             f"- **status:** {self.status or DEFAULT_PACK_STATUS}",
@@ -234,52 +242,42 @@ class AgentCodingPack:
             *([f"- **class:** `{fc_}` (guard task: `{(self.governance or {}).get('class_parent')}`)"]
               if (fc_ := ((self.governance or {}).get("finding_class") or {}).get("id"))
               and (self.governance or {}).get("class_parent") else []),
-            f"- **location:** `{self.shown_path()}`:{loc.get('line', 0)}"
-            + (f" (`{loc.get('symbol')}`)" if loc.get("symbol") else ""),
+            *(["", untrusted.NOTE] if note else []),
             "",
-            "## Objective",
-            (self.narrative or {}).get("description")
-            or (self.narrative or {}).get("recommendation")
-            or title,
+            "## Finding",
+            untrusted.block(f"Title: {title}\nLocation: {self._where()}\n\n{objective}"),
             "",
             "## Recommendation",
-            recommendation or "(none)",
-            "",
-            "## Acceptance criteria",
+            untrusted.block("\n".join([recommendation or "(none)", "", "Acceptance criteria:",
+                                        *([f"- {c}" for c in criteria]
+                                          or ["- Fix the finding without regressing related paths."])])),
         ]
-        lines.extend([f"- {c}" for c in criteria] or ["- Fix the finding without regressing related paths."])
-        lines.append("")
-        lines.append("## Evidence")
         evidence = loc.get("evidence") or (self.narrative or {}).get("description") or ""
         if evidence:
-            lines.extend(_fenced(str(evidence)[:2000]))
+            lines.extend(["", "## Evidence", untrusted.block(str(evidence)[:2000])])
         snippet = loc.get("code_snippet") or ""
         if snippet:
-            lines.extend(["", "## Code snippet", *_fenced(str(snippet)[:3000])])
+            lines.extend(["", "## Code snippet", untrusted.block(str(snippet)[:3000])])
         impact = self.impact or {}
         call_path = impact.get("call_path") or []
         if call_path:
-            lines.extend(["", "## Call path", *[f"- {p}" for p in call_path]])
+            lines.extend(["", "## Call path", untrusted.block("\n".join(f"- {_one_line(p)}" for p in call_path))])
         verify = self.verification or {}
         if cmds:
-            lines.extend(["", "## Verify", *[f"- `{c}`" for c in cmds]])
+            lines.extend(["", "## Verify", untrusted.block("\n".join(f"- {_one_line(c)}" for c in cmds))])
         lines.extend(["", "## Done means", f"- {self.done_means()}"])
         last = verify.get("evidence") or {}
         if self.status == "unverified" and last.get("reason"):
-            lines.append(f"- Last validate_patch passed but didn't prove the fix: {last['reason']}")
+            lines.extend(["- Last validate_patch passed but didn't prove the fix:", untrusted.block(str(last["reason"]))])
         attempts = self.attempts()
         if attempts:
             lines.extend(["", f"## Earlier attempts ({len(attempts)}, newest first)",
-                          *[f"- {_attempt_line(a)}" for a in attempts[-BRIEF_ATTEMPTS:][::-1]]])
+                          untrusted.block("\n".join(f"- {_attempt_line(a)}" for a in attempts[-BRIEF_ATTEMPTS:][::-1]))])
         rules = (self.governance or {}).get("architecture_rules_hit") or []
         if rules:
-            lines.append("")
-            lines.append("## Architecture constraints")
-            for rule in rules:
-                if isinstance(rule, dict):
-                    lines.append(f"- {rule.get('rule_name', rule)}: {rule.get('evidence', '')}")
-                else:
-                    lines.append(f"- {rule}")
+            hits = [f"- {_one_line(r.get('rule_name', r))}: {_one_line(r.get('evidence', ''))}" if isinstance(r, dict)
+                    else f"- {_one_line(r)}" for r in rules]
+            lines.extend(["", "## Architecture constraints", untrusted.block("\n".join(hits))])
         pack_url = (self.repair or {}).get("pack_url") or ""
         if pack_url:
             lines.extend(["", f"Full pack: {pack_url}"])
@@ -312,28 +310,25 @@ class AgentCodingPack:
                 "Docs- or config-only changes are exempt.")
 
     def to_compact_md(self) -> str:
-        """Short brief (no snippet/evidence) used by bundles under a token budget."""
+        """Short brief (no snippet/evidence) used by bundles under a token budget. The scanned repo's text is in
+        one :func:`untrusted.block`, as in :meth:`to_brief_md`."""
         recommendation, criteria, cmds = self._brief_text()
         title = _one_line((self.narrative or {}).get("title", self.work_item_id))
-        loc = self.location or {}
-        lines = [
-            f"## {title}",
-            f"`{self.work_item_id}` · {self.kind} · "
-            f"{(self.priority or {}).get('severity', 'MEDIUM')} · status={self.status or DEFAULT_PACK_STATUS}",
-            f"repo: {(self.repo or {}).get('name', '')} · "
-            f"`{self.shown_path()}`:{loc.get('line', 0)}",
-            "",
-            recommendation or (self.narrative or {}).get("description") or title,
-            "",
-            f"Done: {self.done_means(short=True)}",
-        ]
+        data = [f"Title: {title}", f"Location: {self._where()}", "",
+                recommendation or (self.narrative or {}).get("description") or title]
         if criteria:
-            lines.extend(["", "Acceptance:", *[f"- {c}" for c in criteria[:4]]])
+            data.extend(["", "Acceptance:", *[f"- {c}" for c in criteria[:4]]])
         if cmds:
-            lines.extend(["", "Verify: " + "; ".join(f"`{c}`" for c in cmds[:2])])
+            data.extend(["", "Verify: " + "; ".join(_one_line(c) for c in cmds[:2])])
         if attempts := self.attempts():
-            lines.extend(["", f"Tried {len(attempts)}x before; last: {_attempt_line(attempts[-1], short=True)}"])
-        return "\n".join(lines)
+            data.extend(["", f"Tried {len(attempts)}x before; last: {_attempt_line(attempts[-1], short=True)}"])
+        return "\n".join([
+            f"## Pack `{self.work_item_id}`",
+            f"{self.kind} · {(self.priority or {}).get('severity', 'MEDIUM')} · "
+            f"status={self.status or DEFAULT_PACK_STATUS} · repo: {(self.repo or {}).get('name', '')}",
+            untrusted.block("\n".join(data)),
+            f"Done: {self.done_means(short=True)}",
+        ])
 
     def attempts(self) -> list[dict[str, Any]]:
         """Earlier validate_patch attempts on this pack, oldest first (#225). History only: nothing
@@ -353,16 +348,6 @@ class AgentCodingPack:
             f"Fetch full pack via GET /audit/packs/{self.work_item_id}",
         ]
         return "\n".join(p for p in parts if p)
-
-
-def _fenced(text: str) -> list[str]:
-    """*text* in a code fence it cannot close: one backtick longer than its longest backtick run.
-
-    Evidence and snippets come from audited code and LLM output; a ``` line inside a fixed fence
-    would end it and turn the rest into top-level brief text for the coding agent."""
-    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return [fence, text, fence]
 
 
 def _one_line(text: Any) -> str:
@@ -1121,17 +1106,14 @@ def _truncate_text(text: str, cap: int) -> tuple[str, bool]:
 
 
 def _world_brief_md(data: dict[str, Any], cap: int) -> tuple[str, bool]:
+    """A world-model pack within *cap* characters. It is read from the repos' own code and docs, so it is the
+    scanned repo's text too (#272): escaped, then cut, then wrapped, so the cut never drops the closing fence."""
     narrative = data.get("narrative") or {}
-    title = narrative.get("title") or data.get("work_item_id", "")
-    text = "\n".join(
-        (
-            f"# {title} (`{data.get('work_item_id', '')}`)",
-            str(narrative.get("recommendation") or ""),
-            "",
-            str(narrative.get("description") or ""),
-        )
-    )
-    return _truncate_text(text, cap)
+    title = _one_line(narrative.get("title") or data.get("work_item_id", ""))
+    head = f"# World model `{data.get('work_item_id', '')}`"
+    body = "\n".join((title, str(narrative.get("recommendation") or ""), "", str(narrative.get("description") or "")))
+    body, cut = _truncate_text(untrusted.escape(body), max(0, cap - len(head) - 1 - untrusted.OVERHEAD))
+    return f"{head}\n{untrusted.wrap_escaped(body)}", cut
 
 
 def _specialist_rank(entry: dict[str, Any], *, repo: str, q: str) -> float | None:
@@ -1231,8 +1213,9 @@ def build_pack_bundle(
     candidates = len(ranked)
     ranked = ranked[: max(0, limit_specialists)]
 
-    sections: list[str] = []
-    used = 0
+    # what the blocks below are, said once (#272); it counts against the budget like any section
+    sections: list[str] = [untrusted.NOTE]
+    used = len(untrusted.NOTE) + 2
     truncated = False
     world_model: list[dict[str, Any]] = []
     # (pack id, share of the char budget it may use)
@@ -1269,7 +1252,7 @@ def build_pack_bundle(
         in_brief = False
         if not budget_exhausted:
             remaining = char_budget - used
-            full = pack.to_brief_md()
+            full = pack.to_brief_md(note=False)  # said once, at the top
             compact = pack.to_compact_md()
             if len(full) <= remaining:
                 md = full
@@ -1310,6 +1293,7 @@ def build_pack_bundle(
         "discovery": discovery,
         "hints": [
             "Read briefs_markdown first; fetch GET /audit/packs/{id} for full evidence.",
+            untrusted.NOTE,
             "Claim work: POST /audit/packs/{id}/status {\"status\": \"claimed\"} (mutating auth).",
             "After a fix: POST /audit/validate_patch with pack_id to auto-resolve the pack.",
             "Mark non-actionable packs: POST /audit/packs/{id}/status {\"status\": \"wontfix\", \"note\": \"…\"}.",

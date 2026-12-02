@@ -45,6 +45,15 @@ def _a_home_of_their_own(tmp_path_factory: pytest.TempPathFactory, monkeypatch: 
 
 
 @pytest.fixture(autouse=True)
+def _patch_tests_may_use_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests that run real pytest or npm through validate_patch test what those runs report, not network
+    isolation (#274), and GitHub's runners refuse unprivileged user namespaces: under the production default
+    (``isolate``) every such run would be skipped there. ``tests/test_validate_network.py`` sets ``isolate``
+    itself, and skips where a namespace can't be made."""
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_NETWORK", "allow")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests from reading or writing the real review cache under index/."""
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "0")
