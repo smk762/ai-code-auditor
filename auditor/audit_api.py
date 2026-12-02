@@ -2204,6 +2204,10 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
     patch_applied = False
     patch_error = ""
+    from auditor import netns
+
+    # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
+    net_scope = netns.set_scope(request.repo, tmp_root)
 
     try:
         repo_copy = tmp_root / "repo"
@@ -2369,6 +2373,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         logger.exception("validate_patch failed for repo %r", request.repo)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
+        netns.reset_scope(net_scope)
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
