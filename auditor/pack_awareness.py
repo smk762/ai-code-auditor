@@ -98,6 +98,11 @@ one by one; its brief says how to record the guard.
 **MCP:** if your client has the `ai-audit` MCP server (`{base}/mcp`), its tools (`packs_bundle`, `pack_set_status`,
 `validate_patch`, `pr_summary`, `search`, `pack_feedback`) do these same steps with the same rules.
 
+**Decisions (ADRs):** before changing anything a recorded decision covers, read `docs/adr/` (this repo's,
+and argus-cortex's for suite-wide ones). Never reverse an accepted ADR quietly: write a new ADR that supersedes it
+(status `proposed`; a person accepts it). A PR that hits a trigger in argus-cortex SUITE.md's "ADRs" section
+carries its new ADR (from cortex `docs/adr/0000-template.md`), or a `no-adr: <reason>` line in its body.
+
 World-model constraints (ownership, boundaries, scan branch `dev`) win over guesswork.
 Full flow: ai-code-auditor `AGENTS.md`."""
 

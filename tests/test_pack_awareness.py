@@ -218,3 +218,13 @@ def test_the_installer_says_where_agents_find_the_base_or_warns(tmp_path, monkey
     monkeypatch.setattr(script, "base_url_source", lambda: "")
     assert script.main(["--dry-run"]) == 0
     assert "agents following these instructions will ask for it" in capsys.readouterr().out
+
+
+def test_the_block_tells_agents_to_check_and_supersede_decisions():
+    """#260: agents read docs/adr/ first, supersede rather than reverse, and write an ADR or a no-adr reason."""
+    from auditor.pack_awareness import render_agents_section, render_rule
+
+    for text in (render_agents_section("argus-halo"), render_rule("argus-halo")):
+        assert "docs/adr/" in text
+        assert "supersedes" in text
+        assert "no-adr: <reason>" in text
