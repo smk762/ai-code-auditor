@@ -1729,7 +1729,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     Supply either ``diff`` (raw unified diff text) or ``compare_branch``
     (generates ``git diff <branch>...HEAD`` from the configured repo path).
     """
-    from auditor.diff_auditor import get_diff_from_branch, run_diff_audit
+    from auditor.diff_auditor import blind_reason, get_diff_from_branch, run_diff_audit
     from auditor.repo_resolver import resolve_repo_path
 
     cfg = load_ecosystem_config()
@@ -1776,8 +1776,11 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     # one id per invocation, so two diff audits of a repo never share (or overwrite) a run's packs
     diff_run_id = f"diff-{request.repo}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
     packs = []
+    # A diff the model couldn't review is not a clean one (#289): say so, and emit no packs from it, the same
+    # rule the merge refresh follows.
+    blind = blind_reason(result, resolve_repo_path(repo))
     try:
-        packs = emit_packs_from_findings(
+        packs = [] if blind else emit_packs_from_findings(
             result.findings,
             output_dir=_output_dir(),
             repo_path=resolve_repo_path(repo),
@@ -1794,6 +1797,9 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     return JSONResponse({
         "repo": result.repo,
         "run_id": diff_run_id,
+        "audited": not blind,
+        "unreviewed_files": sorted(result.unreviewed_files),
+        **({"message": f"not audited: {blind}; no packs emitted"} if blind else {}),
         "files_changed": len(result.impact.directly_changed),
         "files_affected": len(result.impact.transitively_affected),
         "directly_changed": sorted(result.impact.directly_changed),

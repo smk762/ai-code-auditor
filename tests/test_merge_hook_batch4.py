@@ -182,15 +182,16 @@ def test_running_is_cleared_during_the_global_gap(monkeypatch: pytest.MonkeyPatc
         assert sched.wait_idle(timeout=6, poll_s=0.05)
 
 
-def test_an_unreadable_mirror_tip_is_recorded_not_swallowed(
+def test_an_unreadable_mirror_tip_is_not_audited(
         refresh_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    """pack-ai-code-auditor-64d7ea236b: without the mirror's tip the range falls back to after~1,
-    narrower than a multi-commit merge. The result has to say so instead of looking normal."""
+    """pack-ai-code-auditor-64d7ea236b, #289: without the mirror's tip the start of a SHA-less range is unknown.
+    Falling back to after~1 audited a multi-commit merge only in part and still reported ok."""
     real = merge_hook._git_rev
     monkeypatch.setattr(merge_hook, "_git_rev",
                         lambda path, rev="HEAD", **kw: "" if rev == "HEAD" and not kw.get("git_dir") else real(path, rev, **kw))
     out = run_merge_refresh(MergeEvent(repo="r", before="", after=""), sync_mirror=False)
-    assert "mirror HEAD unreadable" in out["fetch"].get("mirror_tip_error", "")
+    assert out["ok"] is False and out["audited"] is False, out
+    assert "mirror's HEAD" in out["error"]
 
 
 def test_the_scheduler_logs_an_unaudited_merge_as_not_audited(

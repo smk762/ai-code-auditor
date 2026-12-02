@@ -387,7 +387,7 @@ def test_each_diff_audit_gets_its_own_run_id(monkeypatch: pytest.MonkeyPatch, tm
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     impact = SimpleNamespace(directly_changed=set(), transitively_affected=set())
     monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff: SimpleNamespace(
-        repo="r1", findings=[], impact=impact, units_analyzed=[], generated_at="now"))
+        repo="r1", findings=[], impact=impact, units_analyzed=[], unreviewed_files=set(), generated_at="now"))
     seen: list[str] = []
 
     def emit(findings, **kw):
@@ -399,6 +399,34 @@ def test_each_diff_audit_gets_its_own_run_id(monkeypatch: pytest.MonkeyPatch, tm
     a = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x b/x\n"}).json()
     b = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/y b/y\n"}).json()
     assert len(set(seen)) == 2 and [a["run_id"], b["run_id"]] == seen
+
+
+def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """#289: a blind diff audit (budget spent, backend down) came back as findings [] and read as clean. It now
+    says not audited and emits no packs, as the merge refresh does."""
+    from types import SimpleNamespace
+
+    from auditor import agent_pack, diff_auditor, repo_resolver
+
+    cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
+    changed = str(tmp_path / "x.py")
+    result = SimpleNamespace(
+        repo="r1", findings=[], units_analyzed=[SimpleNamespace(file_path=changed)], unreviewed_files={changed},
+        impact=SimpleNamespace(directly_changed={"x.py"}, transitively_affected=set()), generated_at="now")
+    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff: result)
+    emitted: list[object] = []
+    monkeypatch.setattr(agent_pack, "emit_packs_from_findings", lambda findings, **kw: emitted.append(1) or [])
+    client = TestClient(audit_api.app)
+    out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
+    assert out["audited"] is False and out["unreviewed_files"] == [changed]
+    assert "not audited" in out["message"] and emitted == []
+
+    result.unreviewed_files = set()  # reviewed: an ordinary audit, packs emitted
+    out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
+    assert out["audited"] is True and "message" not in out and emitted == [1]
 
 
 def test_pack_discovery_does_not_leak_the_output_dir(client: TestClient, tmp_path) -> None:

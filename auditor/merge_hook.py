@@ -254,7 +254,7 @@ def run_merge_refresh(
         pack_rag_ingest_enabled,
     )
     from auditor.config import load_ecosystem_config
-    from auditor.diff_auditor import get_diff_between_refs, run_diff_audit
+    from auditor.diff_auditor import blind_reason, get_diff_between_refs, run_diff_audit
     from auditor.repo_resolver import resolve_repo_path
     from auditor.validate_base import BaseRef, export_tree, resolve_base
     from conductor.publish import public_base_url
@@ -313,9 +313,11 @@ def run_merge_refresh(
             # No SHAs: start at what the nightly audit last saw.
             start, label = _git_rev(mirror, "HEAD"), "mirror_tip"
             if not start:
-                # Without it the range falls back to after~1, narrower than a multi-commit merge: say so.
-                fetch_info["mirror_tip_error"] = "mirror HEAD unreadable; merge range falls back to after~1"
-                logger.warning("mirror HEAD of %s unreadable; merge range falls back to after~1", repo_cfg.name)
+                # A mirror always has a HEAD: an unreadable one (a git error, a timeout, a stuck mount) leaves
+                # the start unknown, and falling back to after~1 would audit a multi-commit merge only in
+                # part while reporting it audited (#289).
+                not_audited = "could not read the mirror's HEAD, where the nightly audit stopped"
+                logger.warning("mirror HEAD of %s unreadable; merge not audited", repo_cfg.name)
         before = ""
         # A short or upper-case sha names the same commit: compare commits, not strings.
         start = (_git_rev(mirror, start, git_dir=git_dir) or start) if start else ""
@@ -382,21 +384,9 @@ def run_merge_refresh(
                 files_changed = len(result.impact.directly_changed)
                 findings_count = len(result.findings)
                 unreviewed = sorted(result.unreviewed_files)
-                # Judged on the changed files alone: their importers are mostly cached reviews, which
-                # would make a merge whose own code went unreviewed look audited.
-                changed = {str(mirror / p) for p in result.impact.directly_changed}
-                changed_with_units = changed & {u.file_path for u in result.units_analyzed}
-                blind = sorted(changed_with_units & set(unreviewed))
-                reviewed = {u.file_path for u in result.units_analyzed} - set(unreviewed)
-                if blind:
-                    # Silence about code the model never saw is not a clean merge (a blind scan). Its
-                    # other findings wait for a full audit rather than stand in for one.
-                    not_audited = (f"the model couldn't review {len(blind)} of the {len(changed_with_units)} "
-                                   f"changed file(s) with code to review; no packs emitted")
-                elif result.units_analyzed and not reviewed:
-                    # No changed file had a unit (an import line, say) and every importer went unreviewed.
-                    not_audited = (f"the model reviewed none of the {len(unreviewed)} file(s) the change "
-                                   f"affects; no packs emitted")
+                # A blind audit's other findings wait for a full audit rather than stand in for one.
+                if blind := blind_reason(result, mirror):
+                    not_audited = f"{blind}; no packs emitted"
                 else:
                     packs = emit_packs_from_findings(
                         result.findings,
