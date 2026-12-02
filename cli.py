@@ -822,8 +822,13 @@ def _run_eval_trust(args) -> None:
         need = f"{g['op']} {g['threshold']:.0%}" if g["threshold"] <= 1 else f"{g['op']} {g['threshold']}"
         extra = f"n={g['n']}" + (f" (needs {g['min_n']})" if g["status"] == "insufficient" else "")
         tag = "info" if g.get("informational") else mark[g["status"]]
-        print(f"{tag:>4}  {g['id']:<28} {val:>6} {need:<7} {extra:<18} #{g['issue']} {g['note']}")
+        iv = g.get("interval")
+        bounds = f"[{iv[0]:.0%}-{iv[1]:.0%}]" if iv and g["threshold"] <= 1 else ""
+        print(f"{tag:>4}  {g['id']:<28} {val:>6} {bounds:<11} {need:<7} {extra:<18} #{g['issue']} {g['note']}")
+        if g.get("bound_note"):
+            print(f"{'':>6}{'':<28} {g['bound_note']}")
     s, ex = rep["summary"], rep["exit"]
+    print("\n[lo-hi]: exact bounds on the true rate, each one-sided at 95% (#271); gates still pass on the value")
     print(f"\n{s['pass']} pass · {s['fail']} fail · {s['insufficient']} need data · {s['pending']} not built"
           + (f" · {s['informational']} informational (not in the exit criteria)" if s.get("informational") else ""))
     print(f"exit: gates green two weeks running: {ex['gates_two_weeks']['met']} · "
