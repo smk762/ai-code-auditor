@@ -20,6 +20,12 @@ env_failed      the venv or ``npm ci`` failed (``error``)
 no_checks       npm project with no typecheck, lint, ``*:check`` or test script
 ==============  =============================================================================
 
+Collection runs as validate_patch runs tests, with no network route out (#274, :mod:`auditor.netns`):
+``network`` is ``isolated``, ``allowed`` (listed in ``config/validate_network.yaml``) or ``not isolated``
+with the reason isolation is unavailable here. A Python project that collects only with the network is
+marked ``needs_network_to_collect``. That is the cheap half of measuring which suites need the network;
+a full offline run of each suite is not part of this check.
+
 It runs in the nightly repo-audit tail and with ``ai-audit test-env``, never in the API process:
 building envs takes minutes. ``reports/test_env_readiness.json`` is what the API serves.
 
@@ -127,14 +133,34 @@ def _collect(root: Path, python: Path, timeout_s: int) -> dict[str, Any]:
     from auditor.proc import child_env
 
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
-    try:
-        proc = subprocess.run([str(python), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
-                              cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
-    except subprocess.TimeoutExpired:
-        return {"status": "collect_errors", "error": f"collection timed out after {timeout_s}s"}
-    except OSError as exc:
-        return {"status": "env_failed", "error": str(exc)}
-    return parse_collect(proc.stdout + proc.stderr, proc.returncode)
+    from auditor import netns
+
+    # Collected as validate_patch runs tests: with no network route out (#274). ``network`` says how it ran.
+    net = netns.plan_for(root)
+    cmd = [str(python), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+
+    def collect(plan: netns.Plan) -> dict[str, Any]:
+        try:
+            proc = subprocess.run(plan.wrap(cmd), cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s,
+                                  check=False)
+        except subprocess.TimeoutExpired:
+            return {"status": "collect_errors", "error": f"collection timed out after {timeout_s}s"}
+        except OSError as exc:
+            return {"status": "env_failed", "error": str(exc)}
+        if why := netns.setup_failed(proc.returncode, proc.stderr):
+            return {"status": "env_failed", "error": f"network isolation failed: {why}"}
+        return parse_collect(proc.stdout + proc.stderr, proc.returncode)
+
+    open_net = netns.Plan(isolate=False)
+    if net.skip:  # the dev tip's own code, not a patch's: measured without isolation, and marked so
+        return {**collect(open_net), "network": f"not isolated: {net.skip}"}
+    if not net.isolate:
+        return {**collect(open_net), "network": "allowed"}
+    res = collect(net)
+    if res["status"] not in ("ready", "no_tests") and collect(open_net)["status"] == "ready":
+        # collects only with the network: every patch to it would fail or skip until that's fixed or allowed
+        res["needs_network_to_collect"] = True
+    return {**res, "network": "isolated"}
 
 
 def check_node(root: Path, cache: Path) -> dict[str, Any]:
@@ -176,7 +202,10 @@ def check_repo(name: str, repo_path: Path, *, output_dir: Path, venv_cache: Path
     with tempfile.TemporaryDirectory(prefix=f"test-env-{name}-") as tmp:
         tree = Path(tmp) / "tree"
         validate_base.export_tree(base, repo_path, tree)
-        projects = check_tree(tree, venv_cache=venv_cache, node_cache=node_cache, timeout_s=timeout_s)
+        from auditor import netns
+
+        with netns.repo_scope(name, Path(tmp)):  # a project's network allowance applies as in validate_patch
+            projects = check_tree(tree, venv_cache=venv_cache, node_cache=node_cache, timeout_s=timeout_s)
     return {"base_sha": base.sha, "base_source": base.source, "fetch_error": base.fetch_error or "",
             "projects": projects}
 
