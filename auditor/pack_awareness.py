@@ -7,7 +7,8 @@ just the guard hook and leaves the tracked files alone.
 
 Local files only: nothing here runs git. Installs are idempotent via marker comments:
 
-* ``AGENTS.md`` — a marked section is appended (or replaced in place if present).
+* ``AGENTS.md`` — a marked section is appended (or replaced in place if present), except in a
+  checkout of ai-code-auditor itself, whose ``AGENTS.md`` is the source of the flow.
 * ``.cursor/rules/agent-coding-packs.mdc`` — fully managed file (alwaysApply). An existing
   file *without* our marker is treated as user-authored and left alone unless ``force=True``.
 * ``.github/pull_request_template.md`` — a marked "Audit packs" section (#73), spliced like AGENTS.md.
@@ -302,6 +303,12 @@ def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> lis
     return [*actions, _write_if_changed(path, new, path.exists(), old, dry_run=dry_run, label=label)]
 
 
+def is_flow_source(root: Path) -> bool:
+    """Whether *root* is a checkout of ai-code-auditor itself (any clone, worktree or name), whose
+    ``AGENTS.md`` the flow is written from."""
+    return (root / "auditor" / "pack_awareness.py").is_file()
+
+
 def install_into_repo(
     repo: str,
     repo_path: str | Path,
@@ -322,13 +329,17 @@ def install_into_repo(
         result.actions.extend(_install_guard_hook(root, python=python, dry_run=dry_run))
         return result
 
-    # AGENTS.md — append / replace marked section.
+    # AGENTS.md — append / replace marked section. Not in a checkout of ai-code-auditor itself: its
+    # AGENTS.md is the hand-written source of the flow, tracked in git, and the block would only repeat it.
     agents = root / AGENTS_RELPATH
-    old = agents.read_text(encoding="utf-8") if agents.exists() else ""
-    new = _splice_section(old, render_agents_section(repo, api_base))
-    result.actions.append(
-        _write_if_changed(agents, new, agents.exists(), old, dry_run=dry_run, label=str(AGENTS_RELPATH))
-    )
+    if is_flow_source(root):
+        result.actions.append(f"{AGENTS_RELPATH}: skipped (source of the flow)")
+    else:
+        old = agents.read_text(encoding="utf-8") if agents.exists() else ""
+        new = _splice_section(old, render_agents_section(repo, api_base))
+        result.actions.append(
+            _write_if_changed(agents, new, agents.exists(), old, dry_run=dry_run, label=str(AGENTS_RELPATH))
+        )
 
     # .cursor/rules/agent-coding-packs.mdc — managed file.
     rule = root / RULE_RELPATH

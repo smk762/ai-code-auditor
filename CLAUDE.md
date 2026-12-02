@@ -329,7 +329,7 @@ finding packs and their status alone. Extraction candidates are proposals: only 
 (`auditor/extraction.py`). Each `validate_patch` run on a pack, failed or not, is kept on it (`verification.attempts`, the last 10, carried over a rescan), and its brief lists the newest 3 so a retry sees what was tried; it is history, never evidence. Candidate ids follow their units across runs, not their rank. Each candidate carries a `copy_risk` (non-test copies,
 churn, agent PRs touching the copies), which orders "To decide". In a bundle, a consolidation pack (an approved
 extraction, or a `workaround` finding from `auditor/workaround.py`) goes ahead of fixes in the same directory (#60). `bash scripts/install_agent_pack_awareness.sh` writes the flow into the working checkout at `~/<name>` of
-each scanned repo, or each `--path`, never a scan mirror (local files only, never git). Re-run it after changing the API base or the flow text.
+each scanned repo, or each `--path`, never a scan mirror (local files only, never git), and leaves this repo's own `AGENTS.md`, the source of the flow, alone (#293). Re-run it after changing the API base or the flow text.
 
 ## Branches
 

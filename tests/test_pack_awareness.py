@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -131,3 +132,24 @@ def test_hook_only_writes_only_the_hook(tmp_path):
     assert all("AGENTS.md" not in a for a in res[0].actions)
     hook = json.loads((root / pa.CLAUDE_SETTINGS_RELPATH).read_text())["hooks"]["PostToolUse"][0]
     assert pa.HOOK_MODULE in hook["hooks"][0]["command"]
+
+
+def test_a_checkout_of_this_repo_keeps_its_agents_md_byte_identical(tmp_path):
+    """#293: our AGENTS.md is the hand-written source of the flow, tracked in git. The install appended its
+    generated copy of it, dirtying the shared checkout. Any checkout of this repo, whatever its directory is
+    called (a worktree), is left alone there; the guard hook is still installed."""
+    root = tmp_path / "some-worktree"
+    (root / "auditor").mkdir(parents=True)
+    (root / "auditor" / "pack_awareness.py").write_text("# source\n", encoding="utf-8")
+    (root / "AGENTS.md").write_bytes(b"# Agents\n\nThe hand-written flow.\n")
+    res = pa.install_into_repo("ai-code-auditor", root, guard_hook=False)
+    assert (root / "AGENTS.md").read_bytes() == b"# Agents\n\nThe hand-written flow.\n"
+    assert "AGENTS.md: skipped (source of the flow)" in res.actions
+    assert (root / pa.RULE_RELPATH).exists()  # the other files are installed as for any repo
+
+
+def test_this_repos_own_agents_md_is_never_touched(tmp_path):
+    """The real checkout this test runs from: a dry run plans no change to its AGENTS.md."""
+    repo_root = Path(pa.__file__).resolve().parents[1]
+    res = pa.install_into_repo("ai-code-auditor", repo_root, dry_run=True, guard_hook=False)
+    assert "AGENTS.md: skipped (source of the flow)" in res.actions
