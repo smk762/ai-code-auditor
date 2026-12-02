@@ -23,8 +23,10 @@ CLI entry point: ``scripts/install_agent_pack_awareness.py`` (wrapped by the ``.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,8 +54,10 @@ def _body(repo: str, api_base: str) -> str:
     base = api_base.rstrip("/")
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
 
-The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`. The real host/IP is in the local `.env`
-(see `.env.example`, placeholder `http://<AUDIT_HOST>:8765`); read it there, don't guess.
+The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (set for Claude Code in
+the `env` block of `~/.claude/settings.json`, beside the token) or else the Argus suite file
+`~/.config/argus/suite.env` (`python -m argus_cortex.settings` says which file is in use and what it
+sets, never a value). It is not kept in this repo's `.env`. In neither place? Ask the user; don't guess.
 
 1. **Bundle (one call):** `GET {base}/audit/packs/bundle?repo={repo}`
    (world model + ranked specialist packs + token-capped `briefs_markdown`;
@@ -301,6 +305,58 @@ def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> lis
     if old.strip() and json.loads(old) == json.loads(new):
         return [*actions, f"{label}: unchanged"]
     return [*actions, _write_if_changed(path, new, path.exists(), old, dry_run=dry_run, label=label)]
+
+
+BASE_URL_VAR = "AI_AUDIT_PUBLIC_BASE_URL"
+
+
+def _suite_file_candidates(environ: Mapping[str, str], home: Path) -> list[Path]:
+    """Where argus_cortex.settings looks for the suite file, in its order (``ARGUS_ENV_FILE``, then
+    ``$XDG_CONFIG_HOME``/``~/.config`` ``argus/suite.env``, then ``/etc/argus/suite.env``). This repo pins a
+    cortex without that module, so the lookup is repeated here; it reads variable names, never values."""
+    named = (environ.get("ARGUS_ENV_FILE") or "").strip()
+    if named.lower() in ("off", "none"):
+        return []
+    if named:
+        return [Path(named).expanduser()]
+    config_home = (environ.get("XDG_CONFIG_HOME") or "").strip()
+    return [Path(config_home) / "argus" / "suite.env" if config_home else home / ".config" / "argus" / "suite.env",
+            Path("/etc/argus/suite.env")]
+
+
+def _sets(path: Path, name: str) -> bool:
+    """Whether the env-style file at *path* gives *name* a non-blank value. Unreadable is no."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for raw in text.splitlines():
+        line = raw.strip().removeprefix("export ").lstrip()
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == name and value.strip().strip("\"'"):
+            return True
+    return False
+
+
+def base_url_source(environ: Mapping[str, str] | None = None, home: Path | None = None) -> str:
+    """Where an agent following the installed instructions finds ``AI_AUDIT_PUBLIC_BASE_URL`` on this host:
+    ``environment``, ``Claude Code settings (<path>)``, ``suite file (<path>)``, or ``""`` when nowhere. Only
+    names are read, never a value (#277)."""
+    env = os.environ if environ is None else environ
+    home = Path(home) if home is not None else Path.home()
+    if (env.get(BASE_URL_VAR) or "").strip():
+        return "environment"
+    claude = home / ".claude" / "settings.json"
+    try:
+        block = json.loads(claude.read_text(encoding="utf-8")).get("env") or {}
+    except (OSError, ValueError, AttributeError):
+        block = {}
+    if isinstance(block, dict) and str(block.get(BASE_URL_VAR) or "").strip():
+        return f"Claude Code settings ({claude})"
+    for path in _suite_file_candidates(env, home):
+        if path.exists():  # cortex reads the first that exists, and only that one
+            return f"suite file ({path})" if _sets(path, BASE_URL_VAR) else ""
+    return ""
 
 
 def is_flow_source(root: Path) -> bool:
