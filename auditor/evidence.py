@@ -51,6 +51,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
+
 from auditor import validate_cache
 from auditor.proc import child_env, run as proc_run
 
@@ -255,10 +256,85 @@ def js_missing_name(message: str) -> str | None:
     return None
 
 
+# What a Python failure names as the missing name's owner (#283): the function a keyword went to, the class an
+# attribute was looked up on. "Client.__init__() got ..." names the method; a bound or plain "f() got ..." the function.
+_KW_OWNER_RE = re.compile(r"^TypeError: (?:[\w.]*\.)?(\w+)\(\) got an unexpected keyword argument '([^']+)'")
+_ATTR_OWNER_RE = re.compile(r"^AttributeError: '(\w+)' object has no attribute '([^']+)'")
+
+
+def _py_sources(root: Path) -> list[tuple[str, str]]:
+    """``(relative path, source)`` of *root*'s non-test Python, as :func:`code_vocabulary` walks it."""
+    out: list[tuple[str, str]] = []
+    root = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+        rel_dir = Path(dirpath).relative_to(root)
+        for name in filenames:
+            rel = (rel_dir / name).as_posix()
+            if not name.endswith(".py") or is_test_file(rel):
+                continue
+            if len(out) >= _VOCAB_FILE_CAP:
+                return out
+            try:
+                out.append((rel, (Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
+    return out
+
+
+def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str) -> bool | None:
+    """Whether the code defines *name* on *owner*: as a parameter of a function called *owner* (``kw``), or
+    as a method, class attribute or ``self.<name>`` of a class called *owner* (``attr``). None when no such
+    owner is defined there (a builtin, a third-party class): then the owner can't decide it."""
+    import ast
+
+    found_owner = False
+    for _rel, src in sources:
+        if owner not in src:
+            continue
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if kind == "kw" and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == owner:
+                found_owner = True
+                a = node.args
+                if a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}:
+                    return True
+            elif kind == "attr" and isinstance(node, ast.ClassDef) and node.name == owner:
+                found_owner = True
+                for sub in ast.walk(node):
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
+                        return True
+                    if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, ast.Store):
+                        return True
+                    if isinstance(sub, ast.Attribute) and sub.attr == name and isinstance(sub.ctx, ast.Store):
+                        return True
+                    if isinstance(sub, ast.FunctionDef) and sub.name == "__getattr__":
+                        return True  # anything can be there
+    return False if found_owner else None
+
+
+def _names_only(src: str) -> set[str]:
+    """Identifiers in Python *src* as code uses them: names, not words in comments or strings (#283)."""
+    import io
+    import tokenize
+
+    words: set[str] = set()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.NAME:
+                words.add(tok.string)
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        words.update(_IDENT_RE.findall(src))  # unreadable: fall back to every word, as before
+    return words
+
+
 def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
     """Every identifier in *root*'s non-test Python (TS/JS with *js*), plus its module and directory names.
     Test files are left out: the patch's tests are copied onto the dev tree, so they would make any name they
-    use look old."""
+    use look old. Python counts names only, so a word in a comment or a string isn't "already used" (#283)."""
     words: set[str] = set()
     root = root.resolve()
     suffixes, ident = (_JS_SOURCE_SUFFIXES, _JS_IDENT_RE) if js else ((".py",), _IDENT_RE)
@@ -276,9 +352,10 @@ def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
             words.update(PurePosixPath(rel).parts[:-1])
             words.add(name.split(".", 1)[0])
             try:
-                words.update(ident.findall((Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
+                text = (Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
+            words.update(ident.findall(text) if js else _names_only(text))
     return words
 
 
@@ -293,8 +370,30 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
     wanted = {tid: name for tid, msg in messages.items() if (name := namer(msg))}
     if not wanted:
         return {}
-    dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
-    return {tid: name for tid, name in wanted.items() if name in patched_words and name not in dev_words}
+    out: dict[str, str] = {}
+    rest = dict(wanted)
+    if not js:
+        # A keyword or attribute whose owner the message names is judged on that owner, not on the whole
+        # codebase: "timeout" used anywhere in dev made a keyword the patch adds to f() look old (#283).
+        dev_src = patched_src = None
+        for tid, name in wanted.items():
+            msg = messages[tid].strip()
+            m = _KW_OWNER_RE.match(msg) or _ATTR_OWNER_RE.match(msg)
+            if not m:
+                continue
+            kind = "kw" if m.re is _KW_OWNER_RE else "attr"
+            if dev_src is None:
+                dev_src, patched_src = _py_sources(dev_root), _py_sources(patched_root)
+            on_dev, patched_has = _owner_has(dev_src, kind, m.group(1), name), _owner_has(patched_src, kind, m.group(1), name)
+            if on_dev is None or patched_has is None:
+                continue  # the owner isn't in the code: judged on the vocabulary below
+            rest.pop(tid)
+            if patched_has and not on_dev:
+                out[tid] = name
+    if rest:
+        dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
+        out.update({tid: name for tid, name in rest.items() if name in patched_words and name not in dev_words})
+    return out
 
 
 def _record_new_api(res: ReproResult, label: str, prefix: str, new_api: dict[str, str]) -> None:

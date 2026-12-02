@@ -334,8 +334,10 @@ async function showPrompt(which, copy) {
     return;
   }
   shownPrompt = which;
+  // A click copies through handoffCopy, which starts the clipboard write before awaiting the fetch (#283).
+  const job = copy ? UI.handoffCopy(ids) : { res: UI.handoff(ids), copied: Promise.resolve(false) };
   let res;
-  try { res = await UI.handoff(ids); }
+  try { res = await job.res; }
   catch (e) { flash.innerHTML = `<span class="status warn">Couldn't build the hand-off: ${esc(String(e.message || e))}</span>`; return; }
   if (shownPrompt !== which) return;  // another click or filter change got there first
   const text = res.instruction || res.prompt;
@@ -346,7 +348,7 @@ async function showPrompt(which, copy) {
                    ? `${int(openPacks.total - openPacks.list.length)} more match: narrow the filters to reach them` : ""]
     .filter(Boolean).map((t) => ` · ${t}`).join("");
   if (!copy) { flash.innerHTML = `<span class="status warn">Filters changed: instruction updated, not copied yet</span>${notes}`; return; }
-  const ok = await UI.copyText(ta);
+  const ok = (await job.copied) || await UI.copyText(ta);
   const what = `${UI.plural(res.ids.length, "pack")}${res.repos && res.repos.length > 1 ? ` in ${int(res.repos.length)} repos` : ""}`;
   flash.innerHTML = (ok ? `<span class="status ok">Copied: ${esc(what)}</span>`
                         : `<span class="status warn">Select the text below and copy it</span>`) + notes;
