@@ -27,6 +27,15 @@
     </div>
   </section>
 
+  <section class="grid" id="actions-card" hidden>
+    <div class="card span-12">
+      <h2>Write requests</h2>
+      <p class="hint">Every request that changes state, refused ones included, is one line in an append-only log (<span class="mono">reports/api_actions.jsonl</span>, #269): route, ids, how the caller authenticated, status and a request id that pack histories carry. Never the token or the request body. Refusals (4xx) per route per day, last <span id="actions-days"></span> days:</p>
+      <div class="exit" id="actions-counts"></div>
+      <div class="table-wrap"><table id="actions"><thead><tr><th>Day</th><th>Route</th><th class="num">Refused</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
   <section class="grid" id="changes-card" hidden>
     <div class="card span-12">
       <h2>Harness changes</h2>
@@ -298,6 +307,17 @@ function renderTrend() {
   });
 }
 
+function renderActions(rep) {
+  document.getElementById("actions-card").hidden = false;
+  document.getElementById("actions-days").textContent = String(int(rep.days));
+  const callers = Object.entries(rep.by_caller || {}).map(([c, n]) => `${esc(c)} ${int(n)}`).join(" · ");
+  document.getElementById("actions-counts").innerHTML =
+    `<span>${int(rep.requests)} write requests</span>${callers ? `<span class="muted">by caller: ${callers}</span>` : ""}`;
+  document.querySelector("#actions tbody").innerHTML = (rep.refused || []).map((x) =>
+    `<tr><td>${esc(x.day)}</td><td class="mono">${esc(x.route)}</td><td class="num">${int(x.count)}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="empty">No refused requests.</td></tr>`;
+}
+
 function renderGates(ev) {
   document.getElementById("gates-card").hidden = false;
   const label = { pass: "pass", fail: "fail", insufficient: "needs data", pending: "not built" };
@@ -355,6 +375,7 @@ function renderChanges(rep) {
 async function load() {
   const sub = document.getElementById("sub");
   fetch("/audit/trust/eval.json").then((r) => r.ok ? r.json() : null).then((ev) => { if (ev) renderGates(ev); }).catch(() => {});
+  fetch("/audit/actions.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderActions(rep); }).catch(() => {});
   fetch("/audit/trust/harness-changes.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderChanges(rep); }).catch(() => {});
   try {
     const [r, h] = await Promise.all([fetch("/audit/trust.json"), UI.getJSON("/audit/trust.json?history=1")]);
