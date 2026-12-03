@@ -67,17 +67,20 @@ def file_tokens(path: str | Path) -> int:
 
 
 def cited_file(pack: dict[str, Any], repo_path: Path | None = None) -> Path | None:
-    """The pack's cited file; relative paths resolve against the pack's repo path."""
+    """The pack's cited file, under the pack's repo path; None when it has none or the file is outside it.
+
+    The path comes from a finding (model output), so it is only ever read inside the repo: no "..",
+    no absolute path elsewhere, no link out."""
     fp = (pack.get("location") or {}).get("file_path")
-    if not fp:
+    root = (pack.get("repo") or {}).get("path") or repo_path
+    if not fp or not root:
         return None
-    path = Path(fp)
-    if not path.is_absolute():
-        root = (pack.get("repo") or {}).get("path") or repo_path
-        if not root:
-            return None
-        path = Path(root) / path
-    return path
+    try:
+        base = Path(root).resolve()
+        path = (base / fp).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return path if path.is_relative_to(base) else None
 
 
 def orientation(repo_path: Path) -> tuple[int, list[str]]:
