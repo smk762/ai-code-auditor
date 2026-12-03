@@ -19,6 +19,7 @@ GET  /audit/summary.json             Landing-page headline numbers (last run, fi
 GET  /audit/usage                    Claude API usage dashboard (+ /audit/usage.json)
 GET  /ui/runs, /ui/runs/{run_id}      Runs list and run summary pages (live via the SSE stream)
 GET  /ui/findings                     Findings page: trend, severity × repo matrix with +/-, filters, new/fixed
+GET  /audit/dropped-findings.json    Candidates the newest scan dropped, per repo, stage and reason (#166)
 GET  /ui/reports/{name}               A markdown report from output_dir, rendered server-side
 GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack-savings.json)
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
@@ -1476,6 +1477,18 @@ def get_test_env_json() -> JSONResponse:
     rep = load_report(_output_dir())
     if rep is None:
         raise HTTPException(status_code=404, detail="no test-env report yet; run `ai-audit test-env`")
+    return JSONResponse(rep)
+
+
+@app.get("/audit/dropped-findings.json")
+def get_dropped_findings_json() -> JSONResponse:
+    """Candidate findings the newest nightly scan dropped, per repo, stage and reason, with a few examples
+    each (#166). Reads the file the run wrote; never a findings row."""
+    from auditor import dropped_findings
+
+    rep = dropped_findings.latest(_output_dir())
+    if rep is None:
+        raise HTTPException(status_code=404, detail="no dropped-findings record yet; the nightly scan writes one")
     return JSONResponse(rep)
 
 

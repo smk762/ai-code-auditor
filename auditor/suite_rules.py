@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from auditor import dropped_findings
 from auditor.contracts import Finding
 from auditor.repo_paths import mirror_paths
 
@@ -176,9 +177,12 @@ def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None 
         # Untrusted tool output: a list/dict rule is unhashable and an int path can't join a Path.
         if not isinstance(h, dict) or not isinstance(h.get("rule"), str) or not h["rule"] \
                 or not isinstance(h.get("path"), str) or not h["path"]:
+            dropped_findings.suite_drop(repo_name, "malformed_hit", h)
             continue
         m = meta.get(h.get("rule")) or {}
         if not isinstance(m, dict) or not m or m.get("kind", "guard") != "guard":
+            dropped_findings.suite_drop(repo_name, "convention_rule" if isinstance(m, dict) and m else
+                                        "unknown_rule", h)
             continue
         try:
             line = int(h.get("line") or 0)
@@ -200,6 +204,7 @@ def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None 
                             f"a reasoned `# noqa` / `# nosemgrep: {h['rule']}` silences one line."),
             source="suite",
         ))
+    dropped_findings.suite_hits(repo_name, len(hits), len(out))
     return out
 
 

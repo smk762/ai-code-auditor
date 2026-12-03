@@ -28,6 +28,7 @@ reports/*.yaml
 reports/*.html
 reports/mithrandir/
 reports/agent_packs/
+reports/dropped_findings/
 reports/conductor/
 reports/_validate_*/
 reports/security-out/
