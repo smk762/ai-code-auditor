@@ -994,7 +994,8 @@ def _run_prose_rules(args) -> None:
     mp = rep.get("model_pass") or {}
     if mp.get("ran"):
         print(f"model pass ({mp.get('model')}): {mp.get('requests', 0)} calls, {mp.get('cached', 0)} cached, "
-              f"{mp.get('accepted', 0)} rules matched, ${mp.get('cost_usd', 0):.4f}"
+              f"{mp.get('accepted', 0)} rules matched, {mp.get('partial', 0)} only partly (not counted), "
+              f"${mp.get('cost_usd', 0):.4f}"
               + (f"; errors: {mp['errors'][:2]}" if mp.get("errors") else ""))
     elif price.get("rules"):
         print(f"{price['rules']} rules have no check; `--llm` asks a model about them "

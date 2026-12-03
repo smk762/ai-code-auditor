@@ -90,8 +90,9 @@ ANSWER_SCHEMA = {
     "type": "object",
     "properties": {"answers": {"type": "array", "items": {
         "type": "object",
-        "properties": {"id": {"type": "string"}, "check": {"type": ["string", "null"]}, "why": {"type": "string"}},
-        "required": ["id", "check", "why"], "additionalProperties": False}}},
+        "properties": {"id": {"type": "string"}, "check": {"type": ["string", "null"]},
+                       "coverage": {"type": "string", "enum": ["full", "partial", "none"]}, "why": {"type": "string"}},
+        "required": ["id", "check", "coverage", "why"], "additionalProperties": False}}},
     "required": ["answers"], "additionalProperties": False,
 }
 MAX_CATALOGUE = 6000  # checks listed to the model per repo
@@ -853,7 +854,11 @@ Below are rules from {repo}'s AGENTS.md/CLAUDE.md that no check names, then the 
 the rule were broken, copied exactly as listed (without the leading kind word), or null when none does. A check
 that only touches the same area does not count: it must fail when the rule is broken.
 
-Reply with JSON only: {{"answers": [{{"id": "<rule id>", "check": "<check>" or null, "why": "<one short sentence>"}}]}}
+Say how much of the rule the check covers: "full" when it would fail for any way of breaking the rule, "partial"
+when it checks only part of it (one half of a two-part rule, one case of several) or only loosely.
+
+Reply with JSON only: {{"answers": [{{"id": "<rule id>", "check": "<check>" or null, "coverage": "full", "partial"
+or "none", "why": "<one short sentence>"}}]}}
 
 Rules:
 {rules}
@@ -915,7 +920,7 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
 
     ledger = ledger or get_ledger()
     cache = _load_cache(out)
-    stats = {"model": model, "requests": 0, "cached": 0, "cost_usd": 0.0, "accepted": 0, "errors": []}
+    stats = {"model": model, "requests": 0, "cached": 0, "cost_usd": 0.0, "accepted": 0, "partial": 0, "errors": []}
     for req in requests:
         key = hashlib.sha256(f"{model}\0{req['prompt']}".encode()).hexdigest()
         text = cache.get(key)
@@ -974,6 +979,12 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
                 continue
             check = check.strip()
             if check not in listed:  # only a check the repo has; an invented one is ignored
+                continue
+            if a.get("coverage") != "full":  # a check covering part of the rule doesn't enforce it: noted, not matched
+                kind, ref = listed[check]
+                rule["llm"] = {"model": model, "partial": {"kind": kind, "ref": ref},
+                               "why": str(a.get("why") or "")[:300]}
+                stats["partial"] += 1
                 continue
             rule["status"] = LLM_MATCHED
             kind, ref = listed[check]
