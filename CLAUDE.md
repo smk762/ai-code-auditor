@@ -109,7 +109,7 @@ python -m pytest tests/ -v
 
 docker compose up -d --build audit-api        # API on :8765
 docker compose run --rm --no-deps --build auditor   # one-off ecosystem audit
-bash scripts/install_overnight_timers.sh      # rest 00:30 + ecosystem 02:00 user timers
+bash scripts/install_overnight_timers.sh      # rest 00:30, ecosystem 02:00, weekly replay; docs/deployment.md lists them
 bash scripts/install_overnight_timers.sh --profile <name> --at 06:30 --no-enable   # one audit profile's timer
 ```
 
@@ -208,7 +208,7 @@ planted bugs in real mirrors, and `auditor/guard_seeded.py` plants each guarded 
 in a scratch export to measure every proven class guard's recall (`guards.seeded_recall`); both refresh weekly inside
 the gates step. Never tune a seed to make a guard pass: a miss is a finding about the guard. The same goes for a seed's variants (#155). These run nightly after the repo audit, in this order: pack GC, pack classes, class
 packs, test-env readiness, repo readiness, the structure scan, revalidation, trust metrics, autonomy, gates, the autonomy kill switch (#273), harness-change observations. The evidence gates judge the last 14 days of resolutions
-(`GATE_WINDOW_DAYS`). `auditor/history_replay.py` (`ai-audit replay`, about a minute, CLI-only) re-emits the stored repo-audit runs' findings through today's emission path into a scratch dir, applying the real packs' agent and person status changes at their recorded times, and compares pack ids, `recurrence_of` links and which resolved fixes a later scan that reviewed the file reported again (`reports/history_replay.json`, read by the informational `replay.identity` gate, insufficient once 8 days old). Runs whose packs the real dir no longer holds are left out. Classification, class packs and GC are not replayed: they need a past dev or a model call.
+(`GATE_WINDOW_DAYS`). `auditor/history_replay.py` (`ai-audit replay`, about a minute, weekly on the `ai-audit-replay` timer, Sundays 22:00, not the nightly run) re-emits the stored repo-audit runs' findings through today's emission path into a scratch dir, applying the real packs' agent and person status changes at their recorded times, and compares pack ids, `recurrence_of` links and which resolved fixes a later scan that reviewed the file reported again (`reports/history_replay.json`, read by the informational `replay.identity` gate, insufficient once 8 days old). Runs whose packs the real dir no longer holds are left out. Classification, class packs and GC are not replayed: they need a past dev or a model call.
 
 **Autonomy** (#61, `auditor/autonomy.py`, `config/autonomy.yaml`). The conductor asks `autonomy.decide` before each
 PR: `report` (no PR), `draft_pr` (the default and the floor), `ready_pr` (the ceiling; `auto_merge` stays off until the

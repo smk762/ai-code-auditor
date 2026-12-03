@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Code Auditor — weekly history replay (#63): pack identity, recurrence links, fixes that stuck
+Documentation=file://%h/ai-code-auditor/CLAUDE.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# Reads the audit DB and the packs, writes only reports/history_replay.json (no model call, no
+# network). Keeps the informational replay.identity gate fresh: it is insufficient once 8 days old.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit replay
+TimeoutStartSec=1h
+
+[Install]
+WantedBy=default.target

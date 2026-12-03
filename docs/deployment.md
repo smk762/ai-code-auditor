@@ -76,7 +76,18 @@ docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then e
 bash scripts/install_overnight_timers.sh      # systemd user timers
 ```
 
-Units are in [contrib/systemd/user](../contrib/systemd/user). Set `AI_AUDIT_REST_TZ` to the host's timezone; the window
+Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's local time:
+
+| Timer | When | Runs |
+|---|---|---|
+| `ai-audit-rest` | daily 00:30 | `rest-run`: mirror sync, then the night conductor's missions until the window closes |
+| `ai-audit-batch-review` | daily 01:30 | `repo-run --batch`: the nightly repo audit of changed code (Batch API), then GC, trust and gates |
+| `ai-audit-docker-ecosystem` | daily 02:00 | the ecosystem run, in Docker |
+| `ai-audit-merge-poll` | hourly | the merge refresh of packs and RAG |
+| `ai-audit-wiki-refresh` | Sunday 04:30 | stale wiki pages, then the gated publish |
+| `ai-audit-replay` | Sunday 22:00 | `ai-audit replay`, the history replay. The informational `replay.identity` gate reads its report and is `insufficient` once that is 8 days old |
+
+Set `AI_AUDIT_REST_TZ` to the host's timezone; the window
 is in `config/rest_windows.yaml`. `ai-audit rest-run --force` runs outside it, and `--dry-run` stubs the workers.
 
 ## Audit profiles
