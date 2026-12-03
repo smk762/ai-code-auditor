@@ -2,7 +2,7 @@
 
 The harness is what agents and the scan run inside: the scan and class prompts, guards and their seeds, the
 evidence bar, the autonomy thresholds. A change to any of them is a claim to be measured
-(*Self-Improvement Memory*, arXiv:2611.18856). ``reports/harness_changes.jsonl`` is append-only and holds two
+(*Self-Improvement Memory*, arXiv:2611.18856). ``reports/harness_changes.jsonl`` is append-only and holds three
 kinds of line:
 
 - ``change``: what changed and why, the metric that judges it, the expected effect (``better``: the metric
@@ -10,6 +10,18 @@ kinds of line:
   a ``problem`` tag grouping changes aimed at the same recurring problem, and the metric's value when the
   change was recorded (``before``).
 - ``observation``: the metric's value later, with its sample, and a verdict.
+- ``spend``: a cost paid for the change after it was recorded, outside the spend ledger (``harness-change
+  spend``), such as a model eval that doesn't write to the ledger.
+
+Spend against gain: a change may also say what it costs and what it should buy. ``spend`` on the change line
+is a ledger query (``lanes`` and/or ``note_prefix``, a ``since``/``until`` window defaulting to the change's
+own, from ``at`` to ``judge_after``, and the ``profile`` it was recorded in), plus ``usd`` paid elsewhere.
+The ledger is read when the log is read (:func:`spend_of`), so spend that accrues after the change is counted
+without rewriting its line; a ``spend`` line adds a cost the ledger never saw. An entry that names no spend,
+or whose ledger can't be read, has spend ``None`` (unknown), never $0. ``expected_effect`` is the gain hoped
+for in the metric's units and ``expected_value`` what it is worth in words. The report's ``usd_per_unit`` is
+spend over the observed gain, only when both exist, the gain is positive and the verdict isn't
+``insufficient``.
 
 How long to wait depends on how the metric is measured (``window``), because work arrives unevenly:
 a fixed number of days is too long in a busy fortnight and too short in a quiet one.
@@ -35,6 +47,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -161,22 +174,116 @@ def after_reading(out: Path, change: dict[str, Any], *, now: datetime,
 
 
 def load(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
-    """Every change, oldest first, each with its ``observations`` in order."""
+    """Every change, oldest first, each with its ``observations`` and ``spend_lines`` in order."""
     changes: dict[str, dict[str, Any]] = {}
     for row in _lines(_out(output_dir)):
         if row.get("type") == "change" and row.get("id") and row["id"] not in changes:
-            changes[row["id"]] = {**row, "observations": []}
+            changes[row["id"]] = {**row, "observations": [], "spend_lines": []}
         elif row.get("type") == "observation" and row.get("change_id") in changes:
             changes[row["change_id"]]["observations"].append(row)
+        elif row.get("type") == "spend" and row.get("change_id") in changes:
+            changes[row["change_id"]]["spend_lines"].append(row)
     return list(changes.values())
+
+
+def _when(value: str | datetime | None, what: str) -> datetime | None:
+    if value is None or value == "":
+        return None
+    t = value if isinstance(value, datetime) else _at(value)
+    if t is None:
+        raise HarnessChangeError(f"{what} must be an ISO date or time, not {value!r}")
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def _spend_query(*, at: datetime, judge_after: datetime, lanes: list[str] | None, note_prefix: str,
+                 since: str | datetime | None, until: str | datetime | None,
+                 usd: float | None) -> dict[str, Any] | None:
+    """The ``spend`` block of a change line, or None when it names no spend."""
+    from auditor.spend_ledger import SpendLedger
+
+    lanes = [ln.strip() for ln in lanes or [] if ln.strip()]
+    note_prefix = (note_prefix or "").strip()
+    start, end = _when(since, "--spend-since"), _when(until, "--spend-until")
+    if usd is not None and not (math.isfinite(usd) and usd >= 0):
+        raise HarnessChangeError("--spend-usd must be a number >= 0")
+    if not lanes and not note_prefix:
+        if start or end:
+            raise HarnessChangeError("a spend window needs --spend-lane or --spend-note-prefix to read the ledger")
+        return None if usd is None else {"usd": round(float(usd), 4)}
+    start, end = start or at, end or judge_after
+    if end <= start:
+        raise HarnessChangeError("--spend-until must be after --spend-since")
+    block: dict[str, Any] = {"lanes": lanes, "note_prefix": note_prefix, "since": start.isoformat(),
+                             "until": end.isoformat(), "profile": SpendLedger.scope()}
+    if usd is not None:
+        block["usd"] = round(float(usd), 4)
+    return block
+
+
+def spend_of(change: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    """What *change* has cost so far: ``usd`` (None = unknown), with its parts and whether it still accrues.
+
+    The ledger part is read now, in the profile the change was recorded in, so it grows until ``until``."""
+    from auditor.spend_ledger import spent_matching
+
+    now = now or datetime.now(UTC)
+    block = change.get("spend") or {}
+    lines = [float(r["usd"]) for r in change.get("spend_lines") or [] if isinstance(r.get("usd"), int | float)]
+    out: dict[str, Any] = {"usd": None, "ledger_usd": None, "manual_usd": None,
+                           "lanes": block.get("lanes") or [], "note_prefix": block.get("note_prefix") or "",
+                           "since": block.get("since"), "until": block.get("until"),
+                           "profile": block.get("profile") or "", "accruing": False,
+                           "status": "unknown"}
+    parts: list[float] = []
+    if block.get("usd") is not None or lines:
+        out["manual_usd"] = round(float(block.get("usd") or 0) + sum(lines), 4)
+        parts.append(out["manual_usd"])
+    if out["lanes"] or out["note_prefix"]:
+        since, until = _at(block.get("since")), _at(block.get("until"))
+        ledger = None if since is None else spent_matching(
+            lanes=out["lanes"], note_prefix=out["note_prefix"], since=since.timestamp(),
+            until=until.timestamp() if until else None, profile=str(block.get("profile") or ""))
+        if ledger is None:
+            out["status"] = "ledger_unreadable"  # a part we can't read leaves the whole unknown
+            return out
+        out["ledger_usd"] = round(ledger, 4)
+        out["accruing"] = until is None or until > now
+        parts.append(ledger)
+    if parts:
+        out["usd"], out["status"] = round(sum(parts), 4), "accruing" if out["accruing"] else "known"
+    return out
+
+
+def gain_of(change: dict[str, Any], last: dict[str, Any] | None, spend: dict[str, Any]) -> dict[str, Any]:
+    """The observed effect (after minus before, in the metric's units), the gain (that, signed so positive is
+    the metric's good way) and ``usd_per_unit`` of gain: only with a known spend, a positive gain and a
+    verdict that isn't ``insufficient``."""
+    before = (change.get("before") or {}).get("value")
+    after = ((last or {}).get("after") or {}).get("value")
+    effect = gain = per_unit = None
+    if isinstance(before, int | float) and isinstance(after, int | float):
+        effect = round(float(after) - float(before), 6)
+        gain = -effect if change.get("better") == "down" else effect
+    if (last and last.get("verdict") not in (None, "insufficient") and spend.get("usd") is not None
+            and gain is not None and gain > 0):
+        per_unit = round(spend["usd"] / gain, 4)
+    return {"observed_effect": effect, "gain": gain, "usd_per_unit": per_unit}
 
 
 def add(output_dir: str | Path | None, *, component: str, change: str, rationale: str, metric: str,
         expect: str = "better", problem: str = "", judge_days: int | None = None, better: str = "",
-        before: dict[str, Any] | None = None, now: datetime | None = None) -> dict[str, Any]:
+        before: dict[str, Any] | None = None, now: datetime | None = None,
+        spend_lanes: list[str] | None = None, spend_note_prefix: str = "",
+        spend_since: str | datetime | None = None, spend_until: str | datetime | None = None,
+        spend_usd: float | None = None, expected_effect: float | None = None,
+        expected_value: str = "") -> dict[str, Any]:
     """Record a change. A gate metric's ``before`` is read from the current gate; a manual one takes
     *before* (``value``/``n``/``min_n``) and *better* (``up`` or ``down``) from the caller. *judge_days*
-    overrides the wait (``FLOOR`` for a counted or point gate, ``GATE_WINDOW_DAYS`` for a rolling one)."""
+    overrides the wait (``FLOOR`` for a counted or point gate, ``GATE_WINDOW_DAYS`` for a rolling one).
+
+    What it costs: *spend_lanes* and/or *spend_note_prefix* name the ledger rows (from *spend_since* to
+    *spend_until*, by default the change's own window, ``at`` to ``judge_after``), *spend_usd* a cost paid
+    outside the ledger. What it should buy: *expected_effect* in the metric's units, *expected_value* in words."""
     from auditor.trust_metrics import GATE_WINDOW_DAYS
 
     out = _out(output_dir)
@@ -205,17 +312,43 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
     while cid in taken:  # ids are never reused: observations name them
         n += 1
         cid = f"hc-{at:%Y%m%d}-{digest}-{n}"
+    judge_after = at + (timedelta(days=judge_days) if judge_days is not None else
+                        timedelta(days=GATE_WINDOW_DAYS) if window(metric) in ("rolling", "manual") else FLOOR)
+    spend = _spend_query(at=at, judge_after=judge_after, lanes=spend_lanes, note_prefix=spend_note_prefix,
+                         since=spend_since, until=spend_until, usd=spend_usd)
+    if expected_effect is not None and not math.isfinite(expected_effect):
+        raise HarnessChangeError("--expected-effect must be a number")
     row = {
         "type": "change",
         "id": cid,
         "at": at.isoformat(), "component": component, "change": change.strip(), "rationale": rationale.strip(),
         "metric": metric, "better": better, "expect": expect, "problem": problem.strip(),
         "window": window(metric),
-        "judge_after": (at + (timedelta(days=judge_days) if judge_days is not None else
-                              timedelta(days=GATE_WINDOW_DAYS) if window(metric) in ("rolling", "manual") else
-                              FLOOR)).isoformat(),
+        "judge_after": judge_after.isoformat(),
         "before": reading,
     }
+    if spend is not None:
+        row["spend"] = spend
+    if expected_effect is not None:
+        row["expected_effect"] = float(expected_effect)
+    if expected_value.strip():
+        row["expected_value"] = expected_value.strip()
+    _append(out, row)
+    return row
+
+
+def add_spend(output_dir: str | Path | None, change_id: str, *, usd: float, note: str,
+              now: datetime | None = None) -> dict[str, Any]:
+    """Append a cost paid for *change_id* outside the spend ledger. The change's own line is never rewritten."""
+    out = _out(output_dir)
+    if not any(c["id"] == change_id for c in load(out)):
+        raise HarnessChangeError(f"no change {change_id!r}")
+    if not (math.isfinite(usd) and usd >= 0):
+        raise HarnessChangeError("--usd must be a number >= 0")
+    if len(note.strip()) < 10:
+        raise HarnessChangeError("say what the spend was, in at least 10 characters")
+    row = {"type": "spend", "change_id": change_id, "at": (now or datetime.now(UTC)).isoformat(),
+           "usd": round(float(usd), 4), "note": note.strip()}
     _append(out, row)
     return row
 
@@ -310,17 +443,26 @@ def report(output_dir: str | Path | None = None, *, now: datetime | None = None)
     """Every change with its latest observation, newest first, and counts by state."""
     now = now or datetime.now(UTC)
     rows, counts = [], {"waiting": 0, "as_expected": 0, "no_change": 0, "contrary": 0, "insufficient": 0}
+    spent, unknown = 0.0, 0
     for c in load(output_dir):
         last = c["observations"][-1] if c["observations"] else None
         state = last["verdict"] if last else "waiting"
         counts[state] = counts.get(state, 0) + 1
         kind = c.get("window") or window(c["metric"])
         start = _at(c["at"]) or now
-        rows.append({**{k: v for k, v in c.items() if k != "observations"}, "latest": last, "state": state,
+        cost = spend_of(c, now=now)
+        if cost["usd"] is None:
+            unknown += 1
+        else:
+            spent += cost["usd"]
+        rows.append({**{k: v for k, v in c.items() if k not in ("observations", "spend_lines", "spend")},
+                     "latest": last, "state": state,
                      "observations": len(c["observations"]), "window": kind,
                      "give_up_after": (start + CEILING).isoformat() if kind in ("since_change", "point") else None,
-                     "due": (_at(c["judge_after"]) or now) <= now})
-    return {"changes": rows[::-1], "counts": counts}
+                     "due": (_at(c["judge_after"]) or now) <= now,
+                     "spend": cost, "spend_lines": c["spend_lines"], **gain_of(c, last, cost)})
+    return {"changes": rows[::-1], "counts": counts,
+            "spend": {"usd": round(spent, 4), "changes_priced": len(rows) - unknown, "changes_unknown": unknown}}
 
 
 def observe_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:

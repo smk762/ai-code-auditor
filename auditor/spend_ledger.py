@@ -361,6 +361,50 @@ class SpendLedger:
         }
 
 
+def spent_matching(*, lanes: list[str] | tuple[str, ...] = (), note_prefix: str = "", since: float,
+                   until: float | None = None, profile: str = "", path: str | Path | None = None) -> float | None:
+    """USD the ledger recorded for one *profile* ('' = the default's) in *lanes* (any of them) and/or with a note
+    starting *note_prefix*, from *since* up to *until* (epoch seconds; None = up to now).
+
+    Read-only: the ledger is opened ``mode=ro`` and never created or migrated. None when it can't be read, so a
+    missing ledger never reads as $0 (the harness change log, #223, prices changes with this)."""
+    if not lanes and not note_prefix:
+        raise ValueError("name a lane or a note prefix: the whole ledger is not one change's cost")
+    db = Path(path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))
+    if not db.is_file():
+        return None
+    q, args = "SELECT COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?", [float(since)]
+    if until is not None:
+        q += " AND ts < ?"
+        args.append(float(until))
+    if lanes:
+        q += f" AND lane IN ({','.join('?' * len(lanes))})"
+        args.extend(lanes)
+    if note_prefix:
+        q += " AND substr(note, 1, ?) = ?"
+        args.extend([len(note_prefix), note_prefix])
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+    except sqlite3.Error as exc:
+        logger.warning("spend ledger %s unreadable: %s", db, exc)
+        return None
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(spend)")}
+        if not cols:
+            return None
+        if "profile" in cols:
+            q += " AND profile = ?"
+            args.append(profile)
+        elif profile:  # a ledger from before profiles holds only the default's spend
+            return 0.0
+        return float(conn.execute(q, args).fetchone()[0])
+    except sqlite3.Error as exc:
+        logger.warning("spend ledger %s unreadable: %s", db, exc)
+        return None
+    finally:
+        conn.close()
+
+
 _COLS = "ts, lane, model, input_tokens, output_tokens, cache_write, cache_read, batch, cost_usd, note, profile"
 _LEDGER: SpendLedger | None = None
 _LEDGER_LOCK = threading.Lock()
