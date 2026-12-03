@@ -34,8 +34,10 @@ logger = logging.getLogger(__name__)
 
 LANE = "audit_batch"
 MAX_REQUESTS_PER_BATCH = 5000  # API allows 100k / 256 MB; smaller batches finish sooner
-# Output tokens per review (incl. thinking) measured in the 2026-11-13 evals with the v2 prompt.
-EST_OUTPUT_TOKENS = {"claude-haiku-5-5": 1100, "claude-sonnet-5-5": 800, "claude-opus-5-5": 700}
+# Output tokens per review (incl. thinking) when the ledger has too few calls to measure them. The Opus figure is
+# the nightly scan's mean over 2026-11-13..12-03 (38,650 calls); the 11-13 eval's 700 made every prefetch estimate
+# about twice its real cost, so units were deferred "for budget" with money left.
+EST_OUTPUT_TOKENS = {"claude-haiku-5-5": 1100, "claude-sonnet-5-5": 800, "claude-opus-5-5": 240}
 CHARS_PER_TOKEN = 3.5
 RISKY = re.compile(
     r"auth|token|jwt|session|passw|secret|permission|role|admin|owner|tenant|user_id|"
@@ -61,9 +63,16 @@ class BatchStats:
     batch_ids: list[str] = field(default_factory=list)
 
 
-def estimate_usd(model: str, prompt: str) -> float:
+def output_tokens(model: str, ledger: Any = None) -> float:
+    """Output tokens to expect per review: measured from this lane's recent calls, else the fallback figure."""
+    measured = (ledger or get_ledger()).mean_output_tokens(LANE, model)
+    return measured if measured is not None else EST_OUTPUT_TOKENS.get(model, 1000)
+
+
+def estimate_usd(model: str, prompt: str, out_tokens: float | None = None) -> float:
     in_tokens = int(len(prompt) / CHARS_PER_TOKEN)
-    return cost_usd(model, in_tokens, EST_OUTPUT_TOKENS.get(model, 1000), batch=True)
+    out = EST_OUTPUT_TOKENS.get(model, 1000) if out_tokens is None else out_tokens
+    return cost_usd(model, in_tokens, int(out), batch=True)
 
 
 def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[str, CodeUnit],
@@ -146,6 +155,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
             _harvest(client, cache, batch_id, {}, model, stats, poll_s, max_wait_s)
 
     candidates: list[tuple[bool, float, str, dict[str, Any], CodeUnit]] = []
+    out_per_review = output_tokens(model)
     seen: set[str] = set()
     for repo in repos:
         if not repo.enabled:
@@ -180,7 +190,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                 }
                 if llm.effort:
                     params["output_config"] = {"effort": llm.effort}
-                candidates.append((bool(RISKY.search(unit.raw_text)), estimate_usd(model, prompt),
+                candidates.append((bool(RISKY.search(unit.raw_text)), estimate_usd(model, prompt, out_per_review),
                                    key, params, unit))
     stats.candidates = len(candidates)
 
