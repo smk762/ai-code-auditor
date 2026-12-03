@@ -251,7 +251,7 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     gates.append(Gate("prompts.promotion", "scanner", 224,
                       "The newest candidate scan prompt gains more than it loses on the eval set, losing no "
                       "MEDIUM+ issue the incumbent finds", ">=", 1.0, 20, rate=False)
-                 .judge(verdict, int(pp.get("medium_known") or 0) if verdict is not None else 0,
+                 .judge(verdict, int(pp.get("sample_n", pp.get("medium_known")) or 0) if verdict is not None else 0,
                         f"{pp.get('candidate')} against {pp.get('incumbent')} ({pp.get('eval')}): {pp.get('reason')}"
                         if pp else "no prompt gate run (scripts/model_eval.py --compare)"))
     return gates

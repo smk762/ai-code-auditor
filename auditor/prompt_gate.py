@@ -17,6 +17,17 @@ The candidate passes when gains exceed losses and every MEDIUM+ loss is waived (
 characters, ``ai-audit prompt-gate <dir> --waive <unit>::<issue>=<why>``). Below ``MIN_MEDIUM`` known MEDIUM+
 issues the verdict is ``insufficient``. A pass says the prompt may be promoted; switching the default stays a
 human commit. The judge is an Opus model and so is the pool, so read the verdict as agreement, not truth.
+
+A random sample rarely holds 20 known MEDIUM+ issues, so ``--retention N`` adds a fixed set of them (#278,
+``auditor/prompt_retention.py``): MEDIUM+ bugs a ``repro`` test proved, each in its code unit at the commit that
+still had it. Both prompts review each unit; one Opus call per unit, shown the known issue and every finding
+(blind to which prompt wrote it), says which findings describe it and grades the issue again (a LOW, INFO or
+NONE grade leaves the set). A unit where exactly one prompt found it is reviewed again, and an arm *retains* the
+issue if it matched in either run. Rows go to ``retention.jsonl`` and the verdict gets a ``retention`` block.
+When it is there, the sample size is ``n``, the issues the incumbent retains, and every MEDIUM+ issue the
+incumbent retains that the candidate doesn't blocks as a loss from the random sample does; gains, false
+positives and the weighed totals still come from the random sample alone. With no random sample (``--n 0``) a
+candidate that keeps everything is ``insufficient``, never a pass: nothing weighed its gains against its losses.
 """
 from __future__ import annotations
 
@@ -34,6 +45,7 @@ FP_WEIGHT = 1  # a false positive costs a reader what a LOW finding is worth
 MIN_MEDIUM = 20
 MIN_WAIVER = 20
 OUTCOMES_NAME = "outcomes.jsonl"
+RETENTION_NAME = "retention.jsonl"
 GATE_NAME = "prompt_gate.json"
 EVAL_DIR = "model_eval"
 
@@ -88,13 +100,56 @@ def disagreements(issues: list[dict[str, Any]], incumbent: str, candidate: str) 
                    and (incumbent in i["found_by"]) != (candidate in i["found_by"])})
 
 
+def retention_row(unit: str, known: dict[str, Any], runs: list[tuple[dict[str, Any] | None, dict[str, str]]],
+                  arms: list[str]) -> dict[str, Any]:
+    """One known issue's outcome from its match calls, each ``(judgement, labels)`` with labels mapping a shown
+    finding's id to its arm. An arm retains the issue if a finding of its matched in any run; the severity is
+    the worst the matcher graded it, and ``NONE`` when no call could be read (the row is then not judged)."""
+    found: set[str] = set()
+    sev, judged, per_run = "NONE", False, []
+    for judgement, labels in runs:
+        if not judgement:
+            per_run.append(None)
+            continue
+        judged = True
+        g = str(judgement.get("known_issue_severity") or "NONE").upper()
+        sev = _worst(sev, g if g in WEIGHTS else "NONE")
+        hit = {labels[f] for f in judgement.get("matching_findings") or [] if labels.get(f) in arms}
+        found |= hit
+        per_run.append(sorted(hit))
+    return {"unit": unit, "issue_key": known["pack"], "repo": known.get("repo", ""),
+            "pack_severity": known.get("severity", ""), "severity": sev, "judged": judged,
+            "found_by": sorted(found), "runs": per_run}
+
+
+def retention_block(rows: list[dict[str, Any]], incumbent: str, candidate: str) -> dict[str, Any]:
+    """What the retention set says: each arm's MEDIUM+ re-find rate, and the issues the incumbent retains
+    that the candidate doesn't. ``n`` is the number the incumbent retains."""
+    judged = [r for r in rows if r.get("judged")]
+    medium = [r for r in judged if r["severity"] in MEDIUM_PLUS]
+    kept = [r for r in medium if incumbent in r["found_by"]]
+
+    def rate(arm: str) -> float | None:
+        return round(sum(arm in r["found_by"] for r in medium) / len(medium), 4) if medium else None
+
+    return {"units": len(rows), "unjudged": len(rows) - len(judged), "medium_known": len(medium),
+            "regraded_below_medium": len(judged) - len(medium), "n": len(kept),
+            "refind_rate": {incumbent: rate(incumbent), candidate: rate(candidate)},
+            "lost": [item_id(r) for r in kept if candidate not in r["found_by"]],
+            "kept_only_by_candidate": [item_id(r) for r in medium
+                                       if candidate in r["found_by"] and incumbent not in r["found_by"]]}
+
+
 def decide(issues: list[dict[str, Any]], fps: list[dict[str, Any]], incumbent: str, candidate: str,
-           waivers: dict[str, str] | None = None) -> dict[str, Any]:
-    """The verdict: ``pass``, ``fail`` or ``insufficient``, with what was gained and lost."""
+           waivers: dict[str, str] | None = None, retention: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The verdict: ``pass``, ``fail`` or ``insufficient``, with what was gained and lost. With *retention*
+    (the retention set's rows) the sample size is the MEDIUM+ issues the incumbent retains there, and each of
+    those the candidate loses blocks too."""
     waivers = dict(waivers or {})
     gained = [i for i in issues if candidate in i["found_by"] and incumbent not in i["found_by"]]
     lost = [i for i in issues if incumbent in i["found_by"] and candidate not in i["found_by"]]
-    lost_ids = {item_id(i) for i in lost}
+    ret = retention_block(retention, incumbent, candidate) if retention is not None else None
+    lost_ids = {item_id(i) for i in lost} | set(ret["lost"] if ret else ())
     for key, why in waivers.items():
         if key not in lost_ids:
             raise PromptGateError(f"{key!r} is not an issue the candidate lost; a waiver must name one")
@@ -104,31 +159,44 @@ def decide(issues: list[dict[str, Any]], fps: list[dict[str, Any]], incumbent: s
     gain = sum(WEIGHTS[i["severity"]] for i in gained) + FP_WEIGHT * max(0, fp[incumbent] - fp[candidate])
     loss = sum(WEIGHTS[i["severity"]] for i in lost) + FP_WEIGHT * max(0, fp[candidate] - fp[incumbent])
     medium = [i for i in issues if i["severity"] in MEDIUM_PLUS]
-    blocking = [i for i in lost if i["severity"] in MEDIUM_PLUS and item_id(i) not in waivers]
+    blocking = [item_id(i) for i in lost if i["severity"] in MEDIUM_PLUS and item_id(i) not in waivers]
+    if ret:
+        blocking += [k for k in ret["lost"] if k not in waivers]
+    sample_n = ret["n"] if ret else len(medium)
 
     def recall(arm: str) -> float | None:
         return round(sum(arm in i["found_by"] for i in medium) / len(medium), 4) if medium else None
 
-    if len(medium) < MIN_MEDIUM:
-        status, why = "insufficient", f"{len(medium)} known MEDIUM+ issues, below {MIN_MEDIUM}"
+    if sample_n < MIN_MEDIUM:
+        status, why = "insufficient", (f"the incumbent retains {sample_n} MEDIUM+ issues of the retention set, "
+                                       f"below {MIN_MEDIUM}" if ret else
+                                       f"{len(medium)} known MEDIUM+ issues, below {MIN_MEDIUM}")
     elif blocking:
         status, why = "fail", f"loses {len(blocking)} MEDIUM+ issue(s) the incumbent finds"
+    elif ret and not issues and not any(r["false_positives"] for r in fps):
+        status, why = "insufficient", "keeps every retained MEDIUM+ issue, but no random sample weighed gains and losses"
     elif gain <= loss:
         status, why = "fail", f"gains {gain} do not outweigh losses {loss}"
     else:
         status, why = "pass", f"gains {gain} outweigh losses {loss}, no MEDIUM+ issue lost unwaived"
     return {
         "incumbent": incumbent, "candidate": candidate, "status": status, "reason": why,
-        "gain": gain, "loss": loss, "medium_known": len(medium), "issues_known": len(issues),
+        "gain": gain, "loss": loss, "medium_known": len(medium), "issues_known": len(issues), "sample_n": sample_n,
         "medium_recall": {incumbent: recall(incumbent), candidate: recall(candidate)},
         "false_positives": fp,
-        "gained": gained, "lost": lost, "blocking": [item_id(i) for i in blocking], "waivers": waivers,
+        "gained": gained, "lost": lost, "blocking": blocking, "waivers": waivers,
+        **({"retention": ret} if ret is not None else {}),
     }
 
 
 def write(eval_dir: str | Path, issues: list[dict[str, Any]], fps: list[dict[str, Any]],
-          result: dict[str, Any], *, extra: dict[str, Any] | None = None) -> Path:
+          result: dict[str, Any], *, extra: dict[str, Any] | None = None,
+          retention: list[dict[str, Any]] | None = None) -> Path:
     d = Path(eval_dir)
+    if retention is not None:
+        with (d / RETENTION_NAME).open("w", encoding="utf-8") as fh:
+            for row in retention:
+                fh.write(json.dumps(row, sort_keys=True) + "\n")
     with (d / OUTCOMES_NAME).open("w", encoding="utf-8") as fh:
         for row in issues:
             fh.write(json.dumps({"type": "issue", **row}, sort_keys=True) + "\n")
@@ -149,6 +217,14 @@ def read_outcomes(eval_dir: str | Path) -> tuple[list[dict[str, Any]], list[dict
     return issues, fps
 
 
+def read_retention(eval_dir: str | Path) -> list[dict[str, Any]] | None:
+    """The retention set's rows, or None when the run had none."""
+    path = Path(eval_dir) / RETENTION_NAME
+    if not path.exists():
+        return None
+    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
 def latest(output_dir: str | Path | None = None) -> dict[str, Any] | None:
     """The newest ``prompt_gate.json`` under ``reports/model_eval/``, or None."""
     root = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports") / EVAL_DIR
@@ -163,6 +239,10 @@ def latest(output_dir: str | Path | None = None) -> dict[str, Any] | None:
     return best
 
 
+# what the run recorded besides the verdict, kept when the verdict is decided again
+KEPT = ("first_run_medium_recall", "first_run_medium_known", "prompts", "reruns", "retention_reruns")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Decide a finished eval again, with waivers for MEDIUM+ losses a reviewer accepts."""
     ap = argparse.ArgumentParser(prog="ai-audit prompt-gate", description=main.__doc__)
@@ -173,20 +253,21 @@ def main(argv: list[str] | None = None) -> int:
     d = Path(args.eval_dir)
     try:
         prev = json.loads((d / GATE_NAME).read_text(encoding="utf-8"))
-        issues, fps = read_outcomes(d)
+        issues, fps = read_outcomes(d) if (d / OUTCOMES_NAME).exists() else ([], [])
+        retention = read_retention(d)
         waivers = dict(prev.get("waivers") or {})
         for w in args.waive:
             key, sep, why = w.partition("=")
             if not sep:
                 raise PromptGateError(f"--waive {w!r}: want UNIT::ISSUE=WHY")
             waivers[key.strip()] = why.strip()
-        result = decide(issues, fps, prev["incumbent"], prev["candidate"], waivers)
+        result = decide(issues, fps, prev["incumbent"], prev["candidate"], waivers, retention)
     except (OSError, ValueError, KeyError) as exc:
         print(f"prompt-gate: {exc}", file=sys.stderr)
         return 2
-    write(d, issues, fps, result, extra={k: prev[k] for k in ("first_run_medium_recall",) if k in prev})
-    print(json.dumps({k: result[k] for k in ("status", "reason", "gain", "loss", "medium_known", "medium_recall",
-                                              "blocking")}, indent=1))
+    write(d, issues, fps, result, extra={k: prev[k] for k in KEPT if k in prev})
+    print(json.dumps({k: result[k] for k in ("status", "reason", "gain", "loss", "medium_known", "sample_n",
+                                              "medium_recall", "blocking") if k in result}, indent=1))
     return 0 if result["status"] == "pass" else 1
 
 
