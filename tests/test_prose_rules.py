@@ -277,14 +277,14 @@ class _Ledger:
 
 
 class _Client:
-    def __init__(self, reply: str):
-        self.reply = reply
+    def __init__(self, reply: str, stop_reason: str = "end_turn"):
+        self.reply, self.stop_reason = reply, stop_reason
         self.calls: list[dict[str, Any]] = []
         self.messages = SimpleNamespace(create=self._create)
 
     def _create(self, **kw: Any) -> Any:
         self.calls.append(kw)
-        return SimpleNamespace(content=[SimpleNamespace(type="text", text=self.reply)],
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=self.reply)], stop_reason=self.stop_reason,
                                usage={"input_tokens": 100, "output_tokens": 10})
 
 
@@ -364,6 +364,51 @@ def test_an_unreadable_reply_changes_nothing(tmp_path: Path, no_network) -> None
     _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
     rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=_Client("no json here"), ledger=_Ledger())
     assert rep["repos"]["demo"]["counts"][pr.NO_CHECK] == 1 and rep["model_pass"]["errors"]
+
+
+@pytest.mark.parametrize(("reply", "stop"), [("no json here", "end_turn"), ('{"answers": [{"id": "x", "ch', "max_tokens"),
+                                             ("", "refusal")])
+def test_a_cut_short_or_unreadable_reply_is_never_cached_and_is_asked_again(tmp_path: Path, no_network,
+                                                                            reply: str, stop: str) -> None:
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
+    bad = _Client(reply, stop)
+    pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=bad, ledger=_Ledger())
+    rid = next(x["id"] for x in pr.run(tmp_path / "x", mirrors_path=cfg, write=False)["repos"]["demo"]["rules"]
+               if x["status"] == pr.NO_CHECK)
+    good = _Client(json.dumps({"answers": [{"id": rid, "check": "tests/test_logs.py::test_x", "why": "w"}]}))
+    rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=good, ledger=_Ledger())
+    assert len(good.calls) == 1 and rep["repos"]["demo"]["counts"][pr.LLM_MATCHED] == 1
+
+
+def test_an_old_unreadable_cache_entry_is_asked_again(tmp_path: Path, no_network) -> None:
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
+    pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=_Client(json.dumps({"answers": []})), ledger=_Ledger())
+    cache = tmp_path / "out" / pr.LLM_CACHE_NAME
+    (key,) = json.loads(cache.read_text())
+    cache.write_text(json.dumps({key: ""}))  # what the first version cached for an empty reply
+    client = _Client(json.dumps({"answers": []}))
+    rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=client, ledger=_Ledger())
+    assert len(client.calls) == 1 and rep["model_pass"]["cached"] == 0
+
+
+def test_the_request_asks_for_schema_json_with_room_to_think(tmp_path: Path, no_network) -> None:
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
+    client = _Client(json.dumps({"answers": []}))
+    pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=client, ledger=_Ledger())
+    kw = client.calls[0]
+    assert kw["output_config"]["format"] == {"type": "json_schema", "schema": pr.ANSWER_SCHEMA}
+    assert kw["max_tokens"] >= 16000
+
+
+def test_a_check_copied_with_its_kind_word_is_accepted(tmp_path: Path, no_network) -> None:
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
+    rid = next(x["id"] for x in pr.run(tmp_path / "x", mirrors_path=cfg, write=False)["repos"]["demo"]["rules"]
+               if x["status"] == pr.NO_CHECK)
+    client = _Client(json.dumps({"answers": [{"id": rid, "check": "test tests/test_logs.py::test_x", "why": "w"}]}))
+    rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=client, ledger=_Ledger())
+    rule = next(x for x in rep["repos"]["demo"]["rules"] if x["id"] == rid)
+    assert rule["status"] == pr.LLM_MATCHED and rule["checks"][0] == {"kind": "test", "ref": "tests/test_logs.py::test_x",
+                                                                        "where": "model"}
 
 
 # ── report-only ──────────────────────────────────────────────────────────────

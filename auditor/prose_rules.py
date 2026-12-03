@@ -81,8 +81,19 @@ LLM_CACHE_NAME = "prose_rules_llm_cache.json"
 LANE = "prose_rules"
 DEFAULT_MODEL = "claude-haiku-5-5"
 PRICE_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
-CHARS_PER_TOKEN = 3.5  # an estimate for the dry run: English and identifiers run 3.5-4 characters a token
-OUT_TOKENS_PER_RULE = 60
+# Dry-run estimates, measured on the first real pass (2026-12-03, Sonnet 5.5, 30 requests): the check lists
+# are paths and test ids, about 2.3 characters a token, and the output includes the model's thinking.
+CHARS_PER_TOKEN = 2.3
+OUT_TOKENS_PER_RULE = 110
+MAX_TOKENS = 16000  # room for adaptive thinking; a reply cut short is an error, never cached
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {"answers": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"id": {"type": "string"}, "check": {"type": ["string", "null"]}, "why": {"type": "string"}},
+        "required": ["id", "check", "why"], "additionalProperties": False}}},
+    "required": ["answers"], "additionalProperties": False,
+}
 MAX_CATALOGUE = 6000  # checks listed to the model per repo
 
 ENFORCED, UNENFORCED, JUDGMENT, MISSING, MATCHED, LLM_MATCHED, NO_CHECK, UNKNOWN = (
@@ -908,6 +919,11 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
     for req in requests:
         key = hashlib.sha256(f"{model}\0{req['prompt']}".encode()).hexdigest()
         text = cache.get(key)
+        if text is not None:
+            try:
+                _parse_answers(text)
+            except ValueError:  # an unreadable reply cached by an older version: ask again
+                text = None
         if text is None:
             try:
                 ledger.check(LANE, model)
@@ -918,11 +934,22 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
                 import anthropic
 
                 client = anthropic.Anthropic()
-            msg = client.messages.create(model=model, max_tokens=max(1024, req["est_output_tokens"] * 2),
-                                         messages=[{"role": "user", "content": req["prompt"]}])
+            msg = client.messages.create(model=model, max_tokens=MAX_TOKENS,
+                                         messages=[{"role": "user", "content": req["prompt"]}],
+                                         output_config={"effort": "medium",
+                                                        "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}})
             stats["cost_usd"] += ledger.record_usage(LANE, model, msg.usage, note=f"prose-rules {req['repo']}")
             stats["requests"] += 1
+            stop = getattr(msg, "stop_reason", "end_turn")
             text = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
+            if stop != "end_turn":  # cut short or refused: not an answer, and not cached so a rerun asks again
+                stats["errors"].append(f"{req['repo']}: stop_reason {stop}")
+                continue
+            try:
+                _parse_answers(text)
+            except ValueError as exc:
+                stats["errors"].append(f"{req['repo']}: {exc}")
+                continue
             cache[key] = text
             out.mkdir(parents=True, exist_ok=True)
             atomic_write_text(out / LLM_CACHE_NAME, json.dumps(cache))
@@ -933,7 +960,12 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
         except ValueError as exc:
             stats["errors"].append(f"{req['repo']}: {exc}")
             continue
-        listed = {line.strip().split(" ", 1)[-1]: line.strip().split(" ", 1)[0] for line in req["catalogue"]}
+        # The model may copy a check with or without its leading kind word ("test tests/x.py::t"); accept both.
+        listed: dict[str, tuple[str, str]] = {}
+        for line in req["catalogue"]:
+            kind, _, ref = line.strip().partition(" ")
+            listed.setdefault(ref, (kind, ref))
+            listed.setdefault(line.strip(), (kind, ref))
         by_id = {r["id"]: r for r in report["repos"][req["repo"]]["rules"]}
         for a in answers:
             rule = by_id.get(str(a.get("id")))
@@ -944,7 +976,8 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
             if check not in listed:  # only a check the repo has; an invented one is ignored
                 continue
             rule["status"] = LLM_MATCHED
-            rule["checks"] = [{"kind": listed[check], "ref": check, "where": "model"}]
+            kind, ref = listed[check]
+            rule["checks"] = [{"kind": kind, "ref": ref, "where": "model"}]
             rule["llm"] = {"model": model, "why": str(a.get("why") or "")[:300]}
             stats["accepted"] += 1
         report["repos"][req["repo"]]["counts"] = _counts(report["repos"][req["repo"]]["rules"])
