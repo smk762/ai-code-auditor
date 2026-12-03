@@ -429,6 +429,12 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true", help="Print the full report as JSON")
     st.add_argument("--cached", action="store_true", help="Show the last report instead of re-scanning")
 
+    rd = sub.add_parser("readiness", help="Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, "
+                        "Documented, Guarded, beside its waived and unverified rates (report-only, no LLM)")
+    rd.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
+    rd.add_argument("--json", action="store_true", help="Print the full report as JSON")
+    rd.add_argument("--cached", action="store_true", help="Show the last report instead of re-checking")
+
     gh = sub.add_parser("guard-check", help="Write-time guard rules on one file (the Claude Code PostToolUse hook; "
                         "advice, never evidence)")
     gh.add_argument("--file", default="", help="Check this file and print its hits (default: read the hook's JSON on stdin)")
@@ -874,6 +880,41 @@ def _run_test_env(args) -> None:
                       or (f"{p['tests']} tests" if "tests" in p else ", ".join(p.get("checks") or [])))
             print(f"{name:22} {p['kind']:6} {p['project']:28} {p['status']:14} {detail[:110]}")
     print(f"\n{rep['summary']['by_status']}")
+
+
+def _run_readiness(args) -> None:
+    from auditor import repo_readiness as rr
+
+    out = _output_dir_default()
+    try:
+        rep = rr.load_report(out) if args.cached else rr.run(out, repos=args.repo or None)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if rep is None:
+        raise SystemExit("No readiness report yet; run `ai-audit readiness` first.")
+    if args.json:
+        print(json.dumps(rep, indent=2, default=str))
+        return
+
+    def rate(v: float | None, n: int) -> str:
+        return f"{'-' if v is None else f'{v:.0%}'} of {n}"
+
+    for name, r in rep["repos"].items():
+        if args.repo and name not in args.repo:
+            continue
+        lv = f"{r['level']} {r['name']}" if r["level"] is not None else f"unknown (at least {r.get('at_least') or 0})"
+        o = r.get("outcomes") or {}
+        print(f"{name:22} {lv:24} waived {rate(o.get('waived_rate'), o.get('waived_n', 0)):12} "
+              f"unverified {rate(o.get('unverified_rate'), o.get('unverified_n', 0))}")
+        if r.get("reason"):
+            print(f"    why unknown: {r['reason'][:160]}")
+        for c in r.get("next_level") or []:
+            print(f"    next level needs {c['id']}: {c['status']} - {c['detail'][:110]}")
+    print(f"\nlevel vs. outcomes (rates under {rep['comparison']['min_sample']} judged packs are too few to read):")
+    for g in rep["comparison"]["by_level"]:
+        print(f"  {g['level']:>7} {g['name']:10} {len(g['repos']):3} repos  waived {rate(g['waived_rate'], g['waived_n']):12} "
+              f"unverified {rate(g['unverified_rate'], g['unverified_n'])}")
+    print("Report-only: no gate or autonomy decision reads it (#164).")
 
 
 def _run_guard_check(args) -> None:
@@ -2065,6 +2106,8 @@ def main() -> None:
         _run_test_env(args)
     elif args.command == "structure":
         _run_structure(args)
+    elif args.command == "readiness":
+        _run_readiness(args)
     elif args.command == "guard-check":
         _run_guard_check(args)
     elif args.command == "wiki":

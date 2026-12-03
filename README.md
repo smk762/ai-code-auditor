@@ -286,6 +286,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit agent-token list` | Every token: agent, scope, dates and a hash prefix |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
+| `ai-audit readiness` | Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, Documented, Guarded, beside its waived and unverified rates (report-only, no LLM) |
 | `ai-audit guard-check` | Write-time guard rules on one file (the Claude Code PostToolUse hook; advice, never evidence) |
 | `ai-audit eval` | Reliability evals (#63) |
 | `ai-audit eval trust` | Gates for the trust upgrade: what passes, fails, lacks data, or isn't built |

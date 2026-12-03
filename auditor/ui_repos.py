@@ -195,6 +195,23 @@ def _test_env_by_repo(out_dir: Path) -> dict[str, dict[str, Any]] | None:
     return out
 
 
+def _readiness_by_repo(out_dir: Path) -> dict[str, Any] | None:
+    """Per repo from the last readiness report (#164): level, why unknown, and the checks that failed."""
+    from auditor.repo_readiness import load_report
+
+    rep = load_report(out_dir)
+    if rep is None:
+        return None
+    keep = ("id", "label", "level", "status", "detail")
+    return {"at": rep.get("generated_at"), "comparison": rep.get("comparison"),
+            "by_repo": {name: {"level": r.get("level"), "name": r.get("name"), "at_least": r.get("at_least"),
+                               "reason": r.get("reason") or "",
+                               "next_level": [{k: c.get(k) for k in keep} for c in r.get("next_level") or []],
+                               "failing": [{k: c.get(k) for k in keep} for c in r.get("failing") or []],
+                               "outcomes": r.get("outcomes")}
+                        for name, r in (rep.get("repos") or {}).items()}}
+
+
 def _autonomy_by_repo(out_dir: Path) -> dict[str, Any]:
     """Trust-gated autonomy (#61): the default level, and each measured (repo, class, agent) scope."""
     from auditor.autonomy import load_config, load_state, split_scope
@@ -241,6 +258,7 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
     slugs = _try("mirror slugs", _github_slugs, {})
     test_env = _try("test env", lambda: _test_env_by_repo(out_dir), None)
     autonomy = _try("autonomy", lambda: _autonomy_by_repo(out_dir), None)
+    readiness = _try("readiness", lambda: _readiness_by_repo(out_dir), None)
 
     packs: dict[str, Counter] = defaultdict(Counter)
     open_high: Counter = Counter()
@@ -279,6 +297,8 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
             "wiki": (out_dir / "wiki" / repo.name / "INDEX.json").is_file(),
             # None: the check hasn't run (or skipped this repo); see auditor/test_env_readiness.py
             "test_env": (test_env or {}).get(repo.name),
+            # None: the readiness check hasn't run (or skipped this repo); see auditor/repo_readiness.py
+            "readiness": (readiness or {}).get("by_repo", {}).get(repo.name),
             # None: the autonomy config couldn't be read
             "autonomy": None if autonomy is None else {
                 "default": autonomy["default"], "pinned": autonomy["pinned"].get(repo.name),
@@ -295,6 +315,8 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
         "poll_updated_at": poll.get("updated_at"),
         "pr_intel_at": work["generated_at"] if work else None,
         "autonomy": None if autonomy is None else {k: autonomy[k] for k in ("default", "ceiling", "window_prs")},
+        # level beside waived and unverified rates (#164): report-only
+        "readiness": None if readiness is None else {"at": readiness["at"], "comparison": readiness["comparison"]},
         "errors": errors,
     }
 

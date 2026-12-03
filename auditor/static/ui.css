@@ -413,6 +413,9 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-repos) .repo-card .links { margin-top: 10px; font-size: 12px; display: flex; gap: 12px; flex-wrap: wrap; }
 :where(.page-repos) .hot { color: var(--critical); font-weight: 600; }
 :where(.page-repos) a.blocked { color: var(--critical); font-weight: 600; }
+:where(.page-repos) .readiness-cmp { margin-top: 12px; }
+:where(.page-repos) .readiness-cmp[hidden] { display: none; }
+:where(.page-repos) .readiness-cmp table { max-width: 640px; }
 /* ── run.html (body.page-run) ── */
 :where(.page-run) .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--warn); font-weight: 600; }
 :where(.page-run) .live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); animation: pulse 1.2s infinite; }

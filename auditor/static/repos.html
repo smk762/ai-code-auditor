@@ -25,6 +25,7 @@
     </div>
   </header>
   <section class="grid" id="cards" aria-label="Repos"></section>
+  <section class="card readiness-cmp" id="readiness" aria-label="Readiness against fix outcomes" hidden></section>
 </main>
 
 <script>
@@ -81,6 +82,13 @@ function card(r) {
     : Object.entries(au.scopes.reduce((acc, s) => ((acc[s.level] = (acc[s.level] || 0) + 1), acc), {}))
         .map(([lvl, n]) => `${esc(lvl.replace("_", " "))} <span class="muted">×${int(n)}</span>`).join(" · ") +
       ` <span class="muted" title="${esc(au.scopes.map((s) => `${s.class} · ${s.agent}: ${s.level} — ${s.reason}`).join("\n"))}">ⓘ</span>`;
+  // Agent readiness (#164, auditor/repo_readiness.py): report-only; the title lists what stands before the next level.
+  const rd = r.readiness;
+  const chk = (c) => `${c.label}: ${c.status}${c.detail ? ` (${c.detail})` : ""}`;
+  const readiness = !rd ? `<span class="muted" title="ai-audit readiness has not checked this repo">—</span>`
+    : rd.level == null ? `<a class="status warn" href="/audit/readiness.json" title="${esc(rd.reason)}">unknown${rd.at_least ? ` (at least ${int(rd.at_least)})` : ""}</a>`
+    : `<a href="/audit/readiness.json" title="${esc(rd.next_level.length ? `Next level needs:\n${rd.next_level.map(chk).join("\n")}` : "Every level reached")}">${int(rd.level)} · ${esc(rd.name)}</a>` +
+      (rd.failing.length ? ` <span class="muted">· failing: ${esc(rd.failing.map((c) => c.id).join(", "))}</span>` : "");
   const viol = r.violations == null ? `<span class="muted">—</span>` : r.violations ? `<a href="/ui/reports/architecture_violations.md">${int(r.violations)}</a>` : "0";
   return `<article class="card repo-card span-4">
     <h2>${esc(r.name)}<span>${r.wiki ? `<a class="gh" href="/ui/wiki/${encodeURIComponent(r.name)}">Wiki</a> ` : ""}${r.github_url ? `<a class="gh" href="${esc(r.github_url)}">GitHub</a>` : ""}</span></h2>
@@ -94,6 +102,7 @@ function card(r) {
       <dt>Arch. violations</dt><dd>${viol}</dd>
       <dt>Test env</dt><dd>${testEnv}</dd>
       <dt>Autonomy</dt><dd>${autonomy}</dd>
+      <dt>Readiness</dt><dd>${readiness}</dd>
     </dl>
   </article>`;
 }
@@ -105,6 +114,23 @@ const SORTS = {
   new: (a, b) => ((b.findings || {}).new || 0) - ((a.findings || {}).new || 0),
   tip: (a, b) => String((b.tip || {}).committed_at || "").localeCompare(String((a.tip || {}).committed_at || "")),
 };
+
+// Level beside how fixes ended (#164): does readiness predict waived or unverified outcomes? Report-only.
+function renderReadiness(rd) {
+  const el = document.getElementById("readiness");
+  if (!rd || !rd.comparison) { el.hidden = true; return; }
+  const pct = (v) => v == null ? "—" : `${(v * 100).toFixed(1)}%`;
+  const min = rd.comparison.min_sample;
+  const rows = rd.comparison.by_level.map((g) => `<tr${g.insufficient ? ` class="muted" title="fewer than ${int(min)} judged packs: too few to read"` : ""}>
+    <td>${g.level === "unknown" ? "unknown" : `${esc(g.level)} · ${esc(g.name)}`}</td>
+    <td title="${esc(g.repos.join(", "))}">${int(g.repos.length)}</td>
+    <td>${pct(g.waived_rate)} <span class="muted">of ${int(g.waived_n)}</span></td>
+    <td>${pct(g.unverified_rate)} <span class="muted">of ${int(g.unverified_n)}</span></td></tr>`).join("");
+  el.innerHTML = `<h2>Readiness against fix outcomes</h2>
+    <p class="sub">Report-only: no gate or autonomy decision reads it until a level is shown to predict outcomes. Waived: share of evidence-bar resolutions resolved on a waiver. Unverified: share of judged packs left unverified. As of ${UI.ago(rd.at)}.</p>
+    <table><thead><tr><th>Level</th><th>Repos</th><th>Waived</th><th>Unverified</th></tr></thead><tbody>${rows}</tbody></table>`;
+  el.hidden = false;
+}
 
 function render() {
   if (!data) return;
@@ -123,7 +149,7 @@ function render() {
 
 sortEl.addEventListener("change", render);
 qEl.addEventListener("input", render);
-UI.load("/audit/repos/summary.json", (d) => { data = d; render(); }, document.getElementById("sub"));
+UI.load("/audit/repos/summary.json", (d) => { data = d; render(); renderReadiness(d.readiness); }, document.getElementById("sub"));
 </script>
 </body>
 </html>
