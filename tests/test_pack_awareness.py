@@ -228,3 +228,21 @@ def test_the_block_tells_agents_to_check_and_supersede_decisions():
         assert "docs/adr/" in text
         assert "supersedes" in text
         assert "no-adr: <reason>" in text
+
+
+def test_pack_flow_ends_in_a_pr() -> None:
+    """Every surface that hands an agent the pack loop ends it the same way: push and open a PR into dev,
+    without stopping to ask."""
+    from auditor import mcp_server, trailers, work
+
+    root = Path(__file__).resolve().parents[1]
+    surfaces = {
+        "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
+        "awareness block": pa.render_agents_section("demo"),
+        "cursor rule": pa.render_rule("demo"),
+        "MCP instructions": mcp_server.INSTRUCTIONS,
+        "work hand-off": work._handoff([{"id": "p1", "repo": "demo", "kind": "nightly", "status": "open"}], "demo",
+                                       ["p1"], base_url="http://api")["prompt"],
+    }
+    missing = [name for name, text in surfaces.items() if trailers.PR_STEP not in " ".join(text.split())]
+    assert not missing, f"these surfaces don't end the pack loop with the PR step: {missing}"
