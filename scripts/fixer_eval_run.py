@@ -41,8 +41,10 @@ from auditor.spend_ledger import model_rates
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
 HARD = ["--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt",
         "no-new-privileges", "--memory", "4g", "--pids-limit", "512", "-e", "HOME=/tmp"]
-# the judge runs tests through auditor/netns.py, which needs unshare: the same profile compose gives the API
-CHECK = [*HARD, "--network", "none", "--security-opt", f"seccomp={SRC / 'docker' / 'seccomp-userns.json'}",
+# the judge and A1's checker run tests through auditor/netns.py, which needs unshare: compose gives the API
+# the same profile. Both arms' fixers get it, so the arms differ only in their prompt and the checker.
+USERNS = ["--security-opt", f"seccomp={SRC / 'docker' / 'seccomp-userns.json'}"]
+CHECK = [*HARD, *USERNS, "--network", "none",
          "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*"]
 PILOT = Path.home() / ".local/share/fixer-eval/results.jsonl"
 PILOT_MODEL = "claude-opus-5-5"
@@ -129,7 +131,7 @@ class ClaudeCodeFixer:
         shutil.rmtree(base.parent, ignore_errors=True)
         export(self.args.mirrors / task.repo, task.base_sha, base)
         name = f"fixer-{self.run}"[:100]
-        cmd = ["docker", "run", "--name", name, *HARD, "--network", NET, "-e",
+        cmd = ["docker", "run", "--name", name, *HARD, *USERNS, "--network", NET, "-e",
                f"ANTHROPIC_BASE_URL=http://{PROXY}:8080/run/{self.run}", "-e", "ANTHROPIC_API_KEY=none", "-e",
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-v", f"{tree}:/work/repo", "-v",
                f"{venv_copy(self.args, task.repo, work / 'venvs')}:/out/venvs", "-v",
