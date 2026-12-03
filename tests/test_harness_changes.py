@@ -188,6 +188,17 @@ def test_a_counted_gate_is_judged_on_resolutions_since_the_change_once_there_are
     assert hc.observe_due(tmp_path, now=T0 + timedelta(days=6))["decided"] == 1
 
 
+def test_a_counted_gate_without_a_min_n_still_needs_a_resolution(tmp_path: Path, monkeypatch) -> None:
+    _gates(tmp_path, evidence__lint_only=(0.02, 40, 0, "<="))
+    c = _add(tmp_path, metric="evidence.lint_only", expect="hold", component="evidence_bar")
+    _events(monkeypatch, [(T0 - timedelta(days=1), "lint")])  # before the change: it doesn't count
+    reading, ready = hc.after_reading(tmp_path, c, now=T0 + timedelta(days=4))
+    assert not ready and reading["n"] == 0 and reading["value"] is None and reading["status"] == "insufficient"
+    _events(monkeypatch, [(T0 + timedelta(days=1), "repro")])
+    reading, ready = hc.after_reading(tmp_path, c, now=T0 + timedelta(days=4))
+    assert ready and reading["n"] == 1 and reading["status"] == "measured"
+
+
 def test_a_counted_gate_short_of_its_sample_at_the_ceiling_is_insufficient_for_good(
         tmp_path: Path, monkeypatch) -> None:
     _gates(tmp_path, evidence__waiver_rate=(0.1, 40, 20, "<="))
