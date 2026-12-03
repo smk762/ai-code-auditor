@@ -25,11 +25,24 @@ both runs pooled: the rerun's findings go to ``raw_rerun.jsonl`` and its judgeme
 ``judgements_rerun.jsonl``, then ``outcomes.jsonl`` and ``prompt_gate.json`` are written. The summary table stays
 first-run only. ``--harness-change <id>`` records the candidate's first-run MEDIUM+ recall on that
 harness change (#223).
+
+``--retention N`` (#278, with ``--compare``) adds the retention set (``auditor/prompt_retention.py``): N MEDIUM+
+issues proven by a ``repro`` test, at most 4 per repo, each in its code unit at the commit that still had the
+bug. Both compared arms review each unit, one Opus match call per unit says which findings describe the known
+issue (blind to the arms' prompts, as the judge is), units where exactly one arm found it are reviewed and
+matched again, and an arm retains an issue matched in either run. Writes ``retention_sample.json``,
+``raw_retention.jsonl``, ``matches_retention.jsonl`` and ``retention.jsonl``, and the gate decides with them
+(``prompt_gate.decide``). Packs are read from ``--packs-dir`` (default: ``AI_AUDIT_OUTPUT_DIR`` or
+``reports``), mirrors with ``git show`` only. ``--n 0`` runs the retention set alone.
+
+    python scripts/model_eval.py --n 0 --arms haiku-v2,haiku-v3 --compare haiku-v2:haiku-v3 \
+        --retention 60 --dry-run
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
 import sys
@@ -46,13 +59,13 @@ sys.path.insert(0, str(ROOT))
 
 import anthropic  # noqa: E402
 
-from auditor import prompt_gate  # noqa: E402
+from auditor import prompt_gate, prompt_retention  # noqa: E402
 from auditor.chunker import extract_code_units  # noqa: E402
 from auditor.config import ModelProviderConfig, load_ecosystem_config  # noqa: E402
 from auditor.contracts import CodeUnit  # noqa: E402
 from auditor.ecosystem_briefing import build_repo_briefing  # noqa: E402
 from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json  # noqa: E402
-from auditor.repo_resolver import resolve_scan_root  # noqa: E402
+from auditor.repo_resolver import resolve_repo_path, resolve_scan_root  # noqa: E402
 from auditor.repo_scanner import scan_repo  # noqa: E402
 
 # $ per 1M tokens (input, output) — Anthropic first-party rates.
@@ -82,6 +95,8 @@ ARMS = [
 ]
 RERUN_SHARE = 0.4  # units expected to disagree on a MEDIUM+ issue, for the estimate
 JUDGE = Arm("judge", "claude-opus-5-5", "high")
+MATCHER = Arm("matcher", "claude-opus-5-5", "medium")  # the retention set's one call per unit (#278)
+MATCH_OUT_TOKENS = 1000  # thinking and a short structured answer, for the estimate
 
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_|_test\.|\.(test|spec)\.")
 RISKY = re.compile(
@@ -147,6 +162,48 @@ Then list in missed_issues any real issues in this unit that NO finding covers (
 Only list issues you are confident are real and visible in the code shown; do not pad.
 
 Judge on the code and context alone. Do not reward length or confident wording."""
+
+
+MATCH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "known_issue_severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "NONE"]},
+        "matching_findings": {"type": "array", "items": {"type": "string"}},
+        "reason": {"type": "string"},
+    },
+    "required": ["known_issue_severity", "matching_findings", "reason"],
+    "additionalProperties": False,
+}
+
+MATCH_INSTRUCTIONS = """You are checking an automated code review against one known issue. The code unit below \
+(with the context shown) has a known issue, described after it. Anonymous reviewers examined the unit and \
+produced the findings listed after that.
+
+- matching_findings: the ids of every finding that describes the known issue: the same defect in the same code, \
+even if worded differently, given another severity or a different fix. A finding about a different problem, or \
+one that only mentions the same code, does not match. List none if none does.
+- known_issue_severity: the severity you would give the known issue on the code shown (NONE if it is not a real \
+issue).
+- reason: one sentence.
+
+Judge on the code and context alone. Do not reward length or confident wording."""
+
+
+def match_prompt(context: str, known: prompt_retention.Known, labelled: list[dict]) -> str:
+    lines = [
+        MATCH_INSTRUCTIONS,
+        "\n=== CONTEXT AND CODE THE REVIEWERS SAW ===\n",
+        context,
+        "\n=== KNOWN ISSUE ===\n",
+        f"title: {known.title}\ndescription: {known.description}\n",
+        "=== FINDINGS (anonymised, shuffled) ===\n",
+    ]
+    if not labelled:
+        lines.append("(no reviewer reported any finding)")
+    for f in labelled:
+        lines.append(f"[{f['id']}] severity={f['severity']} line={f['line']}\n"
+                     f"title: {f['title']}\ndescription: {f['description']}\n")
+    return "\n".join(lines)
 
 
 def price(model: str, usage: Any) -> float:
@@ -233,7 +290,9 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
                 results: dict[tuple[str, str], dict], arm_prompts: dict[tuple[str, str], str],
                 judgements: dict[str, dict], labels: dict[str, dict[str, str]],
                 first_judgements: dict[str, dict], first_labels: dict[str, dict[str, str]],
-                run_judge: Any, out: Path, concurrency: int, unit_of: dict[str, Any]) -> tuple[dict[str, Any], float]:
+                run_judge: Any, out: Path, concurrency: int, unit_of: dict[str, Any],
+                retention: list[dict[str, Any]] | None = None,
+                extra: dict[str, Any] | None = None) -> tuple[dict[str, Any], float]:
     """The prompt gate (#224): rerun the units the two arms disagree on, judge them again with both runs
     pooled, decide on the final judgements, and write ``outcomes.jsonl`` / ``prompt_gate.json``."""
     names = [a.name for a in arms]
@@ -267,13 +326,99 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
             for uid in sorted(units):
                 fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **judgements[uid]}) + "\n")
     issues, fps = prompt_gate.item_outcomes(judgements, labels, names)
-    result = prompt_gate.decide(issues, fps, *compare)
+    result = prompt_gate.decide(issues, fps, *compare, retention=retention)
     first = prompt_gate.decide(first_issues, first_fps, *compare)
     result["reruns"] = len(redo)
-    prompt_gate.write(out, issues, fps, result, extra={
+    prompt_gate.write(out, issues, fps, result, retention=retention, extra={
         "first_run_medium_recall": first["medium_recall"], "first_run_medium_known": first["medium_known"],
-        "prompts": {n: by_name[n].prompt for n in compare}})
+        "prompts": {n: by_name[n].prompt for n in compare}, **(extra or {})})
     return result, cost
+
+
+def sample_retention(n: int, seed: int, packs_dir: Path) -> list[tuple[prompt_retention.Known, CodeUnit, str, str]]:
+    """The retention set (#278): (known issue, unit, repo root, repo briefing), read from the mirrors."""
+    mirrors: dict[str, Path] = {}
+    for repo in load_ecosystem_config().repos:
+        if repo.enabled:
+            mirrors[repo.name] = resolve_repo_path(repo)
+    from auditor.repro_fidelity import load_labels
+
+    candidates = prompt_retention.eligible(packs_dir, fidelity=load_labels())
+    picked, skipped = prompt_retention.sample(candidates, n, seed, mirrors)
+    print(f"retention: {len(candidates)} eligible packs in {len({k.repo for k in candidates})} repos; "
+          f"sampled {len(picked)} from {len({k.repo for k, _ in picked})} repos"
+          + (f"; skipped {dict(skipped)}" if skipped else ""))
+    briefings: dict[str, str] = {}
+    out = []
+    for known, unit in picked:
+        root = mirrors[known.repo]
+        if known.repo not in briefings:
+            briefings[known.repo] = build_repo_briefing(known.repo, root)
+        out.append((known, unit, str(root), briefings[known.repo]))
+    return out
+
+
+def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm],
+                  items: list[tuple[prompt_retention.Known, CodeUnit]], arm_prompts: dict[tuple[str, str], str],
+                  context: dict[str, str], out: Path, concurrency: int) -> tuple[list[dict[str, Any]], float, int]:
+    """Both compared arms review each retention unit, one match call per unit says which findings describe its
+    known issue, and the units where exactly one arm found it are reviewed and matched once more. Returns the
+    rows, the spend and the number of units rerun."""
+    units = {u.id: u for _, u in items}
+    known = {u.id: k for k, u in items}
+    reviews: dict[tuple[int, str, str], dict] = {}  # (run, arm, unit)
+    matches: dict[tuple[int, str], dict] = {}  # (run, unit)
+
+    def review(job: tuple[int, str, str]) -> None:
+        _, name, uid = job
+        arm = by_name[name]
+        r = call(client, arm, arm_prompts[(arm.prompt, uid)], max_tokens=8192)
+        parsed = _parse_findings_json(r.get("text", ""), units[uid]) if "text" in r else None
+        r["parse_ok"] = parsed is not None
+        r["findings"] = [asdict(f) for f in (parsed or [])]
+        reviews[job] = r
+
+    def match(job: tuple[int, str]) -> None:
+        run, uid = job
+        pooled = [{**f, "arm": n} for n in compare for f in reviews[(run, n, uid)].get("findings", [])]
+        random.Random(f"{uid}:{run}").shuffle(pooled)
+        labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+        r = call(client, MATCHER, match_prompt(context[uid], known[uid], labelled), max_tokens=4000,
+                 schema=MATCH_SCHEMA)
+        try:
+            r["judgement"] = json.loads(r.get("text", ""))
+        except json.JSONDecodeError:
+            r["judgement"] = None
+        r["labels"] = {f["id"]: f["arm"] for f in labelled}
+        r["shown"] = [{k: f.get(k) for k in ("id", "arm", "severity", "line", "type", "title", "description")}
+                      for f in labelled]
+        matches[job] = r
+
+    def rows() -> list[dict[str, Any]]:
+        return [prompt_gate.retention_row(
+            uid, {"pack": known[uid].pack, "repo": known[uid].repo, "severity": known[uid].severity},
+            [(matches[(run, uid)].get("judgement"), matches[(run, uid)]["labels"])
+             for run in (1, 2) if (run, uid) in matches], list(compare)) for uid in sorted(units)]
+
+    redo: list[str] = []
+    for run in (1, 2):
+        todo = sorted(units) if run == 1 else redo
+        with ThreadPoolExecutor(concurrency) as pool:
+            list(pool.map(review, [(run, n, uid) for n in compare for uid in todo]))
+        with ThreadPoolExecutor(concurrency) as pool:
+            list(pool.map(match, [(run, uid) for uid in todo]))
+        if run == 1:
+            redo = prompt_gate.disagreements(rows(), *compare)
+    with (out / "raw_retention.jsonl").open("w") as fh:
+        for (run, name, uid), r in sorted(reviews.items()):
+            fh.write(json.dumps({"run": run, "arm": name, "unit": uid, "pack": known[uid].pack,
+                                 **{k: v for k, v in r.items() if k != "text"}}) + "\n")
+    with (out / "matches_retention.jsonl").open("w") as fh:
+        for (run, uid), r in sorted(matches.items()):
+            fh.write(json.dumps({"run": run, "unit": uid, "pack": known[uid].pack,
+                                 **{k: v for k, v in r.items() if k != "text"}}) + "\n")
+    cost = sum(r.get("cost", 0.0) for r in reviews.values()) + sum(r.get("cost", 0.0) for r in matches.values())
+    return rows(), cost, len(redo)
 
 
 def record_harness_change(change_id: str, gate: dict[str, Any], out: Path) -> None:
@@ -292,6 +437,23 @@ def record_harness_change(change_id: str, gate: dict[str, Any], out: Path) -> No
         print(f"harness change {change_id} not recorded: {exc}", file=sys.stderr)
 
 
+def gate_markdown(gate: dict[str, Any]) -> list[str]:
+    md = ["", f"## Prompt gate: {gate['candidate']} against {gate['incumbent']}: **{gate['status']}**", "",
+          f"{gate['reason']}. Known MEDIUM+ issues: {gate['medium_known']}; MEDIUM+ recall "
+          + ", ".join(f"{k} {v:.0%}" if v is not None else f"{k} -" for k, v in gate["medium_recall"].items())
+          + f". Gained {len(gate['gained'])}, lost {len(gate['lost'])}; blocking: "
+          + (", ".join(gate["blocking"]) or "none") + f". Units rerun: {gate.get('reruns', 0)}."]
+    ret = gate.get("retention")
+    if ret:
+        md += ["", f"Retention set: {ret['units']} units, {ret['medium_known']} still MEDIUM+ to the matcher "
+               f"({ret['regraded_below_medium']} graded lower, {ret['unjudged']} unjudged); the incumbent retains "
+               f"n = {ret['n']}. Re-find rate "
+               + ", ".join(f"{k} {v:.0%}" if v is not None else f"{k} -" for k, v in ret["refind_rate"].items())
+               + f". Lost by the candidate: {', '.join(ret['lost']) or 'none'}. "
+               f"Units rerun: {gate.get('retention_reruns', 0)}."]
+    return md
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n", type=int, default=50)
@@ -304,6 +466,10 @@ def main() -> int:
                     help="run the prompt promotion gate (#224) between two of the arms")
     ap.add_argument("--harness-change", default="", metavar="ID",
                     help="with --compare: record the candidate's first-run MEDIUM+ recall on this change (#223)")
+    ap.add_argument("--retention", type=int, default=0, metavar="N",
+                    help="with --compare: add N proven MEDIUM+ issues from repro-resolved packs (#278)")
+    ap.add_argument("--packs-dir", default="", metavar="DIR",
+                    help="output dir holding agent_packs/ for --retention (default: AI_AUDIT_OUTPUT_DIR or reports)")
     args = ap.parse_args()
 
     arms = [a for a in ARMS if a.name in args.arms.split(",")]
@@ -315,8 +481,8 @@ def main() -> int:
             print(f"--compare {args.compare!r}: name two different arms from --arms", file=sys.stderr)
             return 2
         compare = (inc, cand)
-    elif args.harness_change:
-        print("--harness-change needs --compare", file=sys.stderr)
+    elif args.harness_change or args.retention:
+        print("--harness-change and --retention need --compare", file=sys.stderr)
         return 2
     for a in arms:
         if a.prompt and a.prompt not in PROMPTS:
@@ -325,8 +491,10 @@ def main() -> int:
     out = ROOT / "reports" / "model_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
 
-    sample = sample_units(args.n, args.seed, args.risky_share)
-    if not sample:
+    sample = sample_units(args.n, args.seed, args.risky_share) if args.n > 0 else []
+    packs_dir = Path(args.packs_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports")
+    retained = sample_retention(args.retention, args.seed, packs_dir) if args.retention > 0 else []
+    if not sample and not retained:
         # Every cost and per-unit average below divides by the sample size.
         print("no code units sampled (--n 0, or no unit matched the filters); nothing to evaluate", file=sys.stderr)
         return 1
@@ -345,31 +513,81 @@ def main() -> int:
                                                          instructions=PROMPTS[v] if v else None)
         prompts[unit.id] = (llm.build_prompt(unit, repo_path=root, instructions="") if neutral
                             else arm_prompts[(versions[0], unit.id)])
+    # the retention set's prompts apart: its unit is cut at an older commit, and may share an id with a sampled one
+    ret_prompts: dict[tuple[str, str], str] = {}
+    ret_context: dict[str, str] = {}  # what the matcher sees: code and context, no arm's instructions
+    for known, unit, root, briefing in retained:
+        llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
+                        repo_briefing=briefing)
+        for v in versions:
+            ret_prompts[(v, unit.id)] = llm.build_prompt(unit, repo_path=root,
+                                                         instructions=PROMPTS[v] if v else None)
+        ret_context[unit.id] = llm.build_prompt(unit, repo_path=root, instructions="")
     (out / "sample.json").write_text(
         json.dumps([{**asdict(u), "raw_text": None} for u, _, _ in sample], indent=1, default=str)
     )
-
-    approx_in = sum(len(p) for p in prompts.values()) / 3.5
+    if retained:
+        (out / "retention_sample.json").write_text(json.dumps(
+            [{"pack": k.pack, "repo": k.repo, "severity": k.severity, "base_sha": k.base_sha,
+              "unit": {**asdict(u), "raw_text": None}} for k, u, _, _ in retained], indent=1, default=str))
 
     def arm_cost(a: Arm, units: float) -> float:
         tokens = sum(len(arm_prompts[(a.prompt, uid)]) for uid in prompts) / 3.5 * units / len(sample)
         return (tokens * PRICES[a.model][0] + units * 1500 * PRICES[a.model][1]) / 1e6
 
+    approx_in = sum(len(p) for p in prompts.values()) / 3.5
+
     def judge_cost_for(units: float) -> float:
         return (approx_in * units / len(sample) * 1.3 * PRICES[JUDGE.model][0]
                 + units * 4000 * PRICES[JUDGE.model][1]) / 1e6
 
-    est = sum(arm_cost(a, len(sample)) for a in arms) + judge_cost_for(len(sample))
-    if compare:  # the disagreeing units: both compared arms again, and one more judge pass
-        reruns = len(sample) * RERUN_SHARE
-        est += sum(arm_cost(by_name[n], reruns) for n in compare) + judge_cost_for(reruns)
-    print(f"{len(sample)} units, ~{approx_in / len(sample):.0f} input tokens each; "
-          f"arms: {[a.name for a in arms]}; rough cost estimate ${est:.2f}")
+    est = 0.0
+    if sample:
+        est = sum(arm_cost(a, len(sample)) for a in arms) + judge_cost_for(len(sample))
+        if compare:  # the disagreeing units: both compared arms again, and one more judge pass
+            reruns = len(sample) * RERUN_SHARE
+            est += sum(arm_cost(by_name[n], reruns) for n in compare) + judge_cost_for(reruns)
+        print(f"{len(sample)} units, ~{approx_in / len(sample):.0f} input tokens each; "
+              f"arms: {[a.name for a in arms]}; rough cost estimate ${est:.2f}")
+    if retained and compare:
+        share = 1 + RERUN_SHARE  # every unit once, the disagreeing ones again
+        ret_arms = sum((sum(len(ret_prompts[(by_name[n].prompt, u.id)]) for _, u, _, _ in retained) / 3.5
+                        * PRICES[by_name[n].model][0] + len(retained) * 1500 * PRICES[by_name[n].model][1]) / 1e6
+                       for n in compare) * share
+        # the matcher reads the code and context plus both arms' findings (~1500 output tokens' worth of text)
+        ret_in = sum(len(c) for c in ret_context.values()) / 3.5 + len(retained) * 2 * 1500
+        ret_match = (ret_in * PRICES[MATCHER.model][0]
+                     + len(retained) * MATCH_OUT_TOKENS * PRICES[MATCHER.model][1]) / 1e6 * share
+        est += ret_arms + ret_match
+        print(f"retention: {len(retained)} units, ~{sum(len(c) for c in ret_context.values()) / 3.5 / len(retained):.0f}"
+              f" input tokens each; arms ${ret_arms:.2f}, match calls ${ret_match:.2f}")
+        print(f"rough cost estimate, all told ${est:.2f}")
     if args.dry_run:
         print(f"dry run — sample written to {out}")
         return 0
 
     client = anthropic.Anthropic(max_retries=4)
+    ret_rows: list[dict[str, Any]] | None = None
+    ret_cost, ret_reruns = 0.0, 0
+    if retained and compare:
+        ret_rows, ret_cost, ret_reruns = run_retention(
+            client, compare, by_name, [(k, u) for k, u, _, _ in retained], ret_prompts, ret_context, out,
+            args.concurrency)
+    if not sample:
+        assert compare  # retention needs --compare
+        gate = prompt_gate.decide([], [], *compare, retention=ret_rows)
+        gate["retention_reruns"] = ret_reruns
+        prompt_gate.write(out, [], [], gate, retention=ret_rows,
+                          extra={"prompts": {n: by_name[n].prompt for n in compare}})
+        md = [f"# Model eval — {out.name}", "", f"Retention set only, seed {args.seed}. Spend ${ret_cost:.2f}.",
+              *gate_markdown(gate)]
+        (out / "summary.md").write_text("\n".join(md) + "\n")
+        if args.harness_change:
+            print("--harness-change not recorded: it reads the random sample's first-run recall (--n 0)",
+                  file=sys.stderr)
+        print("\n".join(md))
+        print(f"\nwritten to {out}")
+        return 0
     units = {u.id: u for u, _, _ in sample}
 
     # 1) Every arm reviews every unit.
@@ -425,7 +643,10 @@ def main() -> int:
     if compare:
         gate, rerun_cost = run_compare(client, compare, by_name, arms, results, arm_prompts, judgements, labels,
                                        first_judgements, first_labels, run_judge, out, args.concurrency,
-                                       units)
+                                       units, retention=ret_rows,
+                                       extra={"retention_reruns": ret_reruns} if ret_rows is not None else None)
+        if ret_rows is not None:
+            gate["retention_reruns"] = ret_reruns
 
     # 3) Score.
     stats: dict[str, dict[str, Any]] = {a.name: defaultdict(float) for a in arms}
@@ -480,14 +701,15 @@ def main() -> int:
             "parse_fail": sum(1 for r in rs if "error" not in r and not r["parse_ok"]),
         })
 
-    total = sum(r["cost"] for r in rows) + judge_cost + rerun_cost
+    total = sum(r["cost"] for r in rows) + judge_cost + rerun_cost + ret_cost
     md = [
         f"# Model eval — {out.name}",
         "",
         f"{len(prompts)} units ({args.risky_share:.0%} security-relevant), seed {args.seed}. "
         f"Judge: {JUDGE.model} @ {JUDGE.effort} ({judged_units}/{len(prompts)} units judged). "
         f"Known real issues: {len(all_real)} ({len(all_high)} HIGH/CRITICAL). Total spend ${total:.2f} "
-        f"(judge ${judge_cost:.2f}{f', reruns ${rerun_cost:.2f}' if rerun_cost else ''}).",
+        f"(judge ${judge_cost:.2f}{f', reruns ${rerun_cost:.2f}' if rerun_cost else ''}"
+        f"{f', retention set ${ret_cost:.2f}' if ret_cost else ''}).",
         "",
         "| Arm | Findings | Precision | Recall (all) | Recall (HIGH+) | Real issues | $/unit | Full sweep via batch | Avg latency | Errors | Parse fails |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
@@ -505,11 +727,7 @@ def main() -> int:
         "'Full sweep via batch' = $/unit × 6357 units × 0.5.",
     ]
     if gate:
-        md += ["", f"## Prompt gate: {gate['candidate']} against {gate['incumbent']}: **{gate['status']}**", "",
-               f"{gate['reason']}. Known MEDIUM+ issues: {gate['medium_known']}; MEDIUM+ recall "
-               + ", ".join(f"{k} {v:.0%}" if v is not None else f"{k} -" for k, v in gate["medium_recall"].items())
-               + f". Gained {len(gate['gained'])}, lost {len(gate['lost'])}; blocking: "
-               + (", ".join(gate["blocking"]) or "none") + f". Units rerun: {gate['reruns']}."]
+        md += gate_markdown(gate)
     (out / "summary.md").write_text("\n".join(md) + "\n")
     if gate and args.harness_change:
         record_harness_change(args.harness_change, gate, out)
