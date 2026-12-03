@@ -363,14 +363,30 @@ def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
 
     monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(live["out"]))
     monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})
-    monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
     client = TestClient(app)
-    body = client.post("/audit/packs/gc").json()
+    auth = {"X-API-Token": "secret"}
+    body = client.post("/audit/packs/gc", headers=auth).json()
     assert body["dry_run"] is True and body["planned"] == 1 and body["closed"] == 0
     assert load_pack(live["out"], live["gone"])["status"] == "open"
-    assert client.post("/audit/packs/gc?dry_run=0").json()["closed"] == 1
-    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
     assert client.post("/audit/packs/gc").status_code in (401, 403)
+    assert client.post("/audit/packs/gc?dry_run=0").status_code in (401, 403)
+    assert load_pack(live["out"], live["gone"])["status"] == "open"
+    assert client.post("/audit/packs/gc?dry_run=0", headers=auth).json()["closed"] == 1
+
+
+def test_gc_is_refused_when_no_auth_is_configured(live, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor.audit_api import app
+
+    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(live["out"]))
+    monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})
+    monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+    monkeypatch.delenv("AI_AUDIT_AUTH_OPEN", raising=False)  # a token gone missing: fail closed
+    r = TestClient(app).post("/audit/packs/gc?dry_run=0")
+    assert r.status_code == 401 and "AI_AUDIT_API_TOKEN" in r.json()["detail"]
+    assert load_pack(live["out"], live["gone"])["status"] == "open"
 
 
 def test_run_quietly_toggle_and_errors(tmp_path: Path, monkeypatch) -> None:

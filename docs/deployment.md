@@ -67,8 +67,10 @@ docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then e
   read-only.
 - `DATABASE_URL` and `REDIS_URL` must be reachable from the container, so not `127.0.0.1` unless it uses host networking.
 - The base service reserves an NVIDIA GPU. Remove the `deploy` block on a host without one.
-- Set `AI_AUDIT_API_TOKEN` (`openssl rand -hex 32`). Read-only pages need no authentication, so keep the port on loopback
-  (`AUDIT_API_BIND_IP=127.0.0.1`) or a trusted network.
+- Set `AI_AUDIT_API_TOKEN` (`openssl rand -hex 32`). Without it (or agent tokens, or `AI_AUDIT_AUTH_MODE`) every write
+  route answers 401; `AI_AUDIT_AUTH_OPEN=1` lets a local dev API take writes unauthenticated, never a served one.
+  Read-only pages need no authentication, so keep the port on loopback (`AUDIT_API_BIND_IP=127.0.0.1`) or a trusted
+  network.
 
 ## Nightly timers
 

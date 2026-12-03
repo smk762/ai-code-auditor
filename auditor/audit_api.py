@@ -253,17 +253,21 @@ def _check_mutating_auth(
 ) -> None:
     """Gate write endpoints (git mutate, validate_patch, run, ingest, cancel).
 
-    Auth is required when ``AI_AUDIT_AUTH_MODE`` is enabled or ``AI_AUDIT_API_TOKEN``
-    is set. Accepts Bearer JWT (admin), ``X-Auth-Code``, or ``X-API-Token``.
-    When neither mode is configured (local/dev), requests are allowed.
+    Accepts Bearer JWT (admin), ``X-Auth-Code``, ``X-API-Token`` (the shared token or an agent's).
+    With nothing configured (no ``AI_AUDIT_AUTH_MODE``, ``AI_AUDIT_API_TOKEN`` or agent tokens) every
+    write is refused, unless ``AI_AUDIT_AUTH_OPEN=1`` opts a local dev API into taking them unauthenticated:
+    a token that went missing must not open the write routes.
     """
     from auditor import agent_tokens
 
     cfg = load_ecosystem_config()
     api_token = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
     if not cfg.auth_mode and not api_token and not agent_tokens.configured():
-        action_log.set_caller("open")
-        return
+        if os.getenv("AI_AUDIT_AUTH_OPEN", "").strip().lower() in ("1", "true", "yes"):
+            action_log.set_caller("open")
+            return
+        raise HTTPException(status_code=401, detail="Writes need auth, and none is configured: set "
+                                                    "AI_AUDIT_API_TOKEN (or AI_AUDIT_AUTH_OPEN=1 for a local dev API).")
 
     if api_token and _secret_equal((x_api_token or "").strip(), api_token):
         action_log.set_caller("token")  # the shared token: admin until it is retired (#270)
