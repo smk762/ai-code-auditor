@@ -22,6 +22,16 @@ from urllib.parse import urlparse
 
 from auditor.config import _bool_env
 from auditor.github_auth import github_token  # noqa: F401 — callers import it from here too
+from auditor.merge_state import (  # noqa: F401 — callers import the state helpers from here too
+    StateUnreadable,
+    attempts_of,
+    get_entry,
+    load_state,
+    merge_poll_state_path,
+    merge_retry_max,
+    save_state,
+    state_lock,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,14 +43,6 @@ _SLUG_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 def merge_poll_enabled() -> bool:
     return _bool_env("AI_AUDIT_MERGE_POLL_ENABLED", True)
-
-
-def merge_poll_state_path(output_dir: str | Path | None = None) -> Path:
-    explicit = (os.getenv("AI_AUDIT_MERGE_POLL_STATE") or "").strip()
-    if explicit:
-        return Path(explicit)
-    root = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
-    return root / "merge_poll_state.json"
 
 
 def parse_github_slug(url: str) -> str | None:
@@ -91,48 +93,12 @@ class PollResult:
     baselined: list[str] = field(default_factory=list)
     errors: list[dict[str, str]] = field(default_factory=list)
     queued: list[dict[str, Any]] = field(default_factory=list)
+    # Merges a refresh couldn't audit (#288): retried this poll, and every one still pending.
+    retried: list[dict[str, Any]] = field(default_factory=list)
+    unaudited: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-class StateUnreadable(ValueError):
-    """The state file exists but can't be read or isn't a state: not the same as no state yet."""
-
-
-def load_state(path: Path, *, strict: bool = False) -> dict[str, Any]:
-    """The poll state. A missing file is an empty state. An unreadable or malformed one is read as
-    empty too, with a warning, for the pages that only show it; the poller passes *strict* and gets
-    :class:`StateUnreadable`, so it never saves an empty state over the one it couldn't read."""
-    if not path.exists():
-        return {"repos": {}, "updated_at": ""}
-    problem = ""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:  # ValueError covers JSONDecodeError and UnicodeDecodeError
-        problem = f"{exc.__class__.__name__}: {exc}"[:300]
-    else:
-        if not isinstance(data, dict):
-            problem = f"top level is {type(data).__name__}, not an object"
-        elif data.get("repos") is not None and not isinstance(data["repos"], dict):
-            problem = f"'repos' is {type(data['repos']).__name__}, not an object"
-    if problem:
-        if strict:
-            raise StateUnreadable(f"{path}: {problem}")
-        logger.warning("merge poll state %s unreadable, shown as empty: %s", path, problem)
-        return {"repos": {}, "updated_at": ""}
-    if data.get("repos") is None:
-        data["repos"] = {}
-    return data
-
-
-def save_state(path: Path, state: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    state = dict(state)
-    state["updated_at"] = datetime.now(timezone.utc).isoformat()
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.replace(path)
 
 
 def _github_headers(token: str = "") -> dict[str, str]:
@@ -232,6 +198,11 @@ def poll_dev_tips(
     scheduler's ``enqueue``). When dispatch raises or does not accept the
     event, the previous SHA is kept in state so the change is retried on the
     next poll instead of being silently dropped.
+
+    A merge a refresh couldn't audit is kept in state as ``pending`` (#288, :mod:`auditor.merge_state`).
+    A queued change for the repo covers it (the worker starts the range at the pending ``before``);
+    otherwise the poll dispatches the pending range again while its ``attempts`` is below
+    :func:`merge_retry_max`, listed in ``retried``. Every pending merge is listed in ``unaudited``.
     """
     from auditor.merge_hook import MergeEvent, get_scheduler, merge_branch, merge_hook_enabled
 
@@ -243,8 +214,7 @@ def poll_dev_tips(
     except StateUnreadable as exc:
         # Keep the unreadable file for a human (a failed rename raises: the poll fails, state untouched),
         # and start fresh. Tips are re-baselined, so merges since the last good poll aren't audited: say so.
-        aside = path.with_name(f"{path.name}.corrupt-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}")
-        path.replace(aside)
+        aside = _set_aside(path)
         logger.error("merge poll state unreadable (%s); kept as %s. Repos are re-baselined, so merges since "
                      "the last good poll are not audited", exc, aside.name)
         state = {"repos": {}, "updated_at": ""}
@@ -325,6 +295,13 @@ def poll_dev_tips(
                         if not accepted:
                             recorded_sha = prev_sha
 
+        pending = get_entry(state, "pending", name)
+        if pending is not None:
+            result.unaudited.append({"repo": name, **pending})
+        queued_change = any(q.get("repo") == name and q.get("accepted") for q in result.queued)
+        if pending is not None and enqueue and not baseline_only and not queued_change:
+            _retry_pending(name, pending, br, result, dispatch=dispatch, force_queue=force_queue)
+
         repos_state[name] = {
             "slug": slug,
             "sha": recorded_sha,
@@ -333,9 +310,7 @@ def poll_dev_tips(
         }
         time.sleep(0.05)
 
-    state["repos"] = repos_state
-    state["branch"] = br
-    save_state(path, state)
+    _save_repos(path, state, repos_state, br)
     logger.info(
         "merge poll: checked=%d changed=%d baselined=%d errors=%d queued=%d",
         result.checked,
@@ -345,3 +320,66 @@ def poll_dev_tips(
         len(result.queued),
     )
     return result
+
+
+def _set_aside(path: Path) -> Path:
+    aside = path.with_name(f"{path.name}.corrupt-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}")
+    path.replace(aside)
+    return aside
+
+
+def _save_repos(path: Path, snapshot: dict[str, Any], repos_state: dict[str, Any], branch: str) -> None:
+    """Write the poll's own keys (``repos``, ``branch``) into the state as it is on disk now, under the lock:
+    the merge worker (here or in the API container) records ``pending`` and ``audited`` in the same file
+    while the poll runs, and saving the snapshot read at the start would undo them."""
+    with state_lock(path):
+        try:
+            disk = load_state(path, strict=True)
+        except StateUnreadable as exc:
+            aside = _set_aside(path)
+            logger.error("merge poll state unreadable at save (%s); kept as %s, saved from this poll's copy",
+                         exc, aside.name)
+            disk = dict(snapshot)
+        disk["repos"] = repos_state
+        disk["branch"] = branch
+        save_state(path, disk)
+
+
+def _retry_pending(
+    name: str,
+    pending: dict[str, Any],
+    branch: str,
+    result: PollResult,
+    *,
+    dispatch: Callable[[Any], dict[str, Any]] | None,
+    force_queue: bool,
+) -> None:
+    """Dispatch *name*'s unaudited merge again while it has attempts left."""
+    from auditor.merge_hook import MergeEvent, get_scheduler, merge_hook_enabled
+
+    before = str(pending.get("before") or "")
+    after = str(pending.get("after") or "")
+    attempts = attempts_of(pending)
+    limit = merge_retry_max()
+    if not after:
+        return  # never recorded (merge_state.record_outcome): nothing to name
+    if attempts >= limit:
+        logger.warning("merge %s of %s not audited after %d attempt(s); left for the nightly audit",
+                       after[:12], name, attempts)
+        return
+    if dispatch is None and not merge_hook_enabled():
+        result.errors.append({"repo": name, "error": "merge hook disabled; unaudited merge not retried"})
+        return
+    send = dispatch or get_scheduler().enqueue
+    event = MergeEvent(repo=name, before=before, after=after, ref=f"refs/heads/{branch}",
+                       source="poll-retry", force=force_queue)
+    entry: dict[str, Any] = {"repo": name, "before": before, "after": after, "attempt": attempts + 1,
+                             "of": limit}
+    try:
+        queued = send(event)
+    except Exception as exc:  # noqa: BLE001 — the entry stays pending, so the next poll retries it
+        logger.warning("retry dispatch failed for %s: %s", name, exc)
+        result.errors.append({"repo": name, "error": f"retry: {str(exc)[:400]}"})
+        return
+    entry["accepted"] = isinstance(queued, dict) and bool(queued.get("accepted"))
+    result.retried.append(entry)

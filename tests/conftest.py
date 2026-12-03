@@ -184,3 +184,10 @@ def _no_gpu_broker(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(gpu_lease, "_coordinator", None)
     monkeypatch.setattr(gpu_lease, "_coordinator_error", "")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_merge_poll_state(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never read or write the real merge poll state (reports/merge_poll_state.json): the merge worker records
+    unaudited merges there (#288). Tests that read it from an output dir delete the variable themselves."""
+    monkeypatch.setenv("AI_AUDIT_MERGE_POLL_STATE", str(tmp_path_factory.mktemp("merge-poll") / "merge_poll_state.json"))

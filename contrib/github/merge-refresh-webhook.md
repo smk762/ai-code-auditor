@@ -22,13 +22,30 @@ systemctl --user list-timers | grep merge-poll
 | Env | Default | Meaning |
 |-----|---------|---------|
 | `AI_AUDIT_MERGE_POLL_ENABLED` | `1` | Master switch for the poller |
-| `AI_AUDIT_MERGE_POLL_STATE` | `reports/merge_poll_state.json` | Last-seen SHAs |
+| `AI_AUDIT_MERGE_POLL_STATE` | `reports/merge_poll_state.json` | Last-seen SHAs, unaudited merges and the last audited merge per repo |
+| `AI_AUDIT_MERGE_RETRY_MAX` | `3` | Refresh attempts per unaudited merge, the first included (so 2 retries) |
 | `GITHUB_TOKEN` / `GH_TOKEN` | _(empty)_ | **Required** for private repos + to avoid the 60 req/hr anonymous cap |
 | `AI_AUDIT_MERGE_BRANCH` | `dev` | Branch tip to watch |
 
 First sighting of a repo only **baselines** the tip (no refresh). Later SHA moves
 enqueue `POST /audit/merge` with `before`/`after` and `force=true` (still serialised
 with `AI_AUDIT_MERGE_GLOBAL_GAP_S` between repos).
+
+## Merges a refresh couldn't audit
+
+A refresh that couldn't audit its merge (a failed fetch, diff or export, a model that reviewed none of it, or an
+exception) leaves it **pending** in the state file: the start of the range the refresh computed, the merge commit,
+the number of attempts and the last error. A failure that never learned its merge commit records nothing.
+
+- Each poll retries a pending merge whose repo didn't move while its attempts are below `AI_AUDIT_MERGE_RETRY_MAX`:
+  the first run plus `AI_AUDIT_MERGE_RETRY_MAX - 1` retries, an hour apart. Past that it waits for the nightly audit.
+- Any later refresh of the repo (webhook, poll, API or CLI) starts its range at the pending start when that range
+  leads to its merge, and clears the entry only once it audited it. A later refresh that fails keeps the pending
+  start, and a new merge commit restarts the count.
+- `GET /audit/merge` lists them under `unaudited`; `merge-poll` lists them, and what it retried, in `unaudited` and `retried`.
+
+The host poll and the API worker share the file through `reports/`, so every write is under a lock
+(`merge_poll_state.json.lock`) and ends in an atomic replace.
 
 ## Endpoints (still available)
 
@@ -68,7 +85,7 @@ curl -s http://127.0.0.1:8765/audit/merge | jq
 ## What a refresh does (lightweight)
 
 1. Fetch `dev` into the `validate_patch` cache repo (`reports/_validate_git`), never into the mirror, which the API mounts read-only and only the nightly run syncs  
-2. Diff-audit `before..after` there, reading the code from an export of the merge commit (units keep their mirror paths, so the review cache and the prompt match the nightly scan). Without SHAs, `before` is the mirror's tip (what the nightly audit last saw); a `before` that isn't an ancestor of the merge (a force-push) falls back to `after~1`. A merge that can't be fetched, found, placed or diffed, or with a changed file the model couldn't review, is reported as not audited (`ok: false`, no packs emitted), never as `findings=0`; importers of the change the model couldn't review are listed in `unreviewed_files`. A new repo's first push is diffed from the empty tree  
+2. Diff-audit `before..after` there, reading the code from an export of the merge commit (units keep their mirror paths, so the review cache and the prompt match the nightly scan). Without SHAs, `before` is the later of the last merge a refresh audited and the mirror's tip (what the nightly audit last saw), so three `--now` refreshes in a day don't each re-audit the day's earlier merges; a `before` that isn't an ancestor of the merge (a force-push) falls back to `after~1`. A merge that can't be fetched, found, placed or diffed, or with a changed file the model couldn't review, is reported as not audited (`ok: false`, no packs emitted), never as `findings=0`; importers of the change the model couldn't review are listed in `unreviewed_files`. A new repo's first push is diffed from the empty tree  
 3. Emit specialist packs + `pack-world-<repo>` from the merged code (a merge not audited leaves the world pack alone)  
 4. Slim-ingest to `audit_docs` when `AI_AUDIT_PACK_RAG_INGEST` is on  
 
