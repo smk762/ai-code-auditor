@@ -272,3 +272,20 @@ def test_label_rename_takes_the_old_label_off_what_this_tool_labelled(tmp_path: 
     assert saved["label"] == "priority: P0" and set(saved["applied"]) == {"smk762/argus-keep#5"}
     # the failed removal is kept for the next run instead of being forgotten
     assert saved["stale"] == {"P0": {"smk762/argus-z#6": "x"}}
+
+
+def test_a_label_added_before_a_later_step_raises_is_still_in_the_ledger(tmp_path: Path):
+    import http.client
+
+    import pytest
+
+    def rest(method, path, body=None):
+        if method == "DELETE":  # not an OSError: nothing in apply_labels catches it
+            raise http.client.IncompleteRead(b"")
+
+    ledger = tmp_path / "linchpin_labels.json"
+    ledger.write_text(json.dumps({"label": "P0", "applied": {"smk762/argus-old#4": "x"}}))
+    with pytest.raises(http.client.IncompleteRead):
+        apply_labels({"linchpins": [_lp("argus-curator", 157)]}, output_dir=tmp_path, rest=rest)
+    # the POST went through, so the label is ours to take off later; the failed removal stays ours too
+    assert set(json.loads(ledger.read_text())["applied"]) == {"smk762/argus-curator#157", "smk762/argus-old#4"}
