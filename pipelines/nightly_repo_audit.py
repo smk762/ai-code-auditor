@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from auditor import dropped_findings
 from auditor.aggregator import dedupe_findings
 from auditor.archive import archive_reports
 from auditor.auth import enforce_role
@@ -34,6 +35,7 @@ def run() -> None:
     setup_logging(level=cfg.log_level, log_file_path=cfg.log_file_path, output_dir=cfg.output_dir)
     meta = RunMetadata.start("repo-audit")
     all_findings = []
+    drops = dropped_findings.Record(run_id=meta.run_id)  # candidates the scan drops, and why (#166)
     llm = LLMClient()
     settings = get_settings()
     try:
@@ -63,13 +65,16 @@ def run() -> None:
                 for repo in cfg.repos:
                     tries = [0]  # every call with_retries makes, not just the first
                     leases: list[dict] = []
+                    attempt: list[dropped_findings.Record] = []
                     try:
                         unreviewed: set[str] = set()
 
-                        def audit(repo=repo, unreviewed=unreviewed, tries=tries, leases=leases):
+                        def audit(repo=repo, unreviewed=unreviewed, tries=tries, leases=leases, attempt=attempt):
                             tries[0] += 1
                             unreviewed.clear()  # a retry starts over
-                            return run_repo_audit(repo, llm=llm, unreviewed=unreviewed, lease_events=leases)
+                            attempt[:] = [dropped_findings.Record(run_id=meta.run_id)]  # and so do its drops
+                            with dropped_findings.recording(attempt[0]):
+                                return run_repo_audit(repo, llm=llm, unreviewed=unreviewed, lease_events=leases)
                         units, findings = with_retries(audit, retries=3, base_delay_s=1.0)
                         # Everything that can still fail runs before the repo counts as scanned:
                         # a repo in scanned_repos whose findings never reach store_findings would
@@ -94,6 +99,8 @@ def run() -> None:
                         meta.scanned_files += n_files
                         meta.code_units += len(units)
                         all_findings.extend(findings)
+                        if attempt:
+                            drops.merge(attempt[0])
                     except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the nightly pass
                         attempts = tries[0]
                         upsert_repo_run(meta.run_id, repo.name, "failed", attempts=attempts, error_message=str(repo_exc))
@@ -115,7 +122,9 @@ def run() -> None:
             meta.mark_stage("repo_scan_and_audit", int((time.monotonic() - t0) * 1000), status="partial_success" if meta.errors else "success")
 
             t1 = time.monotonic()
-            deduped = dedupe_findings(all_findings)
+            with dropped_findings.recording(drops):
+                deduped = dedupe_findings(all_findings)
+            meta.extra["dropped_findings"] = dropped_findings.write_quietly(drops, cfg.output_dir)
             meta.findings = len(deduped)
             write_nightly_repo_report(deduped, output_dir=cfg.output_dir)
             write_security_report(deduped, output_dir=cfg.output_dir)

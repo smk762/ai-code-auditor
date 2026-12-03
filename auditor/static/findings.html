@@ -58,6 +58,15 @@
   </section>
 
   <section class="grid">
+    <div class="card span-12" data-panel="dropped">
+      <h2>Dropped by the scan</h2>
+      <p class="hint" id="dropped-hint">Candidates the newest nightly scan didn't keep, and why: a reply the scan couldn't read, an item that wasn't a finding, a suite-rule hit that isn't one, a repeat. These are not findings and count nowhere else.</p>
+      <p class="hint" id="dropped-stages"></p>
+      <div class="table-wrap"><table id="dropped"></table></div>
+    </div>
+  </section>
+
+  <section class="grid">
     <div class="card span-12" data-panel="findings">
       <h2>Findings</h2>
       <div class="handoff">
@@ -446,6 +455,32 @@ window.addEventListener("resize", () => { clearTimeout(resizing); resizing = set
 // The chart is laid out at its width: one drawn while collapsed is redrawn on expand.
 document.addEventListener("ui:panel", (e) => { if (e.detail.name === "trend" && e.detail.open && lastData?.run) trend(lastData); });
 load();
+
+// Candidates the newest scan dropped (#166): counts per repo, stage and reason, examples behind a toggle.
+const DROP_REASON = { unparseable: "reply couldn't be read", not_an_object: "item wasn't an object",
+  malformed_hit: "hit without a rule or path", convention_rule: "convention rule, not a finding",
+  unknown_rule: "rule the catalogue doesn't describe", duplicate: "repeats another finding" };
+function exampleText(x) {
+  return [x.file && `${x.file}${x.line ? `:${x.line}` : ""}`, x.rule, x.title, x.unit, x.item, x.reply,
+          x.duplicate_of && `repeats ${x.duplicate_of}`].filter(Boolean).join(" · ");
+}
+function renderDropped(d) {
+  const table = document.getElementById("dropped");
+  const stages = document.getElementById("dropped-stages");
+  if (!d) { stages.textContent = "No scan has recorded its drops yet."; table.innerHTML = ""; return; }
+  stages.textContent = `Run ${d.run_id} · ` + Object.entries(d.stages || {})
+    .map(([s, c]) => `${s}: ${int(c.in)} in, ${int(c.kept)} kept, ${int(c.dropped)} dropped`).join(" · ");
+  const rows = d.drops || [];
+  table.innerHTML = rows.length ? "<thead><tr><th>Repo</th><th>Stage</th><th>Reason</th><th>Count</th><th>Examples</th></tr></thead><tbody>" +
+    rows.map((r) => `<tr><td>${esc(r.repo)}</td><td class="mono">${esc(r.stage)}</td>` +
+      `<td>${esc(DROP_REASON[r.reason] || r.reason)}</td><td>${int(r.count)}</td>` +
+      `<td><details><summary>${int((r.examples || []).length)} shown</summary><ul>` +
+      (r.examples || []).map((x) => `<li class="mono">${esc(exampleText(x))}</li>`).join("") +
+      "</ul></details></td></tr>").join("") + "</tbody>"
+    : '<tbody><tr><td class="empty">Nothing dropped.</td></tr></tbody>';
+}
+fetch("/audit/dropped-findings.json").then((r) => (r.ok ? r.json() : null)).then(renderDropped)
+  .catch(() => renderDropped(null));
 </script>
 </body>
 </html>

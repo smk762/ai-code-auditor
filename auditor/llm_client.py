@@ -11,6 +11,7 @@ from typing import Any
 
 import requests
 
+from auditor import dropped_findings
 from auditor.chunker import source_line
 from auditor.config import (
     ModelProviderConfig,
@@ -463,6 +464,7 @@ class LLMClient:
                 parsed = _parse_findings_json(cached, unit)
                 if parsed is not None:
                     self.cache_hits += 1
+                    dropped_findings.model_reply(unit, cached, _extract_json_array(cached))
                     return parsed
         if self.cache_only:
             self.cache_misses += 1
@@ -475,6 +477,7 @@ class LLMClient:
             self.cache.put(key, self.model, response)
         if not parsed_ok:  # over budget, backend down or unparseable: heuristics at most
             self.unreviewed_files.add(unit.file_path)
+        dropped_findings.model_reply(unit, response or "", _extract_json_array(response) if response else None)
         return self.findings_from_response(response, unit)
 
     def findings_from_response(self, response: str, unit: CodeUnit) -> list[Finding]:
