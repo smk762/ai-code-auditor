@@ -62,6 +62,11 @@ STRUCTURE_KINDS = frozenset({"module_cycle", "private_import"})  # judged by str
 FINDING_PACK_EXCLUDE = frozenset({"world_model", "architecture", "extraction", "invariants"}) | STRUCTURE_KINDS
 MIN_WAIVER_CHARS = 20
 _OUTPUT_LIMIT = 6000
+# What a repro decision keeps of the tests it rested on (#261), so a reader later judges the test the bar ran.
+SOURCE_FILES = 3            # test files, the repro tests' own first
+SOURCE_FILE_BYTES = 8192    # of each file's source; its sha256 is of the whole file
+CHANGED_PATHS = 50          # paths kept per class (tests, non_code, code); the counts stay whole
+RESPONSE_OMITS = ("repro_sources",)  # kept on the pack, not echoed to the agent that wrote the test
 
 _PY_TEST_RE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$)")
 _JS_TEST_RE = re.compile(r"(^|/)(__tests__/|[^/]*\.(test|spec)\.(ts|tsx|js|jsx|mts|mjs|cts|cjs)$)")
@@ -174,6 +179,51 @@ def _copy_into(src_tree: Path, dst_tree: Path, files: list[str]) -> None:
         if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
+
+
+def _test_file_of(test_id: str, changed_tests: list[str], tree: Path) -> str | None:
+    """The repo-relative path of *test_id*'s file. A vitest id is relative to its project, so it is matched
+    against the patch's changed test paths by suffix."""
+    f = test_id.split("::", 1)[0].strip()
+    if not f or Path(f).is_absolute() or ".." in Path(f).parts:
+        return None
+    if f in changed_tests or (tree / f).is_file():
+        return f
+    return next((c for c in changed_tests if c.endswith("/" + f)), None)
+
+
+def repro_test_sources(tree: Path, repro_ids: list[str], changed_tests: list[str]) -> list[dict[str, Any]]:
+    """The patched source of the test files a repro decision rested on (#261): the repro tests' files first,
+    then the patch's other test files, at most ``SOURCE_FILES``, each cut to ``SOURCE_FILE_BYTES`` with the
+    sha256 of the whole file. Paths come from an untrusted patch: anything outside *tree* is skipped."""
+    root = tree.resolve()
+    order: list[str] = []
+    for f in [_test_file_of(t, changed_tests, tree) for t in repro_ids] + list(changed_tests):
+        if f and f not in order:
+            order.append(f)
+    repro_files = {_test_file_of(t, changed_tests, tree) for t in repro_ids}
+    out: list[dict[str, Any]] = []
+    for f in order:
+        if len(out) >= SOURCE_FILES:
+            break
+        if Path(f).is_absolute() or ".." in Path(f).parts:
+            continue
+        p = (tree / f)
+        try:
+            if not p.resolve().is_relative_to(root) or not p.is_file():
+                continue
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        out.append({"path": f, "sha256": hashlib.sha256(raw).hexdigest(), "repro": f in repro_files,
+                    "source": raw[:SOURCE_FILE_BYTES].decode("utf-8", errors="replace"),
+                    "truncated": len(raw) > SOURCE_FILE_BYTES})
+    return out
+
+
+def for_response(ev: dict[str, Any]) -> dict[str, Any]:
+    """The evidence as the validate_patch response shows it: without the stored test source."""
+    return {k: v for k, v in ev.items() if k not in RESPONSE_OMITS}
 
 
 def _inside(path: Path, parent: Path) -> str | None:
@@ -776,6 +826,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
     ch = classify_changes(changed)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
+        "changed_paths": {k: v[:CHANGED_PATHS] for k, v in ch.items()},
         "needs_repro": needs_repro(pack), "finding_type": pack_finding_type(pack),
     }
     if repro is not None:

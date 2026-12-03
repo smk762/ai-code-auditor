@@ -2137,6 +2137,9 @@ def _judge_evidence(
                         base_sha=base_sha, structure=verdict, tests=tests)
     if request.base_ref:
         d.evidence["base_ref"] = request.base_ref.strip()
+    if d.kind == "repro" and repro is not None:
+        # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
+        d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
     if request.revalidate:
         return _upgrade_evidence(request, pack, d, tool=tool, pack_id=pid)
     status = d.status
@@ -2153,7 +2156,7 @@ def _judge_evidence(
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
     out["reason"] = d.reason
-    return {"pack": out, "evidence": d.evidence}
+    return {"pack": out, "evidence": evidence.for_response(d.evidence)}
 
 
 def _attempt_outcome(response: dict[str, Any], pack_result: dict[str, Any]) -> str:
@@ -2218,6 +2221,8 @@ def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d:
                       pack_id: str | None = None) -> dict[str, Any]:
     """Record *d* on the pack only when it is stronger than what the pack has. Never demotes:
     a waived resolution whose re-check found nothing better stays resolved on its waiver."""
+    from auditor.evidence import for_response as evidence_for_response
+
     pid = request.pack_id or "" if pack_id is None else pack_id
     status = str(pack.get("status") or "")
     had = str(((pack.get("verification") or {}).get("evidence") or {}).get("kind") or "")
@@ -2227,14 +2232,14 @@ def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d:
         return {"pack": {**keep, "reason": why}}
     if d.status != "resolved" or d.kind not in REVALIDATE_TO:
         return {"pack": {**keep, "reason": f"no stronger evidence, pack left as it was: {d.reason}"},
-                "evidence": d.evidence}
+                "evidence": evidence_for_response(d.evidence)}
     d.evidence["revalidated"] = {"previous": had or "none", "previous_status": status}
     note = (f"validate_patch passed (repo={request.repo}, tool={tool}, evidence={d.kind}, "
             f"revalidated from {had or status})")
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status="resolved", note=note,
                                          evidence=d.evidence, expect=REVALIDATE_FROM)
     out.update(evidence=d.kind, reason=d.reason)
-    return {"pack": out, "evidence": d.evidence}
+    return {"pack": out, "evidence": evidence_for_response(d.evidence)}
 
 
 def evidence_bar_enabled() -> bool:
