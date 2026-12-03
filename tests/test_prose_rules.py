@@ -338,8 +338,8 @@ def test_the_model_pass_takes_only_a_listed_check_and_pays_in_its_own_lane_once(
     ids = [x["id"] for x in first["repos"]["demo"]["rules"] if x["status"] == pr.NO_CHECK]
     assert len(ids) == 2
     reply = json.dumps({"answers": [
-        {"id": ids[0], "check": "tests/test_logs.py::test_x", "why": "it fails when the version is edited"},
-        {"id": ids[1], "check": "tests/test_invented.py::test_made_up", "why": "not a listed check"}]})
+        {"id": ids[0], "check": "tests/test_logs.py::test_x", "coverage": "full", "why": "it fails when the version is edited"},
+        {"id": ids[1], "check": "tests/test_invented.py::test_made_up", "coverage": "full", "why": "not a listed check"}]})
     client, ledger = _Client(reply), _Ledger()
     rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=client, ledger=ledger)
     assert len(client.calls) == 1 and ledger.checks == [pr.LANE] and ledger.records == [(pr.LANE, pr.DEFAULT_MODEL)]
@@ -375,7 +375,7 @@ def test_a_cut_short_or_unreadable_reply_is_never_cached_and_is_asked_again(tmp_
     pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=bad, ledger=_Ledger())
     rid = next(x["id"] for x in pr.run(tmp_path / "x", mirrors_path=cfg, write=False)["repos"]["demo"]["rules"]
                if x["status"] == pr.NO_CHECK)
-    good = _Client(json.dumps({"answers": [{"id": rid, "check": "tests/test_logs.py::test_x", "why": "w"}]}))
+    good = _Client(json.dumps({"answers": [{"id": rid, "check": "tests/test_logs.py::test_x", "coverage": "full", "why": "w"}]}))
     rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=good, ledger=_Ledger())
     assert len(good.calls) == 1 and rep["repos"]["demo"]["counts"][pr.LLM_MATCHED] == 1
 
@@ -404,7 +404,7 @@ def test_a_check_copied_with_its_kind_word_is_accepted(tmp_path: Path, no_networ
     _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
     rid = next(x["id"] for x in pr.run(tmp_path / "x", mirrors_path=cfg, write=False)["repos"]["demo"]["rules"]
                if x["status"] == pr.NO_CHECK)
-    client = _Client(json.dumps({"answers": [{"id": rid, "check": "test tests/test_logs.py::test_x", "why": "w"}]}))
+    client = _Client(json.dumps({"answers": [{"id": rid, "check": "test tests/test_logs.py::test_x", "coverage": "full", "why": "w"}]}))
     rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=client, ledger=_Ledger())
     rule = next(x for x in rep["repos"]["demo"]["rules"] if x["id"] == rid)
     assert rule["status"] == pr.LLM_MATCHED and rule["checks"][0] == {"kind": "test", "ref": "tests/test_logs.py::test_x",
@@ -490,3 +490,16 @@ def test_brace_paths_workflow_commands_and_basenames_in_another_repo() -> None:
     assert not r["A secret is printed"]["missing"]
     assert r["A twin drifts"]["status"] == pr.ENFORCED and r["A twin drifts"]["checks"][0]["where"] == \
         "argus-studio (another repo)"
+
+
+def test_a_check_covering_only_part_of_the_rule_is_noted_not_matched(tmp_path: Path, no_network) -> None:
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
+    rid = next(x["id"] for x in pr.run(tmp_path / "x", mirrors_path=cfg, write=False)["repos"]["demo"]["rules"]
+               if x["status"] == pr.NO_CHECK)
+    for coverage in ("partial", None):
+        client = _Client(json.dumps({"answers": [{"id": rid, "check": "tests/test_logs.py::test_x",
+                                                  "coverage": coverage, "why": "only one half"}]}))
+        rep = pr.run(tmp_path / f"out-{coverage}", mirrors_path=cfg, llm=True, client=client, ledger=_Ledger())
+        rule = next(x for x in rep["repos"]["demo"]["rules"] if x["id"] == rid)
+        assert rule["status"] == pr.NO_CHECK and rep["model_pass"]["accepted"] == 0
+        assert rule["llm"]["partial"]["ref"] == "tests/test_logs.py::test_x" and rep["model_pass"]["partial"] == 1
