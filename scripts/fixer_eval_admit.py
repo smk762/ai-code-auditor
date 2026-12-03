@@ -1,0 +1,95 @@
+"""Task admission for the fixer eval (#167), every repo, no model calls.
+
+    python scripts/fixer_eval_admit.py --out ~/.local/share/fixer-eval/admit [--repos a,b] [--jobs 4]
+
+For each repo with ``repro``-proven packs, two containers from the eval's image, with the mirror mounted
+read-only (only ``git rev-list``/``show``/``archive`` read it):
+
+1. **warm**, with a network: find each task's reference commit, export its base and build its test envs
+   (installs need the package index). No test runs here.
+2. **admit**, ``--network none``: the controls. The no-op (base plus the hidden tests) must fail every
+   hidden test and the reference (plus the cited file's fix) must pass them, twice. Tests also run
+   through ``auditor/netns.py`` as validate_patch's do.
+
+Writes ``<out>/<repo>.json`` (tasks and verdicts; it quotes pack titles, so keep ``--out`` outside git) and
+the warmed envs under ``<out>/venvs/<repo>``, which the runner copies into each fixer's container.
+"""
+import argparse
+import json
+import subprocess
+import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC / "scripts"))
+from fixer_eval_run import CHECK, HARD, IMAGE
+
+PACKS = Path.home() / "ai-code-auditor" / "reports" / "agent_packs"
+
+
+def repos_with_repro(packs: Path) -> Counter:
+    import yaml
+
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    out: Counter = Counter()
+    for f in packs.glob("pack-*.yaml"):
+        p = yaml.load(f.read_text(encoding="utf-8"), Loader=loader) or {}
+        ev = (p.get("verification") or {}).get("evidence") or {}
+        if p.get("status") == "resolved" and ev.get("kind") == "repro":
+            out[(p.get("repo") or {}).get("name")] += 1
+    return out
+
+
+def one(repo: str, args: argparse.Namespace) -> dict:
+    venvs = args.out / "venvs" / repo
+    venvs.mkdir(parents=True, exist_ok=True)
+    mounts = ["-v", f"{SRC}:/src:ro", "-v", f"{args.packs}:/packs:ro", "-v", f"{args.mirrors / repo}:/mirror:ro",
+              "-v", f"{venvs}:/out/venvs", "-v", f"{args.out}:/out/admit", "-w", "/src", "--entrypoint", "python"]
+    base = ["-m", "auditor.fixer_eval", "--repo", repo, "--packs", "/packs", "--mirror", "/mirror",
+            "--venvs", "/out/venvs"]
+    git_env = ["-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*"]
+    warm = subprocess.run(["docker", "run", *HARD, *git_env, *mounts, IMAGE, *base, "--out",
+                           f"/out/admit/warm/{repo}.json", "--warm-only"],
+                          capture_output=True, text=True, timeout=args.hours * 3600, check=False)
+    if warm.returncode:
+        return {"repo": repo, "error": f"warm: {warm.stderr[-400:]}"}
+    r = subprocess.run(["docker", "run", *CHECK, *mounts, IMAGE, *base, "--out", f"/out/admit/{repo}.json"],
+                       capture_output=True, text=True, timeout=args.hours * 3600, check=False)
+    if r.returncode:
+        return {"repo": repo, "error": f"admit: {r.stderr[-400:]}"}
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def summary(out: Path) -> dict:
+    rows = {}
+    for f in sorted(out.glob("*.json")):
+        d = json.loads(f.read_text())
+        rows[d["repo"]] = {"admitted": d["verdicts"].get("admitted", 0),
+                           "excluded": {**d["excluded"], **{k: v for k, v in d["verdicts"].items() if k != "admitted"}}}
+    return rows
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", type=lambda s: Path(s).expanduser().resolve(), required=True)
+    ap.add_argument("--packs", type=lambda s: Path(s).expanduser().resolve(), default=PACKS)
+    ap.add_argument("--mirrors", type=lambda s: Path(s).expanduser().resolve(), default=Path.home() / "mirrors")
+    ap.add_argument("--repos", type=lambda s: s.split(","), help="default: every repo with a repro pack")
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--hours", type=float, default=6, help="timeout per repo and phase")
+    ap.add_argument("--summary", action="store_true", help="print the per-repo summary of an earlier run")
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    if not args.summary:
+        repos = args.repos or [r for r, _ in repos_with_repro(args.packs).most_common() if (args.mirrors / r).is_dir()]
+        with ThreadPoolExecutor(args.jobs) as pool:
+            for res in pool.map(lambda r: one(r, args), repos):
+                print(json.dumps(res), flush=True)
+    print(json.dumps(summary(args.out), indent=1))
+
+
+if __name__ == "__main__":
+    main()

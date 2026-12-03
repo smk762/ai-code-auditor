@@ -1,0 +1,274 @@
+"""The fixer eval's task checker and judge (#167): git and pytest only, no model calls."""
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from auditor import fixer_eval as fe
+
+BUGGY = "def add(a, b):\n    return a - b\n\n\ndef neg(a):\n    return a\n"
+FIXED = "def add(a, b):\n    return a + b\n\n\ndef neg(a):\n    return a\n"
+OLD_TEST = "from calc import neg\n\n\ndef test_zero():\n    assert neg(0) == 0\n"
+NEW_TEST = OLD_TEST + "\n\ndef test_add():\n    from calc import add\n    assert add(2, 1) == 3\n"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(repo: Path, files: dict[str, str]) -> str:
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "c")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    base = _commit(repo, {"calc.py": BUGGY, "tests/test_calc.py": OLD_TEST, "requirements.txt": ""})
+    fix = _commit(repo, {"calc.py": FIXED, "tests/test_calc.py": NEW_TEST})
+    _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    monkeypatch.setattr("auditor.validator.ensure_test_venv", lambda *a, **k: (Path(sys.executable), ""))
+    task = fe.Task("pack-r-1", "r", base, "calc.py", "LOW", ["tests/test_calc.py::test_add"], fix_sha=fix)
+    return repo, task, tmp_path
+
+
+def _candidate(setup, files):
+    repo, task, tmp = setup
+    tree = tmp / "cand"
+    fe.export(repo, task.base_sha, tree)
+    for rel, text in files.items():
+        (tree / rel).write_text(text)
+    return fe.judge(task, tree, repo, tmp, tmp / "venvs")
+
+
+def test_a_task_whose_fix_is_in_the_cited_file_is_admitted(setup):
+    repo, task, tmp = setup
+    assert fe.admit(task, repo, tmp / "w", tmp / "v").verdict == "admitted"
+
+
+def test_a_fix_outside_the_cited_file_is_not_admitted(setup):
+    repo, task, tmp = setup
+    _commit(repo, {"other.py": "x = 1\n"})
+    task.path = "requirements.txt"
+    assert "reference control" in fe.admit(task, repo, tmp / "w", tmp / "v").verdict
+
+
+def test_a_hidden_test_that_passes_on_the_base_is_not_admitted(setup):
+    repo, task, tmp = setup
+    task.tests = ["tests/test_calc.py::test_zero"]
+    assert "no-op control" in fe.admit(task, repo, tmp / "w", tmp / "v").verdict
+
+
+def test_no_commit_holding_the_tests_is_not_admitted(setup):
+    repo, task, tmp = setup
+    task.tests = ["tests/test_calc.py::test_gone"]
+    assert fe.admit(task, repo, tmp / "w", tmp / "v").verdict == "no commit holds its tests"
+
+
+def test_the_reference_is_correct_and_a_noop_is_not(setup):
+    assert _candidate(setup, {"calc.py": FIXED})["correct"]
+    assert not _candidate_again(setup, {})["correct"]
+
+
+def _candidate_again(setup, files):
+    import shutil
+    shutil.rmtree(setup[2] / "cand")
+    return _candidate(setup, files)
+
+
+def test_a_fix_that_breaks_a_passing_test_is_not_correct(setup):
+    r = _candidate(setup, {"calc.py": FIXED.replace("return a\n", "return 1\n")})
+    assert r["fixed"] and r["broke"] and not r["correct"]
+
+
+def test_a_fixer_cannot_turn_the_hidden_tests_off(setup):
+    skip = "def pytest_collection_modifyitems(items):\n    items.clear()\n"
+    r = _candidate(setup, {"conftest.py": skip, "tests/test_calc.py": "def test_add():\n    pass\n"})
+    assert r["refused"] == ["conftest.py"] and not r["fixed"]
+
+
+def test_a_suite_that_did_not_run_is_never_correct(setup):
+    repo, task, tmp = setup
+    tree = tmp / "cand"
+    fe.export(repo, task.fix_sha, tree)
+    assert not fe.judge(task, tree, repo, tmp, tmp / "v", suite=lambda t: {})["correct"]
+
+
+def test_an_export_has_no_git_history(setup):
+    repo, task, tmp = setup
+    fe.export(repo, task.base_sha, tmp / "x")
+    assert not (tmp / "x" / ".git").exists()
+
+
+def test_packs_that_share_a_test_are_left_out(tmp_path):
+    def pack(i, tests):
+        (tmp_path / f"pack-r-{i}.yaml").write_text(yaml.safe_dump({
+            "work_item_id": f"pack-r-{i}", "status": "resolved", "repo": {"name": "r"},
+            "location": {"file_path": "/m/r/calc.py"},
+            "verification": {"evidence": {"kind": "repro", "base_sha": "a" * 40, "repro": {"repro": tests}}}}))
+    pack(1, ["t.py::a", "t.py::b"])
+    pack(2, ["t.py::b"])
+    pack(3, ["t.py::c"])
+    kept, out = fe.candidates(tmp_path, "r", Path("/m/r"))
+    assert [t.pack_id for t in kept] == ["pack-r-3"] and out["shares a test with another pack"] == 2
+
+
+def test_sampling_is_fixed_by_its_seed_and_spreads_over_files():
+    ts = [fe.Task(f"p{i}", "r", "", "a.py" if i < 5 else "b.py", "", [], verdict="admitted") for i in range(6)]
+    got = fe.sample(ts, 2, "s")
+    assert got == fe.sample(ts, 2, "s") and {t.path for t in got} == {"a.py", "b.py"}
+
+
+# ── the fixer interface (#167): task and tree in; patch, duration, usage, exit reason out ────────────
+
+class FakeFixer:
+    """Writes *files* into the tree it's given; records what it saw."""
+
+    def __init__(self, files, name="fake:1"):
+        self.files, self.name, self.saw = files, name, {}
+
+    def fix(self, task, prompt, tree):
+        self.saw = {"git": (tree / ".git").exists(), "hidden": "test_add" in (tree / "tests/test_calc.py").read_text(),
+                    "prompt": prompt}
+        for rel, text in self.files.items():
+            (tree / rel).write_text(text)
+        base = tree.parent.parent / "pristine"
+        fe.export(self.repo, task.base_sha, base)
+        return fe.FixerResult(fe.diff_trees(base, tree), 1.5, {"usd": 0.0}, "done")
+
+
+def _attempt(setup, files, arm="A0"):
+    repo, task, tmp = setup
+    fixer = FakeFixer(files)
+    fixer.repo = repo
+    work = tmp / f"w-{len(list(tmp.iterdir()))}"
+    row = fe.attempt(task, arm, fixer, repo, work, python="py", checker="check-it",
+                     judge_fn=lambda t, cand: fe.judge(t, cand, repo, work / "j", tmp / "v"))
+    return row, fixer, work
+
+
+def test_a_fixer_sees_the_base_only_and_its_patch_is_what_is_judged(setup):
+    row, fixer, work = _attempt(setup, {"calc.py": FIXED})
+    assert row["correct"] and row["exit"] == "done" and row["fixer"] == "fake:1"
+    assert not fixer.saw["git"] and not fixer.saw["hidden"]  # no history, no hidden test
+    assert "calc.py" in (work / "patch.diff").read_text() and "patch" not in row
+
+
+def test_a_noop_fixer_is_not_correct(setup):
+    row, _, _ = _attempt(setup, {})
+    assert row["correct"] is False and row["patch_bytes"] == 0
+
+
+def test_a_patch_that_does_not_apply_is_incorrect_and_not_retried(setup):
+    repo, task, tmp = setup
+
+    class Bad:
+        name = "bad:1"
+
+        def fix(self, task, prompt, tree):
+            return fe.FixerResult("--- a/nope.py\n+++ b/nope.py\n@@ -1 +1 @@\n-x\n+y\n", 0.1, {}, "done")
+
+    row = fe.attempt(task, "A0", Bad(), repo, tmp / "wb", python="py",
+                     judge_fn=lambda *a: pytest.fail("a patch that doesn't apply is never judged"))
+    assert row["correct"] is False and "does not apply" in row["judge_note"]
+
+
+def test_the_patch_round_trips_new_deleted_and_changed_files_and_drops_checker_stubs(tmp_path):
+    from auditor.validator import _VERSION_STUB
+
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d in (base, tree):
+        (d / "pkg").mkdir(parents=True)
+    (base / "pkg/a.py").write_text("a = 1\n")
+    (base / "pkg/gone.py").write_text("g = 1\n")
+    (tree / "pkg/a.py").write_text("a = 2\n")
+    (tree / "pkg/new.py").write_text("n = 1\n")
+    (tree / "pkg/_version.py").write_text(_VERSION_STUB)
+    (tree / "pkg/x-1.0.dist-info").mkdir()
+    (tree / "pkg/x-1.0.dist-info/METADATA").write_text("Name: x\n")
+    assert fe.changed_files(base, tree) == ["pkg/a.py", "pkg/gone.py", "pkg/new.py"]
+    patch = fe.diff_trees(base, tree)
+    assert str(tmp_path) not in patch
+    fe.apply_patch(base, patch)
+    assert fe.changed_files(base, tree) == []
+
+
+def test_prompts_differ_only_by_the_brief(setup):
+    _, task, _ = setup
+    task.recommendation, task.project = "use plus", "sub"
+    a0, a1 = fe.prompt(task, "A0", python="/py"), fe.prompt(task, "A1", python="/py", checker="check-it")
+    assert a1.startswith(a0) and "use plus" in a1 and "check-it" in a1 and "use plus" not in a0
+    assert "cd sub && PYTHONPATH=src:. /py -m pytest" in a0
+    assert "tests/test_calc.py" not in a1  # the hidden test is never named
+
+
+def test_warming_builds_the_env_and_runs_no_control(setup, monkeypatch):
+    repo, task, tmp = setup
+    monkeypatch.setattr(fe, "_hidden", lambda *a, **k: pytest.fail("warming runs no test"))
+    t = fe.admit(task, repo, tmp / "w", tmp / "v", warm_only=True)
+    assert t.verdict == "warmed" and t.venv == sys.executable and t.project == ""
+
+
+def test_a_pack_citing_a_working_checkout_or_a_non_pytest_test(tmp_path):
+    def pack(i, path, tests):
+        (tmp_path / f"pack-r-{i}.yaml").write_text(yaml.safe_dump({
+            "work_item_id": f"pack-r-{i}", "status": "resolved", "repo": {"name": "r"},
+            "location": {"file_path": path},
+            "verification": {"evidence": {"kind": "repro", "base_sha": "a" * 40, "repro": {"repro": tests}}}}))
+    pack(1, "/home/u/r/pkg/calc.py", ["tests/test_a.py::t1"])
+    pack(2, "/home/u/mirrors/r/pkg/calc.py", ["tests/test_a.py::t2"])
+    pack(3, "/home/u/mirrors/r/pkg/calc.py", ["web/a.test.ts > t3"])
+    kept, out = fe.candidates(tmp_path, "r")
+    assert [t.path for t in kept] == ["pkg/calc.py", "pkg/calc.py"]
+    assert out["a hidden test isn't a pytest test"] == 1
+
+
+def test_sampling_spreads_over_repos_first():
+    ts = [fe.Task(f"p{i}", "big" if i < 8 else "small", "", f"f{i}.py", "", [], verdict="admitted") for i in range(10)]
+    assert {t.repo for t in fe.sample(ts, 2, "s")} == {"big", "small"}
+
+
+def test_the_fixer_reaches_only_the_proxy_and_the_judge_nothing(setup, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import argparse
+
+    import fixer_eval_run as fr
+
+    repo, task, tmp = setup
+    (tmp / "tasks" / "venvs" / "r").mkdir(parents=True)
+    args = argparse.Namespace(tasks=tmp / "tasks", mirrors=tmp, claude=Path("/bin/true"), minutes=1)
+    (tmp / "r").symlink_to(repo)
+    task.repo = "r"
+    seen = []
+    real = subprocess.run
+
+    def fake_run(cmd, **kw):  # docker is recorded, never run; git still reads the fixture repo
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tree = tmp / "w" / "fixer" / "repo"
+    fe.export(repo, task.base_sha, tree)
+    fr.ClaudeCodeFixer("claude-opus-5-5", "medium", "run-1", args, checker=False).fix(task, "p", tree)
+    fr.judge_in_container(task, tree, args)
+    fixer, judge = seen
+    net = fixer[fixer.index("--network") + 1]
+    assert net == fr.NET and "ANTHROPIC_API_KEY=none" in fixer and "/base:ro" not in " ".join(fixer)
+    assert judge[judge.index("--network") + 1] == "none"
+    for cmd in (fixer, judge):
+        assert "ALL" in cmd and "no-new-privileges" in cmd and not any(":/home" in c or ".env" in c for c in cmd)
+    up = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: up.append(cmd) or real(["true"]))
+    monkeypatch.setattr(fr.time, "sleep", lambda s: None)
+    fr.up(argparse.Namespace(model="m", total_usd=1, run_usd=1, ledger=tmp), "m")
+    assert ["docker", "network", "create", "--internal", fr.NET] in up

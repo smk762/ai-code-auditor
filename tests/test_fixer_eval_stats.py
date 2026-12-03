@@ -1,0 +1,120 @@
+"""The fixer eval's numbers (#167): paired interval or insufficient, noise floor, price, report-only."""
+import json
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from auditor import fixer_eval_stats as st
+
+SRC = Path(__file__).resolve().parents[1]
+
+
+def rows(n, *, a1, a0=lambda i, r: False, fixer="f:m"):
+    out = []
+    for i in range(n):
+        for rep in (0, 1):
+            out.append({"pack_id": f"pack-r-{i}", "arm": "A0", "rep": rep, "fixer": fixer, "correct": a0(i, rep)})
+            out.append({"pack_id": f"pack-r-{i}", "arm": "A1", "rep": rep, "fixer": fixer, "correct": a1(i, rep)})
+    return out
+
+
+def test_below_the_minimum_sample_is_insufficient_and_has_no_interval():
+    res = st.analyze(rows(st.MIN_TASKS - 1, a1=lambda i, r: True))
+    [cmp] = res["comparisons"]
+    assert cmp["verdict"] == "insufficient" and "interval" not in cmp and cmp["n"] == st.MIN_TASKS - 1
+
+
+def test_at_the_minimum_a_paired_interval_and_a_verdict():
+    res = st.analyze(rows(st.MIN_TASKS, a1=lambda i, r: i % 3 != 0))
+    [cmp] = res["comparisons"]
+    assert cmp["verdict"] == "f:m/A1 better" and cmp["interval"][0] > 0 and cmp["mean_diff"] == pytest.approx(0.667, 0.01)
+    assert st.analyze(rows(st.MIN_TASKS, a1=lambda i, r: i % 3 != 0))["comparisons"] == res["comparisons"]  # seeded
+    same = st.analyze(rows(st.MIN_TASKS, a1=lambda i, r: i % 2 == 0, a0=lambda i, r: i % 2 == 1))
+    assert same["comparisons"][0]["verdict"] == "no difference shown"
+
+
+def test_two_runs_of_one_fixer_give_the_noise_floor():
+    res = st.analyze(rows(st.MIN_TASKS, a1=lambda i, r: r == 0 or i % 2 == 0))
+    a1 = next(n for n in res["noise_floor"] if n["a"] == "f:m/A1/rep1")
+    assert a1["flip_rate"] == 0.5 and a1["mean_diff"] == -0.5 and a1["verdict"] == "f:m/A1/rep0 better"
+    a0 = next(n for n in res["noise_floor"] if n["a"] == "f:m/A0/rep1")
+    assert a0["flip_rate"] == 0 and a0["interval"] == [0, 0]
+
+
+def test_per_task_outcomes_and_unjudged_runs_count_on_neither_side():
+    r = rows(2, a1=lambda i, rep: True)
+    r[1]["correct"] = None  # pack-r-0 A1 rep 0
+    res = st.analyze(r, min_tasks=1)
+    assert res["unjudged"] == 1
+    t0 = next(t for t in res["tasks"] if t["pack_id"] == "pack-r-0")
+    assert t0["outcomes"]["f:m"] == {"A0": [False, False], "A1": [True]} and t0["repo"] == "r"
+
+
+def test_two_fixers_are_compared_per_arm_on_the_same_tasks():
+    res = st.analyze(rows(3, a1=lambda i, r: True, fixer="a:x") + rows(2, a1=lambda i, r: False, fixer="b:y"),
+                     min_tasks=1)
+    cross = [c for c in res["comparisons"] if (c["a"], c["b"]) == ("b:y/A1", "a:x/A1")]
+    assert cross and cross[0]["n"] == 2 and cross[0]["mean_diff"] == -1
+
+
+def test_the_pilots_rows_name_their_fixer_by_model_and_effort():
+    assert st.fixer_of({"model": "claude-opus-5-5", "effort": "medium"}) == "claude-opus-5-5:medium"
+
+
+def test_price_rows():
+    [r] = st.price(30, fixers={"m": 0.15}, high={"m": 0.25}, run_cap=1.5)
+    assert r == {"fixer": "m", "tasks": 30, "runs": 120, "usd_per_run": 0.15, "expected_usd": 18.0, "high_usd": 30.0,
+                 "cap_bound_usd": 180.0}
+    assert st.pilot_costs([("r1", 0.1), ("r1", 0.05), ("x", 9.0), ("r2", 0.2)], {"r1", "r2"}) == [0.15000000000000002, 0.2]
+
+
+def test_dry_run_prints_the_price_and_calls_nothing(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(SRC / "scripts"))
+    import fixer_eval_run as fr
+
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    (tasks / "r.json").write_text(json.dumps({"tasks": [
+        {"pack_id": f"pack-r-{i}", "repo": "r", "base_sha": "a" * 40, "path": "x.py", "severity": "HIGH",
+         "tests": ["t.py::t"], "verdict": "admitted"} for i in range(40)]}))
+    (tmp_path / "led").mkdir()
+    con = sqlite3.connect(tmp_path / "led" / "llm_spend.db")
+    con.execute("CREATE TABLE spend (lane TEXT, note TEXT, cost_usd REAL)")
+    con.executemany("INSERT INTO spend VALUES (?,?,?)", [("fixer_eval", "p-1", 0.1), ("fixer_eval", "p-2", 0.2),
+                                                        ("audit", "p-1", 5.0)])
+    con.commit()
+    con.close()
+    (tmp_path / "pilot.jsonl").write_text('{"run": "p-1"}\n{"run": "p-2"}\n')
+
+    def no(*a, **k):
+        raise AssertionError("a dry run starts nothing")
+    monkeypatch.setattr(subprocess, "run", no)
+    monkeypatch.setattr(subprocess, "Popen", no)
+    monkeypatch.setattr(fr, "attempt", no)
+    fr.main(["--tasks", str(tasks), "--out", str(tmp_path / "o"), "--claude", "/bin/true", "--ledger",
+             str(tmp_path / "led"), "--pilot", str(tmp_path / "pilot.jsonl"), "--dry-run",
+             "--fixers", "claude-opus-5-5:medium,claude-sonnet-5-5:medium"])
+    out = capsys.readouterr().out
+    assert "mean 0.150" in out and not (tmp_path / "o").exists()
+    full = [ln.split() for ln in out.splitlines() if ln.startswith("full")]
+    assert [(r[1], r[2], r[3], r[5]) for r in full] == [("claude-opus-5-5:medium", "40", "160", "24.00"),
+                                                        ("claude-sonnet-5-5:medium", "40", "160", "12.00")]
+    assert any(ln.startswith(f"min ({st.MIN_TASKS})") for ln in out.splitlines())
+    fr.main(["--tasks", str(tasks), "--out", str(tmp_path / "o"), "--claude", "/bin/true", "--ledger",
+             str(tmp_path / "led"), "--pilot", str(tmp_path / "pilot.jsonl")])
+    assert "pass --yes" in capsys.readouterr().out  # without --yes nothing runs either
+
+
+def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
+    root = SRC / "auditor"
+    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
+                "trust_metrics", "autonomy", "extraction", "structure_packs", "outcome_causes", "harness_changes",
+                "pack_classes", "repro_fidelity", "audit_api", "work", "mcp_server"):
+        src = (root / f"{mod}.py").read_text(encoding="utf-8")
+        for name in ("fixer_eval", "fixer_proxy", "fixer-eval"):
+            assert name not in src, f"{mod}.py reads the fixer eval: its results are a report, never evidence"
+    cli = (SRC / "cli.py").read_text(encoding="utf-8")
+    assert "fixer_eval" not in cli and "fixer-eval" not in cli
