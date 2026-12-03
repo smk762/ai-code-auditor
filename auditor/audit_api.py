@@ -47,6 +47,7 @@ GET  /audit/trust/eval.json           Reliability gates and the epic's exit crit
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
+GET  /audit/prose-rules.json          Rules in each repo's agent docs and the check enforcing each (#59; report-only)
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
 GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
@@ -1502,6 +1503,18 @@ def get_readiness_json() -> JSONResponse:
     rep = load_report(_output_dir())
     if rep is None:
         raise HTTPException(status_code=404, detail="no readiness report yet; run `ai-audit readiness`")
+    return JSONResponse(rep)
+
+
+@app.get("/audit/prose-rules.json")
+def get_prose_rules_json() -> JSONResponse:
+    """Last prose-rules report (#59): each repo's agent-doc rules and the check enforcing each, or that none
+    does (``ai-audit prose-rules``). Report-only: served for people, read by no gate, autonomy or pack writer."""
+    from auditor.prose_rules import load_report
+
+    rep = load_report(_output_dir())
+    if rep is None:
+        raise HTTPException(status_code=404, detail="no prose-rules report yet; run `ai-audit prose-rules`")
     return JSONResponse(rep)
 
 
