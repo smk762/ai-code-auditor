@@ -156,8 +156,12 @@ it adds no rules of its own. `mcp<2` because the pinned semgrep requires `mcp==1
 **Auth.** Read-only pages and JSON need no auth. Every action goes through `_require_mutating_auth`: on this host,
 `AI_AUDIT_API_TOKEN` as `X-API-Token`. An agent can instead hold its own token (#270, `ai-audit agent-token add|revoke|list`;
 hashes only, in `~/.config/ai-code-auditor/agents/tokens.yaml`), scoped `read`, `work` or `admin`; the server then
-records that agent on what it changes. The shared token stays `admin` until it is retired. The same value is in agent-composer's `.env` and in the `env` block of
-`~/.claude/settings.json`, so coding agents in any repo have it. The generated `AGENTS.md` block tells agents to read
+records that agent on what it changes. The shared token stays `admin` until it is retired, and only services hold it
+(this repo's `.env` for the API, agent-composer's `.env`). Coding agents get a `work` token instead: the `env` block of
+`~/.claude/settings.json` sets `AI_AUDIT_API_TOKEN` to `claude-code:claude-opus-5.5`'s, so agents in any repo can run
+the pack loop but not decide, force, override, GC or delete. An agent reads untrusted repo text, so it never holds
+`admin`. With no token, agent tokens or `AI_AUDIT_AUTH_MODE` configured, writes are refused; `AI_AUDIT_AUTH_OPEN=1`
+opts a local dev API open. The generated `AGENTS.md` block tells agents to read
 `AI_AUDIT_PUBLIC_BASE_URL` the same way, or from the Argus suite file, never from their repo's `.env` (#277); the
 awareness install says where they will find it, and warns when nowhere.
 
