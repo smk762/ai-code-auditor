@@ -496,7 +496,7 @@ def test_a_check_covering_only_part_of_the_rule_is_noted_not_matched(tmp_path: P
     _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
     rid = next(x["id"] for x in pr.run(tmp_path / "x", mirrors_path=cfg, write=False)["repos"]["demo"]["rules"]
                if x["status"] == pr.NO_CHECK)
-    for coverage in ("partial", None):
+    for coverage in ("partial", "none"):
         client = _Client(json.dumps({"answers": [{"id": rid, "check": "tests/test_logs.py::test_x",
                                                   "coverage": coverage, "why": "only one half"}]}))
         rep = pr.run(tmp_path / f"out-{coverage}", mirrors_path=cfg, llm=True, client=client, ledger=_Ledger())

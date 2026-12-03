@@ -91,7 +91,7 @@ ANSWER_SCHEMA = {
     "properties": {"answers": {"type": "array", "items": {
         "type": "object",
         "properties": {"id": {"type": "string"}, "check": {"type": ["string", "null"]},
-                       "coverage": {"type": ["string", "null"], "enum": ["full", "partial", None]}, "why": {"type": "string"}},
+                       "coverage": {"type": "string", "enum": ["full", "partial", "none"]}, "why": {"type": "string"}},
         "required": ["id", "check", "coverage", "why"], "additionalProperties": False}}},
     "required": ["answers"], "additionalProperties": False,
 }
@@ -857,8 +857,8 @@ that only touches the same area does not count: it must fail when the rule is br
 Say how much of the rule the check covers: "full" when it would fail for any way of breaking the rule, "partial"
 when it checks only part of it (one half of a two-part rule, one case of several) or only loosely.
 
-Reply with JSON only: {{"answers": [{{"id": "<rule id>", "check": "<check>" or null, "coverage": "full" or "partial"
-or null, "why": "<one short sentence>"}}]}}
+Reply with JSON only: {{"answers": [{{"id": "<rule id>", "check": "<check>" or null, "coverage": "full", "partial"
+or "none", "why": "<one short sentence>"}}]}}
 
 Rules:
 {rules}
