@@ -989,12 +989,13 @@ def get_wiki_repo_page(repo: str):
     """Redirect to the repo's first wiki page."""
     from fastapi.responses import RedirectResponse
 
-    from auditor.ui_wiki import repo_index
+    from auditor.ui_wiki import page_entries, repo_index
 
     idx = repo_index(_output_dir(), repo)
-    if idx is None or not idx.get("pages"):
+    pages = page_entries(idx) if idx is not None else []
+    if not pages:
         raise HTTPException(status_code=404, detail=f"No wiki for {repo!r}.")
-    return RedirectResponse(f"/ui/wiki/{repo}/{idx['pages'][0]['slug']}", status_code=307)
+    return RedirectResponse(f"/ui/wiki/{repo}/{pages[0]['slug']}", status_code=307)
 
 
 @app.get("/ui/wiki/{repo}/{page}", response_class=HTMLResponse)

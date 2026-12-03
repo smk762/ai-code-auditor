@@ -25,6 +25,23 @@ def _wiki_root(output_dir: str | Path) -> Path:
     return Path(output_dir) / "wiki"
 
 
+_REPO_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def _repo_dir(output_dir: str | Path, repo: str) -> Path | None:
+    """``wiki/<repo>``, or None unless *repo* is one plain path segment (it comes from the URL)."""
+    if not isinstance(repo, str) or not _REPO_NAME.fullmatch(repo) or set(repo) == {"."}:
+        return None
+    return _wiki_root(output_dir) / repo
+
+
+def page_entries(idx: dict[str, Any]) -> list[dict[str, Any]]:
+    """The index's page entries that have a slug and a title (a malformed one is skipped, not fatal)."""
+    pages = idx.get("pages")
+    return [p for p in pages if isinstance(p, dict) and p.get("slug") and p.get("title")] \
+        if isinstance(pages, list) else []
+
+
 def _load(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -109,17 +126,18 @@ def wiki_repos(output_dir: str | Path) -> dict[str, Any]:
     cfgs, poll = _repo_configs(), _poll(output_dir)
     repos = []
     for name in sorted(top.get("repos") or {}):
-        idx = _load(root / name / "INDEX.json")
+        d = _repo_dir(output_dir, name)
+        idx = _load(d / "INDEX.json") if d is not None else None
         if not idx:
             continue
-        llm = [p for p in idx.get("pages", []) if p.get("generator") == "llm"]
+        llm = [p for p in page_entries(idx) if p.get("generator") == "llm"]
         tip = (poll.get(name) or {}).get("sha")
         repos.append({
             "repo": name,
             "built_at": idx.get("built_at"),
             "source_sha": idx.get("source_sha"),
             "branch": idx.get("branch"),
-            "pages": [{"slug": p["slug"], "title": p["title"], "stale": bool(p.get("stale"))} for p in idx.get("pages", [])],
+            "pages": [{"slug": p["slug"], "title": p["title"], "stale": bool(p.get("stale"))} for p in page_entries(idx)],
             "citations": sum((p.get("citations") or {}).get("total", 0) for p in llm),
             "dropped_claims": sum(len(p.get("dropped_claims") or []) for p in llm),
             "github_url": f"https://github.com/{poll[name]['slug']}" if (poll.get(name) or {}).get("slug") else None,
@@ -144,7 +162,8 @@ def _missing_reason(cfg: Any) -> str:
 
 
 def repo_index(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
-    idx = _load(_wiki_root(output_dir) / repo / "INDEX.json")
+    d = _repo_dir(output_dir, repo)
+    idx = _load(d / "INDEX.json") if d is not None else None
     if idx is None:
         return None
     tip = (_poll(output_dir).get(repo) or {})
@@ -156,11 +175,16 @@ def page_data(output_dir: str | Path, repo: str, slug: str) -> dict[str, Any] | 
     idx = repo_index(output_dir, repo)
     if idx is None:
         return None
-    entry = next((p for p in idx.get("pages", []) if p["slug"] == slug), None)
-    if entry is None:
+    entry = next((p for p in page_entries(idx) if p["slug"] == slug), None)
+    d = _repo_dir(output_dir, repo)
+    if entry is None or d is None or not isinstance(entry.get("file"), str) or not entry["file"]:
         return None
-    path = _wiki_root(output_dir) / repo / entry["file"]
-    if path.parent != _wiki_root(output_dir) / repo or not path.is_file():
+    # resolved, so neither "..", an absolute name nor a link can lead out of the repo's wiki dir
+    try:
+        base, path = d.resolve(), (d / entry["file"]).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if path.parent != base or not path.is_file():
         return None
     return {"repo": repo, "page": entry, "markdown": path.read_text(encoding="utf-8"), "index": idx}
 
@@ -226,7 +250,7 @@ def render_wiki_page(output_dir: str | Path, repo: str, slug: str) -> str | None
         f'<li><a href="/ui/wiki/{html.escape(repo)}/{html.escape(p["slug"])}"'
         f'{current if p["slug"] == slug else ""}>{html.escape(p["title"])}'
         f'{stale if p.get("stale") else ""}</a></li>'
-        for p in idx.get("pages", []))
+        for p in page_entries(idx))
     gh = idx.get("github_slug")
     meta = [f'<span class="mono">{html.escape(repo)} @ {html.escape(str(sha or "")[:8])}</span>']
     if gh and sha:
