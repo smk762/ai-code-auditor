@@ -444,6 +444,15 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="Date fixes by their resolution, without reading when they landed from the mirrors' history")
     rp.add_argument("--json", action="store_true", help="Print the full report as JSON")
     rp.add_argument("--cached", action="store_true", help="Show the last report instead of replaying")
+    pr_ = sub.add_parser("prose-rules", help="Rules in each repo's AGENTS.md/CLAUDE.md and the check that enforces each, "
+                         "from its mirror's dev (#59): enforced, unenforced, judgment, no check (report-only; "
+                         "model pass opt-in)")
+    pr_.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
+    pr_.add_argument("--llm", action="store_true", help="Ask a model about the rules no check matched (paid; prose_rules lane)")
+    pr_.add_argument("--dry-run", action="store_true", help="Price the model pass and exit: no call, nothing written")
+    pr_.add_argument("--model", default=None, help="Model for --llm (default claude-haiku-5-5)")
+    pr_.add_argument("--json", action="store_true", help="Print the full report as JSON")
+    pr_.add_argument("--cached", action="store_true", help="Show the last report instead of re-reading the docs")
 
     gh = sub.add_parser("guard-check", help="Write-time guard rules on one file (the Claude Code PostToolUse hook; "
                         "advice, never evidence)")
@@ -925,6 +934,57 @@ def _run_readiness(args) -> None:
         print(f"  {g['level']:>7} {g['name']:10} {len(g['repos']):3} repos  waived {rate(g['waived_rate'], g['waived_n']):12} "
               f"unverified {rate(g['unverified_rate'], g['unverified_n'])}")
     print("Report-only: no gate or autonomy decision reads it (#164).")
+
+
+def _run_prose_rules(args) -> None:
+    from auditor import prose_rules as pr
+
+    out = _output_dir_default()
+    if args.cached and (args.llm or args.dry_run):
+        raise SystemExit("--cached shows the last report; it can't be combined with --llm or --dry-run.")
+    try:
+        rep = pr.load_report(out) if args.cached else pr.run(
+            out, repos=args.repo or None, llm=args.llm, dry_run=args.dry_run, model=args.model or pr.DEFAULT_MODEL)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if rep is None:
+        raise SystemExit("No prose-rules report yet; run `ai-audit prose-rules` first.")
+    price = (rep.get("model_pass") or {}).get("price") or {}
+    if args.dry_run:
+        print(f"model pass: {price.get('requests', 0)} requests, {price.get('rules', 0)} rules with no check, "
+              f"~{price.get('input_tokens', 0):,} input + ~{price.get('output_tokens', 0):,} output tokens "
+              f"({price.get('estimate', '')})")
+        for model, usd in (price.get("usd") or {}).items():
+            print(f"  {model:20} ${usd['standard']:.4f} standard   ${usd['batch']:.4f} batch")
+        print("Dry run: no model was called and nothing was written.")
+        return
+    if args.json:
+        print(json.dumps(rep, indent=2, default=str))
+        return
+    cols = pr.STATUSES
+    print(f"{'repo':22} " + " ".join(f"{c[:9]:>9}" for c in cols))
+    for name, r in rep["repos"].items():
+        if args.repo and name not in args.repo:
+            continue
+        if r.get("status") == pr.UNKNOWN:
+            print(f"{name:22} unknown: {r.get('reason', '')[:120]}")
+            continue
+        counts = r.get("counts") or {}
+        print(f"{name:22} " + " ".join(f"{counts.get(c, 0):>9}" for c in cols)
+              + (f"   ({r['reason']})" if r.get("reason") else ""))
+    by = rep["summary"]["by_status"]
+    print(f"\n{rep['summary']['rules']} rules: " + ", ".join(f"{by[c]} {c}" for c in cols if by.get(c))
+          + f"; {rep['summary'].get(pr.STALE, 0)} cite a check that isn't on dev")
+    mp = rep.get("model_pass") or {}
+    if mp.get("ran"):
+        print(f"model pass ({mp.get('model')}): {mp.get('requests', 0)} calls, {mp.get('cached', 0)} cached, "
+              f"{mp.get('accepted', 0)} rules matched, ${mp.get('cost_usd', 0):.4f}"
+              + (f"; errors: {mp['errors'][:2]}" if mp.get("errors") else ""))
+    elif price.get("rules"):
+        print(f"{price['rules']} rules have no check; `--llm` asks a model about them "
+              f"(`--dry-run` prices it: ~${(price.get('usd') or {}).get(pr.DEFAULT_MODEL, {}).get('standard', 0):.4f} "
+              f"on {pr.DEFAULT_MODEL}).")
+    print(f"Report-only, at {out}/{pr.REPORT_NAME}: no gate, autonomy or pack reads it (#59).")
 
 
 def _run_guard_check(args) -> None:
@@ -2167,6 +2227,8 @@ def main() -> None:
         _run_replay(args)
     elif args.command == "readiness":
         _run_readiness(args)
+    elif args.command == "prose-rules":
+        _run_prose_rules(args)
     elif args.command == "guard-check":
         _run_guard_check(args)
     elif args.command == "wiki":
