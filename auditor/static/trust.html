@@ -45,6 +45,15 @@
     </div>
   </section>
 
+  <section class="grid" id="spendgain-card" hidden>
+    <div class="card span-12">
+      <h2>Spend vs gain</h2>
+      <p class="hint">What each harness change cost and what it bought. Spend is read from the spend ledger (the lanes or note prefix the change names, over its window, in the profile it was recorded in) when the page loads, plus anything paid outside the ledger (<span class="mono">harness-change spend</span>). A change that names no spend shows <b>unknown</b>, never $0. The effect is after minus before, in the metric's units; $ per unit of gain is shown only when both are known, the gain is positive and the verdict isn't <b>insufficient</b>.</p>
+      <div class="exit" id="spendgain-counts"></div>
+      <div class="table-wrap"><table id="spendgain"><thead><tr><th>Change</th><th>Date</th><th class="num">Spend</th><th>Metric</th><th class="num">Expected</th><th class="num">Observed</th><th>Verdict</th><th class="num">$ / unit</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
   <section class="grid">
     <div class="card span-12">
       <h2>Over time</h2>
@@ -372,11 +381,46 @@ function renderChanges(rep) {
     `${c.state === "waiting" ? ` <span class="muted">${waitingFor(c)}</span>` : ""}</td></tr>`).join("");
 }
 
+const usd = (x) => x == null ? "unknown" : `$${Number(x).toFixed(2)}`;
+const signed = (x) => x == null ? "—" : `${x > 0 ? "+" : ""}${Math.round(x * 1e4) / 1e4}`;
+
+function renderSpendGain(rep) {
+  if (!rep.changes.length) return;
+  document.getElementById("spendgain-card").hidden = false;
+  const label = { waiting: "waiting", as_expected: "as expected", no_change: "no change", contrary: "contrary",
+                  insufficient: "insufficient" };
+  const cls = { as_expected: "pass", contrary: "fail", insufficient: "insufficient", no_change: "pending", waiting: "pending" };
+  const s = rep.spend || {};
+  document.getElementById("spendgain-counts").innerHTML =
+    `<span>${usd(s.usd)} spent on ${int(s.changes_priced || 0)} priced changes</span>` +
+    (s.changes_unknown ? `<span>${int(s.changes_unknown)} with spend unknown</span>` : "");
+  const spendCell = (sp) => {
+    const where = [sp.lanes && sp.lanes.length ? sp.lanes.join(", ") : "", sp.note_prefix ? `note ${sp.note_prefix}…` : "",
+                   sp.manual_usd != null ? `${usd(sp.manual_usd)} outside the ledger` : ""].filter(Boolean).join(" · ");
+    const state = sp.status === "accruing" ? " · accruing" : sp.status === "ledger_unreadable" ? " · ledger unreadable" : "";
+    return `${usd(sp.usd)}${where || state ? `<div class="muted">${esc(where)}${esc(state)}</div>` : ""}`;
+  };
+  document.querySelector("#spendgain tbody").innerHTML = rep.changes.map((c) => {
+    const insufficient = c.state === "insufficient";
+    const observed = c.observed_effect == null ? "—" :
+      `${signed(c.observed_effect)}${insufficient ? ` <span class="muted">(insufficient, not a gain)</span>` : ""}`;
+    return `<tr>
+    <td class="title">${esc(c.change)}<div class="muted mono">${esc(c.id)}</div></td>
+    <td class="mono">${esc(String(c.at || "").slice(0, 10))}</td>
+    <td class="num">${spendCell(c.spend || {})}</td>
+    <td class="mono">${esc(c.metric)}</td>
+    <td class="num">${signed(c.expected_effect)}${c.expected_value ? `<div class="muted">${esc(c.expected_value)}</div>` : ""}</td>
+    <td class="num">${observed}</td>
+    <td><span class="gate ${cls[c.state] || "pending"}">${esc(label[c.state] || c.state)}</span></td>
+    <td class="num">${c.usd_per_unit == null ? "—" : usd(c.usd_per_unit)}</td></tr>`;
+  }).join("");
+}
+
 async function load() {
   const sub = document.getElementById("sub");
   fetch("/audit/trust/eval.json").then((r) => r.ok ? r.json() : null).then((ev) => { if (ev) renderGates(ev); }).catch(() => {});
   fetch("/audit/actions.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderActions(rep); }).catch(() => {});
-  fetch("/audit/trust/harness-changes.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderChanges(rep); }).catch(() => {});
+  fetch("/audit/trust/harness-changes.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) { renderChanges(rep); renderSpendGain(rep); } }).catch(() => {});
   try {
     const [r, h] = await Promise.all([fetch("/audit/trust.json"), UI.getJSON("/audit/trust.json?history=1")]);
     history = h.history || [];

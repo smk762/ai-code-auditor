@@ -395,6 +395,22 @@ def _build_parser() -> argparse.ArgumentParser:
     hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now")
     hca.add_argument("--n", type=int, default=None, help="Manual metric: sample behind --before")
     hca.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
+    hca.add_argument("--spend-lane", default="", metavar="LANE[,LANE]",
+                     help="Spend ledger lanes this change costs in (read from the ledger, never typed in)")
+    hca.add_argument("--spend-note-prefix", default="", help="Spend ledger rows whose note starts with this")
+    hca.add_argument("--spend-since", default=None, help="Ledger window start, ISO date or time (default: the change)")
+    hca.add_argument("--spend-until", default=None,
+                     help="Ledger window end, ISO date or time (default: the judge date)")
+    hca.add_argument("--spend-usd", type=float, default=None, help="Cost paid outside the spend ledger, USD")
+    hca.add_argument("--expected-effect", type=float, default=None,
+                     help="Gain hoped for, in the metric's units (e.g. 0.05, or -6 for six fewer issues)")
+    hca.add_argument("--expected-value", default="",
+                     help='What the gain is worth, in words (e.g. "~$105/month on audit_batch")')
+    hcs = hc_sub.add_parser("spend", help="Add a cost paid for a change outside the spend ledger (a new line; "
+                                          "the change's own line is never rewritten)")
+    hcs.add_argument("id", help="The change id (hc-…)")
+    hcs.add_argument("--usd", type=float, required=True, help="USD paid")
+    hcs.add_argument("--note", required=True, help="What it paid for (at least 10 characters)")
     hco = hc_sub.add_parser("observe", help="Record the metric's value now (a gate metric is read from the gate)")
     hco.add_argument("id", help="The change id (hc-…)")
     hco.add_argument("--value", type=float, default=None, help="Manual metric: its value now")
@@ -1135,11 +1151,22 @@ def _run_harness_change(args: argparse.Namespace) -> None:
         if args.hc_command == "add":
             row = hc.add(out, component=args.component, change=args.change, rationale=args.why, metric=args.metric,
                          expect=args.expect, problem=args.problem, judge_days=args.judge_days, better=args.better,
-                         before={"value": args.before, "n": args.n, "min_n": args.min_n})
-            print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}")
+                         before={"value": args.before, "n": args.n, "min_n": args.min_n},
+                         spend_lanes=[ln for ln in args.spend_lane.split(",") if ln.strip()],
+                         spend_note_prefix=args.spend_note_prefix, spend_since=args.spend_since,
+                         spend_until=args.spend_until, spend_usd=args.spend_usd,
+                         expected_effect=args.expected_effect, expected_value=args.expected_value)
+            cost = hc.spend_of({**row, "spend_lines": []})
+            print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}; "
+                  f"spend {_usd_or_unknown(cost['usd'])}")
+            return
+        if args.hc_command == "spend":
+            row = hc.add_spend(out, args.id, usd=args.usd, note=args.note)
+            print(f"{args.id}: +${row['usd']:.2f} ({row['note']})")
             return
         if args.hc_command == "observe":
-            manual = args.value is not None
+            # a manual metric may be observed with only its sample: no value reads as insufficient
+            manual = any(v is not None for v in (args.value, args.n, args.min_n))
             row = hc.observe(out, args.id, after={"value": args.value, "n": args.n, "min_n": args.min_n} if manual else None)
             print(f"{args.id}: {row['verdict']} ({row['after']})")
             return
@@ -1151,7 +1178,13 @@ def _run_harness_change(args: argparse.Namespace) -> None:
         return
     print(", ".join(f"{n} {k}" for k, n in rep["counts"].items()))
     for c in rep["changes"]:
-        print(f"  {c['state']:12s} {c['id']}  {c['component']:12s} {c['metric']}  {c['change'][:80]}")
+        per = f"  ${c['usd_per_unit']:.2f}/unit" if c.get("usd_per_unit") is not None else ""
+        print(f"  {c['state']:12s} {c['id']}  {c['component']:12s} {c['metric']}  "
+              f"spend {_usd_or_unknown(c['spend']['usd'])}{per}  {c['change'][:80]}")
+
+
+def _usd_or_unknown(usd: float | None) -> str:
+    return "unknown" if usd is None else f"${usd:.2f}"
 
 
 def _run_pack_savings(*, as_json: bool, cached: bool, history: bool) -> None:

@@ -278,6 +278,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
 | `ai-audit harness-change` | Harness change log (#223): what changed, the metric that judges it, and what it did |
 | `ai-audit harness-change add` | Record a change to a prompt, guard, seed, evidence rule or autonomy setting |
+| `ai-audit harness-change spend` | Add a cost paid for a change outside the spend ledger (a new line; the change's own line is never rewritten) |
 | `ai-audit harness-change observe` | Record the metric's value now (a gate metric is read from the gate) |
 | `ai-audit harness-change list` | Every change with its latest verdict |
 | `ai-audit agent-token` | Per-agent API tokens (#270): add, revoke, list (the file keeps hashes only) |
