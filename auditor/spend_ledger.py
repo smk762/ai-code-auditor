@@ -10,7 +10,8 @@ credit renews. Caps (USD, per budget month):
   AI_AUDIT_BUDGET_TOTAL_USD        overall, default 190
   AI_AUDIT_BUDGET_<LANE>_USD       per lane: AUDIT (merge/sync audits, default 15),
                                    AUDIT_BATCH (nightly Opus batch, default 100),
-                                   CONDUCTOR (default 80), WIKI (generated wiki, default 30);
+                                   CONDUCTOR (default 80), WIKI (generated wiki, default 30),
+                                   CLASSES (default 5), PROSE_RULES (ai-audit prose-rules --llm, default 2);
                                    unset/empty = no lane cap
 Providers: the total cap counts Anthropic spend only (it mirrors the Console workspace limit), so a
 spent Claude budget doesn't stop an outside model. Each outside provider (auditor/providers.py:
@@ -76,7 +77,8 @@ CACHE_READ_MULT: dict[str, float] = {
 # toward the total cap.
 OUTSIDE_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != "anthropic")
 DEFAULT_PROVIDER_CAP = 10.0
-DEFAULT_LANE_CAPS = {"audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0}
+DEFAULT_LANE_CAPS = {"audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0,
+                     "prose_rules": 2.0}
 DEFAULT_PATH = "index/llm_spend.db"
 # Providers that run on our own hardware: their calls really are free.
 LOCAL_PROVIDERS = ("ollama/", "ollama_chat/")
