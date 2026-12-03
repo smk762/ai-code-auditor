@@ -29,6 +29,7 @@ NAV_ITEMS: list[tuple[str, str]] = [
     ("/", "Overview"),
     ("/ui/repos", "Repos"),
     ("/ui/runs", "Runs"),
+    ("/ui/work", "Work"),
     ("/ui/findings", "Findings"),
     ("/ui/packs", "Packs"),
     ("/ui/wiki", "Wiki"),
@@ -195,7 +196,7 @@ def _month_spend() -> dict[str, Any]:
 
     led = get_ledger()
     return {
-        "spent": round(led.spent(), 4),
+        "spent": round(led.spent_toward_total(), 4),
         "cap": led.caps().get("total"),
         "month_start": budget_month_start().isoformat(),
     }

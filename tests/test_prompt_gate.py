@@ -1,0 +1,190 @@
+"""Prompt promotion gate (#224): a candidate prompt passes only if, item by item, it gains more than it loses and
+loses no MEDIUM+ issue the incumbent finds; disagreements are rerun once; a thin sample is never a pass."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+from auditor import prompt_gate as pg
+from auditor import trust_eval
+from auditor.contracts import CodeUnit
+from auditor.llm_client import PROMPTS
+
+ROOT = Path(__file__).resolve().parents[1]
+WHY = "a reviewer read it: the finding was a duplicate of another"
+
+
+def _issue(unit: str, key: str, sev: str, *found: str) -> dict:
+    return {"unit": unit, "issue_key": key, "severity": sev, "found_by": sorted(found)}
+
+
+def _fps(inc: int, cand: int) -> list[dict]:
+    return [{"unit": "u", "arm": "v2", "false_positives": inc}, {"unit": "u", "arm": "v3", "false_positives": cand}]
+
+
+def _medium(n: int, *found: str) -> list[dict]:
+    return [_issue(f"m{i}", "k", "MEDIUM", *found) for i in range(n)]
+
+
+def test_item_outcomes_take_the_worst_severity_and_count_false_positives() -> None:
+    judgements = {"u1": {"judgement": {
+        "findings": [{"id": "F1", "verdict": "real", "issue_key": "sqli", "true_severity": "MEDIUM"},
+                     {"id": "F2", "verdict": "real", "issue_key": "sqli", "true_severity": "HIGH"},
+                     {"id": "F3", "verdict": "false_positive", "issue_key": "fp", "true_severity": "NONE"},
+                     {"id": "F9", "verdict": "real", "issue_key": "ghost", "true_severity": "HIGH"}],  # unlabelled
+        "missed_issues": [{"issue_key": "race", "title": "t", "severity": "HIGH"}]}},
+        "u2": {"judgement": None}}
+    labels = {"u1": {"F1": "v2", "F2": "v3", "F3": "v3"}}
+    issues, fps = pg.item_outcomes(judgements, labels, ["v2", "v3"])
+    assert issues == [_issue("u1", "race", "HIGH"), _issue("u1", "sqli", "HIGH", "v2", "v3")]
+    assert {r["arm"]: r["false_positives"] for r in fps} == {"v2": 0, "v3": 1}
+
+
+def test_a_lost_medium_issue_fails_however_much_is_gained() -> None:
+    issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "MEDIUM", "v2"),
+              *(_issue(f"g{i}", "won", "CRITICAL", "v3") for i in range(5))]
+    r = pg.decide(issues, _fps(0, 0), "v2", "v3")
+    assert r["status"] == "fail" and r["blocking"] == ["a::lost"] and r["gain"] > r["loss"]
+    waived = pg.decide(issues, _fps(0, 0), "v2", "v3", {"a::lost": WHY})
+    assert waived["status"] == "pass" and waived["blocking"] == []
+
+
+def test_gains_must_outweigh_losses_false_positives_included() -> None:
+    base = _medium(20, "v2", "v3")
+    lows = [_issue("l1", "x", "LOW", "v3"), _issue("l2", "y", "LOW", "v2")]
+    assert pg.decide(base + lows, _fps(5, 5), "v2", "v3")["status"] == "fail"  # 1 against 1: no better
+    assert pg.decide(base + lows, _fps(5, 3), "v2", "v3")["status"] == "pass"  # two fewer false positives
+    assert pg.decide(base + lows[:1], _fps(5, 7), "v2", "v3")["status"] == "fail"  # one LOW, two more FPs
+
+
+def test_below_the_minimum_sample_is_insufficient_never_a_pass() -> None:
+    r = pg.decide([*_medium(18, "v3"), _issue("g", "won", "HIGH", "v3")], _fps(9, 0), "v2", "v3")
+    assert r["status"] == "insufficient" and r["medium_known"] == 19 and "below 20" in r["reason"]
+    assert pg.decide([*_medium(19, "v3"), _issue("g", "won", "HIGH", "v3")], _fps(9, 0), "v2", "v3")["status"] == "pass"
+
+
+@pytest.mark.parametrize("waivers, err", [
+    ({"a::nope": WHY}, "not an issue the candidate lost"),
+    ({"a::lost": "dup"}, "20 characters"),
+])
+def test_a_waiver_names_a_lost_issue_and_says_why(waivers, err) -> None:
+    with pytest.raises(pg.PromptGateError, match=err):
+        pg.decide([_issue("a", "lost", "HIGH", "v2")], _fps(0, 0), "v2", "v3", waivers)
+
+
+def test_only_medium_disagreements_are_rerun() -> None:
+    issues = [_issue("u1", "a", "HIGH", "v2", "v3"), _issue("u2", "b", "MEDIUM", "v2"),
+              _issue("u3", "c", "LOW", "v3"), _issue("u4", "d", "HIGH", "v3"), _issue("u5", "e", "HIGH")]
+    assert pg.disagreements(issues, "v2", "v3") == ["u2", "u4"]
+
+
+def test_the_cli_decides_again_with_waivers(tmp_path: Path) -> None:
+    issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "HIGH", "v2"), _issue("b", "won", "CRITICAL", "v3")]
+    pg.write(tmp_path, issues, _fps(0, 0), pg.decide(issues, _fps(0, 0), "v2", "v3"),
+             extra={"first_run_medium_recall": {"v3": 0.9}})
+    assert pg.main([str(tmp_path)]) == 1
+    assert pg.main([str(tmp_path), "--waive", "a::lost=short"]) == 2  # refused: nothing rewritten
+    assert json.loads((tmp_path / pg.GATE_NAME).read_text())["status"] == "fail"
+    assert pg.main([str(tmp_path), "--waive", f"a::lost={WHY}"]) == 0
+    rep = json.loads((tmp_path / pg.GATE_NAME).read_text())
+    assert rep["status"] == "pass" and rep["waivers"] == {"a::lost": WHY}
+    assert rep["first_run_medium_recall"] == {"v3": 0.9}  # what the harness change was told stays
+
+
+def test_the_trust_gate_is_informational_and_insufficient_without_a_run(tmp_path: Path) -> None:
+    assert "prompts.promotion" in trust_eval.INFORMATIONAL
+    none = {g.id: g for g in trust_eval.build_gates({}, None)}["prompts.promotion"]
+    assert none.status == "insufficient" and "no prompt gate run" in none.note
+    for status, want in (("pass", "pass"), ("fail", "fail"), ("insufficient", "insufficient")):
+        rep = {"status": status, "medium_known": 25, "candidate": "haiku-v3", "incumbent": "haiku-v2",
+               "eval": "x", "reason": "r"}
+        assert {g.id: g for g in trust_eval.build_gates({}, None, prompt_promotion=rep)}[
+            "prompts.promotion"].status == want
+    older, newer = tmp_path / "model_eval" / "a", tmp_path / "model_eval" / "b"
+    for d, at in ((older, "2026-12-01"), (newer, "2026-12-02")):
+        d.mkdir(parents=True)
+        (d / pg.GATE_NAME).write_text(json.dumps({"at": at, "status": "pass"}))
+    assert pg.latest(tmp_path)["at"] == "2026-12-02"
+
+
+# ── model_eval.py --compare, end to end with a fake model ─────────────────────────────────────────
+
+def _load_eval(monkeypatch):
+    spec = importlib.util.spec_from_file_location("model_eval_script", ROOT / "scripts" / "model_eval.py")
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# What each arm reports per unit, by run: v3 misses "b" once but finds it on the rerun; it never finds "c".
+REPORTS = {
+    ("haiku-v2", "u1"): [["a"], ["a"]], ("haiku-v3", "u1"): [["a"], ["a"]],
+    ("haiku-v2", "u2"): [["b"], ["b"]], ("haiku-v3", "u2"): [[], ["b"]],
+    ("haiku-v2", "u3"): [["c"], ["c"]], ("haiku-v3", "u3"): [[], []],
+    ("haiku-v2", "u4"): [[], []], ("haiku-v3", "u4"): [["d", "fp-noise"], ["d"]],
+}
+SEVERITY = {"a": "HIGH", "b": "MEDIUM", "c": "HIGH", "d": "MEDIUM"}
+
+
+def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: Path, monkeypatch) -> None:
+    mod = _load_eval(monkeypatch)
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(pg, "MIN_MEDIUM", 2)
+    units = [CodeUnit(id=u, repo="r", file_path=f"{u}.py", symbol="f", kind="function", language="python",
+                      start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n") for u in ("u1", "u2", "u3", "u4")]
+    monkeypatch.setattr(mod, "sample_units", lambda *a, **k: [(u, str(tmp_path), "briefing") for u in units])
+    monkeypatch.setattr(mod.anthropic, "Anthropic", lambda **k: object())
+    runs: dict = {}
+    judge_prompts: list[str] = []
+
+    def fake_call(client, arm, content, max_tokens, schema=None):
+        if arm.name == "judge":
+            judge_prompts.append(content)
+            found = re.findall(r"\[(F\d+)\][^\n]*\ntitle: (\S+)", content)
+            return {"cost": 0.05, "text": json.dumps({"missed_issues": [], "findings": [
+                {"id": fid, "verdict": "false_positive" if t.startswith("fp") else "real",
+                 "issue_key": "fp" if t.startswith("fp") else t, "true_severity": SEVERITY.get(t, "NONE")}
+                for fid, t in found]})}
+        uid = next(u.id for u in units if f"{u.id}.py" in content)
+        assert PROMPTS[arm.prompt][:200] in content  # each arm is sent its own prompt
+        n = runs[(arm.name, uid)] = runs.get((arm.name, uid), 0) + 1
+        keys = REPORTS[(arm.name, uid)][n - 1]
+        return {"cost": 0.001, "text": json.dumps([{"title": k, "severity": SEVERITY.get(k, "LOW"), "line": 2}
+                                                   for k in keys])}
+
+    monkeypatch.setattr(mod, "call", fake_call)
+    from auditor import harness_changes as hc
+    change = hc.add(tmp_path / "reports", component="scan_prompt", change="v3", rationale=WHY,
+                    metric="manual:model_eval.medium_recall", better="up",
+                    before={"value": 0.5, "n": 4, "min_n": 2})
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "4", "--arms", "haiku-v2,haiku-v3",
+                                      "--compare", "haiku-v2:haiku-v3", "--harness-change", change["id"]])
+    assert mod.main() == 0
+
+    # u1 agreed; the rest disagreed on a MEDIUM+ issue and were reviewed once more by both arms
+    assert {k: v for k, v in runs.items()} == {(a, u): 1 if u == "u1" else 2 for a, u in REPORTS}
+    for text in judge_prompts:  # the judge never sees which instructions an arm had
+        assert PROMPTS["v2"][:200] not in text and PROMPTS["v3"][:200] not in text
+    [run_dir] = list((tmp_path / "reports" / "model_eval").iterdir())
+    rep = json.loads((run_dir / pg.GATE_NAME).read_text())
+    assert rep["status"] == "fail" and rep["blocking"] == ["u3::c"]  # "b" came back on the rerun: not lost
+    assert [item_id for item_id in map(pg.item_id, rep["gained"])] == ["u4::d"]
+    assert rep["reruns"] == 3 and rep["first_run_medium_recall"]["haiku-v3"] == 0.5  # a, d of a, b, c, d
+    # every verdict can be read against the finding it judged, reruns included
+    rerun = [json.loads(ln) for ln in (run_dir / "judgements_rerun.jsonl").read_text().splitlines()]
+    shown = {(r["unit"], f["id"]): f for r in rerun for f in r["shown"]}
+    u3 = next(r for r in rerun if r["unit"] == "u3")
+    assert {shown[("u3", j["id"])]["title"] for j in u3["judgement"]["findings"]} == {"c"}
+    again = [json.loads(ln) for ln in (run_dir / "raw_rerun.jsonl").read_text().splitlines()]
+    assert {(r["arm"], r["unit"]) for r in again} == {(a, u) for a in ("haiku-v2", "haiku-v3") for u in ("u2", "u3", "u4")}
+    issues, _ = pg.read_outcomes(run_dir)
+    assert {pg.item_id(i) for i in issues} == {"u1::a", "u2::b", "u3::c", "u4::d"}
+    assert "Prompt gate: haiku-v3 against haiku-v2: **fail**" in (run_dir / "summary.md").read_text()
+    [obs] = hc.load(tmp_path / "reports")[0]["observations"]
+    assert obs["after"] == {"value": 0.5, "n": 4, "min_n": 2} and obs["source"] == f"model_eval:{run_dir.name}"

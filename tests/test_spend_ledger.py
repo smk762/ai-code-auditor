@@ -141,3 +141,31 @@ def test_summary_is_strict_json_with_caps_disabled(ledger_env: Path, monkeypatch
     s = SpendLedger(ledger_env).summary()
     assert s["lanes"]["audit"]["remaining"] is None
     json.dumps(s, allow_nan=False)
+
+
+def test_a_spent_claude_budget_leaves_outside_providers_their_own_caps(monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor.spend_ledger import BudgetExceeded
+
+    for p in ("GEMINI", "XAI", "OPENAI"):
+        monkeypatch.delenv(f"AI_AUDIT_BUDGET_{p}_USD", raising=False)
+    monkeypatch.delenv("AI_AUDIT_FREE_TIER_PROVIDERS", raising=False)
+    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "1")
+    led = get_ledger()
+    led.record("audit", "claude-opus-5-5", 0, 100_000)                  # $2: total cap spent
+    with pytest.raises(BudgetExceeded):
+        led.check("eval")                                                 # Claude: refused
+    led.check("eval", "gemini/gemini-3.8-flash")                          # Gemini: its own $10 cap
+    assert led.spent_toward_total() == pytest.approx(2.0)
+
+    led.record("eval", "gemini-3.8-flash", 0, 3_000_000)                 # $11.25 of Gemini
+    with pytest.raises(BudgetExceeded):
+        led.check("eval", "gemini/gemini-3.8-flash")
+    led.check("eval", "xai/grok-4.7")                                     # xAI untouched
+    assert led.spent_toward_total() == pytest.approx(2.0)                 # outside spend isn't total
+    assert led.spent_by_provider()["gemini"] == pytest.approx(11.25)
+
+    monkeypatch.setenv("AI_AUDIT_BUDGET_XAI_USD", "")                     # empty = no provider cap
+    monkeypatch.setenv("AI_AUDIT_BUDGET_CLASSES_USD", "1")
+    led.record("classes", "gemini-3.8-flash", 0, 300_000)                # $1.125 in the classes lane
+    with pytest.raises(BudgetExceeded):                                   # a lane cap counts every provider
+        led.check("classes", "xai/grok-4.7")

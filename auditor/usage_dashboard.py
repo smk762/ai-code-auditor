@@ -18,7 +18,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor.spend_ledger import budget_month_start, get_ledger
+from auditor.providers import PROVIDERS, free_tier, key_set, provider_of
+from auditor.spend_ledger import OUTSIDE_PROVIDERS, budget_month_start, get_ledger
 
 HTML_PATH = Path(__file__).parent / "static" / "usage_dashboard.html"
 TOP_PROCESSES = 12
@@ -54,10 +55,13 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
             days = 14
         r_start = today - timedelta(days=days - 1)
     since = min(r_start, m_start)
-    rows = ledger.rows_since(datetime(since.year, since.month, since.day).timestamp())
+    all_rows = ledger.rows_since(datetime(since.year, since.month, since.day).timestamp())
+    # The month figures, burn and projection are measured against the total cap, which counts
+    # Anthropic spend only; outside providers have their own caps (their panels).
+    rows = [r for r in all_rows if provider_of(r[2]) not in OUTSIDE_PROVIDERS]
 
     month_spent = sum(r[7] for r in rows if datetime.fromtimestamp(r[0]).date() >= m_start)
-    in_range = [r for r in rows if datetime.fromtimestamp(r[0]).date() >= r_start]
+    in_range = [r for r in all_rows if datetime.fromtimestamp(r[0]).date() >= r_start]
 
     # Burn rate from the last 7 days (or since month start if shorter), counting only recurring
     # spend: manual entries (evals) and one-offs (note "baseline:…", e.g. a full-repo Opus sweep)
@@ -137,6 +141,7 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
                     "projected": round(running, 4) if dd == today else None})
 
     out = {
+        "providers": providers(all_rows, m_start, r_start, today, ledger.provider_caps(), caps.get("total")),
         "generated_at": now.isoformat(timespec="seconds"),
         "range": range_key,
         "range_start": r_start.isoformat(),
@@ -156,7 +161,7 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
                          "input_tokens": tokens_in, "output_tokens": tokens_out},
         "lanes": [
             {"lane": name, "cost": round(by_lane.get(name, 0.0), 4),
-             "month_spent": round(ledger.spent(name), 4), "cap": caps.get(name)}
+             "month_spent": round(ledger.spent(name, profile=ledger.scope()), 4), "cap": caps.get(name)}
             for name in lanes
         ],
         "models": [{"model": k, "cost": round(v, 4)} for k, v in sorted(by_model.items(), key=lambda kv: -kv[1])],
@@ -168,6 +173,62 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
         "cumulative": cum,
     }
     out.update(usage_status(out))
+    return out
+
+
+def providers(rows: list[tuple], m_start: date, r_start: date, today: date,
+              provider_caps: dict[str, float | None] | None = None,
+              total_cap: float | None = None) -> list[dict[str, Any]]:
+    """One entry per cloud provider whose key is set or that has spend this budget month, in
+    ``PROVIDERS`` order. A provider with neither is left out, so its panel stays hidden."""
+    def blank() -> dict[str, Any]:
+        return {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
+
+    stats: dict[str, dict[str, Any]] = {}
+    for ts, lane, model, _note, tin, tout, _batch, usd in rows:
+        pid = provider_of(model)
+        if not pid or pid in ("local", "manual"):
+            continue
+        d = datetime.fromtimestamp(ts).date()
+        s = stats.setdefault(pid, {"month": blank(), "range": blank(), "today_calls": 0, "last_used": None,
+                                   "models": defaultdict(blank), "lanes": defaultdict(float)})
+        for bucket, on in (("month", d >= m_start), ("range", d >= r_start)):
+            if on:
+                b = s[bucket]
+                b["calls"] += 1
+                b["input_tokens"] += tin
+                b["output_tokens"] += tout
+                b["cost"] += usd
+        if d >= r_start:
+            m = s["models"][model]
+            m["calls"] += 1
+            m["input_tokens"] += tin
+            m["output_tokens"] += tout
+            m["cost"] += usd
+            s["lanes"][lane] += usd
+        s["today_calls"] += d == today
+        s["last_used"] = max(s["last_used"] or 0.0, ts)
+    out = []
+    for p in PROVIDERS:
+        s = stats.get(p.id)
+        if not key_set(p.id) and not (s and s["month"]["calls"]):
+            continue
+        s = s or {"month": blank(), "range": blank(), "today_calls": 0, "last_used": None,
+                  "models": {}, "lanes": {}}
+        out.append({
+            "id": p.id, "label": p.label, "key_env": p.key_env, "key_set": key_set(p.id),
+            # Anthropic spends against the total cap; every other provider against its own.
+            "cap": total_cap if p.id == "anthropic" else (provider_caps or {}).get(p.id),
+            "free_tier": free_tier(p.id),
+            "month": {**s["month"], "cost": round(s["month"]["cost"], 4)},
+            "range": {**s["range"], "cost": round(s["range"]["cost"], 4)},
+            "today_calls": s["today_calls"],
+            "last_used": (datetime.fromtimestamp(s["last_used"]).isoformat(timespec="seconds")
+                          if s["last_used"] else None),
+            "models": sorted(({"model": k, **v, "cost": round(v["cost"], 4)} for k, v in s["models"].items()),
+                             key=lambda m: (-m["cost"], -m["calls"])),
+            "lanes": {k: round(v, 4) for k, v in s["lanes"].items()},
+        })
     return out
 
 

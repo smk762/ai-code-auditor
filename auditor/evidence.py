@@ -12,13 +12,18 @@ Evidence kind      Resolves when
                    the patched tree**. The patch's test files are copied onto a clean dev tree
                    and run there (pytest; vitest for TS/JS projects whose test script uses it).
                    A test that can't even be collected on dev (it imports something the patch
-                   adds) doesn't count, because it shows a new API, not a fixed bug.
+                   adds) doesn't count, because it shows a new API, not a fixed bug. Nor does one
+                   that fails on dev only for a missing name (ImportError, AttributeError, NameError,
+                   an unexpected keyword) that the patch's code adds and dev's code never mentions:
+                   the same new API, reached from inside the test body (``new_api_failures``; vitest
+                   failures read the same way through ``js_missing_name``).
                    The files are copied whole, so a helper defined inside a test file runs patched
                    on dev too and can't show the bug. Taking dev's helpers into the patched test file
                    would let a test-side change manufacture the dev failure, so that case needs a
                    waiver (a test-only patch resolves as ``test_only`` without this run).
 ``tests``          Other packs that change code: the project's tests (or npm checks) ran and
-                   passed. Lint alone is not enough.
+                   passed. Lint alone is not enough, and neither is a run where every
+                   test was skipped (the same goes for ``test_only`` and ``structure``).
 ``test_only``      The patch changes only tests (the fix *is* the test): those tests ran.
 ``non_code``       The patch changes only docs or config (no code, no tests).
 ``structure``      Structural packs (``module_cycle``, ``private_import``, #154): the scan finds the
@@ -46,6 +51,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from auditor import netns, validate_cache
 from auditor.proc import child_env, run as proc_run
 
 logger = logging.getLogger(__name__)
@@ -55,6 +62,11 @@ STRUCTURE_KINDS = frozenset({"module_cycle", "private_import"})  # judged by str
 FINDING_PACK_EXCLUDE = frozenset({"world_model", "architecture", "extraction", "invariants"}) | STRUCTURE_KINDS
 MIN_WAIVER_CHARS = 20
 _OUTPUT_LIMIT = 6000
+# What a repro decision keeps of the tests it rested on (#261), so a reader later judges the test the bar ran.
+SOURCE_FILES = 3            # test files, the repro tests' own first
+SOURCE_FILE_BYTES = 8192    # of each file's source; its sha256 is of the whole file
+CHANGED_PATHS = 50          # paths kept per class (tests, non_code, code); the counts stay whole
+RESPONSE_OMITS = ("repro_sources",)  # kept on the pack, not echoed to the agent that wrote the test
 
 _PY_TEST_RE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$)")
 _JS_TEST_RE = re.compile(r"(^|/)(__tests__/|[^/]*\.(test|spec)\.(ts|tsx|js|jsx|mts|mjs|cts|cjs)$)")
@@ -63,12 +75,15 @@ _NON_CODE_RE = re.compile(
     r"|(^|/)(LICENSE|NOTICE|CODEOWNERS|Dockerfile|\.gitignore|\.dockerignore|\.editorconfig)[^/]*$)",
     re.IGNORECASE,
 )
-_PYTEST_OUTCOME_RE = re.compile(r"^(PASSED|FAILED|ERROR|XFAIL|XPASS|SKIPPED)\s+(\S+?)(?:\s+-\s+.*)?$", re.MULTILINE)
+# A test id: no spaces, except inside its closing [param id], which may hold any (pytest keeps "has space" as is).
+# `\S+` dropped such a test outright: its line never matched, so a repro case with a spaced id was never seen.
+TEST_ID = r"[^\s\[]+(?:\[[^\]\n]*\])?"
+_PYTEST_OUTCOME_RE = re.compile(rf"^(PASSED|FAILED|ERROR|XFAIL|XPASS|SKIPPED)\s+({TEST_ID})(?:\s+-\s+.*)?$", re.MULTILINE)
 # A failing subtest (pytest >= 9 built in, or pytest-subtests) gets its own summary line, with the
 # subtest's message and params before the test id: ``SUBFAILED[msg] (i=1) tests/t.py::T::test_a - ...``.
 # pytest 9 still lists a unittest-style test whose subtests failed as ``PASSED``, so this line is the
 # only sign it failed.
-_PYTEST_SUBFAIL_RE = re.compile(r"^SUBFAIL(?:ED)?\b.*?\s(\S+?\.py::\S+)", re.MULTILINE)
+_PYTEST_SUBFAIL_RE = re.compile(r"^SUBFAIL(?:ED)?\b.*?\s([^\s\[]+?\.py::" + TEST_ID + ")", re.MULTILINE)
 
 
 def enabled() -> bool:
@@ -122,10 +137,14 @@ class ReproResult:
     output: str = ""
     # repro tests of a shared multi-pack run that belong to other packs, not this one (for_pack)
     scoped_out: list[str] = field(default_factory=list)
+    # test id -> the name it uses that only the patch defines: it fails on dev for lack of that name,
+    # which shows new code, not the bug (new_api_failures)
+    new_api: dict[str, str] = field(default_factory=dict)
 
     @property
     def repro(self) -> list[str]:
-        return sorted(t for t, s in self.patched.items() if s == "passed" and self.base.get(t) == "failed")
+        return sorted(t for t, s in self.patched.items()
+                      if s == "passed" and self.base.get(t) == "failed" and t not in self.new_api)
 
     @property
     def ran(self) -> bool:
@@ -135,6 +154,7 @@ class ReproResult:
         self.tool = "+".join(dict.fromkeys(t for t in (self.tool, other.tool) if t))
         self.patched.update(other.patched)
         self.base.update(other.base)
+        self.new_api.update(other.new_api)
         self.notes += other.notes
         self.output = (self.output + "\n" + other.output).strip()[-_OUTPUT_LIMIT:]
 
@@ -159,6 +179,51 @@ def _copy_into(src_tree: Path, dst_tree: Path, files: list[str]) -> None:
         if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
+
+
+def _test_file_of(test_id: str, changed_tests: list[str], tree: Path) -> str | None:
+    """The repo-relative path of *test_id*'s file. A vitest id is relative to its project, so it is matched
+    against the patch's changed test paths by suffix."""
+    f = test_id.split("::", 1)[0].strip()
+    if not f or Path(f).is_absolute() or ".." in Path(f).parts:
+        return None
+    if f in changed_tests or (tree / f).is_file():
+        return f
+    return next((c for c in changed_tests if c.endswith("/" + f)), None)
+
+
+def repro_test_sources(tree: Path, repro_ids: list[str], changed_tests: list[str]) -> list[dict[str, Any]]:
+    """The patched source of the test files a repro decision rested on (#261): the repro tests' files first,
+    then the patch's other test files, at most ``SOURCE_FILES``, each cut to ``SOURCE_FILE_BYTES`` with the
+    sha256 of the whole file. Paths come from an untrusted patch: anything outside *tree* is skipped."""
+    root = tree.resolve()
+    order: list[str] = []
+    for f in [_test_file_of(t, changed_tests, tree) for t in repro_ids] + list(changed_tests):
+        if f and f not in order:
+            order.append(f)
+    repro_files = {_test_file_of(t, changed_tests, tree) for t in repro_ids}
+    out: list[dict[str, Any]] = []
+    for f in order:
+        if len(out) >= SOURCE_FILES:
+            break
+        if Path(f).is_absolute() or ".." in Path(f).parts:
+            continue
+        p = (tree / f)
+        try:
+            if not p.resolve().is_relative_to(root) or not p.is_file():
+                continue
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        out.append({"path": f, "sha256": hashlib.sha256(raw).hexdigest(), "repro": f in repro_files,
+                    "source": raw[:SOURCE_FILE_BYTES].decode("utf-8", errors="replace"),
+                    "truncated": len(raw) > SOURCE_FILE_BYTES})
+    return out
+
+
+def for_response(ev: dict[str, Any]) -> dict[str, Any]:
+    """The evidence as the validate_patch response shows it: without the stored test source."""
+    return {k: v for k, v in ev.items() if k not in RESPONSE_OMITS}
 
 
 def _inside(path: Path, parent: Path) -> str | None:
@@ -191,19 +256,231 @@ def parse_pytest_outcomes(output: str) -> dict[str, str]:
     return out
 
 
-def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str]:
-    paths = [str(root / "src")] if (root / "src").is_dir() else []
-    env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
+_PYTEST_FAIL_MSG_RE = re.compile(rf"^FAILED\s+({TEST_ID})\s+-\s+(.+)$", re.MULTILINE)
+# A failure that only says a name is missing. On dev, that is what a test calling code the patch adds hits.
+_MISSING_NAME_RES = tuple(re.compile(p) for p in (
+    r"^ImportError: cannot import name '([^']+)'",
+    r"^ModuleNotFoundError: No module named '([^']+)'",
+    r"^AttributeError: .*has no attribute '([^']+)'",
+    r"^NameError: name '([^']+)' is not defined",
+    r"^TypeError: .*got an unexpected keyword argument '([^']+)'",
+))
+# The same in TS/JS, as vitest reports it. A named import of something the module doesn't export is undefined
+# under vite, so it shows up as "not a function", the same as a missing property.
+_JS_MISSING_NAME_RES = tuple(re.compile(p) for p in (
+    r"^TypeError: .*?([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)\b",
+    r"^ReferenceError: ([A-Za-z_$][\w$]*) is not defined",
+    r"does not provide an export named '([^']+)'",
+    r"Failed to (?:resolve|load url) (?:import )?\"?([^\"\s]+)",
+    r"Cannot find module '([^']+)'",
+))
+_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+_JS_IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
+_JS_SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs", ".vue", ".svelte")
+_SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "site-packages", "__pycache__", ".tox", "build",
+                        "dist", "coverage"})
+_VOCAB_FILE_CAP = 5000
+
+
+def parse_pytest_failure_messages(output: str) -> dict[str, str]:
+    """Test id -> the first line of its failure, from ``pytest -rA``'s ``FAILED id - Exc: msg`` lines."""
+    return {tid: msg.strip() for tid, msg in _PYTEST_FAIL_MSG_RE.findall(output) if "::" in tid}
+
+
+def missing_name(message: str) -> str | None:
+    """The name a failure says is missing (the last part of a dotted module), or None for any other failure."""
+    for rx in _MISSING_NAME_RES:
+        m = rx.search(message)
+        if m:
+            return m.group(1).rsplit(".", 1)[-1]
+    return None
+
+
+def js_missing_name(message: str) -> str | None:
+    """:func:`missing_name` for a vitest failure. A module path gives its file name without the extension."""
+    for rx in _JS_MISSING_NAME_RES:
+        m = rx.search(message)
+        if m:
+            name = m.group(1).rstrip("/").rsplit("/", 1)[-1]
+            return name.split(".", 1)[0] or None
+    return None
+
+
+# What a Python failure names as the missing name's owner (#283): the function a keyword went to, the class an
+# attribute was looked up on. "Client.__init__() got ..." names the method; a bound or plain "f() got ..." the function.
+_KW_OWNER_RE = re.compile(r"^TypeError: (?:[\w.]*\.)?(\w+)\(\) got an unexpected keyword argument '([^']+)'")
+_ATTR_OWNER_RE = re.compile(r"^AttributeError: '(\w+)' object has no attribute '([^']+)'")
+
+
+def _py_sources(root: Path) -> list[tuple[str, str]]:
+    """``(relative path, source)`` of *root*'s non-test Python, as :func:`code_vocabulary` walks it."""
+    out: list[tuple[str, str]] = []
+    root = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+        rel_dir = Path(dirpath).relative_to(root)
+        for name in filenames:
+            rel = (rel_dir / name).as_posix()
+            if not name.endswith(".py") or is_test_file(rel):
+                continue
+            if len(out) >= _VOCAB_FILE_CAP:
+                return out
+            try:
+                out.append((rel, (Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
+    return out
+
+
+def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str) -> bool | None:
+    """Whether the code defines *name* on *owner*: as a parameter of a function called *owner* (``kw``), or
+    as a method, class attribute or ``self.<name>`` of a class called *owner* (``attr``). None when no such
+    owner is defined there (a builtin, a third-party class): then the owner can't decide it."""
+    import ast
+
+    found_owner = False
+    for _rel, src in sources:
+        if owner not in src:
+            continue
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if kind == "kw" and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == owner:
+                found_owner = True
+                a = node.args
+                if a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}:
+                    return True
+            elif kind == "attr" and isinstance(node, ast.ClassDef) and node.name == owner:
+                found_owner = True
+                for sub in ast.walk(node):
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
+                        return True
+                    if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, ast.Store):
+                        return True
+                    if isinstance(sub, ast.Attribute) and sub.attr == name and isinstance(sub.ctx, ast.Store):
+                        return True
+                    if isinstance(sub, ast.FunctionDef) and sub.name == "__getattr__":
+                        return True  # anything can be there
+    return False if found_owner else None
+
+
+def _names_only(src: str) -> set[str]:
+    """Identifiers in Python *src* as code uses them: names, not words in comments or strings (#283)."""
+    import io
+    import tokenize
+
+    words: set[str] = set()
     try:
-        proc = proc_run([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
-                         "--", *files],  # a file name from the patch is never read as an option
-                              cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.NAME:
+                words.add(tok.string)
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        words.update(_IDENT_RE.findall(src))  # unreadable: fall back to every word, as before
+    return words
+
+
+def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
+    """Every identifier in *root*'s non-test Python (TS/JS with *js*), plus its module and directory names.
+    Test files are left out: the patch's tests are copied onto the dev tree, so they would make any name they
+    use look old. Python counts names only, so a word in a comment or a string isn't "already used" (#283)."""
+    words: set[str] = set()
+    root = root.resolve()
+    suffixes, ident = (_JS_SOURCE_SUFFIXES, _JS_IDENT_RE) if js else ((".py",), _IDENT_RE)
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+        rel_dir = Path(dirpath).relative_to(root)
+        for name in filenames:
+            rel = (rel_dir / name).as_posix()
+            if not name.endswith(suffixes) or is_test_file(rel):
+                continue
+            n += 1
+            if n > _VOCAB_FILE_CAP:
+                return words
+            words.update(PurePosixPath(rel).parts[:-1])
+            words.add(name.split(".", 1)[0])
+            try:
+                text = (Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            words.update(ident.findall(text) if js else _names_only(text))
+    return words
+
+
+def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Path, *,
+                     js: bool = False) -> dict[str, str]:
+    """Tests whose dev failure only says a name is missing, where the name is in the patched code and nowhere
+    in dev's: test id -> that name. Such a test fails on dev because it calls something the patch adds, the
+    same as one that can't be collected there, so it shows a new API, not a fixed bug. A missing name that dev's
+    code already uses (a fix that adds a function its callers already call, or ``None`` lacking an attribute)
+    is a real failure and stays."""
+    namer = js_missing_name if js else missing_name
+    wanted = {tid: name for tid, msg in messages.items() if (name := namer(msg))}
+    if not wanted:
+        return {}
+    out: dict[str, str] = {}
+    rest = dict(wanted)
+    if not js:
+        # A keyword or attribute whose owner the message names is judged on that owner, not on the whole
+        # codebase: "timeout" used anywhere in dev made a keyword the patch adds to f() look old (#283).
+        dev_src = patched_src = None
+        for tid, name in wanted.items():
+            msg = messages[tid].strip()
+            m = _KW_OWNER_RE.match(msg) or _ATTR_OWNER_RE.match(msg)
+            if not m:
+                continue
+            kind = "kw" if m.re is _KW_OWNER_RE else "attr"
+            if dev_src is None:
+                dev_src, patched_src = _py_sources(dev_root), _py_sources(patched_root)
+            on_dev, patched_has = _owner_has(dev_src, kind, m.group(1), name), _owner_has(patched_src, kind, m.group(1), name)
+            if on_dev is None or patched_has is None:
+                continue  # the owner isn't in the code: judged on the vocabulary below
+            rest.pop(tid)
+            if patched_has and not on_dev:
+                out[tid] = name
+    if rest:
+        dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
+        out.update({tid: name for tid, name in rest.items() if name in patched_words and name not in dev_words})
+    return out
+
+
+def _record_new_api(res: ReproResult, label: str, prefix: str, new_api: dict[str, str]) -> None:
+    res.new_api.update({prefix + k: v for k, v in new_api.items()})
+    if new_api:
+        names = ", ".join(sorted(set(new_api.values()))[:5])
+        res.notes.append(f"{label}: {len(new_api)} test(s) fail on dev only because they use {names}, "
+                         "which the patch adds, so they prove nothing there")
+
+
+def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str, str]:
+    """``_pytest`` plus the whole output, whose failure lines a long run would push out of the kept tail."""
+    paths = [str(root / "src")] if (root / "src").is_dir() else []
+    # a wide terminal, or the summary cuts a failure message (and the missing name in it) at 80 columns
+    env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1", COLUMNS="4000")
+    net = netns.plan_for(root)
+    if net.skip:  # the patch's tests never run with a way out (#274): no outcomes, so no repro
+        return {}, net.skip, ""
+    if not validate_cache.touch_venv(python):  # in use again: eviction must not take it mid-run
+        return {}, validate_cache.ENV_GONE, ""  # no outcomes: nothing here can read as a repro (#291)
+    try:
+        proc = proc_run(net.wrap([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
+                                  "--", *files]),  # a file name from the patch is never read as an option
+                        cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired:
-        return {}, f"timed out after {timeout_s}s"
+        return {}, f"timed out after {timeout_s}s", ""
     except OSError as exc:
-        return {}, str(exc)
+        return {}, str(exc), ""
+    if why := netns.setup_failed(proc.returncode, proc.stderr):
+        return {}, f"network isolation failed, so the tests didn't run: {why}", ""
     out = proc.stdout + proc.stderr
-    return parse_pytest_outcomes(out), out[-_OUTPUT_LIMIT:]
+    return parse_pytest_outcomes(out), out[-_OUTPUT_LIMIT:], out
+
+
+def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str]:
+    outcomes, tail, _ = _pytest_run(root, python, files, timeout_s)
+    return outcomes, tail
 
 
 def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, cache_dir: Path,
@@ -272,10 +549,16 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         base_root = base.resolve() / root_label
         _copy_into(tree, base, material)
         stub_version_files(base_root)
-        base_out, out_b = _pytest(base_root, python, runnable, timeout_s)
+        base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s)
+        if out_b == validate_cache.ENV_GONE or (not full_b and out_b.startswith("network isolation")):
+            res.notes.append(f"{label}: {out_b}")  # the dev side never ran: no repro, and no "uncollected" note
+            continue
         prefix = "" if root_label == "." else f"{root_label}/"
         res.patched.update({prefix + k: v for k, v in patched.items()})
         res.base.update({prefix + k: v for k, v in base_out.items()})
+        dev_failures = {k: m for k, m in parse_pytest_failure_messages(full_b).items()
+                        if base_out.get(k) == "failed" and patched.get(k) == "passed"}
+        _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
         uncollected = sorted(set(runnable) - {k.split("::")[0] for k in base_out})
         if uncollected:
             res.notes.append(f"{label}: {', '.join(uncollected)} couldn't be collected on dev (it likely imports "
@@ -287,25 +570,41 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
 _VITEST_RANK = {"passed": 0, "skipped": 1, "failed": 2}
 
 
+def _vitest_key(f: dict[str, Any], a: dict[str, Any], i: int, root: Path) -> str:
+    name = str(f.get("name") or "")
+    try:
+        rel = str(Path(name).resolve().relative_to(root.resolve()))
+    except ValueError:
+        rel = name
+    return f"{rel}::{a.get('fullName') or a.get('title') or f'#{i}'}"
+
+
+def parse_vitest_failure_messages(data: dict[str, Any], root: Path) -> dict[str, str]:
+    """Test id -> the first line of its first failure message, keyed as :func:`parse_vitest_json` keys it."""
+    out: dict[str, str] = {}
+    for f in data.get("testResults") or []:
+        for i, a in enumerate(f.get("assertionResults") or []):
+            msgs = [str(m) for m in a.get("failureMessages") or [] if str(m).strip()]
+            if str(a.get("status") or "") == "failed" and msgs:
+                out.setdefault(_vitest_key(f, a, i, root), msgs[0].strip().splitlines()[0])
+    return out
+
+
 def parse_vitest_json(data: dict[str, Any], root: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for f in data.get("testResults") or []:
-        name = str(f.get("name") or "")
-        try:
-            rel = str(Path(name).resolve().relative_to(root.resolve()))
-        except ValueError:
-            rel = name
         for i, a in enumerate(f.get("assertionResults") or []):
             st = str(a.get("status") or "")
             status = "passed" if st == "passed" else "failed" if st == "failed" else "skipped"
-            key = f"{rel}::{a.get('fullName') or a.get('title') or f'#{i}'}"
+            key = _vitest_key(f, a, i, root)
             # vitest allows duplicate names (repeated it() titles, test.each): keep the worst outcome
             if _VITEST_RANK[status] > _VITEST_RANK.get(out.get(key, ""), -1):
                 out[key] = status
     return out
 
 
-def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str]:
+def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str, dict[str, str]]:
+    """Outcomes, the run's output, and each failing test's message (:func:`parse_vitest_failure_messages`)."""
     from auditor.validate_node import _run
 
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as fh:
@@ -317,7 +616,7 @@ def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str
             data = json.loads(report.read_text() or "{}")
         except (OSError, ValueError):
             data = {}
-        return parse_vitest_json(data, root), res.raw_output
+        return parse_vitest_json(data, root), res.raw_output, parse_vitest_failure_messages(data, root)
     finally:
         report.unlink(missing_ok=True)
 
@@ -371,7 +670,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
                 runnable.append(rel)
         if not runnable:
             continue
-        patched, out_p = _vitest(root, runnable, timeout_s)
+        patched, out_p, _ = _vitest(root, runnable, timeout_s)
         if not patched:
             res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
             res.output += f"\n== patched {label}\n{out_p}"
@@ -387,10 +686,12 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             res.notes.append(f"{label}: npm ci failed on the dev tree")
             continue
         _link_modules(base_root, base_modules)
-        base_out, out_b = _vitest(base_root, runnable, timeout_s)
+        base_out, out_b, msgs_b = _vitest(base_root, runnable, timeout_s)
         prefix = "" if label == "." else f"{label}/"
         res.patched.update({prefix + k: v for k, v in patched.items()})
         res.base.update({prefix + k: v for k, v in base_out.items()})
+        dev_failures = {k: m for k, m in msgs_b.items() if base_out.get(k) == "failed" and patched.get(k) == "passed"}
+        _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root, js=True))
         res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
     return res
 
@@ -414,9 +715,21 @@ class Decision:
     evidence: dict[str, Any]
 
 
-def tests_ran(tool: str) -> bool:
-    parts = set(tool.split("+"))
-    return bool(parts & {"pytest", "npm_checks", "npm_test", "go_test", "cargo_test"})
+def tests_ran(tool: str, tests: dict[str, Any] | None = None) -> bool:
+    """Something that can fail ran. A pytest run whose known counts (*tests*) show nothing passed is not
+    that: every test was skipped or expected to fail. Unknown or partial counts don't say so."""
+    parts = set(tool.split("+")) & {"pytest", "npm_checks", "npm_test", "go_test", "cargo_test"}
+    if tests and not tests.get("partial") and not tests.get("passed") and not tests.get("xpassed"):
+        parts.discard("pytest")
+    return bool(parts)
+
+
+def _nothing_passed(tests: dict[str, Any] | None) -> str:
+    """Why a pytest run doesn't count, or "" when it isn't the reason."""
+    if not tests or tests.get("partial") or tests.get("passed") or tests.get("xpassed"):
+        return ""
+    reasons = "; ".join(list(tests.get("skip_reasons") or {})[:3])
+    return f"no test passed ({tests.get('skipped', 0)} skipped{': ' + reasons if reasons else ''})"
 
 
 # File stems too common to tie a test to a pack on their own: ``tests`` importing ``main`` could be
@@ -439,9 +752,26 @@ def _module_pattern(pack: dict[str, Any]) -> re.Pattern[str] | None:
     if stem.lower() in GENERIC_STEMS or len(stem) < 4:
         if not parent:
             return None
-        par, st = re.escape(parent), re.escape(stem)  # repair.models, repair/models, from x.repair import models
-        return re.compile(rf"\b{par}[./]{st}\b|^\s*from\s+[\w.]*\b{par}\s+import\s+[^\n#]*\b{st}\b", re.M)
+        # repair.models, repair/models, from x.repair import models, and the wrapped
+        # from x.repair import (\n    models,\n) a formatter writes for a long import list
+        par, st = re.escape(parent), re.escape(stem)
+        return re.compile(rf"\b{par}[./]{st}\b|^\s*from\s+[\w.]*\b{par}\s+import\s+"
+                          rf"(?:[^\n#(]*\b{st}\b|\((?:[^)#]|#[^\n]*\n)*?\b{st}\b)", re.M)
     return re.compile(rf"\b{re.escape(stem)}\b")
+
+
+def cites_a_file(pack: dict[str, Any]) -> bool:
+    return _module_pattern(pack) is not None
+
+
+def cited_path(pack: dict[str, Any]) -> str:
+    return str((pack.get("location") or {}).get("file_path") or "").replace("\\", "/")
+
+
+def _changes_cited(pack: dict[str, Any], changed: list[str]) -> bool:
+    """Whether the patch changes the file the pack cites (its path is absolute in the scan, relative in the patch)."""
+    cited = cited_path(pack)
+    return any(cited == c or cited.endswith("/" + c.lstrip("/")) for c in changed)
 
 
 def names_test(wanted: set[str], test_id: str) -> bool:
@@ -483,20 +813,26 @@ def for_pack(repro: ReproResult, pack: dict[str, Any], tree: Path, *, named: lis
         keep = {t for t in repro.patched if pat is not None and pat.search(source(t))}
     return ReproResult(tool=repro.tool, patched={t: s for t, s in repro.patched.items() if t in keep},
                        base={t: s for t, s in repro.base.items() if t in keep}, notes=list(repro.notes),
-                       output=repro.output, scoped_out=sorted(set(repro.repro) - keep))
+                       output=repro.output, scoped_out=sorted(set(repro.repro) - keep),
+                       new_api={t: n for t, n in repro.new_api.items() if t in keep})
 
 
 def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproResult | None,
-           waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None) -> Decision:
+           waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None,
+           tests: dict[str, Any] | None = None) -> Decision:
     """Resolved or unverified, for a validate_patch run that passed. *structure* is
-    ``structure.judge``'s verdict; a structural pack without one is never resolved."""
+    ``structure.judge``'s verdict; a structural pack without one is never resolved.
+    *tests* (``validator.pytest_counts``) is recorded, skips included; a run where nothing passed counts as no run."""
     ch = classify_changes(changed)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
+        "changed_paths": {k: v[:CHANGED_PATHS] for k, v in ch.items()},
         "needs_repro": needs_repro(pack), "finding_type": pack_finding_type(pack),
     }
     if repro is not None:
         ev["repro"] = repro.to_dict()
+    if tests:
+        ev["tests"] = tests
 
     def done(status: str, kind: str, reason: str) -> Decision:
         return Decision(status, kind, reason, {**ev, "kind": kind, "reason": reason})
@@ -507,7 +843,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         ev["structure"] = verdict
         if verdict.get("gone") is not True:
             return done("unverified", "none", str(verdict.get("reason") or "the violation is still there"))
-        if tests_ran(tool):
+        if tests_ran(tool, tests):
             return done("resolved", "structure", f"{verdict.get('reason')}; tests ran and passed")
     if waiver:
         if len(waiver.strip()) < MIN_WAIVER_CHARS:
@@ -516,10 +852,21 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("resolved", "waiver", "evidence waived: " + waiver.strip()[:200])
     if not ch["code"] and not ch["tests"]:
         return done("resolved", "non_code", "docs/config-only change")
+    if is_test_file(cited_path(pack)):
+        # A finding about a test is fixed by changing that test, and is proven by it running. Another pack's
+        # repro in the same diff says nothing about it (argus-puppet's eight test packs were each credited
+        # with three code fixes' tests).
+        if not _changes_cited(pack, changed):
+            return done("unverified", "none", f"the pack cites {cited_path(pack).rsplit('/', 1)[-1]}, which the "
+                        "patch doesn't change")
+        if tests_ran(tool, tests):
+            return done("resolved", "test_only", "the test the pack cites is changed, and the tests ran and passed")
+        return done("unverified", "none", "the cited test is changed, but " + (_nothing_passed(tests) or
+                                                                                 "no tests ran (lint only)"))
     if not ch["code"]:
-        if tests_ran(tool):
+        if tests_ran(tool, tests):
             return done("resolved", "test_only", "test-only change; the tests ran and passed")
-        return done("unverified", "none", "test-only change, but no tests ran (lint only)")
+        return done("unverified", "none", "test-only change, but " + (_nothing_passed(tests) or "no tests ran (lint only)"))
     if ev["needs_repro"]:
         if repro is not None and repro.repro:
             return done("resolved", "repro", f"{len(repro.repro)} test(s) fail on dev and pass with the fix: "
@@ -529,14 +876,18 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
                         "with the fix, or pass evidence_waiver")
         if repro is not None and repro.scoped_out:
             return done("unverified", "none", f"{len(repro.scoped_out)} test(s) fail on dev and pass with the fix, "
-                        "but none is this pack's own: they belong to other packs in the request, or aren't "
-                        "among the tests pack_tests names for it. Name this pack's tests in pack_tests, or "
-                        "validate it alone")
+                        "but none is this pack's own: their test files don't name the pack's module, or they "
+                        "aren't among the tests pack_tests names for it. Name this pack's tests in pack_tests")
+        if repro is not None and repro.new_api:
+            names = ", ".join(sorted(set(repro.new_api.values()))[:5])
+            return done("unverified", "none", f"{len(repro.new_api)} test(s) fail on dev only because they use "
+                        f"{names}, which the patch adds: that shows new code, not the bug. Make a test fail on dev "
+                        "through code that is already there, or pass evidence_waiver")
         if repro is None or not repro.ran:
             why = "; ".join(repro.notes) if repro and repro.notes else "the patch's tests didn't run"
             return done("unverified", "none", f"couldn't run the patch's tests on both trees: {why}")
         return done("unverified", "none", "none of the patch's tests fails on dev, so they don't show the bug: "
                     "make a test fail without the fix")
-    if tests_ran(tool):
+    if tests_ran(tool, tests):
         return done("resolved", "tests", "tests ran and passed")
-    return done("unverified", "none", "only lint ran: no tests or npm checks cover this change")
+    return done("unverified", "none", _nothing_passed(tests) or "only lint ran: no tests or npm checks cover this change")

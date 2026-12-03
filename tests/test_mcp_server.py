@@ -1,0 +1,139 @@
+"""The MCP server at /mcp (#239): real JSON-RPC over streamable HTTP, through the same routes and auth as HTTP."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import audit_api, mcp_server
+from auditor.agent_pack import load_pack, rebuild_index, write_pack
+from tests.test_agent_pack import _client, _mk_pack
+
+HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def mcp(tmp_path: Path, monkeypatch):
+    write_pack(_mk_pack("pack-one"), tmp_path)
+    write_pack(_mk_pack("pack-two"), tmp_path)
+    rebuild_index(tmp_path)
+    _client(tmp_path, monkeypatch)  # points the API at tmp_path, auth open, no RAG
+    with TestClient(audit_api.app) as client:  # runs the lifespan, which starts the MCP session manager
+        yield client
+
+
+def _rpc(client: TestClient, method: str, params: dict | None = None, token: str = "") -> dict:
+    headers = {**HEADERS, **({"X-API-Token": token} if token else {})}
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+                    headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()["result"]
+
+
+def _call(client: TestClient, name: str, token: str = "", **args) -> tuple[bool, str]:
+    res = _rpc(client, "tools/call", {"name": name, "arguments": args}, token=token)
+    return bool(res.get("isError")), "".join(c.get("text", "") for c in res["content"])
+
+
+def test_every_tool_is_listed_with_annotations_from_its_risk(mcp) -> None:
+    tools = {t["name"]: t for t in _rpc(mcp, "tools/list")["tools"]}
+    assert set(tools) == set(mcp_server.TOOLS)
+    for name, risk in mcp_server.TOOLS.items():
+        ann = tools[name]["annotations"]
+        assert ann["readOnlyHint"] is (risk == "read"), name
+        assert ann["destructiveHint"] is False, name
+        assert "ctx" not in tools[name]["inputSchema"].get("properties", {}), name
+
+
+def test_a_read_tool_needs_no_token(mcp, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
+    err, text = _call(mcp, "pack_brief", pack_id="pack-one")
+    assert not err and text.startswith("#")
+
+
+def test_a_write_tool_is_refused_without_the_token_and_works_with_it(mcp, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
+    err, text = _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")
+    assert err and "X-API-Token" in text
+    assert load_pack(tmp_path, "pack-one")["status"] == "open"
+    err, text = _call(mcp, "pack_set_status", token="tok", pack_id="pack-one", status="claimed", note="agent X")
+    assert not err, text
+    assert load_pack(tmp_path, "pack-one")["status"] == "claimed"
+
+
+def test_a_held_claim_says_to_pick_another_pack(mcp) -> None:
+    assert not _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")[0]
+    err, text = _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")
+    assert err and "already claimed" in text and "Pick another pack" in text
+
+
+def test_a_pack_cannot_be_resolved_except_through_validate_patch(mcp, tmp_path: Path) -> None:
+    err, _ = _call(mcp, "pack_set_status", pack_id="pack-one", status="resolved")
+    assert err
+    assert load_pack(tmp_path, "pack-one")["status"] == "open"
+
+
+def test_feedback_goes_through_the_feedback_route(mcp) -> None:
+    err, text = _call(mcp, "pack_feedback", pack_id="pack-two", category="cant_reproduce",
+                      message="No input reaches the cited branch; the caller validates it.", agent="claude-code")
+    assert not err, text
+    err, text = _call(mcp, "pack_brief", pack_id="pack-two")
+    assert "## Agent feedback" in text and "cant_reproduce" in text
+
+
+def test_an_internal_error_never_reaches_the_model(mcp, monkeypatch) -> None:
+    from auditor import agent_pack
+
+    def boom(*_a, **_k):
+        raise RuntimeError("postgresql://admin:hunter2@db.internal/audit")
+
+    monkeypatch.setattr(agent_pack, "build_pack_bundle", boom)
+    err, text = _call(mcp, "packs_bundle", repo="argus-cortex")
+    assert err and "internal error" in text
+    assert "hunter2" not in text and "db.internal" not in text
+
+
+def test_a_bad_argument_reads_as_the_routes_own_message(mcp) -> None:
+    err, text = _call(mcp, "pack_feedback", pack_id="pack-one", category="other", message="short")
+    assert err and "422" in text and "message" in text
+
+
+def test_without_the_lifespan_it_answers_503_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    client = _client(tmp_path, monkeypatch)  # no "with": the lifespan never runs
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=HEADERS)
+    assert r.status_code == 503
+
+
+def test_the_docs_tool_reference_matches_the_server() -> None:
+    from scripts import gen_mcp_docs
+
+    doc = gen_mcp_docs.DOC.read_text(encoding="utf-8")
+    assert gen_mcp_docs.render(doc) == doc, "docs/mcp.md is out of date: run python scripts/gen_mcp_docs.py"
+    assert all(f"### `{name}(" in doc for name in mcp_server.TOOLS)
+
+
+def test_this_module_never_imports_the_api() -> None:
+    src = Path(mcp_server.__file__).read_text(encoding="utf-8")
+    assert "audit_api" not in re.sub(r'""".*?"""', "", src, flags=re.DOTALL)
+
+
+@pytest.mark.parametrize("name, args", [
+    ("pack_set_status", {"pack_id": "pack-one", "status": "claimed"}),
+    ("validate_patch", {"repo": "argus-cortex", "patch": "diff --git a/x b/x\n", "pack_id": "pack-one"}),
+    ("pack_feedback", {"pack_id": "pack-one", "category": "other", "message": "a reason long enough"}),
+])
+def test_every_write_tool_needs_the_token(mcp, monkeypatch, name: str, args: dict) -> None:
+    assert mcp_server.TOOLS[name] == "write"
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
+    err, text = _call(mcp, name, **args)
+    assert err and "X-API-Token" in text
+
+
+def test_every_write_tool_is_covered_by_the_token_test() -> None:
+    import inspect
+
+    src = inspect.getsource(test_every_write_tool_needs_the_token)
+    assert {n for n, r in mcp_server.TOOLS.items() if r == "write"} <= set(re.findall(r'\("(\w+)", \{', src))

@@ -1,9 +1,66 @@
 #!/usr/bin/env bash
 # Idempotent install of night-conductor, Docker ecosystem, merge-poll, batch-review and weekly wiki-refresh user timers.
+#
+#   bash scripts/install_overnight_timers.sh                                  # the default profile's timers
+#   bash scripts/install_overnight_timers.sh --profile NAME [--at HH:MM] [--no-enable]
+#
+# --profile installs only ai-audit-profile@NAME.timer: the nightly repo audit of the audit profile under
+# ~/.config/ai-code-auditor/profiles/NAME (auditor/profile.py). It refuses a profile that doesn't validate, and a
+# start time (default 06:30, the host's local time) that overlaps the rest window, another overnight timer or a GPU
+# lease window (`ai-audit profile schedule --at HH:MM`). --no-enable installs the units without starting the timer.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+
+PROFILE=""
+AT="06:30"
+ENABLE=1
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile) PROFILE="${2:?--profile needs a name}"; shift 2 ;;
+    --at) AT="${2:?--at needs HH:MM}"; shift 2 ;;
+    --no-enable) ENABLE=0; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+if [[ -z "$PROFILE" && ( "$AT" != "06:30" || "$ENABLE" == 0 ) ]]; then
+  echo "--at and --no-enable go with --profile NAME" >&2
+  exit 2
+fi
 mkdir -p "$UNIT_DIR"
+
+rewrite_home() {  # units ship with %h/ai-code-auditor; rewrite it if this clone lives elsewhere under $HOME
+  if [[ "$ROOT" == "$HOME"/* ]]; then
+    local rel="%h/${ROOT#"$HOME"/}"
+    for f in "$@"; do sed -i "s|%h/ai-code-auditor|$rel|g" "$UNIT_DIR/$f"; done
+  fi
+}
+
+if [[ -n "$PROFILE" ]]; then
+  if [[ ! "$PROFILE" =~ ^[a-z0-9][a-z0-9_-]{0,39}$ ]]; then
+    echo "bad profile name: $PROFILE" >&2
+    exit 2
+  fi
+  AI_AUDIT="$ROOT/.venv/bin/ai-audit"
+  (cd "$ROOT" && "$AI_AUDIT" --profile "$PROFILE" profile show) >/dev/null  # validates, or says why not
+  (cd "$ROOT" && "$AI_AUDIT" profile schedule --at "$AT")
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-profile@.service" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-profile@.timer" "$UNIT_DIR/"
+  rewrite_home "ai-audit-profile@.service"
+  DROPIN="$UNIT_DIR/ai-audit-profile@$PROFILE.timer.d"
+  mkdir -p "$DROPIN"
+  printf '[Timer]\nOnCalendar=\nOnCalendar=*-*-* %s:00\n' "$AT" > "$DROPIN/schedule.conf"
+  systemctl --user daemon-reload
+  if [[ "$ENABLE" == 1 ]]; then
+    systemctl --user enable --now "ai-audit-profile@$PROFILE.timer"
+    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+    systemctl --user list-timers --all | grep "ai-audit-profile@$PROFILE" || true
+  else
+    echo "Installed ai-audit-profile@$PROFILE.timer at $AT, not enabled:"
+    echo "  systemctl --user enable --now ai-audit-profile@$PROFILE.timer"
+  fi
+  exit 0
+fi
 
 cp -f "$ROOT/contrib/systemd/user/ai-audit-rest.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-rest.timer" "$UNIT_DIR/"
@@ -18,12 +75,8 @@ cp -f "$ROOT/contrib/systemd/user/ai-audit-wiki-refresh.timer" "$UNIT_DIR/"
 
 # Units ship with %h/ai-code-auditor in WorkingDirectory, EnvironmentFile and
 # ExecStart. Rewrite every occurrence if this clone lives elsewhere under $HOME.
-if [[ "$ROOT" == "$HOME"/* ]]; then
-  rel="%h/${ROOT#"$HOME"/}"
-  for f in ai-audit-rest.service ai-audit-docker-ecosystem.service ai-audit-merge-poll.service ai-audit-batch-review.service ai-audit-wiki-refresh.service; do
-    sed -i "s|%h/ai-code-auditor|$rel|g" "$UNIT_DIR/$f"
-  done
-fi
+rewrite_home ai-audit-rest.service ai-audit-docker-ecosystem.service ai-audit-merge-poll.service \
+  ai-audit-batch-review.service ai-audit-wiki-refresh.service
 
 systemctl --user daemon-reload
 systemctl --user enable --now \

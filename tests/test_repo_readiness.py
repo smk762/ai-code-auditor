@@ -1,0 +1,276 @@
+"""Agent readiness per repo (#164): every check has a passing and a failing fixture, anything unreadable is
+unknown, the mirror is only read, and nothing that resolves, closes, gates or decides autonomy reads it."""
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from auditor import repo_readiness as rr
+from auditor import trust_metrics as tm
+from auditor.repo_readiness import FAIL, PASS, UNKNOWN, DictTree, Mirrors
+
+PY_CI = "jobs:\n  t:\n    runs-on: x\n    steps:\n      - run: pytest -q\n      - run: ruff check .\n"
+SUITE_CI = "jobs:\n  s:\n    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@v1\n"
+REUSABLE = ("jobs:\n  ci:\n    uses: smk762/argus-ci/.github/workflows/python-ci.yml@v1\n"
+            "    with:\n      ruff-version: '0.15'\n")
+ARGUS_CI = DictTree({".github/workflows/python-ci.yml": "on: workflow_call\njobs:\n  l:\n    steps:\n"
+                     "      - run: uvx ruff check\n      - run: uv run pytest -q\n",
+                     ".github/workflows/suite-rules.yml": "jobs:\n  s:\n    steps:\n"
+                     "      - run: python3 .argus-ci/suite-rules/check.py check --root .\n"})
+CORTEX = DictTree({"SUITE.md": "# suite\n"})
+TEST_ENV_READY = {"repos": {"demo": {"projects": [{"project": ".", "kind": "python", "status": "ready"}]}},
+                  "stale_interpreter": ""}
+TEST_ENV_BAD = {"repos": {"demo": {"projects": [{"project": ".", "kind": "python", "status": "import_errors"}]}},
+                "stale_interpreter": ""}
+
+
+def ctx(test_env=TEST_ENV_READY, trees=None) -> rr.Ctx:
+    trees = {"argus-ci": ARGUS_CI, "argus-cortex": CORTEX} if trees is None else trees
+    return rr.Ctx("demo", Mirrors({}, {"argus-core": "argus-cortex"}, trees), test_env)
+
+
+# (check id, passing tree, failing tree, test-env report for each)
+FIXTURES = [
+    ("readme", {"README.md": "x"}, {"docs/README.md": "x"}, None),
+    ("test_env", {"a.py": ""}, {"a.py": ""}, (TEST_ENV_READY, TEST_ENV_BAD)),
+    ("tests", {"tests/test_a.py": ""}, {"src/a.py": "", "tests/fixtures/x.py": ""}, None),
+    ("linter", {"pyproject.toml": "[tool.ruff]\nline-length = 1\n"}, {"pyproject.toml": "[project]\n"}, None),
+    ("type_checker", {"web/tsconfig.json": "{}"}, {"pyproject.toml": "[tool.ruff]\n"}, None),
+    ("ci_tests", {".github/workflows/ci.yml": REUSABLE},
+     {".github/workflows/ci.yml": "jobs:\n  b:\n    steps:\n      - run: echo build\n"}, None),
+    ("ci_lint", {".github/workflows/ci.yml": "jobs:\n  b:\n    steps:\n      - run: make check\n",
+                 "Makefile": "check: lint\n\techo ok\nlint:\n\tnpx eslint .\n"},
+     {".github/workflows/ci.yml": "jobs:\n  b:\n    steps:\n      - run: pytest  # ruff later\n"}, None),
+    ("agent_doc", {"CLAUDE.md": "x"}, {"README.md": "x"}, None),
+    ("doc_imports", {"CLAUDE.md": "@../argus-core/SUITE.md\n@docs/setup.md\n", "docs/setup.md": "x"},
+     {"CLAUDE.md": "See @docs/gone.md for setup.\n"}, None),
+    ("setup_command", {"AGENTS.md": "Run `uv sync` first.\n"}, {"AGENTS.md": "Be careful.\n"}, None),
+    ("test_command", {"CLAUDE.md": "@docs/dev.md\n", "docs/dev.md": "```\nmake test\n```\n"},
+     {"CLAUDE.md": "Run the app with `make run`.\n"}, None),
+    ("suite_rules_ci", {".github/workflows/suite.yml": SUITE_CI}, {".github/workflows/ci.yml": PY_CI}, None),
+    ("deps_pinned", {"pyproject.toml": "", "uv.lock": "", "web/package.json": "{}", "web/package-lock.json": "{}",
+                     "tools/requirements.txt": "ruff==0.15\n--hash=sha256:x\n"},
+     {"pyproject.toml": "", "uv.lock": "", "web/package.json": "{}", "tools/requirements.txt": "ruff>=0.15\n"}, None),
+    ("branch_rules", {".github/workflows/x.yml": "name: Branch rules\njobs: {}\n"}, {".github/workflows/ci.yml": PY_CI},
+     None),
+]
+
+
+def _run_one(check_id: str, files: dict, test_env) -> rr.Result:
+    check = next(c for c in rr.CHECKS if c.id == check_id)
+    return check.fn(DictTree(files), ctx(test_env))
+
+
+@pytest.mark.parametrize("check_id, passing, failing, envs", FIXTURES, ids=[f[0] for f in FIXTURES])
+def test_each_check_has_a_passing_and_a_failing_fixture(check_id, passing, failing, envs) -> None:
+    ok_env, bad_env = envs or (TEST_ENV_READY, TEST_ENV_READY)
+    ok = _run_one(check_id, passing, ok_env)
+    assert ok.status == PASS, ok.detail
+    bad = _run_one(check_id, failing, bad_env)
+    assert bad.status == FAIL, bad.detail
+
+
+def test_every_check_is_in_the_fixture_table() -> None:
+    assert [f[0] for f in FIXTURES] == [c.id for c in rr.CHECKS]
+    assert {c.level for c in rr.CHECKS} == {1, 2, 3, 4}
+
+
+# ── unreadable is unknown ────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("check_id, files, test_env, why", [
+    ("test_env", {"a.py": ""}, None, "no test-env report"),
+    ("test_env", {"a.py": ""}, {**TEST_ENV_READY, "stale_interpreter": "built on Python 3.10"}, "stale"),
+    ("test_env", {"a.py": ""}, {"repos": {}, "stale_interpreter": ""}, "hasn't checked"),
+    ("test_env", {"a.py": ""}, {"repos": {"demo": {"error": "boom", "projects": []}}}, "check failed"),
+    ("test_env", {"tests/test_a.py": ""}, {"repos": {"demo": {"projects": []}}}, "no project"),
+    ("linter", {"pyproject.toml": None}, TEST_ENV_READY, "can't be read"),
+    ("ci_tests", {".github/workflows/ci.yml": None}, TEST_ENV_READY, "can't be read"),
+    ("ci_tests", {".github/workflows/ci.yml": "jobs:\n  c:\n    uses: smk762/argus-gone/.github/workflows/a.yml@v1\n"},
+     TEST_ENV_READY, "argus-gone"),
+    ("doc_imports", {"CLAUDE.md": "@../argus-gone/SUITE.md\n"}, TEST_ENV_READY, "argus-gone"),
+    ("doc_imports", {"CLAUDE.md": "@~/notes.md\n"}, TEST_ENV_READY, "host path"),
+    ("setup_command", {"CLAUDE.md": None}, TEST_ENV_READY, "can't be read"),
+    ("deps_pinned", {"requirements.txt": None}, TEST_ENV_READY, "can't be read"),
+])
+def test_anything_unreadable_is_unknown_never_pass_or_fail(check_id, files, test_env, why) -> None:
+    trees = {"argus-ci": ARGUS_CI, "argus-cortex": CORTEX, "argus-gone": rr.Unreadable("no mirror for this repo")}
+    check = next(c for c in rr.CHECKS if c.id == check_id)
+    r = check.fn(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, trees), test_env))
+    assert r.status == UNKNOWN and why in r.detail
+
+
+def test_an_unknown_that_could_flip_a_level_leaves_the_level_unknown() -> None:
+    def checks(statuses: dict[int, list[str]]) -> list[dict]:
+        return [{"id": f"c{lv}{i}", "level": lv, "status": s, "detail": "why"} for lv, ss in statuses.items()
+                for i, s in enumerate(ss)]
+
+    full = {1: [PASS, PASS], 2: [PASS] * 5, 3: [PASS] * 4, 4: [PASS] * 3}
+    assert rr.level_of(checks(full))["level"] == 4
+    # 4 of 5 is 80%: Checked holds with one failure, and an unknown there is then harmless
+    assert rr.level_of(checks({**full, 2: [PASS] * 4 + [FAIL]}))["level"] == 4
+    assert rr.level_of(checks({**full, 2: [PASS] * 4 + [UNKNOWN]}))["level"] == 4
+    # two short of 80%, however the unknown reads: the level stops below
+    lv = rr.level_of(checks({**full, 2: [PASS] * 2 + [FAIL] * 2 + [UNKNOWN]}))
+    assert lv["level"] == 1 and lv["name"] == "Runs"
+    # an unknown that decides it: unknown, with how far it got and why
+    lv = rr.level_of(checks({**full, 2: [PASS] * 3 + [FAIL, UNKNOWN]}))
+    assert lv["level"] is None and lv["name"] == "unknown" and lv["at_least"] == 1 and "Checked" in lv["reason"]
+    # a level needs the one before it
+    assert rr.level_of(checks({**full, 1: [PASS, FAIL]}))["level"] == 0
+
+
+def test_a_check_that_crashes_is_unknown(monkeypatch) -> None:
+    def boom(tree, c):
+        raise RuntimeError("bad")
+
+    monkeypatch.setattr(rr, "CHECKS", (rr.Check("readme", 1, "README", boom),))
+    (row,) = rr.run_checks(DictTree({}), ctx())
+    assert row["status"] == UNKNOWN and "crashed" in row["detail"]
+
+
+# ── the mirror ───────────────────────────────────────────────────────────────
+
+def _git(cwd: Path, *a: str) -> str:
+    return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout
+
+
+def _mirror(tmp: Path, files: dict[str, str]) -> tuple[Path, Path]:
+    repo = tmp / "demo"
+    for p, t in files.items():
+        (repo / p).parent.mkdir(parents=True, exist_ok=True)
+        (repo / p).write_text(t)
+    _git(tmp, "init", "-q", "-b", "dev", str(repo))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "x")
+    _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    cfg = tmp / "mirrors.yaml"
+    cfg.write_text(f"mirrors:\n  - name: demo\n    path: {repo}\n  - name: gone\n    path: {tmp}/nope\n")
+    return repo, cfg
+
+
+def _snapshot(root: Path) -> dict[str, str]:
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_run_reads_origin_dev_and_never_writes_the_mirror(tmp_path: Path) -> None:
+    repo, cfg = _mirror(tmp_path, {"README.md": "x", "tests/test_a.py": "", ".github/workflows/ci.yml": PY_CI})
+    (repo / "CLAUDE.md").write_text("uv sync; pytest\n")  # the working tree is not what is read
+    before = _snapshot(repo)
+    r = rr.run(tmp_path / "out", mirrors_path=cfg)
+    assert _snapshot(repo) == before
+    demo = {c["id"]: c["status"] for c in r["repos"]["demo"]["checks"]}
+    assert demo["readme"] == demo["tests"] == demo["ci_tests"] == PASS and demo["agent_doc"] == FAIL
+    assert r["repos"]["demo"]["dev_sha"] == _git(repo, "rev-parse", "origin/dev").strip()
+    # no test-env report: Runs can't be told, so the level is unknown with the reason
+    assert r["repos"]["demo"]["level"] is None and "test-env" in r["repos"]["demo"]["reason"]
+    assert rr.load_report(tmp_path / "out") == json.loads(json.dumps(r))
+
+
+def test_every_scanned_repo_has_a_level_or_unknown_with_a_reason(tmp_path: Path) -> None:
+    repo, cfg = _mirror(tmp_path, {"README.md": "x"})
+    r = rr.run(tmp_path / "out", mirrors_path=cfg)["repos"]
+    assert set(r) == {"demo", "gone"}
+    assert r["gone"]["level"] is None and r["gone"]["name"] == "unknown" and "no mirror" in r["gone"]["reason"]
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    r = rr.run(tmp_path / "out", mirrors_path=cfg)["repos"]
+    assert r["demo"]["level"] is None and "origin/dev" in r["demo"]["reason"]
+    for row in r.values():
+        assert row["level"] is not None or row["reason"]
+
+
+def test_one_repo_keeps_the_others_results_and_a_typo_is_refused(tmp_path: Path) -> None:
+    _, cfg = _mirror(tmp_path, {"README.md": "x"})
+    rr.run(tmp_path / "out", mirrors_path=cfg)
+    assert set(rr.run(tmp_path / "out", mirrors_path=cfg, repos=["demo"])["repos"]) == {"demo", "gone"}
+    with pytest.raises(ValueError, match="typo"):
+        rr.run(tmp_path / "out", mirrors_path=cfg, repos=["typo"])
+
+
+# ── report-only ──────────────────────────────────────────────────────────────
+
+def _pack(pid: str, status: str, note: str, repo: str = "demo") -> dict:
+    return {"work_item_id": pid, "kind": "nightly", "status": status, "repo": {"name": repo},
+            "location": {"file_path": "app.py", "line": 1}, "narrative": {"title": f"Bug {pid}"},
+            "status_history": [{"status": status, "at": "2026-11-20T00:00:00+00:00", "note": note}]}
+
+
+def test_a_run_writes_only_its_report_and_moves_no_pack(tmp_path: Path) -> None:
+    _, cfg = _mirror(tmp_path, {"README.md": "x"})
+    out = tmp_path / "out"
+    (out / "agent_packs").mkdir(parents=True)
+    import yaml
+
+    (out / "agent_packs" / "p1.yaml").write_text(yaml.safe_dump(_pack("p1", "unverified", "")))
+    (out / "trust.json").write_text("{}")
+    (out / "autonomy_state.json").write_text("{}")
+    before = _snapshot(out)
+    rr.run(out, mirrors_path=cfg)
+    after = _snapshot(out)
+    assert set(after) - set(before) == {rr.REPORT_NAME} and {k: after[k] for k in before} == before
+
+
+def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
+    root = Path(rr.__file__).resolve().parent
+    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
+                "trust_metrics", "autonomy", "suspension", "extraction", "structure_packs", "outcome_causes",
+                "harness_changes", "pack_classes", "work", "mcp_server"):
+        src = (root / f"{mod}.py").read_text(encoding="utf-8")
+        assert "repo_readiness" not in src, f"{mod}.py reads repo readiness: it is report-only until it predicts outcomes"
+    for f in (root.parent / "conductor").rglob("*.py"):
+        assert "repo_readiness" not in f.read_text(encoding="utf-8"), f"{f.name} reads repo readiness"
+    # the API only serves it: one GET route reads the report
+    api = (root / "audit_api.py").read_text(encoding="utf-8")
+    uses = [i for i, line in enumerate(api.splitlines()) if "repo_readiness" in line]
+    assert uses and all('@app.get("/audit/readiness.json")' in "\n".join(api.splitlines()[i - 8:i]) for i in uses)
+
+
+# ── level against outcomes ───────────────────────────────────────────────────
+
+def test_the_report_compares_level_with_waived_and_unverified_rates_with_sample_sizes(tmp_path: Path) -> None:
+    packs = [tm.pack_view(_pack("a", "resolved", "validate_patch passed tool=pytest evidence=repro")),
+             tm.pack_view(_pack("b", "resolved", "validate_patch passed tool=pytest evidence=waiver")),
+             tm.pack_view(_pack("c", "unverified", "")),
+             tm.pack_view(_pack("d", "resolved", "manual override: a person checked this one by hand")),
+             tm.pack_view(_pack("e", "resolved", "validate_patch passed tool=pytest evidence=repro", repo="other"))]
+    o = rr.outcomes_by_repo(packs)
+    assert o["demo"] == {"resolved": 2, "waived": 1, "unverified": 1, "waived_rate": 0.5, "waived_n": 2,
+                         "unverified_rate": round(1 / 3, 4), "unverified_n": 3, "insufficient": True}
+    cmp = rr.compare({"demo": {"level": 2}, "other": {"level": 2}, "x": {"level": None}}, o)
+    two = next(g for g in cmp["by_level"] if g["level"] == "2")
+    assert two["repos"] == ["demo", "other"] and two["resolved"] == 3 and two["waived_n"] == 3
+    assert two["unverified_n"] == 4 and two["insufficient"] is True
+    assert next(g for g in cmp["by_level"] if g["level"] == "unknown")["unverified_n"] == 0
+    assert cmp["min_sample"] == rr.MIN_SAMPLE
+
+
+def test_the_pipeline_step_never_fails_the_run(monkeypatch) -> None:
+    monkeypatch.setattr(rr, "run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert rr.run_quietly("x") == {"error": "boom"}
+    src = (Path(rr.__file__).resolve().parents[1] / "pipelines" / "nightly_repo_audit.py").read_text(encoding="utf-8")
+    assert src.index("test_env_readiness import run_quietly") < src.index("repo_readiness import run_quietly") \
+        < src.index("structure import run_quietly")
+
+
+def test_imports_skip_code_and_mentions() -> None:
+    text = "@SUITE.md\nRun `@types/node`.\n```\n@docs/x.md\n```\nPing @someone, see @docs/a.md.\n"
+    assert rr.doc_imports(text) == ["SUITE.md", "docs/a.md"]
+
+
+def test_the_api_serves_it_and_the_repos_page_shows_it(client, tmp_path: Path) -> None:
+    from auditor import ui_repos
+
+    assert client.get("/audit/readiness.json").status_code == 404
+    _, cfg = _mirror(tmp_path, {"README.md": "x"})
+    rep = rr.run(tmp_path, mirrors_path=cfg)
+    assert client.get("/audit/readiness.json").json()["repos"].keys() == rep["repos"].keys()
+    shown = ui_repos._readiness_by_repo(tmp_path)
+    assert shown["by_repo"]["gone"]["level"] is None and "no mirror" in shown["by_repo"]["gone"]["reason"]
+    assert shown["comparison"] == rep["comparison"]
+    page = (Path(rr.__file__).resolve().parent / "static" / "repos.html").read_text(encoding="utf-8")
+    assert "<dt>Readiness</dt>" in page and "renderReadiness(d.readiness)" in page

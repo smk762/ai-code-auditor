@@ -113,7 +113,7 @@ def _scan_and_extract(
             units: list[CodeUnit] = []
             for file_path in files:
                 units.extend(extract_code_units(repo.name, file_path))
-        except Exception as repo_exc:
+        except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the ecosystem pass
             upsert_repo_run(meta.run_id, repo.name, "failed", attempts=1, error_message=str(repo_exc))
             write_checkpoint("ecosystem-audit", meta.run_id, repo.name, "failed", {"error": str(repo_exc)})
             meta.add_error(f"{repo.name}: {repo_exc}")
@@ -132,6 +132,9 @@ def _scan_and_extract(
 
 
 def run() -> None:
+    from auditor.profile import refuse
+
+    refuse("the ecosystem run")  # public or suite-only (auditor/profile.py)
     cfg = load_ecosystem_config()
     setup_logging(level=cfg.log_level, log_file_path=cfg.log_file_path, output_dir=cfg.output_dir)
     rules = load_architecture_rules()
@@ -333,6 +336,12 @@ def run() -> None:
     except Exception as exc:
         meta.add_error(str(exc))
         meta.finish("failed")
+        raise
+    except BaseException as exc:
+        # KeyboardInterrupt / SystemExit (a SIGTERM handler, a cancelled worker): the run must
+        # still be recorded with a terminal status, not left looking like it is running.
+        meta.add_error(f"interrupted: {type(exc).__name__}")
+        meta.finish("cancelled")
         raise
     finally:
         # Each cleanup step on its own: one failing (the DB being down is a likely cause of the

@@ -19,7 +19,7 @@
     <aside class="span-4">
       <div class="card">
         <h2>Lifecycle</h2>
-        <p class="hint">Changing status needs the API token or auth code. The note is kept in the pack's history.</p>
+        <p class="hint">Changing status needs the API token or auth code. The note is kept in the pack's history. A pack resolves through <span class="mono">validate_patch</span> with evidence; resolving it here is your override, and the note must say why (at least 20 characters). Overrides are counted by the <span class="mono">evidence.direct_resolve</span> gate.</p>
         <form class="status-form" id="status-form">
           <div class="row">
             <select id="status" aria-label="Status">
@@ -42,6 +42,11 @@
         <h2 id="class-h">Class</h2>
         <div id="class-body"></div>
       </div>
+      <div class="card stacked" id="feedback-card" hidden>
+        <h2>Agent feedback</h2>
+        <p class="hint">What agents reported when they couldn't fix this pack. It never changes the status.</p>
+        <ul id="feedback"></ul>
+      </div>
       <div class="card stacked">
         <h2>History</h2>
         <table id="history"><thead><tr><th>When</th><th>Status</th><th>Note</th></tr></thead><tbody></tbody></table>
@@ -61,10 +66,20 @@ function render() {
     ` · <a href="/audit/packs/${encodeURIComponent(pack.id)}">JSON</a> · <a href="/audit/packs/${encodeURIComponent(pack.id)}/brief">brief (markdown)</a> · <a href="/ui/packs">board</a>`;
   renderEvidence();
   renderClass();
+  renderFeedback();
   const rows = [...(pack.history || [])].reverse();
   document.querySelector("#history tbody").innerHTML = rows.length ? rows.map((h) =>
     `<tr><td title="${esc(h.at || "")}">${UI.ago(h.at)}</td><td>${esc(String(h.status || "").replace("_", " "))}</td><td>${esc(h.note || "")}</td></tr>`).join("")
     : `<tr><td colspan="3" class="muted">No changes yet.</td></tr>`;
+}
+
+// Agent feedback (#242), newest first.
+function renderFeedback() {
+  const fb = [...(pack.feedback || [])].reverse();
+  document.getElementById("feedback-card").hidden = !fb.length;
+  document.getElementById("feedback").innerHTML = fb.map((f) =>
+    `<li><b>${esc(String(f.category || "other").replace(/_/g, " "))}</b>${f.agent ? ` <span class="mono">${esc(f.agent)}</span>` : ""}
+      <span class="muted" title="${esc(f.at || "")}">${UI.ago(f.at)}</span><div>${esc(f.message || "")}</div></li>`).join("");
 }
 
 // Class packs (#54): a guard task's children and per-repo guards, or a child's guard task.
@@ -120,8 +135,10 @@ document.getElementById("status-form").addEventListener("submit", async (e) => {
   const btn = e.target.querySelector("button");
   btn.disabled = true;
   try {
+    const status = document.getElementById("status").value, note = document.getElementById("note").value.trim();
+    if (status === "resolved" && note.length < 20) throw new Error("Resolving here is an override: say why in the note (at least 20 characters), or resolve it through validate_patch.");
     const out = await UI.send("POST", `/audit/packs/${encodeURIComponent(pack.id)}/status`,
-      { status: document.getElementById("status").value, note: document.getElementById("note").value.trim() });
+      status === "resolved" ? { status, override_reason: note } : { status, note });
     pack.history = [...(pack.history || []), { status: out.status, note: out.status_note, at: out.status_updated_at }];
     pack.status = out.status;
     pack.evidence = (out.verification || {}).evidence || pack.evidence;

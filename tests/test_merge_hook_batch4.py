@@ -68,7 +68,7 @@ def refresh_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     monkeypatch.setattr(ap, "emit_world_model_packs", lambda **kw: [])
     state: dict[str, Any] = {"shas": shas, "diff_error": None}
 
-    def fake_diff(_p, b, a="HEAD"):
+    def fake_diff(_p, b, a="HEAD", **_kw):
         if state["diff_error"]:
             raise RuntimeError(state["diff_error"])
         return ""
@@ -182,24 +182,30 @@ def test_running_is_cleared_during_the_global_gap(monkeypatch: pytest.MonkeyPatc
         assert sched.wait_idle(timeout=6, poll_s=0.05)
 
 
-def test_a_failed_pre_sync_tip_capture_is_recorded_not_swallowed(
-        refresh_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """pack-ai-code-auditor-64d7ea236b: without the pre-sync tip the range falls back to after~1,
-    narrower than a multi-commit merge. The result has to say so instead of looking normal."""
-    import auditor.repo_resolver as rr
-    import conductor.mirrors as cm
+def test_an_unreadable_mirror_tip_is_not_audited(
+        refresh_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-64d7ea236b, #289: without the mirror's tip the start of a SHA-less range is unknown.
+    Falling back to after~1 audited a multi-commit merge only in part and still reported ok."""
+    real = merge_hook._git_rev
+    monkeypatch.setattr(merge_hook, "_git_rev",
+                        lambda path, rev="HEAD", **kw: "" if rev == "HEAD" and not kw.get("git_dir") else real(path, rev, **kw))
+    out = run_merge_refresh(MergeEvent(repo="r", before="", after=""), sync_mirror=False)
+    assert out["ok"] is False and out["audited"] is False, out
+    assert "mirror's HEAD" in out["error"]
 
-    repo = Path(_git(tmp_path / "r", "rev-parse", "--show-toplevel"))
-    calls = {"n": 0}
 
-    def resolve(_cfg: Any) -> Path:
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise OSError("mirror path unreadable")
-        return repo
-
-    monkeypatch.setattr(rr, "resolve_repo_path", resolve)
-    monkeypatch.setattr(cm, "sync_one_mirror", lambda name, **kw: SimpleNamespace(
-        ok=True, action="fast-forward", branch="dev", path=str(repo), error=""))
-    out = run_merge_refresh(MergeEvent(repo="r", before="", after=""), sync_mirror=True)
-    assert "mirror path unreadable" in out["sync"].get("pre_sync_tip_error", "")
+def test_the_scheduler_logs_an_unaudited_merge_as_not_audited(
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """#285: a refresh that audited nothing logged "findings=0" like a clean merge for a week."""
+    monkeypatch.setenv("AI_AUDIT_MERGE_DEBOUNCE_S", "0")
+    monkeypatch.setenv("AI_AUDIT_MERGE_GLOBAL_GAP_S", "0")
+    sched = MergeHookScheduler()
+    with patch("auditor.merge_hook.run_merge_refresh", return_value={
+            "ok": False, "error": "merge commit abc not found", "findings": 0, "agent_packs": []}), \
+            caplog.at_level("INFO", logger="auditor.merge_hook"):
+        sched.enqueue(MergeEvent(repo="r", before="a" * 40, after="b" * 40, force=True))
+        assert sched.wait_idle(timeout=6, poll_s=0.05)
+    text = caplog.text
+    assert "NOT AUDITED" in text and "merge commit abc not found" in text
+    assert "findings=" not in text
+    assert sched.status()["recent"][0]["ok"] is False

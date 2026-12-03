@@ -12,9 +12,13 @@ def _hash_text(value: str) -> str:
 
 
 def extract_code_units(repo_name: str, file_path: Path) -> list[CodeUnit]:
-    language = file_path.suffix.lstrip(".")
-    text = file_path.read_text(encoding="utf-8", errors="ignore")
+    return units_from_text(repo_name, file_path, file_path.read_text(encoding="utf-8", errors="ignore"))
 
+
+def units_from_text(repo_name: str, file_path: Path, text: str) -> list[CodeUnit]:
+    """extract_code_units() on *text* as the content of *file_path*, which need not exist (a file read
+    from a git object, such as the prompt gate's retention set at a pack's ``base_sha``)."""
+    language = file_path.suffix.lstrip(".")
     if file_path.suffix == ".py":
         return _extract_python_units(repo_name, file_path, text)
     return [_whole_file_unit(repo_name, file_path, text, language)]

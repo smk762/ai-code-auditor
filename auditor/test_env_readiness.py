@@ -20,6 +20,12 @@ env_failed      the venv or ``npm ci`` failed (``error``)
 no_checks       npm project with no typecheck, lint, ``*:check`` or test script
 ==============  =============================================================================
 
+Collection runs as validate_patch runs tests, with no network route out (#274, :mod:`auditor.netns`):
+``network`` is ``isolated``, ``allowed`` (listed in ``config/validate_network.yaml``) or ``not isolated``
+with the reason isolation is unavailable here. A Python project that collects only with the network is
+marked ``needs_network_to_collect``. That is the cheap half of measuring which suites need the network;
+a full offline run of each suite is not part of this check.
+
 It runs in the nightly repo-audit tail and with ``ai-audit test-env``, never in the API process:
 building envs takes minutes. ``reports/test_env_readiness.json`` is what the API serves.
 
@@ -127,14 +133,34 @@ def _collect(root: Path, python: Path, timeout_s: int) -> dict[str, Any]:
     from auditor.proc import child_env
 
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
-    try:
-        proc = subprocess.run([str(python), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
-                              cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
-    except subprocess.TimeoutExpired:
-        return {"status": "collect_errors", "error": f"collection timed out after {timeout_s}s"}
-    except OSError as exc:
-        return {"status": "env_failed", "error": str(exc)}
-    return parse_collect(proc.stdout + proc.stderr, proc.returncode)
+    from auditor import netns
+
+    # Collected as validate_patch runs tests: with no network route out (#274). ``network`` says how it ran.
+    net = netns.plan_for(root)
+    cmd = [str(python), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+
+    def collect(plan: netns.Plan) -> dict[str, Any]:
+        try:
+            proc = subprocess.run(plan.wrap(cmd), cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s,
+                                  check=False)
+        except subprocess.TimeoutExpired:
+            return {"status": "collect_errors", "error": f"collection timed out after {timeout_s}s"}
+        except OSError as exc:
+            return {"status": "env_failed", "error": str(exc)}
+        if why := netns.setup_failed(proc.returncode, proc.stderr):
+            return {"status": "env_failed", "error": f"network isolation failed: {why}"}
+        return parse_collect(proc.stdout + proc.stderr, proc.returncode)
+
+    open_net = netns.Plan(isolate=False)
+    if net.skip:  # the dev tip's own code, not a patch's: measured without isolation, and marked so
+        return {**collect(open_net), "network": f"not isolated: {net.skip}"}
+    if not net.isolate:
+        return {**collect(open_net), "network": "allowed"}
+    res = collect(net)
+    if res["status"] not in ("ready", "no_tests") and collect(open_net)["status"] == "ready":
+        # collects only with the network: every patch to it would fail or skip until that's fixed or allowed
+        res["needs_network_to_collect"] = True
+    return {**res, "network": "isolated"}
 
 
 def check_node(root: Path, cache: Path) -> dict[str, Any]:
@@ -176,7 +202,10 @@ def check_repo(name: str, repo_path: Path, *, output_dir: Path, venv_cache: Path
     with tempfile.TemporaryDirectory(prefix=f"test-env-{name}-") as tmp:
         tree = Path(tmp) / "tree"
         validate_base.export_tree(base, repo_path, tree)
-        projects = check_tree(tree, venv_cache=venv_cache, node_cache=node_cache, timeout_s=timeout_s)
+        from auditor import netns
+
+        with netns.repo_scope(name, Path(tmp)):  # a project's network allowance applies as in validate_patch
+            projects = check_tree(tree, venv_cache=venv_cache, node_cache=node_cache, timeout_s=timeout_s)
     return {"base_sha": base.sha, "base_source": base.source, "fetch_error": base.fetch_error or "",
             "projects": projects}
 
@@ -232,24 +261,48 @@ def stale_interpreter(report: dict[str, Any]) -> str:
     return f"built on Python {had}, but validate_patch runs on {want}" if want and had and had != want else ""
 
 
-def _in_api_image(out: Path, repos: list[str] | None, workers: int) -> dict[str, Any]:
+def _in_api_image(out: Path, repos: list[str] | None, workers: int,
+                  timeout_s: int = COLLECT_TIMEOUT_S) -> dict[str, Any]:
     """Run the check in the API's image, where validate_patch runs, and return the report it wrote."""
     mounted = REPO_ROOT / "reports"  # docker-compose.yml mounts ./reports at the image's output dir
     if out.resolve() != mounted.resolve():
         raise InterpreterMismatch(f"the API image writes its report to {mounted}, not {out}: run it there by hand")
-    cmd = ["docker", "compose", "run", "--rm", "--no-deps", "-T", "audit-api", "ai-audit", "test-env",
+    # A known name, so a timeout can remove the container: killing the compose client leaves it running.
+    name = f"ai-audit-test-env-{os.getpid()}-{int(time.time())}"
+    cmd = ["docker", "compose", "run", "--rm", "--no-deps", "-T", "--name", name, "audit-api", "ai-audit", "test-env",
            "--workers", str(workers)]
     for r in repos or []:
         cmd += ["--repo", r]
+    if timeout_s != COLLECT_TIMEOUT_S:  # only when set, so an image without the flag still runs the default
+        cmd += ["--timeout", str(timeout_s)]
     logger.info("test env: Python %s here, %s in the API image: running the check there", this_python(),
                 validator_python())
-    proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=CONTAINER_TIMEOUT_S,
-                          check=False)
+    try:
+        proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=CONTAINER_TIMEOUT_S,
+                              check=False)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            subprocess.run(["docker", "rm", "-f", name], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60,
+                           check=False)
+        except (OSError, subprocess.TimeoutExpired) as rm_exc:
+            logger.warning("test env: could not remove container %s: %s", name, rm_exc)
+        raise InterpreterMismatch(f"the check in the API image timed out after {CONTAINER_TIMEOUT_S}s") from exc
     report = load_report(out)
     if proc.returncode != 0 or report is None or stale_interpreter(report):
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
         raise InterpreterMismatch(f"the check in the API image failed (exit {proc.returncode}): {' | '.join(tail)}"[:600])
     return report
+
+
+def _output_dir(output_dir: str | Path | None, cfg: Any = None) -> Path:
+    """Where the report goes: the argument, ``AI_AUDIT_OUTPUT_DIR``, the ecosystem config's, or ``reports``."""
+    if output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR"):
+        return Path(output_dir or os.environ["AI_AUDIT_OUTPUT_DIR"])
+    if cfg is None:
+        from auditor.config import load_ecosystem_config
+
+        cfg = load_ecosystem_config()
+    return Path(cfg.output_dir or "reports")
 
 
 def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None, workers: int = 3,
@@ -258,10 +311,10 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
     interpreter other than the validator's, run in the API image instead, or refuse (#136)."""
     want = validator_python()
     if want and want != this_python():
-        out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+        out = _output_dir(output_dir)
         if write and shutil.which("docker") and os.getenv("AI_AUDIT_TEST_ENV_IN_IMAGE", "1").strip().lower() not in (
                 "0", "false", "no", "off"):
-            return _in_api_image(out, repos, workers)
+            return _in_api_image(out, repos, workers, timeout_s)
         raise InterpreterMismatch(f"Python {this_python()} here, but validate_patch runs on {want}: the report would "
                                   "describe the wrong interpreter. Run it in the API image "
                                   "(docker compose run --rm --no-deps audit-api ai-audit test-env)")
@@ -269,7 +322,7 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
     from auditor.repo_resolver import resolve_repo_path
 
     cfg = load_ecosystem_config()
-    out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or cfg.output_dir or "reports")
+    out = _output_dir(output_dir, cfg)
     venv_cache = Path(os.getenv("AI_AUDIT_VALIDATE_VENV_DIR") or out / "_validate_venvs")
     node_cache = Path(os.getenv("AI_AUDIT_VALIDATE_NODE_DIR") or out / "_validate_node")
     wanted = [r for r in cfg.repos if r.enabled and (not repos or r.name in repos)]
@@ -278,7 +331,7 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
         try:
             return r.name, check_repo(r.name, resolve_repo_path(r), output_dir=out, venv_cache=venv_cache,
                                       node_cache=node_cache, timeout_s=timeout_s)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — one repo's failure is its row's error, not the run's
             logger.warning("test env check failed for %s: %s", r.name, exc)
             return r.name, {"error": str(exc)[:600], "projects": []}
 
@@ -312,8 +365,9 @@ def load_report(output_dir: str | Path) -> dict[str, Any] | None:
         report = json.loads((Path(output_dir) / REPORT_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if isinstance(report, dict):
-        report["stale_interpreter"] = stale_interpreter(report)
+    if not isinstance(report, dict):  # a list or scalar is no usable report
+        return None
+    report["stale_interpreter"] = stale_interpreter(report)
     return report
 
 
@@ -330,6 +384,6 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
     except InterpreterMismatch as exc:
         logger.warning("test env check skipped: %s", exc)
         return {"skipped": str(exc)[:300]}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller
         logger.warning("test env check failed: %s", exc)
         return {"error": str(exc)[:300]}

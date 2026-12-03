@@ -51,15 +51,21 @@ _CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
 
 def scan_source_paths() -> set[Path]:
-    """Every checkout the scans read: ``config/repo_mirrors.yaml`` and ``config/ecosystem.yaml``,
-    resolved, so an alias symlink names the same mirror. Scans, validation and the API only read
-    these (CLAUDE.md); repair work happens in a throwaway clone (``conductor.draft_pr``)."""
+    """Every checkout the scans read: ``config/repo_mirrors.yaml`` and ``config/ecosystem.yaml``, and the active
+    profile's copies of both (``auditor/profile.py``), resolved, so an alias symlink names the same mirror. Scans,
+    validation and the API only read these (CLAUDE.md); repair work happens in a throwaway clone
+    (``conductor.draft_pr``)."""
     import yaml
 
+    from auditor.profile import config_path
+
     out: set[Path] = set()
-    for name, key in (("repo_mirrors.yaml", "mirrors"), ("ecosystem.yaml", "repos")):
+    files = {(_CONFIG_DIR / name, key) for name, key in (("repo_mirrors.yaml", "mirrors"), ("ecosystem.yaml", "repos"))}
+    files |= {(config_path(name, _CONFIG_DIR / name), key)
+              for name, key in (("repo_mirrors.yaml", "mirrors"), ("ecosystem.yaml", "repos"))}
+    for path, key in sorted(files):
         try:
-            data = yaml.safe_load((_CONFIG_DIR / name).read_text(encoding="utf-8")) or {}
+            data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             continue
         for item in data.get(key) or []:
@@ -810,7 +816,7 @@ def rollback_repair_branch(
     """
     try:
         _best_effort_checkout(repo_path, original_branch)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — rollback is advisory and never raises
         log.warning("rollback: could not restore %r: %s", original_branch, exc)
         return
 
@@ -818,7 +824,7 @@ def rollback_repair_branch(
         try:
             _git(["branch", "-D", repair_branch], repo_path, check=False)
             log.info("rollback: deleted repair branch %r", repair_branch)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — rollback is advisory and never raises
             log.warning("rollback: could not delete %r: %s", repair_branch, exc)
 
 
@@ -877,5 +883,5 @@ def _best_effort_checkout(repo_path: Path, branch: str) -> None:
         return
     try:
         _git(["checkout", branch], repo_path, check=False)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — a best-effort checkout never raises
         log.debug("_best_effort_checkout %r failed: %s", branch, exc)

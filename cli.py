@@ -8,20 +8,30 @@ from pathlib import Path
 import sys
 import yaml
 
-from auditor.auth import enforce_role
-from auditor.config import load_ecosystem_config
-from auditor.runtime import require_auth
-from copilot.copilot_engine import CopilotEngine
-from ecosystem.graph_builder import GraphBuilder
-from pipelines.ecosystem_audit import run as run_ecosystem_audit
-from pipelines.nightly_repo_audit import run as run_repo_audit
-from qa.benchmark import run_benchmark
-from semantic.embedding_index import EmbeddingIndex
-from semantic.semantic_search import SemanticSearch
+# First, before anything imports auditor.config or auditor.settings: `--profile` sets AI_AUDIT_PROFILE_DIR, which
+# env_loader applies before the findings DB engine binds (auditor/profile.py).
+from auditor.profile import select_from_argv
+
+select_from_argv(sys.argv[1:])
+
+from auditor.auth import enforce_role  # noqa: E402
+from auditor.config import load_ecosystem_config  # noqa: E402
+from auditor.runtime import require_auth  # noqa: E402
+from copilot.copilot_engine import CopilotEngine  # noqa: E402
+from ecosystem.graph_builder import GraphBuilder  # noqa: E402
+from pipelines.ecosystem_audit import run as run_ecosystem_audit  # noqa: E402
+from pipelines.nightly_repo_audit import run as run_repo_audit  # noqa: E402
+from qa.benchmark import run_benchmark  # noqa: E402
+from semantic.embedding_index import EmbeddingIndex  # noqa: E402
+from semantic.semantic_search import SemanticSearch  # noqa: E402
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI Code Auditor CLI")
+    parser.add_argument("--profile", default="", metavar="NAME|DIR",
+                        help="Audit profile: a repo set run apart from the default one, with its own config, state, DB "
+                             "and spend cap (a name under ~/.config/ai-code-auditor/profiles/, or a directory). "
+                             "Goes before the command; AI_AUDIT_PROFILE_DIR does the same")
     sub = parser.add_subparsers(dest="command", required=True)
 
     repo = sub.add_parser("repo-run", help="Run nightly repo audit pipeline")
@@ -39,6 +49,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --batch: print how many units would be reviewed and the estimated cost, then exit",
     )
+    repo.add_argument("--sync-mirrors", action="store_true",
+                      help="Sync the repo set's mirrors to dev first (rest-run does it for the default profile's)")
+
+    prof = sub.add_parser("profile", help="Audit profiles: show the active one, or check a timer's start time")
+    prof_sub = prof.add_subparsers(dest="profile_command", required=True)
+    prof_sub.add_parser("show", help="Validate the active profile (--profile) and print its repos, state dir, cap and "
+                                     "autonomy")
+    psched = prof_sub.add_parser("schedule", help="Check a daily start time (HH:MM, the timer host's local time) "
+                                                  "against the rest window, the other overnight timers and GPU "
+                                                  "lease windows; exit 1 on a conflict")
+    psched.add_argument("--at", required=True, metavar="HH:MM")
 
     budget = sub.add_parser("budget", help="Show this budget month's Claude API spend by lane and model")
     budget.add_argument("--json", action="store_true", help="Machine-readable output")
@@ -89,7 +110,9 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Append an external/paid-agent briefing section to the answer",
     )
-    ask.add_argument("--notes-path", default="memory/context_notes.md", help="Path to persistent context notes")
+    ask.add_argument("--notes-path", default="",
+                     help="Path to persistent context notes (default: AI_AUDIT_CONTEXT_NOTES_PATH, else "
+                          "memory/context_notes.md)")
     ask.add_argument("--auth-code", default="", help="Auth code when auth mode is enabled")
     ask.add_argument("--auth-token", default="", help="JWT token with analyst role")
 
@@ -156,6 +179,9 @@ def _build_parser() -> argparse.ArgumentParser:
     repair_cmd.add_argument("--override-autonomy", default="", metavar="REASON",
                             help="Push even where trust-gated autonomy (#61) keeps the pack's scope at `report`; "
                                  "the reason is logged")
+    repair_cmd.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
+                            help="Who is making the fix, for the autonomy gate (#61), e.g. antigravity:gemini-3.1-pro "
+                                 "(default $AI_AUDIT_AGENT; none answers for the never-promoted `unknown` scope)")
     repair_cmd.add_argument("--base-branch", default="", help="Base branch for the repair branch (default: repo default)")
     repair_cmd.add_argument("--remote", default="origin", help="Remote name for push (default: origin)")
     repair_cmd.add_argument("--author-name", default="ai-code-auditor", help="Git commit author name")
@@ -221,6 +247,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Set lifecycle status on --id PACK_ID",
     )
     packs.add_argument("--note", default="", help="Optional note with --set-status")
+    packs.add_argument("--override-reason", default="",
+                       help="With --set-status resolved: why it resolves without validate_patch (>= 20 chars; counted)")
     packs.add_argument(
         "--dedupe",
         action="store_true",
@@ -251,7 +279,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     merge = sub.add_parser(
         "merge-refresh",
-        help="Lightweight merge-to-dev refresh: sync mirror → diff packs → RAG (debounced via API, or --now)",
+        help="Lightweight merge-to-dev refresh: fetch the merge (never into the mirror) → diff packs → RAG (debounced via API, or --now)",
     )
     merge.add_argument("--repo", required=True, help="Repo name from ecosystem / mirrors config")
     merge.add_argument("--before", default="", help="Pre-merge SHA (optional)")
@@ -267,7 +295,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="POST /audit/merge on the local API (honours debounce + global gap)",
     )
     merge.add_argument("--api-base", default="", help="Audit API base (default AI_AUDIT_PUBLIC_BASE_URL)")
-    merge.add_argument("--no-sync", action="store_true", help="Skip mirror fetch (local path only)")
+    merge.add_argument("--no-sync", action="store_true", help="Skip fetching dev (the merge range must already be in the mirror)")
     merge.add_argument("--no-rag", action="store_true", help="Skip pack RAG ingest")
     merge.add_argument("--json", action="store_true")
 
@@ -323,6 +351,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "autonomy",
         help="Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step",
     )
+    aut.add_argument("action", nargs="?", choices=["suspend", "resume", "suspensions"],
+                     help="Kill switch (#273): suspend a scope, resume one on green gates, or list active ones")
+    aut.add_argument("--scope", default="*/*/*", help="suspend: repo/class/agent, * for any (default: everything)")
+    aut.add_argument("--id", default="", help="resume: the suspension id (sus-…)")
+    aut.add_argument("--reason", default="", help="suspend/resume: why (20+ characters)")
     aut.add_argument("--repo", default="", help="Only this repo")
     aut.add_argument("--refresh", action="store_true",
                      help="Move each scope one step on the current trust metrics (the nightly run does this)")
@@ -339,10 +372,55 @@ def _build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--timeout", type=int, default=300, help="validate_patch timeout per pack, seconds")
     rv.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    pg = sub.add_parser("prompt-gate", help="Prompt promotion gate (#224): decide a model_eval --compare run "
+                        "again, waiving MEDIUM+ losses a reviewer accepts")
+    pg.add_argument("eval_dir", help="reports/model_eval/<run> written by scripts/model_eval.py --compare")
+    pg.add_argument("--waive", action="append", default=[], metavar="UNIT::ISSUE=WHY",
+                    help="accept losing this issue, with why (at least 20 characters); repeatable")
+
+    hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
+                                               "and what it did")
+    hc_sub = hc.add_subparsers(dest="hc_command", required=True)
+    hca = hc_sub.add_parser("add", help="Record a change to a prompt, guard, seed, evidence rule or autonomy setting")
+    hca.add_argument("--component", required=True,
+                     choices=["scan_prompt", "class_prompt", "guard", "guard_seed", "evidence_bar", "autonomy", "other"])
+    hca.add_argument("--change", required=True, help="What changed: a commit, config key or prompt version")
+    hca.add_argument("--why", required=True, help="Why (at least 20 characters)")
+    hca.add_argument("--metric", required=True, help="A gate id from `ai-audit eval trust`, or manual:<name>")
+    hca.add_argument("--expect", choices=["better", "hold"], default="better",
+                     help="better: the metric moves its good way; hold: it doesn't get worse")
+    hca.add_argument("--problem", default="", help="Tag shared by changes aimed at the same recurring problem")
+    hca.add_argument("--judge-days", type=int, default=None, help="Judge no sooner than this many days (default: 3 for a counted or point gate, 14 for a rolling one)")
+    hca.add_argument("--better", choices=["up", "down"], default="", help="Manual metric: which way is good")
+    hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now")
+    hca.add_argument("--n", type=int, default=None, help="Manual metric: sample behind --before")
+    hca.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
+    hco = hc_sub.add_parser("observe", help="Record the metric's value now (a gate metric is read from the gate)")
+    hco.add_argument("id", help="The change id (hc-…)")
+    hco.add_argument("--value", type=float, default=None, help="Manual metric: its value now")
+    hco.add_argument("--n", type=int, default=None, help="Manual metric: sample behind --value")
+    hco.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
+    hcl = hc_sub.add_parser("list", help="Every change with its latest verdict")
+    hcl.add_argument("--json", action="store_true", help="Print the report as JSON")
+
+    at = sub.add_parser("agent-token", help="Per-agent API tokens (#270): add, revoke, list (the file keeps hashes only)")
+    at_sub = at.add_subparsers(dest="at_command", required=True)
+    ata = at_sub.add_parser("add", help="Make a token for one agent; it is printed once and never stored")
+    ata.add_argument("--agent", required=True, help="<tool>[:<model>], e.g. claude-code:claude-opus-5.5")
+    ata.add_argument("--scope", choices=["read", "work", "admin"], default="work",
+                     help="work: claim, status, feedback, validate_patch; admin: decisions and overrides too")
+    ata.add_argument("--expires-days", type=int, default=None, help="Refuse the token after this many days")
+    ata.add_argument("--note", default="", help="Why it exists")
+    atr = at_sub.add_parser("revoke", help="Refuse a token from the next request on")
+    atr.add_argument("--agent", default="", help="Revoke every live token of this agent")
+    atr.add_argument("--sha", default="", help="Revoke the token whose sha256 starts with this (from list)")
+    at_sub.add_parser("list", help="Every token: agent, scope, dates and a hash prefix")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
     tenv.add_argument("--workers", type=int, default=3, help="Repos checked in parallel")
+    tenv.add_argument("--timeout", type=int, default=None, help="Seconds each project's test collection may take")
     tenv.add_argument("--json", action="store_true", help="Print the full report as JSON")
     tenv.add_argument("--cached", action="store_true", help="Show the last report instead of re-checking")
 
@@ -350,6 +428,27 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
     st.add_argument("--json", action="store_true", help="Print the full report as JSON")
     st.add_argument("--cached", action="store_true", help="Show the last report instead of re-scanning")
+
+    rd = sub.add_parser("readiness", help="Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, "
+                        "Documented, Guarded, beside its waived and unverified rates (report-only, no LLM)")
+    rd.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
+    rd.add_argument("--json", action="store_true", help="Print the full report as JSON")
+    rd.add_argument("--cached", action="store_true", help="Show the last report instead of re-checking")
+
+    pr_ = sub.add_parser("prose-rules", help="Rules in each repo's AGENTS.md/CLAUDE.md and the check that enforces each, "
+                         "from its mirror's dev (#59): enforced, unenforced, judgment, no check (report-only; "
+                         "model pass opt-in)")
+    pr_.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
+    pr_.add_argument("--llm", action="store_true", help="Ask a model about the rules no check matched (paid; prose_rules lane)")
+    pr_.add_argument("--dry-run", action="store_true", help="Price the model pass and exit: no call, nothing written")
+    pr_.add_argument("--model", default=None, help="Model for --llm (default claude-haiku-5-5)")
+    pr_.add_argument("--json", action="store_true", help="Print the full report as JSON")
+    pr_.add_argument("--cached", action="store_true", help="Show the last report instead of re-reading the docs")
+
+    gh = sub.add_parser("guard-check", help="Write-time guard rules on one file (the Claude Code PostToolUse hook; "
+                        "advice, never evidence)")
+    gh.add_argument("--file", default="", help="Check this file and print its hits (default: read the hook's JSON on stdin)")
+    gh.add_argument("--summary", action="store_true", help="Show the write-time metric from the hook history instead")
 
     ev = sub.add_parser("eval", help="Reliability evals (#63)")
     ev_sub = ev.add_subparsers(dest="eval_command", required=True)
@@ -375,6 +474,9 @@ def _build_parser() -> argparse.ArgumentParser:
     evc.add_argument("--limit", type=int, default=0, help="With --review: stop after this many findings")
     evc.add_argument("--council", action="store_true",
                      help="Three models check each held-out label against the pack's code (Batch API, classes lane)")
+    evc.add_argument("--outside", action="store_true",
+                     help="With --council: outside models (AI_AUDIT_OUTSIDE_MODELS) answer too, on public repos only, "
+                          "as a control with no vote")
 
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
@@ -384,6 +486,8 @@ def _build_parser() -> argparse.ArgumentParser:
     prs_.add_argument("--trailers", action="store_true", help="Print the commit trailer block instead of the table")
     prs_.add_argument("--evidence", default="", help="With --trailers: evidence kind from validate_patch")
     prs_.add_argument("--waiver", default="", help="With --trailers: the evidence waiver reason")
+    prs_.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
+                      help="With --trailers: who made the fix, as an Agent: trailer (default $AI_AUDIT_AGENT)")
 
     tr = sub.add_parser(
         "trust",
@@ -408,6 +512,9 @@ def _build_parser() -> argparse.ArgumentParser:
     wke.add_argument("--denylist", default="", help="Private deny-list file (default: $AI_AUDIT_OPSEC_DENYLIST or "
                      "~/.config/ai-code-auditor/opsec-denylist.txt); the export won't run without one")
     wke.add_argument("--json", action="store_true", help="Print the export report as JSON")
+    wkm = wk_sub.add_parser("topology", help="Gated public topology (JSON) for dragonhound.dev/topology/ (public repos only; no API spend)")
+    wkm.add_argument("--out", default="", help="JSON file (default: <output_dir>/topology_public.json)")
+    wkm.add_argument("--denylist", default="", help="Private deny-list file (as for export)")
     wkp = wk_sub.add_parser("publish", help="Commit the exported bundle to the private docs repo (bot identity)")
     wkp.add_argument("--bundle", default="", help="Bundle directory (default: <output_dir>/wiki_public)")
     wkp.add_argument("--repo", default="smk762/argus-docs", help="Docs repo (owner/name or a git URL)")
@@ -459,6 +566,7 @@ def _run_search(args) -> None:
 
 def _run_wiki(args) -> None:
     import json as _json
+    from collections import Counter
 
     from auditor.config import load_ecosystem_config
     from auditor.spend_ledger import get_ledger
@@ -525,6 +633,16 @@ def _run_wiki(args) -> None:
         print("docs.lock.json for dragonhound-site:")
         print(_json.dumps(res["pin"], indent=2))
         return
+    if args.wiki_command == "topology":
+        from pathlib import Path as _P
+
+        from auditor.topology_public import export as export_map
+
+        dest = _P(args.out or _P(out) / "topology_public.json")
+        data = export_map(dest, denylist_path=args.denylist or None)
+        kinds = Counter(n["kind"] for n in data["nodes"])
+        print(f"topology: {dest} ({kinds['repo']} repos, {kinds['service']} services, {len(data['edges'])} edges)")
+        return
     if args.wiki_command == "export":
         from wiki.public import export
 
@@ -549,7 +667,7 @@ def _run_wiki(args) -> None:
         except (OSError, ValueError):
             idx = {"repos": {}}
         led = get_ledger()
-        payload = {**idx, "wiki_spent_usd": round(led.spent("wiki"), 2), "wiki_cap_usd": led.caps().get("wiki"),
+        payload = {**idx, "wiki_spent_usd": round(led.spent("wiki", profile=led.scope()), 2), "wiki_cap_usd": led.caps().get("wiki"),
                    "wiki_left_usd": round(led.remaining("wiki"), 2)}
         if args.json:
             print(_json.dumps(payload, indent=2))
@@ -610,9 +728,20 @@ def _run_eval_classes(args) -> None:
     if args.council:
         from auditor import finding_class_council as council
 
-        first = fc.load_gold(reviewed=False)
+        first = review.load_gold(reviewed=False)
+        clients, scope = [], None
+        if args.outside and not args.dry_run:
+            from auditor import outside_models as om
+
+            models = om.configured_models()
+            if not models:
+                raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS, GEMINI_API_KEY)")
+            scope = om.PublicScope()
+            cache = Path(_output_dir_default()) / "_classes"
+            clients = [om.OutsideClient(m, cache, lane=council.LANE) for m in models]
         out = council.run(first, _output_dir_default(), Path(_output_dir_default()) / "agent_packs",
-                          mode="sync" if args.sync else "batch", dry_run=args.dry_run)
+                          mode="sync" if args.sync else "batch", dry_run=args.dry_run,
+                          outside=clients, scope=scope)
         if args.dry_run:
             print(f"council: {out['n']} findings, {out['requests']} requests, estimated ${out['est_usd']:.4f}")
             return
@@ -620,10 +749,16 @@ def _run_eval_classes(args) -> None:
         print(f"council on {out['n']} held-out labels: confirmed {oc.get('confirmed', 0)}, relabelled "
               f"{oc.get('relabelled', 0)}, contested {oc.get('contested', 0)}, split {oc.get('split', 0)} "
               f"(fidelity {out['fidelity']:.0%}); spent ${out['cost_usd']:.4f}, {out['failed_requests']} failed")
+        for model, o in out["outside"].items():
+            agree = "n/a" if o["agreement"] is None else f"{o['agreement']:.0%}"
+            skipped = ", ".join(f"{n} {why}" for why, n in o["skipped"].items()) or "none"
+            print(f"outside {model}: agrees with the council on {agree} of {o['settled']} settled "
+                  f"({o['eligible']} eligible; skipped {skipped}; {o['sent']} sent, {o['cached']} cached, "
+                  f"{o['failed_requests']} failed)")
         print(f"details: {fc.eval_dir() / council.SUMMARY_NAME}")
         return
     if args.review or args.adjudicate:
-        first = fc.load_gold(reviewed=False)
+        first = review.load_gold(reviewed=False)
         if not first:
             raise SystemExit(f"No gold set under {fc.eval_dir()} (finding_classes_*.jsonl).")
         try:
@@ -633,7 +768,7 @@ def _run_eval_classes(args) -> None:
         print(f"\nsaved to {review.review_path()}" + (f" ({n} this session)" if n is not None else ""))
         _print_agreement(review.agreement(first, review.load_reviews()))
         return
-    rows = fc.load_gold()
+    rows = review.load_gold()
     if not rows:
         raise SystemExit(f"No gold set under {fc.eval_dir()} (finding_classes_*.jsonl).")
     reports = {"rules": fc.evaluate(rows)}
@@ -641,7 +776,7 @@ def _run_eval_classes(args) -> None:
     for model in [m.strip() for m in args.llm.split(",") if m.strip()]:
         from auditor import finding_class_llm as llm
 
-        system = llm.frozen_system(_output_dir_default(), fc.load_gold(reviewed=False))
+        system = llm.frozen_system(_output_dir_default(), review.load_gold(reviewed=False))
         out = llm.classify_rows(rows, model, _output_dir_default(), system=system,
                                 mode="sync" if args.sync else "batch", dry_run=args.dry_run)
         priced.append(out)
@@ -666,7 +801,7 @@ def _run_eval_classes(args) -> None:
         for s, d in rep["sets"].items():
             prec = "—" if d["precision"] is None else f"{d['precision']:.1%}"
             print(f"{name:<22} {s:<5} {d['n']:>4} {prec:>9} {d['coverage']:>8.1%}")
-    ag = review.agreement(fc.load_gold(reviewed=False), review.load_reviews())
+    ag = review.agreement(review.load_gold(reviewed=False), review.load_reviews())
     if ag["n"]:
         print()
         _print_agreement(ag)
@@ -721,8 +856,13 @@ def _run_eval_trust(args) -> None:
         need = f"{g['op']} {g['threshold']:.0%}" if g["threshold"] <= 1 else f"{g['op']} {g['threshold']}"
         extra = f"n={g['n']}" + (f" (needs {g['min_n']})" if g["status"] == "insufficient" else "")
         tag = "info" if g.get("informational") else mark[g["status"]]
-        print(f"{tag:>4}  {g['id']:<28} {val:>6} {need:<7} {extra:<18} #{g['issue']} {g['note']}")
+        iv = g.get("interval")
+        bounds = f"[{iv[0]:.0%}-{iv[1]:.0%}]" if iv and g["threshold"] <= 1 else ""
+        print(f"{tag:>4}  {g['id']:<28} {val:>6} {bounds:<11} {need:<7} {extra:<18} #{g['issue']} {g['note']}")
+        if g.get("bound_note"):
+            print(f"{'':>6}{'':<28} {g['bound_note']}")
     s, ex = rep["summary"], rep["exit"]
+    print("\n[lo-hi]: exact bounds on the true rate, each one-sided at 95% (#271); gates still pass on the value")
     print(f"\n{s['pass']} pass · {s['fail']} fail · {s['insufficient']} need data · {s['pending']} not built"
           + (f" · {s['informational']} informational (not in the exit criteria)" if s.get("informational") else ""))
     print(f"exit: gates green two weeks running: {ex['gates_two_weeks']['met']} · "
@@ -734,7 +874,8 @@ def _run_test_env(args) -> None:
     from auditor import test_env_readiness as ter
 
     out = _output_dir_default()
-    rep = ter.load_report(out) if args.cached else ter.run(out, repos=args.repo or None, workers=args.workers)
+    kw = {"timeout_s": args.timeout} if args.timeout else {}
+    rep = ter.load_report(out) if args.cached else ter.run(out, repos=args.repo or None, workers=args.workers, **kw)
     if rep is None:
         raise SystemExit("No test-env report yet; run `ai-audit test-env` first.")
     if args.json:
@@ -749,6 +890,110 @@ def _run_test_env(args) -> None:
                       or (f"{p['tests']} tests" if "tests" in p else ", ".join(p.get("checks") or [])))
             print(f"{name:22} {p['kind']:6} {p['project']:28} {p['status']:14} {detail[:110]}")
     print(f"\n{rep['summary']['by_status']}")
+
+
+def _run_readiness(args) -> None:
+    from auditor import repo_readiness as rr
+
+    out = _output_dir_default()
+    try:
+        rep = rr.load_report(out) if args.cached else rr.run(out, repos=args.repo or None)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if rep is None:
+        raise SystemExit("No readiness report yet; run `ai-audit readiness` first.")
+    if args.json:
+        print(json.dumps(rep, indent=2, default=str))
+        return
+
+    def rate(v: float | None, n: int) -> str:
+        return f"{'-' if v is None else f'{v:.0%}'} of {n}"
+
+    for name, r in rep["repos"].items():
+        if args.repo and name not in args.repo:
+            continue
+        lv = f"{r['level']} {r['name']}" if r["level"] is not None else f"unknown (at least {r.get('at_least') or 0})"
+        o = r.get("outcomes") or {}
+        print(f"{name:22} {lv:24} waived {rate(o.get('waived_rate'), o.get('waived_n', 0)):12} "
+              f"unverified {rate(o.get('unverified_rate'), o.get('unverified_n', 0))}")
+        if r.get("reason"):
+            print(f"    why unknown: {r['reason'][:160]}")
+        for c in r.get("next_level") or []:
+            print(f"    next level needs {c['id']}: {c['status']} - {c['detail'][:110]}")
+    print(f"\nlevel vs. outcomes (rates under {rep['comparison']['min_sample']} judged packs are too few to read):")
+    for g in rep["comparison"]["by_level"]:
+        print(f"  {g['level']:>7} {g['name']:10} {len(g['repos']):3} repos  waived {rate(g['waived_rate'], g['waived_n']):12} "
+              f"unverified {rate(g['unverified_rate'], g['unverified_n'])}")
+    print("Report-only: no gate or autonomy decision reads it (#164).")
+
+
+def _run_prose_rules(args) -> None:
+    from auditor import prose_rules as pr
+
+    out = _output_dir_default()
+    if args.cached and (args.llm or args.dry_run):
+        raise SystemExit("--cached shows the last report; it can't be combined with --llm or --dry-run.")
+    try:
+        rep = pr.load_report(out) if args.cached else pr.run(
+            out, repos=args.repo or None, llm=args.llm, dry_run=args.dry_run, model=args.model or pr.DEFAULT_MODEL)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if rep is None:
+        raise SystemExit("No prose-rules report yet; run `ai-audit prose-rules` first.")
+    price = (rep.get("model_pass") or {}).get("price") or {}
+    if args.dry_run:
+        print(f"model pass: {price.get('requests', 0)} requests, {price.get('rules', 0)} rules with no check, "
+              f"~{price.get('input_tokens', 0):,} input + ~{price.get('output_tokens', 0):,} output tokens "
+              f"({price.get('estimate', '')})")
+        for model, usd in (price.get("usd") or {}).items():
+            print(f"  {model:20} ${usd['standard']:.4f} standard   ${usd['batch']:.4f} batch")
+        print("Dry run: no model was called and nothing was written.")
+        return
+    if args.json:
+        print(json.dumps(rep, indent=2, default=str))
+        return
+    cols = pr.STATUSES
+    print(f"{'repo':22} " + " ".join(f"{c[:9]:>9}" for c in cols))
+    for name, r in rep["repos"].items():
+        if args.repo and name not in args.repo:
+            continue
+        if r.get("status") == pr.UNKNOWN:
+            print(f"{name:22} unknown: {r.get('reason', '')[:120]}")
+            continue
+        counts = r.get("counts") or {}
+        print(f"{name:22} " + " ".join(f"{counts.get(c, 0):>9}" for c in cols)
+              + (f"   ({r['reason']})" if r.get("reason") else ""))
+    by = rep["summary"]["by_status"]
+    print(f"\n{rep['summary']['rules']} rules: " + ", ".join(f"{by[c]} {c}" for c in cols if by.get(c))
+          + f"; {rep['summary'].get(pr.STALE, 0)} cite a check that isn't on dev")
+    mp = rep.get("model_pass") or {}
+    if mp.get("ran"):
+        print(f"model pass ({mp.get('model')}): {mp.get('requests', 0)} calls, {mp.get('cached', 0)} cached, "
+              f"{mp.get('accepted', 0)} rules matched, ${mp.get('cost_usd', 0):.4f}"
+              + (f"; errors: {mp['errors'][:2]}" if mp.get("errors") else ""))
+    elif price.get("rules"):
+        print(f"{price['rules']} rules have no check; `--llm` asks a model about them "
+              f"(`--dry-run` prices it: ~${(price.get('usd') or {}).get(pr.DEFAULT_MODEL, {}).get('standard', 0):.4f} "
+              f"on {pr.DEFAULT_MODEL}).")
+    print(f"Report-only, at {out}/{pr.REPORT_NAME}: no gate, autonomy or pack reads it (#59).")
+
+
+def _run_guard_check(args) -> None:
+    from auditor import guard_hook
+
+    if args.summary:
+        m = guard_hook.write_time_metric(guard_hook.output_dir())
+        rate = f"{m['rate']:.0%}" if m["rate"] is not None else "n/a"
+        print(f"write-time guard hits, last {m['window_days']} days: {m['handled']}/{m['n']} handled by the next check ({rate})")
+        for rule, c in sorted(m["by_rule"].items()):
+            print(f"  {rule:32} {c['handled']}/{c['shown']}")
+        return
+    if args.file:
+        hits, row = guard_hook.check(args.file, os.getcwd(), record=False)
+        print(guard_hook.render(hits, row.get("file", args.file)) if hits else
+              f"no guard-rule hits on changed lines ({row.get('status', 'not checked: not a .py file')})")
+        raise SystemExit(2 if hits else 0)
+    raise SystemExit(guard_hook.main())
 
 
 def _run_structure(args) -> None:
@@ -838,6 +1083,75 @@ def _run_revalidate(args: argparse.Namespace) -> None:
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
+
+
+def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
+    from auditor import suspension, trust_eval
+
+    try:
+        if args.action == "suspend":
+            parts = (args.scope.split("/") + ["*", "*", "*"])[:3]
+            row = suspension.suspend(reason=args.reason, repo=parts[0], finding_class=parts[1], agent=parts[2],
+                                     output_dir=out)
+            print(f"{row['id']}: suspended {row['repo']}/{row['finding_class']}/{row['agent']}")
+            return
+        if args.action == "resume":
+            # A fresh evaluation, not the last nightly one: resuming rests on the gates as they are now.
+            row = suspension.resume(args.id, reason=args.reason, gates_report=trust_eval.evaluate(out, record=False),
+                                    output_dir=out)
+            print(f"{row['suspension']}: resumed")
+            return
+    except (ValueError, suspension.ResumeRefused) as exc:
+        raise SystemExit(f"autonomy {args.action}: {exc}") from exc
+    for s in suspension.active(out):
+        print(f"{s['id']}  {s['repo']}/{s['finding_class']}/{s['agent']}  since {s['at']}  by {s['by']}: {s['reason']}")
+
+
+def _run_agent_token(args: argparse.Namespace) -> None:
+    from auditor import agent_tokens
+
+    try:
+        if args.at_command == "add":
+            token = agent_tokens.add(args.agent, args.scope, expires_days=args.expires_days, note=args.note)
+            print(token)
+            print(f"token for {args.agent} ({args.scope}) saved as a hash in {agent_tokens.path()}; this is the "
+                  "only time it is shown", file=sys.stderr)
+            return
+        if args.at_command == "revoke":
+            n = agent_tokens.revoke(agent=args.agent, sha_prefix=args.sha)
+            print(f"revoked {n} token(s)")
+            return
+    except ValueError as exc:
+        raise SystemExit(f"agent-token: {exc}") from exc
+    for row in agent_tokens.listing():
+        print("  ".join(f"{k}={v}" for k, v in row.items()))
+
+
+def _run_harness_change(args: argparse.Namespace) -> None:
+    from auditor import harness_changes as hc
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    try:
+        if args.hc_command == "add":
+            row = hc.add(out, component=args.component, change=args.change, rationale=args.why, metric=args.metric,
+                         expect=args.expect, problem=args.problem, judge_days=args.judge_days, better=args.better,
+                         before={"value": args.before, "n": args.n, "min_n": args.min_n})
+            print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}")
+            return
+        if args.hc_command == "observe":
+            manual = args.value is not None
+            row = hc.observe(out, args.id, after={"value": args.value, "n": args.n, "min_n": args.min_n} if manual else None)
+            print(f"{args.id}: {row['verdict']} ({row['after']})")
+            return
+    except hc.HarnessChangeError as exc:
+        raise SystemExit(f"harness-change: {exc}") from exc
+    rep = hc.report(out)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return
+    print(", ".join(f"{n} {k}" for k, n in rep["counts"].items()))
+    for c in rep["changes"]:
+        print(f"  {c['state']:12s} {c['id']}  {c['component']:12s} {c['metric']}  {c['change'][:80]}")
 
 
 def _run_pack_savings(*, as_json: bool, cached: bool, history: bool) -> None:
@@ -1065,6 +1379,7 @@ def _run_repair(
     audit_api_base: str = "",
     rag_chat_api_key: str = "",
     override_autonomy: str = "",
+    agent: str = "",
 ) -> None:
     """Forward a repair request to the rag-chat repair API and stream SSE output.
 
@@ -1113,15 +1428,24 @@ def _run_repair(
             "Read-only runs (--mode review / suggest without --apply) need no key."
         )
 
-    if push and pack_id:
-        # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR.
+    pk: dict = {}
+    if pack_id:
         from auditor.agent_pack import load_pack
-        from auditor.autonomy import decide
 
         pk = load_pack(cfg.output_dir, pack_id) or {}
+        pack_repo = str((pk.get("repo") or {}).get("name") or "")
+        if repo_name and pack_repo and repo_name != pack_repo:
+            # the autonomy gate and the repair run must judge the pack's own repo
+            raise SystemExit(f"--repo {repo_name} does not match {pack_id}'s repo ({pack_repo}).")
+        repo_name = repo_name or pack_repo
+
+    if push and pack_id:
+        # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR.
+        from auditor.autonomy import decide
+
         cls = ((pk.get("governance") or {}).get("finding_class") or {})
-        gate = decide(repo_name or str((pk.get("repo") or {}).get("name") or ""),
-                      str(cls.get("id") or "") if isinstance(cls, dict) else "",
+        gate = decide(repo_name,
+                      str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
                       paths=[str((pk.get("location") or {}).get("file_path") or "")],
                       title=str((pk.get("narrative") or {}).get("title") or ""), output_dir=cfg.output_dir)
         if not gate.may_open_pr:
@@ -1177,7 +1501,9 @@ def _run_repair(
             json=payload,
             headers=headers,
             stream=True,
-            timeout=600,
+            # connect timeout only: a repair iteration (fix, critique, adversarial, tests) can go
+            # silent on the stream for longer than any fixed read timeout
+            timeout=(30, None),
         ) as resp:
             if resp.status_code in (401, 403):
                 detail = ""
@@ -1258,8 +1584,11 @@ def _run_repair(
                             print(f"  Error: {data['message']}")
                     except json.JSONDecodeError:
                         print(line)
-    except _req.exceptions.ConnectionError:
-        raise SystemExit(f"Could not connect to repair API at {base_url}. Is rag-chat running?")
+    except _req.exceptions.ConnectionError as exc:
+        raise SystemExit(f"Could not connect to repair API at {base_url}. Is rag-chat running?") from exc
+    except _req.exceptions.RequestException as exc:
+        raise SystemExit(f"The repair stream from {base_url} broke off ({type(exc).__name__}: {exc}). "
+                         "The remote run may still be in progress: check rag-chat before retrying.") from exc
 
 
 def _run_diff_audit(
@@ -1368,6 +1697,13 @@ def _budget(args: argparse.Namespace) -> None:
         lane_cap = f"${info['cap']:.2f}" if info["cap"] is not None else "no cap"
         left = f"${info['remaining']:.2f}" if info["remaining"] is not None else "unlimited"
         print(f"  {lane:12s} ${info['spent']:8.2f}  cap {lane_cap:>8s}  left {left}")
+    if "profile_cap" in summary:
+        pc = summary["profile_cap"]
+        print(f"Profile {summary['profile']}: ${pc['spent']:.2f} of ${pc['cap']:.2f} (${pc['remaining']:.2f} left); "
+              "lanes below are this profile's")
+    others = {k: v for k, v in summary.get("by_profile", {}).items() if k != "default"}
+    if others:
+        print("By profile: " + ", ".join(f"{k} ${v:.2f}" for k, v in sorted(summary["by_profile"].items())))
     if summary["by_model"]:
         print("By lane/model:")
         for r in summary["by_model"]:
@@ -1375,14 +1711,49 @@ def _budget(args: argparse.Namespace) -> None:
                   f"{r['input_tokens'] or 0:>11,} in  {r['output_tokens'] or 0:>10,} out  ${r['cost']:.2f}")
 
 
+def _run_profile(args: argparse.Namespace) -> None:
+    from auditor import profile
+
+    if args.profile_command == "schedule":
+        clashes = profile.schedule_conflicts(args.at)
+        for c in clashes:
+            print(f"overlaps {c}")
+        if clashes:
+            raise SystemExit(1)
+        print(f"{args.at} is clear of every busy window (a run is assumed to take {profile.PROFILE_RUN_MIN} min)")
+        return
+    p = profile.active()
+    if p is None:
+        raise SystemExit("no profile selected: ai-audit --profile <name|dir> profile show")
+    print(json.dumps(profile.describe(p), indent=2))
+
+
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
+    if args.profile:
+        from auditor import profile
+
+        # select_from_argv already set it, before the imports above; anything else is a flag argparse moved
+        if os.environ.get(profile.PROFILE_ENV) != str(profile.resolve_dir(args.profile)):
+            raise SystemExit("--profile must come before the command (ai-audit --profile NAME repo-run)")
+    if args.command == "profile":
+        _run_profile(args)
+        return
+    from auditor import profile as _profile
+    from auditor.db import normalized_database_url
+
+    _profile.check_db_bound(normalized_database_url)
+    if args.command in {"ecosystem-run", "wiki"}:
+        _profile.refuse(f"ai-audit {args.command}")
     cfg = load_ecosystem_config()
     provided_auth = getattr(args, "auth_code", "") or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
     token = getattr(args, "auth_token", "") or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
-    if args.command in {"repo-run", "ecosystem-run", "rest-run"}:
+    # merge-refresh / merge-poll fetch dev, move dev-tip baselines and force re-audits, and
+    # `autonomy --refresh` rewrites the autonomy state: the same admin gate as the runs
+    if args.command in {"repo-run", "ecosystem-run", "rest-run", "merge-refresh", "merge-poll"} or (
+            args.command == "autonomy" and getattr(args, "refresh", False)):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
         _budget(args)
@@ -1401,6 +1772,11 @@ def main() -> None:
             stats = prefetch_reviews(cfg.repos, dry_run=True)
             print(json.dumps(stats.__dict__, indent=2, default=str))
             return
+        if args.sync_mirrors:
+            from conductor.mirrors import sync_mirrors
+
+            for r in sync_mirrors():
+                print(f"mirror {r.name}: {'ok' if r.ok else 'FAILED'} {r.action} {r.branch or ''} {r.error}".rstrip())
         run_repo_audit()
     elif args.command == "ecosystem-run":
         run_ecosystem_audit()
@@ -1531,13 +1907,19 @@ def main() -> None:
 
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
-            updated = update_pack_status(
-                out,
-                args.pack_id,
-                args.set_status,
-                args.note,
-                public_base_url=public_base_url(),
-            )
+            from auditor.agent_pack import DirectResolveRefused
+
+            try:
+                updated = update_pack_status(
+                    out,
+                    args.pack_id,
+                    args.set_status,
+                    args.note,
+                    public_base_url=public_base_url(),
+                    override_reason=args.override_reason,
+                )
+            except DirectResolveRefused as exc:
+                raise SystemExit(str(exc)) from exc
             if updated is None:
                 raise SystemExit(f"Pack not found: {args.pack_id}")
             refresh_pack_rag(out, updated)
@@ -1598,7 +1980,7 @@ def main() -> None:
             disable_notes=args.disable_notes,
             enable_subagents=args.enable_subagents,
             agent_brief=args.agent_brief,
-            notes_path=args.notes_path,
+            notes_path=args.notes_path or os.getenv("AI_AUDIT_CONTEXT_NOTES_PATH") or "memory/context_notes.md",
             auth_code=args.auth_code,
             auth_token=args.auth_token,
         )
@@ -1639,9 +2021,10 @@ def main() -> None:
             audit_api_base=args.repair_audit_api_base,
             rag_chat_api_key=args.rag_chat_api_key,
             override_autonomy=args.override_autonomy,
+            agent=args.agent,
         )
     elif args.command == "merge-refresh":
-        from auditor.merge_hook import MergeEvent, get_scheduler, run_merge_refresh
+        from auditor.merge_hook import MergeEvent, get_scheduler, refresh_and_record
 
         if args.schedule and args.now:
             raise SystemExit("Use only one of --schedule or --now")
@@ -1665,7 +2048,8 @@ def main() -> None:
                 raise SystemExit(f"schedule failed: audit API unreachable ({exc.reason})") from exc
             print(json.dumps(body) if args.json else json.dumps(body, indent=2))
         elif args.now:
-            result = run_merge_refresh(
+            # Through the retry state (#288): starts at the last audited merge, and a failure stays pending.
+            result = refresh_and_record(
                 MergeEvent(
                     repo=args.repo,
                     before=args.before,
@@ -1723,7 +2107,8 @@ def main() -> None:
             force_queue=True,
             dispatch=dispatch,
         )
-        if not args.schedule and result.queued:
+        # Retries of unaudited merges run in this process's worker too: a daemon thread that dies with it.
+        if not args.schedule and (result.queued or result.retried):
             get_scheduler().wait_idle()
         out = result.to_dict()
         if not args.no_pr_intel:
@@ -1740,11 +2125,17 @@ def main() -> None:
         if args.rev_range:
             ids += trailers.range_pack_ids(args.repo_path, args.rev_range)
         if args.trailers:
-            print(trailers.render(_output_dir_default(), ids, evidence=args.evidence, waiver=args.waiver))
+            try:
+                print(trailers.render(_output_dir_default(), ids, evidence=args.evidence, waiver=args.waiver,
+                                      agent=args.agent))
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
         else:
             print(trailers.summary_markdown(_output_dir_default(), ids))
     elif args.command == "trust":
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
+    elif args.command == "autonomy" and args.action:
+        _run_autonomy_switch(args, cfg.output_dir)
     elif args.command == "autonomy":
         from auditor import autonomy
 
@@ -1762,12 +2153,26 @@ def main() -> None:
                 print("  no measured scope yet: every scope is at the default")
     elif args.command == "revalidate":
         _run_revalidate(args)
+    elif args.command == "prompt-gate":
+        from auditor import prompt_gate
+
+        sys.exit(prompt_gate.main([args.eval_dir, *(x for w in args.waive for x in ("--waive", w))]))
+    elif args.command == "harness-change":
+        _run_harness_change(args)
+    elif args.command == "agent-token":
+        _run_agent_token(args)
     elif args.command == "pack-savings":
         _run_pack_savings(as_json=args.json, cached=args.cached, history=args.history)
     elif args.command == "test-env":
         _run_test_env(args)
     elif args.command == "structure":
         _run_structure(args)
+    elif args.command == "readiness":
+        _run_readiness(args)
+    elif args.command == "prose-rules":
+        _run_prose_rules(args)
+    elif args.command == "guard-check":
+        _run_guard_check(args)
     elif args.command == "wiki":
         _run_wiki(args)
     elif args.command == "diff-audit":

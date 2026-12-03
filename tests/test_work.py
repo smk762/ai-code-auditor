@@ -1,0 +1,196 @@
+"""The work page (auditor/work.py): every pack a repo needs done, its trend, and the agent hand-off by API."""
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import trust_metrics as tm
+from auditor import work
+
+NOW = datetime(2026, 12, 2, 12, tzinfo=UTC)  # a Wednesday
+
+
+def at(days_ago: float) -> str:
+    return (NOW - timedelta(days=days_ago)).isoformat()
+
+
+def pv(pid: str, *, kind: str = "nightly", status: str = "open", repo: str = "r",
+       history: list[tuple[str, float]] = ()) -> tm.PackView:
+    return tm.pack_view({"work_item_id": pid, "kind": kind, "status": status, "repo": {"name": repo},
+                         "location": {"file_path": f"/m/{repo}/a.py"}, "narrative": {"title": pid},
+                         "provenance": {"detected_at": at(0), "run_id": "r"},
+                         "status_history": [{"status": s, "at": at(d), "note": ""} for s, d in history]})
+
+
+def entry(pid: str, *, kind: str = "nightly", status: str = "open", repo: str = "r", severity: str = "HIGH",
+          score: float = 1.0) -> dict:
+    return {"id": pid, "kind": kind, "status": status, "repo": repo, "severity": severity, "score": score,
+            "title": f"title {pid}", "file_path": f"/m/{repo}/app/x.py", "line": 3, "status_updated_at": at(1)}
+
+
+def write_index(out: Path, entries: list[dict]) -> None:
+    (out / "agent_packs").mkdir(parents=True, exist_ok=True)
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": entries}))
+
+
+# ── the trend ────────────────────────────────────────────────────────────────
+
+def test_closures_count_each_move_into_an_outcome_by_week() -> None:
+    packs = [
+        pv("a", status="resolved", history=[("claimed", 3), ("resolved", 2), ("resolved", 1)]),  # one closure
+        pv("b", status="resolved", history=[("wontfix", 20), ("open", 15), ("resolved", 9)]),     # closed twice
+        pv("c", status="obsolete", history=[("obsolete", 400)]),                                 # outside the window
+        pv("w", kind="world_model", history=[("resolved", 1)]),                                   # context, not work
+        pv("o", repo="other", history=[("wontfix", 1)]),
+    ]
+    rows = work.closures(packs, NOW)
+    assert set(rows) == {"r", "other"}
+    weeks = rows["r"]
+    assert len(weeks) == work.TREND_WEEKS and weeks[-1]["week"] == "2026-11-30"
+    total = {o: sum(w[o] for w in weeks) for o in work.OUTCOMES}
+    assert total == {"resolved": 2, "wontfix": 1, "obsolete": 0}
+    assert weeks[-1]["resolved"] == 1  # a, two days ago
+
+
+def test_refresh_snapshots_once_a_day_and_never_rewrites_the_log(tmp_path: Path) -> None:
+    packs = [pv("a"), pv("b", status="claimed"), pv("c", status="unverified"), pv("d", status="resolved"),
+             pv("w", kind="world_model")]
+    work.refresh(tmp_path, packs, now=NOW)
+    first = (tmp_path / work.HISTORY_NAME).read_text()
+    assert [json.loads(x) for x in first.splitlines()] == [
+        {"date": "2026-12-02", "repo": "r", "todo": 1, "in_flight": 1, "unverified": 1}]
+    work.refresh(tmp_path, packs, now=NOW + timedelta(hours=3))  # same day: nothing appended
+    assert (tmp_path / work.HISTORY_NAME).read_text() == first
+    # The next day the repo has no open work left: a zero row, so its line reaches the floor, and day one stays as written.
+    t = work.refresh(tmp_path, [pv("a", status="resolved", history=[("resolved", 0)])], now=NOW + timedelta(days=1))
+    text = (tmp_path / work.HISTORY_NAME).read_text()
+    assert text.startswith(first)
+    assert json.loads(text.splitlines()[-1]) == {"date": "2026-12-03", "repo": "r", "todo": 0, "in_flight": 0, "unverified": 0}
+    assert [s["todo"] for s in t["repos"]["r"]["backlog"]] == [1, 0]
+    assert json.loads((tmp_path / work.TREND_NAME).read_text())["repos"]["r"]["backlog"] == t["repos"]["r"]["backlog"]
+
+
+def test_the_trust_refresh_writes_the_work_trend_and_a_failure_there_never_stops_it(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(tm, "build", lambda out, **kw: (kw["packs_out"].extend([pv("a")]),
+                                                          {"generated_at": NOW.isoformat(), "headline": {}})[1])
+    tm.refresh(tmp_path)
+    assert json.loads((tmp_path / work.TREND_NAME).read_text())["repos"]["r"]["backlog"][0]["todo"] == 1
+
+    def boom(*a, **k):
+        raise RuntimeError("chart broke")
+    monkeypatch.setattr(work, "refresh", boom)
+    tm.refresh(tmp_path)  # still writes the trust report
+    assert (tmp_path / tm.REPORT_NAME).exists()
+
+
+# ── the page's data ──────────────────────────────────────────────────────────
+
+def test_work_data_lists_every_kind_but_context_and_reads_no_pack_file(tmp_path: Path, monkeypatch) -> None:
+    write_index(tmp_path, [entry("f1"), entry("d1", kind="diff_audit", severity="LOW"),
+                           entry("x1", kind="extraction", status="in_progress"), entry("a1", kind="architecture", status="wontfix"),
+                           entry("wm", kind="world_model"), entry("o1", repo="other")])
+    monkeypatch.setattr(tm, "load_packs", lambda *_: pytest.fail("the page must not load pack files"))
+    d = work.work_data(tmp_path)
+    assert "items" not in d and {r["repo"]: r["todo"] for r in d["repos"]} == {"r": 2, "other": 1}
+    d = work.work_data(tmp_path, "r")
+    assert [i["id"] for i in d["items"]] == ["a1", "f1", "x1", "d1"]  # most severe first; no world model
+    assert d["counts"] == {"todo": 2, "in_flight": 1, "wontfix": 1}
+    assert set(d["by_kind"]) == {"Finding", "Diff review", "Extraction", "Architecture"}
+    assert d["items"][1]["path"] == "app/x.py"
+
+
+# ── the hand-off ─────────────────────────────────────────────────────────────
+
+def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not(tmp_path: Path) -> None:
+    write_index(tmp_path, [entry("f1"), entry("u1", status="unverified", severity="CRITICAL"),
+                           entry("c1", status="claimed"), entry("o1", repo="other"), entry("wm", kind="world_model"),
+                           entry("m1", kind="module_cycle", severity="MEDIUM")])
+    res = work.handoff(tmp_path, "r", ["f1", "u1", "c1", "o1", "wm", "nope", "m1", "f1"], base_url="http://h:8765/")
+    assert res["ids"] == ["u1", "f1", "m1"]
+    assert {s["id"]: s["why"].split(":")[0] for s in res["skipped"]} == {
+        "c1": "status is claimed", "o1": "belongs to other, not r", "wm": "context for agents, not work", "nope": "no such pack"}
+    text = res["prompt"]
+    for cmd in ("curl -s http://h:8765/audit/packs/<id>/brief", "http://h:8765/audit/packs/<id>/status",
+                "POST http://h:8765/audit/validate_patch", "http://h:8765/audit/packs/<id>/feedback",
+                "http://h:8765/audit/pr-summary?packs=<id>"):
+        assert cmd in text
+    assert work.KIND_NOTES["module_cycle"] in text and work.KIND_NOTES["extraction"] not in text
+    assert "· app/x.py:3 —" in text and "/m/r/" not in text  # repo-relative, never this host's mirror path
+    # The page copies one line that fetches the same text from the API: the path a loop without the page uses.
+    assert res["instruction"] == "Fetch your instructions from the ai-code-auditor and follow them: " \
+        "curl -s 'http://h:8765/audit/work/handoff?repo=r&ids=u1,f1,m1&format=text'"
+
+
+def test_handoff_caps_the_batch_after_sorting_and_says_when_nothing_can_go(tmp_path: Path) -> None:
+    # 35 LOW packs listed first, then 5 CRITICAL: the cap keeps the CRITICAL ones however the ids were ordered.
+    write_index(tmp_path, [entry(f"low{i}", severity="LOW") for i in range(35)]
+                + [entry(f"crit{i}", severity="CRITICAL") for i in range(5)] + [entry("done", status="resolved")])
+    res = work.handoff(tmp_path, "r", [f"low{i}" for i in range(35)] + [f"crit{i}" for i in range(5)], base_url="http://h")
+    assert len(res["ids"]) == work.MAX_HANDOFF and res["ids"][:5] == [f"crit{i}" for i in range(5)]
+    over = [s for s in res["skipped"] if s["why"].startswith(f"over the {work.MAX_HANDOFF}-pack cap")]
+    assert len(over) == 15
+    res = work.handoff(tmp_path, "r", ["done"], base_url="http://h")
+    assert res["ids"] == [] and res["instruction"] == "" and res["prompt"].startswith("Nothing to hand over")
+
+
+def test_nothing_on_the_page_or_the_hand_off_writes_a_pack(tmp_path: Path) -> None:
+    write_index(tmp_path, [entry("f1"), entry("u1", status="unverified")])
+    before = (tmp_path / "agent_packs" / "INDEX.json").read_bytes()
+    work.work_data(tmp_path, "r")
+    work.handoff(tmp_path, "r", ["f1", "u1"], base_url="http://h")
+    assert (tmp_path / "agent_packs" / "INDEX.json").read_bytes() == before
+    assert sorted(p.name for p in (tmp_path / "agent_packs").iterdir()) == ["INDEX.json"]
+
+
+def test_handoff_many_gives_each_repo_its_part_and_one_instruction(tmp_path: Path) -> None:
+    write_index(tmp_path, [entry("a1"), entry("a2", severity="CRITICAL"), entry("b1", repo="other"),
+                           entry("b2", repo="other", status="claimed")])
+    res = work.handoff_many(tmp_path, ["a1", "b1", "b2", "a2", "ghost"], base_url="http://h")
+    assert res["repos"] == ["other", "r"] and res["ids"] == ["b1", "a2", "a1"]
+    assert [p["repo"] for p in res["parts"]] == ["other", "r"]
+    assert {s["id"] for s in res["skipped"]} == {"ghost", "b2"}
+    assert res["instruction"].splitlines()[1:] == [
+        "- other: curl -s 'http://h/audit/work/handoff?repo=other&ids=b1&format=text'",
+        "- r: curl -s 'http://h/audit/work/handoff?repo=r&ids=a2,a1&format=text'"]
+    assert res["prompt"].count("Work these") + res["prompt"].count("Work this") == 2
+    # One repo: exactly the single-repo hand-off's instruction.
+    one = work.handoff_many(tmp_path, ["a1", "a2"], base_url="http://h")
+    assert one["instruction"] == work.handoff(tmp_path, "r", ["a1", "a2"], base_url="http://h")["instruction"]
+    assert work.handoff_many(tmp_path, ["b2"], base_url="http://h")["instruction"] == ""
+
+
+# ── the routes ───────────────────────────────────────────────────────────────
+
+def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: Path, monkeypatch) -> None:
+    from auditor import audit_api
+
+    write_index(tmp_path, [entry("f1")])
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h:8765")
+    c = TestClient(audit_api.app)
+    assert c.get("/ui/work").status_code == 200
+    assert [i["id"] for i in c.get("/audit/work.json", params={"repo": "r"}).json()["items"]] == ["f1"]
+    j = c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()
+    assert j["ids"] == ["f1"]
+    t = c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1", "format": "text"})
+    assert t.headers["content-type"].startswith("text/plain") and t.text == j["prompt"]
+    assert c.get("/audit/work/handoff", params={"repo": "r"}).status_code == 422  # ids are required
+    many = c.get("/audit/work/handoff", params={"ids": "f1"}).json()  # no repo: grouped by repo
+    assert many["repos"] == ["r"] and many["instruction"] == j["instruction"]
+
+
+@pytest.mark.parametrize("page", ["findings.html", "work.html"])
+def test_pages_take_their_agent_instructions_from_the_api(page: str) -> None:
+    """Every agent hand-off has a UI path and an API path, and the UI's text comes from the API: a page that
+    wrote its own instructions would drift from what an agent calling /audit/work/handoff gets."""
+    from auditor import ui
+
+    html = (ui.STATIC_DIR / page).read_text(encoding="utf-8")
+    assert re.search(r"UI\.handoff(Copy)?\(", html)  # handoffCopy fetches through UI.handoff too
+    for own in ("/audit/validate_patch", "/brief", '"status":"claimed"', "X-API-Token"):
+        assert own not in html, f"{page} builds its own agent instructions ({own}); fetch them with UI.handoff"

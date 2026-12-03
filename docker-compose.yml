@@ -3,6 +3,11 @@ x-auditor-base: &auditor-base
   # An init process as PID 1 reaps orphans. git detaches background gc, which is re-parented to
   # PID 1 on exit; uvicorn never reaps them, and ~75k zombies exhausted the container's pids.
   init: true
+  # Docker's default seccomp profile plus one rule: unshare(CLONE_NEWUSER|CLONE_NEWNET), exactly, so
+  # validate_patch can run a patch's tests with no network route out (auditor/netns.py, #274). Without
+  # it those tests are reported skipped ("network isolation unavailable"), never run unisolated.
+  security_opt:
+    - seccomp=./docker/seccomp-userns.json
   user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
   env_file:
     - .env
@@ -17,18 +22,25 @@ x-auditor-base: &auditor-base
     - ./:/repos/ai-code-auditor
     # Match repo `path:` entries in config/ecosystem.yaml (host paths → same path in container),
     # read-only. The wiki viewer, "Ask this repo" citations, repo cards and the topology scan all
-    # read these mirrors; without them citations fail as "missing". Most repos are git mirrors
-    # under ~/mirrors (synced by scripts/sync_repo_mirrors.sh); three are checkouts in ~.
-    # Add a line here when a repo's path in ecosystem.yaml is outside these.
+    # read these mirrors; without them citations fail as "missing". Every repo is a git mirror
+    # under ~/mirrors (synced by scripts/sync_repo_mirrors.sh), never a working checkout.
+    # Add a line here when a repo's path in ecosystem.yaml is outside it.
     - ${HOME}/mirrors:${HOME}/mirrors:ro
-    - ${HOME}/agent-composer:${HOME}/agent-composer:ro
-    - ${HOME}/argus-cull:${HOME}/argus-cull:ro
-    - ${HOME}/argus-lens:${HOME}/argus-lens:ro
+    # Eval labels and gold sets quote real findings, so they live outside git (AI_AUDIT_EVAL_DIR, set
+    # below to the same host path). Writable for /ui/outcome-labels; a directory, because a bind-mounted
+    # file can't be replaced by the atomic rename every writer uses.
+    - ${HOME}/.config/ai-code-auditor/eval:${HOME}/.config/ai-code-auditor/eval
+    # Per-agent API token hashes (#270), written only by `ai-audit agent-token` on the host; read-only here.
+    # A directory, so the CLI's atomic rename shows up in the container. Create it first
+    # (`ai-audit agent-token list` does), or docker makes it owned by root.
+    - ${HOME}/.config/ai-code-auditor/agents:${HOME}/.config/ai-code-auditor/agents:ro
   environment:
     # Match the host clock so ledger/dashboard hours line up with the systemd timers.
     - TZ=${TZ:-Australia/Perth}
     # "~" in config/*.yaml means the host's home (mounted above); HOME is "/" in here.
     - AI_AUDIT_HOST_HOME=${HOME}
+    - AI_AUDIT_EVAL_DIR=${HOME}/.config/ai-code-auditor/eval
+    - AI_AUDIT_AGENT_TOKENS=${HOME}/.config/ai-code-auditor/agents/tokens.yaml
     - DATABASE_URL=${DATABASE_URL}
     - DB_POOL_SIZE=${DB_POOL_SIZE}
     - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}

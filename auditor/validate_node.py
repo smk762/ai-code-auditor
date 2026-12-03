@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from auditor.contracts import ValidationResult
-from auditor import validate_cache
+from auditor import netns, validate_cache
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,10 @@ _NPM_DEFAULT_TEST = "no test specified"
 _TSC_RE = re.compile(r"^(?P<file>\S.*?)\(\d+,\d+\): error (?P<code>TS\d+): (?P<msg>.*)$", re.MULTILINE)
 _ESLINT_ROW_RE = re.compile(r"^\s+\d+:\d+\s+error\s+(?P<msg>.*?)\s{2,}(?P<rule>\S+)\s*$")
 _VITEST_FAIL_RE = re.compile(r"^\s*FAIL\s+(?P<id>\S.*?)\s*$", re.MULTILINE)
+# node:test's TAP reporter (`node --test`): a failing test or subtest, indented by depth. A `# TODO` failure doesn't
+# fail the run. Its YAML blocks carry `duration_ms: 0.14` with no unit, so the plain-lines fallback read a new id
+# into every run: argus-realms' arena tests failed every patch as "new test errors" that were only timings.
+_TAP_FAIL_RE = re.compile(r"^\s*not ok \d+ (?:- )?(?P<id>.*?)\s*$", re.MULTILINE)
 _TIMING_RE = re.compile(r"\b\d+(?:\.\d+)?\s?m?s\b")
 _ENV_GAP_RE = re.compile(r"(sh: \d+: \S+: not found|command not found|env: .?node.?: No such file)")
 
@@ -163,6 +167,22 @@ def _lock_entries(lock: dict) -> list[tuple[str, dict]]:
     return out
 
 
+def _lock_key_in_node_modules(key: str) -> bool:
+    """Whether a lockfile ``packages`` key is only ``node_modules/<name>`` or ``node_modules/@scope/<name>``
+    pairs. npm reifies each entry at its key, so ``node_modules/../../x``, an absolute path or a
+    backslash would put a tarball outside node_modules, or outside the checkout."""
+    parts, i = key.split("/"), 0
+    while i < len(parts):
+        if parts[i] != "node_modules":
+            return False
+        width = 2 if i + 1 < len(parts) and parts[i + 1].startswith("@") else 1
+        names = parts[i + 1:i + 1 + width]
+        if len(names) != width or any(not n or n.startswith(".") or "\\" in n or n == "@" for n in names):
+            return False
+        i += 1 + width
+    return True
+
+
 def install_refusal(pkg_bytes: bytes, lock_bytes: bytes) -> str:
     """Why the audited repo's manifests must not reach ``npm ci``, or "" when they may.
 
@@ -185,7 +205,7 @@ def install_refusal(pkg_bytes: bytes, lock_bytes: bytes) -> str:
                 return f"{field_} {name!r} is not a registry version ({spec[:80]!r})"
     packages = lock.get("packages") if isinstance(lock.get("packages"), dict) else {}
     for name in packages:  # "" is the project; anything else outside node_modules is a local dir
-        if name and not (str(name).startswith("node_modules/") or "/node_modules/" in str(name)):
+        if name and not _lock_key_in_node_modules(str(name)):
             return f"lockfile package {str(name)[:80]!r} is a local path"
     allowed = allowed_registries()
     for name, meta in _lock_entries(lock):
@@ -306,11 +326,22 @@ def project_checks(root: Path) -> list[tuple[str, list[str]]]:
     return out
 
 
-def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL) -> ValidationResult:
-    """Run *cmd*; on timeout kill its whole process group (npm leaves node children behind)."""
+def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate: bool = True) -> ValidationResult:
+    """Run *cmd*; on timeout kill its whole process group (npm leaves node children behind).
+
+    *isolate*: run it with no network route out (:mod:`auditor.netns`, #274). When that can't be done the
+    command doesn't run, and the result carries ``skipped_reason``: never a pass or a failure."""
+    net = netns.plan_for(cwd) if isolate else netns.Plan(isolate=False)
+    if net.skip:
+        return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[], raw_output=net.skip,
+                                skipped_reason=net.skip)
+    if not validate_cache.touch_linked(cwd):  # in use again: eviction must not take it mid-run
+        # Read like a missing node (_env_gap_is_the_cause): the check is skipped, never passed or failed.
+        return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[validate_cache.ENV_GONE],
+                                raw_output=f"env: node: No such file: {validate_cache.ENV_GONE}")
     t0 = time.monotonic()
     try:
-        proc = subprocess.Popen(cmd, cwd=cwd, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(net.wrap(cmd), cwd=cwd, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace", start_new_session=True)
     except OSError as exc:
         return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[str(exc)],
@@ -330,9 +361,15 @@ def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL) -> Validat
             proc.wait()
         return ValidationResult(passed=False, tool=tool, duration_ms=int((time.monotonic() - t0) * 1000),
                                 errors=[f"timed out after {timeout_s}s"], raw_output="")
+    if why := netns.setup_failed(proc.returncode, out or ""):
+        reason = f"network isolation failed, so the check didn't run: {why}"
+        return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[], raw_output=reason,
+                                skipped_reason=reason)
+    needs_network = net.isolate and proc.returncode != 0 and bool(netns.NETWORK_FAILURE_RE.search(out or ""))
     out = (out or "")[-_OUTPUT_LIMIT:]
     return ValidationResult(passed=proc.returncode == 0, tool=tool, duration_ms=int((time.monotonic() - t0) * 1000),
-                            errors=[] if proc.returncode == 0 else [out.strip()[-1000:]], raw_output=out)
+                            errors=[] if proc.returncode == 0 else [out.strip()[-1000:]], raw_output=out,
+                            skipped_reason=netns.NEEDS_NETWORK if needs_network else "")
 
 
 def error_ids(script: str, output: str, root: Path) -> Counter:
@@ -361,6 +398,10 @@ def error_ids(script: str, output: str, root: Path) -> Counter:
     if fails:
         ids.update(fails)
         return ids
+    tap = [m["id"] for m in _TAP_FAIL_RE.finditer(text) if not re.search(r"#\s*TODO\b", m["id"], re.IGNORECASE)]
+    if tap:
+        ids.update(re.sub(r"\s+#\s*SKIP\b.*$", "", i, flags=re.IGNORECASE) for i in tap)
+        return ids
     # anything else (a drift check): its output lines, timings dropped
     ids.update(ln for ln in (_TIMING_RE.sub("", x).strip() for x in text.splitlines()) if ln)
     return ids
@@ -384,6 +425,12 @@ def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tre
     base_res = _run(["npm", *args], base_root, timeout_s)
     if base_res.passed:
         return res
+    if base_res.skipped_reason and base_res.skipped_reason != netns.NEEDS_NETWORK:  # the base never ran
+        notes.append(f"{label}: {script} couldn't be compared with the base branch: {base_res.skipped_reason}")
+        return res
+    if validate_cache.ENV_GONE in base_res.errors:  # the base never ran: nothing to discount, the failure stands
+        notes.append(f"{label}: {script} couldn't be compared with the base branch: {validate_cache.ENV_GONE}")
+        return res
     new = patched - error_ids(script, base_res.raw_output, base_root)
     if new:
         res.raw_output = (f"new {script} errors from this patch: {'; '.join(sorted(new))[:1500]}\n"
@@ -391,7 +438,8 @@ def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tre
         return res
     notes.append(f"{label}: {script} fails on the base branch too ({sum(patched.values())} error(s)), not counted")
     return ValidationResult(passed=True, tool=TOOL, duration_ms=res.duration_ms + base_res.duration_ms,
-                            errors=[], raw_output=res.raw_output)
+                            errors=[], raw_output=res.raw_output,
+                            base_failures={label: {"checks": {script: sorted(patched)}}})
 
 
 def _env_gap_is_the_cause(root: Path, script: str, output: str) -> bool:
@@ -417,7 +465,7 @@ def _syntax_check(tree: Path, files: list[str], timeout_s: int) -> ValidationRes
             failed.append(f"{f}: resolves outside the tree, not checked")
             continue
         # "--" ends node's options: a file named "--require=x.js" must be a path, not an option.
-        r = _run(["node", "--check", "--", f], tree, timeout_s, tool=SYNTAX_TOOL)
+        r = _run(["node", "--check", "--", f], tree, timeout_s, tool=SYNTAX_TOOL, isolate=False)  # parses, runs nothing
         total += r.duration_ms
         if not r.passed:
             failed.append(r.raw_output.strip())
@@ -461,10 +509,19 @@ def validate_node_projects(
         if modules is None:
             out.unvalidated.append(f"{label}: npm ci failed, so its checks didn't run: {err[:300]}")
             continue
+        net = netns.plan_for(root)
+        if net.skip:  # nothing of the patch's may run with a way out (#274)
+            out.unvalidated.append(f"{label}: {net.skip}")
+            continue
+        if net.note:
+            out.notes.append(f"{label}: {net.note}")
         _link_modules(root, modules)
         results: list[tuple[str, ValidationResult]] = []
         for script, args in checks:
             res = _run(["npm", *args], root, timeout_s)
+            if res.skipped_reason and res.skipped_reason != netns.NEEDS_NETWORK:  # didn't run at all
+                out.notes.append(f"{label}: {script} didn't run: {res.skipped_reason}")
+                continue
             if not res.passed and _env_gap_is_the_cause(root, script, res.raw_output):
                 line = next((ln for ln in res.raw_output.splitlines() if _ENV_GAP_RE.search(ln)), "")
                 out.notes.append(f"{label}: {script} can't run here, skipped: {line.strip()[:200]}")
@@ -480,11 +537,19 @@ def validate_node_projects(
             out.unvalidated.append(f"{label}: none of its checks could run")
             continue
         failed = [(s, r) for s, r in results if not r.passed]
+        if failed and all(r.skipped_reason == netns.NEEDS_NETWORK for _, r in failed):
+            seen = next((ln.strip() for _, r in failed for ln in r.raw_output.splitlines()
+                         if netns.NETWORK_FAILURE_RE.search(ln)), "")
+            out.unvalidated.append(f"{label}: {', '.join(s for s, _ in failed)}: {netns.NEEDS_NETWORK} "
+                                   f"({seen[:200]})")
+            continue
+        checks = {s: ids for _, r in results for s, ids in r.base_failures.get(label, {}).get("checks", {}).items()}
         merged = ValidationResult(
             passed=not failed, tool=TOOL, duration_ms=sum(r.duration_ms for _, r in results),
             errors=[f"{label} {s}: {e}" for s, r in failed for e in r.errors][:10],
             raw_output=("\n".join(f"-- {label} npm run {s}\n{r.raw_output}" for s, r in failed)
                         if failed else ", ".join(s for s, _ in results))[-_OUTPUT_LIMIT:],
+            base_failures={label: {"checks": checks}} if checks else {},
         )
         out.ran.append((label, merged))
     out.syntax_only = bool(out.ran) and all(lbl == "node --check" for lbl, _ in out.ran)

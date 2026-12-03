@@ -2,7 +2,8 @@
 
 Each gate names a component, a measured value, a threshold, and a minimum sample. Below the
 minimum the gate is ``insufficient``, not passed. A gate whose component hasn't been built yet
-is ``pending`` (none today). An *informational* gate (``INFORMATIONAL``) is measured and shown
+is ``pending`` (none today). Each sampled rate also carries exact bounds
+(``auditor/binomial.py``, #271), shown beside it; a gate still passes on its value. An *informational* gate (``INFORMATIONAL``) is measured and shown
 like any other but kept out of the exit criteria. ``evaluate()`` writes ``reports/trust_eval.json`` and appends a line to
 ``trust_eval_history.jsonl``. The exit criteria for epic #64 are computed from that history:
 
@@ -27,7 +28,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import binomial
+
 logger = logging.getLogger(__name__)
+
+BOUND_LIMIT = 0.05  # #271: the bad rate a perfect gate's bound is reported against
 
 REPORT_NAME = "trust_eval.json"
 HISTORY_NAME = "trust_eval_history.jsonl"
@@ -46,6 +51,11 @@ INFORMATIONAL: dict[str, str] = {
     # Variants of the seeds (#155): new, with few of them, so measured before they decide anything.
     "guards.dodge_recall": "informational until measured (#155)",
     "guards.fix_silence": "informational until measured (#155)",
+    # The write-time guard hook (auditor/guard_hook.py): advice to the agent while it edits, never
+    # evidence. Measured to see whether it changes what reaches the nightly scan before it decides anything.
+    "guards.write_time": "informational: the write-time hook is advice, never evidence",
+    # The prompt promotion gate (#224): a candidate prompt may replace the incumbent. Switching stays a commit.
+    "prompts.promotion": "informational: a pass allows promoting the candidate prompt, by a commit (#224)",
 }
 
 
@@ -63,6 +73,15 @@ class Gate:
     status: str = "pending"  # pass | fail | insufficient | pending
     note: str = ""
     informational: bool = False  # measured and shown, kept out of the exit criteria
+    # value is k of n sampled events, so it has an interval. Not for a verdict (prompts.promotion) or a census
+    # that counts every member, such as every rule's fixtures, where there is no sampling to bound.
+    rate: bool = True
+    # #271: exact bounds on the true rate, each one-sided at 95% (auditor/binomial.py). Shown only: a gate still
+    # passes on its point value; judging one on its bound is a per-gate decision recorded with harness-change.
+    interval: list[float] | None = None
+    # For a gate whose target is perfect (<= 0% or >= 100%): how far the worse bound is from it, and the
+    # sample that would bring the bad rate's upper bound under 5% if every trial from here on were good.
+    bound_note: str = ""
 
     def judge(self, value: float | None, n: int, note: str = "") -> Gate:
         self.value, self.n, self.note = value, n, note
@@ -71,7 +90,26 @@ class Gate:
         else:
             ok = value <= self.threshold if self.op == "<=" else value >= self.threshold
             self.status = "pass" if ok else "fail"
+        self._bounds()
         return self
+
+    def _bounds(self) -> None:
+        self.interval, self.bound_note = None, ""
+        if not self.rate or self.value is None or self.n <= 0 or not 0.0 <= self.value <= 1.0:
+            return
+        k = round(self.value * self.n)
+        lo, hi = binomial.interval(k, self.n)
+        self.interval = [lo, hi]
+        perfect = ((self.op == "<=" and self.threshold == 0.0) or (self.op == ">=" and self.threshold == 1.0))
+        if not perfect:
+            return
+        bad = k if self.op == "<=" else self.n - k
+        worst = hi if self.op == "<=" else 1.0 - lo
+        need = binomial.n_to_bound(bad, BOUND_LIMIT)
+        what, whats = ("failure", "failures") if self.op == "<=" else ("miss", "misses")
+        self.bound_note = (f"{bad} of {self.n}: the true {what} rate is below {worst:.1%} (95% one-sided); "
+                           + (f"n >= {need} with no more {whats} brings that under {BOUND_LIMIT:.0%}"
+                              if need else f"no sample brings it under {BOUND_LIMIT:.0%}"))
 
 
 def _since_bar(report: dict[str, Any]) -> tuple[int, int, int, str]:
@@ -91,7 +129,9 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                 classes: dict[str, Any] | None = None, class_lifecycle: dict[str, Any] | None = None,
                 rules_fixtures: dict[str, Any] | None = None,
                 arch_contracts: dict[str, Any] | None = None,
-                guard_seeded: dict[str, Any] | None = None) -> list[Gate]:
+                guard_seeded: dict[str, Any] | None = None,
+                guard_hook: dict[str, Any] | None = None,
+                prompt_promotion: dict[str, Any] | None = None) -> list[Gate]:
     t = trust or {}
     gates: list[Gate] = []
 
@@ -103,6 +143,13 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     gates.append(Gate("evidence.waiver_rate", "evidence bar", 58,
                       f"Resolutions under the evidence bar that were waived, not proven ({scope})", "<=", 0.20, 20)
                  .judge(waived / n if n else None, n))
+    # #268: a person's override is the only way to resolve outside validate_patch; it should stay rare
+    d = (t.get("false_resolve") or {}).get("direct") or {}
+    dn = int(d.get("resolutions") or 0)
+    gates.append(Gate("evidence.direct_resolve", "evidence bar", 268,
+                      f"Resolutions set by a person's override instead of validate_patch (last {d.get('days', 14)} days, "
+                      "since direct resolves were refused)", "<=", 0.05, 20)
+                 .judge(int(d.get("overrides") or 0) / dn if dn else None, dn))
     s = seeded or {}
     fresh = bool(s) and _age(s.get("at")) <= SEEDED_MAX_AGE
     stale = "" if fresh or not s else f"seeded eval is {(_age(s.get('at'))).days} days old"
@@ -114,7 +161,7 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                  .judge(sum(x["detected"] for x in bugs) / len(bugs) if bugs and fresh else None,
                         len(bugs) if fresh else 0, stale))
     gates.append(Gate("evidence.seeded_false_proof", "evidence bar", 58,
-                      "Cosmetic non-fixes the bar wrongly accepts as proven", "<=", 0.0, 5)
+                      "Non-fixes the bar wrongly accepts as proven (a cosmetic edit, or a test of a probe the patch adds)", "<=", 0.0, 5)
                  .judge(sum(x["detected"] for x in controls) / len(controls) if controls and fresh else None,
                         len(controls) if fresh else 0, stale))
 
@@ -157,7 +204,8 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     # ── #55 suite rules ──
     rf = rules_fixtures or {}
     gates.append(Gate("rules.fixtures", "suite rules", 55,
-                      "Every suite rule fires on its positive fixture and not its negative", ">=", 1.0, 5)
+                      "Every suite rule fires on its positive fixture and not its negative", ">=", 1.0, 5,
+                      rate=False)  # every rule, not a sample
                  .judge(rf.get("rate"), int(rf.get("n") or 0),
                         "" if rules_fixtures else "no suite-rules catalogue (argus-ci suite-rules/ on dev)"))
 
@@ -168,7 +216,7 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                                f"not firing: {', '.join(failing)}" if failing else "")
     gates.append(Gate("arch.contracts", "architecture contracts", 57,
                       "Every architecture rule fires once on its seeded violation and never on a clean graph",
-                      ">=", 1.0, 1)
+                      ">=", 1.0, 1, rate=False)  # every rule, not a sample
                  .judge(ac.get("rate"), int(ac.get("n") or 0), note))
 
     # ── #63 seeded recall of proven class guards ──
@@ -190,7 +238,29 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
         vm = variant_metric(gs if gs_fresh else None, kind)
         gates.append(Gate(gid, "class packs", 155, desc, ">=", 1.0, 5)
                      .judge(vm["rate"], vm["n"], vm["note"] if gs_fresh else gs_note))
+    # ── write-time guard hook (informational) ──
+    gh = guard_hook or {}
+    gates.append(Gate("guards.write_time", "guard hook", 64,
+                      "Guard-rule hits shown to an agent at write time that are gone by its next check of the file",
+                      ">=", 0.8, 20)
+                 .judge(gh.get("rate"), int(gh.get("n") or 0),
+                        "" if gh.get("n") else "no write-time hook history (guard_hook_history.jsonl)"))
+    # ── #224 prompt promotion: the newest candidate against its incumbent, item by item ──
+    pp = prompt_promotion or {}
+    verdict = {"pass": 1.0, "fail": 0.0}.get(str(pp.get("status")))
+    gates.append(Gate("prompts.promotion", "scanner", 224,
+                      "The newest candidate scan prompt gains more than it loses on the eval set, losing no "
+                      "MEDIUM+ issue the incumbent finds", ">=", 1.0, 20, rate=False)
+                 .judge(verdict, int(pp.get("sample_n", pp.get("medium_known")) or 0) if verdict is not None else 0,
+                        f"{pp.get('candidate')} against {pp.get('incumbent')} ({pp.get('eval')}): {pp.get('reason')}"
+                        if pp else "no prompt gate run (scripts/model_eval.py --compare)"))
     return gates
+
+
+def _prompt_promotion(out: Path) -> dict[str, Any] | None:
+    from auditor.prompt_gate import latest
+
+    return latest(out)
 
 
 def _age(at: Any) -> timedelta:
@@ -266,10 +336,10 @@ def metrics_exit(trust_history: list[dict[str, Any]]) -> dict[str, Any]:
 
 def classes_eval(out: Path) -> dict[str, Any] | None:
     """Score the classifier on the private gold set (cheap: no model calls); None without one."""
-    from auditor import finding_class
+    from auditor import finding_class, finding_class_review
 
     try:
-        rows = finding_class.load_gold()
+        rows = finding_class_review.load_gold()
     except (OSError, ValueError) as exc:
         logger.warning("gold set unreadable: %s", exc)
         return None
@@ -296,7 +366,17 @@ def class_lifecycle_eval(out: Path) -> dict[str, Any] | None:
         return None
 
 
-def arch_contracts_eval(rules_path: str | Path = "config/architecture_rules.yaml") -> dict[str, Any]:
+def guard_hook_eval(out: Path) -> dict[str, Any] | None:
+    from auditor.guard_hook import write_time_metric
+
+    try:
+        return write_time_metric(out)
+    except (OSError, ValueError) as exc:
+        logger.warning("guard hook history unreadable: %s", exc)
+        return None
+
+
+def arch_contracts_eval(rules_path: str | Path | None = None) -> dict[str, Any]:
     """Every architecture rule against its seeded fixture (cheap: no scan). A rules file that fails
     to load is reported as an error with no rules, so the gate is insufficient, never passing."""
     from auditor.config import load_architecture_rules
@@ -343,7 +423,7 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
 
     gates = build_gates(_read_json(out / TRUST_REPORT), _read_json(out / SEEDED_NAME), classes_eval(out),
                         class_lifecycle_eval(out), rules_fixtures(out), arch_contracts_eval(),
-                        _read_json(out / GUARD_SEEDED_NAME))
+                        _read_json(out / GUARD_SEEDED_NAME), guard_hook_eval(out), _prompt_promotion(out))
     for g in gates:
         if g.id in INFORMATIONAL:
             g.informational = True
@@ -395,6 +475,6 @@ def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Cal
         logger.warning("guard seeded eval failed: %s", exc)
     try:
         return evaluate(out)["summary"]
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the gates
         logger.warning("trust eval failed: %s", exc)
         return {"error": str(exc)[:300]}

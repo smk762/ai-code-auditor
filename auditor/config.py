@@ -10,6 +10,7 @@ import yaml
 
 from auditor.env_loader import load_env_file
 from auditor.fsutil import host_path
+from auditor.profile import config_path
 
 load_env_file()
 
@@ -96,41 +97,49 @@ def _yaml_bool(value: Any, key: str, default: bool) -> bool:
     raise ValueError(f"config: {key} must be a boolean, got {value!r}")
 
 
-def load_ecosystem_config(path: str | Path = "config/ecosystem.yaml") -> EcosystemConfig:
+def _opt(raw: dict[str, Any], key: str, default: Any) -> Any:
+    """``raw[key]``, or *default* when it is missing or a bare ``key:`` (which YAML reads as None)."""
+    v = raw.get(key)
+    return default if v is None else v
+
+
+def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
+    """The repo set: ``config/ecosystem.yaml``, or the active profile's (``auditor.profile.config_path``)."""
+    path = path or config_path("ecosystem.yaml")
     raw = _read_yaml(path)
     repos = [
         RepoConfig(
             name=item["name"],
             path=host_path(item["path"]),
-            branch=item.get("branch", ""),
+            branch=_opt(item, "branch", ""),
             enabled=_yaml_bool(item.get("enabled"), f"repos[{item.get('name')}].enabled", True),
-            access_token_env=item.get("access_token_env", ""),
-            provider=item.get("provider", "local"),
-            local_cache_path=item.get("local_cache_path", ""),
+            access_token_env=_opt(item, "access_token_env", ""),
+            provider=_opt(item, "provider", "local"),
+            local_cache_path=_opt(item, "local_cache_path", ""),
             subpath=str(item.get("subpath", "") or ""),
         )
         for item in raw.get("repos") or []  # a bare `repos:` is None
     ]
     enabled = [r for r in repos if r.enabled]
     if not enabled:
-        raise ValueError("config/ecosystem.yaml must define at least one enabled repository in repos[].")
+        raise ValueError(f"{path} must define at least one enabled repository in repos[].")
     return EcosystemConfig(
         repos=enabled,
-        output_dir=os.getenv("AI_AUDIT_OUTPUT_DIR", raw.get("output_dir", "reports")),
-        graph_db_path=os.getenv("AI_AUDIT_GRAPH_DB_PATH", raw.get("graph_db_path", "graph/ecosystem_graph.db")),
-        embedding_index_path=os.getenv("AI_AUDIT_EMBEDDING_INDEX_PATH", raw.get("embedding_index_path", "index/code_embeddings.faiss")),
+        output_dir=os.getenv("AI_AUDIT_OUTPUT_DIR", _opt(raw, "output_dir", "reports")),
+        graph_db_path=os.getenv("AI_AUDIT_GRAPH_DB_PATH", _opt(raw, "graph_db_path", "graph/ecosystem_graph.db")),
+        embedding_index_path=os.getenv("AI_AUDIT_EMBEDDING_INDEX_PATH", _opt(raw, "embedding_index_path", "index/code_embeddings.faiss")),
         architecture_memory_path=os.getenv(
             "AI_AUDIT_ARCH_MEMORY_PATH",
-            raw.get("architecture_memory_path", "memory/architecture_memory.md"),
+            _opt(raw, "architecture_memory_path", "memory/architecture_memory.md"),
         ),
         # Off unless configured, by design: the API's mutating endpoints are gated by
         # AI_AUDIT_API_TOKEN (``_require_mutating_auth``) and the CLI/timers run locally on the host.
         auth_mode=_bool_env("AI_AUDIT_AUTH_MODE", _yaml_bool(raw.get("auth_mode"), "auth_mode", False)),
-        auth_code_env=os.getenv("AI_AUDIT_AUTH_CODE_ENV", raw.get("auth_code_env", "AI_AUDIT_AUTH_CODE")),
-        log_level=str(os.getenv("AI_AUDIT_LOG_LEVEL", raw.get("log_level", "INFO"))).upper(),
-        log_file_path=str(os.getenv("AI_AUDIT_LOG_FILE_PATH", raw.get("log_file_path", ""))),
-        rag_collection=str(os.getenv("AI_AUDIT_RAG_COLLECTION", raw.get("rag_collection", "audit_docs"))),
-        rag_ingest_url=str(os.getenv("AI_AUDIT_RAG_INGEST_URL", raw.get("rag_ingest_url", "http://127.0.0.1:9050/ingest"))),
+        auth_code_env=os.getenv("AI_AUDIT_AUTH_CODE_ENV", _opt(raw, "auth_code_env", "AI_AUDIT_AUTH_CODE")),
+        log_level=str(os.getenv("AI_AUDIT_LOG_LEVEL", _opt(raw, "log_level", "INFO"))).upper(),
+        log_file_path=str(os.getenv("AI_AUDIT_LOG_FILE_PATH", _opt(raw, "log_file_path", ""))),
+        rag_collection=str(os.getenv("AI_AUDIT_RAG_COLLECTION", _opt(raw, "rag_collection", "audit_docs"))),
+        rag_ingest_url=str(os.getenv("AI_AUDIT_RAG_INGEST_URL", _opt(raw, "rag_ingest_url", "http://127.0.0.1:9050/ingest"))),
     )
 
 
@@ -162,7 +171,7 @@ def approved_rules(path: str | Path | None = None) -> list[dict[str, Any]]:
     return kept
 
 
-def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml", *,
+def load_architecture_rules(path: str | Path | None = None, *,
                             approved: str | Path | None = None,
                             repos: set[str] | None = None) -> dict[str, Any]:
     """The rules file plus the approved rules (``approved_rules_path``) it doesn't already name.
@@ -170,6 +179,7 @@ def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml",
     Validated on load (``ecosystem.arch_contracts.validate``): a role or repo that doesn't resolve,
     or a rule that could match nothing, raises ValueError. *repos* is the set of known repo names,
     by default every repo in ``config/ecosystem.yaml`` and ``config/repo_mirrors.yaml``."""
+    path = path or config_path("architecture_rules.yaml")
     raw = _read_yaml(path)
     rules = raw.get("rules", [])
     if not isinstance(rules, list):
@@ -195,8 +205,8 @@ def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml",
     return data
 
 
-def load_prompts(path: str | Path = "config/prompts.yaml") -> dict[str, str]:
-    raw = _read_yaml(path)
+def load_prompts(path: str | Path | None = None) -> dict[str, str]:
+    raw = _read_yaml(path or config_path("prompts.yaml"))
     prompts = raw.get("prompts", {})
     if not isinstance(prompts, dict):
         raise ValueError("prompts.yaml must contain prompts map")
@@ -225,8 +235,8 @@ def _select_provider(raw: dict[str, Any], provider: str, default_provider: str, 
     return selected
 
 
-def load_model_provider_config(path: str | Path = "config/generator.yaml") -> ModelProviderConfig:
-    raw = _read_yaml(path)
+def load_model_provider_config(path: str | Path | None = None) -> ModelProviderConfig:
+    raw = _read_yaml(path or config_path("generator.yaml"))
     provider = str(os.getenv("AI_AUDIT_LLM_PROVIDER", raw.get("provider", "ollama"))).lower()
     selected = _select_provider(raw, provider, "ollama", "LLM")
     if not selected:
@@ -247,8 +257,8 @@ def load_model_provider_config(path: str | Path = "config/generator.yaml") -> Mo
     )
 
 
-def load_embedder_provider_config(path: str | Path = "config/embedder.yaml") -> EmbedderProviderConfig:
-    raw = _read_yaml(path)
+def load_embedder_provider_config(path: str | Path | None = None) -> EmbedderProviderConfig:
+    raw = _read_yaml(path or config_path("embedder.yaml"))
     provider = str(os.getenv("AI_AUDIT_EMBEDDER_PROVIDER", raw.get("provider", "local-hash"))).lower()
     selected = _select_provider(raw, provider, "local-hash", "embedder")
     if not selected:

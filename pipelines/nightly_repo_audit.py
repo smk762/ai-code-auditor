@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from auditor import dropped_findings
 from auditor.aggregator import dedupe_findings
 from auditor.archive import archive_reports
 from auditor.auth import enforce_role
@@ -26,10 +27,15 @@ from auditor.settings import get_settings
 
 
 def run() -> None:
+    from auditor.db import normalized_database_url
+    from auditor.profile import check_db_bound
+
+    check_db_bound(normalized_database_url)  # an audit profile's findings never go into another profile's DB (auditor/profile.py)
     cfg = load_ecosystem_config()
     setup_logging(level=cfg.log_level, log_file_path=cfg.log_file_path, output_dir=cfg.output_dir)
     meta = RunMetadata.start("repo-audit")
     all_findings = []
+    drops = dropped_findings.Record(run_id=meta.run_id)  # candidates the scan drops, and why (#166)
     llm = LLMClient()
     settings = get_settings()
     try:
@@ -59,13 +65,16 @@ def run() -> None:
                 for repo in cfg.repos:
                     tries = [0]  # every call with_retries makes, not just the first
                     leases: list[dict] = []
+                    attempt: list[dropped_findings.Record] = []
                     try:
                         unreviewed: set[str] = set()
 
-                        def audit(repo=repo, unreviewed=unreviewed, tries=tries, leases=leases):
+                        def audit(repo=repo, unreviewed=unreviewed, tries=tries, leases=leases, attempt=attempt):
                             tries[0] += 1
                             unreviewed.clear()  # a retry starts over
-                            return run_repo_audit(repo, llm=llm, unreviewed=unreviewed, lease_events=leases)
+                            attempt[:] = [dropped_findings.Record(run_id=meta.run_id)]  # and so do its drops
+                            with dropped_findings.recording(attempt[0]):
+                                return run_repo_audit(repo, llm=llm, unreviewed=unreviewed, lease_events=leases)
                         units, findings = with_retries(audit, retries=3, base_delay_s=1.0)
                         # Everything that can still fail runs before the repo counts as scanned:
                         # a repo in scanned_repos whose findings never reach store_findings would
@@ -90,7 +99,9 @@ def run() -> None:
                         meta.scanned_files += n_files
                         meta.code_units += len(units)
                         all_findings.extend(findings)
-                    except Exception as repo_exc:
+                        if attempt:
+                            drops.merge(attempt[0])
+                    except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the nightly pass
                         attempts = tries[0]
                         upsert_repo_run(meta.run_id, repo.name, "failed", attempts=attempts, error_message=str(repo_exc))
                         write_checkpoint("repo-audit", meta.run_id, repo.name, "failed", {"error": str(repo_exc)})
@@ -111,7 +122,9 @@ def run() -> None:
             meta.mark_stage("repo_scan_and_audit", int((time.monotonic() - t0) * 1000), status="partial_success" if meta.errors else "success")
 
             t1 = time.monotonic()
-            deduped = dedupe_findings(all_findings)
+            with dropped_findings.recording(drops):
+                deduped = dedupe_findings(all_findings)
+            meta.extra["dropped_findings"] = dropped_findings.write_quietly(drops, cfg.output_dir)
             meta.findings = len(deduped)
             write_nightly_repo_report(deduped, output_dir=cfg.output_dir)
             write_security_report(deduped, output_dir=cfg.output_dir)
@@ -162,6 +175,10 @@ def run() -> None:
     from auditor.test_env_readiness import run_quietly as test_env
 
     logger.info("test env: %s", test_env(cfg.output_dir))
+    # Agent readiness per repo (#164), on that test-env report: report-only, read by no gate or autonomy.
+    from auditor.repo_readiness import run_quietly as readiness
+
+    logger.info("readiness: %s", readiness(cfg.output_dir))
     # Module cycles and private imports inside each repo (#154). A cycle has a pack only once a person
     # approved it; the packs follow a scan that finished, never an older report.
     from auditor.structure import run_quietly as structure
@@ -189,6 +206,14 @@ def run() -> None:
     from auditor.trust_eval import evaluate_quietly
 
     logger.info("trust eval: %s", evaluate_quietly(cfg.output_dir))
+    # The kill switch (#273): a failed zero-tolerance gate suspends autonomous work and tells someone.
+    from auditor.suspension import auto_suspend_quietly
+
+    logger.info("autonomy suspension: %s", auto_suspend_quietly(cfg.output_dir))
+    # Then the harness change log (#223): observe each change whose judge date has passed, on those gates.
+    from auditor.harness_changes import observe_quietly as observe_harness_changes
+
+    logger.info("harness changes: %s", observe_harness_changes(cfg.output_dir))
 
 
 if __name__ == "__main__":

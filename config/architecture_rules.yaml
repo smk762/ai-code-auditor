@@ -11,6 +11,16 @@ rules:
       - from_roles: [ui]
         to_roles: [worker]
     exclude_paths: ["tests/*", "*/tests/*", "test_*.py", "*/test_*.py", "scripts/*", "*/scripts/*"]
+    exempt:
+      - from: argus-lightbox
+        to: argus-lens
+        paths: ["bake/*"]
+        reason: >-
+          The bake is an offline build step, not the UI's runtime: it re-runs lens's pure assembly
+          (compose_caption_result) and XMP sink on the recorded raw output so the static gallery can
+          show how each caption was put together and flag drift. Lens has no HTTP endpoint for that,
+          and a copy would drift from lens. web/ still talks to lens only over HTTP. Lightbox's
+          test_rules keeps the bake off lens's server and CLI internals.
 
   - name: dependency_direction
     description: >-
@@ -86,6 +96,8 @@ service_roles:
     role: worker
   - name: voluptas
     role: worker
+  - name: dragonhound-site
+    role: tooling
   - name: ai-code-auditor
     role: tooling
 

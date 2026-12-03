@@ -242,7 +242,7 @@ def _ecosystem_repos() -> list[tuple[str, Path, list[Path]]]:
             continue
         try:
             out.append((repo.name, resolve_repo_path(repo), scan_repo(repo)))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — a repo that can't be scanned is left out of the metric
             logger.warning("pack savings: cannot scan %s: %s", repo.name, exc)
     return out
 
@@ -256,7 +256,9 @@ def refresh(
     """Measure, write the report and append the summary to the history file."""
     out = _out(output_dir)
     if ecosystem_md is None:
-        default = Path(__file__).resolve().parents[1] / "ecosystem" / "ecosystem.md"
+        from auditor.profile import ecosystem_doc
+
+        default = ecosystem_doc()
         ecosystem_md = default if default.is_file() else None
     report = build_report(out, repos if repos is not None else _ecosystem_repos(), ecosystem_md=ecosystem_md)
     out.mkdir(parents=True, exist_ok=True)
@@ -280,7 +282,7 @@ def refresh_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     try:
         s = refresh(output_dir=output_dir)["summary"]
         return {"session_saving": s["session_saving"], "median_saving_vs_targeted": s["median_saving_vs_targeted"]}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the metric
         logger.warning("pack savings refresh failed: %s", exc)
         return {"error": str(exc)[:300]}
 

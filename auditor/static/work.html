@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Work</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-work">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Work</h1>
+    <div class="sub" id="sub">Pick a repo to see everything it needs done.</div>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12 filter-bar">
+      <div class="toolbar" role="group" aria-label="Filters">
+        <label>Repo <select id="f-repo"><option value="">choose…</option></select></label>
+        <input type="search" id="f-q" placeholder="Search title, id or file…" aria-label="Search packs">
+        <label>Kind <select id="f-kind"><option value="">all</option></select></label>
+        <label>Severity <select id="f-severity"><option value="">all</option>
+          <option value="CRITICAL,HIGH">high+</option><option value="CRITICAL">critical</option><option value="HIGH">high</option>
+          <option value="MEDIUM">medium</option><option value="LOW">low</option><option value="INFO">info</option></select></label>
+      </div>
+      <div class="filters show" role="group" aria-label="Statuses to show" id="show"></div>
+    </div>
+  </section>
+
+  <div id="body" hidden>
+    <section class="grid">
+      <div class="card span-3 kpi"><div class="label">To do</div><div class="value" id="k-todo">—</div><div class="note">open, ready to hand over</div></div>
+      <div class="card span-3 kpi"><div class="label">In flight</div><div class="value" id="k-flight">—</div><div class="note">claimed or in progress</div></div>
+      <div class="card span-3 kpi"><div class="label">Unverified</div><div class="value" id="k-unver">—</div><div class="note">fixed without evidence: still open</div></div>
+      <div class="card span-3 kpi"><div class="label">Resolved, last 4 weeks</div><div class="value" id="k-done">—</div><div class="note" id="k-done-note"></div></div>
+    </section>
+
+    <section class="grid">
+      <div class="card span-7" data-panel="closed">
+        <h2>Closed per week</h2>
+        <p class="hint">Packs that moved to resolved, wontfix or obsolete, by the week they moved (from each pack's status history). Hover a week for the breakdown.</p>
+        <div class="legend" id="closed-legend"></div>
+        <div class="chart" id="closed"><div class="tip" hidden></div></div>
+        <details class="tbl"><summary>Show as table</summary><div class="table-wrap"><table id="closed-table"></table></div></details>
+      </div>
+      <div class="card span-5" data-panel="backlog">
+        <h2>Open work over time</h2>
+        <p class="hint" id="backlog-hint">To do, in flight and unverified, counted each night.</p>
+        <div class="chart" id="backlog"><div class="tip" hidden></div></div>
+        <details class="tbl"><summary>Show as table</summary><div class="table-wrap"><table id="backlog-table"></table></div></details>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card span-12" data-panel="work">
+        <h2>Packs</h2>
+        <div class="handoff">
+          <button class="secondary" id="sel-open">Select all open</button>
+          <button class="secondary" id="sel-none">Clear</button>
+          <button class="primary" id="copy" disabled>Copy agent instruction</button>
+          <span class="hint" id="sel-count"></span>
+          <span class="flash" id="flash" role="status"></span>
+        </div>
+        <div id="prompt-box" hidden>
+          <p class="hint">Paste this into a coding agent (Claude Code, Cursor) opened in the repo. It points the agent at the audit API, which serves the full instructions below, so an agent can also fetch them without this page: <a id="handoff-link" class="mono" href="#"></a></p>
+          <textarea id="instruction" readonly rows="2" aria-label="Agent instruction"></textarea>
+          <details><summary>Full instructions the agent will fetch</summary><textarea id="prompt" readonly aria-label="Full agent instructions"></textarea></details>
+        </div>
+        <div id="groups"></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const { esc, int } = UI;
+const p = UI.params();
+const GROUPS = [["todo", "To do"], ["in_flight", "In flight"], ["unverified", "Unverified"],
+                ["resolved", "Resolved"], ["wontfix", "Wontfix"], ["obsolete", "Obsolete"]];
+const SHOW_DEFAULT = ["todo", "in_flight", "unverified", "wontfix"];
+const OUTCOMES = [["resolved", "--series-1"], ["wontfix", "--series-2"], ["obsolete", "--series-3"]];  // bottom → top
+const SELECTABLE = new Set(["open", "unverified"]);
+const MAX = 25;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (_) { /* storage blocked: nothing to remember */ } },
+};
+const state = { repo: p.repo || store.get("work-repo") || "", q: p.q || "", kind: p.kind || "", severity: p.severity || "" };
+const shown = new Set((p.show || store.get("work-show") || SHOW_DEFAULT.join(",")).split(",").filter((g) => GROUPS.some(([k]) => k === g)));
+const selected = new Set();
+let data = null;
+const $ = (id) => document.getElementById(id);
+$("f-q").value = state.q;
+$("f-severity").value = state.severity;
+
+function syncUrl() {
+  const q = new URLSearchParams();
+  for (const k of ["repo", "q", "kind", "severity"]) if (state[k]) q.set(k, state[k]);
+  q.set("show", [...shown].join(","));
+  history.replaceState(null, "", "?" + q.toString());
+  if (state.repo) store.set("work-repo", state.repo);
+  store.set("work-show", [...shown].join(","));
+}
+
+function renderShow() {
+  const c = data?.counts || {};
+  $("show").innerHTML = `<span class="hint flush">Show</span>` + GROUPS.map(([g, label]) =>
+    `<button data-g="${g}" aria-pressed="${shown.has(g)}">${esc(label)}${data ? ` <span class="n">${int(c[g] || 0)}</span>` : ""}</button>`).join("");
+}
+
+function renderRepos() {
+  const sel = $("f-repo");
+  sel.innerHTML = `<option value="">choose…</option>` + (data?.repos || []).map((r) =>
+    `<option value="${esc(r.repo)}"${r.repo === state.repo ? " selected" : ""}>${esc(r.repo)} (${int(r.todo + r.unverified)} open${r.in_flight ? `, ${int(r.in_flight)} in flight` : ""})</option>`).join("");
+}
+
+const visible = () => (data?.items || []).filter((i) => {
+  const sev = new Set(state.severity.split(",").filter(Boolean));
+  const q = state.q.trim().toLowerCase();
+  return shown.has(i.group) && (!state.kind || i.kind_label === state.kind) && (!sev.size || sev.has(i.severity))
+    && (!q || [i.id, i.title, i.path].some((v) => String(v || "").toLowerCase().includes(q)));
+});
+
+function renderKpis() {
+  const c = data.counts || {};
+  $("k-todo").textContent = int(c.todo || 0);
+  $("k-flight").textContent = int(c.in_flight || 0);
+  $("k-unver").textContent = int(c.unverified || 0);
+  const last4 = (data.closed || []).slice(-4);
+  $("k-done").textContent = int(last4.reduce((a, w) => a + (w.resolved || 0), 0));
+  const dismissed = last4.reduce((a, w) => a + (w.wontfix || 0) + (w.obsolete || 0), 0);
+  $("k-done-note").textContent = dismissed ? `plus ${int(dismissed)} wontfix or obsolete` : "closed with a fix";
+}
+
+function niceMax(v) {
+  if (v <= 0) return 4;
+  const mag = 10 ** Math.floor(Math.log10(v)), f = v / mag;
+  return [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].find((s) => f <= s) * mag;
+}
+function roundedTop(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+const day = (iso) => new Date(iso + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" });
+
+function axes(W, H, m, ymax, y) {
+  return [0, 0.25, 0.5, 0.75, 1].map((f) => f * ymax).map((v) =>
+    `<line class="${v ? "grid" : "base"}" x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}"/>` +
+    `<text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${int(Math.round(v))}</text>`).join("");
+}
+
+function placeTip(box, tip, e) {
+  const r = box.getBoundingClientRect();
+  let left = e.clientX - r.left + 12;
+  if (left + tip.offsetWidth > r.width) left = e.clientX - r.left - tip.offsetWidth - 12;
+  tip.style.left = `${Math.max(0, left)}px`;
+  tip.style.top = `${Math.max(0, e.clientY - r.top - tip.offsetHeight - 8)}px`;
+}
+
+function closedChart() {
+  const box = $("closed"), tip = box.querySelector(".tip"), weeks = data.closed || [];
+  box.querySelectorAll("svg, p.empty").forEach((s) => s.remove());
+  $("closed-legend").innerHTML = OUTCOMES.map(([o, v]) => `<span><i style="background:var(${v})"></i>${o}</span>`).join("");
+  const total = (w) => OUTCOMES.reduce((a, [o]) => a + (w[o] || 0), 0);
+  if (!weeks.length) { box.insertAdjacentHTML("afterbegin", `<p class="empty">No closures recorded yet: the trend is written by the nightly trust refresh.</p>`); $("closed-table").innerHTML = ""; return; }
+  const W = Math.max(box.clientWidth, 280), H = 190, m = { t: 14, r: 8, b: 22, l: 36 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const ymax = niceMax(Math.max(...weeks.map(total)));
+  const y = (v) => m.t + ph - v / ymax * ph;
+  const slot = pw / weeks.length, bw = Math.max(3, Math.min(28, slot * 0.62));
+  const every = Math.ceil(weeks.length / Math.max(1, Math.floor(pw / 70)));
+  let svg = axes(W, H, m, ymax, y);
+  weeks.forEach((w, i) => {
+    const cx = m.l + slot * (i + 0.5), x = cx - bw / 2;
+    let acc = 0, segs = "";
+    const top = OUTCOMES.filter(([o]) => w[o]).map(([o]) => o).pop();
+    for (const [o, v] of OUTCOMES) {
+      const n = w[o] || 0;
+      if (!n) continue;
+      const y1 = y(acc + n), h = Math.max(0, y(acc) - y1 - (acc ? 2 : 0));  // 2px surface gap between segments
+      segs += o === top ? `<path d="${roundedTop(x, y1, bw, h, 4)}" style="fill:var(${v})"/>`
+                        : `<rect x="${x}" y="${y1}" width="${bw}" height="${h}" style="fill:var(${v})"/>`;
+      acc += n;
+    }
+    const xl = i % every === 0 || i === weeks.length - 1 ? `<text x="${cx}" y="${H - 6}" text-anchor="middle">${esc(day(w.week))}</text>` : "";
+    svg += `<g class="col" data-i="${i}"><rect class="hit" x="${m.l + slot * i}" y="${m.t}" width="${slot}" height="${ph}" rx="4"/>${segs}${xl}</g>`;
+  });
+  box.insertAdjacentHTML("afterbegin", `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Packs closed per week in ${esc(state.repo)}, by outcome">${svg}</svg>`);
+  const el = box.querySelector("svg");
+  el.addEventListener("mousemove", (e) => {
+    const g = e.target.closest("g.col");
+    if (!g) { tip.hidden = true; return; }
+    const w = weeks[+g.dataset.i];
+    tip.innerHTML = `<b>Week of ${esc(day(w.week))}</b><table>` +
+      OUTCOMES.map(([o, v]) => `<tr><td><i class="sw" style="background:var(${v})"></i> ${o}</td><td class="n">${int(w[o] || 0)}</td></tr>`).join("") +
+      `<tr><td><b>total</b></td><td class="n"><b>${int(total(w))}</b></td></tr></table>`;
+    tip.hidden = false;
+    placeTip(box, tip, e);
+  });
+  el.addEventListener("mouseleave", () => { tip.hidden = true; });
+  $("closed-table").innerHTML = `<thead><tr><th>Week of</th>${OUTCOMES.map(([o]) => `<th class="num">${o}</th>`).join("")}<th class="num">Total</th></tr></thead><tbody>` +
+    weeks.slice().reverse().map((w) => `<tr><td>${esc(day(w.week))}</td>${OUTCOMES.map(([o]) => `<td class="num">${int(w[o] || 0)}</td>`).join("")}<td class="num"><b>${int(total(w))}</b></td></tr>`).join("") + `</tbody>`;
+}
+
+function backlogChart() {
+  const box = $("backlog"), tip = box.querySelector(".tip"), pts = data.backlog || [];
+  box.querySelectorAll("svg, p.empty").forEach((s) => s.remove());
+  const open = (s) => (s.todo || 0) + (s.in_flight || 0) + (s.unverified || 0);
+  $("backlog-table").innerHTML = pts.length ? `<thead><tr><th>Night</th><th class="num">To do</th><th class="num">In flight</th><th class="num">Unverified</th><th class="num">Open</th></tr></thead><tbody>` +
+    pts.slice().reverse().map((s) => `<tr><td>${esc(day(s.date))}</td><td class="num">${int(s.todo)}</td><td class="num">${int(s.in_flight)}</td><td class="num">${int(s.unverified)}</td><td class="num"><b>${int(open(s))}</b></td></tr>`).join("") + `</tbody>` : "";
+  if (pts.length < 2) {
+    box.insertAdjacentHTML("afterbegin", `<p class="empty">${pts.length ? `Counting since ${esc(day(pts[0].date))}: the line starts after the second night.` : "Counted each night from the next trust refresh."} Packs never touched carry no date they were opened, so earlier nights aren't reconstructed.</p>`);
+    return;
+  }
+  const W = Math.max(box.clientWidth, 260), H = 190, m = { t: 14, r: 12, b: 22, l: 36 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const ymax = niceMax(Math.max(...pts.map(open)));
+  const y = (v) => m.t + ph - v / ymax * ph, x = (i) => m.l + (pts.length === 1 ? pw / 2 : pw * i / (pts.length - 1));
+  const every = Math.ceil(pts.length / Math.max(1, Math.floor(pw / 70)));
+  let svg = axes(W, H, m, ymax, y);
+  svg += `<path class="line" d="${pts.map((s, i) => `${i ? "L" : "M"}${x(i)},${y(open(s))}`).join("")}"/>`;
+  svg += pts.map((s, i) => (i % every === 0 || i === pts.length - 1) ? `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${esc(day(s.date))}</text>` : "").join("");
+  const last = pts[pts.length - 1];
+  svg += `<circle class="end" cx="${x(pts.length - 1)}" cy="${y(open(last))}" r="4"/><text class="lbl" x="${x(pts.length - 1) - 6}" y="${y(open(last)) - 8}" text-anchor="end">${int(open(last))}</text>`;
+  svg += `<line class="cross" id="cross" x1="0" x2="0" y1="${m.t}" y2="${m.t + ph}" visibility="hidden"/><rect class="hit" x="${m.l}" y="${m.t}" width="${pw}" height="${ph}"/>`;
+  box.insertAdjacentHTML("afterbegin", `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Open packs per night in ${esc(state.repo)}">${svg}</svg>`);
+  const el = box.querySelector("svg"), cross = el.querySelector("#cross");
+  el.addEventListener("mousemove", (e) => {
+    const r = el.getBoundingClientRect(), px = (e.clientX - r.left) * W / r.width;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round((px - m.l) / pw * (pts.length - 1))));
+    const s = pts[i];
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${esc(day(s.date))}</b><table><tr><td>to do</td><td class="n">${int(s.todo)}</td></tr><tr><td>in flight</td><td class="n">${int(s.in_flight)}</td></tr>` +
+      `<tr><td>unverified</td><td class="n">${int(s.unverified)}</td></tr><tr><td><b>open</b></td><td class="n"><b>${int(open(s))}</b></td></tr></table>`;
+    tip.hidden = false;
+    placeTip(box, tip, e);
+  });
+  el.addEventListener("mouseleave", () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); });
+}
+
+const STATUS_CLASS = { claimed: "warn", in_progress: "warn", unverified: "warn", resolved: "ok", wontfix: "muted", obsolete: "muted" };
+
+function renderGroups() {
+  const items = visible();
+  const byKind = new Map();
+  for (const i of items) { if (!byKind.has(i.kind_label)) byKind.set(i.kind_label, []); byKind.get(i.kind_label).push(i); }
+  const order = [...byKind.keys()].sort((a, b) => (a === "Finding" ? -1 : b === "Finding" ? 1 : a.localeCompare(b)));
+  $("groups").innerHTML = items.length ? order.map((k) => {
+    const rows = byKind.get(k), pickable = rows.filter((i) => SELECTABLE.has(i.status));
+    const allOn = pickable.length && pickable.every((i) => selected.has(i.id));
+    return `<details class="group" open><summary><h3>${esc(k)}</h3><span class="hint flush">${UI.plural(rows.length, "pack")}${pickable.length ? `, ${int(pickable.length)} open` : ""}</span></summary>` +
+      `<div class="table-wrap"><table><thead><tr><th class="pick"><input type="checkbox" data-group="${esc(k)}" aria-label="Select every open ${esc(k)} pack"${allOn ? " checked" : ""}${pickable.length ? "" : " disabled"}></th>` +
+      `<th>Severity</th><th>Pack</th><th>Location</th><th>Status</th><th>Updated</th></tr></thead><tbody>` +
+      rows.map((i) => `<tr><td class="pick"><input type="checkbox" data-id="${esc(i.id)}" aria-label="Select ${esc(i.id)}"${selected.has(i.id) ? " checked" : ""}${SELECTABLE.has(i.status) ? "" : ` disabled title="Only open or unverified packs can be handed over"`}></td>` +
+        `<td>${i.severity ? UI.sevBadge(i.severity) : `<span class="muted">—</span>`}</td>` +
+        `<td class="title"><a href="/ui/packs/${encodeURIComponent(i.id)}">${esc(i.title)}</a><div class="muted mono">${esc(i.id)}${i.finding_class ? ` · ${esc(i.finding_class)}` : ""}</div></td>` +
+        `<td class="mono loc">${esc(i.path)}${i.line ? `:${int(i.line)}` : ""}</td>` +
+        `<td><span class="status ${STATUS_CLASS[i.status] || ""}">${esc(i.status.replace("_", " "))}</span>${i.draft_pr_url ? ` <a href="${esc(i.draft_pr_url)}">PR</a>` : ""}</td>` +
+        `<td class="muted">${i.status_updated_at ? esc(UI.ago(i.status_updated_at)) : "—"}</td></tr>`).join("") +
+      `</tbody></table></div></details>`;
+  }).join("") : `<p class="empty">Nothing matches. ${shown.size < GROUPS.length ? "Some statuses are hidden: turn them on above." : ""}</p>`;
+  renderSelection();
+}
+
+function renderSelection() {
+  const n = selected.size;
+  $("copy").disabled = !n;
+  $("copy").textContent = n ? `Copy agent instruction (${int(Math.min(n, MAX))})` : "Copy agent instruction";
+  $("sel-count").textContent = n > MAX ? `${int(n)} selected: the first ${MAX}, most severe first, are handed over; agents stall on long lists.`
+    : n ? `${UI.plural(n, "pack")} selected` : "Select open or unverified packs to hand to an agent.";
+}
+
+function fillKinds() {
+  const kinds = Object.keys(data?.by_kind || {});
+  if (state.kind && !kinds.includes(state.kind)) state.kind = "";
+  $("f-kind").innerHTML = `<option value="">all</option>` + kinds.map((k) => `<option${k === state.kind ? " selected" : ""}>${esc(k)}</option>`).join("");
+}
+
+async function load() {
+  syncUrl();
+  try {
+    data = await (await fetch(`/audit/work.json?repo=${encodeURIComponent(state.repo)}`)).json();
+  } catch (e) {
+    $("sub").textContent = `Couldn't load: ${e}`;
+    return;
+  }
+  renderRepos();
+  if (!state.repo || !data.items) { $("body").hidden = true; renderShow(); return; }
+  $("body").hidden = false;
+  $("sub").innerHTML = `${UI.plural(data.items.length, "pack")} in <b>${esc(state.repo)}</b>, every kind` +
+    (data.trend_at ? ` · trend from ${esc(UI.ago(data.trend_at))}` : "");
+  for (const id of [...selected]) if (!data.items.some((i) => i.id === id && SELECTABLE.has(i.status))) selected.delete(id);
+  fillKinds(); renderShow(); renderKpis(); closedChart(); backlogChart(); renderGroups();
+}
+
+async function copyHandoff() {
+  const ids = visible().filter((i) => selected.has(i.id)).map((i) => i.id)
+    .concat([...selected].filter((id) => !visible().some((i) => i.id === id)));
+  const job = UI.handoffCopy(ids, state.repo);
+  let res;
+  try { res = await job.res; }
+  catch (e) {
+    $("flash").innerHTML = `<span class="status warn">Couldn't build the hand-off: ${esc(String(e.message || e))}</span>`;
+    return;
+  }
+  $("prompt-box").hidden = false;
+  $("instruction").value = res.instruction || res.prompt;
+  $("prompt").value = res.prompt;
+  $("handoff-link").textContent = res.url; $("handoff-link").href = res.url;
+  const ok = (await job.copied) || await UI.copyText($("instruction"));
+  const skipped = UI.skippedNote(res.skipped);
+  $("flash").innerHTML = (ok ? `<span class="status ok">Copied: ${UI.plural(res.ids.length, "pack")}</span>`
+                             : `<span class="status warn">Select the text below and copy it</span>`) + (skipped ? ` · ${skipped}` : "");
+}
+
+$("f-repo").addEventListener("change", (e) => { state.repo = e.target.value; selected.clear(); state.kind = ""; $("prompt-box").hidden = true; $("flash").textContent = ""; load(); });
+$("f-kind").addEventListener("change", (e) => { state.kind = e.target.value; syncUrl(); renderGroups(); });
+$("f-severity").addEventListener("change", (e) => { state.severity = e.target.value; syncUrl(); renderGroups(); });
+let qTimer;
+$("f-q").addEventListener("input", (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => { state.q = e.target.value; syncUrl(); renderGroups(); }, 200); });
+$("show").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-g]");
+  if (!b) return;
+  shown.has(b.dataset.g) ? shown.delete(b.dataset.g) : shown.add(b.dataset.g);
+  syncUrl(); renderShow(); if (data?.items) renderGroups();
+});
+$("groups").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.dataset.id) { t.checked ? selected.add(t.dataset.id) : selected.delete(t.dataset.id); renderGroups(); }
+  else if (t.dataset.group) {
+    for (const i of visible()) if (i.kind_label === t.dataset.group && SELECTABLE.has(i.status)) t.checked ? selected.add(i.id) : selected.delete(i.id);
+    renderGroups();
+  }
+});
+$("sel-open").addEventListener("click", () => { for (const i of visible()) if (SELECTABLE.has(i.status)) selected.add(i.id); renderGroups(); });
+$("sel-none").addEventListener("click", () => { selected.clear(); renderGroups(); });
+$("copy").addEventListener("click", copyHandoff);
+let rz;
+addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (data?.items) { closedChart(); backlogChart(); } }, 150); });
+renderShow();
+load();
+</script>
+</body>
+</html>

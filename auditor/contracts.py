@@ -145,6 +145,11 @@ class ValidationResult:
     errors: list[str]
     raw_output: str      # truncated stdout + stderr
     skipped_reason: str = ""
+    tests: dict = field(default_factory=dict)  # pytest counts and skips (validator.pytest_counts); empty for other tools
+    # per project label: every test id that fails or errors on the base tree too, or only flaked ({"failed": [...],
+    # "errored": [...], "flaky": [...]}), and for npm {"checks": {script: [error ids]}}; not counted against the
+    # patch, and listed whole (the notes abbreviate)
+    base_failures: dict = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -155,3 +160,5 @@ class DiffAuditResult:
     units_analyzed: list[CodeUnit]
     findings: list[Finding]
     generated_at: str = field(default_factory=utc_now_iso)
+    # files the model couldn't review (budget, backend, cache-only miss): unknown, never clean
+    unreviewed_files: list[str] = field(default_factory=list)

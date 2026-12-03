@@ -33,6 +33,9 @@ Rule                    Closes an open finding pack when
 ``not_rescanned``       (Nightly packs.) The last ``misses`` consecutive nightly scans of its repo
                         since it was last seen (``detected_at`` refreshes on every re-emit) don't
                         report it. The reason says whether the file changed in between.
+``vendored``            Its file is a vendored copy (#303, ``auditor/vendored.py``): pinned by a manifest
+                        and unedited, or under ``vendor/`` or ``third_party/``. The scanner no longer
+                        reads it; the finding belongs to the source repo. Wontfix packs stay.
 ``code_changed``        (Scan kinds.) The cited lines (the pack's line ±2, from its snippet) no longer
                         appear anywhere in the file at ``origin/dev``, so a move isn't a change. And,
                         for a file the nightly scanner covers, no nightly scan since the pack was last
@@ -62,6 +65,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import vendored
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths
 from auditor.trust_metrics import PackView, Scan, _same_issue, load_packs, load_scans
@@ -104,6 +108,8 @@ class Closure:
 class Mirror:
     """Read-only facts about a repo's ``origin/dev`` (else ``HEAD``) in its local mirror."""
 
+    _files_failed = False  # ls-tree failed: the listing is unknown
+
     def __init__(self, path: Path | None):
         self.path = path if path and (path / ".git").exists() else None
         self.ref = ""
@@ -117,20 +123,30 @@ class Mirror:
 
     def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
         # Decode leniently: a Latin-1 or binary blob must not raise out of ``lines()``.
-        return subprocess.run(["git", *args], cwd=self.path, capture_output=True, encoding="utf-8",
-                              errors="replace", timeout=60, check=False)
+        # A stalled mirror (timeout) or no git binary reads as a failed command, so every caller
+        # takes its "can't read" branch instead of the GC run crashing.
+        try:
+            return subprocess.run(["git", *args], cwd=self.path, capture_output=True, encoding="utf-8",
+                                  errors="replace", timeout=60, check=False)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            logger.warning("pack gc: git %s failed in %s: %s", args[0] if args else "", self.path, exc)
+            return subprocess.CompletedProcess(["git", *args], 1, "", str(exc))
 
     @property
     def ok(self) -> bool:
         return bool(self.path and self.ref)
 
-    def files(self) -> set[str]:
+    def files(self) -> set[str] | None:
+        """The paths on the ref; None when listing them failed (unknown, never "every file gone")."""
         if not self.ok:  # never run git in the process CWD or against the index
             return set()
-        if self._files is None:
+        if self._files is None and not self._files_failed:
             # -z: without it, paths with non-ASCII bytes, quotes or newlines come back C-quoted
             r = self._git("ls-tree", "-r", "-z", "--name-only", self.ref)
-            self._files = set(filter(None, r.stdout.split("\0"))) if r.returncode == 0 else set()
+            if r.returncode == 0:
+                self._files = set(filter(None, r.stdout.split("\0")))
+            else:
+                self._files_failed = True
         return self._files
 
     def lines(self, path: str) -> list[str] | None:
@@ -142,10 +158,33 @@ class Mirror:
             self._text[path] = r.stdout.splitlines() if r.returncode == 0 else None
         return self._text[path]
 
+    def blob(self, path: str) -> bytes | None:
+        """The file's bytes at the ref, or None when it can't be read."""
+        if not self.ok:
+            return None
+        try:
+            r = subprocess.run(["git", "cat-file", "blob", f"{self.ref}:{path}"], cwd=self.path,
+                               capture_output=True, timeout=60, check=False)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            logger.warning("pack gc: git cat-file failed in %s: %s", self.path, exc)
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def vendored_why(self, path: str) -> str:
+        """Why *path* is a vendored copy on the ref (#303), or "" when it is the repo's own code or the
+        listing failed (unknown is never vendored)."""
+        if not self.ok:
+            return ""
+        if not hasattr(self, "_vendoring"):
+            files = self.files()
+            self._vendoring = None if files is None else vendored.load(vendored.manifests_in(files), self.blob)
+        return self._vendoring.why(path, self.blob) if self._vendoring is not None else ""
+
     def last_change(self, path: str) -> datetime | None:
         if not self.ok:
             return None
-        r = self._git("log", "-1", "--format=%cI", self.ref, "--", path)
+        # literal: a path holding ``*``, ``?``, ``[`` or a leading ``:`` is a file, not a glob or magic
+        r = self._git("--literal-pathspecs", "log", "-1", "--format=%cI", self.ref, "--", path)
         try:
             return datetime.fromisoformat(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
         except ValueError:
@@ -242,10 +281,11 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
             "wontfix_considered": sum(n for (_, st), n in considered.items() if st == "wontfix")}
 
 
-def _file_gone(p: PackView, files: set[str]) -> bool:
+def _file_gone(p: PackView, files: set[str] | None) -> bool:
     """The pack's file is not on the ref. When its path can't be anchored to the repo root, a file on
-    the ref that the path ends with may be the one it means, so the pack is kept (#171)."""
-    if p.path in files:
+    the ref that the path ends with may be the one it means, so the pack is kept (#171). A listing
+    that failed (None) proves nothing."""
+    if files is None or p.path in files:
         return False
     if p.path_anchored:
         return True
@@ -296,6 +336,9 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         return close("file_gone", f"{p.path} is not on {m.ref}")
     if p.kind in HUMAN_KINDS:
         return None
+    # The scanner no longer reads a vendored copy (#303): its finding belongs to the source repo.
+    if m is not None and p.path_anchored and (why := m.vendored_why(p.path)):
+        return close("vendored", f"{p.path} is {why}")
     seen = p.detected_at
     # A scan that couldn't review the pack's file says nothing about it (#blind-scans).
     seq = [s for s in seq if s.covers(p.path)]
@@ -358,7 +401,7 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
 
 
 def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: bool = False, repo: str = "",
-        session=None, mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None,
+        session=None, mirrors_path: str | Path | None = None, now: datetime | None = None,
         public_base_url: str = "") -> dict[str, Any]:
     """Plan (and unless *dry_run*, apply) a GC pass; writes ``pack_gc.json``."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
@@ -403,7 +446,7 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
 
         r = run(output_dir, public_base_url=public_base_url(), **kw)
         return {k: r[k] for k in ("planned", "closed", "by_rule", "held", "skipped")}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over housekeeping
         logger.warning("pack gc failed: %s", exc)
         return {"error": str(exc)[:300]}
 
@@ -450,8 +493,11 @@ def plan_architecture(entries: list[dict[str, Any]], reported: list[Any], scanne
                                     "not_reported", "the latest ecosystem run no longer reports this violation"))
     held = ""
     gone = [c for c in closures if c.rule == "not_reported"]
-    if not force and len(gone) > HOLD_MIN and len(gone) > HOLD_SHARE * len(candidates):
-        held = (f"would close {len(gone)} of {len(candidates)} open architecture packs as no longer "
+    # The share is of the packs that could close as no longer reported: ones in unread repos and
+    # duplicates can't, and counting them would let a partial run in a read repo slip under the hold.
+    eligible = len(candidates) - len(unknown) - sum(c.rule == "duplicate" for c in closures)
+    if not force and len(gone) > HOLD_MIN and len(gone) > HOLD_SHARE * eligible:
+        held = (f"would close {len(gone)} of {eligible} open architecture packs as no longer "
                 f"reported (> {HOLD_SHARE:.0%}); rerun with force")
         closures = [c for c in closures if c.rule != "not_reported"]
     return {"closures": closures, "held": held, "open_considered": len(candidates), "unknown": unknown}

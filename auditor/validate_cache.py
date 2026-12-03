@@ -3,10 +3,14 @@
 Each entry is ``<cache_dir>/<name>-<hash>/`` with a ``.ready`` marker once built, a lock file
 ``<cache_dir>/.<entry>.lock`` held while it is built or used (never deleted, see :func:`_remove`),
 and sometimes ``.<entry>.txt``.
-``.ready``'s mtime is the entry's last use (``touch`` on every reuse). After a build,
+``.ready``'s mtime is the entry's last use: ``touch`` on every reuse, and ``touch_venv`` /
+``touch_linked`` again before each test process a run starts from it, so a run that keeps an env
+busy longer than an hour still reads as using it. After a build,
 ``evict`` removes entries unused for ``max_age_days``, then the least recently used until the
 cache is under ``max_bytes``. It never removes an entry used in the last hour or one whose lock
-another process holds, and it runs at most once an hour per cache."""
+another process holds, rechecking the last use under that lock (a run reuses an entry, then tests from it
+without the lock), and it runs at most once an hour per cache. An entry loses its ``.ready``
+before anything else is deleted, so an interrupted removal is never reused as a built env."""
 from __future__ import annotations
 
 import fcntl
@@ -37,12 +41,46 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def touch(entry: Path) -> None:
-    """Record a use of *entry* (its ``.ready`` mtime is the last-used time)."""
+ENV_GONE = "the cached test env was evicted while this run was using it, so its tests did not run; validate again"
+
+
+def touch(entry: Path) -> bool:
+    """Record a use of *entry* (its ``.ready`` mtime is the last-used time). False when *entry* is a cache
+    entry that eviction has taken: its ``.ready`` is gone but its lock file, never deleted, is there. A run
+    must not start a test process from it then, since ``rmtree`` may be emptying it (#291).
+
+    A stamp that fails otherwise is logged: eviction reads the old mtime, so an env in use looks idle."""
     try:
         os.utime(entry / ".ready")
+    except FileNotFoundError:
+        # No .ready: an env eviction is removing (it unlinks .ready first), or no cache entry at all.
+        if (entry.parent / f".{entry.name}.lock").exists():
+            logger.warning("cached test env %s was evicted mid-run; its tests are not run", entry.name)
+            return False
+    except OSError as exc:
+        logger.warning("could not stamp the last use of %s, so eviction may read it as idle: %s", entry, exc)
+    return True
+
+
+def touch_venv(python: Path) -> bool:
+    """Record a use of the cached venv whose interpreter is *python* (``<entry>/bin/python``), if it is one.
+    False when eviction has taken it: the caller runs nothing from it and reports :data:`ENV_GONE`.
+
+    Called before each test process: ``ensure_test_venv`` stamps an env once, and a run's patched,
+    base, flake and repro passes can go on using it for longer than the idle window."""
+    return touch(Path(python).parent.parent)  # not resolved: bin/python is a symlink to the base interpreter
+
+
+def touch_linked(root: Path) -> bool:
+    """Record a use of the cached ``node_modules`` entry *root*'s ``node_modules`` links to, if any. False when
+    eviction has taken it, as for :func:`touch_venv`."""
+    link = root / "node_modules"
+    try:
+        if link.is_symlink():
+            return touch((link.parent / os.readlink(link)).parent)  # a relative target is relative to the link
     except OSError:
         pass
+    return True
 
 
 def _size(path: Path) -> int:
@@ -65,8 +103,11 @@ def _last_used(entry: Path) -> float:
     return 0.0
 
 
-def _remove(cache_dir: Path, entry: Path) -> bool:
-    """Delete *entry* if nobody holds its lock. True when removed."""
+def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
+    """Delete *entry* if nobody holds its lock and it is still unused since *idle_before*. True when removed.
+
+    The last use is read again under the lock: the listing that chose *entry* can be seconds old, and a
+    validate_patch that reused it since then is running its tests from it, without the lock."""
     lock_path = cache_dir / f".{entry.name}.lock"
     try:
         with open(lock_path, "a") as fh:
@@ -74,6 +115,12 @@ def _remove(cache_dir: Path, entry: Path) -> bool:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 return False  # being built or used right now
+            if _last_used(entry) > idle_before:
+                return False  # reused after the listing: a run may be using it now
+            # The marker goes first. A removal that stops part way (a daemon thread killed when its CLI
+            # exits, a file it can't delete) then leaves an unfinished build, which the next use
+            # rebuilds, rather than a ready-marked env missing half its packages, which it would reuse.
+            (entry / ".ready").unlink(missing_ok=True)
             shutil.rmtree(entry, ignore_errors=True)
             (cache_dir / f".{entry.name}.txt").unlink(missing_ok=True)
         # The lock file stays: another process may already have it open, waiting to lock it. Unlinked,
@@ -110,7 +157,7 @@ def evict(cache_dir: Path, *, now: float | None = None, force: bool = False,
         idle = now - used
         if idle < MIN_IDLE_S:
             continue
-        if (idle > age_s or total > limit) and _remove(cache_dir, entry):
+        if (idle > age_s or total > limit) and _remove(cache_dir, entry, idle_before=now - MIN_IDLE_S):
             out["removed"].append(entry.name)
             out["freed_bytes"] += sizes[entry]
             total -= sizes[entry]

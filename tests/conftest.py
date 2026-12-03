@@ -10,6 +10,22 @@ import pytest
 # module imports auditor.*. Without it, the pipeline smoke test wrote two runs into the
 # production Postgres on every suite run from a checkout with a real .env.
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="ai-audit-test-db-"), "audit.db")
+# Nor run as an audit profile selected in the developer's shell: activation would move every state path.
+os.environ.pop("AI_AUDIT_PROFILE_DIR", None)
+
+
+@pytest.fixture(autouse=True)
+def _default_profile(monkeypatch: pytest.MonkeyPatch):
+    """Every test runs as the default profile; a test that activates one (``tests/profile_helpers.py``) has its
+    environment put back afterwards, since activation writes os.environ directly."""
+    from auditor import profile
+
+    monkeypatch.delenv("AI_AUDIT_PROFILE_DIR", raising=False)
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    profile._APPLIED = None
 
 
 @pytest.fixture(autouse=True)
@@ -22,9 +38,33 @@ def _validator_python_is_this_one(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _a_home_of_their_own(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``~`` in config never means the real home, and loads where there is none: in validate_patch's
+    container ``HOME`` is ``/`` and ``AI_AUDIT_HOST_HOME`` is stripped, so every test that loads the config failed."""
+    monkeypatch.setenv("AI_AUDIT_HOST_HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture(autouse=True)
+def _patch_tests_may_use_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests that run real pytest or npm through validate_patch test what those runs report, not network
+    isolation (#274), and GitHub's runners refuse unprivileged user namespaces: under the production default
+    (``isolate``) every such run would be skipped there. ``tests/test_validate_network.py`` sets ``isolate``
+    itself, and skips where a namespace can't be made."""
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_NETWORK", "allow")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests from reading or writing the real review cache under index/."""
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "0")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_action_log(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never append test requests to the real API action log (#269)."""
+    monkeypatch.setenv("AI_AUDIT_ACTION_LOG", str(tmp_path_factory.mktemp("actions") / "api_actions.jsonl"))
+    # nor read the host's per-agent tokens (#270): any token there would turn on auth for every write route
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path_factory.mktemp("agents") / "tokens.yaml"))
 
 
 @pytest.fixture(autouse=True)
@@ -144,3 +184,10 @@ def _no_gpu_broker(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(gpu_lease, "_coordinator", None)
     monkeypatch.setattr(gpu_lease, "_coordinator_error", "")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_merge_poll_state(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never read or write the real merge poll state (reports/merge_poll_state.json): the merge worker records
+    unaudited merges there (#288). Tests that read it from an output dir delete the variable themselves."""
+    monkeypatch.setenv("AI_AUDIT_MERGE_POLL_STATE", str(tmp_path_factory.mktemp("merge-poll") / "merge_poll_state.json"))

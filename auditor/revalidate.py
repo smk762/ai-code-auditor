@@ -101,12 +101,13 @@ def candidates(output_dir: str | Path, *, repo: str = "") -> list[Candidate]:
         if not ((status == "resolved" and kind == "waiver") or status == "unverified"):
             continue
         path = str(_map(d.get("location")).get("file_path") or "")
-        if not path:
+        pack_id = str(d.get("work_item_id") or "")
+        if not path or not pack_id:
             continue
         history = d.get("status_history")
         hist = [str(h.get("at") or "") for h in (history if isinstance(history, list) else [])
                 if isinstance(h, dict) and h.get("at")]
-        out.append(Candidate(str(d.get("work_item_id")), name, _rel(name, path), status, kind, min(hist, default="")))
+        out.append(Candidate(pack_id, name, _rel(name, path), status, kind, min(hist, default="")))
     return out
 
 
@@ -302,7 +303,7 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
 
 def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool = False,
         refresh_prs: bool = False, post: Poster | None = None, timeout_s: int = 300,
-        mirrors_path: str | Path = "config/repo_mirrors.yaml",
+        mirrors_path: str | Path | None = None,
         git_dirs: dict[str, Path | None] | None = None, retry_days: float = 0) -> dict[str, Any]:
     """Re-check every candidate (or *limit*). With *retry_days*, skip packs whose PR was sent less
     than that many days ago and nothing came of it: re-running the same tests on the same code
@@ -375,6 +376,6 @@ def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
                 limit=int(os.getenv("AI_AUDIT_REVALIDATE_LIMIT", "20")),
                 retry_days=float(os.getenv("AI_AUDIT_REVALIDATE_RETRY_DAYS", "7")))
         return {k: r[k] for k in ("candidates", "skipped_recent", "counts")}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
         logger.warning("revalidate failed: %s", exc)
         return {"error": str(exc)[:300]}

@@ -142,7 +142,8 @@ function renderExtraction() {
   const tbody = document.querySelector("#extraction tbody");
   document.getElementById("x-repos").innerHTML = (data.repos || []).map((r) => `<option value="${esc(r)}">`).join("");
   if (!x) { document.getElementById("x-chips").innerHTML = ""; tbody.innerHTML = `<tr><td colspan="5" class="empty">No extraction report yet.</td></tr>`; return; }
-  if (x.decisions_error) document.getElementById("x-flash").innerHTML = `<span class="err">Decisions file unreadable: ${esc(x.decisions_error)}</span>`;
+  const xErr = [x.decisions_error && `Decisions file unreadable: ${x.decisions_error}`, x.candidates_error && `Candidates report: ${x.candidates_error}`].filter(Boolean);
+  if (xErr.length) document.getElementById("x-flash").innerHTML = xErr.map((m) => `<span class="err">${esc(m)}</span>`).join(" ");
   const counts = Object.fromEntries(Object.keys(VIEWS).map((k) => [k, x.candidates.filter((c) => viewOf(c) === k).length]));
   document.getElementById("x-chips").innerHTML = Object.entries(VIEWS)
     .map(([k, label]) => `<button data-view="${k}" aria-pressed="${k === view}">${label} ${int(counts[k])}</button>`).join("");
@@ -204,7 +205,7 @@ function cycleForm(c) {
   const d = c.decision || {};
   return `<tr class="x-form"><td colspan="3"><form data-id="${esc(c.id)}">
     <fieldset><legend>Imports in the cycle</legend>
-      ${c.edges.map((e) => `<div class="mono muted">${esc(e.sites[0] || e.from)} → ${esc(e.to)} <span class="muted">(${esc(e.names.join(", "))})${e.lazy ? " · inside a function" : ""}</span></div>`).join("")}
+      ${c.edges.map((e) => `<div class="mono muted">${esc(e.sites[0] || e.from)} → ${esc(e.to)} <span class="muted">(${esc(e.names.join(", "))})${e.lazy ? " · inside a function" : ""}${e.implicit ? " · implicit: Python runs the package first" : ""}</span></div>`).join("")}
     </fieldset>
     ${proposalNote(c.proposal)}
     <label class="note">What to move <textarea name="note" rows="4" minlength="${int(data.cycles.note_min)}" placeholder="Needed to approve: which names belong in which module, and which import is the real dependency">${esc(d.note || (c.proposal?.offered ? c.proposal.note : ""))}</textarea></label>
@@ -212,7 +213,17 @@ function cycleForm(c) {
       ${c.reported ? `<button class="primary" name="do" value="approved">${d.status === "approved" ? "Update approval" : "Approve"}</button>` : ""}
       ${d.status === "dismissed" ? "" : `<button class="secondary" name="do" value="dismissed" formnovalidate>Dismiss</button>`}
       <button class="secondary" type="button" data-cancel>Cancel</button>
+      ${agentPick(c.proposal)}
     </div></form></td></tr>`;
+}
+// Beside the buttons: how sure the agent was, and a way to start from its note. The box is only filled
+// by itself for a fresh high-confidence fix; below that a person chooses to use it, and still edits it.
+function agentPick(p) {
+  if (!p) return "";
+  const what = p.stale ? "out of date" : p.verdict === "leave" ? "suggests leaving it" : `${esc(p.confidence)} confidence`;
+  const usable = !p.stale && p.verdict === "fix" && p.note;
+  return `<span class="agent-pick"><span class="conf conf-${p.stale ? "stale" : esc(p.confidence)}" title="${esc(p.author)}">Agent suggestion · ${what}</span>
+    ${usable ? `<button class="secondary" type="button" data-use-proposal>Use agent's suggestion</button>` : ""}</span>`;
 }
 
 function renderCycles() {
@@ -231,7 +242,7 @@ function renderCycles() {
       : (pk ? `<a class="status ${PACK_CLASS[pk.status] || ""}" href="/ui/packs/${encodeURIComponent(pk.id)}">${esc(pk.status.replace("_", " "))}</a> ` : "") +
         `<button class="secondary" data-review="${esc(c.id)}">Edit</button> <button class="secondary" data-withdraw="${esc(c.id)}">Withdraw</button>`;
     return `<tr><td><b>${esc(c.repo)}</b> · ${UI.plural(c.members.length, "module")}<div class="muted mono">${c.members.map(esc).join("<br>")}</div>
-        <div class="muted mono">${esc(c.id)}${state}</div>${c.decision?.note ? `<div class="muted">${esc(c.decision.note)}</div>` : ""}
+        <div class="muted mono">${esc(c.id)}${state}</div>${c.was ? `<div class="muted">Still or again a cycle after ${esc(c.was)} was resolved: needs a fresh approval</div>` : ""}${c.decision?.note ? `<div class="muted">${esc(c.decision.note)}</div>` : ""}
         ${!c.decision && c.proposal ? `<div class="muted">${c.proposal.stale ? "Agent proposal out of date" : c.proposal.offered ? "Agent proposal ready to review" : "Agent proposal needs a closer look"}</div>` : ""}</td>
       <td class="ev mono">${c.cuts.map((e) => `${esc(e.from)} → ${esc(e.to)} (${esc(e.names.slice(0, 4).join(", "))})`).join("<br>") || "—"}</td>
       <td class="acts">${acts}</td></tr>${creviewing === c.id ? cycleForm(c) : ""}`;
@@ -324,6 +335,11 @@ document.getElementById("cycles").addEventListener("click", async (e) => {
   if (!b) return;
   if (b.dataset.review) { creviewing = creviewing === b.dataset.review ? "" : b.dataset.review; renderCycles(); return; }
   if (b.hasAttribute("data-cancel")) { creviewing = ""; renderCycles(); return; }
+  if (b.hasAttribute("data-use-proposal")) {
+    const f = b.closest("form"), p = data.cycles.cycles.find((c) => c.id === f.dataset.id)?.proposal;
+    if (p?.note) { f.note.value = p.note; f.note.focus(); }
+    return;
+  }
   if (!b.dataset.withdraw) return;
   b.disabled = true;
   try {
@@ -337,7 +353,7 @@ document.getElementById("cycles").addEventListener("submit", async (e) => {
   const f = e.target, status = e.submitter?.value || "approved";
   const offered = data.cycles.cycles.find((c) => c.id === f.dataset.id)?.proposal;
   let note = f.note.value.trim();
-  if (status === "dismissed" && offered?.offered && note === offered.note) note = "";  // the proposal is not a reason to dismiss
+  if (status === "dismissed" && offered?.note && note === offered.note) note = "";  // the proposal is not a reason to dismiss
   if (status === "approved" && note.length < data.cycles.note_min) { cflash(`<span class="err">Say what to move (${int(data.cycles.note_min)} characters or more).</span>`); return; }
   f.querySelectorAll("button").forEach((x) => { x.disabled = true; });
   try {

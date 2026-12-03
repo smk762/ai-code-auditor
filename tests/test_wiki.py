@@ -113,6 +113,8 @@ def test_structure_facts_python_and_js(tmp_path: Path) -> None:
     assert "fastapi: FastAPI" in s["imports"] and s["lazy_imports"] == ["yaml"]
     js = file_structure(Path("a.ts"), "import x from './x'\nexport function go() {}\nconst y = require('y')\n")
     assert js["imports"] == ["./x", "y"] and js["exports"] == ["go"]
+    mjs = file_structure(Path("csp.mjs"), "import { readFile } from 'node:fs/promises'\nexport async function hash() {}\n")
+    assert mjs["imports"] == ["node:fs/promises"] and mjs["exports"] == ["hash"]
 
 
 def test_note_key_matches_eval_cache_and_legacy_notes_are_reused(tmp_path: Path) -> None:

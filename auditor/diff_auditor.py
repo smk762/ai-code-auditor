@@ -7,6 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from auditor import repo_resolver, vendored
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit, DiffAuditResult, FileDiff, Finding, ImpactResult
@@ -14,7 +15,7 @@ from auditor.diff_parser import changed_files as diff_changed_files, hunk_new_ra
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.impact_analyzer import analyze_impact
 from auditor.llm_client import LLMClient
-from auditor.repo_resolver import resolve_repo_path
+from auditor.repo_scanner import IGNORE_DIRS
 from auditor.static_tools import run_static_checks_on_files
 
 logger = logging.getLogger(__name__)
@@ -60,12 +61,15 @@ def get_diff_from_branch(repo_path: Path, compare_branch: str) -> str:
     return result.stdout
 
 
-def get_diff_between_refs(repo_path: Path, before: str, after: str = "HEAD") -> str:
+def get_diff_between_refs(repo_path: Path, before: str, after: str = "HEAD", *, relative: str = "") -> str:
     """Unified diff between two commits/refs (``git diff before..after``).
 
     Null / zero SHAs (GitHub ``before`` on a new branch) fall back to empty-tree
-    vs *after*.
+    vs *after*. *repo_path* may be a git directory (a bare cache repo). *relative* limits the
+    diff to that subdirectory, with paths relative to it. It is passed with a trailing slash: git
+    matches ``--relative`` as a plain string prefix, so ``sub`` would also take ``subway/b`` as ``way/b``.
     """
+    relative = relative.strip("/")
     zero = "0" * 40
     before_ref = (before or "").strip()
     after_ref = (after or "HEAD").strip() or "HEAD"
@@ -74,7 +78,9 @@ def get_diff_between_refs(repo_path: Path, before: str, after: str = "HEAD") -> 
         before_ref = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo_path), "diff", f"{git_ref_arg(before_ref)}..{git_ref_arg(after_ref)}"],
+            ["git", "-C", str(repo_path), "diff",
+             *([f"--relative={relative}/"] if relative else []),
+             f"{git_ref_arg(before_ref)}..{git_ref_arg(after_ref)}"],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -92,11 +98,35 @@ def get_diff_between_refs(repo_path: Path, before: str, after: str = "HEAD") -> 
     return result.stdout
 
 
+def blind_reason(result: DiffAuditResult, root: Path) -> str:
+    """Why *result* can't be read as an audit, or ``""`` when it can. *root* is the checkout its units are
+    named under (``path_root``, else the repo path).
+
+    Silence about code the model never saw is not a clean diff (a blind scan): a changed file with code to
+    review that went unreviewed, or nothing the change affects reviewed at all (no changed file had a unit,
+    an import line say, and every importer went unreviewed). Judged on the changed files first: their
+    importers are mostly cached reviews, which would make a change whose own code went unreviewed look
+    audited (#287, #289)."""
+    unreviewed = set(result.unreviewed_files)
+    unit_files = {u.file_path for u in result.units_analyzed}
+    changed = {str(Path(root) / p) for p in result.impact.directly_changed}
+    changed_with_units = changed & unit_files
+    blind = changed_with_units & unreviewed
+    if blind:
+        return (f"the model couldn't review {len(blind)} of the {len(changed_with_units)} "
+                f"changed file(s) with code to review")
+    if unit_files and not unit_files - unreviewed:
+        return f"the model reviewed none of the {len(unreviewed)} file(s) the change affects"
+    return ""
+
+
 def run_diff_audit(
     repo: RepoConfig,
     diff_text: str,
     llm: LLMClient | None = None,
     graph=None,
+    *,
+    path_root: Path | None = None,
 ) -> DiffAuditResult:
     """Audit only the files touched by a unified diff.
 
@@ -105,13 +135,22 @@ def run_diff_audit(
         diff_text: unified diff string (git diff or diff -u format).
         llm: optional shared LLMClient; a repo-scoped one is created if absent.
         graph: optional ecosystem GraphBuilder for cross-repo briefing context.
+        path_root: the checkout units and findings are named under, when the code is read from a copy
+            of it (the merge refresh reads an export of the merge commit, #285). The model's prompt and
+            the review cache key carry the file path, so naming units by the copy's temporary path
+            would show the model that path and miss every cached review of the same code.
     """
-    repo_path = resolve_repo_path(repo)
+    # Looked up at call time, not bound at import: an import made while a test had it patched kept the patch.
+    repo_path = repo_resolver.resolve_repo_path(repo)
 
     # 1. Parse diff → changed files
     file_diffs = parse_diff(diff_text)
     # Paths come from the caller's diff text: never read anything outside the repo.
     changed = _contained_paths(repo_path, diff_changed_files(file_diffs))
+    # A vendored copy is fixed at its source, which is audited on its own (#303).
+    vend = vendored.for_checkout(repo_path, IGNORE_DIRS)
+    read = vendored.disk_reader(repo_path)
+    changed = [p for p in changed if not vend.why(str(p), read)]
 
     if not changed:
         return DiffAuditResult(
@@ -127,7 +166,8 @@ def run_diff_audit(
 
     # 2. Impact analysis — which other files import from the changed files?
     impact = analyze_impact(repo_path, changed)
-    all_paths = sorted(impact.directly_changed | impact.transitively_affected)
+    all_paths = sorted(p for p in impact.directly_changed | impact.transitively_affected
+                       if not vend.why(str(p), read))
 
     # 3. Extract CodeUnits from every affected file
     all_units: list[CodeUnit] = []
@@ -150,9 +190,13 @@ def run_diff_audit(
             repo_briefing=briefing,
         )
 
+    named_root = Path(path_root) if path_root is not None else repo_path
+    if path_root is not None:
+        relevant_units = [_renamed_unit(u, repo_path, named_root) for u in relevant_units]
+
     findings: list[Finding] = []
     for unit in relevant_units:
-        findings.extend(audit_llm.analyze_code(unit, repo_path=str(repo_path)))
+        findings.extend(audit_llm.analyze_code(unit, repo_path=str(named_root)))
 
     # 6. Static analysis on the directly changed files only
     changed_abs = [
@@ -160,7 +204,10 @@ def run_diff_audit(
         for p in _contained_paths(repo_path, sorted(impact.directly_changed))
         if (repo_path / p).is_file()
     ]
-    findings.extend(run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path)))
+    static = run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path))
+    if path_root is not None:
+        static = [_renamed_finding(f, repo_path, named_root) for f in static]
+    findings.extend(static)
 
     return DiffAuditResult(
         repo=repo.name,
@@ -168,10 +215,35 @@ def run_diff_audit(
         impact=impact,
         units_analyzed=relevant_units,
         findings=findings,
+        unreviewed_files=sorted(getattr(audit_llm, "unreviewed_files", None) or []),
     )
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _moved(path: str, src: Path, dest: Path) -> str:
+    """*path* under *src* as the same path under *dest*; anything else unchanged."""
+    if not path or not Path(path).is_absolute():
+        return path
+    for root in (src, src.resolve()):
+        try:
+            return str(dest / Path(path).relative_to(root))
+        except ValueError:
+            continue
+    return path
+
+
+def _renamed_unit(unit: CodeUnit, src: Path, dest: Path) -> CodeUnit:
+    import dataclasses
+
+    return dataclasses.replace(unit, file_path=_moved(unit.file_path, src, dest))
+
+
+def _renamed_finding(finding: Finding, src: Path, dest: Path) -> Finding:
+    import dataclasses
+
+    return dataclasses.replace(finding, file_path=_moved(finding.file_path, src, dest))
+
 
 def _contained_paths(repo_path: Path, paths: list[str]) -> list[str]:
     """Keep only repo-relative paths that stay inside *repo_path*.

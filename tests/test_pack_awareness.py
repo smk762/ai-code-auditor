@@ -1,7 +1,9 @@
 """Idempotent install of agent-pack awareness files into target repos."""
 from __future__ import annotations
 
+import json
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -63,22 +65,166 @@ def test_missing_path_is_skipped(tmp_path):
     assert res.skipped
 
 
-def test_install_all_filters_repo_and_skips_missing(tmp_path):
-    a, b = tmp_path / "a", tmp_path / "b"
-    a.mkdir()
-    cfg = tmp_path / "eco.yaml"
-    cfg.write_text(textwrap.dedent(f"""
+def _configs(tmp_path):
+    """Two scanned repos with mirrors under tmp/mirrors, and a home where repo-a is checked out."""
+    mirrors, home = tmp_path / "mirrors", tmp_path / "home"
+    for d in (mirrors / "repo-a", mirrors / "repo-b", home / "repo-a" / ".git"):
+        d.mkdir(parents=True)
+    eco = tmp_path / "eco.yaml"
+    eco.write_text(textwrap.dedent(f"""
         repos:
-          - {{name: repo-a, path: {a}, enabled: true}}
-          - {{name: repo-b, path: {b}, enabled: true}}
-          - {{name: repo-off, path: {a}, enabled: false}}
+          - {{name: repo-a, path: {mirrors}/repo-a, enabled: true}}
+          - {{name: repo-b, path: {mirrors}/repo-b, enabled: true}}
+          - {{name: repo-off, path: {mirrors}/repo-a, enabled: false}}
     """))
-    all_res = pa.install_all(ecosystem_config=cfg)
-    assert [r.repo for r in all_res] == ["repo-a", "repo-b"]
-    assert all_res[1].skipped
-    assert "repo=repo-a" in (a / "AGENTS.md").read_text()
+    mir = tmp_path / "mirrors.yaml"
+    mir.write_text(textwrap.dedent(f"""
+        mirror_root: {mirrors}
+        mirrors:
+          - {{name: repo-a, url: https://x/repo-a.git, path: {mirrors}/repo-a}}
+          - {{name: repo-b, url: https://x/repo-b.git, path: {mirrors}/repo-b}}
+    """))
+    return {"ecosystem_config": eco, "mirrors_config": mir}, mirrors, home
 
-    one = pa.install_all(ecosystem_config=cfg, repo="repo-a", dry_run=True)
+
+def test_install_all_targets_home_checkouts_filters_repo_and_skips_missing(tmp_path):
+    cfg, mirrors, home = _configs(tmp_path)
+    all_res = pa.install_all(home=home, **cfg)
+    assert [r.repo for r in all_res] == ["repo-a", "repo-b"]
+    assert all_res[1].skipped  # not checked out in home
+    assert "repo=repo-a" in (home / "repo-a" / "AGENTS.md").read_text()
+    assert not any((mirrors / "repo-a").iterdir())
+
+    one = pa.install_all(home=home, repo="repo-a", dry_run=True, **cfg)
     assert [r.repo for r in one] == ["repo-a"]
     with pytest.raises(ValueError):
-        pa.install_all(ecosystem_config=cfg, repo="repo-off")
+        pa.install_all(home=home, repo="repo-off", **cfg)
+
+
+def test_a_scan_mirror_is_never_written(tmp_path):
+    cfg, mirrors, home = _configs(tmp_path)
+    (home / "repo-b").symlink_to(mirrors / "repo-b")  # like ~/argus-core -> mirrors/argus-cortex
+    (mirrors / "other" / ".git").mkdir(parents=True)  # under mirror_root, though not configured
+    res = pa.install_all(home=home, **cfg)
+    assert res[1].skipped == "a scan mirror, never written"
+    res = pa.install_all(paths=[mirrors / "repo-a", mirrors / "other", home / "repo-b"], **cfg)
+    assert [r.skipped for r in res] == ["a scan mirror, never written"] * 3
+    assert not list((mirrors / "repo-a").iterdir()) and not list((mirrors / "repo-b").iterdir())
+    assert [p.name for p in (mirrors / "other").iterdir()] == [".git"]
+
+
+def test_paths_install_into_named_checkouts_and_skip_non_checkouts(tmp_path):
+    cfg, _, _ = _configs(tmp_path)
+    work, plain = tmp_path / "work" / "my-app", tmp_path / "plain"
+    (work / ".git").mkdir(parents=True)
+    plain.mkdir()
+    res = pa.install_all(paths=[work, plain], **cfg)
+    assert [(r.repo, r.skipped) for r in res] == [("my-app", ""), ("plain", "not a git checkout")]
+    assert (work / "AGENTS.md").exists() and not (plain / "AGENTS.md").exists()
+
+
+def test_hook_only_writes_only_the_hook(tmp_path):
+    cfg, _, home = _configs(tmp_path)
+    res = pa.install_all(home=home, repo="repo-a", hook_only=True, **cfg)
+    root = home / "repo-a"
+    assert sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()) == \
+        [".claude/settings.local.json", ".git/info/exclude"]
+    assert all("AGENTS.md" not in a for a in res[0].actions)
+    hook = json.loads((root / pa.CLAUDE_SETTINGS_RELPATH).read_text())["hooks"]["PostToolUse"][0]
+    assert pa.HOOK_MODULE in hook["hooks"][0]["command"]
+
+
+def test_a_checkout_of_this_repo_keeps_its_agents_md_byte_identical(tmp_path):
+    """#293: our AGENTS.md is the hand-written source of the flow, tracked in git. The install appended its
+    generated copy of it, dirtying the shared checkout. Any checkout of this repo, whatever its directory is
+    called (a worktree), is left alone there; the guard hook is still installed."""
+    root = tmp_path / "some-worktree"
+    (root / "auditor").mkdir(parents=True)
+    (root / "auditor" / "pack_awareness.py").write_text("# source\n", encoding="utf-8")
+    (root / "AGENTS.md").write_bytes(b"# Agents\n\nThe hand-written flow.\n")
+    res = pa.install_into_repo("ai-code-auditor", root, guard_hook=False)
+    assert (root / "AGENTS.md").read_bytes() == b"# Agents\n\nThe hand-written flow.\n"
+    assert "AGENTS.md: skipped (source of the flow)" in res.actions
+    assert (root / pa.RULE_RELPATH).exists()  # the other files are installed as for any repo
+
+
+def test_this_repos_own_agents_md_is_never_touched(tmp_path):
+    """The real checkout this test runs from: a dry run plans no change to its AGENTS.md."""
+    repo_root = Path(pa.__file__).resolve().parents[1]
+    res = pa.install_into_repo("ai-code-auditor", repo_root, dry_run=True, guard_hook=False)
+    assert "AGENTS.md: skipped (source of the flow)" in res.actions
+
+
+def test_the_block_reads_the_api_base_from_the_environment_or_suite_file_never_the_repos_env():
+    """#277: the block sent agents to each repo's .env, so ~19 repos kept a variable no service reads."""
+    text = pa.render_agents_section("argus-x", pa.DEFAULT_API_BASE)
+    assert "~/.claude/settings.json" in text and "~/.config/argus/suite.env" in text
+    assert "python -m argus_cortex.settings" in text
+    assert "local `.env`" not in text and "read it there" not in text
+    assert "It is not kept in this repo's `.env`" in text
+
+
+def _home(tmp_path, settings_env=None):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    if settings_env is not None:
+        (home / ".claude" / "settings.json").write_text(json.dumps({"env": settings_env}), encoding="utf-8")
+    return home
+
+
+def test_base_url_source_names_where_agents_find_it_and_never_a_value(tmp_path):
+    secret = "http://10.9.8.7:8765"
+    home = _home(tmp_path, {"AI_AUDIT_API_TOKEN": "t"})
+    assert pa.base_url_source({"AI_AUDIT_PUBLIC_BASE_URL": secret}, home) == "environment"
+    assert pa.base_url_source({}, _home(tmp_path / "b", {"AI_AUDIT_PUBLIC_BASE_URL": secret})).startswith(
+        "Claude Code settings (")
+    suite = home / ".config" / "argus" / "suite.env"
+    suite.parent.mkdir(parents=True)
+    suite.write_text(f"# suite\nexport AI_AUDIT_PUBLIC_BASE_URL='{secret}'\n", encoding="utf-8")
+    found = pa.base_url_source({}, home)
+    assert found == f"suite file ({suite})" and secret not in found
+    xdg = tmp_path / "xdg"
+    (xdg / "argus").mkdir(parents=True)
+    (xdg / "argus" / "suite.env").write_text(f"AI_AUDIT_PUBLIC_BASE_URL={secret}\n", encoding="utf-8")
+    assert pa.base_url_source({"XDG_CONFIG_HOME": str(xdg)}, home) == f"suite file ({xdg / 'argus' / 'suite.env'})"
+
+
+def test_base_url_set_nowhere_is_reported_as_nowhere(tmp_path):
+    home = _home(tmp_path, {"AI_AUDIT_PUBLIC_BASE_URL": "  "})  # blank is unset, as cortex reads it
+    assert pa.base_url_source({"AI_AUDIT_PUBLIC_BASE_URL": ""}, home) == ""
+    suite = home / ".config" / "argus" / "suite.env"
+    suite.parent.mkdir(parents=True)
+    suite.write_text("AI_AUDIT_PUBLIC_BASE_URL=\nOTHER=x\n", encoding="utf-8")
+    assert pa.base_url_source({}, home) == ""
+    suite.write_text("AI_AUDIT_PUBLIC_BASE_URL=http://h:8765\n", encoding="utf-8")
+    assert pa.base_url_source({"ARGUS_ENV_FILE": "off"}, home) == ""  # the suite file switched off
+    named = tmp_path / "named.env"
+    named.write_text("OTHER=x\n", encoding="utf-8")
+    # cortex reads only the first file that exists, so one named file without it hides the default one
+    assert pa.base_url_source({"ARGUS_ENV_FILE": str(named)}, home) == ""
+
+
+def test_the_installer_says_where_agents_find_the_base_or_warns(tmp_path, monkeypatch, capsys):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "install_script", Path(pa.__file__).resolve().parents[1] / "scripts" / "install_agent_pack_awareness.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    assert script.base_url_note("environment") == "AI_AUDIT_PUBLIC_BASE_URL for agents: environment"
+    note = script.base_url_note("")
+    assert note.startswith("note:") and "before dropping it" in note
+    monkeypatch.setattr(script, "install_all", lambda **kw: [])
+    monkeypatch.setattr(script, "base_url_source", lambda: "")
+    assert script.main(["--dry-run"]) == 0
+    assert "agents following these instructions will ask for it" in capsys.readouterr().out
+
+
+def test_the_block_tells_agents_to_check_and_supersede_decisions():
+    """#260: agents read docs/adr/ first, supersede rather than reverse, and write an ADR or a no-adr reason."""
+    from auditor.pack_awareness import render_agents_section, render_rule
+
+    for text in (render_agents_section("argus-halo"), render_rule("argus-halo")):
+        assert "docs/adr/" in text
+        assert "supersedes" in text
+        assert "no-adr: <reason>" in text

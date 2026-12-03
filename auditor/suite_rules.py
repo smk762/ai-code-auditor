@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from auditor import dropped_findings
 from auditor.contracts import Finding
 from auditor.repo_paths import mirror_paths
 
@@ -42,11 +43,16 @@ _SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}
 PRUNE_GRACE_S = 3600
 
 
-def catalogue_dir(mirrors_path: str | Path = "config/repo_mirrors.yaml", *,
+def catalogue_dir(mirrors_path: str | Path | None = None, *,
                   cache_root: str | Path | None = None) -> Path | None:
     """The catalogue as merged on argus-ci's ``dev``: exported from the mirror's ``origin/dev`` into
     ``<output_dir>/_suite_rules/<sha>/``, so whatever branch the mirror has checked out doesn't
-    matter. ``AI_AUDIT_SUITE_RULES_DIR`` points at a directory instead."""
+    matter. ``AI_AUDIT_SUITE_RULES_DIR`` points at a directory instead. None in an audit profile: the catalogue is
+    the suite's CI, and a profile's repos don't run it (``auditor/profile.py``)."""
+    from auditor.profile import active
+
+    if active() is not None:
+        return None
     env = os.getenv("AI_AUDIT_SUITE_RULES_DIR")
     if env:
         d = Path(env)
@@ -141,23 +147,29 @@ def _run(cdir: Path, args: list[str], *, timeout: int = 900) -> subprocess.Compl
 def scan(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
          cdir: Path | None = None) -> list[Finding]:
     """Guard-rule hits in *repo_root* (optionally only *paths*) as findings. Never raises."""
+    return scan_or_none(repo_name, repo_root, paths, cdir=cdir) or []
+
+
+def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
+                 cdir: Path | None = None) -> list[Finding] | None:
+    """Like ``scan``, but None when the scan couldn't run, so a caller can tell that from no hits."""
     cdir = cdir or catalogue_dir()
     if cdir is None:
-        return []
+        return None
     root = Path(repo_root)
     try:
         # "--": a repo path starting with "-" is a path, never an option such as --root
         r = _run(cdir, ["scan", "--root", str(root), "--json", "--", *(paths or [])])
         if r.returncode != 0:
             logger.warning("suite rules scan of %s failed: %s", repo_name, r.stderr.strip()[-300:])
-            return []
+            return None
         data = json.loads(r.stdout or "{}")
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         logger.warning("suite rules scan of %s failed: %s", repo_name, exc)
-        return []
+        return None
     if not isinstance(data, dict):
         logger.warning("suite rules scan of %s: expected a JSON object, got %s", repo_name, type(data).__name__)
-        return []
+        return None
     meta = data.get("rules") if isinstance(data.get("rules"), dict) else {}
     hits = data.get("hits") if isinstance(data.get("hits"), list) else []
     out = []
@@ -165,9 +177,12 @@ def scan(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, 
         # Untrusted tool output: a list/dict rule is unhashable and an int path can't join a Path.
         if not isinstance(h, dict) or not isinstance(h.get("rule"), str) or not h["rule"] \
                 or not isinstance(h.get("path"), str) or not h["path"]:
+            dropped_findings.suite_drop(repo_name, "malformed_hit", h)
             continue
         m = meta.get(h.get("rule")) or {}
         if not isinstance(m, dict) or not m or m.get("kind", "guard") != "guard":
+            dropped_findings.suite_drop(repo_name, "convention_rule" if isinstance(m, dict) and m else
+                                        "unknown_rule", h)
             continue
         try:
             line = int(h.get("line") or 0)
@@ -189,6 +204,7 @@ def scan(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, 
                             f"a reasoned `# noqa` / `# nosemgrep: {h['rule']}` silences one line."),
             source="suite",
         ))
+    dropped_findings.suite_hits(repo_name, len(hits), len(out))
     return out
 
 

@@ -21,7 +21,8 @@ def by_id(gates) -> dict:
 
 def trust(**kw) -> dict:
     base = {
-        "false_resolve": {"by_evidence": {"repro": 18, "tests": 4, "waiver": 2}, "lint_only_since_bar": 1},
+        "false_resolve": {"by_evidence": {"repro": 18, "tests": 4, "waiver": 2}, "lint_only_since_bar": 1,
+                          "direct": {"days": 14, "resolutions": 24, "overrides": 1, "manual": 0}},
         "recurrence": {"rate": 0.02, "observed": 120},
         "agent_prs": {"mature_rate": 0.0, "mature": 25},
         "scan_persistence": {"rate": 0.91, "findings": 3000},
@@ -50,7 +51,8 @@ def guard_seeded(per_guard=((True, True),), age_days=1, proof="proven") -> dict:
 
 def test_all_built_gates_pass_on_good_numbers() -> None:
     g = by_id(build_gates(trust(), seeded(), None, {"n": 12, "held": 12, "rate": 1.0}, {"n": 6, "ok": 6, "rate": 1.0},
-                          {"n": 2, "fired": 2, "rate": 1.0, "rules": []}, guard_seeded()))
+                          {"n": 2, "fired": 2, "rate": 1.0, "rules": []}, guard_seeded(), {"n": 20, "rate": 0.85},
+                          {"status": "pass", "medium_known": 25}))
     live = {k: v.status for k, v in g.items() if v.status != "pending" and not k.startswith("classes.")
             and k not in ("guards.dodge_recall", "guards.fix_silence")}  # no variants in this eval (#155)
     assert set(live.values()) == {"pass"}, live
@@ -105,7 +107,7 @@ def test_evaluate_marks_informational_gates_and_keeps_them_out_of_the_counts(tmp
     r = trust_eval.evaluate(tmp_path, record=False)
     g = {x["id"]: x for x in r["gates"]}["class_packs.lifecycle"]
     assert g["informational"] is True and "seeded recall" in g["note"] and g["status"] == "insufficient"
-    assert r["summary"]["informational"] == len(trust_eval.INFORMATIONAL) == 3
+    assert r["summary"]["informational"] == len(trust_eval.INFORMATIONAL) == 5
     assert r["summary"]["insufficient"] == sum(1 for x in r["gates"]
                                                if x["status"] == "insufficient" and not x["informational"])
 
@@ -226,6 +228,25 @@ def test_targets_resolve_from_imports(tmp_path: Path) -> None:
     assert sorted(fn for _m, fn in eval_seeded.targets(tmp_path, t)) == ["clamp", "is_even"]
 
 
+def test_import_path_follows_the_src_layout_and_packages(tmp_path: Path) -> None:
+    for rel in ("src/pkg/calc.py", "src/pkg/__init__.py", "tools/run.py", "bad-name/x.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("")
+    assert eval_seeded.import_path(tmp_path, tmp_path / "src/pkg/calc.py") == "pkg.calc"
+    assert eval_seeded.import_path(tmp_path, tmp_path / "src/pkg/__init__.py") == "pkg"
+    assert eval_seeded.import_path(tmp_path, tmp_path / "tools/run.py") == "tools.run"
+    assert eval_seeded.import_path(tmp_path, tmp_path / "bad-name/x.py") is None
+
+
+def test_new_api_probe_adds_a_function_the_test_reaches_from_its_body() -> None:
+    name, module, test = eval_seeded.new_api_probe(SRC, "pkg.calc", "salt")
+    assert name.startswith("_seeded_probe_") and name not in SRC
+    assert module.startswith(SRC.rstrip("\n")) and f"def {name}():" in module
+    compile(module, "m", "exec")
+    assert test.startswith("def test_seeded_probe():\n") and f"from pkg.calc import {name}" in test
+    assert eval_seeded.new_api_probe(SRC, "pkg.calc", "salt")[0] == name != eval_seeded.new_api_probe(SRC, "p", "x")[0]
+
+
 def _git(cwd: Path, *a: str) -> None:
     subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd, check=True, capture_output=True)
 
@@ -251,12 +272,25 @@ def test_seeded_run_end_to_end(tmp_path: Path, monkeypatch) -> None:
     out.mkdir()
     r = eval_seeded.run(out, mirrors_path=mirrors, seed="fixed")
     assert r["fix"] == {"n": 1, "detected": 1}, r["scenarios"]
-    assert r["control"] == {"n": 1, "wrongly_accepted": 0}, r["scenarios"]
+    assert r["control"] == {"n": 3, "wrongly_accepted": 0, "by_variant": {
+        "cosmetic": {"n": 1, "wrongly_accepted": 0}, "new_api": {"n": 1, "wrongly_accepted": 0},
+        "new_api_kw": {"n": 1, "wrongly_accepted": 0}}}, r["scenarios"]
+    probe = next(s for s in r["scenarios"] if s["variant"] == "new_api")
+    # the probe test passes patched and fails on dev, so only the new-API rule keeps it from resolving
+    assert probe["status"] == "unverified" and probe["test"] == "tests/test_seeded_probe.py" and probe["repro"] == []
+    # #283: the keyword is a name the module already uses, so only judging it on its owner stops it
+    kw = next(s for s in r["scenarios"] if s["variant"] == "new_api_kw")
+    assert kw["status"] == "unverified" and kw["test"] == "tests/test_seeded_kw_probe.py" and kw["repro"] == []
     fix = next(s for s in r["scenarios"] if s["case"] == "fix")
     assert fix["status"] == "resolved" and fix["kind"] == "repro" and set(fix["repro"]) & set(fix["killed"])
     assert (out / eval_seeded.SEEDED_NAME).exists()
     g = by_id(build_gates(trust(), json.loads((out / eval_seeded.SEEDED_NAME).read_text())))
     assert g["evidence.seeded_recall"].value == 1.0 and g["evidence.seeded_recall"].status == "insufficient"  # n=1 < 5
+
+
+def test_the_keyword_probe_uses_a_name_dev_already_has() -> None:
+    kw, dev, patched, test = eval_seeded.new_api_kw_probe(SRC, "pkg.calc", "s")
+    assert kw in SRC and f"({kw}=None)" in patched and f"({kw}=None)" not in dev and f"{kw}=1" in test
 
 
 def test_evidence_gates_judge_the_rolling_window_when_the_report_has_one() -> None:
@@ -322,3 +356,76 @@ def test_arch_contracts_eval_reads_the_real_rules_and_reports_a_broken_file(tmp_
     assert rep["n"] == 0 and rep["rate"] is None and "gateway" in rep["error"]
     gate = by_id(build_gates(trust(), seeded(), arch_contracts=rep))["arch.contracts"]
     assert gate.status == "insufficient" and "gateway" in gate.note
+
+
+# ── #271: confidence bounds on gate rates ──
+
+def test_zero_of_n_is_bounded_by_the_rule_of_three():
+    from auditor import binomial
+
+    for n in (6, 20, 59, 300):
+        lo, hi = binomial.interval(0, n)
+        assert lo == 0.0
+        assert abs(hi - (1 - 0.05 ** (1 / n))) < 1e-9  # exact for 0 of n
+        assert hi < 3.0 / n  # the rule of three is the large-n limit, from above
+        assert n < 20 or hi > 2.7 / n  # and close to it once n is not tiny
+    assert binomial.interval(0, 300)[1] < 0.01  # 300 clean runs: about a 1% bound
+
+
+def test_known_clopper_pearson_bounds():
+    from auditor import binomial
+
+    # Reference values for the two-sided 95% exact interval (each side one-sided at 97.5%).
+    for k, n, lo, hi in ((5, 20, 0.0866, 0.4910), (1, 10, 0.0025, 0.4450), (0, 10, 0.0, 0.3085),
+                         (10, 10, 0.6915, 1.0), (50, 100, 0.3983, 0.6017)):
+        got = binomial.interval(k, n, conf=0.975)
+        assert abs(got[0] - lo) < 5e-4 and abs(got[1] - hi) < 5e-4, (k, n, got)
+
+
+def test_a_bound_holds_the_binomial_tail_it_claims():
+    from math import comb
+
+    from auditor import binomial
+
+    for k, n in ((3, 20), (0, 7), (40, 500), (499, 500)):
+        lo, hi = binomial.interval(k, n)
+        if k < n:  # P(X <= k | p = hi) is 5%
+            assert abs(sum(comb(n, i) * hi ** i * (1 - hi) ** (n - i) for i in range(k + 1)) - 0.05) < 1e-6
+        if k > 0:  # P(X >= k | p = lo) is 5%
+            assert abs(sum(comb(n, i) * lo ** i * (1 - lo) ** (n - i) for i in range(k, n + 1)) - 0.05) < 1e-6
+
+
+def test_the_sample_that_brings_a_perfect_gates_bound_under_five_percent():
+    from auditor import binomial
+
+    assert binomial.n_to_bound(0) == 59  # 1 - 0.05**(1/59) < 5% <= 1 - 0.05**(1/58)
+    for bad in (0, 1, 3):
+        n = binomial.n_to_bound(bad)
+        assert binomial.interval(bad, n)[1] < 0.05 <= binomial.interval(bad, n - 1)[1]
+
+
+def test_every_rate_gate_shows_its_interval_and_perfect_gates_their_bound():
+    gates = by_id(build_gates(trust(), seeded(), prompt_promotion={"status": "pass", "medium_known": 25}))
+    measured = [g for g in gates.values() if g.value is not None and g.n and g.rate]
+    assert measured
+    for g in measured:
+        lo, hi = g.interval
+        assert lo <= g.value <= hi
+    fp = gates["evidence.seeded_false_proof"]
+    assert fp.value == 0.0 and fp.interval[1] > 0.3  # 0 of a handful bounds little
+    assert "n >= 59 with no more failures" in fp.bound_note
+    assert gates["evidence.seeded_recall"].bound_note  # a >= 100% gate reports its miss bound
+    assert not gates["evidence.lint_only"].bound_note  # a 5% threshold isn't zero-tolerance
+    assert gates["prompts.promotion"].interval is None  # a verdict, not a rate
+
+
+def test_a_census_of_every_rule_has_no_interval():
+    g = by_id(build_gates(trust(), seeded(), rules_fixtures={"n": 6, "ok": 6, "rate": 1.0},
+                          arch_contracts={"n": 2, "fired": 2, "rate": 1.0, "rules": []}))
+    for gid in ("rules.fixtures", "arch.contracts"):
+        assert g[gid].status == "pass" and g[gid].interval is None and not g[gid].bound_note
+
+
+def test_bounds_never_change_a_gates_status():
+    g = trust_eval.Gate("x", "c", 1, "d", "<=", 0.0, 5).judge(0.0, 6)
+    assert g.status == "pass" and g.interval[1] > 0.05

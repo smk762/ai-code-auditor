@@ -12,7 +12,7 @@ Fetches are bounded by a timeout and skipped when the cache fetched less than
 one fetch. When a fetch fails, the mirror's own ``origin/dev`` (else ``HEAD``) is used and the
 error is reported.
 
-A private repo (argus-iris, voluptas) needs credentials. On the host the mirror sync gets them from
+A private repo (voluptas, dragonhound-site) needs credentials. On the host the mirror sync gets them from
 ``gh auth git-credential``, but the audit-api container has no credential helper, only
 ``GITHUB_TOKEN`` (or ``GH_TOKEN`` / ``AI_AUDIT_GITHUB_TOKEN``) from ``.env``. So a fetch from an
 ``https://github.com/`` URL offers that token through an askpass script (never in the URL or the
@@ -101,11 +101,13 @@ def _fetchable_url(url: str, top: Path) -> str:
 
 def _git(*args: str, cwd: Path | None = None, git_dir: Path | None = None,
          timeout: float | None = 30, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """git with *cwd* as its directory and, when given, *git_dir* as its repository. Both may be
+    set: *cwd* is then the work tree, never the auditor's own current directory."""
     cmd = ["git"]
-    if git_dir is not None:
-        cmd += ["--git-dir", str(git_dir)]
-    elif cwd is not None:
+    if cwd is not None:
         cmd += ["-C", str(cwd)]
+    if git_dir is not None:  # absolute: git reads a relative one against -C
+        cmd += ["--git-dir", str(Path(git_dir).absolute())]
     return subprocess.run([*cmd, *args], capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, **_GIT_ENV, **(env or {})})
 
@@ -128,7 +130,7 @@ def _sanitize_git_output(text: str, token: str) -> str:
 def _fetch_auth(url: str) -> tuple[dict[str, str], str]:
     """``(extra env, token)`` for fetching *url*: the GitHub token through an askpass script for an
     ``https://github.com/`` URL when one is set, else nothing (a public repo needs none)."""
-    from auditor.merge_poll import github_token
+    from auditor.github_auth import github_token
     from auditor.repo_resolver import _askpass_script  # also used by the remote-repo cache clones
 
     token = github_token()
@@ -158,11 +160,12 @@ def cache_root(output_dir: str | Path | None = None) -> Path:
 
 
 def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path | None = None,
-                 fetch: bool | None = None) -> BaseRef:
+                 fetch: bool | None = None, force: bool = False) -> BaseRef:
     """The commit a patch for *repo_path* should be validated on, fetching *branch* first.
 
     Never writes to *repo_path*'s repository. *fetch* ``None`` reads ``AI_AUDIT_VALIDATE_FETCH``
-    (default on)."""
+    (default on). *force* fetches even when the cache fetched within the TTL (the merge hook, whose
+    merge may be newer than that fetch)."""
     repo_path = Path(repo_path)
     top_r = _git("rev-parse", "--show-toplevel", cwd=repo_path)
     if top_r.returncode != 0:
@@ -185,7 +188,8 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
         return _mirror_base(top, prefix, branch, f"cache dir {root} unusable: {exc}")
     key = f"{top.name}-{hashlib.sha1(str(top).encode()).hexdigest()[:8]}"
     cache = root / f"{key}.git"
-    stamp = root / f".{key}.fetched"
+    # one stamp per branch: a fetch of dev says nothing about how old the cached origin/main is
+    stamp = root / f".{key}.{hashlib.sha1(branch.encode()).hexdigest()[:8]}.fetched"
     ttl = _float_env("AI_AUDIT_VALIDATE_FETCH_TTL_S", 60)
     timeout = _float_env("AI_AUDIT_VALIDATE_FETCH_TIMEOUT_S", 20) or 20  # 0 would mean no bound
     remote_ref = f"refs/remotes/origin/{branch}"
@@ -209,7 +213,7 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
                 age = time.time() - stamp.stat().st_mtime
             except OSError:
                 age = float("inf")
-            if sha and age < ttl:
+            if sha and age < ttl and not force:
                 return BaseRef(git_dir=cache, ref=f"origin/{branch}", sha=sha, prefix=prefix, source="cached")
 
             fetch_url = _fetchable_url(url, top)
@@ -266,18 +270,14 @@ def pin_base(tip: BaseRef, base_ref: str, repo_path: Path) -> BaseRef:
                    fetch_error=tip.fetch_error)
 
 
-def staleness(base: BaseRef, repo: str, *, state_path: Path | None = None) -> dict[str, Any]:
-    """Compare *base* with the ``dev`` tip merge-poll last saw on GitHub for *repo*.
+def staleness(base: BaseRef, tip: str) -> dict[str, Any]:
+    """Compare *base* with *tip*, the ``dev`` tip merge-poll last saw on GitHub (``""`` when it has none).
 
     ``base_stale`` is True when that tip is not contained in the base (a commit that isn't even
-    known locally counts), ``None`` when merge-poll has no tip for the repo. ``behind_by`` is the
-    commit count when the tip is known locally."""
-    from auditor.merge_poll import load_state, merge_poll_state_path
-
-    if base.git_dir is None or not base.sha:
-        return {"base_stale": None}
-    tip = str(((load_state(state_path or merge_poll_state_path()).get("repos") or {}).get(repo) or {}).get("sha") or "")
-    if not tip:
+    known locally counts), ``None`` when there is no tip. ``behind_by`` is the commit count when the
+    tip is known locally. The caller reads the tip, so this module never imports the merge poller
+    (which imports the merge hook, which reads merge ranges through this module)."""
+    if base.git_dir is None or not base.sha or not tip:
         return {"base_stale": None}
     if tip == base.sha or _git("merge-base", "--is-ancestor", tip, base.sha, git_dir=base.git_dir).returncode == 0:
         return {"base_stale": False, "dev_tip": tip}
@@ -310,18 +310,40 @@ def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
         assert proc.stdout is not None
         try:
             with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
-                tar.extractall(dest, filter="data")  # "data" refuses absolute paths, .. and links out of dest
-        except (tarfile.TarError, OSError):
-            proc.kill()
-            if proc.wait() != 0:  # git's own error explains an empty or cut-off stream
+                tar.extractall(dest, filter=_skip_escaping_links)
+        except (tarfile.TarError, OSError) as exc:
+            # A git that exited non-zero on its own explains an empty or cut-off stream. One still
+            # writing is killed, and its -9 is not a git failure: the extraction error is the cause.
+            try:
+                rc = proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise exc from None
+            if rc > 0:
                 err.seek(0)
                 raise RuntimeError(f"git archive {base.ref} failed: "
-                                   f"{err.read().decode(errors='replace').strip()[:300]}") from None
+                                   f"{err.read().decode(errors='replace').strip()[:300]}") from exc
             raise
         if proc.wait() != 0:
             err.seek(0)
             raise RuntimeError(f"git archive {base.ref} failed: {err.read().decode(errors='replace').strip()[:300]}")
     attach_head(base, dest)
+
+
+def _skip_escaping_links(member, path: str):
+    """tarfile's ``data`` filter (no absolute paths, no ``..``, no links out of *path*), except that
+    a link it refuses is left out rather than aborting the export, as :func:`_drop_escaping_links`
+    does for a plain copy."""
+    import tarfile
+
+    try:
+        return tarfile.data_filter(member, path)
+    except tarfile.FilterError:
+        if member.issym() or member.islnk():
+            logger.info("validate_patch: link %s leads out of the tree; left out", member.name)
+            return None
+        raise
 
 
 def _drop_escaping_links(dest: Path) -> None:

@@ -65,6 +65,6 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         ensure_database_exists()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — CLI entry: any failure is logged and exits 1
         logger.error("bootstrap_db: %s", exc)
         sys.exit(1)

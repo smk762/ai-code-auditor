@@ -13,3 +13,10 @@ models:
     num_layers: 64        # transformer layers
     layer_size_mb: 310    # VRAM per layer at Q4_K_M
     overhead_mb: 2500     # non-layer footprint (embeddings, KV cache base, etc.)
+
+# argus-iris policy windows the auditor's own timers must stay out of (iris's policy file is the
+# operator's, on the broker host; copy its `windows` here in the timer host's local time). Read by
+# `ai-audit profile schedule` before a profile timer is installed. The production policy sets none
+# (2026-12-01).
+#   - {name: nightly-audit, start: "01:00", duration: 5h, days: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]}
+windows: []

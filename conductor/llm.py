@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 
+from auditor.providers import LOCAL, provider_of
 from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, get_ledger
 
 logger = logging.getLogger(__name__)
@@ -78,11 +79,11 @@ def completion(
     elif _is_openai_reasoning(chosen):
         temperature = None  # OpenAI reasoning models reject a non-default temperature
     if _is_metered(chosen):
-        get_ledger().check(lane)
+        get_ledger().check(lane, chosen)
     extra: dict[str, Any] = {}
     if temperature is not None:
         extra["temperature"] = temperature
-    if effort and chosen.startswith("anthropic/"):
+    if effort and is_anthropic:  # bare ``claude-*`` ids too, which LiteLLM routes to Anthropic
         extra["output_config"] = {"effort": effort}
     elif effort and _is_openai_reasoning(chosen):
         extra["reasoning_effort"] = _openai_effort(effort)
@@ -109,14 +110,14 @@ def completion(
         if not use_fallbacks:
             raise
         budget_exc: BudgetExceeded | None = None
-        for fb in models.fallbacks:
+        for fb in fallbacks_allowed(models.fallbacks):
             fb_anthropic = _is_anthropic(fb)
             # Same rules as the primary path: Claude rejects sampling params, and
             # every cloud call is budget-checked and every call recorded in the ledger (#172).
             fb_temperature = None if fb_anthropic or _is_openai_reasoning(fb) else requested_temperature
             if _is_metered(fb):
                 try:
-                    get_ledger().check(lane)
+                    get_ledger().check(lane, fb)
                 except BudgetExceeded as be:
                     # Only this fallback is blocked: a later local one still runs.
                     logger.warning("fallback %s skipped: %s", fb, be)
@@ -141,6 +142,20 @@ def completion(
         raise
     _record_litellm_usage(lane, chosen, resp, note)
     return str(resp.choices[0].message.content or "")
+
+
+def fallbacks_allowed(fallbacks: list[str]) -> list[str]:
+    """The fallbacks a failed call may try: Anthropic and local models only.
+
+    The conductor sends repo code, private repos included, and nothing here knows which repo a call
+    is about. A main model is chosen on purpose; a fallback runs when nobody is watching, so it must
+    never be the first time code reaches another provider. An unrecognised name is refused too.
+    """
+    kept = [fb for fb in fallbacks if provider_of(fb) in ("anthropic", LOCAL)]
+    for fb in fallbacks:
+        if fb not in kept:
+            logger.warning("fallback %s skipped: only Anthropic or local models may be fallbacks", fb)
+    return kept
 
 
 def _is_anthropic(model: str) -> bool:
@@ -176,7 +191,7 @@ def _record_litellm_usage(lane: str, model: str, resp: Any, note: str = "") -> N
             int(getattr(u, "completion_tokens", 0) or 0),
             note=note,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("spend ledger record failed")
 
 

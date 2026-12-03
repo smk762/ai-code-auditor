@@ -37,12 +37,12 @@ def anchored(repo: str, path: str) -> bool:
     return repo not in p.split("/")[:-1]
 
 
-def mirror_paths(mirrors_path: str | Path = "config/repo_mirrors.yaml") -> dict[str, Path]:
+def mirror_paths(mirrors_path: str | Path | None = None) -> dict[str, Path]:
     try:
         from conductor.mirrors import load_mirrors_config
 
         cfg = load_mirrors_config(mirrors_path)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — a missing or unreadable mirrors config means no mirrors
         logger.info("no mirrors config: %s", exc)
         return {}
     return {str(m["name"]): Path(m["path"]) for m in cfg.get("mirrors") or [] if m.get("name") and m.get("path")}

@@ -110,7 +110,7 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
                     files = scan_repo(repo)
                     if files:
                         repo_files[repo.name] = files
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 — a repo that can't be scanned is skipped
                     print(f"  skip scan {repo.name}: {exc}")
 
             if repo_files:

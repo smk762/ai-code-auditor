@@ -54,3 +54,153 @@ def test_runs_at_most_once_an_hour(tmp_path: Path) -> None:
     (tmp_path / validate_cache.STAMP).touch()
     assert validate_cache.evict(tmp_path, now=now, age_days=7)["removed"] == []
     assert validate_cache.evict(tmp_path, now=now + 3700, age_days=7)["removed"] == ["old"]
+
+
+def test_an_interrupted_removal_never_leaves_a_ready_entry(tmp_path: Path, monkeypatch) -> None:
+    """The removal runs on a daemon thread, which dies with its process: whatever it leaves behind
+    must read as an unfinished build (rebuilt on next use), never as a ready env with packages gone."""
+    now = time.time()
+    e = _entry(tmp_path, "repo-old", used_days_ago=30, now=now)
+
+    def killed_part_way(path, ignore_errors=False):
+        (Path(path) / "lib" / "blob").unlink()  # some of the env is gone, then the thread dies
+
+    monkeypatch.setattr(validate_cache.shutil, "rmtree", killed_part_way)
+    r = validate_cache.evict(tmp_path, now=now, force=True, age_days=7, limit_bytes=10 ** 9)
+
+    assert r["removed"] == []  # not counted as removed: the entry is still there
+    assert e.exists() and not (e / ".ready").exists()
+
+
+def test_an_entry_reused_after_the_listing_is_never_removed(tmp_path: Path, monkeypatch) -> None:
+    """Eviction lists entries with their last use, then walks gigabytes before it removes any. A
+    validate_patch that reuses an entry in between stamps it and runs its tests from it without the
+    lock. Removing it on the stale listing pulled the interpreter out from under a running test
+    (2026-12-01: a run failed and the next call rebuilt the env). The last use is read again under
+    the lock, just before removal."""
+    now = time.time()
+    stale = _entry(tmp_path, "reused", used_days_ago=30, now=now)
+    real_size = validate_cache._size
+
+    def size_then_reuse(path: Path) -> int:
+        n = real_size(path)
+        if path == stale:
+            validate_cache.touch(stale)  # a request picks it up while the evictor is still measuring
+        return n
+
+    monkeypatch.setattr(validate_cache, "_size", size_then_reuse)
+    r = validate_cache.evict(tmp_path, now=now, force=True, age_days=7, limit_bytes=0)
+    assert r["removed"] == [] and (stale / ".ready").exists()
+
+
+def _stale_venv(cache: Path, now: float) -> Path:
+    e = _entry(cache, "proj-1", used_days_ago=2, now=now)
+    (e / "bin").mkdir()
+    (e / "bin" / "python").symlink_to("/usr/bin/python3")  # as a venv's is: never resolved
+    return e
+
+
+def test_every_test_process_restamps_the_env_it_runs_from(tmp_path: Path, monkeypatch) -> None:
+    """A run stamps its env once when it gets it, then may run tests from it for over an hour
+    (patched, base, flake rerun, repro). Each process restamps it, so eviction never reads it idle."""
+    import subprocess
+
+    from auditor import evidence, validate_node, validator
+
+    now = time.time()
+    cache = tmp_path / "cache"
+    venv = _stale_venv(cache, now)
+    root = tmp_path / "proj"
+    root.mkdir()
+    seen: list[float] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(time.time() - (venv / ".ready").stat().st_mtime)
+        return subprocess.CompletedProcess(cmd, 0, "1 passed", "")
+
+    for mod in (validator, evidence):
+        monkeypatch.setattr(mod, "proc_run", fake_run)
+    validator._run_project_tests(root, venv / "bin" / "python", 30)
+    os.utime(venv / ".ready", (now - 2 * DAY, now - 2 * DAY))
+    evidence._pytest_run(root, venv / "bin" / "python", ["tests/test_x.py"], 30)
+    assert len(seen) == 2 and all(age < 60 for age in seen)
+
+    modules_entry = _entry(cache, "web-1", used_days_ago=2, now=now)
+    (modules_entry / "node_modules").mkdir()
+    (root / "node_modules").symlink_to(modules_entry / "node_modules", target_is_directory=True)
+    validate_node._run(["true"], root, 30)
+    assert time.time() - (modules_entry / ".ready").stat().st_mtime < 60
+    r = validate_cache.evict(cache, now=time.time(), force=True, age_days=1, limit_bytes=10 ** 9)
+    assert r["removed"] == []
+
+
+def test_a_stamp_that_fails_is_logged_not_silent(tmp_path: Path, monkeypatch, caplog) -> None:
+    e = _entry(tmp_path, "proj-1", used_days_ago=2, now=time.time())
+
+    def refuse(*a, **k):
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(validate_cache.os, "utime", refuse)
+    with caplog.at_level("WARNING"):
+        validate_cache.touch(e)
+    assert "may read it as idle" in caplog.text
+    caplog.clear()
+    monkeypatch.undo()
+    validate_cache.touch(tmp_path / "not-an-entry")  # missing .ready: nothing to protect, nothing logged
+    assert caplog.text == ""
+
+
+def test_a_relative_node_modules_link_stamps_the_entry_it_names(tmp_path: Path, monkeypatch) -> None:
+    now = time.time()
+    cache = tmp_path / "cache"
+    entry = _entry(cache, "web-1", used_days_ago=2, now=now)
+    (entry / "node_modules").mkdir()
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "node_modules").symlink_to(os.path.relpath(entry / "node_modules", root), target_is_directory=True)
+    elsewhere = tmp_path / "a" / "b"
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)  # a relative target must not be read against the cwd
+    validate_cache.touch_linked(root)
+    assert time.time() - (entry / ".ready").stat().st_mtime < 60
+
+
+def test_an_env_eviction_already_took_never_starts_a_test_process(tmp_path: Path, monkeypatch) -> None:
+    """#291: eviction unlinks .ready first, then rmtree. A run holding that env's python must not start
+    pytest in it: a dev run failing on half-deleted site-packages would read as fails-on-dev."""
+    import subprocess
+
+    from auditor import evidence, validate_node, validator
+
+    now = time.time()
+    cache = tmp_path / "cache"
+    venv = _stale_venv(cache, now)
+    (venv / ".ready").unlink()  # eviction's first step; the lock file stays
+    root = tmp_path / "proj"
+    root.mkdir()
+    started: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        started.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "1 passed", "")
+
+    for mod in (validator, evidence):
+        monkeypatch.setattr(mod, "proc_run", fake_run)
+    outcome, res = validator._run_project_tests(root, venv / "bin" / "python", 30)
+    assert outcome == "env_gap" and not res.passed and validate_cache.ENV_GONE in res.errors
+    outcomes, tail, _ = evidence._pytest_run(root, venv / "bin" / "python", ["tests/test_x.py"], 30)
+    assert outcomes == {} and tail == validate_cache.ENV_GONE
+
+    entry = _entry(cache, "web-1", used_days_ago=2, now=now)
+    (entry / "node_modules").mkdir()
+    (root / "node_modules").symlink_to(entry / "node_modules", target_is_directory=True)
+    (entry / ".ready").unlink()
+    r = validate_node._run(["true"], root, 30)
+    assert not r.passed and validate_node._env_gap_is_the_cause(root, "test", r.raw_output)  # skipped, not failed
+    assert started == []
+
+
+def test_a_venv_that_is_no_cache_entry_still_runs(tmp_path: Path) -> None:
+    """No .ready and no lock beside it: not a cache entry (a system interpreter), so nothing is refused."""
+    assert validate_cache.touch_venv(tmp_path / "usr" / "bin" / "python") is True
+    assert validate_cache.touch_linked(tmp_path) is True  # no node_modules link at all

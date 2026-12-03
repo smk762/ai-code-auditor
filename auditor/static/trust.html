@@ -21,9 +21,27 @@
   <section class="grid" id="gates-card" hidden>
     <div class="card span-12">
       <h2>Reliability gates</h2>
-      <p class="hint">What "provably reliable" means for epic #64, as code (<span class="mono">ai-audit eval trust</span>). A gate below its minimum sample needs data rather than passing. A component not built yet is listed but never counts. The epic is done when every gate has passed two weeks running and the metrics above haven't got worse over four weekly snapshots.</p>
+      <p class="hint">What "provably reliable" means for epic #64, as code (<span class="mono">ai-audit eval trust</span>). A gate below its minimum sample needs data rather than passing. A component not built yet is listed but never counts. Under each value, the range the true rate lies in given the sample (exact bounds, each one-sided at 95%); a gate still passes on its value. The epic is done when every gate has passed two weeks running and the metrics above haven't got worse over four weekly snapshots.</p>
       <div class="exit" id="exit"></div>
       <div class="table-wrap"><table id="gates"><thead><tr><th>Gate</th><th>Status</th><th class="num">Value</th><th class="num">Needs</th><th class="num">Sample</th><th>Component</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="actions-card" hidden>
+    <div class="card span-12">
+      <h2>Write requests</h2>
+      <p class="hint">Every request that changes state, refused ones included, is one line in an append-only log (<span class="mono">reports/api_actions.jsonl</span>, #269): route, ids, how the caller authenticated, status and a request id that pack histories carry. Never the token or the request body. Refusals (4xx) per route per day, last <span id="actions-days"></span> days:</p>
+      <div class="exit" id="actions-counts"></div>
+      <div class="table-wrap"><table id="actions"><thead><tr><th>Day</th><th>Route</th><th class="num">Refused</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="changes-card" hidden>
+    <div class="card span-12">
+      <h2>Harness changes</h2>
+      <p class="hint">Each change to a prompt, guard, seed, evidence rule or autonomy setting, the metric that judges it, and what it did (<span class="mono">ai-audit harness-change</span>, #223). A gate metric is observed nightly once its judge date passes. Below the gate's minimum sample, on either side, the verdict is <b>insufficient</b>, never a confirmation.</p>
+      <div class="exit" id="changes-counts"></div>
+      <div class="table-wrap"><table id="changes"><thead><tr><th>Change</th><th>Metric</th><th>Expected</th><th class="num">Before</th><th class="num">After</th><th>Verdict</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
 
@@ -44,6 +62,32 @@
       <h2>Per repo</h2>
       <p class="hint"><b>Lint-only</b>: share of validator resolutions where no tests ran. <b>Regressed</b>: resolved packs whose issue came back after the fix. <b>Persistence</b>: share of a scan's findings the next scan of the repo reports again.</p>
       <div class="table-wrap"><table id="repos"><thead><tr><th>Repo</th><th class="num">Validator resolutions</th><th class="num">Lint-only</th><th class="num">Observed</th><th class="num">Regressed</th><th class="num">Disputed</th><th class="num">Persistence</th></tr></thead><tbody><tr><td colspan="7" class="empty">Loading…</td></tr></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="causes-card" hidden>
+    <div class="card span-12">
+      <h2>Why packs end unverified or waived</h2>
+      <p class="hint" id="causes-hint"></p>
+      <div class="table-wrap"><table id="causes"><thead><tr><th>Cause</th><th class="num">Unverified</th><th class="num">Waived</th><th>Packs</th></tr></thead><tbody></tbody></table></div>
+      <div class="table-wrap"><table id="causes-repo"></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="fidelity-card" hidden>
+    <div class="card span-12">
+      <h2>Do repro tests exercise the bug?</h2>
+      <p class="hint" id="fidelity-hint"></p>
+      <div class="table-wrap"><table id="fidelity"><thead><tr><th>Label</th><th class="num">Packs</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="runtime-card" hidden>
+    <div class="card span-12">
+      <h2>Runtime-unchecked resolutions</h2>
+      <p class="hint" id="runtime-hint"></p>
+      <div class="table-wrap"><table id="runtime"><thead><tr><th>Pack</th><th>Repo</th><th>Needs</th><th>Waiver</th><th>Resolved</th></tr></thead><tbody></tbody></table></div>
+      <div class="table-wrap"><table id="runtime-repo"></table></div>
     </div>
   </section>
 
@@ -146,6 +190,67 @@ function render() {
     : `<tbody><tr><td class="empty">Needs two scans of a repo.</td></tr></tbody>`;
 }
 
+// #165: one cause per unverified or waived pack, by rules over the validator's messages and the waiver text
+const CAUSE_LABEL = {
+  fix_is_the_test: "the fix is the test", patch_or_base: "patch or base", credentials: "permission or credentials",
+  validator: "validator gap or fault", environment: "validator environment", not_testable: "not testable by design",
+  no_test_ran: "no test could run", no_repro: "test doesn't show the bug", unknown: "unknown",
+};
+function renderCauses(oc) {
+  if (!oc || !oc.total) return;
+  document.getElementById("causes-card").hidden = false;
+  const p = oc.precision || {};
+  document.getElementById("causes-hint").innerHTML =
+    `${int(oc.total)} packs that are unverified now or resolved on a waiver, one cause each (rules, no model calls). A report only: it changes no pack or gate. ` +
+    (p.status === "measured" ? `Agreement with hand labels: ${pct(p.overall)} over ${int(p.n)}.`
+      : `Precision: insufficient (${int(p.n || 0)} of ${int(p.min_sample || 50)} hand labels).`) +
+    ` <a href="/ui/outcome-labels">Label them</a>.`;
+  const un = oc.by_outcome.unverified || {}, wv = oc.by_outcome.waived || {};
+  document.querySelector("#causes tbody").innerHTML = oc.causes.filter((c) => oc.by_cause[c]).map((c) => {
+    const ex = (oc.examples[c] || []).slice(0, 8).map((e) =>
+      `<a href="/ui/packs/${encodeURIComponent(e.pack_id)}" title="${esc(e.title)}">${esc(e.repo)}</a>`).join(", ");
+    const more = oc.by_cause[c] > 8 ? ` <span class="muted">+${int(oc.by_cause[c] - 8)}</span>` : "";
+    const prec = p.by_cause?.[c] ? ` <span class="muted">${pct(p.by_cause[c].precision)} of ${int(p.by_cause[c].n)} labelled</span>` : "";
+    return `<tr><td>${esc(CAUSE_LABEL[c] || c)}${prec}</td><td class="num">${int(un[c] || 0)}</td><td class="num">${int(wv[c] || 0)}</td><td>${ex}${more}</td></tr>`;
+  }).join("");
+  const cols = oc.causes.filter((c) => oc.by_cause[c]);
+  document.getElementById("causes-repo").innerHTML = `<thead><tr><th>Repo</th>${cols.map((c) => `<th class="num">${esc(CAUSE_LABEL[c] || c)}</th>`).join("")}</tr></thead><tbody>` +
+    Object.entries(oc.by_repo).map(([r, m]) => `<tr><td>${esc(r)}</td>${cols.map((c) => `<td class="num">${m[c] ? int(m[c]) : "—"}</td>`).join("")}</tr>`).join("") + "</tbody>";
+}
+
+const FIDELITY_LABEL = { exercises_the_bug: "exercises the bug", adjacent: "adjacent: right code, wrong property",
+  unrelated: "unrelated to the finding", unclear: "can't tell (not counted)" };
+function renderFidelity(rf) {
+  if (!rf || !rf.repro_resolved) return;
+  document.getElementById("fidelity-card").hidden = false;
+  document.getElementById("fidelity-hint").innerHTML =
+    `${int(rf.repro_resolved)} packs resolved on a test that fails on dev and passes with the fix. That proves <i>a</i> test, not that it tests the finding (#251). Informational only: it changes no pack or gate. ` +
+    (rf.status === "measured" ? `${pct(rf.exercises_rate)} of ${int(rf.n)} labelled exercise the bug.`
+      : `Share: insufficient (${int(rf.n || 0)} of ${int(rf.min_sample || 50)} hand labels).`) +
+    ` <a href="/ui/repro-labels">Label them</a>.`;
+  document.querySelector("#fidelity tbody").innerHTML = Object.entries(rf.labels || {}).map(([k, n]) =>
+    `<tr><td>${esc(FIDELITY_LABEL[k] || k)}</td><td class="num">${int(n)}</td></tr>`).join("");
+}
+
+function renderRuntime(ru) {
+  // #252: waivers whose behaviour needs the running system. A report: it moves no pack, headline or gate.
+  if (!ru || !ru.total) return;
+  document.getElementById("runtime-card").hidden = false;
+  const other = Object.values(ru.not_runtime || {}).reduce((a, b) => a + b, 0);
+  document.getElementById("runtime-hint").textContent =
+    `${int(ru.total)} packs resolved on a waiver because the behaviour needs a running system (a live service, GPU, hardware, database, network or a check by hand). ` +
+    `validate_patch runs hermetically, so nothing has checked these fixes against what is deployed; #254 will run their live tests on the dev deployments. ` +
+    `Kept apart from repro and tests resolutions, and a report only: it changes no pack, headline or gate.` +
+    (other ? ` ${int(other)} other not-testable or environment waivers are harness gaps or have nothing to test, so they aren't listed.` : "") +
+    (ru.total > ru.items.length ? ` Showing the newest ${int(ru.items.length)}.` : "");
+  document.querySelector("#runtime tbody").innerHTML = ru.items.map((it) =>
+    `<tr><td class="title"><a href="/ui/packs/${encodeURIComponent(it.pack_id)}">${esc(it.title || it.pack_id)}</a></td>` +
+    `<td>${esc(it.repo)}</td><td><span class="tag">${esc(it.needs)}</span></td><td class="waiver">${esc(it.waiver)}</td>` +
+    `<td>${it.resolved_at ? esc(new Date(it.resolved_at).toLocaleDateString()) : "—"}</td></tr>`).join("");
+  document.getElementById("runtime-repo").innerHTML = `<thead><tr><th>Repo</th><th class="num">Runtime-unchecked</th></tr></thead><tbody>` +
+    Object.entries(ru.by_repo).map(([r, n]) => `<tr><td>${esc(r)}</td><td class="num">${int(n)}</td></tr>`).join("") + "</tbody>";
+}
+
 function renderTrend() {
   document.querySelector("#history tbody").innerHTML = [...history].reverse().map((h) => `<tr><td>${esc(new Date(h.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))}</td>
     <td class="num">${pct(h.false_resolve_rate)}</td><td class="num">${pct(h.recurrence_rate)}</td><td class="num">${pct(h.dispute_rate)}</td>
@@ -202,6 +307,17 @@ function renderTrend() {
   });
 }
 
+function renderActions(rep) {
+  document.getElementById("actions-card").hidden = false;
+  document.getElementById("actions-days").textContent = String(int(rep.days));
+  const callers = Object.entries(rep.by_caller || {}).map(([c, n]) => `${esc(c)} ${int(n)}`).join(" · ");
+  document.getElementById("actions-counts").innerHTML =
+    `<span>${int(rep.requests)} write requests</span>${callers ? `<span class="muted">by caller: ${callers}</span>` : ""}`;
+  document.querySelector("#actions tbody").innerHTML = (rep.refused || []).map((x) =>
+    `<tr><td>${esc(x.day)}</td><td class="mono">${esc(x.route)}</td><td class="num">${int(x.count)}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="empty">No refused requests.</td></tr>`;
+}
+
 function renderGates(ev) {
   document.getElementById("gates-card").hidden = false;
   const label = { pass: "pass", fail: "fail", insufficient: "needs data", pending: "not built" };
@@ -214,17 +330,53 @@ function renderGates(ev) {
     `<span>Metrics not worse over 4 weeks: ${yes(m4.met)}${m4.note ? ` <span class="muted">(${esc(m4.note)})</span>` : ""}</span>` +
     `<span>Epic done: ${yes(ev.exit.met)}</span> <span class="muted">evaluated ${UI.ago(ev.at)}</span>`;
   const fmt = (g) => g.value == null ? "—" : g.threshold <= 1 ? pct(g.value) : String(g.value);
+  // #271: exact bounds on the true rate, each one-sided at 95%. Shown only; a gate passes on its value.
+  const bounds = (g) => g.interval && g.threshold <= 1
+    ? `<div class="muted" title="Exact (Clopper-Pearson) bounds, each one-sided at 95%">${pct(g.interval[0])}–${pct(g.interval[1])}</div>` : "";
   document.querySelector("#gates tbody").innerHTML = ev.gates.map((g) => `<tr>
-    <td>${esc(g.description)}<div class="muted mono">${esc(g.id)}</div>${g.note ? `<div class="muted">${esc(g.note)}</div>` : ""}</td>
+    <td>${esc(g.description)}<div class="muted mono">${esc(g.id)}</div>${g.note ? `<div class="muted">${esc(g.note)}</div>` : ""}${g.bound_note ? `<div class="muted">${esc(g.bound_note)}</div>` : ""}</td>
     <td><span class="gate ${esc(g.status)}">${esc(label[g.status] || g.status)}</span>${g.informational ? ` <span class="muted">info only</span>` : ""}</td>
-    <td class="num">${fmt(g)}</td><td class="num">${esc(g.op)} ${g.threshold <= 1 ? pct(g.threshold) : esc(g.threshold)}</td>
+    <td class="num">${fmt(g)}${bounds(g)}</td><td class="num">${esc(g.op)} ${g.threshold <= 1 ? pct(g.threshold) : esc(g.threshold)}</td>
     <td class="num">${int(g.n)}${g.status === "insufficient" ? ` <span class="muted">/ ${int(g.min_n)}</span>` : ""}</td>
     <td><a href="https://github.com/smk762/ai-code-auditor/issues/${int(g.issue)}">${esc(g.component)} #${int(g.issue)}</a></td></tr>`).join("");
+}
+
+// What a change still waits for: work since it (a counted gate), a fresh run (a point gate), or a date.
+function waitingFor(c) {
+  const day = (t) => esc(String(t).slice(0, 10));
+  const by = c.give_up_after ? `, by ${day(c.give_up_after)}` : "";
+  if (c.window === "since_change") {
+    const n = c.before && c.before.min_n;
+    return `${n ? `${int(n)} resolutions` : "enough resolutions"} since it, after ${day(c.judge_after)}${by}`;
+  }
+  if (c.window === "point") return `a run after it, after ${day(c.judge_after)}${by}`;
+  return `after ${day(c.judge_after)}`;
+}
+
+function renderChanges(rep) {
+  if (!rep.changes.length) return;
+  document.getElementById("changes-card").hidden = false;
+  const label = { waiting: "waiting", as_expected: "as expected", no_change: "no change", contrary: "contrary",
+                  insufficient: "needs data" };
+  const cls = { as_expected: "pass", contrary: "fail", insufficient: "insufficient", no_change: "pending", waiting: "pending" };
+  document.getElementById("changes-counts").innerHTML = Object.entries(rep.counts).filter(([, n]) => n)
+    .map(([k, n]) => `<span>${int(n)} ${esc(label[k] || k)}</span>`).join("");
+  const val = (r) => !r || r.value == null ? "—" : `${r.value <= 1 ? pct(r.value) : esc(r.value)}` +
+    (r.n == null ? "" : ` <span class="muted">n=${int(r.n)}</span>`);
+  document.querySelector("#changes tbody").innerHTML = rep.changes.map((c) => `<tr>
+    <td>${esc(c.change)}<div class="muted mono">${esc(c.id)} · ${esc(c.component)}${c.problem ? ` · ${esc(c.problem)}` : ""}</div>
+      <div class="muted">${esc(c.rationale)}</div></td>
+    <td class="mono">${esc(c.metric)}</td><td>${esc(c.expect)} <span class="muted">(${c.better === "down" ? "lower" : "higher"} is better)</span></td>
+    <td class="num">${val(c.before)}</td><td class="num">${val(c.latest && c.latest.after)}</td>
+    <td><span class="gate ${cls[c.state] || "pending"}">${esc(label[c.state] || c.state)}</span>` +
+    `${c.state === "waiting" ? ` <span class="muted">${waitingFor(c)}</span>` : ""}</td></tr>`).join("");
 }
 
 async function load() {
   const sub = document.getElementById("sub");
   fetch("/audit/trust/eval.json").then((r) => r.ok ? r.json() : null).then((ev) => { if (ev) renderGates(ev); }).catch(() => {});
+  fetch("/audit/actions.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderActions(rep); }).catch(() => {});
+  fetch("/audit/trust/harness-changes.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderChanges(rep); }).catch(() => {});
   try {
     const [r, h] = await Promise.all([fetch("/audit/trust.json"), UI.getJSON("/audit/trust.json?history=1")]);
     history = h.history || [];
@@ -235,6 +387,9 @@ async function load() {
     } else {
       report = await r.json();
       render();
+      renderCauses(report.outcome_causes);
+      renderFidelity(report.repro_fidelity);
+      renderRuntime(report.runtime_unchecked);
     }
     renderTrend();
   } catch (e) {

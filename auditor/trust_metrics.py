@@ -25,6 +25,9 @@ agent_prs              Merged PRs that fix audit packs (they reference a pack id
                        that reverts one of the PR's commits, names the PR, or is titled
                        ``Revert "<PR title>"``. Fix-forwards are counted the same way,
                        as a later commit that names the PR and starts with "fix".
+                       Each PR is attributed to the agents its commits name
+                       (``trailers.agents``), and ``by_scope`` splits the metrics per
+                       (repo, class, agent), the scopes autonomy moves (#61).
 flow                   Per ISO week and finding type: findings new to a repo's scan and
                        findings gone since its previous scan (rewordings paired). Class
                        ids from #53 will replace the type.
@@ -66,6 +69,10 @@ REVERT_WINDOW_DAYS = 14
 # proven now. Two weeks matches the exit criteria's two green weeks; older resolutions stay in the
 # all-time and since-bar numbers.
 GATE_WINDOW_DAYS = 14
+# From here on a "resolved" outside validate_patch needs a person's override reason (#268). Before it, any
+# caller with the token could resolve a pack with a note, and the evidence gates never saw those.
+DIRECT_RESOLVE_REFUSED_AT = datetime(2026, 12, 1, tzinfo=UTC)
+OVERRIDE_PREFIX = "manual override: "  # agent_pack.OVERRIDE_PREFIX; not imported, to keep this module's imports light
 
 # Pack kinds that describe one finding. The others describe topology or proposals, not a bug.
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
@@ -114,6 +121,8 @@ class PackView:
     snippet: str = ""  # location.code_snippet: numbered lines ("  17| code") around the finding
     finding_class: str = ""  # governance.finding_class.id (#53); "" when unclassified
     path_anchored: bool = True  # False: ``path`` may still start with part of the checkout (#171)
+    evidence: dict[str, Any] = field(default_factory=dict)  # verification.evidence: the last validate_patch decision
+    description: str = ""  # narrative.description: what a repro-fidelity labeller reads (#251)
 
     @property
     def is_finding(self) -> bool:
@@ -140,6 +149,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         path_anchored=anchored(repo, str(loc.get("file_path") or "")),
         line=int(loc.get("line") or 0),
         title=str((data.get("narrative") or {}).get("title") or ""),
+        description=str((data.get("narrative") or {}).get("description") or ""),
         status=str(data.get("status") or "open"),
         detected_at=_parse_ts(prov.get("detected_at")),
         run_id=str(prov.get("run_id") or ""),
@@ -149,6 +159,8 @@ def pack_view(data: dict[str, Any]) -> PackView:
         snippet=str(loc.get("code_snippet") or ""),
         finding_class=str((gov.get("finding_class") or {}).get("id") or "")
         if isinstance(gov.get("finding_class"), dict) else "",
+        evidence=ev if isinstance(ev := (data.get("verification") or {}).get("evidence")
+                                  if isinstance(data.get("verification"), dict) else None, dict) else {},
     )
 
 
@@ -298,8 +310,8 @@ def _same_issue(a_title: str, a_line: int, b_title: str, b_line: int) -> bool:
 def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
     """Each transition into ``resolved``, with how it was justified.
 
-    ``method`` is ``validator:<tool>`` when validate_patch closed it (tool from its note),
-    otherwise ``manual``. Repeated ``resolved`` entries without a status in between are one
+    ``method`` is ``validator:<tool>`` when validate_patch closed it (tool from its note), ``override`` when a
+    person resolved it with a reason (#268), otherwise ``manual``. Repeated ``resolved`` entries without a status in between are one
     resolution, dated by the first. A later validator entry in that run (``ai-audit revalidate``
     recording stronger evidence for a waived fix) replaces how it was justified."""
     events = []
@@ -311,7 +323,8 @@ def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
                 note = str(h.get("note") or "")
                 m = _TOOL_RE.search(note) if note.startswith("validate_patch passed") else None
                 ev = _EVIDENCE_RE.search(note) if m else None
-                how = {"method": f"validator:{m.group(1)}" if m else "manual",
+                how = {"method": f"validator:{m.group(1)}" if m else
+                       "override" if note.startswith(OVERRIDE_PREFIX) else "manual",
                        # evidence kind under the #58 bar; "" for resolutions from before it
                        "evidence": ev.group(1) if ev else ""}
                 if prev != "resolved":
@@ -323,14 +336,32 @@ def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
     return events
 
 
-def _bar_window(bar: list[dict[str, Any]], now: datetime, days: int) -> dict[str, Any]:
-    """Resolutions under the evidence bar in the last *days*: what the evidence gates judge."""
-    since = now - timedelta(days=days)
-    recent = [e for e in bar if (t := _parse_ts(e["at"])) and t >= since]
+def bar_since(events: list[dict[str, Any]], since: datetime, until: datetime | None = None) -> dict[str, Any]:
+    """Resolutions under the evidence bar from *since* (inclusive) to *until*: what the evidence gates count.
+    The harness change log (#223) counts them from a change onward."""
+    recent = [e for e in events if e["evidence"] and (t := _parse_ts(e["at"])) and t >= since
+              and (until is None or t < until)]
     lint = sum(_no_tests(e) for e in recent)
     waived = sum(e["evidence"] == "waiver" for e in recent)
-    return {"days": days, "since": since.isoformat(), "resolutions": len(recent), "lint_only": lint,
-            "waived": waived, "rate": _rate(lint, len(recent)), "waiver_rate": _rate(waived, len(recent))}
+    return {"since": since.isoformat(), "resolutions": len(recent), "lint_only": lint, "waived": waived,
+            "rate": _rate(lint, len(recent)), "waiver_rate": _rate(waived, len(recent))}
+
+
+def _bar_window(bar: list[dict[str, Any]], now: datetime, days: int) -> dict[str, Any]:
+    """Resolutions under the evidence bar in the last *days*: what the evidence gates judge."""
+    return {"days": days, **bar_since(bar, now - timedelta(days=days))}
+
+
+def direct_resolve_window(events: list[dict[str, Any]], now: datetime, days: int) -> dict[str, Any]:
+    """Resolutions in the last *days*, from the day direct resolves were refused (#268): how many were a person's
+    override instead of validate_patch. What ``evidence.direct_resolve`` judges. ``manual`` counts the rest that
+    didn't come through validate_patch (closures written by a sync, or from before the refusal shipped)."""
+    since = max(now - timedelta(days=days), DIRECT_RESOLVE_REFUSED_AT)
+    recent = [e for e in events if (at := _parse_ts(e.get("at"))) is not None and since <= at <= now]
+    return {"days": days, "since": since.isoformat(), "resolutions": len(recent),
+            "overrides": sum(e["method"] == "override" for e in recent),
+            "manual": sum(e["method"] == "manual" for e in recent),
+            "override_ids": [e["pack_id"] for e in recent if e["method"] == "override"][:50]}
 
 
 def _no_tests(e: dict[str, Any]) -> bool:
@@ -364,6 +395,7 @@ def false_resolve_metric(events: list[dict[str, Any]], *, now: datetime | None =
         # pre-bar ones (before 2026-11-16, mostly lint-only) weigh on it for good
         "rate_since_bar": _rate(bar_lint, len(bar)),
         "window": _bar_window(bar, now or datetime.now(UTC), window_days),
+        "direct": direct_resolve_window(events, now or datetime.now(UTC), window_days),
         "waiver_rate": _rate(sum(e["evidence"] == "waiver" for e in events),
                              sum(1 for e in events if e["evidence"])),
         "rate": _rate(len(lint), len(validator)),
@@ -768,6 +800,7 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
     for pr in prs:
         row = {k: pr.get(k) for k in ("repo", "number", "title", "url", "merged_at")}
         row["pack_ids"] = list(pr.get("pack_ids") or [])
+        row["agents"] = pr_agents(pr)
         merged = _parse_ts(pr.get("merged_at"))
         row["mature"] = bool(merged and now - merged >= timedelta(days=window_days))
         try:
@@ -924,6 +957,7 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
                 repo = (n.get("repository") or {}).get("name") or ""
                 if repos is not None and repo not in repos:
                     continue
+                from auditor.trailers import agents as trailer_agents
                 from auditor.trailers import pack_ids as trailer_ids
 
                 msgs = [c["commit"].get("message") or "" for c in ((n.get("commits") or {}).get("nodes") or [])
@@ -940,6 +974,8 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
                                     if c and c.get("commit")],
                     "pack_ids": sorted(set(PACK_ID_RE.findall(n.get("body") or "")) | set(trailed)),
                     "trailers": bool(trailed),
+                    # who made it (#61): Agent trailers, else known agents' Co-Authored-By lines
+                    "agents": sorted({a for m in msgs for a in trailer_agents(m)}),
                 }
             info = data.get("pageInfo") or {}
             if not info.get("hasNextPage"):
@@ -953,16 +989,28 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
 SCOPE_WINDOW_PRS = 20  # the trust-gated autonomy window (#61)
 
 
-def scope_key(repo: str, finding_class: str) -> str:
-    return f"{repo}/{finding_class or 'unclassified'}"
+def scope_key(repo: str, finding_class: str, agent: str = "") -> str:
+    """``repo/class/agent``: trust is measured per agent (#61), so one agent's record never
+    promotes or demotes another's."""
+    from auditor.trailers import UNKNOWN_AGENT
+
+    return f"{repo}/{finding_class or 'unclassified'}/{agent or UNKNOWN_AGENT}"
+
+
+def pr_agents(pr: dict[str, Any]) -> list[str]:
+    """The agents a PR row is attributed to. A row cached before attribution (no ``agents`` key)
+    or one no commit attributes is ``unknown``: it counts, but towards no named agent."""
+    from auditor.trailers import UNKNOWN_AGENT
+
+    return list(pr.get("agents") or []) or [UNKNOWN_AGENT]
 
 
 def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: dict[str, str],
                  pr_rows: list[dict[str, Any]], *, window: int = SCOPE_WINDOW_PRS) -> dict[str, Any]:
-    """The trust metrics per (repo, finding class): what trust-gated autonomy (#61) promotes on.
+    """The trust metrics per (repo, finding class, agent): what trust-gated autonomy (#61) promotes on.
 
-    A scope's window is its last *window* mature, observed agent PRs (a PR fixing packs of
-    several classes counts in each). Over the window's packs: ``reverted`` PRs, ``regressed``
+    A scope's window is its last *window* mature, observed PRs by that agent (a PR fixing packs
+    of several classes, or made by several agents, counts in each). Over the window's packs: ``reverted`` PRs, ``regressed``
     resolutions (of those a later scan observed), ``no_tests`` resolutions (lint only), and
     ``unproven`` packs: resolved without validate_patch evidence, or on a waiver."""
     by_id = {p.id: p for p in packs}
@@ -973,14 +1021,16 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
     for r in pr_rows:
         if not (r.get("mature") and r.get("observed")):
             continue
-        keys = {scope_key(p.repo, p.finding_class) for pid in r.get("pack_ids") or [] if (p := by_id.get(pid))}
+        keys = {scope_key(p.repo, p.finding_class, a) for pid in r.get("pack_ids") or [] if (p := by_id.get(pid))
+                for a in pr_agents(r)}
         for k in keys:
             scoped[k].append(r)
     out: dict[str, Any] = {}
     for key, rows in sorted(scoped.items()):
         rows = sorted(rows, key=lambda r: str(r.get("merged_at") or ""), reverse=True)[:window]
+        repo_class = key.rsplit("/", 1)[0]
         pids = sorted({pid for r in rows for pid in r.get("pack_ids") or []
-                       if (p := by_id.get(pid)) and scope_key(p.repo, p.finding_class) == key})
+                       if (p := by_id.get(pid)) and scope_key(p.repo, p.finding_class).rsplit("/", 1)[0] == repo_class})
         evs = [last_event[pid] for pid in pids if pid in last_event]
         observed = [pid for pid in pids if pid in outcomes]
         reverted = sum(1 for r in rows if r.get("reverts"))
@@ -1000,7 +1050,12 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
 def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] | None,
             git_log: GitLog | None, *, now: datetime | None = None,
             pack_commits: dict[str, Any] | None = None,
-            landed: dict[str, datetime | None] | None = None) -> dict[str, Any]:
+            landed: dict[str, datetime | None] | None = None,
+            outcome_labels: dict[str, str] | None = None,
+            outcome_items: list[dict[str, Any]] | None = None,
+            fidelity_labels: dict[str, str] | None = None) -> dict[str, Any]:
+    from auditor import outcome_causes, repro_fidelity, runtime_unchecked
+
     now = now or datetime.now(UTC)
     events = resolution_events(packs)
     outcomes: dict[str, str] = {}
@@ -1020,6 +1075,12 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "agent_prs": prs_metric,
         "by_scope": scope_metric(packs, events, outcomes, pr_rows),
         "flow": flow_metric(scans),
+        # why packs end unverified or waived (#165): a report, outside the headline and every gate
+        "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),
+        # whether repro tests exercise the bug their pack describes (#251): hand labels, outside every gate
+        "repro_fidelity": repro_fidelity.report(packs, labels=fidelity_labels),
+        # waived because the behaviour needs the running system (#252): a report, outside the headline and every gate
+        "runtime_unchecked": runtime_unchecked.report(packs),
         "inputs": {
             "packs": len(packs), "finding_packs": sum(p.is_finding for p in packs),
             "status_counts": dict(Counter(p.status for p in packs)),
@@ -1067,7 +1128,7 @@ def load_prs_cache(output_dir: str | Path) -> list[dict[str, Any]] | None:
 
 
 def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "",
-                mirrors_path: str | Path = "config/repo_mirrors.yaml") -> list[dict[str, Any]]:
+                mirrors_path: str | Path | None = None) -> list[dict[str, Any]]:
     from auditor.merge_poll import github_token
     from auditor.pr_intel import github_graphql
 
@@ -1082,9 +1143,14 @@ def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "
 
 
 def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
-          mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None) -> dict[str, Any]:
+          mirrors_path: str | Path | None = None, now: datetime | None = None,
+          outcome_items: list[dict[str, Any]] | None = None,
+          fidelity_items: list[dict[str, Any]] | None = None,
+          packs_out: list[PackView] | None = None) -> dict[str, Any]:
     out = Path(output_dir)
     packs = load_packs(out)
+    if packs_out is not None:  # the work page's trend reads the same load (auditor/work.py)
+        packs_out.extend(packs)
     if session is None:
         from auditor import ui
 
@@ -1107,7 +1173,15 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         pc = pack_commit_metric(commits, merged_by, now=now_)
     except Exception as exc:  # noqa: BLE001 — a mirror problem leaves this metric empty, not the report
         logger.warning("pack commit metric failed: %s", exc)
-        pc = None
+        commits, pc = {}, None
+    if fidelity_items is not None:
+        from auditor import repro_fidelity
+
+        try:
+            fidelity_items += repro_fidelity.queue_items(packs, mirrors=paths,
+                                                         commits=repro_fidelity.fix_commits(commits))
+        except Exception as exc:  # noqa: BLE001 — the labelling queue is a side output: never the report
+            logger.warning("repro fidelity queue failed: %s", exc, exc_info=True)
     try:
         since = now_ - timedelta(days=lookback_days())
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
@@ -1116,16 +1190,31 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     except Exception as exc:  # noqa: BLE001 — without history, recurrence dates fixes by resolution
         logger.warning("fix landing lookup failed: %s", exc)
         landed = None
-    return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed)
+    from auditor import repro_fidelity
+    from auditor.outcome_causes import load_labels
+
+    return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels(),
+                   outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels())
 
 
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     """Compute, write ``trust.json`` and append the headline to ``trust_history.jsonl``."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
-    report = build(out, **kw)
+    items: list[dict[str, Any]] = []
+    fidelity: list[dict[str, Any]] = []
+    packs: list[PackView] = []
+    report = build(out, outcome_items=items, fidelity_items=fidelity, packs_out=packs, **kw)
     atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1, default=str))
+    from auditor import repro_fidelity
+    from auditor.outcome_causes import write_queue
+
+    write_queue(out, items, at=report["generated_at"])
+    repro_fidelity.write_queue(out, fidelity, at=report["generated_at"])
     with (out / HISTORY_NAME).open("a") as fh:
         fh.write(json.dumps(report["headline"], default=str) + "\n")
+    from auditor import work
+
+    work.refresh_quietly(out, packs, now=kw.get("now"))  # the work page's trend: a chart, never the trust report
     return report
 
 
@@ -1143,7 +1232,7 @@ def refresh_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str
 
         kw.setdefault("refresh_github", bool(github_token()))
         return refresh(output_dir, **kw)["headline"]
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the metric
         logger.warning("trust metrics refresh failed: %s", exc)
         return {"error": str(exc)[:300]}
 

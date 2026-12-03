@@ -7,8 +7,10 @@
   an import inside a function counts (it is marked ``lazy``), and so do ``import_module("…")`` and
   ``__import__("…")`` of a literal name; a name re-exported by an ``__init__.py`` counts as a use of
   the module that defines it; a relay module becomes a member. What isn't counted: an import under
-  ``if TYPE_CHECKING`` (no runtime dependency), and a package's ``__init__.py`` with the modules
-  below it (importing its own parts is what an ``__init__`` is for).
+  ``if TYPE_CHECKING`` (no runtime dependency), and a module with the ``__init__.py`` of a package it
+  is inside. Importing from another package does count its ``__init__.py`` and that of every package
+  above it, because Python runs them first: such an edge is ``implicit`` unless the file also imports
+  it by name, and its names say which import runs it (``via <module>``).
 * ``private-import``: a ``_name`` another module defines, taken by ``from m import _name`` or used as
   ``m._name`` or ``getattr(m, "_name")``. Dunders and private *modules* (``pkg._impl``) don't count. A re-export of one is
   attributed to the module that defines it.
@@ -228,12 +230,10 @@ class Modules:
         return mod, self.find(f"{ref.module}.{ref.name}", importer) if ref.name else None
 
 
-def _parent_and_child(a: str, b: str) -> bool:
-    for x, y in ((a, b), (b, a)):
-        p = PurePosixPath(x)
-        if p.name == "__init__.py" and p.parent in PurePosixPath(y).parents:
-            return True
-    return False
+def _own_package(a: str, b: str) -> bool:
+    """*b* is the ``__init__.py`` of a package *a* is inside."""
+    p = PurePosixPath(b)
+    return p.name == "__init__.py" and p.parent in PurePosixPath(a).parents
 
 
 # ── the scan ─────────────────────────────────────────────────────────────────
@@ -331,6 +331,15 @@ def scan_sources(sources: dict[str, str]) -> dict[str, Any]:
     edges: dict[tuple[str, str], dict[str, Any]] = {}
     private: dict[str, dict[str, Any]] = {}
 
+    def add_edge(a: str, b: str, name: str, ref: Ref, *, implicit: bool) -> None:
+        if a == b or _own_package(a, b):
+            return
+        e = edges.setdefault((a, b), {"names": set(), "via": set(), "sites": [], "lazy": True, "implicit": True})
+        e["via" if implicit else "names"].add(name)
+        e["sites"].append(ref.line)
+        e["lazy"] = e["lazy"] and ref.lazy
+        e["implicit"] = e["implicit"] and implicit
+
     def add_private(user: str, owner: str, name: str, line: int) -> None:
         key = f"private-import:{user}->{owner}::{name}"
         entry = private.setdefault(key, {"key": key, "path": user, "defined_in": owner, "name": name, "lines": []})
@@ -343,26 +352,29 @@ def scan_sources(sources: dict[str, str]) -> dict[str, Any]:
             target, name = resolve(ref, path)
             if target is None:
                 continue
+            loaded = {target, mods.targets(ref, path)[0] or target}  # the package named may re-export the target
+            for init in {f"{d.as_posix()}/__init__.py" for m in loaded for d in PurePosixPath(m).parents} & set(parsed):
+                if init != target:
+                    add_edge(path, init, f"via {target}", ref, implicit=True)
             if not name and ref.bound:
                 bound[(ref.scope, ref.bound)] = target
             if target == path:
                 continue
             if _private(name):
                 add_private(path, target, name, ref.line)
-            if _parent_and_child(path, target):
-                continue
-            e = edges.setdefault((path, target), {"names": set(), "sites": [], "lazy": True})
-            e["names"].add(name or "(module)")
-            e["sites"].append(ref.line)
-            e["lazy"] = e["lazy"] and ref.lazy
+            add_edge(path, target, name or "(module)", ref, implicit=False)
         for base, name, line, scopes in src.attrs:
             target = next((bound[(s, base)] for s in (*reversed(scopes), 0) if (s, base) in bound), None)
-            if target is not None and target != path and not _has_child(mods, target, name):
-                add_private(path, *origin(target, name)[:2], line)
+            if target is None or target == path or _has_child(mods, target, name):
+                continue
+            owner, used, is_mod = origin(target, name)  # as the ref loop: a module or a public name is no finding
+            if not is_mod and _private(used):
+                add_private(path, owner, used, line)
 
     graph: dict[str, set[str]] = defaultdict(set)
-    for a, b in edges:
+    for (a, b), e in edges.items():
         graph[a].add(b)
+        e["names"] = e["names"] or e["via"]
     cycles = [_cycle(members, edges) for members in _components(graph)]
     for p in private.values():
         p["lines"].sort()
@@ -467,6 +479,7 @@ def _cycle(members: list[str], edges: dict[tuple[str, str], dict[str, Any]]) -> 
         "key": "module-cycle:" + ",".join(members), "members": members, "size": len(members),
         "lazy_edges": sum(v["lazy"] for v in inside.values()),
         "edges": [{"from": a, "to": b, "names": sorted(v["names"]), "lazy": v["lazy"],
+                   "implicit": v["implicit"],
                    "sites": [f"{a}:{n}" for n in sorted(set(v["sites"]))[:_MAX_SITES]]}
                   for (a, b), v in inside.items()],
         "cuts": [{"from": a, "to": b, "names": sorted(inside[a, b]["names"])} for a, b in cuts],
@@ -598,7 +611,10 @@ def read_dev(mirror_path: Path | None) -> tuple[str, dict[str, str], list[str]]:
         raise Unreadable("the mirror has no origin/dev")
 
     def git(*args: str, data: bytes | None = None) -> bytes:
-        r = subprocess.run(["git", *args], cwd=m.path, capture_output=True, timeout=120, check=False, input=data)
+        try:
+            r = subprocess.run(["git", *args], cwd=m.path, capture_output=True, timeout=120, check=False, input=data)
+        except (OSError, subprocess.SubprocessError) as exc:  # a timeout, or no git
+            raise Unreadable(f"git {args[0]}: {exc}"[:300]) from exc
         if r.returncode != 0:
             raise Unreadable(f"git {args[0]}: {r.stderr.decode(errors='replace')[:200]}")
         return r.stdout
@@ -621,11 +637,13 @@ def read_dev(mirror_path: Path | None) -> tuple[str, dict[str, str], list[str]]:
     sources: dict[str, str] = {}
     at = 0
     for path, oid in blobs:
-        end = out.index(b"\n", at)
-        head = out[at:end].split()
-        if len(head) != 3 or head[0].decode() != oid:
+        end = out.find(b"\n", at)
+        head = out[at:end].split() if end != -1 else []
+        if len(head) != 3 or head[0].decode() != oid or not head[2].isdigit():
             raise Unreadable(f"git object missing for {path}")
         n = int(head[2])
+        if end + 1 + n > len(out):  # cut short: a partial file must not be read as the whole one
+            raise Unreadable(f"git output cut short at {path}")
         sources[path] = out[end + 1:end + 1 + n].decode("utf-8-sig", errors="replace")
         at = end + 1 + n + 1
     return sha, sources, skipped
@@ -640,7 +658,7 @@ def scan_mirror(path: Path | None) -> dict[str, Any]:
     return scan if scan.get("error") else {"dev_sha": sha, **_with_skipped(scan, skipped)}
 
 
-def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path = "config/repo_mirrors.yaml",
+def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None = None,
         repos: list[str] | None = None) -> dict[str, Any]:
     """Scan every mirror's dev into ``structure.json``. With *repos*, the others keep their last result."""
     from auditor.pack_gc import mirror_paths

@@ -1,0 +1,94 @@
+name: Deploy demo
+
+# Builds the hosted demo (auditor.dragonhound.dev) and deploys demo/out to Cloudflare Pages project ai-code-auditor,
+# by the suite standard (argus-ci README, "pages-deploy"): prod-from: tag, so a v* release tag is production and
+# every dev commit that passed Tests deploys to staging (https://dev.ai-code-auditor.pages.dev, noindex).
+#
+# Needs two repo secrets: CLOUDFLARE_API_TOKEN (Account > Cloudflare Pages > Edit) and CLOUDFLARE_ACCOUNT_ID.
+# Without them the run skips with a notice.
+#
+# OPSEC_DENYLIST (optional) is the deny-list the build re-checks against.
+
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [dev]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # A pull request's CI run never deploys.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # On the job, so a skipped run never cancels a deploy.
+    concurrency:
+      group: pages-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - id: plan
+        uses: smk762/argus-ci/.github/actions/pages-deploy@1117d6fcb07dc715a1832da704705e613e9ec5c8 # v1
+        with:
+          step: check
+          prod-from: tag
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - if: steps.plan.outputs.go == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - if: steps.plan.outputs.go == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - if: steps.plan.outputs.go == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - if: steps.plan.outputs.go == 'true'
+        run: node demo/vendor/dh/sync-shared.mjs --check . --against https://dragonhound.dev/brand/v1/manifest.json --allow-outdated
+
+      - if: steps.plan.outputs.go == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - if: steps.plan.outputs.go == 'true'
+        env:
+          OPSEC_DENYLIST: ${{ secrets.OPSEC_DENYLIST }}
+          BUILD_SHA: ${{ env.SHA }}
+        run: |
+          if [ -n "$OPSEC_DENYLIST" ]; then
+            printf '%s\n' "$OPSEC_DENYLIST" > "$RUNNER_TEMP/denylist.txt"
+            export AI_AUDIT_OPSEC_DENYLIST="$RUNNER_TEMP/denylist.txt"
+          else
+            echo "::notice::OPSEC_DENYLIST not set; the build re-checks paths, addresses and emails only."
+          fi
+          python demo/build.py
+
+      - if: steps.plan.outputs.go == 'true'
+        uses: smk762/argus-ci/.github/actions/pages-deploy@1117d6fcb07dc715a1832da704705e613e9ec5c8 # v1
+        with:
+          step: deploy
+          environment: ${{ steps.plan.outputs.environment }}
+          branch: ${{ steps.plan.outputs.branch }}
+          dir: demo/out
+          project: ai-code-auditor
+          site: https://auditor.dragonhound.dev
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

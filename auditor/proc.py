@@ -11,6 +11,10 @@ import signal
 import subprocess
 from typing import Any
 
+# How long output is still collected after the group was killed. A daemon that left the group
+# (setsid, a double fork) keeps the pipes open, and reading them to EOF would wait on it forever.
+_DRAIN_TIMEOUT_S = 5.0
+
 
 def run(cmd: list[str], *, input: str | bytes | None = None, timeout: float | None = None, check: bool = False,
         capture_output: bool = False, **kwargs: Any) -> subprocess.CompletedProcess:
@@ -24,7 +28,14 @@ def run(cmd: list[str], *, input: str | bytes | None = None, timeout: float | No
             out, err = proc.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_group(proc)
-            out, err = proc.communicate()
+            try:
+                out, err = proc.communicate(timeout=_DRAIN_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                out = err = None  # what was read so far is dropped: the pipes are closed unread
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        pipe.close()
+                proc.wait()
             raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
         except BaseException:
             kill_group(proc)
@@ -62,5 +73,9 @@ def child_env(**extra: str) -> dict[str, str]:
     """A minimal env for a child that runs audited code (tests, installs, checks): the allowlist
     above from the host env, the locale's ``LC_*``, then *extra*."""
     env = {k: v for k, v in os.environ.items() if k in _CHILD_ENV_KEEP or k.startswith("LC_")}
+    # The container's uid has no passwd entry, so getpass.getuser() raises unless these name someone
+    # (torch's inductor calls it at import: argus-echo's miso tests errored at collection only here).
+    for key in ("USER", "LOGNAME"):
+        env.setdefault(key, "validate")
     env.update(extra)
     return env

@@ -34,7 +34,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     import auditor.config as config
     import auditor.diff_auditor as da
     import auditor.repo_resolver as rr
-    import conductor.mirrors as cm
+    import auditor.validate_base as vb
 
     repo_cfg = SimpleNamespace(name="r")
     monkeypatch.setattr(config, "load_ecosystem_config",
@@ -43,10 +43,11 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(ap, "pack_rag_ingest_enabled", lambda _x=None: False)
     monkeypatch.setattr(ap, "emit_world_model_packs", lambda **kw: [])
     diffs: list[tuple[str, str]] = []
-    monkeypatch.setattr(da, "get_diff_between_refs", lambda _p, b, a="HEAD": diffs.append((b, a)) or "")
-    synced: list[str] = []
-    monkeypatch.setattr(cm, "sync_one_mirror", lambda name, **kw: synced.append(name))
-    return {"shas": shas, "diffs": diffs, "synced": synced}
+    monkeypatch.setattr(da, "get_diff_between_refs", lambda _p, b, a="HEAD", **_kw: diffs.append((b, a)) or "")
+    fetched: list[Any] = []
+    real_resolve = vb.resolve_base
+    monkeypatch.setattr(vb, "resolve_base", lambda *a, **kw: fetched.append(a) or real_resolve(*a, **kw))
+    return {"shas": shas, "diffs": diffs, "fetched": fetched}
 
 
 def test_missing_before_uses_the_parent_of_after_not_head(env: dict[str, Any]) -> None:
@@ -61,4 +62,4 @@ def test_non_sha_refs_are_refused_before_any_git(env: dict[str, Any], field: str
     ev = MergeEvent(repo="r", **{field: "--output=/tmp/pwned"})
     with pytest.raises(ValueError, match="not a commit SHA"):
         run_merge_refresh(ev, sync_mirror=True)
-    assert env["synced"] == [] and env["diffs"] == []
+    assert env["fetched"] == [] and env["diffs"] == []

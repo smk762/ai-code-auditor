@@ -28,7 +28,7 @@ try:  # libyaml's C loader parses packs several times faster than the pure-Pytho
 except ImportError:  # pragma: no cover — PyYAML built without libyaml
     from yaml import SafeLoader as _YamlLoader
 
-from auditor import rule_fixes
+from auditor import action_log, rule_fixes, untrusted, workaround
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
 from auditor.finding_match import reworded_score
@@ -151,10 +151,12 @@ class AgentCodingPack:
         self.status = status
         self.status_note = note
         self.status_updated_at = now
-        self.status_history = [
-            *self.status_history,
-            {"status": status, "note": note, "at": now},
-        ][-_STATUS_HISTORY_MAX:]
+        entry = {"status": status, "note": note, "at": now}
+        if rid := action_log.request_id():  # the API write that made this change (#269)
+            entry["request"] = rid
+        if who := action_log.agent():  # the agent its token names (#270), never a self-reported one
+            entry["agent"] = who
+        self.status_history = [*self.status_history, entry][-_STATUS_HISTORY_MAX:]
 
     def layer(self) -> str:
         """world_model = compressed topology/memory; specialist = actionable coding work."""
@@ -213,19 +215,28 @@ class AgentCodingPack:
         criteria = [shown if c == stored else local(str(c)) for c in (self.narrative or {}).get("acceptance_criteria") or []]
         cmds = [local(str(c)) for c in (self.verification or {}).get("suggested_test_commands") or []]
         if not re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", rel):  # pytest on a source file collects nothing
-            cmds = [c for c in cmds if not c.startswith(f"pytest {shlex.quote(rel)} ")]
+            bare = f"pytest {shlex.quote(rel)}"
+            cmds = [c for c in cmds if c != bare and not c.startswith(f"{bare} ")]
         return shown, criteria, cmds
 
-    def to_brief_md(self) -> str:
+    def _where(self) -> str:
+        loc = self.location or {}
+        return (f"`{_one_line(self.shown_path())}`:{loc.get('line', 0)}"
+                + (f" (`{_one_line(loc.get('symbol'))}`)" if loc.get("symbol") else ""))
+
+    def to_brief_md(self, *, note: bool = True) -> str:
+        """The full brief. Everything that comes from the scanned repo (title, path, the finding's text, evidence,
+        code, commands built from paths, earlier attempts' failures) is inside an :func:`untrusted.block` (#272);
+        the headings, ids and what closes the pack are ours."""
         recommendation, criteria, cmds = self._brief_text()
         sev = (self.priority or {}).get("severity", "MEDIUM")
         title = _one_line((self.narrative or {}).get("title", self.work_item_id))
         repo = (self.repo or {}).get("name", "")
         loc = self.location or {}
+        objective = (self.narrative or {}).get("description") or (self.narrative or {}).get("recommendation") or title
         lines = [
-            f"# Agent Work Pack: {title}",
+            f"# Agent Work Pack `{self.work_item_id}`",
             "",
-            f"- **id:** `{self.work_item_id}`",
             f"- **kind:** {self.kind}",
             f"- **severity:** {sev}",
             f"- **status:** {self.status or DEFAULT_PACK_STATUS}",
@@ -233,48 +244,42 @@ class AgentCodingPack:
             *([f"- **class:** `{fc_}` (guard task: `{(self.governance or {}).get('class_parent')}`)"]
               if (fc_ := ((self.governance or {}).get("finding_class") or {}).get("id"))
               and (self.governance or {}).get("class_parent") else []),
-            f"- **location:** `{self.shown_path()}`:{loc.get('line', 0)}"
-            + (f" (`{loc.get('symbol')}`)" if loc.get("symbol") else ""),
+            *(["", untrusted.NOTE] if note else []),
             "",
-            "## Objective",
-            (self.narrative or {}).get("description")
-            or (self.narrative or {}).get("recommendation")
-            or title,
+            "## Finding",
+            untrusted.block(f"Title: {title}\nLocation: {self._where()}\n\n{objective}"),
             "",
             "## Recommendation",
-            recommendation or "(none)",
-            "",
-            "## Acceptance criteria",
+            untrusted.block("\n".join([recommendation or "(none)", "", "Acceptance criteria:",
+                                        *([f"- {c}" for c in criteria]
+                                          or ["- Fix the finding without regressing related paths."])])),
         ]
-        lines.extend([f"- {c}" for c in criteria] or ["- Fix the finding without regressing related paths."])
-        lines.append("")
-        lines.append("## Evidence")
         evidence = loc.get("evidence") or (self.narrative or {}).get("description") or ""
         if evidence:
-            lines.extend(_fenced(str(evidence)[:2000]))
+            lines.extend(["", "## Evidence", untrusted.block(str(evidence)[:2000])])
         snippet = loc.get("code_snippet") or ""
         if snippet:
-            lines.extend(["", "## Code snippet", *_fenced(str(snippet)[:3000])])
+            lines.extend(["", "## Code snippet", untrusted.block(str(snippet)[:3000])])
         impact = self.impact or {}
         call_path = impact.get("call_path") or []
         if call_path:
-            lines.extend(["", "## Call path", *[f"- {p}" for p in call_path]])
+            lines.extend(["", "## Call path", untrusted.block("\n".join(f"- {_one_line(p)}" for p in call_path))])
         verify = self.verification or {}
         if cmds:
-            lines.extend(["", "## Verify", *[f"- `{c}`" for c in cmds]])
+            lines.extend(["", "## Verify", untrusted.block("\n".join(f"- {_one_line(c)}" for c in cmds))])
         lines.extend(["", "## Done means", f"- {self.done_means()}"])
         last = verify.get("evidence") or {}
         if self.status == "unverified" and last.get("reason"):
-            lines.append(f"- Last validate_patch passed but didn't prove the fix: {last['reason']}")
+            lines.extend(["- Last validate_patch passed but didn't prove the fix:", untrusted.block(str(last["reason"]))])
+        attempts = self.attempts()
+        if attempts:
+            lines.extend(["", f"## Earlier attempts ({len(attempts)}, newest first)",
+                          untrusted.block("\n".join(f"- {_attempt_line(a)}" for a in attempts[-BRIEF_ATTEMPTS:][::-1]))])
         rules = (self.governance or {}).get("architecture_rules_hit") or []
         if rules:
-            lines.append("")
-            lines.append("## Architecture constraints")
-            for rule in rules:
-                if isinstance(rule, dict):
-                    lines.append(f"- {rule.get('rule_name', rule)}: {rule.get('evidence', '')}")
-                else:
-                    lines.append(f"- {rule}")
+            hits = [f"- {_one_line(r.get('rule_name', r))}: {_one_line(r.get('evidence', ''))}" if isinstance(r, dict)
+                    else f"- {_one_line(r)}" for r in rules]
+            lines.extend(["", "## Architecture constraints", untrusted.block("\n".join(hits))])
         pack_url = (self.repair or {}).get("pack_url") or ""
         if pack_url:
             lines.extend(["", f"Full pack: {pack_url}"])
@@ -307,26 +312,30 @@ class AgentCodingPack:
                 "Docs- or config-only changes are exempt.")
 
     def to_compact_md(self) -> str:
-        """Short brief (no snippet/evidence) used by bundles under a token budget."""
+        """Short brief (no snippet/evidence) used by bundles under a token budget. The scanned repo's text is in
+        one :func:`untrusted.block`, as in :meth:`to_brief_md`."""
         recommendation, criteria, cmds = self._brief_text()
         title = _one_line((self.narrative or {}).get("title", self.work_item_id))
-        loc = self.location or {}
-        lines = [
-            f"## {title}",
-            f"`{self.work_item_id}` · {self.kind} · "
-            f"{(self.priority or {}).get('severity', 'MEDIUM')} · status={self.status or DEFAULT_PACK_STATUS}",
-            f"repo: {(self.repo or {}).get('name', '')} · "
-            f"`{self.shown_path()}`:{loc.get('line', 0)}",
-            "",
-            recommendation or (self.narrative or {}).get("description") or title,
-            "",
-            f"Done: {self.done_means(short=True)}",
-        ]
+        data = [f"Title: {title}", f"Location: {self._where()}", "",
+                recommendation or (self.narrative or {}).get("description") or title]
         if criteria:
-            lines.extend(["", "Acceptance:", *[f"- {c}" for c in criteria[:4]]])
+            data.extend(["", "Acceptance:", *[f"- {c}" for c in criteria[:4]]])
         if cmds:
-            lines.extend(["", "Verify: " + "; ".join(f"`{c}`" for c in cmds[:2])])
-        return "\n".join(lines)
+            data.extend(["", "Verify: " + "; ".join(_one_line(c) for c in cmds[:2])])
+        if attempts := self.attempts():
+            data.extend(["", f"Tried {len(attempts)}x before; last: {_attempt_line(attempts[-1], short=True)}"])
+        return "\n".join([
+            f"## Pack `{self.work_item_id}`",
+            f"{self.kind} · {(self.priority or {}).get('severity', 'MEDIUM')} · "
+            f"status={self.status or DEFAULT_PACK_STATUS} · repo: {(self.repo or {}).get('name', '')}",
+            untrusted.block("\n".join(data)),
+            f"Done: {self.done_means(short=True)}",
+        ])
+
+    def attempts(self) -> list[dict[str, Any]]:
+        """Earlier validate_patch attempts on this pack, oldest first (#225). History only: nothing
+        that sets a status or judges evidence reads them."""
+        return [a for a in (self.verification or {}).get("attempts") or [] if isinstance(a, dict)]
 
     def to_rag_text(self) -> str:
         """Slim text for audit_docs retrieval (not a full dump)."""
@@ -341,16 +350,6 @@ class AgentCodingPack:
             f"Fetch full pack via GET /audit/packs/{self.work_item_id}",
         ]
         return "\n".join(p for p in parts if p)
-
-
-def _fenced(text: str) -> list[str]:
-    """*text* in a code fence it cannot close: one backtick longer than its longest backtick run.
-
-    Evidence and snippets come from audited code and LLM output; a ``` line inside a fixed fence
-    would end it and turn the rest into top-level brief text for the coding agent."""
-    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return [fence, text, fence]
 
 
 def _one_line(text: Any) -> str:
@@ -466,7 +465,10 @@ def build_pack_from_finding(
     handoff_path: str = "",
     public_base_url: str = "",
     missing_evidence: str = "",
+    code_root: str | Path = "",
 ) -> AgentCodingPack:
+    """*code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
+    refresh audits an export of the merge commit, which the mirror may not have checked out yet)."""
     # No repo_path means no checkout to read: never fall back to the auditor's own cwd.
     root = Path(repo_path) if repo_path else None
     sev = _normalize_severity(finding.severity)
@@ -480,7 +482,22 @@ def build_pack_from_finding(
     )
     have_root = root is not None and root.exists()
     tool, cmds = suggest_test_commands(root, finding.file_path) if have_root else ("skipped", [])
-    snippet = read_code_snippet(root, finding.file_path, finding.line) if have_root else ""
+    if code_root:
+        code_file = finding.file_path
+        if root is not None and Path(code_file).is_absolute():
+            try:  # a path in the checkout names the same file in the exported tree
+                code_file = str(Path(code_file).relative_to(root))
+            except ValueError:
+                pass
+        if Path(code_root).exists():
+            # The checkout may predate the merge (it isn't synced first): its projects and test
+            # scripts are read from the exported tree too.
+            tool, cmds = suggest_test_commands(Path(code_root), code_file)
+            snippet = read_code_snippet(Path(code_root), code_file, finding.line)
+        else:
+            snippet = ""
+    else:
+        snippet = read_code_snippet(root, finding.file_path, finding.line) if have_root else ""
     pack_url = f"{public_base_url.rstrip('/')}/audit/packs/{pack_id}" if public_base_url else ""
     return AgentCodingPack(
         work_item_id=pack_id,
@@ -626,6 +643,12 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> No
     # A draft PR outlives every status path, an explicit re-emit status included (#7fb8684665)
     if not pack.repair.get("draft_pr_url") and prev.repair.get("draft_pr_url"):
         pack.repair["draft_pr_url"] = prev.repair["draft_pr_url"]
+    # So do the last validate_patch decision and earlier attempts (#230, #225): a rescan rebuilds
+    # `verification` from the finding, and the evidence is what revalidation and outcome causes read.
+    # Carried exactly as written: a rescan never rewrites evidence.
+    for key in ("evidence", "attempts"):
+        if prev.verification.get(key) and not pack.verification.get(key):
+            pack.verification[key] = prev.verification[key]
     if prev.status == DEFAULT_PACK_STATUS and not prev.status_history:
         return
     if pack.status != DEFAULT_PACK_STATUS:
@@ -795,6 +818,15 @@ def _upsert_index_entry(output_dir: str | Path, pack: AgentCodingPack, *, public
     upsert_index_entries(output_dir, [pack], public_base_url=public_base_url)
 
 
+def reindex_pack(output_dir: str | Path, pack_id: str, *, public_base_url: str = "") -> None:
+    """Bring one pack's INDEX.json entry in line with its file; a pack with no file changes nothing.
+    The caller holds ``pack_lock``."""
+    data = load_pack(output_dir, pack_id)
+    if data is not None:
+        _upsert_index_entry(output_dir, AgentCodingPack.from_dict(data, fallback_id=pack_id),
+                            public_base_url=public_base_url)
+
+
 def load_pack(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
     path = pack_file_path(output_dir, pack_id)
     if not path.exists():
@@ -897,6 +929,22 @@ class PackStatusConflict(Exception):
 CLAIMABLE_STATUSES = frozenset({"open", "unverified", "obsolete", "wontfix", "resolved"})
 
 
+# A pack resolves through validate_patch, with evidence (#58). Anything else that sets "resolved" is a person's
+# override: refused without a reason, and recorded with this prefix so the trust metrics count it (#268).
+OVERRIDE_PREFIX = "manual override: "
+MIN_OVERRIDE_CHARS = 20
+DIRECT_RESOLVE_REFUSAL = (
+    "a pack resolves through validate_patch, with evidence: POST /audit/validate_patch with the fix and its test. "
+    "For a fix already merged to dev, validate its commit: the commit's diff as the patch and base_ref set to its "
+    "parent. If there is no fix to prove, set obsolete or wontfix with a note. An agent never resolves a pack "
+    "any other way: overriding the evidence bar is a person's call, made on the pack page, and every override is "
+    "counted (evidence.direct_resolve)")
+
+
+class DirectResolveRefused(ValueError):
+    """A ``resolved`` status set outside validate_patch without an override reason."""
+
+
 def update_pack_status(
     output_dir: str | Path,
     pack_id: str,
@@ -907,6 +955,8 @@ def update_pack_status(
     repair_updates: dict[str, Any] | None = None,
     verification_updates: dict[str, Any] | None = None,
     expect: Any = None,
+    via_validate_patch: bool = False,
+    override_reason: str = "",
 ) -> dict[str, Any] | None:
     """Persist a lifecycle status on the pack YAML and refresh INDEX.json.
 
@@ -914,9 +964,19 @@ def update_pack_status(
     status is not in it, nothing is written and ``PackStatusConflict`` is raised. Returns the
     updated pack dict, or ``None`` when the pack does not exist. Raises ``ValueError`` for an
     unknown status.
+
+    ``resolved`` is set only by validate_patch (*via_validate_patch*), or by a person's override with a reason
+    of at least :data:`MIN_OVERRIDE_CHARS`, which is written into the note behind :data:`OVERRIDE_PREFIX`.
+    Anything else raises ``DirectResolveRefused`` and writes nothing: this is the one writer every route, the
+    MCP server and the CLI go through, so the evidence bar holds whichever way a caller comes in.
     """
     if status not in PACK_STATUSES:
         raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
+    if status == "resolved" and not via_validate_patch:
+        reason = (override_reason or "").strip()
+        if len(reason) < MIN_OVERRIDE_CHARS:
+            raise DirectResolveRefused(f"not resolved: {DIRECT_RESOLVE_REFUSAL}")
+        note = OVERRIDE_PREFIX + reason + (f" ({note.strip()})" if note and note.strip() else "")
     # Locked end to end so two writers on one pack can't interleave, and the index is patched in
     # place: a full rebuild per claim took ~12 s of GIL-bound parsing and queued every other agent.
     with pack_lock(output_dir):
@@ -935,6 +995,51 @@ def update_pack_status(
         write_pack(pack, output_dir, preserve_status=False)
         _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
     return pack.to_dict()
+
+
+# Earlier validate_patch attempts kept on a pack, and how many a full brief shows (#225). Both are
+# fixed, so a brief costs the same however often a pack has been tried.
+MAX_ATTEMPTS = 10
+BRIEF_ATTEMPTS = 3
+_ATTEMPT_TEXT = 300  # chars per reason / failure line
+
+
+def record_validation_attempt(output_dir: str | Path, pack_id: str, attempt: dict[str, Any]) -> bool:
+    """Append *attempt* to the pack's ``verification.attempts``, keeping the last ``MAX_ATTEMPTS``.
+
+    History for the next agent, never a lifecycle change: status, status history and evidence are left
+    exactly as they were. Returns False when the pack doesn't exist."""
+    rec = {k: v for k, v in attempt.items() if v not in (None, "", [], {})}
+    if rid := action_log.request_id():  # the validate_patch request this attempt came from (#269)
+        rec.setdefault("request", rid)
+    if isinstance(rec.get("reason"), str):
+        rec["reason"] = _one_line(rec["reason"])[:_ATTEMPT_TEXT]
+    if rec.get("failures"):
+        rec["failures"] = [_one_line(str(f))[:_ATTEMPT_TEXT] for f in rec["failures"][:5]]
+    with pack_lock(output_dir):
+        data = load_pack(output_dir, pack_id)
+        if data is None:
+            return False
+        pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
+        pack.verification["attempts"] = [*pack.attempts(), rec][-MAX_ATTEMPTS:]
+        write_pack(pack, output_dir, preserve_status=False)
+    return True
+
+
+def _attempt_line(a: dict[str, Any], *, short: bool = False) -> str:
+    """One attempt as a brief line: when, outcome, evidence, why, and (full brief) what failed."""
+    agent = a.get("agent") or ""
+    head = " · ".join(str(x) for x in (str(a.get("at") or "")[:10], a.get("outcome") or "?",
+                                       f"by {agent}" if agent else "", a.get("evidence"), a.get("tool"),
+                                       f"base {a['base_sha']}" if a.get("base_sha") else "") if x)
+    why = str(a.get("reason") or "")
+    if short:
+        return f"{head}: {why[:120]}" if why else head
+    fails = a.get("failures") or []
+    tail = f": {why}" if why else ""
+    if fails:
+        tail += ("; " if tail else ": ") + "failed: " + " | ".join(str(f) for f in fails[:3])
+    return head + tail
 
 
 def snapshot_pack_lifecycle(output_dir: str | Path) -> dict[str, dict[str, Any]]:
@@ -1003,17 +1108,14 @@ def _truncate_text(text: str, cap: int) -> tuple[str, bool]:
 
 
 def _world_brief_md(data: dict[str, Any], cap: int) -> tuple[str, bool]:
+    """A world-model pack within *cap* characters. It is read from the repos' own code and docs, so it is the
+    scanned repo's text too (#272): escaped, then cut, then wrapped, so the cut never drops the closing fence."""
     narrative = data.get("narrative") or {}
-    title = narrative.get("title") or data.get("work_item_id", "")
-    text = "\n".join(
-        (
-            f"# {title} (`{data.get('work_item_id', '')}`)",
-            str(narrative.get("recommendation") or ""),
-            "",
-            str(narrative.get("description") or ""),
-        )
-    )
-    return _truncate_text(text, cap)
+    title = _one_line(narrative.get("title") or data.get("work_item_id", ""))
+    head = f"# World model `{data.get('work_item_id', '')}`"
+    body = "\n".join((title, str(narrative.get("recommendation") or ""), "", str(narrative.get("description") or "")))
+    body, cut = _truncate_text(untrusted.escape(body), max(0, cap - len(head) - 1 - untrusted.OVERHEAD))
+    return f"{head}\n{untrusted.wrap_escaped(body)}", cut
 
 
 def _specialist_rank(entry: dict[str, Any], *, repo: str, q: str) -> float | None:
@@ -1049,14 +1151,10 @@ def _specialist_rank(entry: dict[str, Any], *, repo: str, q: str) -> float | Non
     return score
 
 
-# Titles auditor/workaround.py gives its findings, for packs the class step hasn't reached yet.
-_WORKAROUND_TITLES = ("Workaround comment: ", "Timer or retry papering over a race: ")
-
-
 def _consolidates(entry: dict[str, Any]) -> bool:
     """Deletion or consolidation work: an approved extraction, or a workaround to remove (#60)."""
     return (entry.get("kind") == "extraction" or entry.get("finding_class") == "workaround"
-            or str(entry.get("title") or "").startswith(_WORKAROUND_TITLES))
+            or str(entry.get("title") or "").startswith(workaround.TITLES))
 
 
 def _areas(entry: dict[str, Any]) -> set[str]:
@@ -1117,8 +1215,9 @@ def build_pack_bundle(
     candidates = len(ranked)
     ranked = ranked[: max(0, limit_specialists)]
 
-    sections: list[str] = []
-    used = 0
+    # what the blocks below are, said once (#272); it counts against the budget like any section
+    sections: list[str] = [untrusted.NOTE]
+    used = len(untrusted.NOTE) + 2
     truncated = False
     world_model: list[dict[str, Any]] = []
     # (pack id, share of the char budget it may use)
@@ -1155,7 +1254,7 @@ def build_pack_bundle(
         in_brief = False
         if not budget_exhausted:
             remaining = char_budget - used
-            full = pack.to_brief_md()
+            full = pack.to_brief_md(note=False)  # said once, at the top
             compact = pack.to_compact_md()
             if len(full) <= remaining:
                 md = full
@@ -1196,6 +1295,7 @@ def build_pack_bundle(
         "discovery": discovery,
         "hints": [
             "Read briefs_markdown first; fetch GET /audit/packs/{id} for full evidence.",
+            untrusted.NOTE,
             "Claim work: POST /audit/packs/{id}/status {\"status\": \"claimed\"} (mutating auth).",
             "After a fix: POST /audit/validate_patch with pack_id to auto-resolve the pack.",
             "Mark non-actionable packs: POST /audit/packs/{id}/status {\"status\": \"wontfix\", \"note\": \"…\"}.",
@@ -1433,6 +1533,7 @@ def emit_packs_from_findings(
     public_base_url: str = "",
     ingest_rag: bool = False,
     repo_paths: dict[str, str | Path] | None = None,
+    code_root: str | Path = "",
 ) -> list[AgentCodingPack]:
     packs: list[AgentCodingPack] = []
     paths = repo_paths or {}
@@ -1441,6 +1542,7 @@ def emit_packs_from_findings(
         packs.append(build_pack_from_finding(
             finding,
             repo_path=root,
+            code_root=code_root,
             kind=kind,
             run_id=run_id,
             directly_changed=directly_changed,
@@ -1596,11 +1698,15 @@ def emit_world_model_packs(
     include_ecosystem: bool = True,
     include_memory: bool = True,
     repos: list[str] | None = None,
+    code_roots: dict[str, str | Path] | None = None,
 ) -> list[AgentCodingPack]:
     """Compressed world model: ecosystem overview + per-repo briefings + architecture memory.
 
     Pass ``repos=["argus-cortex"]`` (and usually ``include_ecosystem=False``,
-    ``include_memory=False``) for a lightweight single-repo refresh after a merge.
+    ``include_memory=False``) for a lightweight single-repo refresh after a merge. *code_roots*
+    maps a repo name to the tree its briefing is read from instead of its checkout (the merge
+    refresh's export of the merge commit, which the mirror hasn't synced yet); the pack still
+    names the checkout.
     """
     from auditor.config import load_ecosystem_config
     from auditor.ecosystem_briefing import (
@@ -1611,6 +1717,10 @@ def emit_world_model_packs(
     from auditor.repo_resolver import resolve_repo_path
     from ecosystem.graph_builder import GraphBuilder
 
+    from auditor.profile import active
+
+    if active() is not None:
+        include_ecosystem = False  # the ecosystem pack describes the suite; a profile's repos aren't in it
     cfg = load_ecosystem_config()
     base = public_base_url.rstrip("/") if public_base_url else ""
     packs: list[AgentCodingPack] = []
@@ -1706,10 +1816,11 @@ def emit_world_model_packs(
                     continue
                 if not root.exists():
                     continue
-                briefing = build_repo_briefing(repo.name, root, graph=graph, max_chars=4000)
+                code = Path((code_roots or {}).get(repo.name) or root)
+                briefing = build_repo_briefing(repo.name, code, graph=graph, max_chars=4000)
                 role = roles.get(repo.name, {})
                 pack_id = f"pack-world-{repo.name}"
-                tool, cmds = suggest_test_commands(root)
+                tool, cmds = suggest_test_commands(code)
                 pack = AgentCodingPack(
                     work_item_id=pack_id,
                     kind="world_model",

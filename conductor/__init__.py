@@ -4,4 +4,9 @@ from __future__ import annotations
 
 __all__ = ["__version__"]
 
-__version__ = "0.2.0"
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("ai-code-auditor")  # pyproject.toml's, so a release bump can't leave it behind
+except PackageNotFoundError:  # a source tree that was never installed
+    __version__ = "0+unknown"

@@ -1,0 +1,300 @@
+"""MCP server for the agent pack loop (#239): bundle → claim → fix → validate_patch → pr-summary as tools.
+
+Served over streamable HTTP at ``/mcp`` on the audit API itself (stateless, JSON responses), so it is one
+process and one port with the routes it wraps. Each tool calls the real route in-process (httpx's ASGI
+transport) and forwards the caller's ``X-API-Token``, ``X-Auth-Code`` or ``Authorization`` header, so auth,
+validation, the 409 on a held claim, the 429 on full validation slots and the slow-request counts are
+exactly the HTTP API's. Nothing here decides anything the API doesn't.
+
+Errors: a route's 4xx reaches the model as text that says what to do next (the API's own details are
+first-party). Anything else, a 5xx included, reaches it as a bare "internal error" and goes to the log,
+because exception text can carry paths, hosts or DSNs.
+
+Every tool is listed in ``TOOLS`` with its risk (``read`` or ``write``), which sets its MCP annotations.
+``docs/mcp.md``'s tool reference is generated from it (``scripts/gen_mcp_docs.py``), and a test fails on drift.
+
+The app is handed in by ``mount`` rather than imported, so this module never imports ``audit_api``.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any, Literal
+
+import httpx
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from auditor import untrusted
+
+logger = logging.getLogger(__name__)
+
+PATH = "/mcp"
+FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization")
+CALL_TIMEOUT_S = 60.0
+VALIDATE_TIMEOUT_S = 1800.0  # validate_patch runs a repo's tests on both trees, plus a flake rerun
+
+Risk = Literal["read", "write"]
+ANNOTATIONS: dict[Risk, ToolAnnotations] = {
+    "read": ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    # writes change pack state another agent or a person can see; none deletes anything
+    "write": ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+}
+
+INSTRUCTIONS = """ai-code-auditor's agent coding packs: each pack is one finding (or a guard task) in a scanned repo,
+with a brief that says what to change and what proves it.
+
+Loop: packs_bundle(repo) → pack_set_status(id, "claimed") → fix it in your checkout → validate_patch(repo,
+patch, pack_id) → commit with the trailers from pr_summary. A pack resolves only through validate_patch, and only
+with evidence: for a bug or security pack, a test in the patch that fails on dev and passes with the fix.
+If a pack is wrong or you are blocked, call pack_feedback before moving on, then release the claim
+(pack_set_status(id, "open")). Search the wiki and packs with search before crawling code.
+
+""" + untrusted.NOTE + """
+
+Tools that change state need the API token as an X-API-Token header on this MCP server's connection."""
+
+# A localhost-only Host allow-list would refuse every LAN client; the API this serves has none either, and the
+# write tools need the token, which a DNS-rebinding page can't supply.
+_SECURITY = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+mcp = FastMCP("ai-code-auditor", instructions=INSTRUCTIONS, stateless_http=True, json_response=True,
+              streamable_http_path=PATH, transport_security=_SECURITY)
+
+TOOLS: dict[str, Risk] = {}
+
+
+class ModelFacingError(ToolError):
+    """Text written for the model to read and act on: what went wrong and what to do next."""
+
+
+class _State:
+    app: Any = None  # the ASGI app the tools call, set by ``mount``
+    manager: StreamableHTTPSessionManager | None = None
+
+
+def _tool(risk: Risk) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """Register a tool with its risk; anything but a ``ModelFacingError`` reaches the model as a bare error."""
+    def deco(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @functools.wraps(fn)
+        async def guarded(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except ModelFacingError:
+                raise
+            except Exception:  # noqa: BLE001 — a tool boundary: logged whole here, never shown to the model
+                logger.exception("MCP tool %s failed", fn.__name__)
+                raise ModelFacingError(f"ai-code-auditor hit an internal error running {fn.__name__}; the "
+                                       "audit-api log has the details. Retry once, then tell the user.") from None
+
+        TOOLS[fn.__name__] = risk
+        mcp.tool(name=fn.__name__, annotations=ANNOTATIONS[risk])(guarded)
+        return fn
+    return deco
+
+
+def _detail(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+    except ValueError:
+        return resp.text[:500]
+    detail = body.get("detail", body) if isinstance(body, dict) else body
+    if isinstance(detail, list):  # FastAPI validation errors
+        return "; ".join(f"{'.'.join(str(p) for p in e.get('loc', [])[1:]) or 'request'}: {e.get('msg', '')}"
+                         for e in detail if isinstance(e, dict))
+    if isinstance(detail, dict):
+        return str(detail.get("error") or json.dumps(detail))
+    return str(detail)
+
+
+def _explain(resp: httpx.Response) -> str:
+    code, detail = resp.status_code, _detail(resp)
+    if code == 401:
+        return ("This tool changes state and needs the API token: configure this MCP server with the header "
+                "'X-API-Token: <value of AI_AUDIT_API_TOKEN>'. If you don't have it, ask the user.")
+    if code == 429:
+        wait = resp.headers.get("retry-after", "a few")
+        return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."
+    if code == 409:
+        return f"{detail}. Pick another pack from packs_bundle."
+    return f"{code}: {detail}"
+
+
+async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] | None = None,
+                body: dict[str, Any] | None = None, timeout_s: float = CALL_TIMEOUT_S) -> httpx.Response:
+    if _State.app is None:
+        raise RuntimeError("mcp_server.mount() was never called")
+    headers: dict[str, str] = {}
+    request = ctx.request_context.request
+    if request is not None:
+        headers = {h: v for h in FORWARDED_HEADERS if (v := request.headers.get(h))}
+    params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
+    transport = httpx.ASGITransport(app=_State.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://audit-api", timeout=timeout_s) as client:
+        resp = await client.request(method, path, params=params, json=body, headers=headers)
+    if 400 <= resp.status_code < 500:
+        raise ModelFacingError(_explain(resp))
+    if resp.status_code >= 500:
+        raise RuntimeError(f"{method} {path} answered {resp.status_code}: {resp.text[:2000]}")
+    return resp
+
+
+# ── tools ────────────────────────────────────────────────────────────────────
+
+@_tool("read")
+async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str = "",
+                       limit_specialists: int = 5) -> dict[str, Any]:
+    """Start here: the repo's world model and its top-ranked open specialist packs, with briefs capped at
+    about token_budget tokens (briefs_markdown). q boosts packs matching a keyword. Pick one specialist and
+    claim it with pack_set_status before you start."""
+    return (await _call(ctx, "GET", "/audit/packs/bundle", params={
+        "repo": repo, "token_budget": token_budget, "q": q, "limit_specialists": limit_specialists})).json()
+
+
+@_tool("read")
+async def packs_list(ctx: Context, repo: str = "", status: str = "", kind: str = "", q: str = "",
+                     limit: int = 20) -> dict[str, Any]:
+    """List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved,
+    wontfix, obsolete), kind or a substring of id/title/path. packs_bundle is the better start."""
+    return (await _call(ctx, "GET", "/audit/packs", params={
+        "repo": repo, "status": status, "kind": kind, "q": q, "limit": limit})).json()
+
+
+@_tool("read")
+async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]:
+    """Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are
+    handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from
+    other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs
+    handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap)."""
+    return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids})).json()
+
+
+@_tool("read")
+async def pack_brief(ctx: Context, pack_id: str) -> str:
+    """One pack's brief in markdown: what's wrong, where, what to change, what proves it ("Done means"),
+    earlier validate_patch attempts and agent feedback."""
+    return (await _call(ctx, "GET", f"/audit/packs/{pack_id}/brief")).text
+
+
+@_tool("write")
+async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed", "in_progress", "open", "wontfix"],
+                          note: str = "", force: bool = False) -> dict[str, Any]:
+    """Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it
+    as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
+    force takes a claim over; use it only for your own earlier claim. A pack resolves only through
+    validate_patch, never here."""
+    return (await _call(ctx, "POST", f"/audit/packs/{pack_id}/status",
+                        body={"status": status, "note": note, "force": force})).json()
+
+
+@_tool("write")
+async def validate_patch(ctx: Context, repo: str, patch: str, pack_id: str = "", pack_ids: list[str] | None = None,
+                         pack_tests: dict[str, list[str]] | None = None, evidence_waiver: str = "",
+                         base_ref: str = "", agent: str = "") -> dict[str, Any]:
+    """Apply a unified diff to a clean copy of the repo's dev tip and run its tests, before and after.
+    With pack_id (or pack_ids, up to 25), a pass resolves each pack only with evidence; otherwise it becomes
+    unverified and pack.reason says what's missing. For a bug or security pack, include a test that fails
+    on dev and passes with the fix. pack_tests names each pack's tests when they live outside a file named
+    for its module. evidence_waiver (20+ chars) says why no test can exercise it. base_ref is the dev commit
+    a fix that already merged was built on. agent is who made the fix, as `<tool>:<model>`.
+    Takes up to several minutes; don't call it again while one may still be running."""
+    body: dict[str, Any] = {"repo": repo, "patch": patch}
+    for key, value in (("pack_id", pack_id), ("pack_ids", pack_ids), ("pack_tests", pack_tests),
+                       ("evidence_waiver", evidence_waiver), ("base_ref", base_ref), ("agent", agent)):
+        if value:
+            body[key] = value
+    return (await _call(ctx, "POST", "/audit/validate_patch", body=body, timeout_s=VALIDATE_TIMEOUT_S)).json()
+
+
+@_tool("read")
+async def pr_summary(ctx: Context, packs: list[str], evidence: str = "", waiver: str = "",
+                     agent: str = "") -> dict[str, Any]:
+    """The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix and the table for the PR's
+    "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro)."""
+    return (await _call(ctx, "GET", "/audit/pr-summary", params={
+        "packs": ",".join(packs), "evidence": evidence, "waiver": waiver, "agent": agent})).json()
+
+
+@_tool("read")
+async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: int = 5) -> dict[str, Any]:
+    """Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind
+    "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm."""
+    return (await _call(ctx, "GET", "/audit/search", params={"q": q, "repo": repo, "kind": kind,
+                                                            "top_k": top_k})).json()
+
+
+@_tool("write")
+async def pack_feedback(ctx: Context, pack_id: str,
+                        category: Literal["false_positive", "cant_reproduce", "blocked_by_env", "too_big",
+                                          "unclear", "other"],
+                        message: str, agent: str = "") -> dict[str, Any]:
+    """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
+    could reproduce it, the tests can't run (blocked_by_env), it needs more than one PR (too_big), or the
+    brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
+    brief. It never changes the pack's status, so release your claim separately."""
+    return (await _call(ctx, "POST", f"/audit/packs/{pack_id}/feedback",
+                        body={"category": category, "message": message, "agent": agent})).json()
+
+
+# ── mounting ─────────────────────────────────────────────────────────────────
+
+async def _endpoint(scope: Any, receive: Any, send: Any) -> None:
+    if _State.manager is None:
+        await JSONResponse({"detail": "The MCP server isn't running: the API was started without its lifespan."},
+                           status_code=503)(scope, receive, send)
+        return
+    await _State.manager.handle_request(scope, receive, send)
+
+
+class _Endpoint:
+    """An ASGI app (not a function), so Starlette passes it the raw scope."""
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await _endpoint(scope, receive, send)
+
+
+def mount(app: Any) -> None:
+    """Serve the MCP endpoint at ``/mcp`` on *app*, started and stopped with the app's lifespan.
+
+    A session manager runs only once, so each lifespan (each server start, each ``with TestClient``) gets
+    its own."""
+    _State.app = app
+    app.router.routes.append(Route(PATH, endpoint=_Endpoint(), methods=["GET", "POST", "DELETE"]))
+    previous = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(a: Any) -> AsyncIterator[Any]:
+        manager = StreamableHTTPSessionManager(app=mcp._mcp_server, json_response=True, stateless=True,
+                                               security_settings=_SECURITY)
+        async with manager.run():
+            _State.manager = manager
+            try:
+                async with previous(a) as state:
+                    yield state
+            finally:
+                _State.manager = None
+
+    app.router.lifespan_context = lifespan
+
+
+def tool_reference() -> str:
+    """Markdown for ``docs/mcp.md``'s "Tools" section, from the registered tools themselves."""
+    import inspect
+
+    lines = []
+    for tool in sorted(mcp._tool_manager.list_tools(), key=lambda t: (TOOLS[t.name] != "read", t.name)):
+        params = [p for p in tool.parameters.get("properties", {}) if p != "ctx"]
+        sig = ", ".join(params)
+        lines += [f"### `{tool.name}({sig})`", "",
+                  f"**{'Read-only' if TOOLS[tool.name] == 'read' else 'Changes state (needs the token)'}.** "
+                  + " ".join(inspect.cleandoc(tool.description or "").split()), ""]
+    return "\n".join(lines).rstrip() + "\n"

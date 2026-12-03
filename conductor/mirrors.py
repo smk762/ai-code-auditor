@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from auditor.fsutil import host_path
+from auditor.profile import config_path as _config_path
 
 logger = logging.getLogger(__name__)
 
@@ -195,8 +196,9 @@ def _clone_url_error(url: str) -> str:
     return "only https:// and ssh remotes may be cloned"
 
 
-def load_mirrors_config(path: str | Path = "config/repo_mirrors.yaml") -> dict[str, Any]:
-    p = Path(path)
+def load_mirrors_config(path: str | Path | None = None) -> dict[str, Any]:
+    """The mirror set: ``config/repo_mirrors.yaml``, or the active profile's (``auditor.profile.config_path``)."""
+    p = Path(path or _config_path("repo_mirrors.yaml"))
     if not p.exists():
         return {}
     cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
@@ -328,7 +330,7 @@ def ensure_checkout_aliases(cfg: dict[str, Any]) -> list[MirrorSyncResult]:
 
 def sync_one_mirror(
     name: str,
-    config_path: str | Path = "config/repo_mirrors.yaml",
+    config_path: str | Path | None = None,
     *,
     branch: str | None = None,
 ) -> MirrorSyncResult:
@@ -350,12 +352,12 @@ def sync_one_mirror(
         path="",
         ok=False,
         action="skip",
-        error=f"mirror {name!r} not found in {config_path}",
+        error=f"mirror {name!r} not found in {config_path or _config_path('repo_mirrors.yaml')}",
     )
 
 
 def sync_mirrors(
-    config_path: str | Path = "config/repo_mirrors.yaml",
+    config_path: str | Path | None = None,
     *,
     branch: str | None = None,
 ) -> list[MirrorSyncResult]:

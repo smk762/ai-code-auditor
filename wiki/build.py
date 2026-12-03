@@ -118,6 +118,9 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
 
     ``pages`` limits the build to some pages per repo (incremental rebuilds, wiki/refresh.py);
     pages not listed keep their current version and index entry."""
+    from auditor.profile import refuse
+
+    refuse("a wiki build")  # public or suite-only (auditor/profile.py)
     from auditor.config import load_ecosystem_config
 
     out = Path(output_dir)

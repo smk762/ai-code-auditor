@@ -28,6 +28,7 @@ reports/*.yaml
 reports/*.html
 reports/mithrandir/
 reports/agent_packs/
+reports/dropped_findings/
 reports/conductor/
 reports/_validate_*/
 reports/security-out/
@@ -45,6 +46,7 @@ graph/*.db
 index/code_embeddings.faiss
 index/code_embeddings.meta.json
 index/code_embeddings.vectors.json
+index/code_embeddings.embedder.json
 audit.db
 extraction-candidates-report.md
 tmp-chat.txt
@@ -53,3 +55,4 @@ index/llm_spend.db*
 # Approved architecture rules (the Approve button / approve-extraction): local, merged on load
 rules/*
 !rules/.gitkeep
+demo/out/

@@ -16,9 +16,9 @@ pr_review:
     refactor: standard
     invariants: high
 
+# Anthropic or local models only: anything else is skipped (conductor.llm.fallbacks_allowed),
+# because a fallback would send repo code, private repos included, to another provider unseen.
 fallbacks:
-  - openai/gpt-4o
-  - xai/grok-2-latest
   - ollama/qwen2.5-coder:32b
 
 keys_env:
