@@ -86,7 +86,8 @@ function render() {
   document.getElementById("snippet").textContent = it.snippet || "";
   document.getElementById("snippet").hidden = !it.snippet;
   document.getElementById("proof").textContent =
-    `${int(it.repro_count)} test(s) failed on dev and passed with the fix` + (it.fix_sha ? ` · fix ${it.fix_sha.slice(0, 10)}` : "");
+    `${int(it.repro_count)} test(s) failed on dev and passed with the fix` + (it.fix_sha ? ` · fix ${it.fix_sha.slice(0, 10)}` : "") +
+    (SOURCE_TEXT[it.source] ? ` · ${SOURCE_TEXT[it.source]}` : "");
   document.getElementById("note").textContent = it.note || "";
   document.getElementById("note").hidden = !it.note;
   document.getElementById("tests").innerHTML = (it.tests || []).map((t) =>
@@ -100,6 +101,10 @@ function render() {
   document.getElementById("next").disabled = i >= q.items.length - 1;
   renderProgress();
 }
+
+// Where the test source shown came from (#261): the evidence kept it as the bar ran it, or it was looked up.
+const SOURCE_TEXT = {evidence: "tests as validate_patch ran them", fix_commit: "tests from the fix commit",
+  "origin/dev": "tests as on dev now"};
 
 function nextUnlabelled() {
   const n = q.items.length;
