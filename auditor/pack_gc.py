@@ -383,18 +383,22 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
     # Check and write under the pack lock: an agent's claim landing between "it is open" and the
     # write would otherwise be overwritten with obsolete (CLAUDE.md: GC never closes a claimed pack).
     with pack_lock(output_dir):
-        for c in closures:
-            data = load_pack(output_dir, c.pack_id)
-            if data is None:
-                continue
-            pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
-            if pack.status != c.from_status:  # changed since planning
-                continue
-            pack.apply_status("obsolete", f"gc ({c.rule}): {c.reason}"[:2000])
-            pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status}
-            write_pack(pack, output_dir, preserve_status=False)
-            closed.append(pack)
-        upsert_index_entries(output_dir, closed, public_base_url=public_base_url)
+        try:
+            for c in closures:
+                data = load_pack(output_dir, c.pack_id)
+                if data is None:
+                    continue
+                pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
+                if pack.status != c.from_status:  # changed since planning
+                    continue
+                pack.apply_status("obsolete", f"gc ({c.rule}): {c.reason}"[:2000])
+                pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status}
+                write_pack(pack, output_dir, preserve_status=False)
+                closed.append(pack)
+        finally:
+            # Packs already written obsolete reach the index even when a later write raises: the
+            # next run skips them (they aren't open), so nothing else would ever repair it.
+            upsert_index_entries(output_dir, closed, public_base_url=public_base_url)
     for pack in closed:  # network calls, outside the lock
         refresh_pack_rag(output_dir, pack.to_dict())  # closed packs leave the RAG collection
     return len(closed)

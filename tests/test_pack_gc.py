@@ -330,6 +330,32 @@ def test_obsolete_is_closed_work(live) -> None:
     assert live["gone"] not in {s["work_item_id"] for s in b["specialists"]}
 
 
+def test_a_write_failing_midway_still_indexes_the_packs_already_closed(live, monkeypatch) -> None:
+    import json
+
+    from auditor import agent_pack
+
+    out = live["out"]
+    real, calls = agent_pack.write_pack, []
+
+    def flaky(pack, output_dir, **kw):
+        calls.append(pack.work_item_id)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(pack, output_dir, **kw)
+
+    monkeypatch.setattr(agent_pack, "write_pack", flaky)
+    closures = [pack_gc.Closure(pack_id=pid, repo="x", path="p", title="t", kind="nightly", rule="file_gone",
+                                reason="gone") for pid in (live["gone"], live["kept"])]
+    with pytest.raises(OSError):
+        pack_gc.apply(out, closures)
+    assert load_pack(out, live["gone"])["status"] == "obsolete"
+    index = json.loads((out / "agent_packs" / "INDEX.json").read_text(encoding="utf-8"))
+    entries = {e["id"]: e for e in index["packs"]} if isinstance(index, dict) else {e["id"]: e for e in index}
+    assert entries[live["gone"]]["status"] == "obsolete"  # the disk and the index agree
+    assert entries[live["kept"]]["status"] == "open"
+
+
 def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
