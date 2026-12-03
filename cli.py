@@ -351,6 +351,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "autonomy",
         help="Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step",
     )
+    aut.add_argument("action", nargs="?", choices=["suspend", "resume", "suspensions"],
+                     help="Kill switch (#273): suspend a scope, resume one on green gates, or list active ones")
+    aut.add_argument("--scope", default="*/*/*", help="suspend: repo/class/agent, * for any (default: everything)")
+    aut.add_argument("--id", default="", help="resume: the suspension id (sus-…)")
+    aut.add_argument("--reason", default="", help="suspend/resume: why (20+ characters)")
     aut.add_argument("--repo", default="", help="Only this repo")
     aut.add_argument("--refresh", action="store_true",
                      help="Move each scope one step on the current trust metrics (the nightly run does this)")
@@ -976,6 +981,28 @@ def _run_revalidate(args: argparse.Namespace) -> None:
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
+
+
+def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
+    from auditor import suspension, trust_eval
+
+    try:
+        if args.action == "suspend":
+            parts = (args.scope.split("/") + ["*", "*", "*"])[:3]
+            row = suspension.suspend(reason=args.reason, repo=parts[0], finding_class=parts[1], agent=parts[2],
+                                     output_dir=out)
+            print(f"{row['id']}: suspended {row['repo']}/{row['finding_class']}/{row['agent']}")
+            return
+        if args.action == "resume":
+            # A fresh evaluation, not the last nightly one: resuming rests on the gates as they are now.
+            row = suspension.resume(args.id, reason=args.reason, gates_report=trust_eval.evaluate(out, record=False),
+                                    output_dir=out)
+            print(f"{row['suspension']}: resumed")
+            return
+    except (ValueError, suspension.ResumeRefused) as exc:
+        raise SystemExit(f"autonomy {args.action}: {exc}") from exc
+    for s in suspension.active(out):
+        print(f"{s['id']}  {s['repo']}/{s['finding_class']}/{s['agent']}  since {s['at']}  by {s['by']}: {s['reason']}")
 
 
 def _run_agent_token(args: argparse.Namespace) -> None:
@@ -2003,6 +2030,8 @@ def main() -> None:
             print(trailers.summary_markdown(_output_dir_default(), ids))
     elif args.command == "trust":
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
+    elif args.command == "autonomy" and args.action:
+        _run_autonomy_switch(args, cfg.output_dir)
     elif args.command == "autonomy":
         from auditor import autonomy
 
