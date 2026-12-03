@@ -4,8 +4,10 @@ It holds the API key (the container has none), forwards ``POST /v1/messages`` fo
 a request *before* sending it when its worst case would pass the total or the per-run cap. Server-side
 tools and MCP connectors are refused: they'd reach the network, and the real fixes are public.
 
-The caps are lifetime totals over the ledger's ``fixer_eval`` rows, not the ledger's monthly window.
-A response whose usage can't be read is charged its full reservation.
+The caps are lifetime totals over the ledger's ``fixer_eval`` rows, not the ledger's monthly window; the
+ledger's own monthly caps hold too (the ``fixer_eval`` lane's and the Anthropic total), so the eval can't
+eat the month's budget for the nightly work. A response whose usage can't be read is charged its full
+reservation.
 """
 from __future__ import annotations
 
@@ -58,6 +60,8 @@ class Meter:
                 raise Refused("total budget reached")
             if spent.get(run, 0.0) + held_run + usd > self.run_usd:
                 raise Refused("run budget reached")
+            if held + usd > self.ledger.remaining(LANE):
+                raise Refused("monthly budget reached (the fixer_eval lane or the total)")
             self._next += 1
             self._open[self._next] = (run, usd)
             return self._next

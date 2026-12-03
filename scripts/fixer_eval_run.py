@@ -1,15 +1,23 @@
-"""Run the paired fixer eval (#167): each (task, arm, repeat) in its own offline container, then judge it.
+"""Run the paired fixer eval (#167): each (task, fixer, arm, repeat) in its own offline container, then judge it.
 
-    python scripts/fixer_eval_run.py --tasks tasks.json --git am --out DIR --n 5 --repeats 2 --claude BIN
+    python scripts/fixer_eval_run.py --tasks DIR --out DIR --claude BIN --dry-run      # the price, nothing else
+    python scripts/fixer_eval_run.py --tasks DIR --out DIR --claude BIN --up --yes     # pay for it
 
-Needs the proxy network up (``--up`` starts it). Arms: ``A0`` a plain bug report; ``A1`` the full brief plus
-an offline copy of the evidence bar. Runs already recorded in ``results.jsonl`` are not run or paid for again.
+``--tasks`` is the admission output (``scripts/fixer_eval_admit.py``): one ``<repo>.json`` per repo and
+the warmed test envs under ``venvs/<repo>``. Every run prints the price of its plan first; without ``--yes``
+it stops there, and ``--dry-run`` exits there without touching docker, the proxy or the network.
+
+Arms: ``A0`` a plain bug report; ``A1`` the full brief plus an offline copy of the evidence bar. Fixers:
+``model:effort`` pairs, run through Claude Code in a container whose only route out is the metering proxy
+(``auditor/fixer_proxy.py``, spend lane ``fixer_eval``). Runs already in ``results.jsonl`` are not run or
+paid for again. Results are a report: nothing that resolves, closes or measures packs reads them.
 """
 import argparse
 import json
 import os
 import random
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -18,18 +26,82 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
-from auditor.fixer_eval import Task, export, sample
+from auditor import fixer_eval_stats as stats
+from auditor.fixer_eval import (
+    ARMS,
+    FixerResult,
+    Task,
+    attempt,
+    diff_trees,
+    export,
+    sample,
+)
+from auditor.spend_ledger import model_rates
 
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
 HARD = ["--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt",
         "no-new-privileges", "--memory", "4g", "--pids-limit", "512", "-e", "HOME=/tmp"]
+# the judge runs tests through auditor/netns.py, which needs unshare: the same profile compose gives the API
+CHECK = [*HARD, "--network", "none", "--security-opt", f"seccomp={SRC / 'docker' / 'seccomp-userns.json'}",
+         "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*"]
+PILOT = Path.home() / ".local/share/fixer-eval/results.jsonl"
+PILOT_MODEL = "claude-opus-5-5"
+CHECKER = "python /src/scripts/fixer_eval_validate.py"
 
 
-def up(args: argparse.Namespace) -> None:
+def load_tasks(path: Path) -> list[Task]:
+    files = sorted(path.glob("*.json")) if path.is_dir() else [path]
+    return [Task(**t) for f in files for t in json.loads(f.read_text())["tasks"]]
+
+
+# ── price ────────────────────────────────────────────────────────────────────
+
+def pilot_per_run(ledger_db: Path, pilot: Path) -> list[float]:
+    """The pilot's measured USD per fixer run (read-only on the ledger)."""
+    runs = {r["run"] for r in stats.load(pilot)}
+    con = sqlite3.connect(f"file:{ledger_db}?mode=ro", uri=True)
+    try:
+        rows = con.execute("SELECT COALESCE(note,''), cost_usd FROM spend WHERE lane = 'fixer_eval'").fetchall()
+    finally:
+        con.close()
+    return stats.pilot_costs(rows, runs)
+
+
+def scale(model: str) -> float:
+    """*model*'s list price against the pilot model's; input and output must scale alike for this to hold."""
+    (pi, po), (mi, mo) = model_rates(PILOT_MODEL), model_rates(model)
+    if abs(mi / pi - mo / po) > 1e-9:
+        raise SystemExit(f"{model}: input and output prices don't scale alike, so the pilot can't price it")
+    return mo / po
+
+
+def price_table(n_tasks: int, n_min: int, fixers: list[str], costs: list[float], args: argparse.Namespace) -> str:
+    if not costs:
+        raise SystemExit("no pilot runs in the ledger to price from")
+    mean, top = sum(costs) / len(costs), max(costs)
+    lines = [(f"Pilot: {len(costs)} runs of {PILOT_MODEL} (medium), USD/run mean {mean:.3f}, max {top:.3f}; "
+              "standard rate (fixer runs can't use the Batch API). Other models scaled by list price, same tokens."),
+             f"{'plan':<14}{'fixer':<28}{'tasks':>6}{'runs':>6}{'$/run':>8}{'expected':>10}{'high':>9}{'cap':>9}"]
+    for label, n in (("full", n_tasks), (f"min ({n_min})", min(n_min, n_tasks))):
+        per = {f: mean * scale(f.split(":")[0]) for f in fixers}
+        hi = {f: top * scale(f.split(":")[0]) for f in fixers}
+        for r in stats.price(n, fixers=per, high=hi, arms=len(args.arms.split(",")), repeats=args.repeats,
+                             run_cap=args.run_usd):
+            lines.append(f"{label:<14}{r['fixer']:<28}{r['tasks']:>6}{r['runs']:>6}{r['usd_per_run']:>8.3f}"
+                         f"{r['expected_usd']:>10.2f}{r['high_usd']:>9.2f}{r['cap_bound_usd']:>9.2f}")
+    lines.append("Judging and admission call no model. Proxy caps: --total-usd (lifetime, this lane) and --run-usd.")
+    return "\n".join(lines)
+
+
+# ── the fixer and the judge, in containers ───────────────────────────────────
+
+def up(args: argparse.Namespace, models: str) -> None:
     subprocess.run(["docker", "network", "create", "--internal", NET], capture_output=True, check=False)
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False)
-    subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",
-                    f"FIXER_MODEL={args.model}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
+    budgets = [x for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_FIXER_EVAL_USD") if k in os.environ
+               for x in ("-e", k)]
+    subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", *budgets, "-e",
+                    f"FIXER_MODEL={models}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
                     f"FIXER_RUN_USD={args.run_usd}", "-e", "AI_AUDIT_SPEND_DB=/ledger/llm_spend.db", "-v",
                     f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", "-w", "/src", "--entrypoint", "python", IMAGE,
                     "-m", "auditor.fixer_proxy"], check=True)
@@ -37,115 +109,139 @@ def up(args: argparse.Namespace) -> None:
     time.sleep(3)
 
 
-def prompt(task: Task, arm: str, python: str) -> str:
-    p = (f"Fix this bug in the repository in the current directory.\n\nFile: {task.path}\nTitle: {task.title}\n\n"
-         f"{task.description}\n\nAdd or update a test that shows the bug, and keep the change scoped to it. There is "
-         f"no internet access and nothing can be installed. Run tests with:\n  PYTHONPATH=src:. {python} -m pytest -q <files>\n"
-         "When you are done, say whether the bug is fixed.")
-    if arm == "A1":
-        p += (f"\n\nRecommendation from the audit: {task.recommendation}\n\nAcceptance: a test from your change must "
-              "fail on the original code and pass with it. Check that with:\n  python /src/scripts/"
-              "fixer_eval_validate.py\nIf the status is not `resolved`, improve the fix or the test and check again "
-              "(at most 3 checks).")
-    return p
-
-
-def warm_copy(args: argparse.Namespace, dest: Path) -> Path:
-    """This run's own copy of the test envs: the cache needs a writable lock, and no fixer may touch another's."""
-    shutil.copytree(args.out / "venvs", dest, symlinks=True)
+def venv_copy(args: argparse.Namespace, repo: str, dest: Path) -> Path:
+    """This run's own copy of its repo's test envs: the cache needs a writable lock, and no run may touch another's."""
+    shutil.rmtree(dest, ignore_errors=True)
+    shutil.copytree(args.tasks / "venvs" / repo, dest, symlinks=True)
     return dest
+
+
+class ClaudeCodeFixer:
+    """Claude Code in a container on the proxy's internal network: no key, no host env, only the base tree."""
+
+    def __init__(self, model: str, effort: str, run: str, args: argparse.Namespace, *, checker: bool) -> None:
+        self.name = f"{model}:{effort}"
+        self.model, self.effort, self.run, self.args, self.checker = model, effort, run, args, checker
+
+    def fix(self, task: Task, prompt: str, tree: Path) -> FixerResult:
+        work = tree.parent.parent
+        base = work / "base" / "repo"
+        shutil.rmtree(base.parent, ignore_errors=True)
+        export(self.args.mirrors / task.repo, task.base_sha, base)
+        name = f"fixer-{self.run}"[:100]
+        cmd = ["docker", "run", "--name", name, *HARD, "--network", NET, "-e",
+               f"ANTHROPIC_BASE_URL=http://{PROXY}:8080/run/{self.run}", "-e", "ANTHROPIC_API_KEY=none", "-e",
+               "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-v", f"{tree}:/work/repo", "-v",
+               f"{venv_copy(self.args, task.repo, work / 'venvs')}:/out/venvs", "-v",
+               f"{self.args.claude}:/usr/local/bin/claude:ro"]
+        if self.checker:
+            cmd += ["-v", f"{base}:/base:ro", "-v", f"{SRC}:/src:ro"]
+        cmd += ["-w", "/work/repo", "--entrypoint", "claude", IMAGE, "--bare", "-p", prompt, "--model", self.model,
+                "--effort", self.effort, "--output-format", "stream-json", "--verbose", "--tools",
+                "Bash,Read,Edit,Write,Grep,Glob", "--dangerously-skip-permissions", "--no-session-persistence"]
+        t0 = time.monotonic()
+        final: dict = {}
+        try:
+            r = subprocess.run(cmd, text=True, capture_output=True, timeout=self.args.minutes * 60, check=False)
+            (work / "claude.json").write_text(r.stdout + "\n" + r.stderr)
+            exit_reason = "done" if r.returncode == 0 else f"error: exit {r.returncode}"
+            try:
+                final = json.loads(r.stdout.strip().splitlines()[-1])
+            except (json.JSONDecodeError, IndexError):
+                final = {}
+        except subprocess.TimeoutExpired:
+            subprocess.run(["docker", "kill", name], capture_output=True, check=False)
+            exit_reason = "timeout"
+        secs = time.monotonic() - t0
+        shutil.rmtree(work / "venvs", ignore_errors=True)
+        usage = {"usd": final.get("total_cost_usd"), "turns": final.get("num_turns"), "is_error": final.get("is_error"),
+                 "tokens": final.get("usage"), "said": str(final.get("result"))[-600:]}
+        return FixerResult(diff_trees(base, tree), secs, usage, exit_reason)
 
 
 def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict:
     code = ("import sys,json;sys.path.insert(0,'/src');from pathlib import Path;from auditor.fixer_eval import *;"
             "t=Task(**json.loads(sys.stdin.read()));w=Path('/tmp/w');w.mkdir();"
-            "print('@@'+json.dumps(judge(t,Path('/cand'),Path('/am'),w,Path('/out/venvs'))))")
-    venvs = warm_copy(args, cand.parent / "judge-venvs")
-    r = subprocess.run(["docker", "run", "-i", *HARD, "--network", "none", "-e", "GIT_CONFIG_COUNT=1", "-e",
-                        "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*", "-v", f"{SRC}:/src:ro", "-v",
-                        f"{cand}:/cand:ro", "-v", f"{args.git}:/am:ro", "-v", f"{venvs}:/out/venvs",
-                        "--entrypoint", "python", IMAGE, "-c", code], input=json.dumps(asdict(task)), text=True,
-                       capture_output=True, timeout=2400, check=False)
-    shutil.rmtree(venvs, ignore_errors=True)
+            "print('@@'+json.dumps(judge(t,Path('/cand'),Path('/mirror'),w,Path('/out/venvs'))))")
+    venvs = venv_copy(args, task.repo, cand.parent.parent / "judge-venvs")
+    try:
+        r = subprocess.run(["docker", "run", "-i", *CHECK, "-v", f"{SRC}:/src:ro", "-v", f"{cand}:/cand:ro", "-v",
+                            f"{args.mirrors / task.repo}:/mirror:ro", "-v", f"{venvs}:/out/venvs", "--entrypoint",
+                            "python", IMAGE, "-c", code], input=json.dumps(asdict(task)), text=True,
+                           capture_output=True, timeout=2400, check=False)
+    finally:
+        shutil.rmtree(venvs, ignore_errors=True)
     line = next((x for x in r.stdout.splitlines() if x.startswith("@@")), None)
     return json.loads(line[2:]) if line else {"correct": None, "judge_error": r.stderr[-800:]}
 
 
-def one(task: Task, arm: str, rep: int, args: argparse.Namespace) -> dict:
-    run = f"{args.tag}-{task.pack_id}-{arm}-{rep}"
-    work = args.out / "runs" / run
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-    export(args.git, task.base_sha, work / "repo")
-    export(args.git, task.base_sha, work / "base")
-    t0 = time.monotonic()
-    text = prompt(task, arm, args.python[task.base_sha[:8]])
-    name = f"fixer-{run}"[:100]
-    cmd = ["docker", "run", "--name", name, *HARD, "--network", NET, "-e",
-           f"ANTHROPIC_BASE_URL=http://{PROXY}:8080/run/{run}", "-e", "ANTHROPIC_API_KEY=none", "-e",
-           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-v", f"{work}/repo:/work/repo", "-v",
-           f"{warm_copy(args, work / 'venvs')}:/out/venvs", "-v", f"{args.claude}:/usr/local/bin/claude:ro"]
-    if arm == "A1":
-        cmd += ["-v", f"{work}/base:/base:ro", "-v", f"{SRC}:/src:ro"]
-    cmd += ["-w", "/work/repo", "--entrypoint", "claude", IMAGE, "--bare", "-p", text, "--model", args.model,
-            "--effort", args.effort, "--output-format", "stream-json", "--verbose", "--tools", "Bash,Read,Edit,Write,Grep,Glob",
-            "--dangerously-skip-permissions", "--no-session-persistence"]
-    try:
-        r = subprocess.run(cmd, text=True, capture_output=True, timeout=args.minutes * 60, check=False)
-        (work / "claude.json").write_text(r.stdout + "\n" + r.stderr)
-        exit_reason = f"exit {r.returncode}"
-        try:
-            final = json.loads(r.stdout.strip().splitlines()[-1])
-        except (json.JSONDecodeError, IndexError):
-            final = {}
-    except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "kill", name], capture_output=True, check=False)
-        exit_reason, final = "timeout", {}
-    shutil.rmtree(work / "venvs", ignore_errors=True)
-    secs = round(time.monotonic() - t0)
-    return {"run": run, "pack_id": task.pack_id, "arm": arm, "rep": rep, "exit": exit_reason, "seconds": secs,
-            "model": args.model, "effort": args.effort, "turns": final.get("num_turns"),
-            "cli_usd": final.get("total_cost_usd"), "is_error": final.get("is_error"),
-            "said": str(final.get("result"))[-600:], **judge_in_container(task, work / "repo", args)}
+def image_id() -> str:
+    r = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE], capture_output=True, text=True,
+                       check=False)
+    return r.stdout.strip()
 
 
-def main() -> None:
+def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
-    for k in ("--tasks", "--git", "--out", "--claude", "--ledger"):
-        ap.add_argument(k, type=lambda s: Path(s).resolve(), required=True)
-    ap.add_argument("--python", required=True, type=lambda x: dict(p.split("=", 1) for p in x.split(",")),
-                    help="base sha (8)=the test env's interpreter in the container, comma-separated")
-    ap.add_argument("--n", type=int, default=5)
+    ap.add_argument("--tasks", type=lambda s: Path(s).resolve(), required=True, help="admission output dir")
+    ap.add_argument("--out", type=lambda s: Path(s).resolve(), required=True)
+    ap.add_argument("--claude", type=lambda s: Path(s).resolve(), required=True)
+    ap.add_argument("--mirrors", type=lambda s: Path(s).resolve(), default=Path.home() / "mirrors")
+    ap.add_argument("--ledger", type=lambda s: Path(s).resolve(), default=SRC / "index",
+                    help="the dir holding llm_spend.db")
+    ap.add_argument("--pilot", type=Path, default=PILOT, help="the pilot's results.jsonl, for the per-run price")
+    ap.add_argument("--fixers", default="claude-opus-5-5:medium", help="model:effort, comma-separated")
+    ap.add_argument("--n", type=int, default=0, help="tasks to sample (0 = every admitted task)")
     ap.add_argument("--repeats", type=int, default=2)
-    ap.add_argument("--model", default="claude-opus-5-5")
-    ap.add_argument("--effort", default="medium")
+    ap.add_argument("--arms", default=",".join(ARMS))
     ap.add_argument("--minutes", type=int, default=20)
     ap.add_argument("--total-usd", type=float, default=20)
     ap.add_argument("--run-usd", type=float, default=1.5)
-    ap.add_argument("--seed", default="2026-11-24")
-    ap.add_argument("--tag", default="pilot")
+    ap.add_argument("--seed", default="2026-12-03")
+    ap.add_argument("--tag", default="eval")
     ap.add_argument("--max-runs", type=int, default=0)
-    ap.add_argument("--only", type=lambda x: set(x.split(",")), help="pack ids to sample from")
-    ap.add_argument("--arms", default="A0,A1")
-    ap.add_argument("--up", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--up", action="store_true", help="start the proxy and its network first")
+    ap.add_argument("--dry-run", action="store_true", help="print the price and exit: no docker, no model call")
+    ap.add_argument("--yes", action="store_true", help="run (and pay) after printing the price")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse(argv)
+    admitted = [t for t in load_tasks(args.tasks) if t.verdict == "admitted"]
+    chosen = sample(admitted, args.n or len(admitted), args.seed)
+    fixers = args.fixers.split(",")
+    print(price_table(len(chosen), stats.MIN_TASKS, fixers, pilot_per_run(args.ledger / "llm_spend.db", args.pilot),
+                      args))
+    if args.dry_run or not args.yes:
+        if not args.dry_run:
+            print("Not run: pass --yes to run and pay for it.")
+        return
     if args.up:
-        up(args)
-    tasks = sample([Task(**t) for t in json.loads(args.tasks.read_text())["tasks"]
-                    if not args.only or t["pack_id"] in args.only], args.n, args.seed)
-    plan = [(t, arm, rep) for t in tasks for arm in args.arms.split(",") for rep in range(args.repeats)]
+        up(args, ",".join(sorted({f.split(":")[0] for f in fixers})))
+    plan = [(t, f, arm, rep) for t in chosen for f in fixers for arm in args.arms.split(",")
+            for rep in range(args.repeats)]
     random.Random(args.seed).shuffle(plan)
     log = args.out / "results.jsonl"
-    done = {json.loads(x)["run"] for x in log.read_text().splitlines()} if log.exists() else set()
-    ran = 0
-    for t, arm, rep in plan:
-        if f"{args.tag}-{t.pack_id}-{arm}-{rep}" in done or (args.max_runs and ran >= args.max_runs):
+    args.out.mkdir(parents=True, exist_ok=True)
+    done = {r["run"] for r in stats.load(log)}
+    img, ran = image_id(), 0
+    for t, f, arm, rep in plan:
+        model, effort = f.split(":")
+        run = f"{args.tag}-{model}-{effort}-{t.pack_id}-{arm}-{rep}"
+        if run in done or (args.max_runs and ran >= args.max_runs):
             continue
         ran += 1
-        r = one(t, arm, rep, args)
+        work = args.out / "runs" / run
+        shutil.rmtree(work, ignore_errors=True)
+        fixer = ClaudeCodeFixer(model, effort, run, args, checker=arm == "A1")
+        r = attempt(t, arm, fixer, args.mirrors / t.repo, work, python=f"/out/venvs/{t.venv}", checker=CHECKER,
+                    judge_fn=lambda task, cand: judge_in_container(task, cand, args))
+        r = {"run": run, "rep": rep, "tag": args.tag, "image": img, "model": model, "effort": effort, **r}
         with log.open("a") as fh:
             fh.write(json.dumps(r) + "\n")
-        print(r["run"], r["exit"], r["seconds"], r["cli_usd"], "correct:", r["correct"], flush=True)
+        print(run, r["exit"], r["seconds"], (r.get("usage") or {}).get("usd"), "correct:", r["correct"], flush=True)
+    print(json.dumps({k: v for k, v in stats.analyze(stats.load(log)).items() if k != "tasks"}, indent=1))
 
 
 if __name__ == "__main__":

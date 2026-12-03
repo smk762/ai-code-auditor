@@ -1,0 +1,137 @@
+"""The fixer eval's numbers (#167): per-task outcomes, the paired interval, the noise floor, the price.
+
+Report only. Nothing that resolves, closes or measures packs reads these results, and they never move a
+pack (``tests/test_fixer_eval_stats.py::test_nothing_that_resolves_closes_or_measures_packs_reads_it``).
+
+**Paired.** Every comparison is over the tasks both sides ran: a task's outcome on one side is the share
+of its repeats judged correct, the task's difference is one side's minus the other's, and the interval is
+a seeded percentile bootstrap of the mean difference over tasks. Below :data:`MIN_TASKS` paired tasks the
+verdict is ``insufficient`` and no interval is given. A run the judge couldn't decide (``correct`` is
+``None``) counts on neither side.
+
+**Noise floor.** Repeat 0 against repeat 1 of the same fixer and arm, as if they were two fixers: the
+same paired statistic, plus how often the two repeats disagree on a task. A comparison whose difference
+sits inside that is not a difference.
+
+**Minimum sample.** A task's difference is -1, -1/2, 0, 1/2 or 1, so its spread is at most about the
+square root of the share of tasks where the sides disagree. At 30% disagreement (sd ~0.55) the 95%
+half-width is ~0.20 at 30 tasks, ~0.24 at 20: below 30 an interval can't separate anything smaller than
+a quarter of the tasks, so 30 is the floor.
+
+**Price.** Fixer runs are agentic sessions and can't use the Batch API, so every price is standard rate.
+A run's cost is estimated from the pilot's measured runs (ledger lane ``fixer_eval``), and for another
+model scaled by its list price against the pilot model's (same tokens assumed: a cheaper model that
+takes more turns costs more than this says, so the per-run cap is printed beside it as the bound).
+"""
+from __future__ import annotations
+
+import json
+import random
+import statistics
+from collections import defaultdict
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+MIN_TASKS = 30
+BOOTSTRAP = 10_000
+SEED = "fixer-eval-167"
+
+
+def fixer_of(row: dict[str, Any]) -> str:
+    """The fixer a result row names (the pilot's rows predate the field: model and effort)."""
+    return str(row.get("fixer") or f"{row.get('model', '?')}:{row.get('effort', '?')}")
+
+
+def load(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
+
+
+def outcomes(rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str, str], dict[int, bool]]:
+    """(fixer, arm, pack) -> {repeat: correct}, judged runs only; a repeat recorded twice keeps its first."""
+    out: dict[tuple[str, str, str], dict[int, bool]] = defaultdict(dict)
+    for r in rows:
+        if r.get("correct") is None:
+            continue
+        out[(fixer_of(r), r["arm"], r["pack_id"])].setdefault(int(r.get("rep", 0)), bool(r["correct"]))
+    return out
+
+
+def _interval(diffs: list[float], seed: str) -> tuple[float, float]:
+    rng = random.Random(seed)
+    n = len(diffs)
+    means = sorted(sum(rng.choice(diffs) for _ in range(n)) / n for _ in range(BOOTSTRAP))
+    return round(means[int(0.025 * BOOTSTRAP)], 3), round(means[int(0.975 * BOOTSTRAP) - 1], 3)
+
+
+def paired(a: dict[str, float], b: dict[str, float], *, label_a: str, label_b: str,
+           min_tasks: int = MIN_TASKS) -> dict[str, Any]:
+    """*a* against *b* over the tasks both have: mean of a - b, its interval, or ``insufficient``."""
+    common = sorted(a.keys() & b.keys())
+    diffs = [a[k] - b[k] for k in common]
+    res: dict[str, Any] = {"a": label_a, "b": label_b, "n": len(common), "min_tasks": min_tasks,
+                           "a_rate": round(statistics.fmean(a[k] for k in common), 3) if common else None,
+                           "b_rate": round(statistics.fmean(b[k] for k in common), 3) if common else None,
+                           "a_better_on": sum(d > 0 for d in diffs), "b_better_on": sum(d < 0 for d in diffs)}
+    if len(common) < min_tasks:
+        return {**res, "verdict": "insufficient"}
+    lo, hi = _interval(diffs, f"{SEED}:{label_a}:{label_b}")
+    verdict = f"{label_a} better" if lo > 0 else f"{label_b} better" if hi < 0 else "no difference shown"
+    return {**res, "mean_diff": round(statistics.fmean(diffs), 3), "interval": [lo, hi], "verdict": verdict}
+
+
+def analyze(rows: list[dict[str, Any]], *, min_tasks: int = MIN_TASKS, baseline_arm: str = "A0") -> dict[str, Any]:
+    got = outcomes(rows)
+    rate = {k: sum(v.values()) / len(v) for k, v in got.items()}
+    fixers = sorted({f for f, _, _ in got})
+    arms = sorted({a for _, a, _ in got})
+
+    def side(fixer: str, arm: str) -> dict[str, float]:
+        return {p: v for (f, a, p), v in rate.items() if f == fixer and a == arm}
+
+    comparisons = []
+    for f in fixers:
+        for arm in arms:
+            if arm != baseline_arm:
+                comparisons.append(paired(side(f, arm), side(f, baseline_arm), label_a=f"{f}/{arm}",
+                                          label_b=f"{f}/{baseline_arm}", min_tasks=min_tasks))
+    for arm in arms:
+        for i, f in enumerate(fixers):
+            for g in fixers[i + 1:]:
+                comparisons.append(paired(side(g, arm), side(f, arm), label_a=f"{g}/{arm}", label_b=f"{f}/{arm}",
+                                          min_tasks=min_tasks))
+    noise = []
+    for f in fixers:
+        for arm in arms:
+            r0 = {p: float(v[0]) for (ff, a, p), v in got.items() if ff == f and a == arm and 0 in v and 1 in v}
+            r1 = {p: float(got[(f, arm, p)][1]) for p in r0}
+            n = paired(r1, r0, label_a=f"{f}/{arm}/rep1", label_b=f"{f}/{arm}/rep0", min_tasks=min_tasks)
+            n["flip_rate"] = round(sum(r0[p] != r1[p] for p in r0) / len(r0), 3) if r0 else None
+            noise.append(n)
+    tasks: dict[str, dict[str, Any]] = defaultdict(lambda: {"outcomes": {}})
+    for (f, a, p), v in sorted(got.items()):
+        tasks[p]["outcomes"].setdefault(f, {})[a] = [v[k] for k in sorted(v)]
+    repo = {r["pack_id"]: r.get("repo") or r["pack_id"].split("-")[1] for r in rows}
+    return {"runs": len(rows), "unjudged": sum(r.get("correct") is None for r in rows), "min_tasks": min_tasks,
+            "tasks": [{"pack_id": p, "repo": repo.get(p), **t} for p, t in sorted(tasks.items())],
+            "comparisons": comparisons, "noise_floor": noise}
+
+
+# ── price ────────────────────────────────────────────────────────────────────
+
+def pilot_costs(ledger_rows: Iterable[tuple[str, float]], run_ids: set[str]) -> list[float]:
+    """USD per fixer run: the ledger's ``fixer_eval`` spend (note = run id) of the runs in results."""
+    per: dict[str, float] = defaultdict(float)
+    for note, usd in ledger_rows:
+        if note in run_ids:
+            per[note] += usd
+    return sorted(per.values())
+
+
+def price(n_tasks: int, *, fixers: dict[str, float], arms: int = 2, repeats: int = 2, run_cap: float,
+          high: dict[str, float] | None = None) -> list[dict[str, Any]]:
+    """One row per fixer: runs, the expected cost (*fixers*: USD per run), a high case and the cap bound."""
+    runs = n_tasks * arms * repeats
+    return [{"fixer": f, "tasks": n_tasks, "runs": runs, "usd_per_run": round(per, 3),
+             "expected_usd": round(runs * per, 2), "high_usd": round(runs * (high or fixers)[f], 2),
+             "cap_bound_usd": round(runs * run_cap, 2)} for f, per in fixers.items()]

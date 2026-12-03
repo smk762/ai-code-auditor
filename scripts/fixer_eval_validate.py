@@ -8,13 +8,10 @@ from pathlib import Path
 sys.path.insert(0, "/src")
 os.environ.pop("ANTHROPIC_API_KEY", None)
 from auditor import evidence
-from auditor.fixer_eval import _snapshot
+from auditor.fixer_eval import changed_files
 
 base, tree, venvs = Path("/base"), Path("/work/repo"), Path("/out/venvs")
-before, after = _snapshot(base), _snapshot(tree)
-before.pop("src/argus_mask/_version.py", None)
-after.pop("src/argus_mask/_version.py", None)  # a stub the checker itself writes
-changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+changed = changed_files(base, tree)  # without the version stubs the checker itself writes
 with tempfile.TemporaryDirectory() as tmp:
     def fresh() -> Path:
         d = Path(tmp) / "base"

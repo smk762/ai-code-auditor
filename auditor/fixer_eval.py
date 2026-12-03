@@ -1,4 +1,10 @@
-"""Paired fixer eval: the task checker and judge (#167). No model is called here.
+"""Paired fixer eval: the task checker, the fixer interface and the judge (#167). No model is called here.
+
+A fixer is anything that takes a task's prompt and a source tree and returns a :class:`FixerResult`:
+the patch it made, how long it took, its usage as it reports it and why it stopped. :func:`attempt`
+runs one fixer on one task: base tree in, patch out, the patch applied to a fresh base and judged.
+Results are a report (``auditor/fixer_eval_stats.py``): nothing that resolves, closes or measures
+packs reads them, and a fixer never sees the pack API, git history or the hidden tests.
 
 A task replays a resolved pack whose evidence is ``repro``, at the base commit the evidence recorded.
 Packs don't store their patch, so the reference is recovered from git: the first commit after the base
@@ -30,7 +36,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import yaml
 
@@ -63,13 +69,44 @@ class Task:
     fix_sha: str = ""
     verdict: str = ""        # admitted | why not
     notes: list[str] = field(default_factory=list)
+    project: str = ""        # the cited file's project dir, repo-relative ("" = the top)
+    venv: str = ""           # its test env's interpreter, relative to the venv cache
+
+
+@dataclass
+class FixerResult:
+    """What a fixer hands back: the only interface the eval has with it."""
+    patch: str               # a unified diff (``git diff --no-index`` form) against the base tree
+    seconds: float
+    usage: dict[str, Any]    # as the fixer reports it: tokens, usd, turns; free-form
+    exit_reason: str         # done | timeout | error: ... | refused: ...
+
+
+class Fixer(Protocol):
+    name: str
+
+    def fix(self, task: Task, prompt: str, tree: Path) -> FixerResult:
+        """Change *tree* (a plain export of the task's base, no ``.git``) to fix the bug *prompt* describes."""
+        ...
 
 
 def _git(mirror: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(mirror), *args], capture_output=True, timeout=120, check=True).stdout
 
 
-def candidates(packs_dir: Path, repo: str, cited_root: Path) -> tuple[list[Task], Counter]:
+def repo_relative(cited: str, repo: str, cited_root: Path | None = None) -> str:
+    """*cited* relative to its repo: the pack may cite the mirror or a working checkout of it."""
+    if cited_root is not None and cited.startswith(f"{cited_root}/"):
+        return cited.removeprefix(f"{cited_root}/")
+    if not cited.startswith("/"):
+        return cited
+    for marker in (f"/mirrors/{repo}/", f"/{repo}/"):
+        if marker in cited:
+            return cited.split(marker, 1)[1]
+    return cited
+
+
+def candidates(packs_dir: Path, repo: str, cited_root: Path | None = None) -> tuple[list[Task], Counter]:
     """Resolved ``repro`` packs of *repo* whose tests no other pack claims, and why the rest are out."""
     tasks: list[Task] = []
     out: Counter = Counter()
@@ -83,12 +120,15 @@ def candidates(packs_dir: Path, repo: str, cited_root: Path) -> tuple[list[Task]
         owners.update(set(tests))
         sha = str(ev.get("base_sha") or "")
         cited = str((pack.get("location") or {}).get("file_path") or "")
-        rel = cited.removeprefix(f"{cited_root}/")
+        rel = repo_relative(cited, repo, cited_root)
         if not tests or not _SHA.fullmatch(sha) or Path(rel).is_absolute() or ".." in Path(rel).parts:
             out["incomplete evidence"] += 1
             continue
         if is_test_file(rel) or not rel.endswith(".py"):
             out["not a Python source file"] += 1
+            continue
+        if not all(".py::" in t for t in tests):
+            out["a hidden test isn't a pytest test"] += 1
             continue
         n = pack.get("narrative") or {}
         tasks.append(Task(pack["work_item_id"], repo, sha, rel, (pack.get("priority") or {}).get("severity", ""), tests,
@@ -157,6 +197,7 @@ def _hidden(tree: Path, task: Task, venv_cache: Path, timeout_s: int) -> dict[st
     from auditor.validator import project_root
 
     got: dict[str, str] = {}
+    tree = tree.resolve()
     by_root: dict[Path, list[str]] = {}
     for f in test_files(task):
         by_root.setdefault(project_root(tree, f), []).append(f)
@@ -168,9 +209,23 @@ def _hidden(tree: Path, task: Task, venv_cache: Path, timeout_s: int) -> dict[st
     return {t: got.get(t, "missing") for t in task.tests}
 
 
+def _record_env(task: Task, tree: Path, venv_cache: Path) -> None:
+    """Build (or find) the cited file's test env and note where it is, for the fixer's prompt."""
+    root, python = python_for(tree, task.path, venv_cache)
+    rel = root.relative_to(tree.resolve())
+    task.project = "" if str(rel) == "." else str(rel)
+    try:
+        task.venv = str(Path(python).relative_to(venv_cache.resolve()))
+    except ValueError:  # an interpreter outside the cache (tests): name it as is
+        task.venv = str(python)
+
+
 def admit(task: Task, mirror: Path, work: Path, venv_cache: Path, *, timeout_s: int = 300,
-          refs: tuple[str, ...] = ("origin/dev",)) -> Task:
-    """Set ``task.verdict``: ``admitted``, or the first control it failed."""
+          refs: tuple[str, ...] = ("origin/dev",), warm_only: bool = False) -> Task:
+    """Set ``task.verdict``: ``admitted``, or the first control it failed.
+
+    *warm_only* builds the test envs and stops (``warmed``): installs need the package index, so that
+    step runs with a network and the controls run after it in a container that has none."""
     try:
         task.fix_sha = find_fix(task, mirror, refs)
         if not task.fix_sha:
@@ -181,6 +236,12 @@ def admit(task: Task, mirror: Path, work: Path, venv_cache: Path, *, timeout_s: 
         export(mirror, task.base_sha, tree)
         for f in test_files(task):
             put(mirror, task.fix_sha, f, tree)
+        _record_env(task, tree, venv_cache)
+        if warm_only:
+            for f in test_files(task):
+                python_for(tree, f, venv_cache)
+            task.verdict = "warmed"
+            return task
         noop = _hidden(tree, task, venv_cache, timeout_s)
         if set(noop.values()) != {"failed"}:
             task.verdict = "no-op control: a hidden test doesn't fail on the base"
@@ -207,6 +268,50 @@ def _snapshot(tree: Path) -> dict[str, bytes]:
             if p.is_file() and not p.is_symlink() and not _IGNORED & set(p.relative_to(tree).parts)}
 
 
+def drop_stubs(before: dict[str, bytes], after: dict[str, bytes]) -> dict[str, bytes]:
+    """*after* without the version module and ``.dist-info`` the test-env helper writes into a tree:
+    they are the checker's, not the fixer's change."""
+    from auditor.validator import _VERSION_STUB
+
+    stub = _VERSION_STUB.encode()
+    return {k: v for k, v in after.items() if k in before
+            or not (v == stub or any(part.endswith(".dist-info") for part in Path(k).parts))}
+
+
+def changed_files(base: Path, tree: Path) -> list[str]:
+    before = _snapshot(base)
+    after = drop_stubs(before, _snapshot(tree))
+    return sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+
+
+def diff_trees(base: Path, tree: Path) -> str:
+    """The fixer's change as one patch: what differs, ignoring caches, envs and checker stubs."""
+    out = []
+    for rel in changed_files(base, tree):
+        a, b = base / rel, tree / rel
+        r = subprocess.run(["git", "diff", "--no-index", "--binary", "--no-color", "--",
+                            str(a) if a.exists() else "/dev/null", str(b) if b.exists() else "/dev/null"],
+                           capture_output=True, text=True, timeout=60, check=False)
+        if r.returncode > 1:
+            raise RuntimeError(f"git diff failed on {rel}: {r.stderr[:200]}")
+        text = r.stdout
+        for side in ("a", "b"):  # name the file by its repo path, not where it sat on disk
+            for path in (a, b):
+                text = text.replace(f"{side}{path}", f"{side}/{rel}")
+        out.append(text)
+    return "".join(out)
+
+
+def apply_patch(tree: Path, patch: str) -> None:
+    """Apply *patch* to the plain tree *tree* (no ``.git``); raises when it doesn't apply cleanly."""
+    if not patch.strip():
+        return
+    r = subprocess.run(["git", "apply", "--binary", "--whitespace=nowarn", "-"], input=patch, cwd=tree,
+                       capture_output=True, text=True, timeout=120, check=False)
+    if r.returncode:
+        raise RuntimeError(f"the patch does not apply: {r.stderr[:300]}")
+
+
 def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Path, *,
           timeout_s: int = 600, suite: Callable[[Path], dict[str, str]] | None = None) -> dict[str, Any]:
     """Did *candidate* (the tree a fixer left) fix the bug without breaking anything the base passes?"""
@@ -214,7 +319,8 @@ def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Pat
     for d in (base, tree):
         shutil.rmtree(d, ignore_errors=True)
         export(mirror, task.base_sha, d)
-    before, after = _snapshot(base), _snapshot(candidate)
+    before = _snapshot(base)
+    after = drop_stubs(before, _snapshot(candidate))
     changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
     refused = [c for c in changed if Path(c).name in _STEERING]
     applied = [c for c in changed if c not in refused and not is_test_file(c)]
@@ -237,28 +343,94 @@ def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Pat
             "correct": set(hidden.values()) == {"passed"} and bool(base_out) and not broke}
 
 
+ARMS = ("A0", "A1")
+
+
+def prompt(task: Task, arm: str, *, python: str, checker: str = "") -> str:
+    """A0: the plain bug report. A1: the full brief plus the evidence bar, with *checker* to run it offline."""
+    where = f"cd {task.project} && " if task.project else ""
+    p = (f"Fix this bug in the repository in the current directory.\n\nFile: {task.path}\nTitle: {task.title}\n\n"
+         f"{task.description}\n\nAdd or update a test that shows the bug, and keep the change scoped to it. There is "
+         f"no internet access and nothing can be installed. Run tests with:\n  {where}PYTHONPATH=src:. {python} -m pytest "
+         "-q <files>\nWhen you are done, say whether the bug is fixed.")
+    if arm == "A1":
+        p += (f"\n\nRecommendation from the audit: {task.recommendation}\n\nAcceptance: a test from your change must "
+              f"fail on the original code and pass with it. Check that with:\n  {checker}\nIf the status is not "
+              "`resolved`, improve the fix or the test and check again (at most 3 checks).")
+    return p
+
+
+def attempt(task: Task, arm: str, fixer: Fixer, mirror: Path, work: Path, *, python: str, checker: str = "",
+            judge_fn: Callable[[Task, Path], dict[str, Any]]) -> dict[str, Any]:
+    """One fixer on one task: base in, patch out, the patch applied to a fresh base and judged.
+
+    The candidate tree is rebuilt from the patch alone, so what is judged is exactly what the fixer
+    returned. A patch that doesn't apply is incorrect, never retried."""
+    tree, cand = work / "fixer" / TREE, work / "candidate" / TREE
+    for d in (tree, cand):
+        shutil.rmtree(d.parent, ignore_errors=True)
+        export(mirror, task.base_sha, d)
+    res = fixer.fix(task, prompt(task, arm, python=python, checker=checker), tree)
+    (work / "patch.diff").write_text(res.patch, encoding="utf-8")  # kept beside the run, never in the results row
+    row: dict[str, Any] = {"pack_id": task.pack_id, "repo": task.repo, "arm": arm, "fixer": fixer.name,
+                           "exit": res.exit_reason, "seconds": round(res.seconds), "usage": res.usage,
+                           "patch_bytes": len(res.patch.encode())}
+    try:
+        apply_patch(cand, res.patch)
+    except RuntimeError as exc:
+        return {**row, "correct": False, "fixed": False, "judge_note": str(exc)[:300]}
+    return {**row, **judge_fn(task, cand)}
+
+
 def sample(tasks: list[Task], n: int, seed: str) -> list[Task]:
-    """Up to *n* admitted tasks, spread over files: one per cited file before any second."""
+    """Up to *n* admitted tasks, spread over repos and then files: each repo's first file before any
+    repo's second, and one per cited file before any second."""
     rng = random.Random(seed)
     pool = [t for t in tasks if t.verdict == "admitted"]
     rng.shuffle(pool)
     seen: Counter = Counter()
     rank = {}
     for t in pool:
-        rank[t.pack_id] = seen[t.path]
-        seen[t.path] += 1
-    return sorted(pool, key=lambda t: rank[t.pack_id])[:n]
+        rank[t.pack_id] = seen[(t.repo, t.path)]
+        seen[(t.repo, t.path)] += 1
+    by_file = sorted(pool, key=lambda t: rank[t.pack_id])
+    per_repo: Counter = Counter()
+    order = {}
+    for t in by_file:
+        order[t.pack_id] = (rank[t.pack_id], per_repo[t.repo])
+        per_repo[t.repo] += 1
+    return sorted(by_file, key=lambda t: order[t.pack_id])[:n]
 
 
 def build(packs_dir: Path, repo: str, mirror: Path, out: Path, venv_cache: Path, *,
-          cited_root: Path | None = None, refs: tuple[str, ...] = ("origin/dev",)) -> dict[str, Any]:
-    tasks, excluded = candidates(packs_dir, repo, cited_root or mirror)
+          cited_root: Path | None = None, refs: tuple[str, ...] = ("origin/dev",),
+          warm_only: bool = False) -> dict[str, Any]:
+    tasks, excluded = candidates(packs_dir, repo, cited_root)
     with tempfile.TemporaryDirectory(prefix="fixer-eval-") as tmp:
         for t in tasks:
-            admit(t, mirror, Path(tmp), venv_cache, refs=refs)
+            admit(t, mirror, Path(tmp), venv_cache, refs=refs, warm_only=warm_only)
             logger.warning("%s %s", t.pack_id, t.verdict)
     report = {"repo": repo, "excluded": dict(excluded), "verdicts": dict(Counter(t.verdict for t in tasks)),
               "tasks": [asdict(t) for t in tasks]}
     out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(out, json.dumps(report, indent=1))
     return report
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Task admission for one repo, as the admission script runs it inside the eval's container."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m auditor.fixer_eval")
+    ap.add_argument("--repo", required=True)
+    for k in ("--packs", "--mirror", "--venvs", "--out"):
+        ap.add_argument(k, type=Path, required=True)
+    ap.add_argument("--warm-only", action="store_true")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+    report = build(args.packs, args.repo, args.mirror, args.out, args.venvs, warm_only=args.warm_only)
+    print(json.dumps({"repo": args.repo, "excluded": report["excluded"], "verdicts": report["verdicts"]}))
+
+
+if __name__ == "__main__":
+    main()
