@@ -111,10 +111,16 @@ def up(args: argparse.Namespace, models: str) -> None:
     time.sleep(3)
 
 
-def venv_copy(args: argparse.Namespace, repo: str, dest: Path) -> Path:
-    """This run's own copy of its repo's test envs: the cache needs a writable lock, and no run may touch another's."""
+def venv_copy(args: argparse.Namespace, task: Task, dest: Path) -> Path:
+    """This run's own copy of its task's test env: the cache needs a writable lock, and no run may touch
+    another's. Only the task's env (and uv's interpreters, which a non-default env links to) is copied:
+    a repo's whole cache can be tens of GB. Paths inside the env are the container's, so they still hold."""
+    cache = args.tasks / "venvs" / task.repo
     shutil.rmtree(dest, ignore_errors=True)
-    shutil.copytree(args.tasks / "venvs" / repo, dest, symlinks=True)
+    dest.mkdir(parents=True)
+    for name in {Path(task.venv).parts[0], ".uv-python"} if task.venv else {p.name for p in cache.iterdir()}:
+        if (cache / name).is_dir():
+            shutil.copytree(cache / name, dest / name, symlinks=True)
     return dest
 
 
@@ -134,7 +140,7 @@ class ClaudeCodeFixer:
         cmd = ["docker", "run", "--name", name, *HARD, *USERNS, "--network", NET, "-e",
                f"ANTHROPIC_BASE_URL=http://{PROXY}:8080/run/{self.run}", "-e", "ANTHROPIC_API_KEY=none", "-e",
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-v", f"{tree}:/work/repo", "-v",
-               f"{venv_copy(self.args, task.repo, work / 'venvs')}:/out/venvs", "-v",
+               f"{venv_copy(self.args, task, work / 'venvs')}:/out/venvs", "-v",
                f"{self.args.claude}:/usr/local/bin/claude:ro"]
         if self.checker:
             cmd += ["-v", f"{base}:/base:ro", "-v", f"{SRC}:/src:ro"]
@@ -165,7 +171,7 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
     code = ("import sys,json;sys.path.insert(0,'/src');from pathlib import Path;from auditor.fixer_eval import *;"
             "t=Task(**json.loads(sys.stdin.read()));w=Path('/tmp/w');w.mkdir();"
             "print('@@'+json.dumps(judge(t,Path('/cand'),Path('/mirror'),w,Path('/out/venvs'))))")
-    venvs = venv_copy(args, task.repo, cand.parent.parent / "judge-venvs")
+    venvs = venv_copy(args, task, cand.parent.parent / "judge-venvs")
     try:
         r = subprocess.run(["docker", "run", "-i", *CHECK, "-v", f"{SRC}:/src:ro", "-v", f"{cand}:/cand:ro", "-v",
                             f"{args.mirrors / task.repo}:/mirror:ro", "-v", f"{venvs}:/out/venvs", "--entrypoint",
