@@ -219,12 +219,60 @@ def _git_rev(repo_path, rev: str = "HEAD", *, git_dir=None) -> str:
         return ""
 
 
+def _sha_or_empty(name: str, value: str) -> str:
+    """*value* when it is a commit sha, else "" (logged): values read back from the state file reach git."""
+    try:
+        return _require_sha(name, value.strip())
+    except ValueError as exc:
+        logger.warning("ignoring %s", exc)
+        return ""
+
+
+def _shaless_start(mirror, git_dir, last_audited: str) -> tuple[str, str, str, str]:
+    """Where a range with no ``before`` starts: ``(sha, label, error, mirror tip)``. The later of the last merge a refresh
+    audited and the mirror's tip (the nightly sync). When git can't say which is later (unrelated histories,
+    an unknown commit, a failed check), the mirror's tip: the earlier start audits more, never less."""
+    tip = _git_rev(mirror, "HEAD")
+    if not tip:
+        return "", "", "could not read the mirror's HEAD, where the nightly audit stopped", ""
+    if last_audited:
+        done = _git_rev(mirror, last_audited, git_dir=git_dir)
+        if done and done != tip and _is_ancestor(git_dir, tip, done) is True:
+            return done, "last_audited", "", tip
+    return tip, "mirror_tip", "", tip
+
+
+def _cover_pending(mirror, git_dir, pending: dict[str, Any], after: str, start: str, requested_before: str,
+                   requested_after: str, shaless_start: str) -> str | None:
+    """Where a range must start to cover *pending* as well as the merge at *after*: a sha, ``_ZERO_SHA`` for
+    the empty tree, "" to keep *start* (already early enough), or None when *pending*'s range doesn't lead to
+    *after* (a rewrite since; it stays pending and is retried on its own)."""
+    p_before = str(pending.get("before") or "")
+    p_after_raw = str(pending.get("after") or "")
+    if requested_before == p_before and requested_after and requested_after == p_after_raw:
+        return ""  # this refresh is the pending merge's own retry
+    p_after = _git_rev(mirror, p_after_raw, git_dir=git_dir) if p_after_raw else ""
+    if not p_after or not (p_after == after or _is_ancestor(git_dir, p_after, after) is True):
+        return None
+    if p_before == _ZERO_SHA:
+        return _ZERO_SHA
+    p_start = (_git_rev(mirror, p_before, git_dir=git_dir) if p_before else shaless_start) or ""
+    if not p_start or (p_start != after and _is_ancestor(git_dir, p_start, after) is not True):
+        return None
+    if start and (start == p_start or _is_ancestor(git_dir, start, p_start) is True):
+        return ""  # this range already starts at or before the pending one
+    return p_start
+
+
 def run_merge_refresh(
     event: MergeEvent,
     *,
     output_dir: str | None = None,
     sync_mirror: bool = True,
     ingest_rag: bool | None = None,
+    pending: dict[str, Any] | None = None,
+    last_audited: str = "",
+    progress: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Diff-audit one repo's merge range and emit packs (+ optional RAG).
 
@@ -236,7 +284,8 @@ def run_merge_refresh(
     the nightly scan) and the repo's world pack. *sync_mirror* (the name the API and CLI still use) turns
     that fetch on; off, the range must already be in the mirror.
 
-    Without a ``before`` the range starts at the mirror's tip (what the nightly audit last saw). A
+    Without a ``before`` the range starts at the later of *last_audited* (the last merge a refresh audited)
+    and the mirror's tip (what the nightly audit last saw); when git can't order them, at the mirror's tip. A
     ``before`` that isn't an ancestor of the merge (a force-push, a rewrite) is not where it started, and
     the range falls back to ``after~1``, recorded in ``fetch``.
 
@@ -244,7 +293,15 @@ def run_merge_refresh(
     review (a spent budget, a backend down, a cache-only miss), is reported as not audited (``ok`` False,
     with the reason, no packs emitted), never as a clean ``findings=0``; its world pack is left as the
     last audited run built it. Importers of the change the model couldn't review are listed in
-    ``unreviewed_files``."""
+    ``unreviewed_files``.
+
+    *pending* is an earlier merge of this repo that a refresh couldn't audit (#288, ``merge_state``): when its
+    range leads to this merge, the range starts at its ``before`` (or earlier) and the result's
+    ``pending_covered`` is True; otherwise ``fetch.pending_not_covered`` says so. ``range_start`` is the start
+    this refresh computed, as far as it got. *progress*, when given, is filled with ``before`` and ``after``
+    as they are learned, so a caller still knows them when the refresh raises.
+
+    Callers that keep the retry state go through :func:`refresh_and_record`."""
     import shutil
     import tempfile
 
@@ -276,6 +333,12 @@ def run_merge_refresh(
     run_id = f"merge-{repo_cfg.name}-{int(time.time())}-{uuid.uuid4().hex[:8]}"
     before = _require_sha("before", event.before)
     after = _require_sha("after", event.after)
+    last_audited = _sha_or_empty("last audited merge", last_audited)
+    if pending is not None:
+        p_before = str(pending.get("before") or "").strip()
+        if not _sha_or_empty("pending after", str(pending.get("after") or "")) or (
+                p_before and not _sha_or_empty("pending before", p_before)):
+            pending = None
     mirror = resolve_repo_path(repo_cfg)
 
     # No merge commit named: the tip is the merge, so it must be fetched now, not taken from a cache
@@ -289,6 +352,14 @@ def run_merge_refresh(
     git_dir = base.git_dir
 
     not_audited = ""
+    # A SHA-less start is computed before the merge is looked for, so a refresh that fails on the way still
+    # says where its range began (#288: a retry from "" would start wherever the next merge does).
+    shaless_start, shaless_label, shaless_error, mirror_tip = "", "", "", ""
+    if git_dir is not None and (not before or (pending is not None and not pending.get("before"))):
+        shaless_start, shaless_label, shaless_error, mirror_tip = _shaless_start(mirror, git_dir, last_audited)
+    range_start = before if before else shaless_start  # where this refresh's range starts, as far as it got
+    covered = False
+
     if git_dir is None:
         not_audited = f"{mirror} is not a git checkout"
     elif sync_mirror and not after and base.fetch_error:
@@ -304,24 +375,48 @@ def run_merge_refresh(
                 not_audited += f"; fetch failed: {base.fetch_error}"
         after = after_sha or after
 
+    from_empty = False  # diff from the empty tree: a pending range that began at a new repo's root
     if not not_audited:
         if before == _ZERO_SHA:
             start, label = "", "before"  # a new branch: audit the merge commit itself
         elif before:
             start, label = before, "before"
         else:
-            # No SHAs: start at what the nightly audit last saw.
-            start, label = _git_rev(mirror, "HEAD"), "mirror_tip"
+            # No SHAs: start at the later of the last audited merge and the mirror's tip (the nightly sync).
+            start, label = shaless_start, shaless_label
             if not start:
                 # A mirror always has a HEAD: an unreadable one (a git error, a timeout, a stuck mount) leaves
                 # the start unknown, and falling back to after~1 would audit a multi-commit merge only in
                 # part while reporting it audited (#289).
-                not_audited = "could not read the mirror's HEAD, where the nightly audit stopped"
+                not_audited = shaless_error
                 logger.warning("mirror HEAD of %s unreadable; merge not audited", repo_cfg.name)
+        requested_before = before
         before = ""
         # A short or upper-case sha names the same commit: compare commits, not strings.
         start = (_git_rev(mirror, start, git_dir=git_dir) or start) if start else ""
-        if start and start == after:
+        if pending and not not_audited:
+            # An earlier merge this repo's refresh couldn't audit: start there when its range leads to this
+            # merge, so clearing it means it was audited (#288).
+            cover = _cover_pending(mirror, git_dir, pending, after, start, requested_before, event.after,
+                                   shaless_start)
+            if cover is None:
+                fetch_info["pending_not_covered"] = {"before": str(pending.get("before") or ""),
+                                                     "after": str(pending.get("after") or "")}
+                logger.warning("pending unaudited merge of %s does not lead to %s; left pending",
+                               repo_cfg.name, after[:12])
+            else:
+                covered = True
+                if cover == _ZERO_SHA:
+                    from_empty, start = True, ""
+                elif cover:
+                    start, label = cover, "pending"
+        if label == "last_audited" and start != after and _is_ancestor(git_dir, start, after) is not True:
+            # The last audited merge doesn't lead here (an older merge redelivered, a rewrite): the nightly
+            # tip is the start, as before #288.
+            start, label = mirror_tip, "mirror_tip"
+        if from_empty:
+            before = _ZERO_SHA
+        elif start and start == after:
             # The mirror already had the merge (a redelivered webhook, a sync that got there first), or the
             # push named no change: it says nothing about where this merge started.
             pass
@@ -345,7 +440,9 @@ def run_merge_refresh(
                 before = _ZERO_SHA  # a new repo's first push: the whole tree is the change
             elif not before:
                 not_audited = f"could not find where the merge {after[:12]} started (no parent of it resolves)"
-
+        range_start = before or start or range_start
+    if progress is not None:
+        progress.update({"before": range_start, "after": after})
     diff_text = ""
     if not not_audited:
         try:
@@ -436,6 +533,8 @@ def run_merge_refresh(
         "run_id": run_id,
         "before": before,
         "after": after,
+        "range_start": range_start,
+        "pending_covered": covered and not not_audited,
         "fetch": fetch_info,
         "files_changed": files_changed,
         "findings": findings_count,
@@ -445,6 +544,58 @@ def run_merge_refresh(
         "message": message,
         "finished_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def refresh_and_record(
+    event: MergeEvent,
+    *,
+    state_path: Path | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """:func:`run_merge_refresh` with the retry state kept (#288, :mod:`auditor.merge_state`): the refresh
+    starts from the repo's pending unaudited merge and its last audited one, and its outcome is recorded.
+    Audited, it becomes the last audited merge and clears the pending entry it covered. Not audited, or
+    raising (the exception is recorded, then re-raised), its range stays pending for the poll to retry,
+    unless it never learned its merge commit. A state that can't be read or written is logged and never
+    stops the refresh."""
+    from auditor import merge_state
+
+    path = state_path or merge_state.merge_poll_state_path()
+    try:
+        pending = merge_state.pending_for(path, event.repo)
+        audited_sha = merge_state.last_audited(path, event.repo)
+    except OSError as exc:
+        logger.warning("merge state %s unreadable; refreshing %s without it: %s", path, event.repo, exc)
+        pending, audited_sha = None, ""
+    progress: dict[str, Any] = {}
+    try:
+        result = run_merge_refresh(event, pending=pending, last_audited=audited_sha, progress=progress, **kwargs)
+    except Exception as exc:
+        _record(path, event.repo, audited=False, before=progress.get("before") or event.before,
+                after=progress.get("after") or event.after, covered=None,
+                error=f"{exc.__class__.__name__}: {exc}")
+        raise
+    audited = result.get("ok", True) is not False and result.get("audited", True) is not False
+    result["retry_state"] = _record(
+        path, str(result.get("repo") or event.repo), audited=audited,
+        before=str(result.get("range_start") or result.get("before") or event.before or ""),
+        after=str(result.get("after") or (event.after if not audited else "") or ""),
+        covered=pending if result.get("pending_covered") else None,
+        error=str(result.get("error") or ""),
+    )
+    return result
+
+
+def _record(path: Path, repo: str, **kwargs: Any) -> str:
+    from auditor import merge_state
+
+    try:
+        outcome = merge_state.record_outcome(path, repo, **kwargs)
+    except (OSError, merge_state.StateUnreadable) as exc:
+        logger.error("could not record the merge refresh of %s in %s: %s", repo, path, exc)
+        return f"not recorded: {exc}"[:300]
+    logger.info("merge state for %s: %s", repo, outcome)
+    return outcome
 
 
 class MergeHookScheduler:
@@ -461,8 +612,11 @@ class MergeHookScheduler:
         self._worker_thread: threading.Thread | None = None
         # When the last refresh finished; the global gap runs from here, across worker restarts.
         self._last_finished: float = 0.0
+        # The retry state (#288); None is merge_state.merge_poll_state_path(), the file the poll keeps.
+        self.state_path: Path | None = None
 
     def status(self) -> dict[str, Any]:
+        unaudited = self._unaudited()  # a file read: not under the scheduler's lock
         with self._lock:
             return {
                 "enabled": merge_hook_enabled(),
@@ -485,7 +639,16 @@ class MergeHookScheduler:
                 },
                 "ready": list(self._ready),
                 "recent": list(self._history),
+                "unaudited": unaudited,
             }
+
+    def _unaudited(self) -> dict[str, Any]:
+        """Merges a refresh couldn't audit, still pending a retry (#288)."""
+        from auditor import merge_state
+
+        path = self.state_path or merge_state.merge_poll_state_path()
+        pending = merge_state.load_state(path).get("pending")
+        return dict(pending) if isinstance(pending, dict) else {}
 
     def enqueue(self, event: MergeEvent) -> dict[str, Any]:
         if not merge_hook_enabled() and not event.force:
@@ -613,7 +776,7 @@ class MergeHookScheduler:
                 self._statuses[repo] = st
 
             try:
-                result = run_merge_refresh(event, sync_mirror=event.sync_mirror)
+                result = refresh_and_record(event, state_path=self.state_path, sync_mirror=event.sync_mirror)
                 with self._lock:
                     ok = result.get("ok", True) is not False
                     st.state = "done" if ok else "error"

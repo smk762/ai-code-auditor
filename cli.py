@@ -1922,7 +1922,7 @@ def main() -> None:
             agent=args.agent,
         )
     elif args.command == "merge-refresh":
-        from auditor.merge_hook import MergeEvent, get_scheduler, run_merge_refresh
+        from auditor.merge_hook import MergeEvent, get_scheduler, refresh_and_record
 
         if args.schedule and args.now:
             raise SystemExit("Use only one of --schedule or --now")
@@ -1946,7 +1946,8 @@ def main() -> None:
                 raise SystemExit(f"schedule failed: audit API unreachable ({exc.reason})") from exc
             print(json.dumps(body) if args.json else json.dumps(body, indent=2))
         elif args.now:
-            result = run_merge_refresh(
+            # Through the retry state (#288): starts at the last audited merge, and a failure stays pending.
+            result = refresh_and_record(
                 MergeEvent(
                     repo=args.repo,
                     before=args.before,
@@ -2004,7 +2005,8 @@ def main() -> None:
             force_queue=True,
             dispatch=dispatch,
         )
-        if not args.schedule and result.queued:
+        # Retries of unaudited merges run in this process's worker too: a daemon thread that dies with it.
+        if not args.schedule and (result.queued or result.retried):
             get_scheduler().wait_idle()
         out = result.to_dict()
         if not args.no_pr_intel:
