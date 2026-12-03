@@ -39,6 +39,7 @@ HISTORY_NAME = "trust_eval_history.jsonl"
 SEEDED_NAME = "eval_seeded.json"
 GUARD_SEEDED_NAME = "guard_seeded.json"
 SEEDED_MAX_AGE = timedelta(days=8)  # a weekly refresh plus slack; older results don't count
+REPLAY_NAME = "history_replay.json"  # auditor.history_replay.REPORT_NAME; not imported, it loads the pack emitter
 
 
 # Measured and shown, but not part of the exit criteria, with the reason.
@@ -56,6 +57,10 @@ INFORMATIONAL: dict[str, str] = {
     "guards.write_time": "informational: the write-time hook is advice, never evidence",
     # The prompt promotion gate (#224): a candidate prompt may replace the incumbent. Switching stays a commit.
     "prompts.promotion": "informational: a pass allows promoting the candidate prompt, by a commit (#224)",
+    # History replay (#63): one measurement so far (2026-12-03: 96.7% of 4623 by id, 100% by id or match key), and
+    # the misses are explained (packs born outside the replayed runs, emission changes mid-window). The 95% is
+    # provisional until more replays show how far it moves.
+    "replay.identity": "informational: provisional threshold, one replay measured (#63)",
 }
 
 
@@ -131,7 +136,8 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                 arch_contracts: dict[str, Any] | None = None,
                 guard_seeded: dict[str, Any] | None = None,
                 guard_hook: dict[str, Any] | None = None,
-                prompt_promotion: dict[str, Any] | None = None) -> list[Gate]:
+                prompt_promotion: dict[str, Any] | None = None,
+                history_replay: dict[str, Any] | None = None) -> list[Gate]:
     t = trust or {}
     gates: list[Gate] = []
 
@@ -254,6 +260,19 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                  .judge(verdict, int(pp.get("sample_n", pp.get("medium_known")) or 0) if verdict is not None else 0,
                         f"{pp.get('candidate')} against {pp.get('incumbent')} ({pp.get('eval')}): {pp.get('reason')}"
                         if pp else "no prompt gate run (scripts/model_eval.py --compare)"))
+    # ── #63 history replay: the stored runs re-emitted through today's emission path ──
+    hr = history_replay or {}
+    hr_fresh = bool(hr) and _age(hr.get("generated_at")) <= SEEDED_MAX_AGE
+    ident = hr.get("identity") or {}
+    gates.append(Gate("replay.identity", "history replay", 63,
+                      "Real finding packs whose id the history replay reproduces (same runs, today's emission path, "
+                      "the real lifecycle applied)", ">=", 0.95, 100)
+                 .judge(ident.get("rate") if hr_fresh else None, int(ident.get("real") or 0) if hr_fresh else 0,
+                        "no history replay (ai-audit replay)" if not hr else
+                        f"history replay is {_age(hr.get('generated_at')).days} days old (ai-audit replay)"
+                        if not hr_fresh else
+                        f"by id or match key {ident.get('rate_id_or_key')}; not reproduced: "
+                        f"{ident.get('real_only_by_reason')}"))
     return gates
 
 
@@ -423,7 +442,8 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
 
     gates = build_gates(_read_json(out / TRUST_REPORT), _read_json(out / SEEDED_NAME), classes_eval(out),
                         class_lifecycle_eval(out), rules_fixtures(out), arch_contracts_eval(),
-                        _read_json(out / GUARD_SEEDED_NAME), guard_hook_eval(out), _prompt_promotion(out))
+                        _read_json(out / GUARD_SEEDED_NAME), guard_hook_eval(out), _prompt_promotion(out),
+                        _read_json(out / REPLAY_NAME))
     for g in gates:
         if g.id in INFORMATIONAL:
             g.informational = True

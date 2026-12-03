@@ -435,6 +435,16 @@ def _build_parser() -> argparse.ArgumentParser:
     rd.add_argument("--json", action="store_true", help="Print the full report as JSON")
     rd.add_argument("--cached", action="store_true", help="Show the last report instead of re-checking")
 
+    rp = sub.add_parser("replay", help="History replay (#63): re-emit the stored repo-audit runs' findings into a "
+                        "scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and "
+                        "which fixes stuck with what happened (no LLM, no network; never writes the packs or the DB)")
+    rp.add_argument("--since", default="", help="Replay runs from this date (ISO); default every stored run")
+    rp.add_argument("--days", type=int, default=0, help="Replay runs from the last N days")
+    rp.add_argument("--no-landings", action="store_true",
+                    help="Date fixes by their resolution, without reading when they landed from the mirrors' history")
+    rp.add_argument("--json", action="store_true", help="Print the full report as JSON")
+    rp.add_argument("--cached", action="store_true", help="Show the last report instead of replaying")
+
     gh = sub.add_parser("guard-check", help="Write-time guard rules on one file (the Claude Code PostToolUse hook; "
                         "advice, never evidence)")
     gh.add_argument("--file", default="", help="Check this file and print its hits (default: read the hook's JSON on stdin)")
@@ -1008,6 +1018,53 @@ def _run_trust(*, as_json: bool, cached: bool, history: bool, github: bool) -> N
 
 def _output_dir_default() -> str:
     return os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+
+
+def _run_replay(args: argparse.Namespace) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from auditor import history_replay as hr
+
+    out = _output_dir_default()
+    since = None
+    if args.since:
+        try:
+            since = datetime.fromisoformat(args.since)
+        except ValueError as exc:
+            raise SystemExit(f"--since: not an ISO date: {args.since!r}") from exc
+        since = since if since.tzinfo else since.replace(tzinfo=UTC)
+    elif args.days:
+        since = datetime.now(UTC) - timedelta(days=args.days)
+    rep = hr.load_report(out) if args.cached else hr.run(out, since=since, landings=not args.no_landings)
+    if rep is None:
+        raise SystemExit("No replay report yet; run `ai-audit replay` first.")
+    if args.json:
+        print(json.dumps(rep, indent=2, default=str))
+        return
+
+    def pct(v: float | None) -> str:
+        return "-" if v is None else f"{v:.1%}"
+
+    i, rc, fs = rep["identity"], rep["recurrence"], rep["fixes_stuck"]
+    print(f"{rep['runs']} runs, {rep['findings']} findings ({(rep.get('window') or ['?'])[0][:10]} on), "
+          f"{rep['seeded_packs']} packs seeded from outside them, {rep.get('seconds')}s")
+    if rep.get("runs_without_packs"):
+        print(f"  left out (no packs of theirs in the real dir): {', '.join(rep['runs_without_packs'])}")
+    print(f"identity: {i['same_id']} of {i['real']} real packs reproduced by id ({pct(i['rate'])}), "
+          f"by id or match key {pct(i['rate_id_or_key'])}")
+    print(f"  real only {i['real_only']}: {i['real_only_by_reason']}")
+    print(f"  replay only {i['replay_only']}: {i['replay_only_by_reason']}")
+    print(f"recurrence: {rc['packs_compared']} packs compared, agreement {pct(rc['agreement'])}; links real "
+          f"{rc['linked_real']}, replay {rc['linked_replay']}, same {rc['same_link']}; GC reopens (not replayed) "
+          f"{rc['gc_reopens_real']}")
+    print(f"fixes that stuck (resolved {fs.get('window', ['?'])[0][:10]} on; landings "
+          f"{'checked' if fs.get('landings_checked') else 'not checked'}):")
+    for kind, c in [*fs["by_evidence"].items(), ("total", fs["total"])]:
+        print(f"  {kind:10} stuck {c['stuck']:5} of {c['observed']:5} observed ({pct(c['stuck_rate'])}); "
+              f"re-reported {c['rereported']}, pending {c['pending']}, blind only {c['blind_only']}, "
+              f"unlanded {c['unlanded']}, blind later scans skipped {c.get('blind_scans_skipped', 0)}")
+    for what, why in rep["not_replayed"].items():
+        print(f"{what}: {why}")
 
 
 def _run_revalidate(args: argparse.Namespace) -> None:
@@ -2106,6 +2163,8 @@ def main() -> None:
         _run_test_env(args)
     elif args.command == "structure":
         _run_structure(args)
+    elif args.command == "replay":
+        _run_replay(args)
     elif args.command == "readiness":
         _run_readiness(args)
     elif args.command == "guard-check":
