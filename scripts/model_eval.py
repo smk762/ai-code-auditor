@@ -206,17 +206,20 @@ def match_prompt(context: str, known: prompt_retention.Known, labelled: list[dic
     return "\n".join(lines)
 
 
-def price(model: str, usage: Any) -> float:
-    pin, pout = PRICES[model]
-    inp = (
-        usage.input_tokens
-        + (usage.cache_creation_input_tokens or 0) * 1.25
-        + (usage.cache_read_input_tokens or 0) * 0.1
-    )
-    return (inp * pin + usage.output_tokens * pout) / 1e6
+LEDGER_LANE = "eval"
+RUN_NOTE = "model_eval"  # set to the run's directory name in main(), so the ledger rows name their run
 
 
 def call(client: anthropic.Anthropic, arm: Arm, content: str, max_tokens: int, schema: dict | None = None) -> dict:
+    """One review, judge or match call. Every call is checked against and recorded in the spend ledger's
+    ``eval`` lane, so evals count toward the total cap and show up beside the other spend."""
+    from auditor.spend_ledger import BudgetExceeded, get_ledger
+
+    ledger = get_ledger()
+    try:
+        ledger.check(LEDGER_LANE, arm.model)
+    except BudgetExceeded as exc:
+        return {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0}
     kwargs: dict[str, Any] = {"effort": arm.effort}
     if schema:
         kwargs["format"] = {"type": "json_schema", "schema": schema}
@@ -231,13 +234,14 @@ def call(client: anthropic.Anthropic, arm: Arm, content: str, max_tokens: int, s
     except anthropic.APIError as exc:
         return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
     text = "".join(b.text for b in msg.content if b.type == "text")
+    cost = ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
     return {
         "text": text,
         "stop_reason": msg.stop_reason,
         "latency_s": round(time.time() - t0, 2),
         "input_tokens": msg.usage.input_tokens,
         "output_tokens": msg.usage.output_tokens,
-        "cost": price(arm.model, msg.usage),
+        "cost": cost,
     }
 
 
@@ -566,6 +570,8 @@ def main() -> int:
         print(f"dry run — sample written to {out}")
         return 0
 
+    global RUN_NOTE
+    RUN_NOTE = f"model_eval {out.name}"
     client = anthropic.Anthropic(max_retries=4)
     ret_rows: list[dict[str, Any]] | None = None
     ret_cost, ret_reruns = 0.0, 0

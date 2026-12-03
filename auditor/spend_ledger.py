@@ -237,6 +237,14 @@ class SpendLedger:
         with self._lock:
             return float(self._conn.execute(q, args).fetchone()[0])
 
+    def mean_output_tokens(self, lane: str, model: str, *, days: float = 30.0, min_rows: int = 200) -> float | None:
+        """Mean output tokens (thinking included) per call of *lane*'s calls to *model* in the last *days*,
+        or None below *min_rows* calls: an estimate from what the calls really cost, not an assumed figure."""
+        q = "SELECT COUNT(*), AVG(output_tokens) FROM spend WHERE lane = ? AND model = ? AND ts >= ?"
+        with self._lock:
+            n, mean = self._conn.execute(q, (lane, model, time.time() - days * 86400)).fetchone()
+        return float(mean) if n and n >= min_rows and mean is not None else None
+
     def spent_by_provider(self, lane: str | None = None) -> dict[str, float]:
         """Spend this budget month per outside provider, plus ``total``: everything else, which the
         total cap counts."""

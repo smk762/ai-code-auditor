@@ -169,3 +169,30 @@ def test_a_spent_claude_budget_leaves_outside_providers_their_own_caps(monkeypat
     led.record("classes", "gemini-3.8-flash", 0, 300_000)                # $1.125 in the classes lane
     with pytest.raises(BudgetExceeded):                                   # a lane cap counts every provider
         led.check("classes", "xai/grok-4.7")
+
+
+def test_the_scan_estimate_uses_the_output_its_calls_really_produce(ledger_env: Path) -> None:
+    """The prefetch's budget fit used an assumed 700 output tokens per Opus review against a measured 237, so
+    it priced every night at about twice its cost and deferred units it could afford."""
+    from auditor import batch_review as br
+
+    ledger = get_ledger()
+    assert br.output_tokens("claude-opus-5-5", ledger) == br.EST_OUTPUT_TOKENS["claude-opus-5-5"]  # nothing measured
+    for _ in range(199):
+        ledger.record(br.LANE, "claude-opus-5-5", 2000, 400, batch=True)
+    assert br.output_tokens("claude-opus-5-5", ledger) == br.EST_OUTPUT_TOKENS["claude-opus-5-5"]  # below 200 calls
+    ledger.record(br.LANE, "claude-opus-5-5", 2000, 400, batch=True)
+    assert br.output_tokens("claude-opus-5-5", ledger) == 400
+    assert ledger.mean_output_tokens("audit", "claude-opus-5-5") is None  # another lane's calls don't count
+    est = br.estimate_usd("claude-opus-5-5", "x" * int(2000 * br.CHARS_PER_TOKEN), 400)
+    assert est == pytest.approx(cost_usd("claude-opus-5-5", 2000, 400, batch=True), rel=0.01)
+
+
+def test_the_fallback_estimate_is_within_a_quarter_of_what_a_review_costs() -> None:
+    from auditor import batch_review as br
+
+    # The nightly scan's mean Opus review, 2026-11-13..12-03: 2,227 input tokens (664 of them cache reads at a
+    # tenth of the price) and 237 output, about $0.0056 at batch rates.
+    real = cost_usd("claude-opus-5-5", 1563, 237, batch=True) + 664 * 0.2 / 1e6
+    est = br.estimate_usd("claude-opus-5-5", "x" * int(2227 * br.CHARS_PER_TOKEN))
+    assert abs(est - real) / real < 0.25, (est, real)
