@@ -46,6 +46,7 @@ POST /audit/packs/gc                 Close stale finding packs as obsolete (auth
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
+GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
 GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
@@ -1489,6 +1490,18 @@ def get_dropped_findings_json() -> JSONResponse:
     rep = dropped_findings.latest(_output_dir())
     if rep is None:
         raise HTTPException(status_code=404, detail="no dropped-findings record yet; the nightly scan writes one")
+    return JSONResponse(rep)
+
+
+@app.get("/audit/readiness.json")
+def get_readiness_json() -> JSONResponse:
+    """Last agent-readiness report (#164): each repo's level, its checks, and level beside waived and unverified
+    rates (``ai-audit readiness``, nightly). Report-only: served for people, read by no gate or autonomy."""
+    from auditor.repo_readiness import load_report
+
+    rep = load_report(_output_dir())
+    if rep is None:
+        raise HTTPException(status_code=404, detail="no readiness report yet; run `ai-audit readiness`")
     return JSONResponse(rep)
 
 
