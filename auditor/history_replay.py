@@ -23,6 +23,7 @@ fixes_stuck            Finding packs resolved inside the replayed window, by evi
                        later scan of the repo that read code after the fix (and after it landed, when
                        mirror history says when) and reviewed the pack's file reported it again. A
                        scan that didn't review the file (``unreviewed_files``) counts neither way.
+                       ``rereported`` lists every one reported again, for triage.
 not_replayed           What the replay can't do, and why: classification, class packs and pack GC.
 =====================  ==================================================================================
 
@@ -523,7 +524,7 @@ def fixes_stuck(runs: list[ReplayRun], real: list[dict[str, Any]],
     start, end = runs[0].at, runs[-1].at
     views = {v.id: v for v in (pack_view(p) for p in real) if v.is_finding and v.path}
     by_kind: dict[str, Counter] = defaultdict(Counter)
-    examples = []
+    rereported = []
     for e in resolution_events(views.values()):
         v = views[e["pack_id"]]
         t = _ts(e.get("at"))
@@ -551,9 +552,8 @@ def fixes_stuck(runs: list[ReplayRun], real: list[dict[str, Any]],
             c["stuck"] += 1
         else:
             c["rereported"] += 1
-            if len(examples) < SAMPLE:
-                examples.append({"pack_id": v.id, "repo": v.repo, "path": v.path, "title": v.title[:120],
-                                 "evidence": kind, "resolved_at": e.get("at"), "rereported_by": back.run_id})
+            rereported.append({"pack_id": v.id, "repo": v.repo, "path": v.path, "title": v.title[:120],
+                               "evidence": kind, "resolved_at": e.get("at"), "rereported_by": back.run_id})
     total: Counter = sum(by_kind.values(), Counter())
 
     def shaped(c: Counter) -> dict[str, Any]:
@@ -564,7 +564,8 @@ def fixes_stuck(runs: list[ReplayRun], real: list[dict[str, Any]],
 
     return {"window": [start.isoformat(), end.isoformat()], "landings_checked": landed is not None,
             "by_evidence": {k: shaped(c) for k, c in sorted(by_kind.items(), key=lambda kv: -kv[1]["resolved"])},
-            "total": shaped(total), "rereported_examples": examples}
+            "total": shaped(total),
+            "rereported": sorted(rereported, key=lambda x: (x["evidence"], x["repo"], x["path"], x["pack_id"]))}
 
 
 # ── run ──────────────────────────────────────────────────────────────────────

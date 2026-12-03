@@ -238,9 +238,11 @@ def test_fixes_that_stuck_and_came_back_by_evidence_kind(world: World) -> None:
     world.status(world.pid("Token logged in plain text"), "resolved", "Already fixed on dev", day(0.4))
     world.scan(1, [(CODE, "Retry loop never gives up on timeouts", 41)], unreviewed={"x": ["b.py"]})
     world.scan(2, [])
-    by = world.replay()["fixes_stuck"]["by_evidence"]
+    fs = world.replay()["fixes_stuck"]
+    by = fs["by_evidence"]
     assert (by["repro"]["stuck"], by["repro"]["observed"]) == (1, 1)
     assert (by["waiver"]["rereported"], by["waiver"]["stuck_rate"]) == (1, 0.0)
+    assert [(r["evidence"], r["title"]) for r in fs["rereported"]] == [("waiver", "Retry loop never gives up")]
     assert (by["manual"]["stuck"], by["manual"]["observed"]) == (1, 1)  # run 2 reviewed b.py and was silent
 
 
