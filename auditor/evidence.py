@@ -610,8 +610,10 @@ def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as fh:
         report = Path(fh.name)
     try:
+        # Absolute paths: a file name from the repo ("--outputFile=...") is never read as an option.
+        targets = [str((root / f).resolve()) for f in files]
         res = _run([str(root / "node_modules" / ".bin" / "vitest"), "run", "--reporter=json",
-                    f"--outputFile={report}", *files], root, timeout_s, tool="vitest")
+                    f"--outputFile={report}", *targets], root, timeout_s, tool="vitest")
         try:
             data = json.loads(report.read_text() or "{}")
         except (OSError, ValueError):

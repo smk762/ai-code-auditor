@@ -73,3 +73,24 @@ def test_node_repro_skips_a_test_outside_its_project_with_a_note(tmp_path: Path,
                               cache_dir=tmp_path / "nc")
     assert seen and all(f == ["src/ok.test.ts"] for f in seen)
     assert any("escape.test.ts" in n and "outside" in n for n in res.notes), res.notes
+
+
+def test_a_repo_file_name_is_never_a_vitest_option(tmp_path: Path, monkeypatch) -> None:
+    from auditor import validate_node
+    from auditor.validator import ValidationResult
+
+    argv: list[list[str]] = []
+
+    def fake_run(cmd, cwd, timeout_s, tool="", **_k):
+        argv.append(cmd)
+        return ValidationResult(passed=True, tool=tool, duration_ms=0, errors=[], raw_output="")
+
+    monkeypatch.setattr(validate_node, "_run", fake_run)
+    names = ["--outputFile=/tmp/owned.json", "-c=evil.config.ts", "src/ok.test.ts"]
+    evidence._vitest(tmp_path, names, 10)
+    own = argv[0][:4]  # vitest, run, --reporter=json, --outputFile=<report>
+    files = argv[0][4:]
+    assert [a for a in own if a.startswith("--outputFile=")] and len(files) == len(names)
+    assert all(not f.startswith("-") and Path(f).is_absolute() for f in files)
+    assert all(Path(f).is_relative_to(tmp_path.resolve()) for f in files)
+    assert sum(a.startswith("--outputFile=") for a in argv[0]) == 1
