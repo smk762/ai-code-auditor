@@ -1,3 +1,9 @@
+"""The scan's model calls: one review per code unit, parsed into findings.
+
+The prompt is ``AUDIT_INSTRUCTIONS_V2`` unless ``AI_AUDIT_LLM_PROMPT`` names another; ``repo_review`` in
+``config/prompts.yaml`` is not what the scan sends. A candidate prompt replaces the default only through the
+prompt gate (``auditor/prompt_gate.py``), and the switch is a human commit.
+"""
 from __future__ import annotations
 
 import contextlib

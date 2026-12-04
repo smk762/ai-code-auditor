@@ -33,7 +33,8 @@ issue (blind to the arms' prompts, as the judge is), units where exactly one arm
 matched again, and an arm retains an issue matched in either run. Writes ``retention_sample.json``,
 ``raw_retention.jsonl``, ``matches_retention.jsonl`` and ``retention.jsonl``, and the gate decides with them
 (``prompt_gate.decide``). Packs are read from ``--packs-dir`` (default: ``AI_AUDIT_OUTPUT_DIR`` or
-``reports``), mirrors with ``git show`` only. ``--n 0`` runs the retention set alone.
+``reports``), mirrors with ``git show`` only. ``--n 0`` runs the retention set alone. In a git worktree
+``reports/`` holds no packs (it is gitignored), so point ``--packs-dir`` at the main checkout's.
 
     python scripts/model_eval.py --n 0 --arms haiku-v2,haiku-v3 --compare haiku-v2:haiku-v3 \
         --retention 60 --dry-run

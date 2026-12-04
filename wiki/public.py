@@ -1,5 +1,8 @@
 """Public export of the wiki: a gated, self-contained bundle for dragonhound.dev (#8, section 3).
 
+dragonhound.dev is the only public copy of the docs: GitHub wikis were rejected so that there is
+only one copy, and it has passed the gate.
+
 ``export()`` turns the internal wiki (``reports/wiki/``) into a bundle that a site build can
 consume without reaching the auditor:
 

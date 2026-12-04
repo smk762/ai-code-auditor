@@ -1,5 +1,5 @@
 prompts:
-  # Used by LLMClient.analyze_code().
+  # Not what the scan sends: its prompt is AUDIT_INSTRUCTIONS_V2 in auditor/llm_client.py.
   # Placeholders: {ecosystem_overview}, {repo_briefing}, {file_context},
   #               {file_path}, {symbol}, {code}
   repo_review: |

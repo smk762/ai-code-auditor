@@ -27,6 +27,8 @@ The generated agent-packs block (ours, the same in every repo) is left out. Each
 ``no_check``     nothing named, marked or matched
 ===============  ============================================================================================
 
+``matched`` was wrong about a third of the time when hand-checked.
+
 Any rule citing a check that isn't on ``dev`` (a row with one good test and one renamed one is still
 ``enforced``) is counted in ``cites_missing`` and lists it in ``missing``.
 

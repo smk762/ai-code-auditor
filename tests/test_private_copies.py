@@ -1,0 +1,75 @@
+"""The opsec deny-list and the eval gold set never get committed, under any name (INVARIANTS.md).
+
+They live under ``~/.config/ai-code-auditor/`` and quote real findings and private names. This reads the copies on
+the machine running it, like ``test_profile::test_the_checked_in_tree_names_no_profile_repo``: where they don't
+exist (CI) there is nothing to leak and the test has nothing to compare.
+"""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PRIVATE = Path.home() / ".config" / "ai-code-auditor"
+MIN_LINE = 24       # shorter lines (braces, common words) say nothing about where a file came from
+SHARED_TO_FAIL = 3  # a tracked file holding this many private lines is a copy, or a quote of one
+
+
+def _private_lines() -> dict[str, str]:
+    """Each distinctive line of a private file -> the file it came from."""
+    lines: dict[str, str] = {}
+    if not PRIVATE.is_dir():
+        return lines
+    for f in sorted(PRIVATE.rglob("*")):
+        if not f.is_file() or f.suffix not in {".txt", ".json", ".jsonl", ".yaml", ".yml"} or "agents" in f.parts:
+            continue
+        if f.stat().st_size > 20_000_000:
+            continue
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if len(line) >= MIN_LINE and not line.startswith("#"):
+                lines.setdefault(line, str(f.relative_to(PRIVATE)))
+    return lines
+
+
+def _short_lists() -> dict[str, set[str]]:
+    """Plain-text private lists whose lines are too short for ``_private_lines`` (the opsec deny-list)."""
+    out = {}
+    for f in sorted(PRIVATE.glob("*.txt")) if PRIVATE.is_dir() else []:
+        terms = {ln.strip() for ln in f.read_text(encoding="utf-8", errors="replace").splitlines()
+                 if ln.strip() and not ln.strip().startswith("#")}
+        if len(terms) >= 2:
+            out[f.name] = terms
+    return out
+
+
+def _tracked() -> list[Path]:
+    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT,
+                         capture_output=True, check=True).stdout
+    return [ROOT / p for p in out.decode().split("\0") if p]
+
+
+def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
+    private = _private_lines()
+    copies = {}
+    for f in _tracked():
+        if not f.is_file() or f.stat().st_size > 5_000_000:
+            continue
+        try:
+            text = f.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        shared = {private[ln.strip()] for ln in text.splitlines() if ln.strip() in private}
+        hits = sum(1 for ln in text.splitlines() if ln.strip() in private)
+        if hits >= SHARED_TO_FAIL:
+            copies[str(f.relative_to(ROOT))] = sorted(shared)
+    for f, terms in _short_lists().items():  # the deny-list: a few short terms, a copy holds them all
+        for t in _tracked():
+            if t.is_file() and t.stat().st_size < 5_000_000:
+                try:
+                    have = {ln.strip() for ln in t.read_text(encoding="utf-8").splitlines()}
+                except (UnicodeDecodeError, OSError):
+                    continue
+                if terms <= have:
+                    copies.setdefault(str(t.relative_to(ROOT)), []).append(f)
+    assert not copies, f"tracked files quoting ~/.config/ai-code-auditor (move them out of git): {copies}"
