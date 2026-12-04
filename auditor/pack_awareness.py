@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from auditor import untrusted
+from auditor import trailers, untrusted
 from auditor.config import load_ecosystem_config
 
 # Committed files must not carry a real LAN address: agents read the base URL from the env
@@ -84,6 +84,7 @@ sets, never a value). It is not kept in this repo's `.env`. In neither place? As
    `Agent: <tool>:<model>` unless your `Co-Authored-By:` line already names you (Claude Code, Cursor).
    `GET {base}/audit/pr-summary?packs=<id>,<id>&evidence=<kind>&agent=<tool>:<model>` returns the exact trailer block and
    the table for the PR's "Audit packs" section. A revert then maps to exactly those packs.
+6. **PR:** {trailers.PR_STEP}
 
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
 `POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|too_big|unclear|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.

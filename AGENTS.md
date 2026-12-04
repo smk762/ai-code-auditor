@@ -157,6 +157,15 @@ never earns autonomy.
 Paste `markdown` into the PR's "Audit packs" section. Don't hide it in an HTML comment: reviewers
 read it.
 
+### Push and open the PR
+
+Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "Audit packs" section. Open it as a draft when the change touches auth, secrets, migrations or data deletion.
+
+```bash
+git push -u origin HEAD
+gh pr create --base dev --fill --body-file pr-body.md   # add --draft for auth, secrets, migrations, data deletion
+```
+
 ### Class packs (guard tasks)
 
 A `class_guard` pack (`pack-class-<class>`) is one task that eliminates a whole class of finding
