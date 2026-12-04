@@ -331,6 +331,28 @@ def test_local_hash_rows_are_never_matched(pg_env) -> None:
 
 
 @pg
+def test_the_334_queue_pairs_a_resolved_pack_with_a_later_one_the_matcher_misses(pg_env) -> None:
+    from auditor import recurrence_labels as rl
+
+    engine, out, _profile, _ = pg_env
+    _pack(out, "old", title="Unbounded buffer in the bridge", path="old/stt.py", detected="2026-10-01T00:00:00+00:00")
+    _pack(out, "during", title="Unbounded buffer again", path="x/y.py", status="open",
+          detected="2026-10-01T12:00:00+00:00")  # before the resolution (10-02): a duplicate, not a return
+    _pack(out, "moved", title="Audio buffer is unbounded", path="new/stt.py", status="open",
+          detected="2026-11-15T00:00:00+00:00")
+    _pack(out, "old2", title="SQL injection in the report query", path="db.py", detected="2026-10-01T00:00:00+00:00")
+    _pack(out, "reworded", title="SQL injection in report query builder", path="db.py", status="open",
+          detected="2026-11-15T00:00:00+00:00")  # same file, reworded: the matcher's case, never queued
+    rebuild_index(out)
+    fe.backfill(out, engine=engine, embedder=FAKE)
+    q = rl.build_queue(out, engine=engine, embedder=FAKE, sample=10, write=False)
+    assert [it["pair_id"] for it in q["items"]] == ["old>moved"]
+    assert q["items"][0]["same_file"] is False and set(q["sampled"]) == {"old", "old2"}
+    with pytest.raises(ValueError, match="no meaning"):
+        rl.build_queue(out, engine=engine, embedder=fe.Embedder("local-hash", "local-hash", fe.DIM))
+
+
+@pg
 def test_the_table_is_a_hypertable_where_timescaledb_is_loaded(pg_env) -> None:
     engine, *_ = pg_env
     with engine.connect() as conn:

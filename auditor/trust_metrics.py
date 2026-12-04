@@ -1146,9 +1146,14 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
           mirrors_path: str | Path | None = None, now: datetime | None = None,
           outcome_items: list[dict[str, Any]] | None = None,
           fidelity_items: list[dict[str, Any]] | None = None,
-          packs_out: list[PackView] | None = None) -> dict[str, Any]:
+          packs_out: list[PackView] | None = None,
+          packs_hook: Callable[[list[PackView]], list[PackView]] | None = None) -> dict[str, Any]:
+    """The trust report. *packs_hook* rewrites the loaded packs first: a what-if (``recurrence_labels.what_if``,
+    #334) builds the report as if some links existed, and never writes it."""
     out = Path(output_dir)
     packs = load_packs(out)
+    if packs_hook is not None:
+        packs = packs_hook(packs)
     if packs_out is not None:  # the work page's trend reads the same load (auditor/work.py)
         packs_out.extend(packs)
     if session is None:
