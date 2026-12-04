@@ -74,6 +74,9 @@ class SessionState:
     draft_pr_by_finding: dict[tuple[str, str], str] = field(default_factory=dict)
     decisions: list[DecisionNeeded] = field(default_factory=list)
     scanner_counts: dict[str, int] = field(default_factory=dict)
+    # "repo: error" for each scanner run that failed or lacked a tool, so a night with no
+    # scanner hits because nothing ran doesn't read as a clean one.
+    scanner_errors: list[str] = field(default_factory=list)
     repos: list[str] = field(default_factory=list)
     confirmed: int = 0
     dismissed: int = 0
@@ -178,6 +181,8 @@ def run_rest_session(
         scan = run_scanners(repo_path, scan_out)
         for k, v in scan.counts.items():
             state.scanner_counts[k] = state.scanner_counts.get(k, 0) + v
+        if scan.error:
+            state.scanner_errors.append(f"{repo.name}: {scan.error}")
         kept = filter_by_dispositions(scan.findings, dispositions)
         kept, skipped_open = filter_findings_against_awareness(kept, awareness)
         state.dismissed += max(0, len(scan.findings) - len(kept))
@@ -352,6 +357,7 @@ def run_rest_session(
             "failed": sum(1 for r in state.tasks_done if r.status == "FAILED"),
             "escalated": sum(1 for r in state.tasks_done if r.status == "ESCALATE"),
             "autonomy_held": state.autonomy_held,
+            "scanner_errors": list(state.scanner_errors),
         },
         cost_usd_est=state.cost_usd_est,
         next_rest_window=next_window_start_label(rest),
