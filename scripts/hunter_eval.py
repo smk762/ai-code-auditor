@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Paired eval of the conductor's hunter workers (#210): single-shot vs the read-only tool loop.
+
+For each chosen repo, the ``security`` and ``bughunt`` tasks are built as the conductor builds them
+(``conductor.missions``; security with the repo's last scanner hits, or none), and each runs twice on the same
+model and effort: ``single`` (today's one ``completion()`` call) and ``loop`` (``conductor.hunter_loop``). Both
+arms spend in the ``hunter_loop`` ledger lane, noted ``hunter_eval:<run>:<arm>:<task>``. Every finding of both arms
+on a task is then judged together, anonymised and shuffled, by ``scripts/model_eval.py``'s blind Opus judge
+(its ``call``, so the ``eval`` lane, noted ``hunter_eval:<run> judge``), shown the code each finding cites at the
+loop's pinned ``origin/dev`` commit.
+
+    python scripts/hunter_eval.py --dry-run                 # the price; calls nothing
+    python scripts/hunter_eval.py --repos a,b,c,d,e --yes   # run it
+
+``--dry-run`` prints the price and stops. A run needs ``--yes``, and stops starting tasks once this run has spent
+``--max-usd``. Outputs (they quote findings and paths from scanned repos) go to the gitignored
+``reports/hunter_eval/<timestamp>/``: ``tasks.json``, ``raw.jsonl``, ``handoffs/<arm>/<task>.json`` (the loop's
+transcripts), ``judgements.jsonl``, ``summary.json``. Only counts and rates are printed. Results are a report
+(``auditor/hunter_eval_stats.py``): nothing that resolves, closes or measures packs reads them.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import sqlite3
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from auditor import hunter_eval_stats as stats  # noqa: E402
+from conductor.hunter_loop import LANE, LoopBudget  # noqa: E402
+from conductor.hunter_tools import RepoReader, ToolError  # noqa: E402
+from conductor.missions import WorkerTask, bughunt_task, security_task  # noqa: E402
+
+NOTE = "hunter_eval"
+EXCERPT_LINES = 30  # lines either side of a cited line shown to the judge
+MAX_JUDGED_PER_ARM = 10
+
+
+def eligible_repos() -> list[tuple[str, Path]]:
+    """(name, mirror) for every enabled repo whose mirror resolves ``origin/dev``."""
+    from auditor.config import load_ecosystem_config
+    from auditor.repo_resolver import resolve_repo_path
+
+    out = []
+    for repo in load_ecosystem_config().repos:
+        if not repo.enabled:
+            continue
+        try:
+            path = resolve_repo_path(repo)
+            RepoReader(path)
+        except (ToolError, OSError, ValueError) as exc:
+            print(f"skip {repo.name}: {exc}", file=sys.stderr)
+            continue
+        out.append((repo.name, path))
+    return out
+
+
+def scanner_hits(repo: str, security_out: Path) -> list[Any]:
+    """The repo's last scanner findings (the conductor's ``security-out``), dispositions applied."""
+    from conductor.scanners import filter_by_dispositions, load_dispositions, sarif_to_findings
+
+    found: list[Any] = []
+    for src in ("semgrep", "gitleaks", "osv"):
+        p = security_out / repo / f"{src}.sarif"
+        if p.is_file():
+            found += sarif_to_findings(p, source=src, repo=repo)
+    return filter_by_dispositions(found, load_dispositions())
+
+
+def build_tasks(repos: list[tuple[str, Path]], security_out: Path) -> list[WorkerTask]:
+    tasks = []
+    for name, path in repos:
+        tasks.append(security_task(repo=name, repo_path=path, scanner_findings=scanner_hits(name, security_out)))
+        tasks.append(bughunt_task(repo=name, repo_path=path))
+    return tasks
+
+
+def ledger_measures(db: Path) -> tuple[dict[str, float] | None, list[float], list[float]]:
+    """(single-shot mean tokens, earlier loop task costs, earlier judge call costs) from the ledger, read-only."""
+    if not db.is_file():
+        return None, [], []
+    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+    try:
+        n, i, o = con.execute("SELECT COUNT(*), AVG(input_tokens), AVG(output_tokens) FROM spend "
+                              "WHERE lane = 'conductor' AND substr(note, 1, 8) = 'bughunt:'").fetchone()
+        single = {"n": n, "input_tokens": i, "output_tokens": o} if n else None
+        loop = [r[0] for r in con.execute(
+            "SELECT SUM(cost_usd) FROM spend WHERE lane = ? AND substr(note, 1, ?) = ? AND note LIKE '%:loop:%' "
+            "GROUP BY note", (LANE, len(NOTE) + 1, f"{NOTE}:"))]
+        judge = [r[0] for r in con.execute(
+            "SELECT cost_usd FROM spend WHERE lane = 'eval' AND substr(note, 1, ?) = ? AND note LIKE '% judge'",
+            (len(NOTE) + 1, f"{NOTE}:"))]
+    except sqlite3.Error as exc:
+        print(f"ledger unreadable ({exc}): pricing from assumptions", file=sys.stderr)
+        return None, [], []
+    finally:
+        con.close()
+    return single, loop, judge
+
+
+def cited_code(reader: RepoReader, findings: list[dict[str, Any]]) -> str:
+    """The code each finding cites, at the reader's pinned commit, for the judge (one excerpt per place)."""
+    seen: set[tuple[str, int]] = set()
+    parts: list[str] = []
+    for f in findings:
+        path = str(f.get("file") or "").strip()
+        try:
+            line = int(f.get("line") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        lo = max(1, line - EXCERPT_LINES) if line else 1
+        key = (path, lo)
+        if not path or key in seen:
+            continue
+        seen.add(key)
+        try:
+            out = reader.read_file(path, lo, (line + EXCERPT_LINES) if line else 2 * EXCERPT_LINES)
+            parts.append(f"--- {path} ---\n{out.text}")
+        except ToolError as exc:
+            parts.append(f"--- {path} ---\n(cited file not readable at the dev branch commit: {exc})")
+    return "\n\n".join(parts) or "(no finding cites a file)"
+
+
+def judge_task(client: Any, task: WorkerTask, by_arm: dict[str, list[dict[str, Any]]], seed: int) -> dict[str, Any]:
+    import model_eval
+
+    labelled: list[dict[str, Any]] = []
+    owners: list[tuple[str, int]] = []
+    for arm in stats.ARMS:
+        for i, f in enumerate((by_arm.get(arm) or [])[:MAX_JUDGED_PER_ARM]):
+            if not isinstance(f, dict):
+                f = {"title": str(f)}
+            desc = "\n".join(f"{k}: {f.get(k)}" for k in ("file", "symbol", "category", "call_path",
+                                                          "missing_evidence", "description") if f.get(k))
+            labelled.append({"severity": f.get("severity", "?"), "line": f.get("line", 0),
+                             "title": f.get("title", ""), "description": desc, "_f": f})
+            owners.append((arm, i))
+    if not labelled:
+        return {"labels": {}, "judgement": {"findings": [], "missed_issues": []}, "cost": 0.0, "skipped": True}
+    order = list(range(len(labelled)))
+    random.Random(f"{seed}:{task.id}").shuffle(order)
+    shown, labels = [], {}
+    for n, k in enumerate(order):
+        lid = f"F{n + 1}"
+        shown.append({**labelled[k], "id": lid})
+        labels[lid] = list(owners[k])
+    reader = RepoReader(task.repo_path)
+    context = (f"Repository {task.repo}, a {task.mission} review of its dev branch (commit {reader.sha[:12]}). "
+               "The reviewers reported findings citing the files and lines below; this is the code at each cited "
+               "place. A finding citing a file that does not exist, or code that does not do what it says, is a "
+               "false positive.\n\n" + cited_code(reader, [s["_f"] for s in shown]))
+    r = model_eval.call(client, model_eval.JUDGE, model_eval.judge_prompt(context, shown), max_tokens=16000,
+                        schema=model_eval.JUDGE_SCHEMA)
+    try:
+        judgement = json.loads(r.get("text", ""))
+    except (json.JSONDecodeError, TypeError):
+        judgement = None
+    return {"labels": labels, "judgement": judgement, "cost": r.get("cost", 0.0), "error": r.get("error", ""),
+            "sha": reader.sha}
+
+
+def run_spent(db: Path, since: float, run: str) -> float:
+    """USD this run has recorded so far (both arms and the judge)."""
+    from auditor.spend_ledger import spent_matching
+
+    return spent_matching(note_prefix=f"{NOTE}:{run}", since=since, path=db) or 0.0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--repos", default="", help="comma-separated repo names (default: --n-repos picked by --seed)")
+    ap.add_argument("--n-repos", type=int, default=5)
+    ap.add_argument("--seed", type=int, default=210)
+    ap.add_argument("--model", default="claude-sonnet-5-5", help="both arms' model")
+    ap.add_argument("--effort", default="medium", help="both arms' effort")
+    ap.add_argument("--max-turns", type=int, default=LoopBudget().max_turns)
+    ap.add_argument("--max-tool-bytes", type=int, default=LoopBudget().max_tool_bytes)
+    ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--max-usd", type=float, default=8.0, help="stop starting tasks once this run has spent this")
+    ap.add_argument("--security-out", default=str(ROOT / "reports" / "security-out"))
+    ap.add_argument("--ledger", default=os.getenv("AI_AUDIT_SPEND_DB", str(ROOT / "index" / "llm_spend.db")))
+    ap.add_argument("--out", default="")
+    ap.add_argument("--dry-run", action="store_true", help="print the price and stop")
+    ap.add_argument("--yes", action="store_true", help="spend: run both arms and the judge")
+    args = ap.parse_args(argv)
+
+    import model_eval
+
+    pool = eligible_repos()
+    if args.repos:
+        want = [x.strip() for x in args.repos.split(",") if x.strip()]
+        by_name = dict(pool)
+        missing = [w for w in want if w not in by_name]
+        if missing:
+            print(f"not eligible (disabled, or no origin/dev mirror): {', '.join(missing)}", file=sys.stderr)
+            return 2
+        repos = [(w, by_name[w]) for w in want]
+    else:
+        repos = sorted(random.Random(args.seed).sample(pool, min(args.n_repos, len(pool))))
+    tasks = build_tasks(repos, Path(args.security_out))
+    if not tasks:
+        print("no tasks: no eligible repo", file=sys.stderr)
+        return 1
+    db = Path(args.ledger)
+    single, loop_m, judge_m = ledger_measures(db)
+    price = stats.estimate(n_tasks=len(tasks), model=args.model, judge_model=model_eval.JUDGE.model,
+                           max_turns=args.max_turns, max_tool_bytes=args.max_tool_bytes,
+                           single_measured=single, loop_measured=loop_m, judge_measured=judge_m)
+    missions = sorted({t.mission for t in tasks})
+    print(f"{len(tasks)} tasks ({len(repos)} repos x {', '.join(missions)}), both arms on {args.model} @ "
+          f"{args.effort}; loop budget {args.max_turns} turns / {args.max_tool_bytes} bytes; judge "
+          f"{model_eval.JUDGE.model} @ {model_eval.JUDGE.effort}")
+    for k in ("single", "loop", "judge"):
+        print(f"  {k:6s} ${price['per_task'][k]:.4f}/task  ({price['sources'][k]})")
+    print(f"expected total ${price['expected_total']:.2f}; pessimistic ${price['pessimistic_total']:.2f} "
+          f"(loop at ${price['loop_pessimistic_per_task']:.2f}/task); caps: lane {LANE} and eval, and this run's "
+          f"--max-usd ${args.max_usd:.2f}")
+    per_mission = {m: sum(t.mission == m for t in tasks) for m in missions}
+    print(f"paired tasks per mission {per_mission}: below {stats.MIN_TASKS} each the verdict is 'insufficient'")
+    if args.dry_run:
+        return 0
+    if not args.yes:
+        print("not run: pass --yes to spend (or --dry-run for the price)", file=sys.stderr)
+        return 2
+    return run(args, tasks, db)
+
+
+def run(args: argparse.Namespace, tasks: list[WorkerTask], db: Path) -> int:
+    import anthropic
+    import model_eval
+
+    from conductor.workers import run_worker, write_worker_handoff
+
+    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    out = Path(args.out) if args.out else ROOT / "reports" / "hunter_eval" / run_id
+    out.mkdir(parents=True, exist_ok=True)
+    os.environ["AI_AUDIT_SPEND_DB"] = str(db)
+    model_eval.RUN_NOTE = f"{NOTE}:{run_id}"
+    (out / "tasks.json").write_text(json.dumps([{"id": t.id, "repo": t.repo, "mission": t.mission,
+                                                 "prompt": t.prompt} for t in tasks], indent=1))
+    since = time.time()
+    client = anthropic.Anthropic()
+    budget = LoopBudget(max_turns=args.max_turns, max_tool_bytes=args.max_tool_bytes)
+    model = f"anthropic/{args.model}" if "/" not in args.model else args.model
+
+    def one(job: tuple[WorkerTask, str]) -> dict[str, Any]:
+        task, arm = job
+        note = f"{NOTE}:{run_id}:{arm}:{task.id}"
+        if run_spent(db, since, run_id) >= args.max_usd:
+            return {"task_id": task.id, "repo": task.repo, "mission": task.mission, "arm": arm,
+                    "status": "SKIPPED", "findings": [], "summary": f"run reached --max-usd {args.max_usd}"}
+        if arm == "loop":
+            from conductor import hunter_loop
+
+            res = hunter_loop.run_tool_loop(task, model=model, client=client, budget=budget, effort=args.effort,
+                                            note=note)
+        else:
+            res = run_worker(task, model=model, effort=args.effort, lane=LANE, note=note, tool_loop=False)
+        write_worker_handoff(task, res, out / "handoffs" / arm)
+        tr = res.trace or {}
+        return {"task_id": task.id, "repo": task.repo, "mission": task.mission, "arm": arm, "status": res.status,
+                "summary": res.summary, "findings": res.findings,
+                "trace": {k: tr.get(k) for k in ("turns_used", "tool_calls", "tool_bytes", "budget_hit", "sha")}}
+
+    jobs = [(t, arm) for t in tasks for arm in stats.ARMS]
+    with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
+        rows = [r for r in ex.map(one, jobs) if r["status"] != "SKIPPED"]
+    # each arm's cost from the ledger rows it wrote (single-shot calls return no usage of their own)
+    from auditor.spend_ledger import get_ledger
+
+    cost_by_note: dict[str, float] = {}
+    for _ts, _lane, _model, note, *_rest, usd in get_ledger().rows_since(since):
+        cost_by_note[note] = cost_by_note.get(note, 0.0) + float(usd)
+    for r in rows:
+        r["cost_usd"] = round(cost_by_note.get(f"{NOTE}:{run_id}:{r['arm']}:{r['task_id']}", 0.0), 6)
+    with (out / "raw.jsonl").open("w") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, default=str) + "\n")
+
+    by_task: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for r in rows:
+        by_task.setdefault(r["task_id"], {})[r["arm"]] = list(r.get("findings") or [])
+    task_of = {t.id: t for t in tasks}
+    judgements: dict[str, dict[str, Any]] = {}
+
+    def judge(tid: str) -> None:
+        if run_spent(db, since, run_id) >= args.max_usd:
+            judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
+            return
+        judgements[tid] = judge_task(client, task_of[tid], by_task[tid], args.seed)
+
+    with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
+        list(ex.map(judge, list(by_task)))
+    with (out / "judgements.jsonl").open("w") as fh:
+        for tid, j in judgements.items():
+            fh.write(json.dumps({"task_id": tid, **j}, default=str) + "\n")
+    summary = stats.summarize(rows, judgements)
+    spent = run_spent(db, since, run_id)
+    summary["run"] = {"id": run_id, "model": args.model, "effort": args.effort, "tasks": len(tasks),
+                      "spent_usd": round(spent, 4),
+                      "judge_usd": round(sum(float(j.get("cost") or 0.0) for j in judgements.values()), 4),
+                      "judge_errors": sum(1 for j in judgements.values() if j.get("error") or j.get("judgement") is None
+                                          and not j.get("skipped"))}
+    (out / "summary.json").write_text(json.dumps(summary, indent=1))
+    print(json.dumps(summary, indent=1))
+    print(f"outputs: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

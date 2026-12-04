@@ -7,14 +7,29 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
 from typing import Callable
 
+from conductor import hunter_loop
 from conductor.llm import completion, load_conductor_models
 from conductor.missions import WorkerResult, WorkerTask, parse_worker_json, system_for
 
 logger = logging.getLogger(__name__)
 
 
-def run_worker(task: WorkerTask, *, dry_run: bool = False) -> WorkerResult:
-    """Run a single Opus worker for a task. Conductor must not do this work itself."""
+def run_worker(
+    task: WorkerTask,
+    *,
+    dry_run: bool = False,
+    model: str | None = None,
+    effort: str | None = None,
+    lane: str = "conductor",
+    note: str = "",
+    tool_loop: bool | None = None,
+) -> WorkerResult:
+    """Run a single Opus worker for a task. Conductor must not do this work itself.
+
+    A ``security`` or ``bughunt`` task runs the read-only tool loop (#210, :mod:`conductor.hunter_loop`) when
+    its mission's flag is on (``tool_loop=None`` reads the config; the hunter eval forces each arm), in the
+    loop's own ledger lane. Every other task, and those by default, is one ``completion()`` call.
+    *model*, *effort*, *lane* and *note* override the configured worker and its ledger row (the eval's arms)."""
     if dry_run:
         return WorkerResult(
             task_id=task.id,
@@ -26,7 +41,11 @@ def run_worker(task: WorkerTask, *, dry_run: bool = False) -> WorkerResult:
         # Config, mission and prompt setup sit inside the try so a bad model config
         # or unknown mission is recorded as FAILED for this task, not raised.
         models = load_conductor_models()
-        model = models.pr_review if task.mission in ("pr_review",) else models.workers
+        model = model or (models.pr_review if task.mission in ("pr_review",) else models.workers)
+        if tool_loop is None:
+            tool_loop = hunter_loop.loop_enabled(task.mission)
+        if tool_loop and task.mission in hunter_loop.LOOP_MISSIONS:
+            return hunter_loop.run_tool_loop(task, model=model, effort=effort, note=note)
         messages = [
             {"role": "system", "content": system_for(task.mission)},
             {
@@ -38,7 +57,8 @@ def run_worker(task: WorkerTask, *, dry_run: bool = False) -> WorkerResult:
             },
         ]
         # Claude 5.x thinking counts toward max_tokens; 4096 can truncate the JSON reply.
-        raw = completion(messages, model=model, max_tokens=16000, note=f"{task.mission}:{task.id}")
+        raw = completion(messages, model=model, max_tokens=16000, effort=effort, lane=lane,
+                         note=note or f"{task.mission}:{task.id}")
         return parse_worker_json(raw, task.id)
     except Exception as exc:
         logger.exception("worker %s failed", task.id)
@@ -98,12 +118,13 @@ def _result_of(fut: Future[WorkerResult], task: WorkerTask) -> WorkerResult:
 
 
 def write_worker_handoff(task: WorkerTask, result: WorkerResult, out_dir: Path) -> Path:
+    """The task's hand-off JSON; a tool-loop result's transcript (#210) goes beside the result, not in it."""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{task.id}.json"
     import json
 
-    path.write_text(
-        json.dumps({"task": {"id": task.id, "mission": task.mission, "title": task.title}, "result": result.to_dict()}, indent=2),
-        encoding="utf-8",
-    )
+    payload: dict = {"task": {"id": task.id, "mission": task.mission, "title": task.title}, "result": result.to_dict()}
+    if result.trace is not None:
+        payload["transcript"] = result.trace
+    path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     return path

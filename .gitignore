@@ -33,6 +33,7 @@ reports/conductor/
 reports/_validate_*/
 reports/security-out/
 reports/model_eval/
+reports/hunter_eval/
 reports/wiki_eval/
 reports/wiki/
 reports/wiki_public/

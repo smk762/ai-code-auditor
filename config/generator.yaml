@@ -7,6 +7,15 @@ conductor:
   model: anthropic/claude-opus-4-5
 workers:
   model: anthropic/claude-opus-4-5
+  # Read-only tool-use loop per hunter mission (#210, conductor/hunter_loop.py): off = one completion() call,
+  # the default until scripts/hunter_eval.py shows the loop holds precision at an agreed cost per real finding.
+  # AI_AUDIT_TOOL_LOOP_MISSIONS=security,bughunt overrides. Its spend goes to the hunter_loop ledger lane.
+  tool_loop:
+    security: false
+    bughunt: false
+  tool_loop_budget:
+    max_turns: 12          # tool turns; past it (or the bytes) the task ends PARTIAL with what it found
+    max_tool_bytes: 100000 # tool output handed to the model over the whole task
 pr_review:
   model: anthropic/claude-opus-4-5
   intensity_default: high

@@ -1,0 +1,154 @@
+"""The hunter eval (#210): a report only, insufficient below 30 paired tasks, priced before it spends."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from auditor import hunter_eval_stats as stats
+
+SRC = Path(__file__).resolve().parents[1]
+
+
+def _row(tid, mission, arm, findings, cost=0.1, **trace):
+    return {"task_id": tid, "mission": mission, "arm": arm, "status": "COMPLETED", "findings": findings,
+            "cost_usd": cost, "trace": trace}
+
+
+def _judged(labels, verdicts):
+    return {"labels": labels, "judgement": {"findings": [{"id": k, "verdict": v, "issue_key": key,
+                                                          "true_severity": "LOW"} for k, (v, key) in verdicts.items()],
+                                            "missed_issues": []}}
+
+
+def test_metrics_per_mission_and_arm_and_issues_only_the_loop_found():
+    f = {"file": "a.py", "line": 1, "title": "t"}
+    rows = [_row("t1", "bughunt", "single", [f, f], cost=0.01),
+            _row("t1", "bughunt", "loop", [f, f, f], cost=0.2, turns_used=5, tool_calls=7, budget_hit="turns")]
+    judgements = {"t1": _judged({"F1": ["single", 0], "F2": ["single", 1], "F3": ["loop", 0], "F4": ["loop", 1],
+                                 "F5": ["loop", 2]},
+                                {"F1": ("false_positive", "fp"), "F2": ("real", "k1"), "F3": ("real", "k1"),
+                                 "F4": ("real", "k2"), "F5": ("unclear", "k3")})}
+    s = stats.summarize(rows, judgements)
+    single, loop = s["arms"]["bughunt"]["single"], s["arms"]["bughunt"]["loop"]
+    assert (single["real"], single["false_positive"], single["precision"]) == (1, 1, 0.5)
+    assert (loop["real"], loop["false_positive"], loop["unclear"], loop["precision"]) == (2, 0, 1, 1.0)
+    assert loop["real_per_usd"] == 10.0 and loop["turns_per_task"] == 5 and loop["tool_calls_per_task"] == 7
+    assert loop["budget_hits"] == 1 and single["budget_hits"] == 0
+    comp = s["comparisons"]["bughunt"]
+    assert comp["loop_only_real"] == 1 and comp["single_only_real"] == 0
+
+
+def test_below_the_minimum_sample_is_insufficient_and_has_no_delta():
+    rows = [r for i in range(stats.MIN_TASKS - 1) for r in (_row(f"t{i}", "security", "single", []),
+                                                            _row(f"t{i}", "security", "loop", []))]
+    comp = stats.summarize(rows, {})["comparisons"]["security"]
+    assert comp["verdict"] == "insufficient" and "precision_delta" not in comp
+    rows += [_row("tz", "security", "single", []), _row("tz", "security", "loop", [])]
+    assert stats.summarize(rows, {})["comparisons"]["security"]["verdict"] == "measured"
+
+
+def test_an_unjudged_finding_counts_on_neither_side():
+    rows = [_row("t1", "bughunt", "loop", [{"title": "x"}])]
+    arm = stats.summarize(rows, {"t1": {"labels": {"F1": ["loop", 0]}, "judgement": None}})["arms"]["bughunt"]["loop"]
+    assert arm["unjudged"] == 1 and arm["precision"] is None
+
+
+def test_the_price_uses_the_ledgers_measured_single_shot_mean_and_says_what_it_assumes():
+    p = stats.estimate(n_tasks=10, model="claude-sonnet-5-5", judge_model="claude-opus-5-5", max_turns=12,
+                       max_tool_bytes=100_000, single_measured={"n": 103, "input_tokens": 379, "output_tokens": 656},
+                       loop_measured=[], judge_measured=[])
+    assert p["per_task"]["single"] == pytest.approx((379 * 2 + 656 * 10) / 1e6, abs=1e-4)
+    assert "measured" in p["sources"]["single"] and "assumed" in p["sources"]["loop"]
+    assert p["pessimistic_total"] > p["expected_total"] > 0
+    measured = stats.estimate(n_tasks=10, model="claude-sonnet-5-5", judge_model="claude-opus-5-5", max_turns=12,
+                              max_tool_bytes=100_000, single_measured=None, loop_measured=[0.5] * 5,
+                              judge_measured=[0.1] * 5)
+    assert measured["per_task"]["loop"] == 0.5 and "measured" in measured["sources"]["judge"]
+
+
+def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
+    root = SRC / "auditor"
+    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
+                "trust_metrics", "autonomy", "extraction", "structure_packs", "outcome_causes", "harness_changes",
+                "pack_classes", "repro_fidelity", "audit_api", "work", "mcp_server"):
+        src = (root / f"{mod}.py").read_text(encoding="utf-8")
+        for name in ("hunter_eval", "hunter-eval"):
+            assert name not in src, f"{mod}.py reads the hunter eval: its results are a report, never evidence"
+    cli = (SRC / "cli.py").read_text(encoding="utf-8")
+    assert "hunter_eval" not in cli and "hunter-eval" not in cli
+    for p in (SRC / "conductor").glob("*.py"):  # the conductor may name the script, never read its results
+        src = p.read_text(encoding="utf-8")
+        for name in ("hunter_eval_stats", "reports/hunter_eval", "import hunter_eval"):
+            assert name not in src, f"{p.name} reads the hunter eval"
+
+
+def test_dry_run_prints_the_price_and_calls_nothing(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(SRC / "scripts"))
+    import anthropic
+    import hunter_eval as he
+
+    from conductor import hunter_loop, workers
+
+    repos = []
+    for name in ("r1", "r2"):
+        d = tmp_path / name
+        d.mkdir()
+        repos.append((name, d))
+    monkeypatch.setattr(he, "eligible_repos", lambda: repos)
+    monkeypatch.setattr(he, "scanner_hits", lambda repo, out: [])
+    led = tmp_path / "spend.db"
+    con = sqlite3.connect(led)
+    con.execute("CREATE TABLE spend (ts REAL, lane TEXT, model TEXT, input_tokens INT, output_tokens INT, "
+                "cost_usd REAL, note TEXT)")
+    con.executemany("INSERT INTO spend VALUES (0, 'conductor', 'claude-opus-5-5', ?, ?, 0.01, ?)",
+                    [(300, 600, "bughunt:a"), (400, 700, "bughunt:b"), (9999, 9999, "invariants:c")])
+    con.commit()
+    con.close()
+
+    def no(*a, **k):
+        raise AssertionError("a dry run calls nothing")
+    monkeypatch.setattr(anthropic, "Anthropic", no)
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", no)
+    monkeypatch.setattr(workers, "run_worker", no)
+    monkeypatch.setattr(he, "run", no)
+    assert he.main(["--dry-run", "--ledger", str(led), "--out", str(tmp_path / "o")]) == 0
+    out = capsys.readouterr().out
+    assert "4 tasks (2 repos x bughunt, security)" in out and "expected total $" in out
+    assert "mean of 2 conductor bughunt calls (350 in / 650 out tokens)" in out
+    assert "insufficient" in out and not (tmp_path / "o").exists()
+    assert he.main(["--ledger", str(led)]) == 2, "spending needs --yes"
+
+
+def test_the_judge_sees_the_cited_code_and_anonymised_findings_never_the_arm(tmp_path, monkeypatch):
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+    import model_eval
+
+    from tests.test_hunter_loop import CALC, make_repo
+
+    repo = make_repo(tmp_path, {"calc.py": CALC})
+    from conductor.missions import bughunt_task
+
+    task = bughunt_task(repo="demo", repo_path=repo)
+    seen = {}
+
+    def fake_call(client, arm, content, max_tokens, schema=None):
+        seen["prompt"] = content
+        ids = re.findall(r"^\[(F\d+)\]", content, re.MULTILINE)
+        return {"text": json.dumps({"findings": [{"id": i, "verdict": "real", "issue_key": "k",
+                                                  "true_severity": "LOW"} for i in ids], "missed_issues": []}),
+                "cost": 0.05}
+
+    monkeypatch.setattr(model_eval, "call", fake_call)
+    j = he.judge_task(None, task, {"single": [{"file": "nope.py", "line": 3, "title": "a"}],
+                                   "loop": [{"file": "calc.py", "line": 5, "title": "b"}]}, seed=1)
+    assert sorted(map(tuple, j["labels"].values())) == [("loop", 0), ("single", 0)]
+    p = seen["prompt"]
+    assert "return age >= 18" in p and "nope.py" in p and "not readable" in p
+    assert "single" not in p.split("=== FINDINGS")[1] and "loop" not in p.split("=== FINDINGS")[1]
+    assert len(j["judgement"]["findings"]) == 2
