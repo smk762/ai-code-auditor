@@ -1400,6 +1400,9 @@ def _run_ask(
         enforce_role(token, "analyst", "cli:ask")
     index = EmbeddingIndex(cfg.embedding_index_path)
     search = SemanticSearch(index)
+    if not search.enabled:
+        print("note: code search is off: the embedder is local-hash (no meaning). Configure one in "
+              "config/embedder.yaml and rebuild the index to search code by meaning.", file=sys.stderr)
     graph = GraphBuilder(cfg.graph_db_path)
     try:
         engine = CopilotEngine(search=search, graph=graph)
