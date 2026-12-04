@@ -20,6 +20,8 @@ Without a profile nothing here changes anything: ``config_path`` returns ``confi
 Public exports and suite-only steps call ``refuse`` (wiki, topology, demo tape, the ecosystem run, the
 pack-awareness install, P0 labels); the suite-rules scanner finds no catalogue in a profile. Spend is tagged
 with the profile in the shared ledger and capped by ``budget_usd`` (``auditor/spend_ledger.py``).
+``validate_patch`` in a profile needs an audit API started in that profile (``api_base_url``): without one,
+the nightly revalidation has no API to call and records an error instead.
 
 This module must import nothing from ``auditor`` that loads the environment: ``env_loader`` calls it.
 """

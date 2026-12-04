@@ -18,7 +18,8 @@ Local files only: nothing here runs git. Installs are idempotent via marker comm
   this host's interpreter path, so the file must stay out of git: the install adds it to
   ``.git/info/exclude`` unless an ignore file already names it, and refuses the hook when it can't.
 
-CLI entry point: ``scripts/install_agent_pack_awareness.py`` (wrapped by the ``.sh`` script).
+CLI entry point: ``scripts/install_agent_pack_awareness.py`` (wrapped by the ``.sh`` script). Installed
+copies don't follow changes: re-run it after changing the API base or the flow text.
 """
 from __future__ import annotations
 

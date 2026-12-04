@@ -7,6 +7,9 @@ Designed for a single systemd --user unit: one switch for the whole audit ecosys
 Mount detection uses *exact mountpoints* (not findmnt -T, which matches parent fs on
 empty dirs). Stop only runs fusermount on fuse.sshfs mounts so we do not fight
 other mount types.
+
+Deprecated: scans and validation read the local mirrors under ``~/mirrors``
+(``config/repo_mirrors.yaml``), not SSHFS mounts.
 """
 from __future__ import annotations
 

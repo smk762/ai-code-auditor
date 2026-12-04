@@ -14,6 +14,8 @@ rest is a later, opt-in step.
 real findings): ``~/.config/ai-code-auditor/eval/finding_classes_*.jsonl``, or
 ``AI_AUDIT_EVAL_DIR``. Each line is ``{"id", "title", "desc", "label", "set": "dev"|"test"}``.
 Only the ``test`` set, labelled blind after the rules were written, counts toward the gate.
+On that set (2026-11-16) these title rules scored 87.5% precision at 32% coverage, and the three models
+agreeing (``auditor/pack_classes.py``) 95.3% at 86%, which is why only the models write classes onto packs.
 """
 from __future__ import annotations
 

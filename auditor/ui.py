@@ -4,6 +4,9 @@ Pages are static HTML under ``auditor/static/`` that link ``/audit/static/ui.css
 ``ui.js``. The server injects the nav at the ``<!--#nav-->`` marker so every page shares one
 header, and each page fetches its own JSON endpoint. Markdown is rendered here, in Python,
 so the internal UI and the public wiki export share one renderer (no client-side markdown).
+There is no build step. Pages carry no ``<style>`` or ``style=""``: a page's own rules sit at the end of
+``ui.css`` under ``:where(.page-<name>)`` on its ``<body>``, and ``:where`` adds no specificity, so they
+cascade as the page-local block they replaced did.
 """
 from __future__ import annotations
 

@@ -17,6 +17,10 @@ Two parts, split by cost:
   snapshots, from the first night this ran, not a reconstruction.
 
 Nothing here changes a pack, its status or a gate.
+
+The hand-off is ``GET /audit/work/handoff`` (MCP ``work_handoff``): the page copies one line that fetches
+the instructions from it, so a loop can call it without the page. Every agent hand-off takes this shape, a
+UI form plus an API route, and the findings page's copy buttons use the same route.
 """
 from __future__ import annotations
 

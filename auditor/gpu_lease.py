@@ -33,7 +33,8 @@ defaults to ``none`` here, not cortex's ``lease``.
   ``ARGUS_GPU_HOME_NODE`` keeps the configured endpoint.
 * **Footprint** comes from ``config/gpu_lease.yaml``: ``vram_mb`` is the whole footprint,
   ``model_mb`` the weights, which iris doesn't ask for again while the model is loaded.
-  ``gpu-tenant.yaml``'s kinds carry the same figures.
+  ``gpu-tenant.yaml``'s kinds carry the same figures. ``qwen2.5-coder:32b`` (about 22 GB) fits
+  neither of the suite's 8 GB Ollama nodes.
 
 Mirrors agent-composer's ``rag-chat/app/gpu_lease.py``, synchronous.
 """
