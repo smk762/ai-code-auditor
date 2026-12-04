@@ -378,6 +378,29 @@ def _build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--waive", action="append", default=[], metavar="UNIT::ISSUE=WHY",
                     help="accept losing this issue, with why (at least 20 characters); repeatable")
 
+    emb = sub.add_parser("embeddings", help="Finding-pack embeddings in the audit DB (pgvector, #335): set up, "
+                                            "backfill, and find similar past findings")
+    emb_sub = emb.add_subparsers(dest="emb_command", required=True)
+    emb_sub.add_parser("init", help="Create the vector extension and finding_embeddings table (idempotent; Postgres "
+                                    "with pgvector only, a hypertable where TimescaleDB is loaded)")
+    emb_sub.add_parser("status", help="Rows by embedder and status, and whether the table is a hypertable")
+    ebf = emb_sub.add_parser("backfill", help="Embed finding packs that have no row (local Ollama under a GPU "
+                                              "lease), refresh the status of the rest; resumable")
+    ebf.add_argument("--dry-run", action="store_true", help="Plan and price it, write nothing")
+    ebf.add_argument("--limit", type=int, default=0, help="Embed at most this many packs this run")
+    ebf.add_argument("--recheck", action="store_true", help="Re-read every pack's text; re-embed the changed ones")
+    esim = emb_sub.add_parser("similar", help="Earlier findings near a pack (or a text), filtered by repo, status "
+                                              "and time in one query. Candidates only: they change no status")
+    esim.add_argument("pack_id", nargs="?", default="", help="A pack id (uses its stored vector)")
+    esim.add_argument("--text", default="", help="Search by this text instead (embedded now)")
+    esim.add_argument("--repo", default="", help="Repo to search (default: the pack's; * for any)")
+    esim.add_argument("--status", default="resolved", help="Comma-separated statuses to search (default resolved)")
+    esim.add_argument("--before", default="", help="ISO time: detected before (default: the pack's detection time)")
+    esim.add_argument("--after", default="", help="ISO time: detected at or after")
+    esim.add_argument("--max-distance", type=float, default=None, help="Cosine distance cap (default 0.35)")
+    esim.add_argument("-k", type=int, default=10, help="Most matches to return")
+    esim.add_argument("--json", action="store_true")
+
     hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
                                                "and what it did")
     hc_sub = hc.add_subparsers(dest="hc_command", required=True)
@@ -1198,6 +1221,46 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         raise SystemExit(f"agent-token: {exc}") from exc
     for row in agent_tokens.listing():
         print("  ".join(f"{k}={v}" for k, v in row.items()))
+
+
+def _run_embeddings(args: argparse.Namespace) -> None:
+    from datetime import datetime
+
+    from auditor import finding_embeddings as fe
+    from auditor.db import engine
+
+    if args.emb_command == "init":
+        with engine.begin() as conn:
+            res = fe.ensure_schema(conn)
+        print(json.dumps(res))
+        sys.exit(0 if res.get("available") else 1)
+    if args.emb_command == "status":
+        print(json.dumps(fe.status(), indent=2))
+        return
+    if args.emb_command == "backfill":
+        res = fe.backfill(_output_dir_default(), limit=args.limit, recheck=args.recheck, dry_run=args.dry_run,
+                          log=print)
+        print(json.dumps(res, indent=2, default=str))
+        if args.dry_run and res.get("available"):
+            print(f"dry run: {res['to_embed']} packs to embed with {res['embedder']} (~{res['est_tokens']} tokens, "
+                  f"${res['est_cost_usd'] or 0:.2f}: a local model), {res['metadata_updates']} status refreshes")
+        sys.exit(0 if res.get("available") and not res.get("stopped") else 1)
+    if args.emb_command == "similar":
+        def when(s: str) -> datetime | None:
+            return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+
+        res = fe.similar(args.pack_id, query_text=args.text, repo=args.repo,
+                         statuses=[s.strip() for s in args.status.split(",") if s.strip()],
+                         before=when(args.before), after=when(args.after),
+                         max_distance=fe.DEFAULT_MAX_DISTANCE if args.max_distance is None else args.max_distance,
+                         k=args.k)
+        if args.json or not res.get("matches"):
+            print(json.dumps(res, indent=2, default=str))
+            return
+        for m in res["matches"]:
+            where = "same file" if m["same_file"] else m["file_path"] or "-"
+            print(f"{m['distance']:.3f}  {m['pack_id']:28} {m['status']:9} {m['detected_at'][:10]}  {m['title'][:70]}"
+                  f"  [{where}]")
 
 
 def _run_harness_change(args: argparse.Namespace) -> None:
@@ -2249,6 +2312,8 @@ def main() -> None:
         sys.exit(prompt_gate.main([args.eval_dir, *(x for w in args.waive for x in ("--waive", w))]))
     elif args.command == "harness-change":
         _run_harness_change(args)
+    elif args.command == "embeddings":
+        _run_embeddings(args)
     elif args.command == "agent-token":
         _run_agent_token(args)
     elif args.command == "pack-savings":
