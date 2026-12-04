@@ -127,6 +127,12 @@ class EmbeddingIndex:
             return {"provider": "local-hash", "model": "local-hash", "dim": self.dim}
         return {"provider": cfg.provider.lower(), "model": cfg.model, "dim": self.dim}
 
+    @property
+    def meaningful(self) -> bool:
+        """Whether the configured embedder's vectors carry meaning. ``local-hash`` vectors are sha256 bytes: they
+        keep the index's mechanics testable, but a ranking by them is noise."""
+        return self._embedder_identity()["provider"] != "local-hash"
+
     def _check_embedder(self) -> None:
         """Refuse an index another embedder built (indexes from before this record are trusted)."""
         if not self.embedder_path.exists():
