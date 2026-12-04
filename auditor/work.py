@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import untrusted
+from auditor import trailers, untrusted
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -290,6 +290,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         "seconds and resend.",
         f"6. Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
         "(the evidence kind validate_patch reported).",
+        f"7. {trailers.PR_STEP}",
     ]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
