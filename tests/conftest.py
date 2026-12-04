@@ -122,6 +122,10 @@ def _isolate_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
                 monkeypatch.delenv(name, raising=False)
     # the host's rest-window timezone override must not leak into tests
     monkeypatch.delenv("AI_AUDIT_REST_TZ", raising=False)
+    # bughunt runs the tool loop by default (config/generator.yaml), and the loop builds a real
+    # Anthropic client from the key auditor.env_loader reads out of .env: a test running a bughunt
+    # worker would make a paid call. Tests get single-shot unless they set this themselves.
+    monkeypatch.setenv("AI_AUDIT_TOOL_LOOP_MISSIONS", "")
     # nor the host's rag-chat API key (cli repair sends it as a Bearer token)
     monkeypatch.delenv("RAG_CHAT_API_KEY", raising=False)
     # nor the host's audit API token (it turns on auth for every mutating route)

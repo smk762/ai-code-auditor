@@ -82,6 +82,17 @@ def loop_enabled(mission: str, path: str | Path = "config/generator.yaml") -> bo
     return bool(flags.get(mission, False))
 
 
+def loop_model(path: str | Path = "config/generator.yaml") -> tuple[str | None, str | None]:
+    """(model, effort) the loop runs on in production: ``AI_AUDIT_TOOL_LOOP_MODEL`` /
+    ``AI_AUDIT_TOOL_LOOP_EFFORT``, else ``workers.tool_loop_model`` / ``tool_loop_effort``. The loop was
+    measured on its own model (scripts/hunter_eval.py), so it must not inherit the single-shot worker's,
+    which may be another model at another price. ``None`` falls back to the worker's."""
+    workers = (_generator_cfg(path).get("workers") or {})
+    model = os.getenv("AI_AUDIT_TOOL_LOOP_MODEL") or workers.get("tool_loop_model") or None
+    effort = os.getenv("AI_AUDIT_TOOL_LOOP_EFFORT") or workers.get("tool_loop_effort") or None
+    return model, effort
+
+
 def load_budget(path: str | Path = "config/generator.yaml") -> LoopBudget:
     raw = ((_generator_cfg(path).get("workers") or {}).get("tool_loop_budget") or {})
     d = LoopBudget()
