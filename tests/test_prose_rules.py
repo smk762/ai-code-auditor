@@ -133,6 +133,18 @@ def test_unenforced_and_judgment_are_what_the_text_says_and_a_partial_check_keep
     assert r["Don't blur local and cloud backends, this is judgment."]["status"] == pr.JUDGMENT
 
 
+def test_a_partial_row_keeps_its_gap_bold_or_plain() -> None:
+    """Table cells lose their bold before matching, so "**Partial**:" and "Partial:" both mark a gap (argus-mint#98)."""
+    doc = ("| Never | Enforced by |\n|---|---|\n"
+           "| A pin that drifts | **Partial**: `test_sync::test_unique_commit_is_kept` covers local pins only |\n"
+           "| A spoiler that leaks | Partial: `test_sync::test_unique_commit_is_kept`, the rest by review |\n"
+           "| A partial download kept | `test_sync::test_unique_commit_is_kept` |\n")
+    r = _by_text(_assess({"CLAUDE.md": doc, **TESTS}))
+    for row in ("A pin that drifts", "A spoiler that leaks"):
+        assert r[row]["status"] == pr.ENFORCED and r[row]["gap"].startswith("Partial"), r[row]
+    assert not r["A partial download kept"].get("gap")
+
+
 def test_a_check_named_for_the_rule_is_matched_and_a_rule_with_nothing_is_no_check() -> None:
     r = _by_text(_assess({"CLAUDE.md": CLAUDE, **TESTS}))
     timers = r["The scheduler must never overlap a busy window, and nothing else."]
