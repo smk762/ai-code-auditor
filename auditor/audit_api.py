@@ -53,6 +53,8 @@ GET  /ui/outcome-labels               Blind hand-labelling of why packs end unve
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
 GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
 GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
+GET  /ui/recurrence-labels            Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)
+GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -1362,6 +1364,12 @@ def get_outcome_labels_page() -> HTMLResponse:
     return HTMLResponse(render_page("outcome_labels.html", "/ui/outcome-labels"))
 
 
+@app.get("/ui/recurrence-labels", response_class=HTMLResponse)
+def get_recurrence_labels_page() -> HTMLResponse:
+    """Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)."""
+    return HTMLResponse(render_page("recurrence_labels.html", "/ui/recurrence-labels"))
+
+
 @app.get("/ui/repro-labels", response_class=HTMLResponse)
 def get_repro_labels_page() -> HTMLResponse:
     """Hand labels for whether a repro test exercises the bug its pack describes (#251)."""
@@ -1631,6 +1639,37 @@ def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.pack_id} is not in the labelling queue") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+
+
+@app.get("/audit/recurrence-labels.json")
+def get_recurrence_labels_json() -> JSONResponse:
+    """The #334 labelling queue (pairs of a resolved pack and a later one, distances withheld) plus saved labels."""
+    from auditor import recurrence_labels
+
+    q = recurrence_labels.page_queue(_output_dir())
+    if q is None:
+        raise HTTPException(status_code=404, detail="No pair queue yet: run `ai-audit embeddings pairs`.")
+    return JSONResponse(q)
+
+
+class _PairLabel(BaseModel):
+    pair_id: str = Field(min_length=3, max_length=400)
+    label: str = Field(default="", max_length=40)  # "" removes the label
+
+
+@app.post("/audit/recurrence-labels", dependencies=[Depends(_require_mutating_auth)])
+def post_recurrence_label(body: _PairLabel) -> JSONResponse:
+    """Save one hand label to ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` (outside git), with its time."""
+    from auditor import recurrence_labels
+
+    try:
+        return JSONResponse(recurrence_labels.save_label(body.pair_id, body.label, output_dir=_output_dir()))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.pair_id} is not in the labelling queue") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 

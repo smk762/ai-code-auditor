@@ -400,6 +400,15 @@ def _build_parser() -> argparse.ArgumentParser:
     esim.add_argument("--max-distance", type=float, default=None, help="Cosine distance cap (default 0.35)")
     esim.add_argument("-k", type=int, default=10, help="Most matches to return")
     esim.add_argument("--json", action="store_true")
+    epairs = emb_sub.add_parser("pairs", help="#334: sample resolved packs and queue each one's nearest later pack "
+                                              "the current matcher misses, for hand labels at /ui/recurrence-labels")
+    epairs.add_argument("--sample", type=int, default=200, help="Resolved packs to sample (default 200)")
+    epairs.add_argument("--seed", type=int, default=334)
+    epairs.add_argument("--max-distance", type=float, default=0.30, help="Queue no pair farther than this")
+    elab = emb_sub.add_parser("labels", help="#334 report from the hand labels: the missed-recurrence share with "
+                                             "its interval, precision by distance, the kill-line verdict")
+    elab.add_argument("--what-if", action="store_true", help="Also rebuild the trust metrics with the labelled "
+                      "misses linked and compare every scope's recurrence rate and autonomy step (writes nothing)")
 
     hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
                                                "and what it did")
@@ -1245,6 +1254,20 @@ def _run_embeddings(args: argparse.Namespace) -> None:
             print(f"dry run: {res['to_embed']} packs to embed with {res['embedder']} (~{res['est_tokens']} tokens, "
                   f"${res['est_cost_usd'] or 0:.2f}: a local model), {res['metadata_updates']} status refreshes")
         sys.exit(0 if res.get("available") and not res.get("stopped") else 1)
+    if args.emb_command in ("pairs", "labels"):
+        from auditor import recurrence_labels as rl
+
+        if args.emb_command == "pairs":
+            q = rl.build_queue(_output_dir_default(), sample=args.sample, seed=args.seed,
+                               max_distance=args.max_distance)
+            print(f"{len(q['items'])} pairs from {len(q['sampled'])} sampled resolved packs (of {q['pool']}); "
+                  "label them at /ui/recurrence-labels")
+            return
+        res = rl.report(_output_dir_default())
+        if args.what_if:
+            res["what_if"] = rl.what_if(_output_dir_default())
+        print(json.dumps(res, indent=2, default=str))
+        return
     if args.emb_command == "similar":
         def when(s: str) -> datetime | None:
             return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None

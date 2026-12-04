@@ -283,6 +283,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit embeddings status` | Rows by embedder and status, and whether the table is a hypertable |
 | `ai-audit embeddings backfill` | Embed finding packs that have no row (local Ollama under a GPU lease), refresh the status of the rest; resumable |
 | `ai-audit embeddings similar` | Earlier findings near a pack (or a text), filtered by repo, status and time in one query. Candidates only: they change no status |
+| `ai-audit embeddings pairs` | #334: sample resolved packs and queue each one's nearest later pack the current matcher misses, for hand labels at /ui/recurrence-labels |
+| `ai-audit embeddings labels` | #334 report from the hand labels: the missed-recurrence share with its interval, precision by distance, the kill-line verdict |
 | `ai-audit harness-change` | Harness change log (#223): what changed, the metric that judges it, and what it did |
 | `ai-audit harness-change add` | Record a change to a prompt, guard, seed, evidence rule or autonomy setting |
 | `ai-audit harness-change spend` | Add a cost paid for a change outside the spend ledger (a new line; the change's own line is never rewritten) |

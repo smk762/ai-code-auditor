@@ -107,6 +107,36 @@ precision on *new* links. A first look at a few cross-file candidates at 0.10 fo
 same issue moved or reworded, and the rest the same pattern in another module, which is a different issue.
 That is why the next step is hand labelling (#334, #336), not wiring the matches in.
 
+## Measuring what the matcher misses (#334)
+
+`auditor/recurrence_labels.py` turns the embeddings into a labelling task and a decision:
+
+```bash
+ai-audit embeddings pairs            # seeded sample of 200 resolved packs; each one's nearest later pack
+                                     # (same repo, after the resolution, distance <= 0.30) that the
+                                     # current matcher doesn't link -> reports/recurrence_pairs.json
+# label at /ui/recurrence-labels: same issue / same area, other defect / unrelated / can't tell
+ai-audit embeddings labels           # the report
+ai-audit embeddings labels --what-if # ... and the same in the autonomy gate's terms
+```
+
+- **Blind labels.** The page never shows the distance, and the pairs are shuffled. Each label is saved
+  with its time, outside git (`AI_AUDIT_EVAL_DIR/recurrence_labels.json`). The labelling time is reported,
+  because it is the real cost.
+- **The report** gives the share of sampled resolved packs with a missed recurrence and its 95% Wilson
+  interval, split into other-file (moved or split) and same-file (reworded) misses. It also gives
+  precision at each distance, and the loosest threshold that keeps ≥ 90% precision over at least 10 pairs.
+  The verdict is `stop` when the interval lies wholly under 5%, `continue` when it lies wholly over, and
+  `inconclusive` otherwise. Only the top candidate per pack is labelled, so the share is a lower bound.
+- **The what-if** rebuilds the trust report twice, as it is and with every `same_issue` pair linked by
+  `recurrence_of`. It compares each scope's `recurrence_rate` and its `autonomy.step`: which scopes cross
+  the 0.05 threshold, and which verdicts would change. Scopes count only packs fixed through agent PRs,
+  so a miss moves the gate only when it lands on one of them.
+
+On the first queue, 186 of the 200 sampled resolved packs have a candidate within 0.30 (143 in another
+file, 43 in the same file). None of the 46 scopes has a full 20-PR window yet, so no verdict can flip
+today. But one scope sits at a rate of 0.047, so its headroom is a single regression.
+
 ## Moving a Postgres onto pgvector
 
 The stock `postgres:16` image has no `vector` extension. To turn the feature on for an existing database:
