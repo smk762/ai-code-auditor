@@ -93,7 +93,7 @@ def test_the_report_gives_the_share_its_interval_the_split_and_a_threshold(tmp_p
     labels = {it["pair_id"]: {"label": "same_issue" if it["pair_id"].startswith("h") else "same_area_other_issue",
                               "at": ""} for it in items}
     r = rl.report(tmp_path, labels)
-    assert r["status"] == "measured" and r["n"] == 60 and r["denominator"] == 200
+    assert r["status"] == "measured" and r["n"] == 60 and r["with_candidate"] == 0.3 and r["hit_rate"] == 0.2
     assert r["missed_share"] == 0.06 and r["missed"] == {"other_file": 8, "same_file_reworded": 4}
     assert r["missed_share_ci95"][0] < 0.05 < r["missed_share_ci95"][1] and r["verdict"] == "inconclusive"
     best = r["threshold_at_target"]
@@ -102,13 +102,23 @@ def test_the_report_gives_the_share_its_interval_the_split_and_a_threshold(tmp_p
     assert r["precision_curve"][-1]["precision"] == 0.2
 
 
-def test_unclear_and_unlabelled_pairs_leave_the_denominator(tmp_path: Path) -> None:
+def test_unclear_and_unlabelled_pairs_leave_the_hit_rate(tmp_path: Path) -> None:
     items = [_item(f"a{i}>b{i}", d=0.1) for i in range(60)]
     _queue(tmp_path, items, sampled=100)
     labels = {f"a{i}>b{i}": {"label": "unrelated", "at": ""} for i in range(55)}
     labels["a55>b55"] = {"label": "unclear", "at": ""}
     r = rl.report(tmp_path, labels)
-    assert r["denominator"] == 100 - 1 - 4 and r["missed_share"] == 0.0 and r["verdict"] == "stop"
+    assert r["n"] == 55 and r["missed_share"] == 0.0 and r["missed_share_ci95"][1] < 0.05 and r["verdict"] == "stop"
+
+
+def test_a_partly_labelled_queue_is_not_biased_toward_no_misses(tmp_path: Path) -> None:
+    # 200 sampled, 180 with a candidate; only the first 60 pairs labelled, 12 of them hits (20%). The estimate is
+    # 0.9 x 0.2 = 0.18, not 12 / (200 - 120 unlabelled) = 0.15 (counting every candidate-less pack whole).
+    items = [_item(f"a{i}>b{i}", d=0.1) for i in range(180)]
+    _queue(tmp_path, items, sampled=200)
+    labels = {f"a{i}>b{i}": {"label": "same_issue" if i < 12 else "unrelated", "at": ""} for i in range(60)}
+    r = rl.report(tmp_path, labels)
+    assert r["missed_share"] == 0.18 and r["verdict"] == "continue"
 
 
 # --- in the gate's terms ----------------------------------------------------------------------------------------

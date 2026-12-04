@@ -256,8 +256,8 @@ def _ts(raw: Any) -> datetime | None:
 
 
 def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
-    """The #334 numbers. ``insufficient`` below ``MIN_LABELS`` counted labels; the share counts a sampled pack
-    with no candidate as having no missed recurrence, and an ``unclear`` pair as not sampled."""
+    """The #334 numbers. ``insufficient`` below ``MIN_LABELS`` counted labels. A sampled pack with no candidate
+    has no missed recurrence; an ``unclear`` or unlabelled pair is left out of the hit rate."""
     q = load_queue(output_dir)
     if q is None:
         return {"status": "no_queue"}
@@ -274,12 +274,15 @@ def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = No
     }
     if len(counted) < MIN_LABELS:
         return {**out, "status": "insufficient"}
-    unlabelled = len(items) - len(got)
-    # denominator: sampled packs whose pair (if any) is labelled and not unclear
-    den = sampled - counts[UNCLEAR] - unlabelled
+    # share of sampled packs with a missed recurrence = P(the pack has a candidate) x P(same issue | a labelled
+    # pair). The first factor is known exactly; the labelled pairs are a random subset (the queue is shuffled), so
+    # the interval is the hit rate's, scaled. Counting the candidate-less packs whole while only some pairs are
+    # labelled would bias the share down.
     hits = [items[pid] for pid, lab in counted.items() if lab == "same_issue"]
-    share = len(hits) / den if den > 0 else 0.0
-    ci = wilson(len(hits), den)
+    with_candidate = len(items) / sampled if sampled else 0.0
+    share = with_candidate * len(hits) / len(counted)
+    hit_ci = wilson(len(hits), len(counted))
+    ci = (round(with_candidate * hit_ci[0], 4), round(with_candidate * hit_ci[1], 4)) if hit_ci else None
     verdict = ("stop" if ci and ci[1] < KILL_SHARE else "continue" if ci and ci[0] >= KILL_SHARE
                else "inconclusive")
     pairs = sorted(((items[pid]["distance"], lab == "same_issue") for pid, lab in counted.items()))
@@ -293,7 +296,8 @@ def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = No
         curve.append({"max_distance": d, "pairs": len(upto), "same_issue": tp, "precision": round(prec, 4)})
         if len(upto) >= MIN_AT_THRESHOLD and prec >= TARGET_PRECISION:
             best = curve[-1]
-    return {**out, "status": "measured", "denominator": den,
+    return {**out, "status": "measured", "with_candidate": round(with_candidate, 4),
+            "hit_rate": round(len(hits) / len(counted), 4), "hit_rate_ci95": hit_ci,
             "missed_share": round(share, 4), "missed_share_ci95": ci, "kill_share": KILL_SHARE,
             "verdict": verdict,
             "missed": {"other_file": sum(1 for h in hits if not h["same_file"]),
