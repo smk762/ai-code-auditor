@@ -117,6 +117,11 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
                     exit_codes[k.strip()] = int(v.strip())
                 except ValueError:
                     pass
+    # 127 is the script's mark for a scanner that isn't on PATH (and osv-scanner's own
+    # "general error"): either way that tool didn't scan, so the run is incomplete.
+    for tool in SCANNER_TOOLS:
+        if exit_codes.get(tool) == 127:
+            errors.append(f"{tool} not installed or failed (exit 127)")
     if run_rc is not None and (run_rc != 0 or errors):
         exit_codes["run-scanners"] = run_rc if run_rc != 0 else 1
     if errors:
