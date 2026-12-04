@@ -300,3 +300,56 @@ def _requests_completion(
     except Exception:  # noqa: BLE001 — never fail a paid call over bookkeeping
         logger.exception("spend ledger record failed")
     return str(data["choices"][0]["message"]["content"] or "")
+
+
+def anthropic_client() -> Any:
+    """The Anthropic SDK client the tool loop calls through (#210); tests pass a fake instead."""
+    import anthropic
+
+    return anthropic.Anthropic()
+
+
+def tool_turn(
+    client: Any,
+    *,
+    model: str,
+    system: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    max_tokens: int = 16000,
+    effort: str | None = None,
+    tool_choice: dict[str, Any] | None = None,
+    lane: str,
+    note: str = "",
+) -> tuple[Any, float]:
+    """One Messages API turn of a tool-use loop: checked against *lane*'s budget before, recorded in the ledger
+    after (refusals included: they are billed). Returns (response, cost in USD).
+
+    Anthropic only (the loop speaks the Messages API's tool_use / tool_result). ``tool_choice`` is ``auto``
+    unless given: forced ``any``/``tool`` is a 400 on current models, ``none`` is how a loop asks for its final
+    answer. Thinking is left at the model's default (it can't be disabled on Claude 5.5); effort goes in
+    ``output_config``. The prompt is auto-cached, so each turn re-reads the conversation at the cache rate.
+    """
+    if not _is_anthropic(model):
+        raise ValueError(f"the tool loop runs on Anthropic models only, not {model}")
+    name = model.split("/", 1)[-1]
+    ledger = get_ledger()
+    ledger.check(lane, name)
+    kwargs: dict[str, Any] = {
+        "model": name,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": tool_choice or {"type": "auto"},
+        "cache_control": {"type": "ephemeral"},
+    }
+    if effort:
+        kwargs["output_config"] = {"effort": effort}
+    resp = client.messages.create(**kwargs)
+    try:
+        cost = ledger.record_usage(lane, name, getattr(resp, "usage", None) or {}, note=note)
+    except Exception:  # noqa: BLE001 — never fail a paid call over bookkeeping
+        logger.exception("spend ledger record failed")
+        cost = 0.0
+    return resp, cost
