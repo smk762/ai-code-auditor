@@ -40,12 +40,19 @@ def run_worker(
     try:
         # Config, mission and prompt setup sit inside the try so a bad model config
         # or unknown mission is recorded as FAILED for this task, not raised.
-        models = load_conductor_models()
-        model = model or (models.pr_review if task.mission in ("pr_review",) else models.workers)
         if tool_loop is None:
             tool_loop = hunter_loop.loop_enabled(task.mission)
         if tool_loop and task.mission in hunter_loop.LOOP_MISSIONS:
-            return hunter_loop.run_tool_loop(task, model=model, effort=effort, note=note)
+            # The loop runs on the model it was measured on, unless the caller (the eval) names one.
+            loop_model, loop_effort = hunter_loop.loop_model()
+            return hunter_loop.run_tool_loop(
+                task,
+                model=model or loop_model or load_conductor_models().workers,
+                effort=effort or loop_effort,
+                note=note,
+            )
+        models = load_conductor_models()
+        model = model or (models.pr_review if task.mission in ("pr_review",) else models.workers)
         messages = [
             {"role": "system", "content": system_for(task.mission)},
             {

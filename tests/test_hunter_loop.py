@@ -261,12 +261,14 @@ def test_a_refusal_fails_the_task_and_is_still_recorded(tmp_path):
     assert len(get_ledger().rows_since(0)) == 1
 
 
-def test_single_shot_stays_the_default_and_the_flag_switches_a_hunter_mission(tmp_path, monkeypatch):
+def test_bughunt_loops_security_stays_single_shot_and_the_flag_switches_a_hunter_mission(tmp_path, monkeypatch):
     repo = make_repo(tmp_path, {"calc.py": CALC})
     monkeypatch.delenv("AI_AUDIT_TOOL_LOOP_MISSIONS", raising=False)
     root = Path(__file__).resolve().parents[1]
+    # bughunt on since the 2026-12-04 eval; security off until its findings are deduplicated
+    # against the scanner packs.
     assert not hunter_loop.loop_enabled("security", root / "config" / "generator.yaml")
-    assert not hunter_loop.loop_enabled("bughunt", root / "config" / "generator.yaml")
+    assert hunter_loop.loop_enabled("bughunt", root / "config" / "generator.yaml")
     seen: list[str] = []
     monkeypatch.setattr(workers, "completion", lambda *a, **k: seen.append("single") or '{"status":"COMPLETED"}')
     monkeypatch.setattr(hunter_loop, "run_tool_loop",
@@ -301,3 +303,29 @@ def test_the_hand_off_carries_the_transcript_beside_an_unchanged_result(tmp_path
     assert t["calls"][0]["tool"] == "grep" and t["calls"][0]["args"] == {"pattern": "is_adult"}
     assert t["calls"][0]["result_bytes"] > 0 and t["calls"][0]["turn"] == 1
     assert [x["turn"] for x in t["turns"]] == [1, 2]
+
+
+def test_the_loop_runs_on_its_measured_model_not_the_workers(tmp_path, monkeypatch):
+    # Production workers may be another model at another price; the loop was measured on its own.
+    repo = make_repo(tmp_path, {"calc.py": CALC})
+    for v in ("AI_AUDIT_TOOL_LOOP_MODEL", "AI_AUDIT_TOOL_LOOP_EFFORT"):
+        monkeypatch.delenv(v, raising=False)
+    root = Path(__file__).resolve().parents[1]
+    assert hunter_loop.loop_model(root / "config" / "generator.yaml") == ("anthropic/claude-sonnet-5-5", "medium")
+    seen: list[tuple] = []
+    monkeypatch.setattr(hunter_loop, "loop_enabled", lambda m, *a: True)
+    monkeypatch.setattr(hunter_loop, "loop_model", lambda *a: ("loop-model", "low"))
+    monkeypatch.setattr(workers, "load_conductor_models", lambda: SimpleNamespace(workers="worker-model", pr_review="r"))
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", lambda task, **k: seen.append((k["model"], k["effort"]))
+                        or workers.WorkerResult(task.id, "COMPLETED", ""))
+    workers.run_worker(_task(repo))
+    workers.run_worker(_task(repo), model="eval-arm", effort="high")
+    assert seen == [("loop-model", "low"), ("eval-arm", "high")]
+
+
+def test_the_env_overrides_the_loops_model_and_effort(tmp_path, monkeypatch):
+    cfg = tmp_path / "g.yaml"
+    cfg.write_text("workers:\n  tool_loop_model: a\n  tool_loop_effort: medium\n", encoding="utf-8")
+    monkeypatch.setenv("AI_AUDIT_TOOL_LOOP_MODEL", "b")
+    monkeypatch.setenv("AI_AUDIT_TOOL_LOOP_EFFORT", "high")
+    assert hunter_loop.loop_model(cfg) == ("b", "high")

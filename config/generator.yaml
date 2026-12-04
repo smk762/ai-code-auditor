@@ -7,12 +7,18 @@ conductor:
   model: anthropic/claude-opus-4-5
 workers:
   model: anthropic/claude-opus-4-5
-  # Read-only tool-use loop per hunter mission (#210, conductor/hunter_loop.py): off = one completion() call,
-  # the default until scripts/hunter_eval.py shows the loop holds precision at an agreed cost per real finding.
+  # Read-only tool-use loop per hunter mission (#210, conductor/hunter_loop.py): off = one completion() call.
+  # bughunt is on since the 2026-12-04 eval (30 paired tasks): the single-shot worker sees almost no code and
+  # found nothing; the loop found 0.87 real findings a task at 0.70 precision, $0.068 per real finding.
+  # security stays off until its findings are deduplicated against the scanner packs they mostly repeat.
   # AI_AUDIT_TOOL_LOOP_MISSIONS=security,bughunt overrides. Its spend goes to the hunter_loop ledger lane.
   tool_loop:
     security: false
-    bughunt: false
+    bughunt: true
+  # The model and effort the eval measured; the loop never inherits workers.model (AI_AUDIT_TOOL_LOOP_MODEL /
+  # AI_AUDIT_TOOL_LOOP_EFFORT override).
+  tool_loop_model: anthropic/claude-sonnet-5-5
+  tool_loop_effort: medium
   tool_loop_budget:
     max_turns: 12          # tool turns; past it (or the bytes) the task ends PARTIAL with what it found
     max_tool_bytes: 100000 # tool output handed to the model over the whole task
