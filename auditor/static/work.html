@@ -78,8 +78,10 @@
 const { esc, int } = UI;
 const p = UI.params();
 const GROUPS = [["todo", "To do"], ["in_flight", "In flight"], ["unverified", "Unverified"],
-                ["resolved", "Resolved"], ["wontfix", "Wontfix"], ["obsolete", "Obsolete"]];
-const SHOW_DEFAULT = ["todo", "in_flight", "unverified", "wontfix"];
+                ["resolved", "Resolved"], ["wontfix", "Wontfix"], ["duplicate", "Duplicates"], ["obsolete", "Obsolete"]];
+// Open work only: closed packs (wontfix included) and dedupe's duplicates are a click away.
+const SHOW_DEFAULT = ["todo", "in_flight", "unverified"];
+const SHOW_KEY = "work-show-v2";  // v1 saved wontfix as shown on every load; a new key resets that
 const OUTCOMES = [["resolved", "--series-1"], ["wontfix", "--series-2"], ["obsolete", "--series-3"]];  // bottom → top
 const SELECTABLE = new Set(["open", "unverified"]);
 const MAX = 25;
@@ -88,7 +90,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch (_) { /* storage blocked: nothing to remember */ } },
 };
 const state = { repo: p.repo || store.get("work-repo") || "", q: p.q || "", kind: p.kind || "", severity: p.severity || "" };
-const shown = new Set((p.show || store.get("work-show") || SHOW_DEFAULT.join(",")).split(",").filter((g) => GROUPS.some(([k]) => k === g)));
+const shown = new Set((p.show || store.get(SHOW_KEY) || SHOW_DEFAULT.join(",")).split(",").filter((g) => GROUPS.some(([k]) => k === g)));
 const selected = new Set();
 let data = null;
 const $ = (id) => document.getElementById(id);
@@ -101,7 +103,7 @@ function syncUrl() {
   q.set("show", [...shown].join(","));
   history.replaceState(null, "", "?" + q.toString());
   if (state.repo) store.set("work-repo", state.repo);
-  store.set("work-show", [...shown].join(","));
+  store.set(SHOW_KEY, [...shown].join(","));
 }
 
 function renderShow() {

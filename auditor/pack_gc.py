@@ -21,10 +21,17 @@ Rule                        Closes a wontfix pack when
 ``wontfix_file_gone``       (Not a duplicate.) As ``file_gone``.
 ``wontfix_code_changed``    (Not a duplicate, not ``ask``.) As ``code_changed``: the cited lines
                             are gone, and a scanned file has had a silent nightly scan since.
+``wontfix_reason_changed``  (Not a duplicate, not ``ask``.) **Reopens** the pack as ``open``
+                            instead: the decision's note cites another non-test file of the repo
+                            (``x.py`` or ``src/x.py:12``) that changed on the ref since the decision
+                            (first-parent: when it landed), and isn't "duplicate of …", so the
+                            reason ("not caller-supplied: controls.py builds it") may no longer
+                            hold. The note keeps the old reason for whoever looks again.
 ==========================  ==================================================================
 
 A wontfix pack is never closed for not being rescanned or for age: with its code unchanged, the
-detector may report it again, and the decision should still hold.
+detector may report it again, and the decision should still hold. A reason is rechecked when what
+it rests on changes, not on a calendar.
 
 ======================  ======================================================================
 Rule                    Closes an open finding pack when
@@ -68,7 +75,14 @@ from typing import Any
 from auditor import vendored
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths
-from auditor.trust_metrics import PackView, Scan, _same_issue, load_packs, load_scans
+from auditor.trust_metrics import (
+    PackView,
+    Scan,
+    _parse_ts,
+    _same_issue,
+    load_packs,
+    load_scans,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +115,7 @@ class Closure:
     rule: str
     reason: str
     from_status: str = "open"
+    to_status: str = "obsolete"  # "open" for a wontfix whose reason is to be rechecked
 
 
 # ── mirror facts ─────────────────────────────────────────────────────────────
@@ -179,6 +194,17 @@ class Mirror:
             files = self.files()
             self._vendoring = None if files is None else vendored.load(vendored.manifests_in(files), self.blob)
         return self._vendoring.why(path, self.blob) if self._vendoring is not None else ""
+
+    def last_landed(self, path: str) -> datetime | None:
+        """When *path* last changed on the ref's first-parent line: for a merged PR, the merge, not the
+        commit's own (possibly older) date. None when unknown."""
+        if not self.ok:
+            return None
+        r = self._git("--literal-pathspecs", "log", "-1", "--first-parent", "--format=%cI", self.ref, "--", path)
+        try:
+            return datetime.fromisoformat(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+        except ValueError:
+            return None
 
     def last_change(self, path: str) -> datetime | None:
         if not self.ok:
@@ -310,6 +336,57 @@ def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
     return ""
 
 
+_CITED_FILE_RE = re.compile(
+    r"(?<![\w/.:-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|go|rs|sh|sql|toml|ya?ml|json))\b(?!/)")
+
+
+_DUPLICATE_NOTE_RE = re.compile(r"\s*(?:re-found\s+)?duplicate\b", re.IGNORECASE)
+
+
+_TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*$|[._](?:test|spec)\.\w+$")
+
+
+def cited_files(note: str, files: set[str], own: str) -> list[str]:
+    """The repo files a decision's note names, resolved on the ref: an exact path, or a bare or partial path
+    that exactly one file ends with. The pack's own file is left out (``code_changed`` covers it), and so are
+    tests: they churn far more often than a reason resting on them breaks."""
+    out: list[str] = []
+    for tok in dict.fromkeys(_CITED_FILE_RE.findall(note or "")):
+        if tok in files:
+            hit = tok
+        else:
+            ends = [f for f in files if f.endswith("/" + tok)]
+            if len(ends) != 1:
+                continue  # absent, or ambiguous: claim nothing
+            hit = ends[0]
+        if hit != own and hit not in out and not _TEST_FILE_RE.search(hit):
+            out.append(hit)
+    return out
+
+
+def _decision(p: PackView) -> tuple[str, datetime | None]:
+    """The note and time of the latest move to wontfix."""
+    for h in reversed(p.history):
+        if h.get("status") == "wontfix":
+            return str(h.get("note") or ""), _parse_ts(h.get("at"))
+    return "", None
+
+
+def _reason_changed(p: PackView, m: Mirror | None) -> str:
+    """Why the decision's reason should be looked at again, or "" when nothing it cites has changed."""
+    note, at = _decision(p)
+    if not (m is not None and m.ok and note and at) or _DUPLICATE_NOTE_RE.match(note):
+        return ""  # "duplicate of <pack>" rests on that pack, not on the files it mentions
+    files = m.files()
+    if not files:
+        return ""
+    changed = [f for f in cited_files(note, files, p.path) if (t := m.last_landed(f)) is not None and t > at]
+    if not changed:
+        return ""
+    return (f"{', '.join(changed[:5])} changed on {m.ref} since the wontfix of {at:%Y-%m-%d}; recheck the reason: "
+            f"{note[:600]}")
+
+
 def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_status: str) -> Closure | None:
     def close(rule: str, reason: str) -> Closure:
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason, from_status="wontfix")
@@ -324,6 +401,10 @@ def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_sta
         return None
     if why := _code_changed(p, seq, m):
         return close("wontfix_code_changed", why)
+    if why := _reason_changed(p, m):
+        c = close("wontfix_reason_changed", why)
+        c.to_status = "open"
+        return c
     return None
 
 
@@ -367,8 +448,9 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
 # ── applying ─────────────────────────────────────────────────────────────────
 
 def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: str = "") -> int:
-    """Set each pack ``obsolete`` with the reason in its history and ``governance.gc``.
-    A pack whose status moved off the one it was planned from is left alone."""
+    """Set each pack to its closure's ``to_status`` (``obsolete``, or ``open`` to recheck a wontfix) with the
+    reason in its history and ``governance.gc``. A pack whose status moved off the one it was planned from is
+    left alone."""
     from auditor.agent_pack import (
         AgentCodingPack,
         load_pack,
@@ -390,8 +472,9 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
             pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
             if pack.status != c.from_status:  # changed since planning
                 continue
-            pack.apply_status("obsolete", f"gc ({c.rule}): {c.reason}"[:2000])
-            pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status}
+            pack.apply_status(c.to_status, f"gc ({c.rule}): {c.reason}"[:2000])
+            pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status,
+                                     "to": c.to_status}
             write_pack(pack, output_dir, preserve_status=False)
             closed.append(pack)
         upsert_index_entries(output_dir, closed, public_base_url=public_base_url)
@@ -428,6 +511,7 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
         "at": now.isoformat(), "dry_run": dry_run, "force": force, "misses": misses, "ttl_days": ttl,
         "open_considered": p["open_considered"], "wontfix_considered": p["wontfix_considered"],
         "planned": len(p["closures"]), "closed": closed,
+        "reopen_planned": sum(c.to_status == "open" for c in p["closures"]),
         "by_rule": dict(by_rule), "by_repo": dict(sorted(by_repo.items())),
         "held": p["held"], "skipped": p["skipped"],
         "closures": [asdict(c) for c in p["closures"]],

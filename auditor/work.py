@@ -366,10 +366,12 @@ def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
         if e["repo"] != repo:
             continue
         kind, status = str(e.get("kind") or ""), str(e.get("status") or "open")
+        # A wontfix the dedupe made (``duplicate_of``) is bookkeeping, not a decision: its own group.
+        group = "duplicate" if status == "wontfix" and e.get("duplicate_of") else GROUP.get(status, "todo")
         items.append({
             "id": e.get("id"), "title": e.get("title") or e.get("id"), "kind": kind, "kind_label": kind_label(kind),
             "severity": str(e.get("severity") or "").upper(), "score": e.get("score"), "status": status,
-            "group": GROUP.get(status, "todo"), "status_updated_at": e.get("status_updated_at"),
+            "group": group, "status_updated_at": e.get("status_updated_at"),
             "path": _rel(repo, str(e.get("file_path") or "")) if e.get("file_path") else "",
             "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
             "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",

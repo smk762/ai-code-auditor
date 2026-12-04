@@ -53,6 +53,9 @@ class FakeMirror(Mirror):
     def last_change(self, path: str) -> datetime | None:
         return self._changes.get(path)
 
+    def last_landed(self, path: str) -> datetime | None:
+        return self._changes.get(path)
+
     def lines(self, path: str) -> list[str] | None:
         return self._text.get(path)  # a real mirror's git show fails for a file that isn't there
 
@@ -188,6 +191,46 @@ def test_wontfix_closes_when_its_code_is_gone() -> None:
     assert ids(plan([ask], [scan("s1", 10)], fixed, now=NOW)) == {}  # filed by a person: file_gone only
 
 
+def decided(pid: str, note: str, hours: float = 2, **kw) -> tm.PackView:
+    p = pack(pid, status="wontfix", seen=1, **kw)
+    p.history = [{"status": "wontfix", "note": note, "at": at(hours).isoformat()}]
+    return p
+
+
+def test_cited_files_resolve_to_one_repo_file_or_nothing() -> None:
+    files = {"app/calc.py", "app/controls.py", "src/a/util.py", "src/b/util.py", "docs/x.md"}
+    note = ("Not caller-supplied: controls.py:330-331 builds it; see app/calc.py:2, util.py, "
+            "https://github.com/o/r/blob/dev/app/controls.py and missing.py")
+    assert pack_gc.cited_files(note, files, own="app/calc.py") == ["app/controls.py"]  # own file, ambiguous, absent out
+    assert pack_gc.cited_files("src/a/util.py is the only caller", files, own="") == ["src/a/util.py"]
+    assert pack_gc.cited_files("", files, own="") == []
+    tests = {"tests/test_calc.py", "web/src/lib/scan.test.ts", "app/controls.py"}
+    assert pack_gc.cited_files("tests/test_calc.py pins it; scan.test.ts too; controls.py", tests, own="") == \
+        ["app/controls.py"]
+
+
+def test_wontfix_reopens_when_a_file_its_reason_cites_changed_since() -> None:
+    """A reason resting on another file is looked at again when that file lands a change, not on a calendar."""
+    files = {"app/calc.py": CODE, "app/controls.py": ["x"]}
+    note = "False positive: controls.py:330 validates the value before calling add"
+    later = {"x": FakeMirror(files, {"app/controls.py": at(5)})}
+    r = plan([decided("w", note)], [], later, now=NOW)
+    assert ids(r) == {"w": "wontfix_reason_changed"}
+    [c] = r["closures"]
+    assert (c.from_status, c.to_status) == ("wontfix", "open")
+    assert "app/controls.py changed on origin/dev" in c.reason and note in c.reason
+
+    before = {"x": FakeMirror(files, {"app/controls.py": at(1)})}
+    assert ids(plan([decided("w", note)], [], before, now=NOW)) == {}  # unchanged since the decision
+    own = {"x": FakeMirror(files, {"app/calc.py": at(5)})}
+    assert ids(plan([decided("w", "calc.py line 2 is intended")], [], own, now=NOW)) == {}  # own file: code_changed's job
+    assert ids(plan([decided("w", "the value is trusted")], [], later, now=NOW)) == {}  # cites no file
+    assert ids(plan([decided("w", "Duplicate of pack-x-1 (controls.py:330)")], [], later, now=NOW)) == {}  # rests on a pack
+    assert ids(plan([decided("a", note, kind="ask")], [], later, now=NOW)) == {}  # a person's call: file_gone only
+    dup = decided("d", note, duplicate_of="k")
+    assert ids(plan([dup, pack("k")], [], later, now=NOW)) == {}  # a duplicate follows its keeper
+
+
 def test_wontfix_duplicate_follows_its_keeper() -> None:
     statuses = ("open", "claimed", "wontfix", "resolved", "obsolete")
     packs = [pack(f"k-{st}", status=st, path=f"{st}.py") for st in statuses]
@@ -311,6 +354,31 @@ def test_apply_skips_a_wontfix_reopened_since_planning(live) -> None:
     assert ids(planned) == {live["gone"]: "wontfix_file_gone"}
     update_pack_status(out, live["gone"], "open", "a person reopened it")
     assert pack_gc.apply(out, planned["closures"]) == 0 and load_pack(out, live["gone"])["status"] == "open"
+
+
+def test_apply_reopens_a_wontfix_whose_cited_file_landed_a_change(live) -> None:
+    out = live["out"]
+    repo = live["mirrors"].parent / "mirror" / "x"
+    (repo / "caller.py").write_text("def call():\n    return ok()\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "caller")
+    update_pack_status(out, live["kept"], "wontfix", "False positive: caller.py uses the return value")
+    rep = pack_gc.run(out, mirrors_path=live["mirrors"])
+    assert load_pack(out, live["kept"])["status"] == "wontfix" and rep["reopen_planned"] == 0
+
+    (repo / "caller.py").write_text("def call():\n    ok()\n")
+    _git(repo, "add", ".")
+    later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "drop the use"], cwd=repo,
+                   check=True, capture_output=True, env={**__import__("os").environ, "GIT_COMMITTER_DATE": later})
+    rep = pack_gc.run(out, mirrors_path=live["mirrors"])
+    assert rep["reopen_planned"] == 1 and rep["by_rule"] == {"wontfix_reason_changed": 1}
+    data = load_pack(out, live["kept"])
+    assert data["status"] == "open" and data["status_note"].startswith("gc (wontfix_reason_changed): caller.py")
+    assert "uses the return value" in data["status_note"]  # the old reason travels with it
+    assert data["governance"]["gc"]["to"] == "open"
+    assert "wontfix_reason_changed" not in tm.gc_metric(tm.load_packs(out))["by_rule"]  # a recheck is not a GC close
+    assert pack_gc.run(out, mirrors_path=live["mirrors"])["planned"] == 0  # open now: nothing more to do
 
 
 def test_exact_id_reemit_also_reopens(live) -> None:
