@@ -57,3 +57,18 @@ def test_extract_prefers_the_object_with_the_key() -> None:
     assert extract_json_object(raw, "verdict") == {"verdict": "clean"}
     assert extract_json_object(raw, "missing") == {"a": 1}
     assert extract_json_object("", "x") is None
+
+
+def test_every_findings_worker_is_given_the_schema_it_must_return():
+    # Each system prompt is sent alone: one that points at another worker's schema gets
+    # replies with no status or summary.
+    from conductor.missions import parse_worker_json, system_for
+
+    for mission in ("security", "bughunt", "invariants"):
+        prompt = system_for(mission)
+        assert "same schema" not in prompt
+        for key in ('"status"', '"summary"', '"findings"', '"file"', '"line"', '"severity"'):
+            assert key in prompt, (mission, key)
+    reply = '{"status":"COMPLETED","summary":"one bug","findings":[],"escalate_reason":""}'
+    res = parse_worker_json(reply, "t1")
+    assert res.status == "COMPLETED" and res.summary == "one bug"
