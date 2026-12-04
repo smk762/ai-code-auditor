@@ -64,6 +64,7 @@ GET  /audit/packs                     List/search agent coding packs (repo, seve
 GET  /audit/packs/bundle              Mission bundle: world model + ranked specialists, token-capped briefs
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
+GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvector; repo, status, time, distance); candidates only
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
@@ -3172,6 +3173,42 @@ def get_agent_pack(pack_id: str) -> JSONResponse:
     if data is None:
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
     return JSONResponse(data)
+
+
+@app.get("/audit/packs/{pack_id}/similar")
+def get_similar_packs(
+    pack_id: str,
+    status: str = Query("resolved", description="Comma-separated statuses to search"),
+    repo: str = Query("", description="Repo to search (default: the pack's; * for any)"),
+    before: str = Query("", description="ISO time: detected before (default: the pack's detection time)"),
+    after: str = Query("", description="ISO time: detected at or after"),
+    max_distance: float = Query(0.35, ge=0.0, le=2.0, description="Cosine distance cap"),
+    k: int = Query(10, ge=1, le=100),
+) -> JSONResponse:
+    """Earlier findings near this pack by meaning (pgvector, #335): one query filtered by repo, status, time and
+    distance. Candidates only: they change no status, metric or autonomy level until #336's gate passes.
+    ``available: false`` on SQLite or a Postgres without pgvector."""
+    from datetime import datetime
+
+    from auditor import finding_embeddings as fe
+
+    def when(s: str) -> datetime | None:
+        if not s:
+            return None
+        try:
+            return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=422, detail=f"not an ISO time: {s!r}") from None
+
+    try:
+        res = fe.similar(pack_id, repo=repo, statuses=[s.strip() for s in status.split(",") if s.strip()],
+                         before=when(before), after=when(after), max_distance=max_distance, k=k)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a DB without the feature, or down, is "unavailable", never a 500 page
+        logger.warning("similar packs for %s: %s", pack_id, exc)
+        res = {"available": False, "matches": [], "reason": type(exc).__name__}
+    return JSONResponse(res)
 
 
 @app.get("/audit/packs/{pack_id}/brief", response_class=PlainTextResponse)

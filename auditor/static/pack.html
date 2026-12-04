@@ -42,6 +42,11 @@
         <h2 id="class-h">Class</h2>
         <div id="class-body"></div>
       </div>
+      <div class="card stacked" id="similar-card" hidden>
+        <h2>Similar past findings</h2>
+        <p class="hint">Resolved packs in this repo, found before this one, close in meaning (pgvector, cosine distance). Candidates only: they don't mark this pack a recurrence or move any metric until their precision is measured (#336).</p>
+        <ul id="similar"></ul>
+      </div>
       <div class="card stacked" id="feedback-card" hidden>
         <h2>Agent feedback</h2>
         <p class="hint">What agents reported when they couldn't fix this pack. It never changes the status.</p>
@@ -71,6 +76,20 @@ function render() {
   document.querySelector("#history tbody").innerHTML = rows.length ? rows.map((h) =>
     `<tr><td title="${esc(h.at || "")}">${UI.ago(h.at)}</td><td>${esc(String(h.status || "").replace("_", " "))}</td><td>${esc(h.note || "")}</td></tr>`).join("")
     : `<tr><td colspan="3" class="muted">No changes yet.</td></tr>`;
+}
+
+// Similar past findings (#335): hidden when the DB has no embeddings (SQLite, no pgvector) or nothing is close.
+async function loadSimilar() {
+  let res;
+  try {
+    res = await (await fetch(`/audit/packs/${encodeURIComponent(pack.id)}/similar`)).json();
+  } catch (_) { return; }
+  const ms = (res && res.matches) || [];
+  document.getElementById("similar-card").hidden = !ms.length;
+  document.getElementById("similar").innerHTML = ms.map((m) =>
+    `<li>${UI.sevBadge(m.severity)} <a href="/ui/packs/${encodeURIComponent(m.pack_id)}">${esc(m.title || m.pack_id)}</a>
+      <div class="meta"><span class="mono">${esc(m.distance.toFixed(3))}</span> · ${m.same_file ? "same file" : `<span class="mono">${esc(m.file_path || "")}</span>`}
+      · ${esc(String(m.status).replace("_", " "))} <span title="${esc(m.resolved_at || "")}">${m.resolved_at ? UI.ago(m.resolved_at) : ""}</span></div></li>`).join("");
 }
 
 // Agent feedback (#242), newest first.
@@ -153,6 +172,7 @@ document.getElementById("status-form").addEventListener("submit", async (e) => {
   }
 });
 render();
+loadSimilar();
 </script>
 </body>
 </html>

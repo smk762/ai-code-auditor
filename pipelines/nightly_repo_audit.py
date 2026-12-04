@@ -171,6 +171,11 @@ def run() -> None:
     from auditor.class_packs import run_quietly as class_packs
 
     logger.info("class packs: %s", class_packs(cfg.output_dir))
+    # Embeddings of new and reclassified finding packs, and today's statuses (#335), with AI_AUDIT_FINDING_EMBEDDINGS=1
+    # on a pgvector Postgres. Evidence only: nothing reads them for a metric yet. Never fails the run.
+    from auditor.finding_embeddings import refresh_after_emit as refresh_embeddings
+
+    logger.info("finding embeddings: %s", refresh_embeddings(cfg.output_dir))
     # Which projects validate_patch can run tests for (missing test deps make every fix lint-only).
     from auditor.test_env_readiness import run_quietly as test_env
 

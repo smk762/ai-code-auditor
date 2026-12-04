@@ -13,6 +13,10 @@ models:
     num_layers: 64        # transformer layers
     layer_size_mb: 310    # VRAM per layer at Q4_K_M
     overhead_mb: 2500     # non-layer footprint (embeddings, KV cache base, etc.)
+  nomic-embed-text:       # F16, 137M params: the finding embedder (#335); 320 MiB loaded per /api/ps
+    num_layers: 12
+    layer_size_mb: 20
+    overhead_mb: 80
 
 # argus-iris policy windows the auditor's own timers must stay out of (iris's policy file is the
 # operator's, on the broker host; copy its `windows` here in the timer host's local time). Read by
