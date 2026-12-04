@@ -146,9 +146,11 @@ def test_the_judge_sees_the_cited_code_and_anonymised_findings_never_the_arm(tmp
 
     monkeypatch.setattr(model_eval, "call", fake_call)
     j = he.judge_task(None, task, {"single": [{"file": "nope.py", "line": 3, "title": "a"}],
-                                   "loop": [{"file": "calc.py", "line": 5, "title": "b"}]}, seed=1)
+                                   "loop": [{"file": "calc.py", "line": 5, "title": "b",
+                                             "detail": "the bound is off by one"}]}, seed=1)
     assert sorted(map(tuple, j["labels"].values())) == [("loop", 0), ("single", 0)]
     p = seen["prompt"]
     assert "return age >= 18" in p and "nope.py" in p and "not readable" in p
+    assert "detail: the bound is off by one" in p, "the judge sees every field a worker wrote"
     assert "single" not in p.split("=== FINDINGS")[1] and "loop" not in p.split("=== FINDINGS")[1]
     assert len(j["judgement"]["findings"]) == 2

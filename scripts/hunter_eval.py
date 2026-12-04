@@ -12,7 +12,8 @@ loop's pinned ``origin/dev`` commit.
     python scripts/hunter_eval.py --dry-run                 # the price; calls nothing
     python scripts/hunter_eval.py --repos a,b,c,d,e --yes   # run it
 
-``--dry-run`` prints the price and stops. A run needs ``--yes``, and stops starting tasks once this run has spent
+``--dry-run`` prints the price and stops. ``--rejudge DIR --yes`` judges a finished run again without re-running its
+arms. A run needs ``--yes``, and stops starting tasks once this run has spent
 ``--max-usd``. Outputs (they quote findings and paths from scanned repos) go to the gitignored
 ``reports/hunter_eval/<timestamp>/``: ``tasks.json``, ``raw.jsonl``, ``handoffs/<arm>/<task>.json`` (the loop's
 transcripts), ``judgements.jsonl``, ``summary.json``. Only counts and rates are printed. Results are a report
@@ -140,8 +141,9 @@ def judge_task(client: Any, task: WorkerTask, by_arm: dict[str, list[dict[str, A
         for i, f in enumerate((by_arm.get(arm) or [])[:MAX_JUDGED_PER_ARM]):
             if not isinstance(f, dict):
                 f = {"title": str(f)}
-            desc = "\n".join(f"{k}: {f.get(k)}" for k in ("file", "symbol", "category", "call_path",
-                                                          "missing_evidence", "description") if f.get(k))
+            # every field the worker wrote (workers name them freely: detail, description, call_path, ...)
+            desc = "\n".join(f"{k}: {v}" for k, v in f.items() if k not in ("title", "severity", "line")
+                              and v not in (None, "", [], {}))
             labelled.append({"severity": f.get("severity", "?"), "line": f.get("line", 0),
                              "title": f.get("title", ""), "description": desc, "_f": f})
             owners.append((arm, i))
@@ -192,7 +194,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default="")
     ap.add_argument("--dry-run", action="store_true", help="print the price and stop")
     ap.add_argument("--yes", action="store_true", help="spend: run both arms and the judge")
+    ap.add_argument("--rejudge", default="", metavar="DIR",
+                    help="with --yes: judge a finished run's findings again, without re-running its arms")
     args = ap.parse_args(argv)
+    if args.rejudge:
+        if not args.yes:
+            print("not run: --rejudge spends on the judge; pass --yes", file=sys.stderr)
+            return 2
+        return rejudge(args, Path(args.ledger))
 
     import model_eval
 
@@ -287,6 +296,12 @@ def run(args: argparse.Namespace, tasks: list[WorkerTask], db: Path) -> int:
         for r in rows:
             fh.write(json.dumps(r, default=str) + "\n")
 
+    return judge_and_summarize(args, client, tasks, rows, out, db, run_id, since)
+
+
+def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[WorkerTask], rows: list[dict[str, Any]],
+                        out: Path, db: Path, run_id: str, since: float) -> int:
+    """Judge every task's pooled findings, then write ``judgements.jsonl`` and ``summary.json``."""
     by_task: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for r in rows:
         by_task.setdefault(r["task_id"], {})[r["arm"]] = list(r.get("findings") or [])
@@ -305,16 +320,43 @@ def run(args: argparse.Namespace, tasks: list[WorkerTask], db: Path) -> int:
         for tid, j in judgements.items():
             fh.write(json.dumps({"task_id": tid, **j}, default=str) + "\n")
     summary = stats.summarize(rows, judgements)
-    spent = run_spent(db, since, run_id)
+    from auditor.spend_ledger import spent_matching
+
     summary["run"] = {"id": run_id, "model": args.model, "effort": args.effort, "tasks": len(tasks),
-                      "spent_usd": round(spent, 4),
+                      "spent_usd": round(spent_matching(note_prefix=f"{NOTE}:{run_id}", since=0, path=db) or 0.0, 4),
                       "judge_usd": round(sum(float(j.get("cost") or 0.0) for j in judgements.values()), 4),
-                      "judge_errors": sum(1 for j in judgements.values() if j.get("error") or j.get("judgement") is None
-                                          and not j.get("skipped"))}
+                      "judge_errors": sum(1 for j in judgements.values()
+                                          if j.get("error") or (j.get("judgement") is None and not j.get("skipped")))}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary, indent=1))
     print(f"outputs: {out}")
     return 0
+
+
+def rejudge(args: argparse.Namespace, db: Path) -> int:
+    """Judge a finished run's findings again (``--rejudge DIR``): the arms are not re-run. The earlier
+    judgements are kept as ``judgements.<n>.jsonl``; the judge's ledger rows keep the run's note."""
+    import anthropic
+    import model_eval
+
+    out = Path(args.rejudge)
+    rows = [json.loads(x) for x in (out / "raw.jsonl").read_text().splitlines() if x.strip()]
+    paths = dict(eligible_repos())
+    tasks = []
+    for t in json.loads((out / "tasks.json").read_text()):
+        maker = security_task if t["mission"] == "security" else bughunt_task
+        task = maker(repo=t["repo"], repo_path=paths[t["repo"]], **({"scanner_findings": []}
+                                                                    if t["mission"] == "security" else {}))
+        tasks.append(task)
+    n = 1
+    while (out / f"judgements.{n}.jsonl").exists():
+        n += 1
+    if (out / "judgements.jsonl").exists():
+        (out / "judgements.jsonl").rename(out / f"judgements.{n}.jsonl")
+    run_id = out.name
+    os.environ["AI_AUDIT_SPEND_DB"] = str(db)
+    model_eval.RUN_NOTE = f"{NOTE}:{run_id}"
+    return judge_and_summarize(args, anthropic.Anthropic(), tasks, rows, out, db, run_id, time.time())
 
 
 if __name__ == "__main__":
