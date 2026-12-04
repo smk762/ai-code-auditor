@@ -104,6 +104,23 @@ def test_work_data_lists_every_kind_but_context_and_reads_no_pack_file(tmp_path:
     assert d["items"][1]["path"] == "app/x.py"
 
 
+def test_a_dedupe_duplicate_is_its_own_group_and_a_decided_wontfix_stays_wontfix(tmp_path: Path) -> None:
+    """Dedupe's wontfix (``duplicate_of``) is bookkeeping, so the page can hide it apart from decisions."""
+    write_index(tmp_path, [entry("w1", status="wontfix"), {**entry("dup", status="wontfix"), "duplicate_of": "w1"},
+                           {**entry("o1"), "duplicate_of": "w1"}])  # an open pack keeps its group whatever it says
+    d = work.work_data(tmp_path, "r")
+    assert {i["id"]: i["group"] for i in d["items"]} == {"w1": "wontfix", "dup": "duplicate", "o1": "todo"}
+    assert d["counts"] == {"wontfix": 1, "duplicate": 1, "todo": 1}
+
+
+def test_the_work_page_shows_open_work_by_default_and_resets_the_saved_choice() -> None:
+    page = (Path(work.__file__).parent / "static" / "work.html").read_text(encoding="utf-8")
+    default = re.search(r"const SHOW_DEFAULT = \[([^\]]*)\]", page).group(1)
+    assert "wontfix" not in default and "duplicate" not in default and "todo" in default
+    assert '["duplicate", "Duplicates"]' in page
+    assert 'store.get("work-show")' not in page  # the old key saved wontfix as shown: it must not be read
+
+
 # ── the hand-off ─────────────────────────────────────────────────────────────
 
 def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not(tmp_path: Path) -> None:
