@@ -47,17 +47,24 @@ class WorkerResult:
         }
 
 
-SECURITY_SYSTEM = """You are a security Hunter worker. Find real, reachable vulnerabilities.
-Return ONLY JSON:
-{"status":"COMPLETED|PARTIAL|FAILED|ESCALATE","summary":"...","findings":[{"category":"...","file":"...","line":0,"symbol":"...","severity":"HIGH","title":"...","call_path":[],"missing_evidence":"..."}],"escalate_reason":""}
+# Every findings worker gets the schema spelled out: each prompt is sent alone, so "the same
+# schema as the security worker" told the bughunt and invariants workers nothing, and their
+# replies came back without status or summary (every run read PARTIAL with no summary).
+FINDINGS_JSON = """Return ONLY JSON:
+{"status":"COMPLETED|PARTIAL|FAILED|ESCALATE","summary":"...","findings":[{"category":"...","file":"...","line":0,"symbol":"...","severity":"HIGH","title":"...","call_path":[],"missing_evidence":"..."}],"escalate_reason":""}"""
+
+SECURITY_SYSTEM = f"""You are a security Hunter worker. Find real, reachable vulnerabilities.
+{FINDINGS_JSON}
 Cap findings at 5. Cite concrete files/symbols. Do not invent issues."""
 
-BUGHUNT_SYSTEM = """You are a bug-hunt worker for logic, concurrency, and error-path bugs.
-Return ONLY JSON with the same schema as the security worker. Cap at 5 findings."""
+BUGHUNT_SYSTEM = f"""You are a bug-hunt worker for logic, concurrency, and error-path bugs.
+{FINDINGS_JSON}
+Cap at 5 findings."""
 
-INVARIANTS_SYSTEM = """You are an architecture invariants worker. Check architecture_rules /
-service-role / forbidden cross-repo calls. Return ONLY JSON with findings schema.
-Cap at 5."""
+INVARIANTS_SYSTEM = f"""You are an architecture invariants worker. Check architecture_rules /
+service-role / forbidden cross-repo calls.
+{FINDINGS_JSON}
+Cap findings at 5."""
 
 REFACTOR_SYSTEM = """You are a behavior-preserving refactor worker. Propose small safe cleanups only.
 Return ONLY JSON: {"status":"...","summary":"...","findings":[],"patch_notes":"...","escalate_reason":""}"""
