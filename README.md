@@ -264,6 +264,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit budget` | Show this budget month's Claude API spend by lane and model |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → draft PRs → status report) |
+| `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
 | `ai-audit ask` | Ask ecosystem copilot a question |
 | `ai-audit search` | Semantic search over the audit RAG collection (wiki sections, packs) via rag-chat |
 | `ai-audit qa-benchmark` | Run benchmark dataset for precision/recall |
@@ -298,6 +299,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit agent-token list` | Every token: agent, scope, dates and a hash prefix |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
+| `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |
 | `ai-audit readiness` | Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, Documented, Guarded, beside its waived and unverified rates (report-only, no LLM) |
 | `ai-audit replay` | History replay (#63): re-emit the stored repo-audit runs' findings into a scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and which fixes stuck with what happened (no LLM, no network; never writes the packs or the DB) |
 | `ai-audit prose-rules` | Rules in each repo's AGENTS.md/CLAUDE.md and the check that enforces each, from its mirror's dev (#59): enforced, unenforced, judgment, no check (report-only; model pass opt-in) |

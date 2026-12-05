@@ -1,0 +1,184 @@
+"""Stranded agent work (auditor/stranded.py): the Stop hook and the sweep, on real git repos with a bare origin."""
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from auditor import pack_awareness as pa
+from auditor import stranded as st
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
+                          env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                               "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
+                          ).stdout
+
+
+def _commit(cwd: Path, name: str, text: str = "x\n") -> None:
+    (cwd / name).write_text(text)
+    _git(cwd, "add", name)
+    _git(cwd, "commit", "-qm", name)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A checkout on dev with origin/dev and origin/HEAD -> dev, clean."""
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    work = tmp_path / "proj"
+    _git(tmp_path, "clone", "-q", str(origin), str(work))
+    _git(work, "checkout", "-q", "-b", "dev")
+    _commit(work, "README.md")
+    _git(work, "push", "-q", "-u", "origin", "dev")
+    _git(work, "remote", "set-head", "origin", "dev")
+    return work
+
+
+def _wt(repo: Path, name: str) -> Path:
+    path = repo.parent / name
+    _git(repo, "worktree", "add", "-q", "-b", f"feat/{name}", str(path), "origin/dev")
+    return path
+
+
+def _transcript(tmp_path: Path, start: float) -> str:
+    p = tmp_path / "t.jsonl"
+    iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start)) + "Z"
+    p.write_text(json.dumps({"type": "user", "timestamp": iso}) + "\n")
+    return str(p)
+
+
+def no_pr(_path: Path, _branch: str):
+    return None
+
+
+def open_pr(_path: Path, _branch: str):
+    return {"number": 1, "state": "OPEN", "url": "u"}
+
+
+def test_a_clean_checkout_lets_the_stop_through(repo: Path) -> None:
+    assert st.hook({"cwd": str(repo)}, pr_lookup=no_pr) is None
+
+
+def test_an_uncommitted_change_blocks_the_stop_once(repo: Path) -> None:
+    (repo / "README.md").write_text("changed\n")
+    answer = st.hook({"cwd": str(repo)}, pr_lookup=no_pr)
+    assert answer and answer["decision"] == "block" and "README.md" in answer["reason"]
+    assert "/audit/house-rules" in answer["reason"] and "waiting on the user" in answer["reason"]
+    # the second stop goes through, so a session waiting on its user is never trapped
+    assert st.hook({"cwd": str(repo), "stop_hook_active": True}, pr_lookup=no_pr) is None
+
+
+def test_untracked_files_count_off_the_default_branch_only(repo: Path, tmp_path: Path) -> None:
+    (repo / "run-output.json").write_text("{}")
+    assert st.hook({"cwd": str(repo)}, pr_lookup=no_pr) is None  # the shared checkout's run output
+    wt = _wt(repo, "x")
+    (wt / "new_module.py").write_text("x = 1\n")
+    answer = st.hook({"cwd": str(wt)}, pr_lookup=no_pr)
+    assert answer and "new_module.py" in answer["reason"]
+
+
+def test_unpushed_commits_and_a_pushed_branch_without_a_pr_block(repo: Path) -> None:
+    wt = _wt(repo, "y")
+    _commit(wt, "fix.py")
+    answer = st.hook({"cwd": str(wt)}, pr_lookup=no_pr)
+    assert answer and "never pushed" in answer["reason"]
+
+    _git(wt, "push", "-q", "-u", "origin", "feat/y")
+    answer = st.hook({"cwd": str(wt)}, pr_lookup=no_pr)
+    assert answer and "no PR into dev" in answer["reason"]
+    assert st.hook({"cwd": str(wt)}, pr_lookup=open_pr) is None
+
+
+def test_a_pr_lookup_that_cant_run_never_blocks(repo: Path) -> None:
+    wt = _wt(repo, "z")
+    _commit(wt, "fix.py")
+    _git(wt, "push", "-q", "-u", "origin", "feat/z")
+    assert st.hook({"cwd": str(wt)}, pr_lookup=lambda p, b: st.UNKNOWN) is None
+
+
+def test_commits_on_dev_itself_block(repo: Path) -> None:
+    _commit(repo, "oops.py")
+    answer = st.hook({"cwd": str(repo)}, pr_lookup=no_pr)
+    assert answer and "on dev itself" in answer["reason"]
+
+
+def test_the_hook_judges_worktrees_the_session_touched_not_older_ones(repo: Path, tmp_path: Path) -> None:
+    """A session runs from the main checkout and works in sibling worktrees; another session's old ones are not its."""
+    old = _wt(repo, "old")
+    (old / "README.md").write_text("someone else's\n")
+    past = time.time() - 3600
+    import os
+    os.utime(old / "README.md", (past, past))
+    os.utime(Path(_git(old, "rev-parse", "--absolute-git-dir").strip()) / "logs" / "HEAD", (past, past))
+
+    start = time.time() - 5
+    payload = {"cwd": str(repo), "transcript_path": _transcript(tmp_path, start)}
+    assert st.hook(payload, pr_lookup=no_pr) is None
+
+    mine = _wt(repo, "mine")
+    (mine / "README.md").write_text("mine\n")
+    answer = st.hook(payload, pr_lookup=no_pr)
+    assert answer and str(mine) in answer["reason"] and str(old) not in answer["reason"]
+
+
+def test_bad_input_or_no_git_never_traps_a_session(tmp_path: Path, monkeypatch, capsys) -> None:
+    assert st.hook({"cwd": str(tmp_path)}, pr_lookup=no_pr) is None  # not a repo
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO("not json"))
+    assert st.main(["--hook"]) == 0 and capsys.readouterr().out == ""
+
+
+def test_the_sweep_lists_stuck_prs_and_prunes_only_merged_quiet_clean_worktrees(repo: Path) -> None:
+    merged = _wt(repo, "merged")          # nothing ahead of dev, clean: merged
+    dirty = _wt(repo, "dirty")
+    (dirty / "README.md").write_text("wip\n")
+    prs = [{"number": 7, "title": "t", "url": "u7", "headRefName": "feat/a", "mergeable": "CONFLICTING",
+            "labels": [{"name": "needs-human"}], "statusCheckRollup": [{"name": "pytest", "conclusion": "FAILURE"},
+                                                                       {"name": "ruff", "conclusion": "SUCCESS"}]}]
+    rep = st.sweep([("proj", repo)], pr_lookup=no_pr, open_prs=lambda p: prs)
+    kinds = {(i.kind, Path(i.path).name if i.kind == "uncommitted" else i.url) for i in rep.items}
+    assert {("uncommitted", "dirty"), ("needs_human", "u7"), ("conflicting", "u7"), ("red_ci", "u7")} <= kinds
+    assert "pytest" in next(i.detail for i in rep.items if i.kind == "red_ci")
+
+    def merged_pr(_path, branch):
+        return {"number": 2, "state": "MERGED", "url": "u2"} if branch == "feat/merged" else None
+
+    # a branch with no commits isn't merged, it is new: a session may be about to work in it
+    rep = st.sweep([("proj", repo)], pr_lookup=no_pr, open_prs=lambda p: [])
+    assert not any(i.kind == "merged_worktree" for i in rep.items)
+    # merged but touched within QUIET_S: a session may still be inside it
+    rep = st.sweep([("proj", repo)], prune=True, pr_lookup=merged_pr, open_prs=lambda p: [])
+    assert rep.pruned == [] and merged.exists()
+
+    import os
+    past = time.time() - st.QUIET_S - 60
+    os.utime(Path(_git(merged, "rev-parse", "--absolute-git-dir").strip()) / "logs" / "HEAD", (past, past))
+    rep = st.sweep([("proj", repo)], prune=True, pr_lookup=merged_pr, open_prs=lambda p: [])
+    assert rep.pruned == [str(merged)] and not merged.exists() and dirty.exists() and repo.exists()
+
+
+def test_a_failing_gh_is_an_error_in_the_report_not_a_clean_bill(repo: Path) -> None:
+    rep = st.sweep([("proj", repo)], pr_lookup=no_pr, open_prs=lambda p: "gh pr list failed: no auth")
+    assert rep.errors == ["proj: gh pr list failed: no auth"]
+
+
+def test_the_install_adds_the_stop_hook_beside_the_guard_hook_and_keeps_others() -> None:
+    mine = {"hooks": [{"type": "command", "command": "my-own-stop"}]}
+    settings = {"hooks": {"Stop": [mine]}, "model": "x"}
+    once = pa.merge_stop_hook(pa.merge_guard_hook(settings, pa.hook_command("py")), pa.stop_hook_command("py"))
+    twice = pa.merge_stop_hook(pa.merge_guard_hook(once, pa.hook_command("py")), pa.stop_hook_command("py"))
+    assert once == twice and once["model"] == "x" and mine in once["hooks"]["Stop"]
+    ours = [e for e in once["hooks"]["Stop"] if e is not mine]
+    assert len(ours) == 1 and ours[0]["hooks"][0]["command"] == "py -I -m auditor.stranded --hook"
+    assert len(once["hooks"]["PostToolUse"]) == 1
+
+
+def test_dev_is_the_base_even_where_origin_head_names_main(repo: Path) -> None:
+    _git(repo, "push", "-q", "origin", "dev:main")
+    _git(repo, "remote", "set-head", "origin", "main")
+    (repo / "run-output.json").write_text("{}")  # untracked on dev: still the default branch
+    assert st.default_branch(repo) == "dev" and st.hook({"cwd": str(repo)}, pr_lookup=no_pr) is None

@@ -72,6 +72,8 @@ POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
+GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
+GET  /audit/autonomy/decide           The level an agent may act at for a change (repo, agent, class, paths, title)
 
 Start:
     .venv/bin/uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
@@ -3038,6 +3040,31 @@ def get_packs_board_json(
 
     return JSONResponse(packs_board(_output_dir(), repo=repo, layer=layer, kind=kind,
                                     severity=severity, q=q, cls=cls, per_column=per_column))
+
+
+@app.get("/audit/house-rules", response_class=PlainTextResponse)
+def get_house_rules() -> PlainTextResponse:
+    """How an agent takes work to a merged PR without being prompted at each step. Read-only, no auth."""
+    return PlainTextResponse((Path(__file__).parent / "house_rules.md").read_text(encoding="utf-8"),
+                             media_type="text/markdown; charset=utf-8")
+
+
+@app.get("/audit/autonomy/decide")
+def get_autonomy_decide(
+    repo: str = Query(..., min_length=1, max_length=100),
+    agent: str = Query(default="", max_length=100, description="<tool>:<model>, as in the Agent: trailer"),
+    finding_class: str = Query(default="", alias="class", max_length=100),
+    paths: str = Query(default="", max_length=8000, description="comma-separated repo-relative paths the PR changes"),
+    title: str = Query(default="", max_length=500),
+) -> JSONResponse:
+    """The level *agent* may act at for this change (#61), so an agent knows whether it may merge its own green PR
+    (only at ``auto_merge``). Read-only, no auth: the answer grants nothing the merge itself doesn't still need."""
+    from auditor import autonomy
+
+    d = autonomy.decide(repo, finding_class, agent=agent, title=title, output_dir=_output_dir(),
+                        paths=[p.strip() for p in paths.split(",") if p.strip()][:500])
+    return JSONResponse({"level": d.level, "reason": d.reason, "scope": d.scope, "irreversible": d.irreversible,
+                         "may_merge": d.level == "auto_merge"})
 
 
 @app.get("/audit/pr-summary")

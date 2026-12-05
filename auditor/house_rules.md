@@ -1,0 +1,98 @@
+# Agent house rules
+
+How an agent carries work from a pack (or any task) in a suite repo to a merged PR without a person
+prompting each step. The repo's own CLAUDE.md or AGENTS.md wins wherever it is stricter.
+
+The goal: no work left outside git, and no PR left waiting on conflicts or red CI that an agent could
+have cleared.
+
+## 1. Start in a fresh worktree from dev
+
+```bash
+git fetch origin
+git worktree add ../<repo>-<topic> -b <type>/<topic> origin/dev
+```
+
+Never work in a shared checkout (other sessions switch its branch and carry your changes into their
+commits), and never branch from `main`.
+
+## 2. Finish with a PR, without asking
+
+If you changed anything, commit it (`TZ=UTC`, with the pack trailers from `pr-summary`), push, and
+open a PR into `dev`. Don't ask first: the PR is the review gate. Open it as a draft when the change
+touches auth, secrets, migrations or data deletion.
+
+A session never ends with uncommitted changes, or with commits that aren't in a PR. If you stop before
+the work is done, push anyway and open a draft PR whose body says where you stopped and why. A Claude
+Code Stop hook (`auditor.stranded`) holds the first stop of a session that would leave work like that,
+and `ai-audit stranded` sweeps every checkout daily for what got through.
+
+## 3. Watch CI to a result
+
+```bash
+gh pr checks <pr> --watch
+```
+
+**Green.** Ask whether you may merge:
+
+```bash
+curl -s "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide?repo=<repo>&agent=<tool>:<model>&class=<class>&paths=<file>,<file>&title=<pr title>"
+```
+
+Merge (`gh pr merge <pr> --merge --delete-branch`) only if it answers `"level": "auto_merge"` and the
+PR isn't a draft. Otherwise leave the PR open and ready for review, and you're done.
+
+**Red.** Read the failure (`gh run view <run> --log-failed`).
+
+- A failure that looks unrelated or intermittent: rerun it once (`gh run rerun <run> --failed`).
+- A real failure: fix it on the same branch and push. Up to 3 attempts.
+- Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing
+  a guard seed, or `--no-verify`. If those are the only ways to pass, you can't fix it.
+
+**Can't fix it?** Say so on the PR and stop:
+
+```bash
+gh label create needs-human --color B60205 --force
+gh pr edit <pr> --add-label needs-human
+gh pr comment <pr> --body-file why.md
+```
+
+`why.md` names the failing check, the cause, what you tried, and the way past it: what has to change
+or who has to act (a secret, a runner, a decision, a fix in another repo).
+
+## 4. Resolve conflicts without asking
+
+When your PR conflicts with `dev`, or `dev` moved under it, fix it:
+
+```bash
+git fetch origin && git merge origin/dev     # merge, never rebase a pushed branch, never merge main
+# resolve, run the tests, commit, push
+```
+
+Keep both sides' intent. Two cases need more than a textual merge:
+
+- **Alembic heads.** Two migrations on one parent: add a merge revision (`alembic merge heads`).
+- **Files that change behaviour by meaning**: prompts, guard seeds, evidence rules, `autonomy.yaml`.
+  Resolve them, then say in a PR comment how you combined the two sides.
+
+If a conflict can't be resolved without choosing one side's intent over the other's, treat it like
+red CI you can't fix: label `needs-human` and comment with the choice to be made.
+
+## 5. Releases: dev into main
+
+Only a person's decision starts a release, and only through a PR from `dev` into `main`.
+
+1. Review the release diff with `/code-review high` or higher, with `--fix`.
+2. Land each fix through a branch into `dev`. That updates the release PR.
+3. Open one issue for each finding left unfixed, and link them from the release PR.
+4. Merge once CI is green and every finding is fixed or has an issue. Then tag in UTC.
+
+Agents never push to `main` and never merge `main` back into `dev`.
+
+## 6. Clean up
+
+Once your PR has merged, remove its worktree and local branch:
+
+```bash
+git worktree remove ../<repo>-<topic> && git branch -d <type>/<topic>
+```

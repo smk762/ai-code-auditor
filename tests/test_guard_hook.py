@@ -206,7 +206,10 @@ def test_install_merges_the_hook_and_keeps_the_users_settings(tmp_path: Path) ->
                                     "hooks": {"PostToolUse": [mine, old_ours], "Stop": [mine]}}))
     pa.install_into_repo("target", root, python="/venv/bin/python")
     data = json.loads(settings.read_text())
-    assert data["permissions"] == {"allow": ["Bash(ls)"]} and data["hooks"]["Stop"] == [mine]
+    assert data["permissions"] == {"allow": ["Bash(ls)"]}
+    # the user's Stop entry is kept; the stranded-work Stop hook (auditor.stranded) is added beside it once
+    assert data["hooks"]["Stop"][0] == mine and len(data["hooks"]["Stop"]) == 2
+    assert data["hooks"]["Stop"][1]["hooks"][0]["command"] == "/venv/bin/python -I -m auditor.stranded --hook"
     post = data["hooks"]["PostToolUse"]
     assert post[0] == mine and len(post) == 2
     assert post[1]["matcher"] == pa.HOOK_MATCHER

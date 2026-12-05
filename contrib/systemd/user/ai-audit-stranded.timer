@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily sweep for stranded agent work and stuck PRs
+
+[Timer]
+OnCalendar=*-*-* 17:00:00
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target
