@@ -160,7 +160,7 @@ read it.
 
 ### Push and open the PR
 
-Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "Audit packs" section. Open it as a draft when the change touches auth, secrets, migrations or data deletion. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts without asking, and merge only where GET /audit/autonomy/decide says auto_merge. The rules: [auditor/house_rules.md](auditor/house_rules.md).
+Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "Audit packs" section. Open it ready for review; open it as a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body what it waits for. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts without asking, and merge only where GET /audit/autonomy/decide says auto_merge. The rules: [auditor/house_rules.md](auditor/house_rules.md).
 
 ```bash
 git push -u origin HEAD

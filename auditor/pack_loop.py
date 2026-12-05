@@ -106,9 +106,12 @@ decide, act, and finish.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
   "open" with a note, and stop. Don't commit a partial fix.
-- If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev as the
-  house rules say, and stop. Don't watch CI or wait for it: the loop checks every PR it opened later and sends a
-  session to fix it if it's red. This overrides "watch CI" in the steps below.
+- If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev ready
+  for review (a draft only if it touches auth, secrets, migrations, data deletion or another sensitive area), and
+  stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
+  the same, but open it as a draft whose body says what evidence it waits for.
+- Don't watch CI or wait for it: the loop checks every PR it opened later and sends a session to fix it if it's
+  red. This overrides "watch CI" in the steps below.
 - End with one line: RESULT: resolved|unverified|gave_up|blocked, then the PR URL if there is one.
 
 """ + TEST_RULES + "\n\n"
