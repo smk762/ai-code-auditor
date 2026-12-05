@@ -67,7 +67,9 @@ GET  /audit/packs                     List/search agent coding packs (repo, seve
 GET  /audit/packs/bundle              Mission bundle: world model + ranked specialists, token-capped briefs
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
-GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvector; repo, status, time, distance); candidates only
+GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvector; repo, status, time, distance); candidates only.
+                                     Each match has area_recurrence (same file, close, resolved before; #336)
+GET  /audit/area-recurrence.json      Active packs in a file where a close finding was resolved before, plus the gate
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
@@ -3282,7 +3284,26 @@ def get_similar_packs(
     except Exception as exc:  # noqa: BLE001 - a DB without the feature, or down, is "unavailable", never a 500 page
         logger.warning("similar packs for %s: %s", pack_id, exc)
         res = {"available": False, "matches": [], "reason": type(exc).__name__}
+    if res.get("matches"):
+        from auditor import area_recurrence
+
+        area_recurrence.annotate(res, area_recurrence.gate(_output_dir()))
     return JSONResponse(res)
+
+
+@app.get("/audit/area-recurrence.json")
+def get_area_recurrence_json(repo: str = Query("", max_length=200)) -> JSONResponse:
+    """Area recurrence (#336): active packs with a close, earlier-resolved pack in the same file, plus the gate
+    (the rule's precision on the hand labels). Evidence only."""
+    from auditor import area_recurrence
+
+    g = area_recurrence.gate(_output_dir())
+    try:
+        res = area_recurrence.scan(repo=repo)
+    except Exception as exc:  # noqa: BLE001 - a DB without the feature, or down, is "unavailable", never a 500
+        logger.warning("area recurrence scan: %s", exc)
+        res = {"available": False, "pairs": [], "reason": type(exc).__name__}
+    return JSONResponse(res | {"gate": g, "curve": area_recurrence.curve(_output_dir())})
 
 
 @app.get("/audit/packs/{pack_id}/brief", response_class=PlainTextResponse)
