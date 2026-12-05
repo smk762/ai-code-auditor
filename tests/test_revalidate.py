@@ -50,6 +50,28 @@ def test_fix_patch_takes_the_files_of_the_commits_that_touched_the_pack(tmp_path
     assert rv.fix_patch(repo / ".git", {**pr, "merge_sha": "0" * 40}, "app/calc.py") == ("", "", [])
 
 
+def test_a_renamed_file_is_moved_not_copied(tmp_path) -> None:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    body = "".join(f"def f{i}(a, b):\n    return a + b + {i}\n" for i in range(20))
+    base = _commit(repo, {"app/calc.py": body}, "init")
+    _git(repo, "checkout", "-qb", "fix")
+    _git(repo, "mv", "app/calc.py", "app/math_ops.py")
+    fix = _commit(repo, {"app/math_ops.py": body.replace("+ 3\n", "+ 33\n")}, "rename and fix")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "merge", "-q", "--no-ff", "fix", "-m", "Merge fix")
+    pr = {"merge_sha": _git(repo, "rev-parse", "HEAD"), "commit_shas": [fix], "url": "u", "pack_ids": ["pack-a"]}
+
+    got_base, patch, files = rv.fix_patch(repo / ".git", pr, "app/math_ops.py")
+    assert got_base == base and files == ["app/calc.py", "app/math_ops.py"]
+    # applied to the base, the patch leaves the tree the merge left: the old path is gone
+    _git(repo, "checkout", "-q", base)
+    (tmp_path / "fix.patch").write_text(patch)
+    _git(repo, "apply", str(tmp_path / "fix.patch"))
+    assert not (repo / "app/calc.py").exists() and "+ 33" in (repo / "app/math_ops.py").read_text()
+
+
 def _pack(out: Path, pid: str, status: str, kind: str = "", repo: str = "r", ptype: str = "nightly") -> None:
     d = {"work_item_id": pid, "kind": ptype, "status": status, "repo": {"name": repo},
          "location": {"file_path": f"/m/{repo}/app/calc.py"},

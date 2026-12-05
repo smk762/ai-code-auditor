@@ -261,17 +261,21 @@ def _check_mutating_auth(
 ) -> None:
     """Gate write endpoints (git mutate, validate_patch, run, ingest, cancel).
 
-    Auth is required when ``AI_AUDIT_AUTH_MODE`` is enabled or ``AI_AUDIT_API_TOKEN``
-    is set. Accepts Bearer JWT (admin), ``X-Auth-Code``, or ``X-API-Token``.
-    When neither mode is configured (local/dev), requests are allowed.
+    Accepts Bearer JWT (admin), ``X-Auth-Code``, ``X-API-Token`` (the shared token or an agent's).
+    With nothing configured (no ``AI_AUDIT_AUTH_MODE``, ``AI_AUDIT_API_TOKEN`` or agent tokens) every
+    write is refused, unless ``AI_AUDIT_AUTH_OPEN=1`` opts a local dev API into taking them unauthenticated:
+    a token that went missing must not open the write routes.
     """
     from auditor import agent_tokens
 
     cfg = load_ecosystem_config()
     api_token = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
     if not cfg.auth_mode and not api_token and not agent_tokens.configured():
-        action_log.set_caller("open")
-        return
+        if os.getenv("AI_AUDIT_AUTH_OPEN", "").strip().lower() in ("1", "true", "yes"):
+            action_log.set_caller("open")
+            return
+        raise HTTPException(status_code=401, detail="Writes need auth, and none is configured: set "
+                                                    "AI_AUDIT_API_TOKEN (or AI_AUDIT_AUTH_OPEN=1 for a local dev API).")
 
     if api_token and _secret_equal((x_api_token or "").strip(), api_token):
         action_log.set_caller("token")  # the shared token: admin until it is retired (#270)
@@ -997,12 +1001,13 @@ def get_wiki_repo_page(repo: str):
     """Redirect to the repo's first wiki page."""
     from fastapi.responses import RedirectResponse
 
-    from auditor.ui_wiki import repo_index
+    from auditor.ui_wiki import page_entries, repo_index
 
     idx = repo_index(_output_dir(), repo)
-    if idx is None or not idx.get("pages"):
+    pages = page_entries(idx) if idx is not None else []
+    if not pages:
         raise HTTPException(status_code=404, detail=f"No wiki for {repo!r}.")
-    return RedirectResponse(f"/ui/wiki/{repo}/{idx['pages'][0]['slug']}", status_code=307)
+    return RedirectResponse(f"/ui/wiki/{repo}/{pages[0]['slug']}", status_code=307)
 
 
 @app.get("/ui/wiki/{repo}/{page}", response_class=HTMLResponse)

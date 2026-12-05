@@ -159,7 +159,8 @@ def after_reading(out: Path, change: dict[str, Any], *, now: datetime,
         if events is None:
             events = tm.resolution_events(tm.load_packs(out))
         counts = tm.bar_since(events, since)
-        n, min_n = counts["resolutions"], int(gate.get("min_n") or 0)
+        # at least one resolution, even for a gate with no min_n: none at all is no reading to judge
+        n, min_n = counts["resolutions"], max(1, int(gate.get("min_n") or 0))
         reading = {"value": counts[COUNTED[metric]] / n if n else None, "n": n, "min_n": min_n,
                    "status": "insufficient" if n < min_n else "measured", "since": since.isoformat()}
         return reading, n >= min_n

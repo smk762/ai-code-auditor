@@ -120,15 +120,19 @@ def load_config(path: str | Path | None = None) -> Config:
         elif not isinstance(v, (int, float)) or not 0 <= v <= 1:
             errors.append(f"thresholds.{k}: must be a rate between 0 and 1")
     irr = raw.get("irreversible") or {}
-    if in_profile and "irreversible" not in raw:
-        # The irreversible floor is a safety rule, not a repo-set one: a profile that says nothing keeps the suite's.
-        try:
-            irr = (yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}).get("irreversible") or {}
-        except (OSError, yaml.YAMLError, AttributeError):
-            irr = {}
     if not isinstance(irr, dict):
         errors.append("irreversible: must be a mapping")
         irr = {}
+    if in_profile:
+        # The irreversible floor is a safety rule, not a repo-set one: a profile keeps the suite's whole,
+        # and its own `irreversible` can only add to it (`{}` or null must not empty it).
+        try:
+            suite = (yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}).get("irreversible") or {}
+        except (OSError, yaml.YAMLError, AttributeError):
+            suite = {}
+        if isinstance(suite, dict):
+            irr = {k: [*(suite.get(k) or []), *(x for x in irr.get(k) or [] if x not in (suite.get(k) or []))]
+                   for k in {*suite, *irr}}
     titles = []
     for pat in irr.get("title_patterns") or []:
         try:

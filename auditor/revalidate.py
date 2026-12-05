@@ -208,7 +208,9 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
     base, rebased = _merge_base_of_pr(git_dir, merge, pr)
     if not base:
         return "", "", []
-    changed = set(_files(git_dir, "diff", "--name-only", base, merge))
+    # --no-renames: a rename is its old path deleted and its new one added, or the patch would add
+    # the new file and leave the old one in place (diff-tree below never pairs renames either)
+    changed = set(_files(git_dir, "diff", "--no-renames", "--name-only", base, merge))
     if path not in changed:
         return "", "", []
     files: set[str] = set()
@@ -222,7 +224,7 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
     if not files:
         files = {path} | {f for f in changed if any(h in f.lower() for h in _TEST_HINTS)}
     files &= changed  # the PR's net change: a file a later commit reverted has none
-    patch = _git(git_dir, "diff", "--binary", "--full-index", base, merge, "--", *sorted(files)).stdout
+    patch = _git(git_dir, "diff", "--no-renames", "--binary", "--full-index", base, merge, "--", *sorted(files)).stdout
     return base, patch, sorted(files)
 
 
