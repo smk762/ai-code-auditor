@@ -141,6 +141,7 @@ RELABEL: dict[str, dict[str, Any]] = {
            "hint": re.compile(r"utf-?8|unicode ?(de|en)code|undecodable|\bencoding\b|\bdecod(e|ing)\b|\bBOM\b"
                               r"|\bdebug print|stray print|\bprint\(", re.I)},
 }
+RELABEL["v3"] = RELABEL["v2"]  # v3 only narrows undecodable_input: the same rows, the relabels already saved
 
 
 def relabel_queue(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]], version: str,
