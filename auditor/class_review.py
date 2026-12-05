@@ -1,0 +1,283 @@
+"""Class review (#360): what the embedding neighbourhood says about the finding-class taxonomy.
+
+A class is written onto a pack only when three models agree (``pack_classes``). The rest stay unclassified on
+purpose. This report asks what the neighbourhoods of active packs say:
+
+1. ``suggestions``: an unclassed pack whose close classed neighbours mostly share one class.
+2. ``new_class``: a cluster of unclassed packs that are close to each other and to no classed pack. This is a
+   mistake that recurs and has no name.
+3. ``split``: a class whose packs fall into two or more separate tight groups (too coarse).
+4. ``boundary``: close pairs whose classes differ (too fine, or overlapping rules).
+
+The vectors are class-free. The finding embeddings (``finding_embeddings.finding_text``) put the class in the
+embedded text, which pulls same-class packs together and makes any class-agreement number circular. So this
+report embeds its own text (title, finding type, short description, no class) with the same finding embedder,
+caches the vectors by text hash under the output dir, and loads them into a temporary pgvector table for one
+self-join. Nothing is stored in the database.
+
+``agreement`` measures section 1 before anyone trusts it: each classed pack's class predicted from its classed
+neighbours by the same vote, leave-one-out.
+
+Evidence only: nothing here writes a class onto a pack, a class pack or a guard. A taxonomy change that follows
+(``config/finding_classes.yaml``) is a classifier change, recorded with ``ai-audit harness-change add``.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter, defaultdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import text
+
+from auditor import finding_embeddings as fe
+
+THRESHOLD = 0.12  # the loosest threshold where the neighbour vote stayed at 100% (49/49, 2026-12-05)
+MIN_VOTES = 2  # classed neighbours a suggestion needs
+MIN_SHARE = 2 / 3  # of the classed neighbours, the share the top class needs
+MIN_CLUSTER = 3  # packs in a new-class or split group
+EXAMPLES = 4
+SUBDIR = "_class_review"
+CACHE_NAME = "vectors.json"
+REPORT_NAME = "report.json"
+
+
+# --- the packs and their class-free vectors ----------------------------------------------------------------------
+
+def review_text(pack: dict[str, Any]) -> str:
+    """Title, finding type and a short description: ``finding_embeddings.finding_text`` without the class."""
+    narrative = pack.get("narrative") or {}
+    parts = [fe.normalise(narrative.get("title") or ""), str(narrative.get("finding_type") or ""),
+             fe._clip(fe.normalise(narrative.get("description") or ""), fe.SUMMARY_CHARS)]
+    return "\n".join(p for p in parts if p)
+
+
+def active_packs(output_dir: str | Path, *, repo: str = "") -> list[dict[str, Any]]:
+    """Active finding packs: ``{pack_id, repo, title, file_path, finding_class, text}``."""
+    from auditor.agent_pack import ACTIVE_PACK_STATUSES, _index_entries, load_pack
+
+    out = []
+    for e in _index_entries(output_dir):
+        if e.get("status") not in ACTIVE_PACK_STATUSES or not fe.is_finding_entry(e):
+            continue
+        name = str(e.get("repo") or "")
+        if repo and name != repo:
+            continue
+        pack = load_pack(output_dir, e["id"])
+        if not pack:
+            continue
+        t = review_text(pack)
+        if t:
+            out.append({"pack_id": e["id"], "repo": name, "title": str(e.get("title") or ""),
+                        "file_path": str(e.get("file_path") or ""), "finding_class": str(e.get("finding_class") or ""),
+                        "text": t})
+    return out
+
+
+def _sha(identity: str, t: str) -> str:
+    return hashlib.sha256(f"{identity}\n{t}".encode()).hexdigest()[:24]
+
+
+def vectors(output_dir: str | Path, packs: list[dict[str, Any]], *, embedder: fe.Embedder | None = None,
+            embed: Any = None) -> dict[str, list[float]]:
+    """``{pack_id: vector}``, embedding only texts not in the cache. *embed* is a test seam (texts -> vectors)."""
+    emb = embedder or fe.load_embedder()
+    if not emb.matchable:
+        raise ValueError(f"{emb.identity} vectors carry no meaning: set AI_AUDIT_FINDING_EMBEDDER (e.g. ollama)")
+    path = Path(output_dir) / SUBDIR / CACHE_NAME
+    try:
+        cache = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    keys = {p["pack_id"]: _sha(emb.identity, p["text"]) for p in packs}
+    todo = [p for p in packs if keys[p["pack_id"]] not in cache]
+    for i in range(0, len(todo), fe.BATCH):
+        chunk = todo[i:i + fe.BATCH]
+        texts = [p["text"] for p in chunk]
+        if embed is not None:
+            got = embed(texts)
+        else:
+            with fe.embedding_session(emb, caller="class review") as session:
+                got = session(texts)
+        for p, v in zip(chunk, got, strict=True):
+            cache[keys[p["pack_id"]]] = v
+    if todo:
+        live = set(keys.values())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({k: v for k, v in cache.items() if k in live}), encoding="utf-8")
+    return {pid: cache[k] for pid, k in keys.items()}
+
+
+def close_pairs(vecs: dict[str, list[float]], threshold: float, *, engine: Any = None) -> list[tuple[str, str, float]]:
+    """Every pair within *threshold* (cosine distance), from one self-join over a temporary pgvector table."""
+    if not vecs:
+        return []
+    eng = engine or fe._engine()
+    dim = len(next(iter(vecs.values())))
+    with eng.begin() as conn:
+        if not fe.available(conn):
+            raise RuntimeError("the class review needs Postgres with pgvector (finding embeddings unavailable)")
+        conn.execute(text(f"CREATE TEMP TABLE class_review_vec (pack_id text PRIMARY KEY, v vector({dim})) "
+                          "ON COMMIT DROP"))
+        conn.execute(text("INSERT INTO class_review_vec VALUES (:id, CAST(:v AS vector))"),
+                     [{"id": pid, "v": fe._vec_literal(v)} for pid, v in vecs.items()])
+        rows = conn.execute(text("SELECT a.pack_id, b.pack_id, a.v <=> b.v FROM class_review_vec a "
+                                 "JOIN class_review_vec b ON b.pack_id > a.pack_id WHERE a.v <=> b.v <= :t"),
+                            {"t": float(threshold)}).all()
+    return [(a, b, round(float(d), 4)) for a, b, d in rows]
+
+
+# --- the report -------------------------------------------------------------------------------------------------
+
+def _vote(classes: list[str]) -> str:
+    """The class the neighbours agree on, or "" when they don't (``MIN_VOTES``, ``MIN_SHARE``)."""
+    c = Counter(x for x in classes if x)
+    if not c:
+        return ""
+    top, n = c.most_common(1)[0]
+    return top if n >= MIN_VOTES and n / sum(c.values()) >= MIN_SHARE else ""
+
+
+def _components(nodes: set[str], edges: list[tuple[str, str, float]]) -> list[list[str]]:
+    parent = {n: n for n in nodes}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b, _ in edges:
+        if a in parent and b in parent:
+            parent[find(a)] = find(b)
+    groups: dict[str, list[str]] = defaultdict(list)
+    for n in nodes:
+        groups[find(n)].append(n)
+    return sorted((sorted(g) for g in groups.values()), key=lambda g: (-len(g), g[0]))
+
+
+def build(packs: list[dict[str, Any]], pairs: list[tuple[str, str, float]], *,
+          threshold: float = THRESHOLD) -> dict[str, Any]:
+    by_id = {p["pack_id"]: p for p in packs}
+    cls = {pid: p["finding_class"] for pid, p in by_id.items()}
+    nbrs: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for a, b, d in pairs:
+        if a in by_id and b in by_id:
+            nbrs[a].append((b, d))
+            nbrs[b].append((a, d))
+
+    def show(pid: str, d: float | None = None) -> dict[str, Any]:
+        p = by_id[pid]
+        return {"pack_id": pid, "repo": p["repo"], "title": p["title"], "finding_class": p["finding_class"],
+                "file_path": p["file_path"], **({"distance": d} if d is not None else {})}
+
+    # agreement: would the vote have named each classed pack's own class? (leave-one-out)
+    predicted = right = 0
+    for pid, c in cls.items():
+        if not c:
+            continue
+        v = _vote([cls[n] for n, _ in nbrs[pid]])
+        if v:
+            predicted += 1
+            right += v == c
+    classed = sum(1 for c in cls.values() if c)
+
+    suggestions = []
+    for pid, c in cls.items():
+        if c:
+            continue
+        near = sorted(nbrs[pid], key=lambda x: x[1])
+        v = _vote([cls[n] for n, _ in near])
+        if v:
+            votes = Counter(cls[n] for n, _ in near if cls[n])
+            suggestions.append({"pack": show(pid), "suggested": v, "votes": dict(votes),
+                                "neighbours": [show(n, d) for n, d in near if cls[n]][:EXAMPLES]})
+    suggestions.sort(key=lambda s: (-s["votes"][s["suggested"]], s["pack"]["pack_id"]))
+
+    lonely = {pid for pid, c in cls.items() if not c and not any(cls[n] for n, _ in nbrs[pid])}
+    new_class = [{"size": len(g), "packs": [show(pid) for pid in g][:EXAMPLES + 2]}
+                 for g in _components(lonely, [(a, b, d) for a, b, d in pairs if a in lonely and b in lonely])
+                 if len(g) >= MIN_CLUSTER]
+
+    split = []
+    for c in sorted({c for c in cls.values() if c}):
+        members = {pid for pid, x in cls.items() if x == c}
+        groups = [g for g in _components(members, [(a, b, d) for a, b, d in pairs if a in members and b in members])
+                  if len(g) >= MIN_CLUSTER]
+        if len(groups) >= 2:
+            split.append({"finding_class": c, "packs": len(members),
+                          "groups": [{"size": len(g), "packs": [show(pid) for pid in g][:EXAMPLES]} for g in groups]})
+
+    cross: dict[tuple[str, str], list[tuple[str, str, float]]] = defaultdict(list)
+    for a, b, d in pairs:
+        ca, cb = cls.get(a, ""), cls.get(b, "")
+        if ca and cb and ca != cb:
+            cross[tuple(sorted((ca, cb)))].append((a, b, d))
+    boundary = [{"classes": list(k), "pairs": len(v),
+                 "examples": [{"a": show(a), "b": show(b), "distance": d} for a, b, d in sorted(v, key=lambda x: x[2])
+                              [:EXAMPLES]]}
+                for k, v in sorted(cross.items(), key=lambda kv: -len(kv[1]))]
+
+    return {"generated_at": datetime.now(UTC).isoformat(), "threshold": threshold, "evidence_only": True,
+            "packs": len(packs), "classed": classed, "unclassed": len(packs) - classed, "pairs": len(pairs),
+            "agreement": {"classed_packs": classed, "predicted": predicted, "right": right,
+                          "precision": round(right / predicted, 4) if predicted else None,
+                          "coverage": round(predicted / classed, 4) if classed else None},
+            "suggestions": suggestions, "new_class": new_class, "split": split, "boundary": boundary}
+
+
+def run(output_dir: str | Path, *, threshold: float = THRESHOLD, repo: str = "", engine: Any = None,
+        embedder: fe.Embedder | None = None, embed: Any = None, save: bool = True) -> dict[str, Any]:
+    """Build the report and keep it (``SUBDIR/REPORT_NAME``) for the page and the API to read."""
+    packs = active_packs(output_dir, repo=repo)
+    vecs = vectors(output_dir, packs, embedder=embedder, embed=embed)
+    res = build(packs, close_pairs(vecs, threshold, engine=engine), threshold=threshold) | {"repo": repo or None}
+    if save:
+        path = Path(output_dir) / SUBDIR / REPORT_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(res, indent=1), encoding="utf-8")
+    return res
+
+
+def load_report(output_dir: str | Path) -> dict[str, Any] | None:
+    try:
+        return json.loads((Path(output_dir) / SUBDIR / REPORT_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def markdown(res: dict[str, Any]) -> str:
+    """The report as markdown, finding titles wrapped as untrusted repo data."""
+    from auditor import untrusted
+
+    a = res["agreement"]
+    lines = [f"# Class review (threshold {res['threshold']})", "",
+             (f"{res['packs']} active packs ({res['classed']} classed, {res['unclassed']} unclassed), {res['pairs']} "
+              "close pairs. Class-free vectors. Evidence only."), "",
+             (f"**Neighbour vote, leave-one-out on classed packs:** {a['right']}/{a['predicted']} right "
+              f"(precision {a['precision']}, coverage {a['coverage']})."), ""]
+
+    def titles(ps: list[dict[str, Any]]) -> str:
+        return untrusted.block("\n".join(f"- [{p['finding_class'] or 'unclassed'}] {p['repo']}: "
+                                         f"{' '.join(p['title'].split())}" for p in ps))
+
+    lines += [f"## 1. Suggestions ({len(res['suggestions'])})", ""]
+    for s in res["suggestions"]:
+        lines += [f"- `{s['pack']['pack_id']}` → **{s['suggested']}** (votes {s['votes']})",
+                  titles([s["pack"], *s["neighbours"]])]
+    lines += ["", f"## 2. New class candidates ({len(res['new_class'])})", ""]
+    for g in res["new_class"]:
+        lines += [f"- {g['size']} unclassed packs, close to each other and to no classed pack", titles(g["packs"])]
+    lines += ["", f"## 3. Split candidates ({len(res['split'])})", ""]
+    for s in res["split"]:
+        lines.append(f"- **{s['finding_class']}** ({s['packs']} packs): groups of "
+                     f"{', '.join(str(g['size']) for g in s['groups'])}")
+        for g in s["groups"][:3]:
+            lines.append(titles(g["packs"]))
+    lines += ["", f"## 4. Boundary candidates ({len(res['boundary'])})", ""]
+    for b in res["boundary"]:
+        lines += [f"- **{b['classes'][0]}** / **{b['classes'][1]}**: {b['pairs']} close pairs",
+                  titles([x for e in b["examples"] for x in (e["a"], e["b"])])]
+    return "\n".join(lines) + "\n"

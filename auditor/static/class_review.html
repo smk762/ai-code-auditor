@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Class review</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-class-review">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>What the neighbourhoods say about the classes</h1>
+    <div class="sub" id="sub">Loading…</div>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12">
+      <p class="hint">Active packs, grouped by meaning (class-free embeddings, pgvector) and compared with their finding classes (#360). <b>Suggestions</b>: an unclassed pack whose close classed neighbours agree on one class. <b>New class</b>: unclassed packs close to each other and to no classed pack, a mistake with no name. <b>Split</b>: one class falling into separate tight groups. <b>Boundary</b>: close packs with different classes. Evidence only: nothing here writes a class. A change to <code>config/finding_classes.yaml</code> is recorded with <code>ai-audit harness-change add</code>. Rebuild with <code>ai-audit embeddings class-review</code>.</p>
+      <p id="agreement"></p>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card span-12 stacked"><h2 id="h-suggestions">Suggestions</h2><div id="suggestions"></div></div>
+    <div class="card span-12 stacked"><h2 id="h-new_class">New class candidates</h2><div id="new_class"></div></div>
+    <div class="card span-12 stacked"><h2 id="h-split">Split candidates</h2><div id="split"></div></div>
+    <div class="card span-12 stacked"><h2 id="h-boundary">Boundary candidates</h2><div id="boundary"></div></div>
+  </section>
+</main>
+
+<script>
+const { esc, int } = UI;
+
+// Titles and repo names come from the scanned repos: text only, always escaped.
+function packLine(p) {
+  const cls = p.finding_class ? `<span class="tag">${esc(p.finding_class)}</span>` : `<span class="muted">unclassed</span>`;
+  const d = p.distance === undefined ? "" : ` <span class="mono muted">${esc(Number(p.distance).toFixed(3))}</span>`;
+  return `<li>${cls} <a href="/ui/packs/${encodeURIComponent(p.pack_id)}">${esc(p.title || p.pack_id)}</a>` +
+    ` <span class="muted mono">${esc(p.repo)}</span>${d}</li>`;
+}
+const list = (ps) => `<ul>${ps.map(packLine).join("")}</ul>`;
+const none = (what) => `<p class="muted">No ${what} at this threshold.</p>`;
+
+function render(r) {
+  const a = r.agreement;
+  document.getElementById("sub").textContent =
+    `${int(r.packs)} active packs (${int(r.classed)} classed, ${int(r.unclassed)} unclassed), ${int(r.pairs)} close pairs at distance ≤ ${r.threshold}${r.repo ? ` in ${r.repo}` : ""}, built ${UI.ago(r.generated_at)}.`;
+  document.getElementById("agreement").innerHTML = a.predicted
+    ? `<b>How far to trust a suggestion:</b> the same vote named a classed pack's own class ${int(a.right)} times of ${int(a.predicted)} (${Math.round(100 * a.precision)}%), covering ${Math.round(100 * a.coverage)}% of classed packs.`
+    : "The vote made no prediction on classed packs at this threshold: suggestions can't be checked.";
+
+  const set = (id, n, html) => {
+    document.getElementById(`h-${id}`).textContent += ` (${n})`;
+    document.getElementById(id).innerHTML = html;
+  };
+  set("suggestions", r.suggestions.length, r.suggestions.length ? r.suggestions.map((s) =>
+    `<div class="item"><p><b>${esc(s.suggested)}</b> for <a href="/ui/packs/${encodeURIComponent(s.pack.pack_id)}">${esc(s.pack.title || s.pack.pack_id)}</a>` +
+    ` <span class="muted">(votes: ${Object.entries(s.votes).map(([k, v]) => `${esc(k)} ${int(v)}`).join(", ")})</span></p>${list(s.neighbours)}</div>`).join("")
+    : none("suggestions"));
+  set("new_class", r.new_class.length, r.new_class.length ? r.new_class.map((g) =>
+    `<div class="item"><p>${int(g.size)} unclassed packs, close to each other and to no classed pack</p>${list(g.packs)}</div>`).join("")
+    : none("new-class candidates"));
+  set("split", r.split.length, r.split.length ? r.split.map((s) =>
+    `<div class="item"><p><b>${esc(s.finding_class)}</b> (${int(s.packs)} packs) falls into groups of ${s.groups.map((g) => int(g.size)).join(", ")}</p>` +
+    s.groups.map((g) => list(g.packs)).join("") + `</div>`).join("")
+    : none("split candidates"));
+  set("boundary", r.boundary.length, r.boundary.length ? r.boundary.map((b) =>
+    `<div class="item"><p><b>${esc(b.classes[0])}</b> / <b>${esc(b.classes[1])}</b>: ${int(b.pairs)} close pairs</p>` +
+    list(b.examples.flatMap((e) => [e.a, e.b])) + `</div>`).join("")
+    : none("boundary candidates"));
+}
+
+async function load() {
+  const sub = document.getElementById("sub");
+  try {
+    const r = await fetch("/audit/class-review.json");
+    if (r.status === 404) { sub.innerHTML = "No report yet. Run <code>ai-audit embeddings class-review</code>."; return; }
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+    render(await r.json());
+  } catch (e) {
+    sub.innerHTML = `<span class="err">Could not load the report: ${esc(e.message)}</span>`;
+  }
+}
+load();
+</script>
+</body>
+</html>
