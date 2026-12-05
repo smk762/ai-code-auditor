@@ -89,6 +89,7 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 | `ai-audit-wiki-refresh` | Sunday 04:30 | stale wiki pages, then the gated publish |
 | `ai-audit-hunt-weekly` | Sunday 19:00 | `ai-audit hunt-weekly`: the bughunt tool loop on Opus over the 6 repos that changed most, in the `hunter_weekly` lane ($15/month cap). Each run's cost and new vs already-known findings go to `reports/conductor/weekly_hunt.jsonl` |
 | `ai-audit-stranded` | daily 17:00 | `ai-audit stranded`: agent work left outside a PR (uncommitted, unpushed, pushed with no PR) in every suite checkout and its worktrees, and open PRs that are red, conflicting or labelled `needs-human`, to `reports/stranded.json`. Reports only; `--prune` removes merged, clean worktrees |
+| `ai-audit-watchdog` | hourly | `ai-audit watchdog` (#364): a free model check per lane, spend lanes gone quiet, merges the poll stopped retrying, repos the poll can't read and a scanner canary, then the model check and canary again inside `audit-api`. Writes `reports/watchdog.json` (`GET /audit/watchdog.json`), sends each failure to the status webhooks once a day and each recovery once. No paid model |
 | `ai-audit-replay` | Sunday 22:00 | `ai-audit replay`, the history replay. The informational `replay.identity` gate reads its report and is `insufficient` once that is 8 days old |
 
 Set `AI_AUDIT_REST_TZ` to the host's timezone; the window
