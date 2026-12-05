@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from auditor.contracts import ValidationResult
-from auditor import netns, validate_cache
+from auditor import netns, tripwire, validate_cache
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +361,7 @@ def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate
             proc.wait()
         return ValidationResult(passed=False, tool=tool, duration_ms=int((time.monotonic() - t0) * 1000),
                                 errors=[f"timed out after {timeout_s}s"], raw_output="")
+    out = tripwire.screen(out)  # under validate_patch: decoys and host secrets recorded and blanked
     if why := netns.setup_failed(proc.returncode, out or ""):
         reason = f"network isolation failed, so the check didn't run: {why}"
         return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[], raw_output=reason,

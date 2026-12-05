@@ -11,6 +11,8 @@ import signal
 import subprocess
 from typing import Any
 
+from auditor import tripwire
+
 # How long output is still collected after the group was killed. A daemon that left the group
 # (setsid, a double fork) keeps the pipes open, and reading them to EOF would wait on it forever.
 _DRAIN_TIMEOUT_S = 5.0
@@ -36,11 +38,13 @@ def run(cmd: list[str], *, input: str | bytes | None = None, timeout: float | No
                     if pipe is not None:
                         pipe.close()
                 proc.wait()
-            raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
+            raise subprocess.TimeoutExpired(cmd, timeout, output=tripwire.screen(out),
+                                            stderr=tripwire.screen(err)) from None
         except BaseException:
             kill_group(proc)
             raise
-    result = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    # under validate_patch: a decoy or host secret in the output is recorded and blanked (auditor/tripwire.py)
+    result = subprocess.CompletedProcess(cmd, proc.returncode, tripwire.screen(out), tripwire.screen(err))
     if check:
         result.check_returncode()
     return result
@@ -77,5 +81,7 @@ def child_env(**extra: str) -> dict[str, str]:
     # (torch's inductor calls it at import: argus-echo's miso tests errored at collection only here).
     for key in ("USER", "LOGNAME"):
         env.setdefault(key, "validate")
+    if (wire := tripwire.active()) is not None:  # under validate_patch: the decoy HOME, never the host's
+        env["HOME"] = str(wire.home)
     env.update(extra)
     return env
