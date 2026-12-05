@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 LANE = "fixer_eval"
 UPSTREAM = "https://api.anthropic.com"
 MAX_OUTPUT = 16000
+MAX_BODY = 32 * 1024 * 1024  # a request body larger than this is refused unread
 _RUN = re.compile(r"/run/([A-Za-z0-9._-]{1,120})(/v1/messages)(?:\?.*)?")
 _SKIP_HEADERS = {"host", "content-length", "authorization", "x-api-key", "connection", "accept-encoding"}
 
@@ -136,7 +137,15 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client) -> type[B
             m = _RUN.fullmatch(self.path)
             if not m:
                 return self._fail(404, "not proxied")
-            raw = self.rfile.read(int(self.headers.get("content-length") or 0))
+            try:
+                length = int(self.headers.get("content-length") or 0)
+            except ValueError:
+                return self._fail(400, "bad content-length")
+            if length < 0:
+                return self._fail(400, "bad content-length")
+            if length > MAX_BODY:
+                return self._fail(413, f"body over {MAX_BODY} bytes")
+            raw = self.rfile.read(length)
             try:
                 body = check(json.loads(raw), models)
                 model = body["model"]
