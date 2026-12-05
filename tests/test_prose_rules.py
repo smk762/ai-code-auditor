@@ -544,3 +544,9 @@ def test_a_check_covering_only_part_of_the_rule_is_noted_not_matched(tmp_path: P
         rule = next(x for x in rep["repos"]["demo"]["rules"] if x["id"] == rid)
         assert rule["status"] == pr.NO_CHECK and rep["model_pass"]["accepted"] == 0
         assert rule["llm"]["partial"]["ref"] == "tests/test_logs.py::test_x" and rep["model_pass"]["partial"] == 1
+
+
+def test_a_rule_sentence_that_opens_a_line_gets_that_line_not_the_one_above() -> None:
+    rules = pr._prose_rules("CLAUDE.md", "S", [(10, "Intro text here."), (11, "Never push to main."),
+                                              (12, "Also, a note. Always run tests.")])
+    assert [(r.line, r.text) for r in rules] == [(11, "Never push to main."), (12, "Always run tests.")]

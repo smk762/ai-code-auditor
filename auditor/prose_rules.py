@@ -285,7 +285,8 @@ def _prose_rules(doc: str, section: str, block: list[tuple[int, str]]) -> list[R
             continue  # a keyword inside code (`--never`) is not an imperative
         if sent.endswith(":") and len(sent.split()) < 8:
             continue  # a lead-in to a list ("Always useful ids:"), not a rule
-        line = max((ln for off, ln in offsets if off <= m.start()), default=block[0][0])
+        start = m.start() + len(m.group(0)) - len(m.group(0).lstrip())  # skip the joining space
+        line = max((ln for off, ln in offsets if off <= start), default=block[0][0])
         out.append(Rule(doc, line, "prose", section, _plain(sent), context=_plain(before)))
     return out
 
