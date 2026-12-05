@@ -39,6 +39,12 @@ MIN_VOTES = 2  # classed neighbours a suggestion needs
 MIN_SHARE = 2 / 3  # of the classed neighbours, the share the top class needs
 MIN_CLUSTER = 3  # packs in a new-class or split group
 EXAMPLES = 4
+VERDICT_TEXT = {  # what the class models said about a new-class group
+    "no_agreed_class": "no agreed class: a gap in the taxonomy",
+    "existing_class_without_guard": "the models agree on a class that has no guard, so it is never written",
+    "outside_taxonomy": "the models agree on a label outside the taxonomy",
+    "agreed_guarded_class": "the models agree on a guarded class (not written yet, or a stale index)",
+}
 SUBDIR = "_class_review"
 CACHE_NAME = "vectors.json"
 REPORT_NAME = "report.json"
@@ -158,8 +164,46 @@ def _components(nodes: set[str], edges: list[tuple[str, str, float]]) -> list[li
     return sorted((sorted(g) for g in groups.values()), key=lambda g: (-len(g), g[0]))
 
 
+def model_answers(output_dir: str | Path) -> dict[str, str]:
+    """``{pack id: label}`` where the three class models agreed (``pack_classes`` cache), guarded class or not.
+    A pack stays unclassed on the page when its agreed class has no guard: this tells that apart from no answer."""
+    from auditor import pack_classes
+
+    out = {}
+    for pid, row in pack_classes._load_cache(Path(output_dir)).items():
+        votes = set(((row or {}).get("votes") or {}).values())
+        if len(votes) == 1:
+            out[pid] = votes.pop()
+    return out
+
+
+def guarded_classes() -> set[str]:
+    from auditor.finding_class import taxonomy
+
+    return {c.id for c in taxonomy().classes if c.guard and c.guard != "none"}
+
+
+def _group_verdict(said: list[str], guarded: set[str], known: set[str]) -> tuple[str, str]:
+    """What the class models said about a cluster of unclassed packs: (verdict, the class they agreed on)."""
+    c = Counter(x for x in said if x)
+    if not said or not c:
+        return "no_agreed_class", ""
+    top, n = c.most_common(1)[0]
+    if n / len(said) < MIN_SHARE:
+        return "no_agreed_class", ""
+    if top in guarded:
+        return "agreed_guarded_class", top  # written on the next pack_classes pass, or a stale index
+    if top in known:
+        return "existing_class_without_guard", top
+    return "outside_taxonomy", top
+
+
 def build(packs: list[dict[str, Any]], pairs: list[tuple[str, str, float]], *,
-          threshold: float = THRESHOLD) -> dict[str, Any]:
+          threshold: float = THRESHOLD, said: dict[str, str] | None = None,
+          guarded: set[str] | None = None, known: set[str] | None = None) -> dict[str, Any]:
+    """*said*: the class models' agreed answers (``model_answers``); *guarded* / *known*: the taxonomy's classes
+    with a guard / all of them. Without them a new-class group's verdict is "no_agreed_class"."""
+    said, guarded, known = said or {}, guarded or set(), known or set()
     by_id = {p["pack_id"]: p for p in packs}
     cls = {pid: p["finding_class"] for pid, p in by_id.items()}
     nbrs: dict[str, list[tuple[str, float]]] = defaultdict(list)
@@ -171,7 +215,8 @@ def build(packs: list[dict[str, Any]], pairs: list[tuple[str, str, float]], *,
     def show(pid: str, d: float | None = None) -> dict[str, Any]:
         p = by_id[pid]
         return {"pack_id": pid, "repo": p["repo"], "title": p["title"], "finding_class": p["finding_class"],
-                "file_path": p["file_path"], **({"distance": d} if d is not None else {})}
+                "models_said": said.get(pid, ""), "file_path": p["file_path"],
+                **({"distance": d} if d is not None else {})}
 
     # agreement: would the vote have named each classed pack's own class? (leave-one-out)
     predicted = right = 0
@@ -197,9 +242,14 @@ def build(packs: list[dict[str, Any]], pairs: list[tuple[str, str, float]], *,
     suggestions.sort(key=lambda s: (-s["votes"][s["suggested"]], s["pack"]["pack_id"]))
 
     lonely = {pid for pid, c in cls.items() if not c and not any(cls[n] for n, _ in nbrs[pid])}
-    new_class = [{"size": len(g), "packs": [show(pid) for pid in g][:EXAMPLES + 2]}
-                 for g in _components(lonely, [(a, b, d) for a, b, d in pairs if a in lonely and b in lonely])
-                 if len(g) >= MIN_CLUSTER]
+    new_class = []
+    for g in _components(lonely, [(a, b, d) for a, b, d in pairs if a in lonely and b in lonely]):
+        if len(g) < MIN_CLUSTER:
+            continue
+        verdict, agreed = _group_verdict([said.get(pid, "") for pid in g], guarded, known)
+        new_class.append({"size": len(g), "verdict": verdict, "models_agreed": agreed,
+                          "models_said": dict(Counter(said.get(pid) or "(no agreement)" for pid in g)),
+                          "packs": [show(pid) for pid in g][:EXAMPLES + 2]})
 
     split = []
     for c in sorted({c for c in cls.values() if c}):
@@ -232,8 +282,12 @@ def run(output_dir: str | Path, *, threshold: float = THRESHOLD, repo: str = "",
         embedder: fe.Embedder | None = None, embed: Any = None, save: bool = True) -> dict[str, Any]:
     """Build the report and keep it (``SUBDIR/REPORT_NAME``) for the page and the API to read."""
     packs = active_packs(output_dir, repo=repo)
+    from auditor.finding_class import taxonomy
+
     vecs = vectors(output_dir, packs, embedder=embedder, embed=embed)
-    res = build(packs, close_pairs(vecs, threshold, engine=engine), threshold=threshold) | {"repo": repo or None}
+    res = build(packs, close_pairs(vecs, threshold, engine=engine), threshold=threshold,
+                said=model_answers(output_dir), guarded=guarded_classes(),
+                known={c.id for c in taxonomy().classes}) | {"repo": repo or None}
     if save:
         path = Path(output_dir) / SUBDIR / REPORT_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -269,7 +323,9 @@ def markdown(res: dict[str, Any]) -> str:
                   titles([s["pack"], *s["neighbours"]])]
     lines += ["", f"## 2. New class candidates ({len(res['new_class'])})", ""]
     for g in res["new_class"]:
-        lines += [f"- {g['size']} unclassed packs, close to each other and to no classed pack", titles(g["packs"])]
+        lines += [f"- {g['size']} unclassed packs, close to each other and to no classed pack: "
+                  f"**{VERDICT_TEXT.get(g.get('verdict', ''), g.get('verdict', ''))}**"
+                  + (f" (`{g['models_agreed']}`)" if g.get("models_agreed") else ""), titles(g["packs"])]
     lines += ["", f"## 3. Split candidates ({len(res['split'])})", ""]
     for s in res["split"]:
         lines.append(f"- **{s['finding_class']}** ({s['packs']} packs): groups of "
