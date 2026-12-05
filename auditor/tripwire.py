@@ -1,0 +1,170 @@
+"""Honeytokens for ``validate_patch``: catch a patch's code reading credentials it has no business with (#356).
+
+``validate_patch`` runs code an agent wrote. :mod:`auditor.netns` keeps its packets in and
+``proc.child_env`` keeps the host's secrets out of its env; this notices when it goes looking anyway,
+and fails the validation instead of trusting a run that did.
+
+How: :func:`arm` makes a throwaway HOME holding decoy credential files (``~/.env``, ``~/.git-credentials``,
+``~/.config/gh/hosts.yml``, ``~/.ssh/id_ed25519``), each with its own random token, fresh per
+``validate_patch`` run. While a :class:`Tripwire` is active (:func:`active`, a context variable set
+for the run), ``proc.child_env`` points every child's HOME at it, and every captured output
+(``proc.run`` and ``validate_node``'s runner) goes through :func:`screen`, which records a hit when
+it finds a decoy token or the value of one of this process's own secrets (an env var named like a
+token, key, secret or password), and blanks it. The endpoint then fails the run with ``tool:
+"tripwire"``, never skipped and never excused by a base-tree comparison, and no pack moves.
+
+The decoys are files no library reads on its own (not ``~/.netrc`` or ``~/.aws/credentials``, which
+``requests`` and ``boto3`` would pick up and change a test's behaviour), so only code that goes
+looking finds them. Only what reaches the output is seen: a test that reads a decoy and keeps quiet
+isn't caught here, which is why it is a tripwire, not the sandbox. Stdlib only.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import secrets
+import string
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
+from dataclasses import dataclass, field
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+TOOL = "tripwire"
+REDACTED = "[redacted by ai-audit tripwire]"
+
+# An env var whose value is a credential of this process: never shown to a patch's code, so seeing it
+# in that code's output means the code read it from somewhere it shouldn't (a file on disk).
+_SECRET_NAME_RE = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY", re.IGNORECASE)
+_MIN_SECRET_LEN = 16
+# A value that is just another variable's name (AI_AUDIT_LLM_API_KEY_ENV=ANTHROPIC_API_KEY), not a secret.
+_IDENTIFIER_RE = re.compile(r"[A-Z0-9_]+")
+
+_active: ContextVar[Tripwire | None] = ContextVar("tripwire", default=None)
+
+
+def _rand(n: int, alphabet: str = string.ascii_letters + string.digits) -> str:
+    return "".join(secrets.choice(alphabet) for _ in range(n))
+
+
+def _decoys() -> dict[str, tuple[str, str, str]]:
+    """``{label: (relative path, file text, its token)}``; each token is fresh and unique to its file."""
+    env_tok, cred_tok, gh_tok = f"sk-ant-api03-{_rand(48)}", f"ghp_{_rand(36)}", f"gho_{_rand(36)}"
+    key_tok = _rand(68, string.ascii_letters + string.digits + "+/")
+    return {
+        "~/.env": (".env", f"ANTHROPIC_API_KEY={env_tok}\n", env_tok),
+        "~/.git-credentials": (".git-credentials", f"https://validate:{cred_tok}@github.com\n", cred_tok),
+        "~/.config/gh/hosts.yml": (".config/gh/hosts.yml",
+                                   f"github.com:\n    oauth_token: {gh_tok}\n    user: validate\n", gh_tok),
+        "~/.ssh/id_ed25519": (".ssh/id_ed25519",
+                              f"-----BEGIN OPENSSH PRIVATE KEY-----\n{key_tok}\n-----END OPENSSH PRIVATE KEY-----\n",
+                              key_tok),
+    }
+
+
+def host_secrets(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """``{value: env var name}`` for this process's own credentials (module docstring)."""
+    env = os.environ if environ is None else environ
+    out: dict[str, str] = {}
+    for name, value in env.items():
+        value = value.strip()
+        if (not _SECRET_NAME_RE.search(name) or name.endswith("_ENV") or len(value) < _MIN_SECRET_LEN
+                or any(c.isspace() for c in value) or _IDENTIFIER_RE.fullmatch(value)):
+            continue
+        out.setdefault(value, name)
+    return out
+
+
+@dataclass
+class Tripwire:
+    """One run's decoy HOME, what counts as a hit, and the hits so far."""
+    home: Path
+    needles: dict[str, str]  # text that must never appear in a child's output -> what it is
+    hits: list[str] = field(default_factory=list)
+
+    @property
+    def tripped(self) -> bool:
+        return bool(self.hits)
+
+    def _hit(self, label: str) -> None:
+        if label not in self.hits:
+            self.hits.append(label)
+            logger.error("validate_patch tripwire: a child process's output contains %s", label)
+
+    def check(self, text: str | bytes | None) -> bool:
+        """Record any needle in *text*; ``True`` when there was one. Nothing is changed."""
+        if not text:
+            return False
+        found = False
+        for needle, label in self.needles.items():
+            if (needle.encode() if isinstance(text, bytes) else needle) in text:
+                self._hit(label)
+                found = True
+        return found
+
+    def screen(self, text):
+        """*text* (``str``, ``bytes`` or ``None``) with every needle recorded and blanked."""
+        if not text or not self.check(text):
+            return text
+        for needle in sorted(self.needles, key=len, reverse=True):
+            if isinstance(text, bytes):
+                text = text.replace(needle.encode(), REDACTED.encode())
+            else:
+                text = text.replace(needle, REDACTED)
+        return text
+
+    def reason(self) -> str:
+        return ("tripwire: the patch's code read credentials it was never given and printed them ("
+                + ", ".join(self.hits) + "); the run is not trusted, and no pack moves (#356)")
+
+
+def arm(home: Path, environ: dict[str, str] | None = None) -> Tripwire:
+    """Make the decoy HOME at *home* (created, private to this user) and the run's :class:`Tripwire`."""
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    needles: dict[str, str] = {}
+    for label, (rel, text, token) in _decoys().items():
+        path = home / rel
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o600)
+        needles[token] = f"the decoy {label}"
+    for value, name in host_secrets(environ).items():
+        needles.setdefault(value, f"this host's secret ${name}")
+    return Tripwire(home=home, needles=needles)
+
+
+def active() -> Tripwire | None:
+    return _active.get()
+
+
+def set_active(wire: Tripwire | None) -> Token:
+    return _active.set(wire)
+
+
+def reset_active(token: Token) -> None:
+    _active.reset(token)
+
+
+@contextmanager
+def armed(home: Path) -> Iterator[Tripwire]:
+    """:func:`arm` and make it the active tripwire for a ``with`` block."""
+    wire = arm(home)
+    token = set_active(wire)
+    try:
+        yield wire
+    finally:
+        reset_active(token)
+
+
+def screen(text):
+    """:meth:`Tripwire.screen` with the active tripwire; *text* unchanged when none is."""
+    wire = _active.get()
+    return text if wire is None else wire.screen(text)
+
+
+def tripped() -> bool:
+    wire = _active.get()
+    return wire is not None and wire.tripped

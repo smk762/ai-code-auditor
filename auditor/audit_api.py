@@ -2251,6 +2251,10 @@ def _judge_evidence(
         if "relands" not in cache:
             cache["relands"] = reland_scan()
         relands, relands_check = cache["relands"]
+    from auditor import tripwire
+
+    if (wire := tripwire.active()) is not None and wire.tripped:  # the repro runs read a decoy: nothing moves
+        return {"pack": {"id": pid, "updated": False, "reason": wire.reason()}}
     d = evidence.decide(pack, tool=tool, changed=changed, repro=repro, waiver=request.evidence_waiver or "",
                         base_sha=base_sha, structure=verdict, tests=tests, relands=relands,
                         relands_check=relands_check, reland_reviewed=request.reland_reviewed or "")
@@ -2441,8 +2445,13 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
     # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
     net_scope = netns.set_scope(request.repo, tmp_root)
+    from auditor import tripwire
 
+    wire_token = None
     try:
+        # Decoy credentials in every child's HOME, and every child's output screened for them (#356).
+        wire = tripwire.arm(tmp_root / "home")
+        wire_token = tripwire.set_active(wire)
         repo_copy = tmp_root / "repo"
         # A clean committed tree, never the live checkout: whatever is uncommitted there (an
         # agent's work in progress) must neither leak into the result nor make the patch clash.
@@ -2529,6 +2538,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         summary = extract_failure_summary(val_result.raw_output, val_result.tool)
         skipped = bool(val_result.skipped_reason)
         passed = val_result.passed and not skipped
+        wire.check(request.patch)  # a host secret in the patch itself
+        if wire.tripped:  # never a pass, never a skip, whatever a base comparison made of the run
+            passed = skipped = False
 
         # Infrastructure errors: runner failed but produced no actionable failure lines.
         # Log as warning so container logs surface the problem (broken venv, missing
@@ -2570,7 +2582,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         results: list[dict[str, Any]] = []
         for pid in pack_ids:
             res: dict[str, Any]
-            if not passed:
+            if wire.tripped:
+                res = {"pack": {"id": pid, "updated": False, "reason": wire.reason()}}
+            elif not passed:
                 res = {"pack": {"id": pid, "updated": False, "reason": "validation did not pass"}}
             elif refuted:
                 # tests pass, but a claimed-equivalent change has a counterexample: a human decides
@@ -2599,14 +2613,21 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         if len(results) > 1:
             response["packs"] = [{**r["pack"], **({"evidence_record": r["evidence"]} if "evidence" in r else {})}
                                  for r in results]
+        if wire.tripped:  # also when it tripped in the repro runs, after the suite passed
+            reason = wire.reason()
+            response.update(passed=False, skipped=False, skipped_reason="", tool=tripwire.TOOL, errors=[reason],
+                            failure_summary=[reason], raw_output=reason, tripwire=list(wire.hits))
+            response.pop("semantic", None)
         _record_attempts(request, response, results)
         return JSONResponse(response)
     except HTTPException:
         raise
     except Exception as exc:
         logger.exception("validate_patch failed for repo %r", request.repo)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=tripwire.screen(str(exc))) from exc
     finally:
+        if wire_token is not None:
+            tripwire.reset_active(wire_token)
         netns.reset_scope(net_scope)
         shutil.rmtree(tmp_root, ignore_errors=True)
 
