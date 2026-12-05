@@ -8,7 +8,8 @@ This module measures that judge on the #334 hand labels (``recurrence_labels``):
 the Message Batches API (``wiki.batch.Runner``: stable request ids, so a rerun never pays twice; priced and
 checked against the ``recurrence`` spend lane before anything is sent). The judge sees what the labeller saw
 (titles, types, paths, descriptions), never the distance or the label. Finding text comes from the scanned repo,
-so it is wrapped as untrusted data.
+so it is wrapped as untrusted data. An outside model (``judge_outside``, e.g. Grok) is a control that is not
+correlated with Claude. It sees public repos' pairs only, through ``outside_models.PublicScope``.
 
 The prompt is versioned (``PROMPT_VERSION``). The labels are its only measurement set: 16 positives are too few
 to split. Changing the prompt after reading its errors makes the labels dev data, and the next measurement needs
@@ -18,13 +19,17 @@ gated on the ``report`` below passing.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from auditor import recurrence_labels as rl
+from auditor.repo_paths import rel_path
 from auditor.untrusted import NOTE, block
+
+logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "v1"
 LANE = "recurrence"
@@ -65,9 +70,11 @@ SCHEMA = {
 }
 
 
-def _side(name: str, s: dict[str, Any]) -> str:
+def _side(name: str, s: dict[str, Any], repo: str) -> str:
     kind = " · ".join(x for x in (s.get("finding_type"), s.get("finding_class")) if x)
-    loc = f"{s.get('path') or '?'}" + (f":{s['line']}" if s.get("line") else "")
+    # Stored paths are absolute mirror paths: repo-relative is what the defect is about, and it keeps this host's
+    # home directory out of the prompt (an outside model's opsec gate refuses it).
+    loc = f"{rel_path(repo, s.get('path') or '') or '?'}" + (f":{s['line']}" if s.get("line") else "")
     text = "\n".join(x for x in (f"Title: {s.get('title') or ''}", f"Kind: {kind}" if kind else "",
                                  f"Location: {loc}", f"Description: {s.get('description') or ''}") if x)
     return f"{name}:\n{block(text)}"
@@ -75,8 +82,9 @@ def _side(name: str, s: dict[str, Any]) -> str:
 
 def pair_prompt(item: dict[str, Any]) -> str:
     """The user turn for one queued pair: both sides, no distance and no label."""
-    return "\n\n".join((_side("Earlier finding (resolved)", item["resolved"]),
-                        _side("Later finding", item["later"]),
+    repo = item.get("repo") or ""
+    return "\n\n".join((_side("Earlier finding (resolved)", item["resolved"], repo),
+                        _side("Later finding", item["later"], repo),
                         "Is the later finding the earlier defect coming back?"))
 
 
@@ -103,8 +111,8 @@ def build_requests(items: Iterable[dict[str, Any]], model: str, *,
     return list(out.values())
 
 
-def parse_label(text: str | None) -> str:
-    """The judge's label, or "" when the reply holds no valid one."""
+def parse_answer(text: str | None) -> tuple[str, str]:
+    """The judge's ``(label, reason)``, or ``("", "")`` when the reply holds no valid label."""
     decoder, text = json.JSONDecoder(), text or ""
     for brace in re.finditer(r"\{", text):
         try:
@@ -112,8 +120,27 @@ def parse_label(text: str | None) -> str:
         except ValueError:
             continue
         if isinstance(data, dict) and data.get("label") in rl.LABELS:
-            return str(data["label"])
-    return ""
+            return str(data["label"]), str(data.get("reason") or "")
+    return "", ""
+
+
+def parse_label(text: str | None) -> str:
+    """The judge's label, or "" when the reply holds no valid one."""
+    return parse_answer(text)[0]
+
+
+def _labelled(output_dir: str | Path, labels: dict[str, dict[str, str]],
+              labelled_only: bool) -> list[dict[str, Any]] | None:
+    q = rl.load_queue(output_dir)
+    if q is None:
+        return None
+    return [it for it in q["items"]
+            if not labelled_only or (labels.get(it["pair_id"]) or {}).get("label") in rl.LABELS]
+
+
+def is_outside(model: str) -> bool:
+    """``<provider>/<model>`` names a non-Anthropic model (``auditor.outside_models``)."""
+    return "/" in model
 
 
 def judge(output_dir: str | Path, *, model: str = DEFAULT_MODEL, effort: str = EFFORT, mode: str = "batch",
@@ -123,12 +150,10 @@ def judge(output_dir: str | Path, *, model: str = DEFAULT_MODEL, effort: str = E
     price. Returns ``{"model", "requests", "est_usd", "cost_usd", "failed", "preds": {pair_id: label}}``."""
     from wiki.batch import Runner
 
-    q = rl.load_queue(output_dir)
-    if q is None:
-        return {"status": "no_queue"}
     labels = rl.load_labels() if labels is None else labels
-    items = [it for it in q["items"]
-             if not labelled_only or (labels.get(it["pair_id"]) or {}).get("label") in rl.LABELS]
+    items = _labelled(output_dir, labels, labelled_only)
+    if items is None:
+        return {"status": "no_queue"}
     reqs = build_requests(items, model, effort=effort)
     est = sum(r.est_usd for r, _ in reqs) * (1 if mode == "batch" else 2)
     base = {"model": model, "effort": effort, "prompt": PROMPT_VERSION, "requests": len(reqs),
@@ -138,16 +163,87 @@ def judge(output_dir: str | Path, *, model: str = DEFAULT_MODEL, effort: str = E
     runner = runner or Runner(output_dir, mode=mode, lane=LANE, subdir=SUBDIR)
     results, stats = runner.run(f"recurrence-judge-{model}-{effort}", [r for r, _ in reqs])
     preds: dict[str, str] = {}
+    reasons: dict[str, str] = {}
     failed = 0
     for req, pids in reqs:
         res = results.get(req.custom_id)
-        lab = parse_label(res.text) if res is not None and res.ok else ""
+        lab, why = parse_answer(res.text) if res is not None and res.ok else ("", "")
         if not lab:
             failed += len(pids)
             continue
         preds.update(dict.fromkeys(pids, lab))
+        reasons.update(dict.fromkeys(pids, why))
     return base | {"cost_usd": round(stats.cost_usd, 4), "reused": stats.reused, "failed": failed,
-                   "preds": preds}
+                   "preds": preds, "reasons": reasons}
+
+
+def judge_outside(output_dir: str | Path, *, model: str, labelled_only: bool = True, dry_run: bool = False,
+                  labels: dict[str, dict[str, str]] | None = None, scope: Any = None,
+                  client: Any = None) -> dict[str, Any]:
+    """The same judgement from a non-Anthropic model (e.g. ``xai/grok-4.7``), on public text only: a pair is
+    sent only when its repo is public and both sides pass the opsec gate (``outside_models.PublicScope``, which
+    fails closed). Scored on that subset, so compare it with the Claude models on the same pairs
+    (``scope`` in the result)."""
+    from auditor.outside_models import OutsideClient, PublicScope
+    from auditor.spend_ledger import BudgetExceeded, cost_usd
+    from wiki.batch import CHARS_PER_TOKEN
+
+    labels = rl.load_labels() if labels is None else labels
+    items = _labelled(output_dir, labels, labelled_only)
+    if items is None:
+        return {"status": "no_queue"}
+    scope = scope or PublicScope()
+    sendable, skipped = [], {}
+    for it in items:
+        why = scope.refusal(it["repo"], pair_prompt(it))
+        if why:
+            skipped[why] = skipped.get(why, 0) + 1
+        else:
+            sendable.append(it)
+    name = model.split("/", 1)[-1]
+    est = sum(cost_usd(name, int((len(SYSTEM) + len(pair_prompt(it))) / CHARS_PER_TOKEN), EST_OUTPUT_TOKENS)
+              for it in sendable)
+    base = {"model": model, "prompt": PROMPT_VERSION, "requests": len(sendable), "skipped": skipped,
+            "est_usd": round(est, 4), "scope": [it["pair_id"] for it in sendable]}
+    if dry_run:
+        return base | {"preds": None}
+    client = client or OutsideClient(model, Path(output_dir) / SUBDIR, lane=LANE, pace_s=1.0)
+    preds: dict[str, str] = {}
+    reasons: dict[str, str] = {}
+    failed, cost = 0, 0.0
+    for it in sendable:
+        try:
+            text = client.complete(SYSTEM, pair_prompt(it), note=f"recurrence_judge:{PROMPT_VERSION}",
+                                   max_tokens=MAX_TOKENS)
+        except BudgetExceeded:
+            raise
+        except Exception:  # one failed call is a missing answer, not a failed run
+            logger.warning("%s: no answer for %s", model, it["pair_id"], exc_info=True)
+            text = ""
+        cost += float((getattr(client, "last", None) or {}).get("cost") or 0.0)
+        lab, why = parse_answer(text)
+        if not lab:
+            failed += 1
+            continue
+        preds[it["pair_id"]], reasons[it["pair_id"]] = lab, why
+    return base | {"cost_usd": round(cost, 4), "failed": failed, "preds": preds, "reasons": reasons}
+
+
+PREDS_FILE = f"preds-{PROMPT_VERSION}.json"
+
+
+def save_preds(output_dir: str | Path, run: dict[str, Any]) -> Path:
+    """Keep each model's answers (label and reason per pair) for review, under the gitignored output dir:
+    they quote finding text."""
+    path = Path(output_dir) / SUBDIR / PREDS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    data[run["model"]] = {pid: {"label": lab, "reason": (run.get("reasons") or {}).get(pid, "")}
+                          for pid, lab in (run.get("preds") or {}).items()}
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+    return path
 
 
 def report(preds: dict[str, str], labels: dict[str, dict[str, str]]) -> dict[str, Any]:

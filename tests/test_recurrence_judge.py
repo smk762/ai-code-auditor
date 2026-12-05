@@ -29,6 +29,8 @@ def test_the_judge_sees_both_findings_as_untrusted_data_and_never_the_distance_o
     prompt = rj.pair_prompt(it)
     assert "0.1234" not in prompt and "t a" in prompt and "```untrusted-repo-data" in prompt
     assert prompt.count("```untrusted-repo-data") == 2
+    it["resolved"]["path"] = "/home/someone/mirrors/r1/pkg/a.py"
+    assert "Location: pkg/a.py" in rj.pair_prompt(it) and "/home/" not in rj.pair_prompt(it)
     (req, pids), = rj.build_requests([it], "claude-haiku-5-5")
     assert pids == ["a>b"] and req.params["system"][0]["cache_control"]["type"] == "ephemeral"
     assert req.params["output_config"]["format"]["schema"]["properties"]["label"]["enum"] == list(rl.LABELS)
@@ -48,6 +50,37 @@ def test_pairs_that_read_the_same_share_one_request_and_its_answer(tmp_path: Pat
     res = rj.judge(tmp_path, labels=labels, runner=runner)
     assert res["requests"] == 2 and len({r.custom_id for r in runner.requests}) == 2
     assert res["preds"] == {"a>n": "unrelated", "b>n": "unrelated", "c>m": "unrelated"}
+
+
+class _Scope:
+    def refusal(self, repo, text):
+        return None if repo == "pub" else "repo not public"
+
+
+class _Client:
+    def __init__(self):
+        self.prompts, self.last = [], {}
+
+    def complete(self, system, user, *, note="", max_tokens=0):
+        self.prompts.append(user)
+        self.last = {"cost": 0.002}
+        return 'Thinking... {"label": "same_issue", "reason": "moved"}' if "t a" in user else "no idea"
+
+
+def test_an_outside_model_sees_only_public_pairs_and_its_answers_are_kept(tmp_path: Path) -> None:
+    _queue(tmp_path, [_item("a>b", d=0.1, repo="pub"), _item("c>d", d=0.1, repo="pub"),
+                      _item("e>f", d=0.1, repo="priv")])
+    labels = {pid: {"label": "same_issue", "at": ""} for pid in ("a>b", "c>d", "e>f")}
+    dry = rj.judge_outside(tmp_path, model="xai/grok-4.7", labels=labels, scope=_Scope(), dry_run=True)
+    assert dry["requests"] == 2 and dry["skipped"] == {"repo not public": 1} and dry["est_usd"] > 0
+    client = _Client()
+    res = rj.judge_outside(tmp_path, model="xai/grok-4.7", labels=labels, scope=_Scope(), client=client)
+    assert len(client.prompts) == 2 and not any("t e" in p for p in client.prompts)
+    assert res["preds"] == {"a>b": "same_issue"} and res["failed"] == 1 and res["cost_usd"] == 0.004
+    assert res["scope"] == ["a>b", "c>d"]
+    saved = json.loads(rj.save_preds(tmp_path, res).read_text())
+    assert saved["xai/grok-4.7"] == {"a>b": {"label": "same_issue", "reason": "moved"}}
+    assert rj.is_outside("xai/grok-4.7") and not rj.is_outside("claude-opus-5-5")
 
 
 def test_parse_label() -> None:
