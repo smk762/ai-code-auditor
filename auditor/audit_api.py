@@ -2110,6 +2110,10 @@ class _ValidatePatchRequest(BaseModel):
     semantic_check: bool | None = None
     # why this fix can't carry a failing-then-passing test (≥ 20 chars); recorded on the pack (#58)
     evidence_waiver: str | None = None
+    # A person's note (≥ 40 chars) that they reviewed a patch re-landing a recent revert against the
+    # revert's reason (auditor/reland.py); recorded on the pack. Agents must never set it themselves:
+    # it exists so a revert stands against automated loops until a person says otherwise.
+    reland_reviewed: str | None = None
     # apply the patch to this commit (an ancestor of dev) instead of the dev tip, for a fix that
     # has merged already; the "before" runs use it too (#91). None: the dev tip, as before.
     base_ref: str | None = None
@@ -2190,11 +2194,21 @@ def _resolve_pack_after_validation(
     return result
 
 
+def _reland_scan(patch: str, base: Any) -> tuple[list[dict[str, Any]], str]:
+    """Recent reverts on *base* that *patch* re-lands (``auditor.reland``), or why the check was skipped."""
+    from auditor import reland
+
+    if base is None or base.git_dir is None:
+        return [], "skipped: the base isn't a git checkout"
+    return reland.check(patch, base.git_dir, base.sha or base.ref, prefix=base.prefix)
+
+
 def _judge_evidence(
     request: "_ValidatePatchRequest", *, tool: str, changed: list[str], tree: Path, fresh_base: Any,
     base_sha: str, venv_cache: Path, node_cache: Path, timeout_s: int,
     pack_id: str | None = None, repro_cache: dict[str, Any] | None = None, multi: bool = False,
     structure_scans: Any = None, tests: dict[str, Any] | None = None,
+    reland_scan: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
 ) -> dict[str, Any]:
     """Run the evidence bar (#58) for a passing patch and set the pack resolved or unverified.
     *repro_cache* shares one repro run between the packs of a multi-pack request: the patch's
@@ -2229,8 +2243,16 @@ def _judge_evidence(
         if "structure" not in cache:
             cache["structure"] = structure_scans()
         verdict = judge(pack, *cache["structure"])
+    relands: list[dict[str, Any]] = []
+    relands_check = ""
+    if reland_scan is not None:
+        cache = repro_cache if repro_cache is not None else {}
+        if "relands" not in cache:
+            cache["relands"] = reland_scan()
+        relands, relands_check = cache["relands"]
     d = evidence.decide(pack, tool=tool, changed=changed, repro=repro, waiver=request.evidence_waiver or "",
-                        base_sha=base_sha, structure=verdict, tests=tests)
+                        base_sha=base_sha, structure=verdict, tests=tests, relands=relands,
+                        relands_check=relands_check, reland_reviewed=request.reland_reviewed or "")
     if request.base_ref:
         d.evidence["base_ref"] = request.base_ref.strip()
     if d.kind == "repro" and repro is not None:
@@ -2379,7 +2401,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         pack:            with ``pack_id``: ``{id, updated, status, evidence, reason}``. A pass resolves
                          the pack only with evidence (``auditor/evidence.py``): a failing-then-passing
                          test for bug/security packs, tests for other code changes. Otherwise the pack
-                         becomes ``unverified`` and ``reason`` says what is missing.
+                         becomes ``unverified`` and ``reason`` says what is missing. A patch that
+                         re-lands what a recent revert removed stays ``unverified`` whatever the
+                         waiver (``auditor/reland.py``) unless a person passes ``reland_reviewed``.
         evidence:        the evidence record stored on the pack (kind, repro test ids, tool, base_sha).
         packs:           with more than one pack (``pack_id`` plus ``pack_ids``, ≤ 25): one ``pack``
                          entry per pack (plus its ``evidence_record``), each judged on its own evidence
@@ -2566,6 +2590,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     base_sha=str(base_info.get("base_sha") or ""), venv_cache=venv_cache, node_cache=node_cache,
                     timeout_s=timeout_s, pack_id=pid, repro_cache=repro_cache, multi=len(pack_ids) > 1,
                     structure_scans=_structure_scans, tests=val_result.tests,
+                    reland_scan=lambda: _reland_scan(request.patch, base),
                 )
             results.append(res)
         if results:

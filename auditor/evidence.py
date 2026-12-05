@@ -34,6 +34,9 @@ Evidence kind      Resolves when
                    counted in the trust metrics, so a habit of waiving is visible.
 =================  ==========================================================================
 
+Before all of these: a patch that re-lands what a recent revert removed (``auditor/reland.py``) stays
+``unverified``, waiver or not, until a person passes ``reland_reviewed``; agents must not set it.
+
 ``AI_AUDIT_EVIDENCE_BAR=0`` restores the old rule (any pass resolves), for emergencies.
 """
 from __future__ import annotations
@@ -821,10 +824,15 @@ def for_pack(repro: ReproResult, pack: dict[str, Any], tree: Path, *, named: lis
 
 def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproResult | None,
            waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None,
-           tests: dict[str, Any] | None = None) -> Decision:
+           tests: dict[str, Any] | None = None, relands: list[dict[str, Any]] | None = None,
+           relands_check: str = "", reland_reviewed: str = "") -> Decision:
     """Resolved or unverified, for a validate_patch run that passed. *structure* is
     ``structure.judge``'s verdict; a structural pack without one is never resolved.
-    *tests* (``validator.pytest_counts``) is recorded, skips included; a run where nothing passed counts as no run."""
+    *tests* (``validator.pytest_counts``) is recorded, skips included; a run where nothing passed counts as no run.
+    *relands* (``reland.check``) are recent reverts the patch puts back: the patch stays unverified, whatever
+    the waiver, unless a person passes *reland_reviewed* (``reland.MIN_REVIEW_CHARS``+). *relands_check* is
+    why that check was skipped, if it was."""
+    from auditor.reland import MIN_REVIEW_CHARS
     ch = classify_changes(changed)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
@@ -839,6 +847,18 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
     def done(status: str, kind: str, reason: str) -> Decision:
         return Decision(status, kind, reason, {**ev, "kind": kind, "reason": reason})
 
+    if relands_check:
+        ev["relands_check"] = relands_check
+    if relands:
+        # First, before the waiver: a person's revert has a reason an agent's waiver doesn't answer.
+        ev["relands"] = relands
+        if len(reland_reviewed.strip()) < MIN_REVIEW_CHARS:
+            r = relands[0]
+            more = f" and {len(relands) - 1} more revert(s)" if len(relands) > 1 else ""
+            return done("unverified", "none", f"re-lands {str(r['sha'])[:7]} (\"{r['subject']}\", {r['lines']} of its "
+                        f"removed lines){more}: a revert stands until a person reviews the change against the "
+                        "revert's reason")
+        ev["reland_reviewed"] = reland_reviewed.strip()[:1000]
     if pack.get("kind") in STRUCTURE_KINDS:
         # Before the waiver and the docs/test-only shortcuts: none of them says the structure changed.
         verdict = structure or {"gone": False, "reason": "the structure scan didn't run"}
