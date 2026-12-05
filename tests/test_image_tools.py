@@ -53,3 +53,21 @@ def test_semgrep_never_runs_auto_config_with_metrics_off(monkeypatch) -> None:
     static_tools._run_semgrep("r", ["."])
     assert [c[1] for c in seen] == ["--config=p/default"] * 3 + ["--config=p/python"]
     assert "SEMGREP_SEND_METRICS=off" in (ROOT / "docker" / "semgrep.sh").read_text()
+
+
+def test_scanners_are_found_beside_the_interpreter_when_the_unit_path_lacks_the_venv(tmp_path: Path, monkeypatch) -> None:
+    # systemd user units get a PATH without .venv/bin: the nightly repo-run --batch found no semgrep and returned no
+    # semgrep findings silently, until the watchdog's canary (#364) said "not installed" on its first timer run.
+    from auditor import static_tools
+
+    fake = tmp_path / "semgrep"
+    fake.write_text("#!/bin/sh\necho '{\"results\": [], \"errors\": []}'\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(static_tools.sys, "executable", str(tmp_path / "python"))
+    assert static_tools.tool_path("semgrep") == str(fake)
+    assert static_tools.tool_path("bandit") is None  # not beside it either: still reported missing
+    seen: list[list[str]] = []
+    monkeypatch.setattr(static_tools, "_run_tool", lambda cmd: seen.append(cmd))
+    static_tools._run_semgrep("r", ["."])
+    assert seen[0][0] == str(fake)
