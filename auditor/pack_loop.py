@@ -416,6 +416,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None, worker: Callable[..., Outcome] = work_one) -> Report:
     out = Path(output_dir)
     rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
+    if not work._index_entries(out):
+        # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
+        raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")
     rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
     if dry_run:
         rep.stopped = "dry run"

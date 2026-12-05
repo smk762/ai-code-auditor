@@ -168,3 +168,11 @@ def test_recover_cleans_up_after_a_dead_run(tmp_path, monkeypatch):
     done = pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
     assert done == ["r: fix/pack-loop-r-dead"] and released == [("pack-r-dead", "claimed")]
     assert not (tmp_path / "r-pl-r-dead").exists() and (tmp_path / "r-pl-r-busy").exists()
+
+
+def test_no_index_is_an_error_not_an_empty_queue(tmp_path):
+    import pytest
+
+    with pytest.raises(FileNotFoundError, match="no pack index"):
+        pack_loop.run(tmp_path / "nowhere", api=pack_loop.Api("http://x", "t"), binary="claude", limit=1,
+                      budget_usd=1, per_pack_usd=1, dry_run=True)
