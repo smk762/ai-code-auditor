@@ -23,6 +23,9 @@ dependencies = [
   "uvicorn[standard]>=0.29.0",
   "graphviz>=0.20.0",
   "markdown-it-py>=3.0.0",
+  # static_tools runs it on every scan (a curated rule set, static_tools.DEFAULT_BANDIT_TESTS); before this it was
+  # never installed, so the scans' bandit pass silently found nothing (#364's canary).
+  "bandit>=1.9.4,<1.10",
   # argus-iris GPU leases around local-Ollama work (auditor/gpu_lease.py, #51): cortex's broker client.
   # 0.13 speaks lease_version 1.1 (progress) and re-registers gpu-tenant.yaml after a broker restart.
   # 0.14: argus_cortex.hashing.sha256_hex (wiki/public.py).
