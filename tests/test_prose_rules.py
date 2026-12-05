@@ -503,6 +503,18 @@ def test_claude_md_holds_only_what_no_check_catches() -> None:
     assert not enforced, f"CLAUDE.md rows a check already enforces (move them to INVARIANTS.md): {enforced}"
 
 
+def test_a_dot_directory_path_is_cited_as_written() -> None:
+    doc = ("| Must never happen | Enforced by |\n|---|---|\n"
+           "| A schema drifts | `.github/workflows/ci.yml` |\n"
+           "| A hook is skipped | `./.githooks/pre-push.sh` |\n")
+    files = {"CLAUDE.md": doc, ".github/workflows/ci.yml": "name: CI\njobs: {}\n",
+             ".githooks/pre-push.sh": "#!/bin/sh\n"}
+    r = {x["text"]: x for x in pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"]}
+    assert r["A schema drifts"]["status"] == pr.ENFORCED and not r["A schema drifts"]["missing"]
+    assert r["A schema drifts"]["checks"][0]["kind"] == "workflow"
+    assert not r["A hook is skipped"]["missing"]
+
+
 def test_brace_paths_workflow_commands_and_basenames_in_another_repo() -> None:
     doc = ("| Must never happen | Enforced by |\n|---|---|\n"
            "| An engine's health drifts | `engines/{a,b}/tests/test_health.py` |\n"

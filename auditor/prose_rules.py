@@ -525,7 +525,10 @@ def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: 
         missing.append(tok)
         return
     clean = tok.split()[0] if " " in tok and "/" in tok.split()[0] else tok
-    path = clean.lstrip("./").rstrip("/")
+    path = clean
+    while path.startswith("./"):  # a literal "./" prefix only: lstrip("./") ate the dot of ".github/"
+        path = path[2:]
+    path = path.lstrip("/").rstrip("/")
     if "/" in path or re.search(r"\.(py|sh|ya?ml|toml|json|[cm]?[jt]sx?|cfg|ini)$", path):
         hits = [path] if path in idx.files else [f for f in idx.files if f.endswith("/" + path)]
         if not hits and "/" in path and any(f.startswith(path + "/") for f in idx.files):
