@@ -29,12 +29,25 @@ def test_the_judge_sees_both_findings_as_untrusted_data_and_never_the_distance_o
     prompt = rj.pair_prompt(it)
     assert "0.1234" not in prompt and "t a" in prompt and "```untrusted-repo-data" in prompt
     assert prompt.count("```untrusted-repo-data") == 2
-    (req, pid), = rj.build_requests([it], "claude-haiku-5-5")
-    assert pid == "a>b" and req.params["system"][0]["cache_control"]["type"] == "ephemeral"
+    (req, pids), = rj.build_requests([it], "claude-haiku-5-5")
+    assert pids == ["a>b"] and req.params["system"][0]["cache_control"]["type"] == "ephemeral"
     assert req.params["output_config"]["format"]["schema"]["properties"]["label"]["enum"] == list(rl.LABELS)
     # stable: the same pair, model and prompt never pays twice; another effort is another request
     assert rj.build_requests([it], "claude-haiku-5-5")[0][0].custom_id == req.custom_id
     assert rj.build_requests([it], "claude-haiku-5-5", effort="low")[0][0].custom_id != req.custom_id
+
+
+def test_pairs_that_read_the_same_share_one_request_and_its_answer(tmp_path: Path) -> None:
+    # two duplicate resolved packs next to one later pack: same text, so one batch custom_id (a batch refuses a
+    # repeated one), and the answer counts for both pairs
+    a, b = _item("a>n", d=0.1), _item("b>n", d=0.1)
+    b["resolved"] = dict(a["resolved"], pack_id="b")
+    _queue(tmp_path, [a, b, _item("c>m", d=0.1)])
+    labels = {pid: {"label": "unrelated", "at": ""} for pid in ("a>n", "b>n", "c>m")}
+    runner = FakeRunner(lambda r: json.dumps({"label": "unrelated", "reason": ""}))
+    res = rj.judge(tmp_path, labels=labels, runner=runner)
+    assert res["requests"] == 2 and len({r.custom_id for r in runner.requests}) == 2
+    assert res["preds"] == {"a>n": "unrelated", "b>n": "unrelated", "c>m": "unrelated"}
 
 
 def test_parse_label() -> None:

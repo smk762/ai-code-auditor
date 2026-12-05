@@ -80,11 +80,13 @@ def pair_prompt(item: dict[str, Any]) -> str:
                         "Is the later finding the earlier defect coming back?"))
 
 
-def build_requests(items: Iterable[dict[str, Any]], model: str, *, effort: str = EFFORT) -> list[tuple[Any, str]]:
-    """``(Request, pair_id)`` per pair."""
+def build_requests(items: Iterable[dict[str, Any]], model: str, *,
+                   effort: str = EFFORT) -> list[tuple[Any, list[str]]]:
+    """``(Request, pair_ids)`` per distinct prompt. Two pairs can read the same (duplicate resolved packs next to
+    one later pack): they share one request and its answer, since a batch refuses a repeated custom_id."""
     from wiki.batch import Request, estimate_usd, request_id
 
-    out = []
+    out: dict[str, tuple[Any, list[str]]] = {}
     for it in items:
         params = {
             # One frozen system prompt for every pair: cache it (1h: batch order is arbitrary).
@@ -94,9 +96,11 @@ def build_requests(items: Iterable[dict[str, Any]], model: str, *, effort: str =
             "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": SCHEMA}},
         }
         rid = request_id(f"rj-{PROMPT_VERSION}-{model.replace('claude-', '')}-{effort}", params)
-        out.append((Request(rid, params, estimate_usd(params, EST_OUTPUT_TOKENS),
-                            note=f"recurrence_judge:{PROMPT_VERSION}"), it["pair_id"]))
-    return out
+        if rid not in out:
+            out[rid] = (Request(rid, params, estimate_usd(params, EST_OUTPUT_TOKENS),
+                                note=f"recurrence_judge:{PROMPT_VERSION}"), [])
+        out[rid][1].append(it["pair_id"])
+    return list(out.values())
 
 
 def parse_label(text: str | None) -> str:
@@ -135,13 +139,13 @@ def judge(output_dir: str | Path, *, model: str = DEFAULT_MODEL, effort: str = E
     results, stats = runner.run(f"recurrence-judge-{model}-{effort}", [r for r, _ in reqs])
     preds: dict[str, str] = {}
     failed = 0
-    for req, pid in reqs:
+    for req, pids in reqs:
         res = results.get(req.custom_id)
         lab = parse_label(res.text) if res is not None and res.ok else ""
         if not lab:
-            failed += 1
+            failed += len(pids)
             continue
-        preds[pid] = lab
+        preds.update(dict.fromkeys(pids, lab))
     return base | {"cost_usd": round(stats.cost_usd, 4), "reused": stats.reused, "failed": failed,
                    "preds": preds}
 
