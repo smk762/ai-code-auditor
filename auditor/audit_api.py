@@ -54,9 +54,11 @@ GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/ou
 GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
 GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
 GET  /ui/recurrence-labels            Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)
-GET  /ui/class-review                 What pack neighbourhoods say about the class taxonomy (#360); JSON at /audit/class-review.json
 GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label.
                                      ?round=recheck (both): the #336 blind recheck, its own pairs and labels file
+GET  /ui/class-review                 What pack neighbourhoods say about the class taxonomy (#360); JSON at /audit/class-review.json
+GET  /ui/class-relabel                Relabelling class-gold rows a taxonomy change may have moved (#360)
+GET  /audit/class-relabel.json        Its queue; POST /audit/class-relabel (auth) saves one relabel
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -1398,6 +1400,57 @@ def get_class_review_json() -> JSONResponse:
     if res is None:
         raise HTTPException(status_code=404, detail="No class review yet: run `ai-audit embeddings class-review`.")
     return JSONResponse(res)
+
+
+@app.get("/ui/class-relabel", response_class=HTMLResponse)
+def get_class_relabel_page() -> HTMLResponse:
+    """Relabelling class-gold rows the current taxonomy change may have moved (#360)."""
+    return HTMLResponse(render_page("class_relabel.html", "/ui/class-relabel"))
+
+
+@app.get("/audit/class-relabel.json")
+def get_class_relabel_json() -> JSONResponse:
+    """Gold rows the current class prompt's new classes may take, with their first label and any saved relabel."""
+    from auditor import finding_class_llm as llm
+    from auditor import finding_class_review as review
+    from auditor.finding_class import taxonomy
+
+    spec = review.RELABEL.get(llm.PROMPT_VERSION)
+    rows = review.load_gold(reviewed=False)
+    if spec is None or not rows:
+        raise HTTPException(status_code=404, detail=f"No relabel round for {llm.PROMPT_VERSION}, or no gold set.")
+    tax = taxonomy()
+    new = list(spec["classes"])
+    choices = [{"id": c.id, "description": c.description, "guard": c.guard, "new": c.id in new}
+               for c in sorted(tax.classes, key=lambda c: c.id not in new)]
+    choices += [{"id": x, "description": d, "guard": "none", "new": False}
+                for x, d in (("logic_error", "plain logic bug, no other class"), (review.UNCLEAR, "can't tell"))]
+    items = [{k: r.get(k) for k in ("id", "set", "title", "desc", "label", "relabel")}
+             for r in review.relabel_queue(rows, review.load_reviews(), llm.PROMPT_VERSION, tax)]
+    return JSONResponse({"version": llm.PROMPT_VERSION, "new_classes": new, "choices": choices, "items": items})
+
+
+class _Relabel(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    label: str = Field(default="", max_length=40)  # "" clears the relabel
+
+
+@app.post("/audit/class-relabel", dependencies=[Depends(_require_mutating_auth)])
+def post_class_relabel(body: _Relabel) -> JSONResponse:
+    """Save one relabel to ``review_classes.jsonl`` in the eval dir (outside git)."""
+    from auditor import finding_class_llm as llm
+    from auditor import finding_class_review as review
+
+    if llm.PROMPT_VERSION not in review.RELABEL:
+        raise HTTPException(status_code=404, detail=f"No relabel round for {llm.PROMPT_VERSION}.")
+    try:
+        return JSONResponse(review.save_relabel(body.id, body.label, llm.PROMPT_VERSION))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.id} is not in the relabel queue") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
 
 
 @app.get("/ui/repro-labels", response_class=HTMLResponse)
