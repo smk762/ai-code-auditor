@@ -75,12 +75,16 @@ class FakeClient:
                 return SimpleNamespace(processing_status="ended", request_counts=SimpleNamespace(processing=0))
 
             def results(self, bid):
-                for r in outer.pending.pop(bid, []):
-                    if r["custom_id"] in outer.fail_ids:
-                        res = SimpleNamespace(type="errored", error=SimpleNamespace(type="api_error"))
-                    else:
-                        res = SimpleNamespace(type="succeeded", message=_msg(outer.reply(r["params"]), r["params"]["model"]))
-                    yield SimpleNamespace(custom_id=r["custom_id"], result=res)
+                # Like the real API: an ended batch's results can be re-read, and an unknown id fails loudly.
+                requests = outer.pending.get(bid)
+                if requests is None:
+                    raise KeyError(bid)
+                return (SimpleNamespace(custom_id=r["custom_id"], result=_result(r)) for r in requests)
+
+        def _result(r):
+            if r["custom_id"] in outer.fail_ids:
+                return SimpleNamespace(type="errored", error=SimpleNamespace(type="api_error"))
+            return SimpleNamespace(type="succeeded", message=_msg(outer.reply(r["params"]), r["params"]["model"]))
 
         class _Stream:
             def __init__(self, params):
@@ -97,6 +101,15 @@ class FakeClient:
                 return _msg(outer.reply(self.params), self.params["model"])
 
         self.messages = SimpleNamespace(batches=_Batches(), stream=lambda **p: _Stream(p))
+
+
+def test_fake_batch_results_rereadable_and_unknown_id_raises() -> None:
+    batches = FakeClient(reply=lambda p: "a").messages.batches
+    bid = batches.create([{"custom_id": "c0", "params": _req(0).params}]).id
+    assert [r.custom_id for r in batches.results(bid)] == ["c0"]
+    assert [r.custom_id for r in batches.results(bid)] == ["c0"]
+    with pytest.raises(KeyError):
+        batches.results("msgbatch_missing")
 
 
 def _req(i: int, model="claude-haiku-5-5", est=0.01) -> Request:
