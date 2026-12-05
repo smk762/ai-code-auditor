@@ -211,6 +211,43 @@ What this means:
    patch, and pgvector gives it for free.
 3. **The paid judge:** not promoted. A v2 prompt tuned to these labels would be fitted to development data.
 
+## Area recurrence
+
+`auditor/area_recurrence.py` flags an active pack when a resolved pack in the same repo and file is close in
+meaning (cosine distance ≤ 0.14) and was resolved before the new one was found. It needs no model, only one
+pgvector self-join.
+
+```bash
+ai-audit embeddings area --gate      # the rule's precision on the hand labels, by threshold
+ai-audit embeddings area             # the gate, then every flagged pack with the resolved one it echoes
+```
+
+- **The gate.** The labels are round 1 with the blind recheck laid over it. A hit is `same_issue` or
+  `same_area_other_issue`. The bar is #334's: ≥ 90% precision over ≥ 10 labelled pairs. On 2026-12-05 it
+  read 14/14 at 0.14 (95% CI 0.78–1.0), and the loosest passing threshold was 0.20 (31/34). The labelled
+  pairs are ones the same-file matcher didn't link, so this is the precision of what the rule adds.
+- **Where it shows.** `GET /audit/packs/{id}/similar` marks each match with `area_recurrence`, and the pack
+  page tags it "area came back" with the measured precision. The flag is never set while the gate fails.
+  `GET /audit/area-recurrence.json` gives the scan and the gate.
+- **First scan (2026-12-05):** 79 of 1180 active packs flagged (7%). The current matcher already links 49
+  of them as recurrences, so 30 are new.
+- **Evidence only.** The flag moves no pack status, metric, dedupe or autonomy level (INVARIANTS row 43).
+
+### The brief trial
+
+From 2026-12-05, half of the flagged packs carry an extra section in the brief served by the API and MCP (not
+the `.md` sidecar). The half is chosen by a hash of the pack id (`brief_arm`). The section says the file had a
+close finding fixed before and lists it, with titles wrapped as untrusted repo data. It asks the agent to look
+for the same pattern elsewhere in the file and its direct callers. The agent fixes other sites that are the same
+defect, each with its own test, and reports the rest with pack_feedback (`other`, starting `related site:`).
+
+The metric is `ai-audit embeddings area --outcome --since 2026-12-05`. It takes resolved packs that were area
+recurrences, and counts the share where the same area came back within 14 days, by arm. Lower is better. The
+baseline over all history before the trial is 24/210 (11.4%). The arms already differ by chance before
+treatment (note 9/97, control 15/113), so each arm is judged on its change from its own baseline. At about a 10%
+rate, detecting a halving needs roughly 400 resolved area recurrences per arm. Expect a direction after about a
+month and a firm answer later. Recorded as a harness change.
+
 ## Moving a Postgres onto pgvector
 
 The stock `postgres:16` image has no `vector` extension. To turn the feature on for an existing database:
@@ -223,8 +260,8 @@ The stock `postgres:16` image has no `vector` extension. To turn the feature on 
 
 ## Next
 
-- #336, re-scoped: area recurrence (a later finding in the same file within a distance threshold of a
-  resolved one) as an evidence signal. It needs no model, and it is gated on the merged labels.
+- #336, re-scoped and built: area recurrence (above). Next is whether a brief should carry it, as a recorded
+  harness change.
 - #337: strict semantic recurrence in `link_recurrences` and `recurrence_metric` is not worth building on
   this evidence (about 1 missed pair in 186). Dedupe is still open.
 - #338 (optional): move the code-unit index from FAISS to pgvector.

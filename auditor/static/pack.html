@@ -45,6 +45,7 @@
       <div class="card stacked" id="similar-card" hidden>
         <h2>Similar past findings</h2>
         <p class="hint">Resolved packs in this repo, found before this one, close in meaning (pgvector, cosine distance). Candidates only: they don't mark this pack a recurrence or move any metric until their precision is measured (#336).</p>
+        <p class="hint" id="area-note" hidden></p>
         <ul id="similar"></ul>
       </div>
       <div class="card stacked" id="feedback-card" hidden>
@@ -86,8 +87,15 @@ async function loadSimilar() {
   } catch (_) { return; }
   const ms = (res && res.matches) || [];
   document.getElementById("similar-card").hidden = !ms.length;
+  const area = res && res.area_recurrence;
+  document.getElementById("area-note").hidden = !(area && area.any);
+  if (area && area.any) {
+    document.getElementById("area-note").textContent =
+      `Area came back: this file had a close finding resolved before this one was found. The fix may have needed a sweep, not a patch. ` +
+      `Same file within distance ${area.threshold}: ${area.precision === null ? "?" : Math.round(area.precision * 100)}% of ${area.n} labelled pairs were the same issue or the same area (#336). Evidence only.`;
+  }
   document.getElementById("similar").innerHTML = ms.map((m) =>
-    `<li>${UI.sevBadge(m.severity)} <a href="/ui/packs/${encodeURIComponent(m.pack_id)}">${esc(m.title || m.pack_id)}</a>
+    `<li>${UI.sevBadge(m.severity)} ${m.area_recurrence ? '<span class="tag">area came back</span> ' : ""}<a href="/ui/packs/${encodeURIComponent(m.pack_id)}">${esc(m.title || m.pack_id)}</a>
       <div class="meta"><span class="mono">${esc(m.distance.toFixed(3))}</span> · ${m.same_file ? "same file" : `<span class="mono">${esc(m.file_path || "")}</span>`}
       · ${esc(String(m.status).replace("_", " "))} <span title="${esc(m.resolved_at || "")}">${m.resolved_at ? UI.ago(m.resolved_at) : ""}</span></div></li>`).join("");
 }

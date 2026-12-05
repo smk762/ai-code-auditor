@@ -435,6 +435,16 @@ def _build_parser() -> argparse.ArgumentParser:
     erc.add_argument("--controls", type=int, default=10, help="Agreed pairs mixed in (default 10)")
     erc.add_argument("--rebuild", action="store_true", help="Pick the round again (its saved labels stay)")
     erc.add_argument("--report", action="store_true", help="Score the round against round 1 and the models")
+    earea = emb_sub.add_parser("area", help="#336: active packs in a file where a close finding was resolved "
+                                            "before (same file + distance, no model), and the rule's gate on the "
+                                            "hand labels. Evidence only")
+    earea.add_argument("--repo", default="", help="One repo (default: all)")
+    earea.add_argument("--max-distance", type=float, default=None, help="Distance threshold (default: the gated 0.14)")
+    earea.add_argument("--gate", action="store_true", help="Only the gate and the precision curve; no DB query")
+    earea.add_argument("--outcome", action="store_true", help="The brief trial's metric: of resolved area "
+                       "recurrences, the share where the area came back again within 14 days, by arm")
+    earea.add_argument("--since", default="", help="--outcome: only packs resolved on or after this ISO date")
+    earea.add_argument("--json", action="store_true")
 
     hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
                                                "and what it did")
@@ -1333,6 +1343,39 @@ def _run_embeddings(args: argparse.Namespace) -> None:
             out.append({"subset": f"public pairs sent to {o['model']}", "n": len(sub),
                         "by_model": {r["model"]: rj.report(r["preds"], sub) for r in runs}})
         print(json.dumps(out, indent=2, default=str))
+        return
+    if args.emb_command == "area":
+        from auditor import area_recurrence as ar
+
+        out_dir = _output_dir_default()
+        t = ar.THRESHOLD if args.max_distance is None else args.max_distance
+        if args.outcome:
+            from datetime import datetime
+
+            since = datetime.fromisoformat(args.since) if args.since else None
+            if since and since.tzinfo is None:
+                from datetime import UTC
+                since = since.replace(tzinfo=UTC)
+            print(json.dumps(ar.outcome(threshold=t, since=since), indent=2))
+            return
+        g, cv = ar.gate(out_dir, threshold=t), ar.curve(out_dir)
+        res = {} if args.gate else ar.scan(repo=args.repo, threshold=t)
+        if args.json:
+            print(json.dumps(res | {"gate": g, "curve": cv}, indent=2, default=str))
+            return
+        print(f"gate at {t}: {g['hits']}/{g['n']} labelled same-file pairs were same issue or same area "
+              f"(precision {g['precision']}, 95% CI {g['precision_ci95']}): {'PASS' if g['passes'] else 'not passing'};"
+              f" loosest passing threshold {g['loosest_passing']}")
+        for row in cv:
+            print(f"  <= {row['threshold']:.2f}: {row['hits']:>3}/{row['n']:<3} {row['precision']}")
+        if args.gate:
+            return
+        if not res.get("available"):
+            sys.exit("finding embeddings unavailable here (needs Postgres with pgvector)")
+        print(f"\n{res['packs']} active packs with a close, earlier-resolved finding in the same file:")
+        for p in res["pairs"]:
+            print(f"  {p['distance']:.3f}  {p['repo']}  {p['file_path']}\n    now:    {p['pack_id']}  {p['title']}"
+                  f"\n    before: {p['resolved_pack_id']}  {p['resolved_title']}")
         return
     if args.emb_command == "recheck":
         from auditor import recurrence_judge as rj
