@@ -102,6 +102,7 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from dataclasses import asdict
 
@@ -1103,18 +1104,45 @@ def post_wiki_ask(repo: str, request: _AskRequest) -> JSONResponse:
     return JSONResponse(res)
 
 
+_OWN_PATHS = ("/ui/", "/audit/", "/reports/")
+
+
+def _rebased(url: Any, base: str) -> Any:
+    """A link into this API, put on ``base``. The rest are returned unchanged.
+
+    Search hits carry the URL their section was indexed with, so a hit indexed before the public base
+    changed (say from a LAN ``http://`` address to the TLS name) would still send an agent, token and
+    all, to the old address. Only paths this API serves are rebased.
+    """
+    if not isinstance(url, str):
+        return url
+    parts = urlsplit(url)
+    if not parts.path.startswith(_OWN_PATHS):
+        return url
+    tail = parts.path + (f"?{parts.query}" if parts.query else "") + (f"#{parts.fragment}" if parts.fragment else "")
+    return f"{base}{tail}"
+
+
+
 @app.get("/audit/search")
-def get_audit_search(q: str = Query(..., min_length=1, max_length=2000), repo: str | None = None,
+def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_length=2000), repo: str | None = None,
                      kind: str | None = None, top_k: int = Query(5, ge=1, le=20)) -> JSONResponse:
     """Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.
 
     Read-only, so no auth, like the wiki pages it returns passages of. Filters are tags:
     ``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).
+    Each hit's link is rebuilt on the current public base (see ``_rebased``).
     """
+    from conductor.publish import public_base_url
+
     from auditor import rag_client
 
+    base = public_base_url() or str(request.base_url).rstrip("/")
     try:
-        return JSONResponse(rag_client.search(q, repo=repo, kind=kind, top_k=top_k))
+        res = rag_client.search(q, repo=repo, kind=kind, top_k=top_k)
+        hits = [{**hit, "url": _rebased(hit["url"], base)} if isinstance(hit, dict) and "url" in hit else hit
+                for hit in res.get("hits") or []]
+        return JSONResponse({**res, "hits": hits})
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
