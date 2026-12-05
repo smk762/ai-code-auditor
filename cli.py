@@ -1038,7 +1038,13 @@ def _run_pack_loop(args, out: str) -> None:
     if not base and not args.dry_run:
         raise SystemExit("pack-loop: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
     api = pack_loop.Api(base, os.getenv("AI_AUDIT_API_TOKEN", ""))
-    rep = pack_loop.run(out, api=api, binary=args.claude or pack_loop.default_binary(), limit=args.limit,
+    binary = args.claude or pack_loop.default_binary()
+    if not args.dry_run:
+        try:
+            print(f"Claude Code: {pack_loop.preflight(binary)}")
+        except RuntimeError as exc:
+            raise SystemExit(str(exc)) from exc
+    rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit,
                         budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run)

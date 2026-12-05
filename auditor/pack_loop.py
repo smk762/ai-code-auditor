@@ -390,11 +390,11 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         if now_status in CLAIMED and not o.pr_url:
             # the session stopped (its cap, an error) holding the claim: free it for the next agent
             api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({o.subtype or 'no result'}); claim released")
-        if not o.pr_url:
-            remove_if_empty(pick.checkout, wt, branch)
     except (urllib.error.URLError, subprocess.SubprocessError, OSError, ValueError) as exc:
         o.error = f"{type(exc).__name__}: {exc}"[:500]
     finally:
+        if o.worktree and not o.pr_url:
+            remove_if_empty(pick.checkout, Path(o.worktree), o.branch)
         o.status_after = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
         o.duration_s = round(time.monotonic() - t0, 1)
         o.ended_at = datetime.now(UTC).isoformat(timespec="seconds")
@@ -472,6 +472,17 @@ def render(rep: Report, *, show: int = 15) -> str:
         if len(rep.picks) > show:
             lines.append(f"  … {len(rep.picks) - show} more")
     return "\n".join(lines)
+
+
+def preflight(binary: str) -> str:
+    """The binary's version line, or an error that names it: a missing or broken binary fails the run at once,
+    not one pick at a time. (An editor-bundled binary moves with every extension update.)"""
+    try:
+        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, check=True).stdout
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise RuntimeError(f"pack-loop: Claude Code binary {binary!r} doesn't run ({exc}); "
+                           "set AI_AUDIT_PACK_LOOP_CLAUDE or --claude") from exc
+    return out.strip()
 
 
 def default_binary() -> str:
