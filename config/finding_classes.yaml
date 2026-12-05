@@ -40,6 +40,14 @@ classes:
       - '\bAGENTS\.md embeds\b'
       - '\bwithout a trust gate\b'
 
+  - id: debug_print
+    description: A print() left in from debugging writes to stdout in shipped code (log noise, or data where it shouldn't go).
+    guard: ruff  # T201 (print) / T203 (pprint)
+    title:
+      - '^Debug print statements? (present|left)\b'
+      - '\b(leftover|stray) (debug )?print\b'
+      - '\bdebug print\b'
+
   - id: ssrf
     description: The server makes a request to a host or URL the caller controls.
     cwe: 918
@@ -233,6 +241,19 @@ classes:
       - '\bpermanently disables\b'
       - '\bbuffer not cleared\b'
 
+  - id: undecodable_input
+    description: >-
+      Bytes that aren't valid in the expected text encoding (non-UTF-8, a BOM) make a strict decode raise, where the
+      input should be skipped, replaced or reported. Non-JSON bodies are unhandled_error, not this.
+    cwe: 172
+    guard: helper  # a lenient read/decode helper in argus-cortex (not built yet: the class pack builds it), plus a rule
+    title:
+      - '^(?!.*\b(bypass(ed)?|lossy)\b).*\bnon-UTF-?8\b'  # not a bypass, nor the lossy-decode opposite
+      - '\b(invalid|strict|corrupt|undecodable) UTF-?8\b'
+      - '\bUnicode(De|En)codeError\b'
+      - '\bundecodable\b'
+      - '\bUTF-?8 BOM\b|\bBOM-prefixed\b'
+
   - id: unhandled_error
     description: An edge input (empty, missing, malformed, zero) raises an uncaught exception or crash.
     cwe: 755
@@ -241,7 +262,7 @@ classes:
       - '\b(crash(es)?|raises?)\b'
       - '\bunhandled\b'
       - '\buncaught\b'
-      - '\b(ValueError|KeyError|ZeroDivisionError|AttributeError|UnicodeDecodeError|TypeError)\b'
+      - '\b(ValueError|KeyError|ZeroDivisionError|AttributeError|TypeError)\b'
       - '\boutside the try\b'
       - '\bno error handling\b'
       - '\bescape the (fallback|error)\b'

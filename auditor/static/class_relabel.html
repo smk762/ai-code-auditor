@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Class relabel</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-repro-labels">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Does a new class take this finding?</h1>
+    <div class="sub" id="sub">Loading…</div>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12">
+      <div class="progress" role="progressbar" aria-label="Rows relabelled" aria-valuemin="0" id="bar"><i id="bar-fill"></i></div>
+      <p class="hint">The class taxonomy gained classes (#360): <span id="new-list"></span>. These gold findings were labelled before they existed. Each one is here because a new class's title rule takes it or its text uses their words, which doesn't mean it belongs there. <b>Keep</b> the first label when it still fits best; otherwise pick the class it is now. Classify by the root mechanism, as before. Do this before any answer from the new prompt is seen: the held-out (<span class="mono">test</span>) rows measure it. Keys: <span class="mono">1</span> keep, <span class="mono">2</span>–<span class="mono">3</span> a new class, <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next not done. Saved outside git, in the eval dir.</p>
+    </div>
+  </section>
+
+  <section class="grid" id="item-card" hidden>
+    <div class="card span-12 item">
+      <div class="meta">
+        <span class="tag" id="set"></span>
+        <span class="muted">first label <b class="mono" id="first"></b></span>
+        <span class="muted" id="pos"></span>
+      </div>
+      <h2 id="title"></h2>
+      <div class="text" id="desc"></div>
+    </div>
+    <div class="card span-12">
+      <div class="choices" id="choices" role="group" aria-label="Label"></div>
+      <p><label for="other">Another class: </label><select id="other"></select> <span class="muted" id="other-desc"></span></p>
+      <div class="nav-row">
+        <button class="secondary" type="button" id="prev">← Previous</button>
+        <button class="secondary" type="button" id="next-todo">Next not done (n)</button>
+        <button class="secondary" type="button" id="next">Next →</button>
+        <span class="muted" id="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const { esc, int } = UI;
+let q = null, i = 0;
+const KEYS = ["1", "2", "3"];
+const describe = (id) => (q.choices.find((c) => c.id === id) || {}).description || "";
+
+// The one-key choices for a row: keep its first label, or one of the new classes.
+function quick(it) {
+  return [{ id: it.label, text: `Keep ${it.label}` },
+          ...q.new_classes.filter((c) => c !== it.label).map((c) => ({ id: c, text: c }))];
+}
+function renderProgress() {
+  const n = q.items.filter((it) => it.relabel).length;
+  const bar = document.getElementById("bar");
+  bar.setAttribute("aria-valuemax", String(q.items.length));
+  bar.setAttribute("aria-valuenow", String(n));
+  document.getElementById("bar-fill").className = n >= q.items.length ? "done" : "";
+  document.getElementById("bar-fill").style.width = `${q.items.length ? (100 * n) / q.items.length : 100}%`;
+  const moved = q.items.filter((it) => it.relabel && it.relabel !== it.label).length;
+  const test = q.items.filter((it) => it.set === "test").length;
+  document.getElementById("sub").textContent =
+    `${int(n)} of ${int(q.items.length)} done (${int(moved)} moved), ${int(test)} of them held-out, for class prompt ${q.version}.`;
+}
+function render() {
+  const it = q.items[i];
+  document.getElementById("item-card").hidden = false;
+  document.getElementById("set").textContent = it.set || "dev";
+  document.getElementById("first").textContent = it.label;
+  document.getElementById("pos").textContent = `${i + 1} of ${q.items.length}`;
+  // Titles and descriptions quote scanned repos: text only.
+  document.getElementById("title").textContent = it.title || it.id;
+  document.getElementById("desc").textContent = it.desc || "(no description recorded)";
+  document.getElementById("choices").innerHTML = quick(it).map((c, k) =>
+    `<button type="button" class="choice${it.relabel === c.id ? " picked" : ""}" data-id="${esc(c.id)}" aria-pressed="${it.relabel === c.id}" title="${esc(describe(c.id))}">` +
+    `<span class="key">${KEYS[k] || ""}</span>${esc(c.text)}</button>`).join("");
+  const other = document.getElementById("other");
+  const inQuick = new Set(quick(it).map((c) => c.id));
+  other.innerHTML = `<option value="">—</option>` + q.choices.filter((c) => !inQuick.has(c.id)).map((c) =>
+    `<option value="${esc(c.id)}"${it.relabel === c.id ? " selected" : ""}>${esc(c.id)}${c.guard !== "none" ? " (guard)" : ""}</option>`).join("");
+  document.getElementById("other-desc").textContent = describe(other.value);
+  document.getElementById("prev").disabled = i === 0;
+  document.getElementById("next").disabled = i >= q.items.length - 1;
+  renderProgress();
+}
+function nextTodo() {
+  const n = q.items.length;
+  for (let k = 1; k <= n; k++) {
+    const j = (i + k) % n;
+    if (!q.items[j].relabel) { i = j; render(); return true; }
+  }
+  return false;
+}
+async function pick(id) {
+  const it = q.items[i];
+  const label = it.relabel === id ? "" : id;  // picking the chosen label again clears it
+  const status = document.getElementById("status");
+  status.textContent = "Saving…";
+  try {
+    await UI.send("POST", "/audit/class-relabel", { id: it.id, label });
+    it.relabel = label;
+    status.textContent = label ? "Saved." : "Cleared.";
+    if (label && !nextTodo()) { render(); status.textContent = "Saved. Every row is done."; }
+    else if (!label) render();
+  } catch (e) {
+    status.innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+}
+document.getElementById("choices").addEventListener("click", (e) => {
+  const b = e.target.closest("button.choice");
+  if (b) pick(b.dataset.id);
+});
+document.getElementById("other").addEventListener("change", (e) => {
+  document.getElementById("other-desc").textContent = describe(e.target.value);
+  if (e.target.value) pick(e.target.value);
+});
+document.getElementById("prev").addEventListener("click", () => { if (i > 0) { i--; render(); } });
+document.getElementById("next").addEventListener("click", () => { if (i < q.items.length - 1) { i++; render(); } });
+document.getElementById("next-todo").addEventListener("click", () => {
+  if (!nextTodo()) document.getElementById("status").textContent = "Every row is done.";
+});
+document.addEventListener("keydown", (e) => {
+  if (!q || e.target.closest("input, textarea, select, dialog, details") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const opts = quick(q.items[i]);
+  const k = KEYS.indexOf(e.key);
+  if (k >= 0 && k < opts.length) { e.preventDefault(); pick(opts[k].id); }
+  else if (e.key === "ArrowLeft") document.getElementById("prev").click();
+  else if (e.key === "ArrowRight") document.getElementById("next").click();
+  else if (e.key === "n") document.getElementById("next-todo").click();
+});
+
+async function load() {
+  const sub = document.getElementById("sub");
+  try {
+    const r = await fetch("/audit/class-relabel.json");
+    if (r.status === 404) { sub.textContent = "No relabel round for the current class prompt, or no gold set."; return; }
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+    q = await r.json();
+    document.getElementById("new-list").innerHTML = q.new_classes.map((c) =>
+      `<b class="mono">${esc(c)}</b> (${esc(describe(c))})`).join(", ");
+    if (!q.items.length) { sub.textContent = "No gold row is queued."; return; }
+    i = Math.max(0, q.items.findIndex((it) => !it.relabel));
+    render();
+  } catch (e) {
+    sub.innerHTML = `<span class="err">Could not load the queue: ${esc(e.message)}</span>`;
+  }
+}
+load();
+</script>
+</body>
+</html>
