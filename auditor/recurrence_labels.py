@@ -68,10 +68,42 @@ QUEUE_NAME = "recurrence_pairs.json"
 LABELS_NAME = "recurrence_labels.json"
 
 
-def labels_path() -> Path:
+# A recheck round (#336) re-labels a subset blind, against the judge's written definition, into its own file.
+ROUNDS = ("", "recheck")
+RECHECK_CHOICE_TEXT = {
+    "same_issue": "Same issue: fixing one would have fixed the other",
+    "same_area_other_issue": "Same area or pattern, a distinct defect (each needs its own fix)",
+    "unrelated": "Unrelated",
+    UNCLEAR: "Can't tell (skip)",
+}
+
+
+def labels_path(round_: str = "") -> Path:
     from auditor.finding_class import eval_dir
 
-    return eval_dir() / LABELS_NAME
+    if round_ not in ROUNDS:
+        raise ValueError(f"unknown labelling round {round_!r}")
+    return eval_dir() / (f"recurrence_labels_{round_}.json" if round_ else LABELS_NAME)
+
+
+RECHECK_PATH = Path("_recurrence_judge") / "recheck.json"  # under the output dir; written by recurrence_judge
+
+
+def load_recheck(output_dir: str | Path) -> dict[str, Any] | None:
+    """The recheck round (``recurrence_judge.build_recheck``): ``{"pairs", "disputed", "controls", ...}``."""
+    try:
+        data = json.loads((Path(output_dir) / RECHECK_PATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("pairs"), list) else None
+
+
+def _round_pairs(output_dir: str | Path, round_: str) -> list[str] | None:
+    """The round's pair ids in page order, or None for round 1 (the whole queue)."""
+    if not round_:
+        return None
+    rc = load_recheck(output_dir)
+    return list(rc["pairs"]) if rc else []
 
 
 # --- the queue --------------------------------------------------------------------------------------------------
@@ -182,24 +214,34 @@ def load_labels(path: Path | None = None) -> dict[str, dict[str, str]]:
     return {k: v for k, v in (raw or {}).items() if isinstance(v, dict) and v.get("label") in LABEL_CHOICES}
 
 
-def page_queue(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any] | None:
-    """What the labelling page shows: the queue without distances (labelling is blind to them)."""
+def page_queue(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None, *,
+               round_: str = "") -> dict[str, Any] | None:
+    """What the labelling page shows: the queue without distances (labelling is blind to them). A recheck round
+    shows only its pairs, in its shuffled order, with its own labels: never round 1's label, the models'
+    verdicts, or which pairs are disputed."""
     q = load_queue(output_dir)
     if q is None:
         return None
-    labels = load_labels() if labels is None else labels
+    labels = load_labels(labels_path(round_)) if labels is None else labels
+    order = _round_pairs(output_dir, round_)
+    raw = q["items"]
+    if order is not None:
+        by_id = {it["pair_id"]: it for it in raw}
+        raw = [by_id[p] for p in order if p in by_id]
     items = [{k: v for k, v in it.items() if k != "distance"}
-             | {"label": (labels.get(it["pair_id"]) or {}).get("label", "")} for it in q["items"]]
-    return {"generated_at": q.get("generated_at"), "items": items,
-            "choices": [{"id": c, "label": CHOICE_TEXT[c]} for c in LABEL_CHOICES],
-            "labelled": sum(1 for it in items if it["label"] in LABELS), "min_sample": MIN_LABELS,
+             | {"label": (labels.get(it["pair_id"]) or {}).get("label", "")} for it in raw]
+    text = RECHECK_CHOICE_TEXT if round_ else CHOICE_TEXT
+    return {"generated_at": q.get("generated_at"), "items": items, "round": round_,
+            "choices": [{"id": c, "label": text[c]} for c in LABEL_CHOICES],
+            "labelled": sum(1 for it in items if it["label"] in LABELS),
+            "min_sample": len(items) if round_ else MIN_LABELS,
             "sampled": len(q.get("sampled") or [])}
 
 
 def save_label(pair_id: str, label: str, *, output_dir: str | Path, path: Path | None = None,
-               now: datetime | None = None) -> dict[str, Any]:
-    """Record one hand label with its time (``""`` removes it). The pair must be in the queue. Locked, so two
-    tabs can't drop each other's labels."""
+               now: datetime | None = None, round_: str = "") -> dict[str, Any]:
+    """Record one hand label with its time (``""`` removes it). The pair must be in the queue (and in the
+    round, for a recheck). Locked, so two tabs can't drop each other's labels."""
     import fcntl
 
     from auditor.fsutil import atomic_write_text
@@ -209,7 +251,10 @@ def save_label(pair_id: str, label: str, *, output_dir: str | Path, path: Path |
     q = load_queue(output_dir)
     if q is None or pair_id not in {it.get("pair_id") for it in q["items"]}:
         raise KeyError(pair_id)
-    target = path or labels_path()
+    order = _round_pairs(output_dir, round_)
+    if order is not None and pair_id not in order:
+        raise KeyError(pair_id)
+    target = path or labels_path(round_)
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(target.with_name(f".{target.name}.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "v1"
 LANE = "recurrence"
-SUBDIR = "_recurrence_judge"
+SUBDIR = rl.RECHECK_PATH.parent.name  # "_recurrence_judge": verdicts and the recheck round
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
 DEFAULT_MODEL = "claude-haiku-5-5"
 EFFORT = "medium"
@@ -282,3 +282,98 @@ def consensus(per_model: list[dict[str, str]]) -> dict[str, str]:
     return {pid: (POSITIVE if all(m.get(pid) == POSITIVE for m in per_model) else
                   ("same_area_other_issue" if lab == POSITIVE else lab))
             for pid, lab in first.items()}
+
+
+# --- the recheck round ------------------------------------------------------------------------------------------
+# The labeller re-judges, blind, the pairs where the models and the round-1 label disagree on same_issue, mixed with
+# pairs everyone agreed on (controls: they show whether round 1's disagreement is noise in the labelling itself).
+# The page shows the pairs in one shuffled list and never which kind a pair is. The round's labels go to their own
+# file (``rl.labels_path("recheck")``), so round 1 stays as it was.
+
+load_recheck = rl.load_recheck
+RECHECK_CONTROLS = 10
+RECHECK_SEED = 3362
+
+
+def load_preds(output_dir: str | Path) -> dict[str, dict[str, str]]:
+    """``{model: {pair id: label}}`` from ``save_preds``, or {}."""
+    path = Path(output_dir) / SUBDIR / PREDS_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {m: {pid: v["label"] for pid, v in d.items() if isinstance(v, dict) and v.get("label")}
+            for m, d in data.items() if isinstance(d, dict)}
+
+
+def build_recheck(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None, *,
+                  controls: int = RECHECK_CONTROLS, seed: int = RECHECK_SEED) -> dict[str, Any]:
+    """Pick the recheck pairs and write them to ``rl.RECHECK_PATH``. Disputed: the round-1 label is same_issue
+    and some model that was asked disagreed, or at least two models said same_issue and the label didn't."""
+    import random
+    from datetime import UTC, datetime
+
+    labels = rl.load_labels() if labels is None else labels
+    preds = load_preds(output_dir)
+    if not preds:
+        raise ValueError("no judge verdicts yet: run `ai-audit embeddings judge` first")
+    models = sorted(preds)
+    disputed, agreed = [], []
+    for pid in sorted(labels):
+        gold = labels[pid].get("label")
+        if gold not in rl.LABELS:
+            continue
+        asked = [m for m in models if pid in preds[m]]
+        said = sum(preds[m][pid] == POSITIVE for m in asked)
+        if (gold == POSITIVE and said < len(asked)) or (gold != POSITIVE and said >= 2):
+            disputed.append(pid)
+        elif len(asked) == len(models) and all(preds[m][pid] == gold for m in asked):
+            agreed.append(pid)
+    rng = random.Random(seed)
+    picked_controls = rng.sample(agreed, min(controls, len(agreed)))
+    pairs = disputed + picked_controls
+    rng.shuffle(pairs)
+    data = {"created_at": datetime.now(UTC).isoformat(), "prompt": PROMPT_VERSION, "models": models,
+            "pairs": pairs, "disputed": disputed, "controls": picked_controls}
+    path = Path(output_dir) / rl.RECHECK_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    return data
+
+
+def recheck_report(output_dir: str | Path, round1: dict[str, dict[str, str]] | None = None,
+                   round2: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
+    """Round 2 against round 1 and the models. Controls: how many calls changed (labelling noise). Disputed: how
+    many moved to the models' majority, how many kept round 1, how many went elsewhere."""
+    from collections import Counter
+
+    rc = load_recheck(output_dir)
+    if rc is None:
+        return {"status": "no_round"}
+    round1 = rl.load_labels() if round1 is None else round1
+    round2 = rl.load_labels(rl.labels_path("recheck")) if round2 is None else round2
+    preds = load_preds(output_dir)
+
+    def majority(pid: str) -> str:
+        c = Counter(preds[m][pid] for m in preds if pid in preds[m]).most_common()
+        return c[0][0] if c and (len(c) == 1 or c[0][1] > c[1][1]) else ""
+
+    def lab(src: dict[str, dict[str, str]], pid: str) -> str:
+        return (src.get(pid) or {}).get("label", "")
+
+    out: dict[str, Any] = {"pairs": len(rc["pairs"]),
+                           "labelled": sum(1 for p in rc["pairs"] if lab(round2, p) in rl.LABELS)}
+    ctl = [p for p in rc["controls"] if lab(round2, p) in rl.LABELS]
+    out["controls"] = {"labelled": len(ctl), "changed": sum(lab(round2, p) != lab(round1, p) for p in ctl)}
+    dis = [p for p in rc["disputed"] if lab(round2, p) in rl.LABELS]
+    moved = Counter("kept round 1" if lab(round2, p) == lab(round1, p) else
+                    "sided with the models" if lab(round2, p) == majority(p) else "other" for p in dis)
+    out["disputed"] = {"labelled": len(dis), **{k: moved.get(k, 0) for k in
+                                                ("kept round 1", "sided with the models", "other")}}
+    out["same_issue"] = {"round 1": sum(lab(round1, p) == POSITIVE for p in dis),
+                         "round 2": sum(lab(round2, p) == POSITIVE for p in dis),
+                         "models' majority": sum(majority(p) == POSITIVE for p in dis)}
+    both = dis + ctl
+    out["agreement_with"] = {m: round(sum(lab(round2, p) == preds[m].get(p) for p in both) / len(both), 3)
+                             if both else None for m in sorted(preds)}
+    return out

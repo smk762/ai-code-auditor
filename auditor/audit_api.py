@@ -54,7 +54,8 @@ GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/ou
 GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
 GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
 GET  /ui/recurrence-labels            Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)
-GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label
+GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label.
+                                     ?round=recheck (both): the #336 blind recheck, its own pairs and labels file
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -1644,19 +1645,25 @@ def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
 
 
 @app.get("/audit/recurrence-labels.json")
-def get_recurrence_labels_json() -> JSONResponse:
-    """The #334 labelling queue (pairs of a resolved pack and a later one, distances withheld) plus saved labels."""
+def get_recurrence_labels_json(round: str = Query("", max_length=20)) -> JSONResponse:
+    """The #334 labelling queue (pairs of a resolved pack and a later one, distances withheld) plus saved labels.
+    ``?round=recheck`` is the #336 blind recheck: its pairs only, its own labels."""
     from auditor import recurrence_labels
 
-    q = recurrence_labels.page_queue(_output_dir())
+    if round not in recurrence_labels.ROUNDS:
+        raise HTTPException(status_code=422, detail=f"unknown round {round!r}")
+    q = recurrence_labels.page_queue(_output_dir(), round_=round)
     if q is None:
         raise HTTPException(status_code=404, detail="No pair queue yet: run `ai-audit embeddings pairs`.")
+    if round and not q["items"]:
+        raise HTTPException(status_code=404, detail="No recheck round yet: run `ai-audit embeddings recheck`.")
     return JSONResponse(q)
 
 
 class _PairLabel(BaseModel):
     pair_id: str = Field(min_length=3, max_length=400)
     label: str = Field(default="", max_length=40)  # "" removes the label
+    round: str = Field(default="", max_length=20)  # "" is round 1; "recheck" the #336 recheck
 
 
 @app.post("/audit/recurrence-labels", dependencies=[Depends(_require_mutating_auth)])
@@ -1665,7 +1672,8 @@ def post_recurrence_label(body: _PairLabel) -> JSONResponse:
     from auditor import recurrence_labels
 
     try:
-        return JSONResponse(recurrence_labels.save_label(body.pair_id, body.label, output_dir=_output_dir()))
+        return JSONResponse(recurrence_labels.save_label(body.pair_id, body.label, output_dir=_output_dir(),
+                                                         round_=body.round))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except KeyError as exc:

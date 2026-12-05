@@ -418,6 +418,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ejudge.add_argument("--effort", default="medium", choices=["low", "medium", "high"])
     ejudge.add_argument("--mode", default="batch", choices=["batch", "sync"], help="sync = 2x price, no wait")
     ejudge.add_argument("--dry-run", action="store_true", help="Price it; send nothing")
+    erc = emb_sub.add_parser("recheck", help="#336: a blind recheck round of the pairs where the judges and the "
+                                             "hand label disagree, mixed with agreed controls, labelled at "
+                                             "/ui/recurrence-labels?round=recheck into its own file")
+    erc.add_argument("--controls", type=int, default=10, help="Agreed pairs mixed in (default 10)")
+    erc.add_argument("--rebuild", action="store_true", help="Pick the round again (its saved labels stay)")
+    erc.add_argument("--report", action="store_true", help="Score the round against round 1 and the models")
 
     hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
                                                "and what it did")
@@ -1296,6 +1302,22 @@ def _run_embeddings(args: argparse.Namespace) -> None:
             out.append({"subset": f"public pairs sent to {o['model']}", "n": len(sub),
                         "by_model": {r["model"]: rj.report(r["preds"], sub) for r in runs}})
         print(json.dumps(out, indent=2, default=str))
+        return
+    if args.emb_command == "recheck":
+        from auditor import recurrence_judge as rj
+
+        out_dir = _output_dir_default()
+        if args.report:
+            print(json.dumps(rj.recheck_report(out_dir), indent=2))
+            return
+        if rj.load_recheck(out_dir) and not args.rebuild:
+            sys.exit("a recheck round exists: --report to score it, --rebuild to pick again (its labels stay)")
+        try:
+            rc = rj.build_recheck(out_dir, controls=args.controls)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        print(f"{len(rc['pairs'])} pairs ({len(rc['disputed'])} disputed, {len(rc['controls'])} controls, shuffled): "
+              "label them at /ui/recurrence-labels?round=recheck")
         return
     if args.emb_command in ("pairs", "labels"):
         from auditor import recurrence_labels as rl

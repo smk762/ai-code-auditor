@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from auditor import recurrence_judge as rj
 from auditor import recurrence_labels as rl
 from tests.test_recurrence_labels import _item, _queue
@@ -135,6 +137,71 @@ def test_consensus_needs_every_model() -> None:
     a = {"x": "same_issue", "y": "same_issue", "z": "unrelated"}
     b = {"x": "same_issue", "y": "unrelated", "z": "unrelated"}
     assert rj.consensus([a, b]) == {"x": "same_issue", "y": "same_area_other_issue", "z": "unrelated"}
+
+
+def _recheck_fixture(out: Path) -> dict[str, dict[str, str]]:
+    # d0..d2 disputed (labelled same_issue, models disagree; or two models say same_issue), c0..c5 agreed by all
+    pids = [f"d{i}>n{i}" for i in range(3)] + [f"c{i}>m{i}" for i in range(6)]
+    _queue(out, [_item(p, d=0.1) for p in pids])
+    labels = {p: {"label": "unrelated", "at": ""} for p in pids}
+    labels["d0>n0"] = labels["d1>n1"] = {"label": "same_issue", "at": ""}
+    preds = {m: {p: {"label": "unrelated", "reason": ""} for p in pids} for m in ("m-a", "m-b", "m-c")}
+    for m in ("m-a", "m-b"):
+        preds[m]["d1>n1"] = {"label": "same_area_other_issue", "reason": ""}
+        preds[m]["d0>n0"] = {"label": "same_area_other_issue", "reason": ""}
+        preds[m]["d2>n2"] = {"label": "same_issue", "reason": ""}
+    (out / rj.SUBDIR).mkdir(parents=True, exist_ok=True)
+    (out / rj.SUBDIR / rj.PREDS_FILE).write_text(json.dumps(preds))
+    return labels
+
+
+def test_the_recheck_round_mixes_disputed_pairs_with_controls_and_hides_which_is_which(tmp_path: Path) -> None:
+    labels = _recheck_fixture(tmp_path)
+    rc = rj.build_recheck(tmp_path, labels, controls=4)
+    assert sorted(rc["disputed"]) == ["d0>n0", "d1>n1", "d2>n2"] and len(rc["controls"]) == 4
+    assert all(p.startswith("c") for p in rc["controls"]) and sorted(rc["pairs"]) == sorted(rc["disputed"]
+                                                                                           + rc["controls"])
+    page = rl.page_queue(tmp_path, labels={}, round_="recheck")
+    assert [it["pair_id"] for it in page["items"]] == rc["pairs"] and page["min_sample"] == 7
+    blob = json.dumps(page)
+    assert "disputed" not in blob and "control" not in blob and "m-a" not in blob and "distance" not in blob
+    assert all(it["label"] == "" for it in page["items"])  # never round 1's label
+    assert "fixing one would have fixed the other" in blob
+
+
+def test_recheck_labels_go_to_their_own_file_and_are_scored_against_round_1(tmp_path: Path) -> None:
+    labels = _recheck_fixture(tmp_path)
+    rl.labels_path().write_text(json.dumps({"labels": labels}))
+    rc = rj.build_recheck(tmp_path, labels, controls=2)
+    with pytest.raises(KeyError):  # a pair outside the round
+        rl.save_label(next(p for p in labels if p not in rc["pairs"]), "unrelated", output_dir=tmp_path,
+                      round_="recheck")
+    rl.save_label("d0>n0", "same_area_other_issue", output_dir=tmp_path, round_="recheck")  # sides with the models
+    rl.save_label("d1>n1", "same_issue", output_dir=tmp_path, round_="recheck")  # keeps round 1
+    rl.save_label(rc["controls"][0], "same_area_other_issue", output_dir=tmp_path, round_="recheck")  # a changed call
+    assert rl.load_labels() == labels  # round 1 untouched
+    r = rj.recheck_report(tmp_path)
+    assert r["labelled"] == 3 and r["controls"] == {"labelled": 1, "changed": 1}
+    assert r["disputed"] == {"labelled": 2, "kept round 1": 1, "sided with the models": 1, "other": 0}
+    assert r["same_issue"] == {"round 1": 2, "round 2": 1, "models' majority": 0}
+    with pytest.raises(ValueError):
+        rl.labels_path("../elsewhere")
+
+
+def test_recheck_endpoints(client, tmp_path: Path) -> None:
+    labels = _recheck_fixture(tmp_path)
+    assert client.get("/audit/recurrence-labels.json?round=recheck").status_code == 404  # no round yet
+    assert client.get("/audit/recurrence-labels.json?round=other").status_code == 422
+    rc = rj.build_recheck(tmp_path, labels, controls=2)
+    q = client.get("/audit/recurrence-labels.json?round=recheck").json()
+    assert [it["pair_id"] for it in q["items"]] == rc["pairs"] and q["round"] == "recheck"
+    ok = client.post("/audit/recurrence-labels", json={"pair_id": rc["pairs"][0], "label": "unrelated",
+                                                       "round": "recheck"})
+    assert ok.status_code == 200
+    assert rl.load_labels(rl.labels_path("recheck"))[rc["pairs"][0]]["label"] == "unrelated"
+    assert rl.load_labels() == {}  # round 1's file is never written by the recheck
+    assert client.post("/audit/recurrence-labels", json={"pair_id": "d0>n0", "label": "unrelated",
+                                                         "round": "nope"}).status_code == 422
 
 
 def test_no_status_metric_or_autonomy_path_reads_the_judge() -> None:
