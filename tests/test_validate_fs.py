@@ -1,0 +1,167 @@
+"""validate_patch confines a patch's tests to the files they need (#356, Landlock in auditor/netns.py).
+
+The end-to-end tests need a kernel with Landlock and skip cleanly without it; the policy around them
+is tested with fakes everywhere. They run with the network allowed (conftest), so they also cover the
+``--keep-net`` path a project in config/validate_network.yaml takes."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from auditor import netns, tripwire, validator
+from auditor.validator import validate_patch_tree
+from tests.test_evidence import FIX, _post, host_python, mono  # noqa: F401  (fixtures)
+from tests.test_tripwire import _pack, _test_file
+
+
+class _Repo:
+    name = "mono"
+    path = ""
+
+
+@pytest.fixture
+def confines(monkeypatch):
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    if reason := netns._run_probe(flag="--probe-fs"):
+        pytest.skip(f"this host can't confine with Landlock: {reason}")
+    monkeypatch.setattr(netns, "probe_fs", lambda: "")
+
+
+def _confined_test(secret: Path) -> str:
+    """A patch's test that passes only when confined: it can't read *secret* or the auditor's checkout,
+    and can still write its tree and its TMPDIR."""
+    auditor_root = Path(netns._SELF).parents[1]
+    return f'''
+import os
+import tempfile
+from pathlib import Path
+
+import pytest
+
+
+def test_confined():
+    with pytest.raises(PermissionError):
+        Path({str(secret)!r}).read_text()
+    with pytest.raises(PermissionError):
+        os.listdir({str(auditor_root)!r})
+    Path("written.txt").write_text("x")
+    os.close(tempfile.mkstemp()[0])
+'''
+
+
+def _tree(tmp_path: Path) -> tuple[Path, Path]:
+    secret = tmp_path / "outside" / "dotenv"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("GITHUB_TOKEN=not-for-tests\n")
+    tree = tmp_path / "run" / "tree"
+    for rel, text in {"svc/requirements.txt": "", "svc/app/a.py": "X = 1\n",
+                      "svc/tests/test_fs.py": _confined_test(secret)}.items():
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / rel).write_text(text)
+    return tree, secret
+
+
+def _validate(tmp_path: Path, tree: Path):
+    # armed, as validate_patch runs it: the run's TMPDIR is its own, so /tmp (and the secret beside the tree) isn't
+    with tripwire.armed(tmp_path / "run" / "home"):
+        return validate_patch_tree(_Repo(), tree, ["svc/app/a.py", "svc/tests/test_fs.py"], cache_dir=tmp_path / "c")
+
+
+# ── end to end: real Landlock ────────────────────────────────────────────────
+
+def test_a_patchs_test_cannot_read_outside_its_tree(tmp_path, host_python, confines):  # noqa: F811
+    tree, _ = _tree(tmp_path)
+    r = _validate(tmp_path, tree)
+    assert r.passed and r.tool == "pytest" and r.tests.get("passed") == 1, r.raw_output
+
+
+def test_the_same_test_fails_unconfined(tmp_path, host_python, monkeypatch):  # noqa: F811
+    """The control: the test above can tell confinement from its absence."""
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
+    tree, _ = _tree(tmp_path)
+    r = _validate(tmp_path, tree)
+    assert not r.passed and "DID NOT RAISE" in r.raw_output, r.raw_output
+
+
+def test_a_secret_on_disk_never_reaches_the_endpoint_response(mono, tmp_path, confines) -> None:  # noqa: F811
+    secret = "host-secret-0123456789abcdef"
+    leak = tmp_path / "dotenv"
+    leak.write_text(f"GITHUB_TOKEN={secret}\n")
+    body = _post(patch=FIX + _test_file(f'assert False, Path({str(leak)!r}).read_text()'), pack_id=mono["pack"])
+    assert not body["passed"] and "PermissionError" in body["raw_output"], body
+    assert secret not in str(body) and _pack(mono)["status"] == "open"
+
+
+def test_a_clean_patch_still_resolves_confined(mono, confines) -> None:  # noqa: F811
+    """The suite run and the repro runs on dev both run confined, and the pack resolves on them."""
+    body = _post(patch=FIX + _test_file('assert os.environ["HOME"].endswith("/home")'), pack_id=mono["pack"])
+    assert body["passed"] and body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body
+
+
+# ── the policy ───────────────────────────────────────────────────────────────
+
+def test_the_real_home_and_the_auditors_checkout_are_never_readable(tmp_path, monkeypatch):
+    home = Path.home().resolve()
+    tools = {"python": str(tmp_path / "venv/bin/python"), "node": str(home / "bin/node"),
+             "npm": str(Path(netns._SELF).parents[1] / "bin/npm"), "npx": "/bin/npx"}
+    monkeypatch.setattr(netns.shutil, "which", lambda name: tools.get(name))
+    ro, rw = netns.fs_paths(tmp_path / "tree", ["python", "-m", "pytest"])
+    assert str((tmp_path / "venv").resolve()) in ro  # the interpreter's venv
+    for p in [*ro, *rw]:
+        assert p != "/" and not (Path(p) == home or Path(p) in home.parents), p
+        assert not Path(netns._SELF).parents[1].is_relative_to(p), p
+
+
+def test_writable_is_the_tree_the_runs_tmp_and_home_and_dev(tmp_path):
+    trees = tmp_path / "run"
+    (trees / "repo/svc").mkdir(parents=True)
+    with netns.repo_scope("mono", trees), tripwire.armed(trees / "home") as wire:
+        _, rw = netns.fs_paths(trees / "repo/svc", [sys.executable])
+    assert rw == ["/dev", str((trees / "repo").resolve()), str(wire.home), str(wire.tmp)]
+
+
+def test_linked_node_modules_are_readable_not_writable(tmp_path):
+    cache = tmp_path / "cache/node_modules"
+    cache.mkdir(parents=True)
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree/node_modules").symlink_to(cache)
+    ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
+    assert str(cache.resolve()) in ro and str(cache.resolve()) not in rw
+
+
+def test_a_project_allowed_the_network_still_runs_confined(tmp_path, monkeypatch):
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(netns, "probe_fs", lambda: "")
+    plan = netns.plan_for(tmp_path)  # conftest allows the network
+    assert not plan.isolate and plan.fs
+    cmd = plan.wrap([sys.executable, "-m", "pytest"])
+    assert cmd[:4] == [sys.executable, "-I", netns._SELF, "--keep-net"] and "--ro" in cmd and "--rw" in cmd
+
+
+def test_without_landlock_the_tests_are_skipped_not_run(tmp_path, monkeypatch):
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(netns, "probe_fs", lambda: "Landlock is unavailable: Function not implemented (errno 38)")
+    monkeypatch.setattr(validator, "proc_run", lambda *a, **k: pytest.fail("ran a test unconfined"))
+    outcome, res = validator._run_project_tests(tmp_path, Path(sys.executable), 30)
+    assert outcome == "no_network" and not res.passed
+    assert res.skipped_reason.startswith("filesystem isolation unavailable, so the tests didn't run")
+
+
+def test_allow_mode_runs_unconfined(tmp_path, monkeypatch):
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
+    plan = netns.plan_for(tmp_path)
+    assert not plan.fs and plan.wrap([sys.executable]) == [sys.executable]
+
+
+def test_a_rule_the_wrapper_cannot_set_never_runs_the_command(tmp_path, confines):
+    unreadable = tmp_path / "locked"
+    unreadable.mkdir(mode=0o000)
+    try:
+        r = subprocess.run([sys.executable, "-I", netns._SELF, "--keep-net", "--ro", str(unreadable / "x" / ".."),
+                            "--", "true"], capture_output=True, text=True, timeout=30, check=False)
+    finally:
+        unreadable.chmod(0o700)
+    assert r.returncode == netns.EXIT_SETUP_FAILED and netns.setup_failed(r.returncode, r.stderr), r.stderr

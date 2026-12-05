@@ -80,10 +80,14 @@ def host_secrets(environ: dict[str, str] | None = None) -> dict[str, str]:
 
 @dataclass
 class Tripwire:
-    """One run's decoy HOME, what counts as a hit, and the hits so far."""
+    """One run's decoy HOME and private TMPDIR (``home`` + ``-tmp``), what counts as a hit, and the hits so far."""
     home: Path
     needles: dict[str, str]  # text that must never appear in a child's output -> what it is
     hits: list[str] = field(default_factory=list)
+
+    @property
+    def tmp(self) -> Path:
+        return self.home.with_name(self.home.name + "-tmp")
 
     @property
     def tripped(self) -> bool:
@@ -122,8 +126,10 @@ class Tripwire:
 
 
 def arm(home: Path, environ: dict[str, str] | None = None) -> Tripwire:
-    """Make the decoy HOME at *home* (created, private to this user) and the run's :class:`Tripwire`."""
+    """Make the decoy HOME at *home* and the run's TMPDIR beside it (created, private to this user), and the
+    run's :class:`Tripwire`."""
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    home.with_name(home.name + "-tmp").mkdir(mode=0o700, exist_ok=True)
     needles: dict[str, str] = {}
     for label, (rel, text, token) in _decoys().items():
         path = home / rel

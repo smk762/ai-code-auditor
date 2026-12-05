@@ -51,6 +51,9 @@ def _patch_tests_may_use_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
     (``isolate``) every such run would be skipped there. ``tests/test_validate_network.py`` sets ``isolate``
     itself, and skips where a namespace can't be made."""
     monkeypatch.setenv("AI_AUDIT_VALIDATE_NETWORK", "allow")
+    # The same for the Landlock file confinement (#356): many tests write beside the tree they validate.
+    # ``tests/test_validate_fs.py`` sets ``isolate`` itself, and skips where Landlock is unavailable.
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_FS", "allow")
 
 
 @pytest.fixture(autouse=True)

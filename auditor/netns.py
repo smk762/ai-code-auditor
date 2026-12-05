@@ -27,6 +27,21 @@ Policy (:func:`plan_for`):
 
 Unix sockets on the filesystem are not network-namespaced: a socket the container can reach by path
 stays reachable (the audit-api container mounts none).
+
+Files (#356): the same wrapper confines what the command can open with Landlock, an unprivileged LSM
+that needs no mount (Docker's AppArmor profile refuses mounts even in a user namespace) and that the
+seccomp profile lets through. After the namespace is set up, it allows reading the system
+directories (:data:`SYSTEM_RO`), the install prefix of each tool the run uses (its interpreter or
+venv, node and npm, :func:`fs_paths`) and the project's linked ``node_modules``, plus writing to
+``/dev``, the tree under test, the run's own TMPDIR and decoy HOME (:mod:`auditor.tripwire`), and
+nothing else. The auditor's checkout, the real HOME, the mirrors and ``reports/`` are out of reach;
+``open`` on them fails with ``EACCES``. Landlock doesn't govern ``stat``: a test
+can still see that a path exists, not what is in it. A project allowed the network
+(``config/validate_network.yaml``) still runs confined, with ``--keep-net``.
+
+* ``AI_AUDIT_VALIDATE_FS=isolate`` (the default): confine, and when Landlock is unavailable here
+  (:func:`probe_fs`) don't run the tests, as for the network.
+* ``AI_AUDIT_VALIDATE_FS=allow``: run unconfined. A deliberate host-wide opt-out, logged once.
 """
 from __future__ import annotations
 
@@ -49,8 +64,24 @@ SENTINEL = "ai-audit-netns:"
 EXIT_SETUP_FAILED = 125
 
 MODE_ENV = "AI_AUDIT_VALIDATE_NETWORK"
+FS_MODE_ENV = "AI_AUDIT_VALIDATE_FS"
 ISOLATE, ALLOW = "isolate", "allow"
 CONFIG_FILE = "validate_network.yaml"
+
+# Readable by every confined run; /dev is writable too (/dev/null, /dev/shm, a tty).
+SYSTEM_RO = ("/usr", "/lib", "/lib32", "/lib64", "/libx32", "/bin", "/sbin", "/etc", "/opt", "/proc", "/sys")
+SYSTEM_RW = ("/dev",)
+
+# Landlock (uapi/linux/landlock.h). The syscall numbers are the same on every architecture.
+_SYS_LL_CREATE, _SYS_LL_ADD_RULE, _SYS_LL_RESTRICT = 444, 445, 446
+_LL_VERSION = 1  # LANDLOCK_CREATE_RULESET_VERSION
+_LL_RULE_PATH_BENEATH = 1
+_PR_SET_NO_NEW_PRIVS = 38
+_LL_EXECUTE, _LL_WRITE_FILE, _LL_READ_FILE, _LL_READ_DIR = 1, 2, 4, 8
+_LL_REFER, _LL_TRUNCATE, _LL_IOCTL_DEV = 1 << 13, 1 << 14, 1 << 15
+_LL_READ = _LL_EXECUTE | _LL_READ_FILE | _LL_READ_DIR
+# The rights a rule on a file (not a directory) may carry
+_LL_FILE_RIGHTS = _LL_EXECUTE | _LL_WRITE_FILE | _LL_READ_FILE | _LL_TRUNCATE | _LL_IOCTL_DEV
 MIN_REASON = 20
 
 _CLONE_NEWUSER = 0x10000000
@@ -114,14 +145,109 @@ def _self_check() -> None:
                 _fail(f"{addr[0]} is reachable inside the namespace")
 
 
+def _handled_rights(abi: int) -> int:
+    rights = (1 << 13) - 1  # ABI 1: execute .. make_sym
+    if abi >= 2:
+        rights |= _LL_REFER
+    if abi >= 3:
+        rights |= _LL_TRUNCATE
+    if abi >= 5:
+        rights |= _LL_IOCTL_DEV
+    return rights
+
+
+def _landlock(ro: list[str], rw: list[str]) -> None:
+    """Confine this process and whatever it ``exec``s to reading *ro* and reading and writing *rw*."""
+    import ctypes
+    import stat
+    import struct
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    abi = libc.syscall(_SYS_LL_CREATE, None, ctypes.c_size_t(0), ctypes.c_uint32(_LL_VERSION))
+    if abi < 1:
+        err = ctypes.get_errno()
+        _fail(f"Landlock is unavailable: {os.strerror(err)} (errno {err})")
+    handled = _handled_rights(abi)
+    attr = ctypes.create_string_buffer(struct.pack("=Q", handled), 8)
+    ruleset = libc.syscall(_SYS_LL_CREATE, attr, ctypes.c_size_t(8), ctypes.c_uint32(0))
+    if ruleset < 0:
+        err = ctypes.get_errno()
+        _fail(f"landlock_create_ruleset failed: {os.strerror(err)} (errno {err})")
+    for paths, access in ((ro, _LL_READ), (rw, handled)):
+        for path in paths:
+            try:
+                fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                _fail(f"could not open {path} for a Landlock rule: {exc}")
+            try:
+                allowed = access if stat.S_ISDIR(os.fstat(fd).st_mode) else access & _LL_FILE_RIGHTS
+                rule = ctypes.create_string_buffer(struct.pack("=Qi", allowed & handled, fd), 12)
+                if libc.syscall(_SYS_LL_ADD_RULE, ctypes.c_int(ruleset), ctypes.c_int(_LL_RULE_PATH_BENEATH),
+                                rule, ctypes.c_uint32(0)) != 0:
+                    err = ctypes.get_errno()
+                    _fail(f"landlock_add_rule({path}) failed: {os.strerror(err)} (errno {err})")
+            finally:
+                os.close(fd)
+    if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        err = ctypes.get_errno()
+        _fail(f"prctl(PR_SET_NO_NEW_PRIVS) failed: {os.strerror(err)} (errno {err})")
+    if libc.syscall(_SYS_LL_RESTRICT, ctypes.c_int(ruleset), ctypes.c_uint32(0)) != 0:
+        err = ctypes.get_errno()
+        _fail(f"landlock_restrict_self failed: {os.strerror(err)} (errno {err})")
+    os.close(ruleset)
+
+
+def _probe_fs() -> None:
+    """Landlock confines here: the system directories stay readable and a directory outside them doesn't."""
+    def inside_rules(p: str) -> bool:
+        return any(p == r or p.startswith(r + os.sep) for r in map(os.path.realpath, SYSTEM_RO))
+
+    candidates = [os.path.dirname(os.path.abspath(__file__)), "/var", "/home", "/root", "/srv"]
+    outside = next((p for p in map(os.path.realpath, candidates) if os.path.isdir(p) and not inside_rules(p)), None)
+    if outside is None:
+        _fail("no directory outside the Landlock rules to test confinement with")
+    _landlock(list(SYSTEM_RO), [])
+    try:
+        os.listdir("/usr")
+    except OSError as exc:
+        _fail(f"Landlock kept /usr out too: {exc}")
+    try:
+        os.listdir(outside)
+    except PermissionError:
+        return
+    _fail(f"Landlock did not confine: {outside}, outside the rules, was still readable")
+
+
+_USAGE = "usage: netns.py [--keep-net] [--ro PATH]... [--rw PATH]... -- cmd [args...] | --probe | --probe-fs"
+
+
 def main(argv: list[str]) -> None:
     if argv[:1] == ["--probe"]:
         _enter()
         _self_check()
         os._exit(0)
+    if argv[:1] == ["--probe-fs"]:
+        _probe_fs()
+        os._exit(0)
+    keep_net, ro, rw, i = False, [], [], 0
+    while i < len(argv) and argv[i] != "--":
+        if argv[i] == "--keep-net":
+            keep_net, i = True, i + 1
+        elif argv[i] in ("--ro", "--rw") and i + 1 < len(argv):
+            (ro if argv[i] == "--ro" else rw).append(argv[i + 1])
+            i += 2
+        else:
+            _fail(_USAGE)
+    argv = argv[i:]
     if argv[:1] != ["--"] or len(argv) < 2:
-        _fail("usage: netns.py -- cmd [args...] | netns.py --probe")
-    _enter()
+        _fail(_USAGE)
+    if not keep_net:
+        _enter()
+    if ro or rw:
+        _landlock(ro, rw)
     try:
         os.execvp(argv[1], argv[1:])
     except OSError as exc:  # like a shell: the command itself is missing, which callers read as an env gap
@@ -150,31 +276,104 @@ NEEDS_NETWORK = (f"the tests failed reaching for the network, which validate_pat
 
 @dataclass(frozen=True)
 class Plan:
-    """How one project's tests run: isolated, unisolated with *note*, or not at all (*skip*)."""
+    """How one project's tests run: isolated, unisolated with *note*, or not at all (*skip*).
+    *isolate* is the network; *fs* confines files to :func:`fs_paths` of *root*."""
     isolate: bool
     skip: str = ""
     note: str = ""
+    fs: bool = False
+    root: Path | None = None
 
     def wrap(self, cmd: list[str]) -> list[str]:
         """*cmd*, run inside the namespace when isolating. Raises ``FileNotFoundError`` as ``Popen`` would when
         the command isn't there, so callers still read a missing interpreter as an env gap, not a test result."""
-        if not self.isolate:
+        if not self.isolate and not self.fs:
             return list(cmd)
         if shutil.which(cmd[0]) is None:
             raise FileNotFoundError(2, "No such file or directory", cmd[0])
-        return [sys.executable, "-I", _SELF, "--", *cmd]
+        args = [sys.executable, "-I", _SELF]
+        if not self.isolate:
+            args.append("--keep-net")
+        if self.fs:
+            ro, rw = fs_paths(self.root or Path.cwd(), cmd)
+            args += [a for p in ro for a in ("--ro", p)] + [a for p in rw for a in ("--rw", p)]
+        return [*args, "--", *cmd]
 
-def mode() -> str:
-    raw = (os.getenv(MODE_ENV) or ISOLATE).strip().lower()
+
+def _never_readable() -> list[Path]:
+    """Directories a confined run must never be given, nor any directory holding them."""
+    try:
+        home = [Path.home().resolve()]
+    except RuntimeError:  # no HOME and no passwd entry (the container's uid): nothing there to keep out
+        home = []
+    return [*home, Path(_SELF).parents[1]]  # the real HOME, the auditor's own checkout
+
+
+def _tool_prefixes(cmd0: str) -> list[Path]:
+    """The install prefixes a run needs to read: of *cmd0* (an interpreter in a venv: the venv, and the
+    interpreter it links to) and of node, npm and npx, wherever they are installed (nvm puts them in HOME)."""
+    out: list[Path] = []
+    for tool in dict.fromkeys([cmd0, "node", "npm", "npx"]):
+        found = shutil.which(tool)
+        if not found:
+            continue
+        for exe in (Path(found).absolute(), Path(found).resolve()):
+            out.append(exe.parent.parent)
+    return out
+
+
+def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
+    """``(readable, writable)`` for a confined run of *cmd* on the project at *root* (module docstring).
+
+    Writable: the tree *root* is in (the whole exported tree under a :func:`repo_scope`, so a monorepo
+    test can reach a sibling package), the run's TMPDIR and decoy HOME when a tripwire is armed, else
+    the system temp dir. A prefix that is or holds the real HOME or the auditor's checkout is dropped."""
+    import tempfile
+
+    from auditor import tripwire
+
+    root = Path(root).resolve()
+    never = _never_readable()
+
+    def allowed(p: Path) -> bool:
+        p = p.resolve()
+        return p != Path("/") and not any(p == n or p in n.parents for n in never)
+
+    ro = [*SYSTEM_RO, *(str(p) for p in _tool_prefixes(cmd[0]) if allowed(p))]
+    modules = root / "node_modules"
+    if modules.is_symlink():  # validate_node links the cache's node_modules in: readable, never writable
+        ro.append(str(modules.resolve()))
+    tree = root
+    if (scope := _scope.get()) is not None:
+        try:
+            tree = scope[1] / root.relative_to(scope[1]).parts[0]
+        except (ValueError, IndexError):
+            pass
+    wire = tripwire.active()
+    rw = [*SYSTEM_RW, str(tree), *((str(wire.home), str(wire.tmp)) if wire else (tempfile.gettempdir(),))]
+    return list(dict.fromkeys(ro)), list(dict.fromkeys(rw))
+
+def _mode(env: str) -> str:
+    raw = (os.getenv(env) or ISOLATE).strip().lower()
     if raw not in (ISOLATE, ALLOW):
-        logger.error("%s=%r is neither %r nor %r: isolating", MODE_ENV, raw, ISOLATE, ALLOW)
+        logger.error("%s=%r is neither %r nor %r: isolating", env, raw, ISOLATE, ALLOW)
         return ISOLATE
     return raw
 
-def _run_probe(runner: Callable[..., Any] = subprocess.run) -> str:
-    """``""`` when a namespace with no way out can be made here, else why not."""
+
+def mode() -> str:
+    return _mode(MODE_ENV)
+
+
+def fs_mode() -> str:
+    return _mode(FS_MODE_ENV)
+
+
+def _run_probe(runner: Callable[..., Any] = subprocess.run, flag: str = "--probe") -> str:
+    """``""`` when a namespace with no way out (*flag* ``--probe-fs``: a Landlock confinement) can be made
+    here, else why not."""
     try:
-        r = runner([sys.executable, "-I", _SELF, "--probe"], capture_output=True, text=True, timeout=30,
+        r = runner([sys.executable, "-I", _SELF, flag], capture_output=True, text=True, timeout=30,
                    check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return f"the probe could not run: {exc}"
@@ -191,6 +390,21 @@ def probe() -> str:
     if reason:
         logger.warning("validate_patch: network isolation unavailable: %s", reason)
     return reason
+
+
+@functools.lru_cache(maxsize=1)
+def probe_fs() -> str:
+    """Whether Landlock confines here, once per process."""
+    reason = _run_probe(flag="--probe-fs")
+    if reason:
+        logger.warning("validate_patch: filesystem isolation unavailable: %s", reason)
+    return reason
+
+
+@functools.lru_cache(maxsize=1)
+def _warn_fs_off() -> None:
+    logger.warning("validate_patch: filesystem isolation is off (%s=%s): a patch's tests can read any file this "
+                   "user can", FS_MODE_ENV, ALLOW)
 
 def set_scope(repo: str, trees_dir: Path) -> Token:
     """Name the repo whose trees under *trees_dir* (``<trees_dir>/<tree>/<project>``) are being run, so a
@@ -265,15 +479,21 @@ def allowance(root: Path, entries: list[dict[str, str]] | None = None) -> str:
 
 def plan_for(root: Path) -> Plan:
     """How *root*'s tests run (module docstring)."""
+    isolate, note = True, ""
     if reason := allowance(root):
-        return Plan(isolate=False, note=f"network allowed for this project ({CONFIG_FILE}: {reason}), "
-                                        "so its tests ran with network access")
-    if mode() == ALLOW:
-        return Plan(isolate=False, note=f"network isolation is off ({MODE_ENV}={ALLOW}), "
-                                        "so the tests ran with network access")
-    if reason := probe():
+        isolate, note = False, (f"network allowed for this project ({CONFIG_FILE}: {reason}), "
+                                "so its tests ran with network access")
+    elif mode() == ALLOW:
+        isolate, note = False, f"network isolation is off ({MODE_ENV}={ALLOW}), so the tests ran with network access"
+    elif reason := probe():
         return Plan(isolate=True, skip=f"network isolation unavailable, so the tests didn't run: {reason}")
-    return Plan(isolate=True)
+    if fs_mode() == ALLOW:
+        _warn_fs_off()
+        return Plan(isolate=isolate, note=note)
+    if reason := probe_fs():
+        return Plan(isolate=isolate, note=note,
+                    skip=f"filesystem isolation unavailable, so the tests didn't run: {reason}")
+    return Plan(isolate=isolate, note=note, fs=True, root=Path(root))
 
 def setup_failed(returncode: int, output: str) -> str:
     """The wrapper's own error when it, not the command, failed (the command never ran), else ``""``."""
