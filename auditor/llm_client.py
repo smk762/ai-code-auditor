@@ -405,12 +405,24 @@ class LLMClient:
             if self.model not in names and f"{self.model}:latest" not in names:
                 return False, f"model {self.model!r} not on {tags_url} (have: {sorted(names)})"
             return True, "ok"
-        # Cloud providers: don't spend tokens on a probe; just verify a key is configured.
+        # Cloud providers: verify a key is configured.
         key_env = self.provider_config.api_key_env or (
             "ANTHROPIC_API_KEY" if self.provider == "anthropic" else ""
         )
         if key_env and not os.getenv(key_env):
             return False, f"{key_env} is not set"
+        if self.provider == "anthropic":
+            # Token counting is free, and goes through the same base URL and key as a generate call: a wrong
+            # endpoint or a dead key fails here instead of on every unit (every merge refresh 404'd 2026-12-03..05).
+            try:
+                import anthropic
+
+                anthropic.Anthropic(api_key=self.api_key or None, base_url=_anthropic_base_url(self.endpoint),
+                                    max_retries=1, timeout=float(timeout or 10)).messages.count_tokens(
+                    model=self.model, messages=[{"role": "user", "content": "ping"}])
+            except Exception as exc:  # noqa: BLE001 — any failure here means every generate call fails too
+                return False, f"Anthropic probe failed at {_anthropic_base_url(self.endpoint) or 'the default URL'}: {exc}"
+            return True, "ok (endpoint and key probed)"
         return True, "ok (key present; endpoint not probed)"
 
     def build_prompt(self, unit: CodeUnit, repo_path: str = "", instructions: str | None = None) -> str:

@@ -235,6 +235,28 @@ def _select_provider(raw: dict[str, Any], provider: str, default_provider: str, 
     return selected
 
 
+_OLLAMA_ROUTES = ("/api/generate", "/api/chat")
+
+
+def _endpoint_for(provider: str, selected: dict[str, Any]) -> str:
+    """The provider's endpoint: ``AI_AUDIT_LLM_ENDPOINT`` when it is one this provider speaks, else the provider
+    block's own. An Ollama route (``…/api/generate``) left in the override after the provider moved to a hosted
+    API is ignored, loudly: the Anthropic SDK took it as its base URL and posted to
+    ``…/api/generate/v1/messages``, so every Haiku call 404'd and every merge refresh in all 28 repos went
+    unaudited from the provider switch (2026-12-03) until this check (2026-12-05)."""
+    default = str(selected.get("endpoint", "http://localhost:11434/api/generate"))
+    override = os.getenv("AI_AUDIT_LLM_ENDPOINT", "").strip()
+    if not override:
+        return default
+    is_ollama_route = override.rstrip("/").endswith(_OLLAMA_ROUTES)
+    if is_ollama_route and not provider.startswith("ollama"):
+        logging.getLogger(__name__).warning("AI_AUDIT_LLM_ENDPOINT is an Ollama route (%s) but the provider is %s: ignoring it and using "
+                       "%s. Unset it, or set it to this provider's endpoint.", override, provider,
+                       default or "the provider's default")
+        return default
+    return override
+
+
 def load_model_provider_config(path: str | Path | None = None) -> ModelProviderConfig:
     raw = _read_yaml(path or config_path("generator.yaml"))
     provider = str(os.getenv("AI_AUDIT_LLM_PROVIDER", raw.get("provider", "ollama"))).lower()
@@ -250,7 +272,7 @@ def load_model_provider_config(path: str | Path | None = None) -> ModelProviderC
     return ModelProviderConfig(
         provider=provider,
         model=str(os.getenv("AI_AUDIT_LLM_MODEL", selected.get("model", "deepseek-coder-33b"))),
-        endpoint=str(os.getenv("AI_AUDIT_LLM_ENDPOINT", selected.get("endpoint", "http://localhost:11434/api/generate"))),
+        endpoint=_endpoint_for(provider, selected),
         timeout_s=int(os.getenv("AI_AUDIT_LLM_TIMEOUT_S", str(selected.get("timeout_s", 90)))),
         api_key_env=str(os.getenv("AI_AUDIT_LLM_API_KEY_ENV", selected.get("api_key_env", ""))),
         temperature=float(os.getenv("AI_AUDIT_LLM_TEMPERATURE", str(selected.get("temperature", 0.1)))),

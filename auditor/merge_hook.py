@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -28,12 +29,14 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from auditor.config import _bool_env
+from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -264,6 +267,48 @@ def _cover_pending(mirror, git_dir, pending: dict[str, Any], after: str, start: 
     return p_start
 
 
+LLM_ALERT_NAME = "llm_health_alert.json"
+LLM_ALERT_EVERY_S = 24 * 3600
+
+
+def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]], Any] | None = None) -> str:
+    """Why the audit model can't be called, or ``""``. Free for Anthropic (a token count through the same base URL
+    and key). A failure is sent to the status webhooks once per reason, and again after a day: from 2026-12-03 to
+    12-05 every merge refresh in 28 repos 404'd on a misrouted endpoint, and the only trace was "not audited" in
+    each repo's pending entry."""
+    from auditor.llm_client import LLMClient
+
+    try:
+        ok, reason = LLMClient().health_check()
+    except Exception as exc:  # noqa: BLE001 - a probe that can't run is a failed probe
+        ok, reason = False, f"{type(exc).__name__}: {exc}"
+    if ok:
+        return ""
+    reason = str(reason)[:400]
+    path = Path(output_dir) / LLM_ALERT_NAME
+    try:
+        last = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {}
+    now = time.time()
+    if last.get("reason") != reason or now - float(last.get("at") or 0) >= LLM_ALERT_EVERY_S:
+        summary = (f"Merge audits are failing: the audit model can't be called ({reason}). Every merge stays "
+                   "'not audited' until it is fixed; the next refresh of each repo then audits from its first failure.")
+        try:
+            if notify is None:
+                from conductor.webhook import notify_extra_targets
+
+                def notify(status: dict[str, Any]) -> Any:
+                    return notify_extra_targets(status=status)
+            notify({"type": "llm_unhealthy", "source": "ai-code-auditor", "summary": summary,
+                    "summary_one_liner": summary})
+        except Exception:  # noqa: BLE001 - alerting never stops the refresh
+            logger.exception("llm health alert failed")
+        atomic_write_text(path, json.dumps({"reason": reason, "at": now}))
+    logger.error("audit model unhealthy: %s", reason)
+    return reason
+
+
 def run_merge_refresh(
     event: MergeEvent,
     *,
@@ -472,7 +517,9 @@ def run_merge_refresh(
             message = "merge not audited; world pack left as the last audited run built it"
         else:
             assert tree is not None
-            if diff_text.strip():
+            if diff_text.strip() and (sick := model_unhealthy(out)):
+                not_audited = f"LLM health check failed: {sick}"
+            elif diff_text.strip():
                 audit_cfg = copy.copy(repo_cfg)
                 audit_cfg.path = str(tree)
                 audit_cfg.provider = "local"
