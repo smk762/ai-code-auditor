@@ -264,6 +264,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit budget` | Show this budget month's Claude API spend by lane and model |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → draft PRs → status report) |
+| `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
 | `ai-audit ask` | Ask ecosystem copilot a question |
 | `ai-audit search` | Semantic search over the audit RAG collection (wiki sections, packs) via rag-chat |
 | `ai-audit qa-benchmark` | Run benchmark dataset for precision/recall |
