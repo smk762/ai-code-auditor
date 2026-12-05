@@ -488,6 +488,12 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true", help="Print the full report as JSON")
     st.add_argument("--cached", action="store_true", help="Show the last report instead of re-scanning")
 
+    st = sub.add_parser("stranded", help="Agent work outside a PR, and open PRs that are red, conflicting or "
+                                         "labelled needs-human, across the suite checkouts (house rules)")
+    st.add_argument("--prune", action="store_true", help="Remove worktrees whose branch is merged and tree is clean")
+    st.add_argument("--json", action="store_true", help="Print the report as JSON")
+    st.add_argument("--path", action="append", default=[], help="Check only this checkout (repeatable)")
+
     rd = sub.add_parser("readiness", help="Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, "
                         "Documented, Guarded, beside its waived and unverified rates (report-only, no LLM)")
     rd.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -958,6 +964,20 @@ def _run_test_env(args) -> None:
                       or (f"{p['tests']} tests" if "tests" in p else ", ".join(p.get("checks") or [])))
             print(f"{name:22} {p['kind']:6} {p['project']:28} {p['status']:14} {detail[:110]}")
     print(f"\n{rep['summary']['by_status']}")
+
+
+def _run_stranded(args, out: str) -> None:
+    from dataclasses import asdict
+
+    from auditor import stranded
+
+    repos = ([(Path(p).expanduser().resolve().name, Path(p).expanduser().resolve()) for p in args.path]
+             or stranded.suite_checkouts())
+    rep = stranded.sweep(repos, prune=args.prune)
+    path = stranded.write_report(rep, out)
+    print(json.dumps(asdict(rep), indent=1) if args.json else stranded.render(rep))
+    if not args.json:
+        print(f"Report: {path}")
 
 
 def _run_readiness(args) -> None:
@@ -2367,6 +2387,8 @@ def main() -> None:
         _run_replay(args)
     elif args.command == "readiness":
         _run_readiness(args)
+    elif args.command == "stranded":
+        _run_stranded(args, _output_dir_default())
     elif args.command == "prose-rules":
         _run_prose_rules(args)
     elif args.command == "guard-check":

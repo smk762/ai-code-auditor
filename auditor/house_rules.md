@@ -23,7 +23,9 @@ open a PR into `dev`. Don't ask first: the PR is the review gate. Open it as a d
 touches auth, secrets, migrations or data deletion.
 
 A session never ends with uncommitted changes, or with commits that aren't in a PR. If you stop before
-the work is done, push anyway and open a draft PR whose body says where you stopped and why.
+the work is done, push anyway and open a draft PR whose body says where you stopped and why. A Claude
+Code Stop hook (`auditor.stranded`) holds the first stop of a session that would leave work like that,
+and `ai-audit stranded` sweeps every checkout daily for what got through.
 
 ## 3. Watch CI to a result
 

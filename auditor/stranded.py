@@ -1,0 +1,346 @@
+"""Stranded agent work: changes done but left outside a PR, and PRs left stuck (auditor/house_rules.md).
+
+Two entry points share one check of a git worktree:
+
+* **Stop hook** (``python -I -m auditor.stranded --hook``, installed by ``scripts/install_agent_pack_awareness.sh``
+  into each repo's ``.claude/settings.local.json``). When a Claude Code session is about to stop, it looks at the
+  worktrees of the session's repo that the session touched (a dirty file or a HEAD move newer than the session's
+  start) and blocks the stop once if any of them has uncommitted changes, commits on no remote, or a pushed
+  branch with no PR. ``stop_hook_active`` lets the second stop through, so an agent that is waiting on the user
+  says so and stops. A check that can't run (no git, no gh, bad input) lets the stop through: a broken hook
+  never traps a session.
+* **Sweep** (``ai-audit stranded``, daily timer). Every worktree of every suite working checkout, plus the
+  open PRs that are red, conflicting or labelled ``needs-human``. ``--prune`` removes worktrees whose branch is
+  merged and whose tree is clean: never one with changes, never the main checkout.
+
+Untracked files count only off the default branch: the shared main checkout keeps untracked run output. A PR
+lookup that fails is ``unknown``, never "no PR", so a missing ``gh`` login can't block a session. Nothing here
+fetches, writes a mirror, or reads anything that gates packs or autonomy.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+HOOK_MODULE = "auditor.stranded"
+REPORT_NAME = "stranded.json"
+NEEDS_HUMAN = "needs-human"
+RED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
+_GIT_TIMEOUT_S = 10
+_GH_TIMEOUT_S = 15
+QUIET_S = 6 * 3600  # a merged worktree is pruned only after this long untouched
+
+UNKNOWN = "unknown"  # a PR lookup that couldn't run
+PrLookup = Callable[[Path, str], "dict[str, Any] | None | str"]
+
+
+@dataclass
+class Item:
+    kind: str  # uncommitted | unpushed | no_pr | red_ci | conflicting | needs_human | merged_worktree
+    repo: str
+    path: str
+    branch: str
+    detail: str
+    url: str = ""
+
+
+@dataclass
+class Worktree:
+    path: Path
+    branch: str  # "" when detached
+    head: str
+
+
+@dataclass
+class Report:
+    generated_at: str
+    items: list[Item] = field(default_factory=list)
+    pruned: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def _git(path: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
+                       timeout=_GIT_TIMEOUT_S, check=True)
+    return r.stdout
+
+
+def worktrees(repo: Path) -> list[Worktree]:
+    out, cur = [], {}
+    for line in _git(repo, "worktree", "list", "--porcelain").splitlines() + [""]:
+        if not line:
+            if cur.get("worktree") and "bare" not in cur and "prunable" not in cur:
+                out.append(Worktree(Path(cur["worktree"]), cur.get("branch", "").removeprefix("refs/heads/"),
+                                    cur.get("HEAD", "")))
+            cur = {}
+            continue
+        k, _, v = line.partition(" ")
+        cur[k] = v
+    return out
+
+
+def default_branch(path: Path) -> str:
+    """The PR base: ``dev`` wherever ``origin/dev`` exists (the suite's rule, whatever GitHub's default says),
+    else ``origin/HEAD``'s branch, else ``dev``."""
+    try:
+        _git(path, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/dev")
+        return "dev"
+    except (subprocess.SubprocessError, OSError):
+        pass
+    try:
+        ref = _git(path, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD").strip()
+        return ref.removeprefix("refs/remotes/origin/") or "dev"
+    except (subprocess.SubprocessError, OSError):
+        return "dev"
+
+
+def _dirty(path: Path, *, untracked: bool) -> list[str]:
+    out = _git(path, "status", "--porcelain", f"--untracked-files={'normal' if untracked else 'no'}")
+    return [ln[3:] for ln in out.splitlines() if ln.strip()]
+
+
+def _unpushed(path: Path) -> int:
+    """Commits at HEAD on no remote-tracking branch."""
+    return int(_git(path, "rev-list", "--count", "HEAD", "--not", "--remotes").strip() or 0)
+
+
+def _ahead(path: Path, base: str) -> int:
+    try:
+        return int(_git(path, "rev-list", "--count", f"origin/{base}..HEAD").strip() or 0)
+    except subprocess.CalledProcessError:
+        return 0
+
+
+def gh_pr(path: Path, branch: str) -> dict[str, Any] | None | str:
+    """The newest PR whose head is *branch* (any state), None when there is none, ``UNKNOWN`` when gh can't say."""
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "1",
+                            "--json", "number,state,url"], cwd=path, capture_output=True, text=True,
+                           timeout=_GH_TIMEOUT_S, check=True)
+        rows = json.loads(r.stdout or "[]")
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return UNKNOWN
+    return rows[0] if rows else None
+
+
+def check_worktree(repo: str, wt: Worktree, *, base: str, pr_lookup: PrLookup = gh_pr) -> list[Item]:
+    """What is stranded in one worktree: changes outside a commit, commits outside a remote, a branch outside a PR."""
+    on_default = wt.branch in (base, "main", "master")
+    items = []
+    if files := _dirty(wt.path, untracked=not on_default):
+        shown = ", ".join(files[:5]) + (f" (+{len(files) - 5} more)" if len(files) > 5 else "")
+        items.append(Item("uncommitted", repo, str(wt.path), wt.branch, f"{len(files)} file(s): {shown}"))
+    if on_default:
+        if (n := _ahead(wt.path, base)) and _unpushed(wt.path):
+            items.append(Item("unpushed", repo, str(wt.path), wt.branch,
+                              f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
+        return items
+    if n := _unpushed(wt.path):
+        what = f"branch {wt.branch}" if wt.branch else "a detached HEAD"
+        items.append(Item("unpushed", repo, str(wt.path), wt.branch, f"{n} commit(s) on {what} were never pushed"))
+    elif wt.branch and _ahead(wt.path, base):
+        pr = pr_lookup(wt.path, wt.branch)
+        if pr is None:
+            items.append(Item("no_pr", repo, str(wt.path), wt.branch, f"pushed, but no PR into {base}"))
+    return items
+
+
+def _session_start(transcript_path: str) -> float | None:
+    """When the session began: its transcript's first timestamp, else the file's mtime is no help (None)."""
+    try:
+        with open(transcript_path, encoding="utf-8") as fh:
+            for line in fh:
+                ts = (json.loads(line) or {}).get("timestamp")
+                if ts:
+                    return datetime.fromisoformat(str(ts)).timestamp()
+    except (OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
+def _touched_since(wt: Worktree, since: float) -> bool:
+    """A dirty file or a HEAD move in *wt* newer than *since*."""
+    try:
+        for rel in _dirty(wt.path, untracked=True):
+            p = wt.path / rel.split(" -> ")[-1].strip('"')
+            if p.exists() and p.stat().st_mtime >= since:
+                return True
+        git_dir = Path(_git(wt.path, "rev-parse", "--absolute-git-dir").strip())
+        log = git_dir / "logs" / "HEAD"
+        return log.exists() and log.stat().st_mtime >= since
+    except (subprocess.SubprocessError, OSError):
+        return False
+
+
+def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, Any] | None:
+    """The Stop hook's answer: a block with the reason, or None to let the stop through."""
+    if payload.get("stop_hook_active"):
+        return None
+    cwd = Path(str(payload.get("cwd") or os.getcwd()))
+    try:
+        top = Path(_git(cwd, "rev-parse", "--show-toplevel").strip())
+        trees = worktrees(top)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    since = _session_start(str(payload.get("transcript_path") or ""))
+    base = default_branch(top)
+    found: list[Item] = []
+    for wt in trees:
+        here = wt.path.resolve() == top.resolve()
+        if not here and (since is None or not _touched_since(wt, since)):
+            continue
+        try:
+            found += check_worktree(top.name, wt, base=base, pr_lookup=pr_lookup)
+        except (subprocess.SubprocessError, OSError):
+            continue
+    if not found:
+        return None
+    lines = [f"- {i.path} ({i.branch or 'detached'}): {i.kind}: {i.detail}" for i in found]
+    reason = ("Work is stranded outside a PR (house rules, GET /audit/house-rules):\n" + "\n".join(lines) +
+              f"\nCommit it, push, and open a PR into {base}; for a stop before it's done, open a draft PR that "
+              "says where you stopped. If this isn't your session's work, or you are waiting on the user, say so "
+              "in one line and stop.")
+    return {"decision": "block", "reason": reason}
+
+
+def _open_prs(path: Path) -> list[dict[str, Any]] | str:
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
+                            "number,title,url,headRefName,isDraft,mergeable,labels,statusCheckRollup"],
+                           cwd=path, capture_output=True, text=True, timeout=_GH_TIMEOUT_S * 2, check=True)
+        return json.loads(r.stdout or "[]")
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        return f"gh pr list failed: {exc}"
+
+
+def pr_items(repo: str, path: Path, prs: list[dict[str, Any]]) -> list[Item]:
+    out = []
+    for pr in prs:
+        head, url, num = pr.get("headRefName", ""), pr.get("url", ""), pr.get("number")
+        labels = {(lb or {}).get("name") for lb in pr.get("labels") or []}
+        if NEEDS_HUMAN in labels:
+            out.append(Item("needs_human", repo, str(path), head, f"#{num} {pr.get('title', '')}", url))
+        if pr.get("mergeable") == "CONFLICTING":
+            out.append(Item("conflicting", repo, str(path), head, f"#{num} conflicts with its base", url))
+        red = sorted({str(c.get("name") or c.get("context") or "?") for c in pr.get("statusCheckRollup") or []
+                      if str(c.get("conclusion") or c.get("state") or "").upper() in RED})
+        if red:
+            out.append(Item("red_ci", repo, str(path), head, f"#{num} failing: {', '.join(red)}", url))
+    return out
+
+
+def _merged(wt: Worktree, base: str, pr_lookup: PrLookup) -> bool:
+    """Its PR merged, and nothing in it moved for ``QUIET_S``: a fresh branch with no commits yet looks merged
+    by ancestry, and a session may still be inside a worktree whose PR just merged."""
+    if not wt.branch or wt.branch in (base, "main", "master"):
+        return False
+    pr = pr_lookup(wt.path, wt.branch)
+    if not (isinstance(pr, dict) and pr.get("state") == "MERGED"):
+        return False
+    return not _touched_since(wt, time.time() - QUIET_S)
+
+
+def sweep(repos: list[tuple[str, Path]], *, prune: bool = False, pr_lookup: PrLookup = gh_pr,
+          open_prs: Callable[[Path], list[dict[str, Any]] | str] = _open_prs) -> Report:
+    rep = Report(generated_at=datetime.now(UTC).isoformat(timespec="seconds"))
+    for name, path in repos:
+        if not (path / ".git").exists():
+            continue
+        try:
+            trees, base = worktrees(path), default_branch(path)
+        except (subprocess.SubprocessError, OSError) as exc:
+            rep.errors.append(f"{name}: {exc}")
+            continue
+        for wt in trees:
+            try:
+                items = check_worktree(name, wt, base=base, pr_lookup=pr_lookup)
+                main = wt.path.resolve() == path.resolve()
+                if not items and not main and _merged(wt, base, pr_lookup):
+                    if prune:
+                        _git(path, "worktree", "remove", str(wt.path))
+                        rep.pruned.append(str(wt.path))
+                    else:
+                        items.append(Item("merged_worktree", name, str(wt.path), wt.branch,
+                                          "merged and clean: --prune removes it"))
+                rep.items += items
+            except (subprocess.SubprocessError, OSError) as exc:
+                rep.errors.append(f"{name} {wt.path}: {exc}")
+        prs = open_prs(path)
+        if isinstance(prs, str):
+            rep.errors.append(f"{name}: {prs}")
+        else:
+            rep.items += pr_items(name, path, prs)
+    return rep
+
+
+def suite_checkouts(home: Path | None = None) -> list[tuple[str, Path]]:
+    """This repo plus the working checkout ``~/<name>`` of each enabled suite repo (never a mirror)."""
+    from auditor.config import load_ecosystem_config
+
+    root = home or Path.home()
+    here = Path(__file__).resolve().parents[1]
+    seen, out = set(), []
+    for name, path in [(r.name, root / r.name) for r in load_ecosystem_config().repos] + [("", here)]:
+        try:
+            common = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).resolve()
+        except (subprocess.SubprocessError, OSError):
+            continue
+        # one entry per repository, however many worktrees it has; named after its main checkout
+        if common not in seen and "mirrors" not in common.parts:
+            seen.add(common)
+            out.append((name or common.parent.name, common.parent))
+    return out
+
+
+def write_report(rep: Report, output_dir: str | Path) -> Path:
+    from auditor.fsutil import atomic_write_text
+
+    out = Path(output_dir) / REPORT_NAME
+    out.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(out, json.dumps(asdict(rep), indent=1))
+    return out
+
+
+def render(rep: Report) -> str:
+    if not rep.items and not rep.pruned and not rep.errors:
+        return "Nothing stranded."
+    lines = []
+    for i in rep.items:
+        lines.append(f"{i.kind:16} {i.repo:20} {i.branch or '(detached)':32} {i.detail}  {i.url or i.path}")
+    lines += [f"pruned           {p}" for p in rep.pruned]
+    lines += [f"error            {e}" for e in rep.errors]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m auditor.stranded")
+    ap.add_argument("--hook", action="store_true", help="Run as a Claude Code Stop hook (JSON on stdin)")
+    args = ap.parse_args(argv)
+    if not args.hook:
+        print(render(sweep(suite_checkouts())))
+        return 0
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        answer = hook(payload if isinstance(payload, dict) else {})
+    except Exception:  # a broken hook must never trap a session
+        logger.debug("stranded hook failed", exc_info=True)
+        return 0
+    if answer:
+        print(json.dumps(answer))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
