@@ -59,6 +59,8 @@ GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recu
 GET  /ui/class-review                 What pack neighbourhoods say about the class taxonomy (#360); JSON at /audit/class-review.json
 GET  /ui/class-relabel                Relabelling class-gold rows a taxonomy change may have moved (#360)
 GET  /audit/class-relabel.json        Its queue; POST /audit/class-relabel (auth) saves one relabel
+GET  /ui/class-gold                   Blind labelling of a fresh held-out set for the finding classifier
+GET  /audit/class-gold.json           Its queue (text only); POST /audit/class-gold (auth) saves one label
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -1479,6 +1481,50 @@ def post_class_relabel(body: _Relabel) -> JSONResponse:
         raise HTTPException(status_code=404, detail=f"{body.id} is not in the relabel queue") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
+
+
+@app.get("/ui/class-gold", response_class=HTMLResponse)
+def get_class_gold_page() -> HTMLResponse:
+    """Blind labelling of a fresh held-out set for the finding classifier."""
+    return HTMLResponse(render_page("class_gold.html", "/ui/class-gold"))
+
+
+@app.get("/audit/class-gold.json")
+def get_class_gold_json() -> JSONResponse:
+    """The blind set (title and description only) with saved labels, and the classes to choose from."""
+    from auditor import class_gold
+    from auditor import finding_class_review as review
+    from auditor.finding_class import taxonomy
+
+    q = class_gold.page_queue()
+    if q is None:
+        raise HTTPException(status_code=404, detail="No blind set yet: run `ai-audit eval classes --blind-set 100`.")
+    tax = taxonomy()
+    q["choices"] = [{"id": c.id, "description": c.description} for c in tax.classes] + [
+        {"id": "logic_error", "description": "A plain logic bug (wrong computation, condition or mapping) that fits "
+                                             "no other class."},
+        {"id": review.UNCLEAR, "description": "Can't tell from the text."}]
+    return JSONResponse(q)
+
+
+class _GoldLabel(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    label: str = Field(default="", max_length=40)  # "" removes the label
+
+
+@app.post("/audit/class-gold", dependencies=[Depends(_require_mutating_auth)])
+def post_class_gold(body: _GoldLabel) -> JSONResponse:
+    """Save one blind label as a gold row in the eval dir (outside git)."""
+    from auditor import class_gold
+
+    try:
+        return JSONResponse(class_gold.save_label(body.id, body.label))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.id} is not in the blind set") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the gold file: {exc}") from exc
 
 
 @app.get("/ui/repro-labels", response_class=HTMLResponse)
