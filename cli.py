@@ -420,6 +420,21 @@ def _build_parser() -> argparse.ArgumentParser:
                                              "its interval, precision by distance, the kill-line verdict")
     elab.add_argument("--what-if", action="store_true", help="Also rebuild the trust metrics with the labelled "
                       "misses linked and compare every scope's recurrence rate and autonomy step (writes nothing)")
+    ejudge = emb_sub.add_parser("judge", help="#336: a model judges each hand-labelled pair (same defect or not) "
+                                              "and is scored against the labels. Paid: run --dry-run first")
+    ejudge.add_argument("--model", action="append",
+                        help="claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5, or an outside model as "
+                             "<provider>/<model> (e.g. xai/grok-4.7: public repos only). Repeat for several; with "
+                             "more than one, the consensus is scored too (default haiku)")
+    ejudge.add_argument("--effort", default="medium", choices=["low", "medium", "high"])
+    ejudge.add_argument("--mode", default="batch", choices=["batch", "sync"], help="sync = 2x price, no wait")
+    ejudge.add_argument("--dry-run", action="store_true", help="Price it; send nothing")
+    erc = emb_sub.add_parser("recheck", help="#336: a blind recheck round of the pairs where the judges and the "
+                                             "hand label disagree, mixed with agreed controls, labelled at "
+                                             "/ui/recurrence-labels?round=recheck into its own file")
+    erc.add_argument("--controls", type=int, default=10, help="Agreed pairs mixed in (default 10)")
+    erc.add_argument("--rebuild", action="store_true", help="Pick the round again (its saved labels stay)")
+    erc.add_argument("--report", action="store_true", help="Score the round against round 1 and the models")
 
     hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
                                                "and what it did")
@@ -1285,6 +1300,56 @@ def _run_embeddings(args: argparse.Namespace) -> None:
             print(f"dry run: {res['to_embed']} packs to embed with {res['embedder']} (~{res['est_tokens']} tokens, "
                   f"${res['est_cost_usd'] or 0:.2f}: a local model), {res['metadata_updates']} status refreshes")
         sys.exit(0 if res.get("available") and not res.get("stopped") else 1)
+    if args.emb_command == "judge":
+        from auditor import recurrence_judge as rj
+        from auditor import recurrence_labels as rl
+
+        models = args.model or [rj.DEFAULT_MODEL]
+        bad = [m for m in models if not rj.is_outside(m) and m not in rj.MODELS]
+        if bad:
+            sys.exit(f"unknown model {bad[0]!r}: one of {', '.join(rj.MODELS)} or <provider>/<model>")
+        labels = rl.load_labels()
+        out_dir = _output_dir_default()
+        runs = [rj.judge_outside(out_dir, model=m, dry_run=args.dry_run, labels=labels) if rj.is_outside(m)
+                else rj.judge(out_dir, model=m, effort=args.effort, mode=args.mode, dry_run=args.dry_run,
+                              labels=labels) for m in models]
+        if any(r.get("status") == "no_queue" for r in runs):
+            sys.exit("no #334 queue: run `ai-audit embeddings pairs` first")
+        if args.dry_run:
+            print(json.dumps([{k: v for k, v in r.items() if k != "scope"} for r in runs], indent=2))
+            print(f"dry run: {sum(r['requests'] for r in runs)} requests, est ${sum(r['est_usd'] for r in runs):.2f} "
+                  f"({args.mode} for Claude models; the {rj.LANE} lane)")
+            return
+        for r in runs:
+            rj.save_preds(out_dir, r)
+        hide = ("preds", "reasons", "scope")
+        out = [{k: v for k, v in r.items() if k not in hide} | {"report": rj.report(r["preds"], labels)}
+               for r in runs]
+        if len(runs) > 1:
+            out.append({"model": "consensus", "report": rj.report(rj.consensus([r["preds"] for r in runs]), labels)})
+        # An outside model sees public repos only: score every model on that subset as well, like for like.
+        for o in (r for r in runs if r.get("scope") is not None):
+            sub = {pid: labels[pid] for pid in o["scope"] if pid in labels}
+            out.append({"subset": f"public pairs sent to {o['model']}", "n": len(sub),
+                        "by_model": {r["model"]: rj.report(r["preds"], sub) for r in runs}})
+        print(json.dumps(out, indent=2, default=str))
+        return
+    if args.emb_command == "recheck":
+        from auditor import recurrence_judge as rj
+
+        out_dir = _output_dir_default()
+        if args.report:
+            print(json.dumps(rj.recheck_report(out_dir), indent=2))
+            return
+        if rj.load_recheck(out_dir) and not args.rebuild:
+            sys.exit("a recheck round exists: --report to score it, --rebuild to pick again (its labels stay)")
+        try:
+            rc = rj.build_recheck(out_dir, controls=args.controls)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        print(f"{len(rc['pairs'])} pairs ({len(rc['disputed'])} disputed, {len(rc['controls'])} controls, shuffled): "
+              "label them at /ui/recurrence-labels?round=recheck")
+        return
     if args.emb_command in ("pairs", "labels"):
         from auditor import recurrence_labels as rl
 

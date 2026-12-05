@@ -137,6 +137,80 @@ On the first queue, 186 of the 200 sampled resolved packs have a candidate withi
 file, 43 in the same file). None of the 46 scopes has a full 20-PR window yet, so no verdict can flip
 today. But one scope sits at a rate of 0.047, so its headroom is a single regression.
 
+All 186 pairs were labelled in 77.5 minutes: 16 same issue, 94 same area with another defect, 76 unrelated.
+The missed share is 0.080 (95% interval 0.050 to 0.126), so the verdict is `inconclusive`. Fourteen of the
+16 misses are rewordings in the same file and two moved to another file. Distance finds the misses (all 16
+lie within 0.186) but can't judge them: no threshold reaches 90% precision, and the best is 50% over 10 pairs.
+Title overlap doesn't separate them either. In the gate's terms, linking the 16 moves one scope from 0.05 to
+0.10, and no verdict flips. That is from a 5.5% sample.
+
+## A pairwise judge (#336)
+
+Embeddings stay the candidate source. A model reads each candidate pair and gives the verdict
+(`auditor/recurrence_judge.py`), and it is measured on the #334 labels before anything uses it:
+
+```bash
+ai-audit embeddings judge --dry-run --model claude-haiku-5-5 --model claude-sonnet-5-5   # price only
+ai-audit embeddings judge --model claude-haiku-5-5                                       # judge and score
+```
+
+- The judge sees what the labeller saw: titles, kinds, paths and descriptions, wrapped as untrusted repo
+  data. It never sees the distance or the label. It answers with one of the three labels.
+- There is one request per pair, sent through the Message Batches API with stable request ids, so a rerun
+  never pays twice. The run is priced before sending and charged to the `recurrence` spend lane
+  (`AI_AUDIT_BUDGET_RECURRENCE_USD`, default $2).
+- The score treats `same_issue` as positive. The judge passes at ≥ 90% precision over at least 10
+  `same_issue` answers, the bar #334 set for a distance threshold. With several models, a consensus
+  (`same_issue` only when every model says so) is scored too.
+- The prompt is versioned. The 186 labels are its only measurement set, because 16 positives are too few to
+  split. Tuning the prompt after reading its errors turns them into development data, and the next
+  measurement then needs fresh labels.
+
+### Results: prompt v1 fails, and strict recurrence turns out to be rare
+
+Four models judged all 186 labelled pairs: Haiku 5.5, Sonnet 5.5 and Opus 5.5, plus Grok 4.7 as an outside
+control (Grok saw the 178 pairs from public repos). The run cost $2.44.
+
+| Model | Labelled recurrences found (of 16) | False alarms | Agreement with labels |
+|---|---|---|---|
+| Haiku 5.5 | 1 | 7 | 0.62 |
+| Sonnet 5.5 | 1 | 7 | 0.66 |
+| Opus 5.5 | 0 | 1 | 0.62 |
+| Grok 4.7 | 0 | 1 | 0.60 |
+
+The models agree with each other much more than with the labels. Cohen's kappa is 0.58–0.85 between models
+and 0.31–0.40 between the labeller and any model. On `same_issue` against the rest, the labeller is at chance
+against every model (kappa −0.01 to 0.03). Opus and Grok agree exactly, and say `same_issue` once in 186
+pairs.
+
+**The blind recheck.** `ai-audit embeddings recheck` builds a recheck round: the 22 pairs where the labels and
+the models disagree, plus 10 pairs everyone agreed on as controls. The round is shuffled, and the page doesn't
+say which pairs are which. The labeller re-labelled it at `/ui/recurrence-labels?round=recheck`, with the
+judge's written definition on the page. The round's labels go to their own file, so round 1 stays as it was.
+`ai-audit embeddings recheck --report` scores it:
+
+- **Controls:** 2 of 10 calls changed, roughly an 80% repeat rate.
+- **Labelled `same_issue`, models disagreed (16):** the labeller kept 10 and moved 6 to
+  `same_area_other_issue`.
+- **Haiku and Sonnet said `same_issue`, the labeller didn't (6):** the labeller held
+  `same_area_other_issue` on all 6, agreeing with Opus and Grok. These are the same mistake at another site,
+  and they account for most of Haiku's and Sonnet's false alarms.
+- **After the recheck:** 11 pairs are `same_issue` against the models' 1. Every model still fails.
+- **The 11 positives:** 10 are in the same file, all within distance 0.19. Opus's reasons name a concrete
+  difference for most of them, such as another function, another mechanism or another code path. So the
+  labeller's line reads as "this spot had the same kind of problem again after the fix". That is a broader
+  idea than "fixing one would have fixed the other".
+
+What this means:
+
+1. **Strict recurrence:** the models agree on it, and under it the same-file matcher misses about one pair
+   in 186. A semantic recurrence matcher (#337) has almost nothing to catch.
+2. **Area recurrence:** a later finding in the same file within a small distance of a resolved one is
+   measurable without any model. Among labelled pairs, 30 of 32 within distance 0.19 are `same_issue` or
+   `same_area_other_issue`, and 14 of 14 within 0.14. That signal says a fix should have been a sweep, not a
+   patch, and pgvector gives it for free.
+3. **The paid judge:** not promoted. A v2 prompt tuned to these labels would be fitted to development data.
+
 ## Moving a Postgres onto pgvector
 
 The stock `postgres:16` image has no `vector` extension. To turn the feature on for an existing database:
@@ -149,8 +223,8 @@ The stock `postgres:16` image has no `vector` extension. To turn the feature on 
 
 ## Next
 
-- #334: label about 200 candidates. Is the kill line (would missed recurrences flip any scope's autonomy
-  verdict?) crossed?
-- #336: the labelled pair set and the precision gate (≥ 90%, never below the Jaccard path).
-- #337: semantic candidates in `link_recurrences`, `dedupe_packs` and `recurrence_metric`, once #336 passes.
+- #336, re-scoped: area recurrence (a later finding in the same file within a distance threshold of a
+  resolved one) as an evidence signal. It needs no model, and it is gated on the merged labels.
+- #337: strict semantic recurrence in `link_recurrences` and `recurrence_metric` is not worth building on
+  this evidence (about 1 missed pair in 186). Dedupe is still open.
 - #338 (optional): move the code-unit index from FAISS to pgvector.
