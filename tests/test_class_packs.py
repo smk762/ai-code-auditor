@@ -178,6 +178,17 @@ def test_proven_only_when_the_test_fails_without_the_guard(mirror) -> None:
     assert broken["status"] == "failed" and "failing on dev" in broken["note"]
 
 
+def test_skipped_proof_test_is_not_proven(mirror) -> None:
+    def skipped(repro):
+        def run(tree, base, tests):
+            return SimpleNamespace(patched={"tests/test_guard.py::test_fires": "skipped"}, repro=repro, notes=[])
+        return run
+    stale = cp.prove(rec(mirror.guard), mirror.path, skipped(["tests/test_guard.py::test_fires"]))
+    assert stale["status"] == "failed" and "passed on dev" in stale["note"]
+    none = cp.prove(rec(mirror.guard), mirror.path, skipped([]))
+    assert none["status"] == "failed" and "passed on dev" in none["note"]
+
+
 def test_not_proven_before_merge_or_without_the_files(mirror) -> None:
     git(mirror.path, "checkout", "-q", "-b", "feature")
     (mirror.path / "f.txt").write_text("x")
