@@ -5,6 +5,8 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 from auditor import rule_fixes
 from auditor.contracts import Finding
@@ -20,6 +22,17 @@ def _run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
     except subprocess.TimeoutExpired:
         logger.warning("%s timed out after %ss; skipping its findings", cmd[0], STATIC_TOOL_TIMEOUT_S)
         return None
+
+
+def tool_path(name: str) -> str | None:
+    """The scanner's executable: on PATH, else beside this interpreter (the venv's bin). systemd user units get a
+    PATH without the venv, so the nightly ``repo-run --batch`` found no semgrep and returned no semgrep findings
+    without a word until the watchdog's canary (#364) said so."""
+    found = shutil.which(name)
+    if found:
+        return found
+    beside = Path(sys.executable).with_name(name)
+    return str(beside) if beside.is_file() and os.access(beside, os.X_OK) else None
 
 
 def run_static_checks(repo_name: str, repo_path: str) -> list[Finding]:
@@ -55,9 +68,10 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
 
 
 def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
-    if shutil.which("bandit") is None:
+    exe = tool_path("bandit")
+    if exe is None:
         return []
-    cmd = ["bandit", *target_args, "-f", "json"]
+    cmd = [exe, *target_args, "-f", "json"]
     result = _run_tool(cmd)
     if result is None or result.returncode not in (0, 1):
         return []
@@ -95,9 +109,10 @@ def semgrep_config() -> str:
 
 
 def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
-    if shutil.which("semgrep") is None:
+    exe = tool_path("semgrep")
+    if exe is None:
         return []
-    cmd = ["semgrep", f"--config={semgrep_config()}", "--json", *target_args]
+    cmd = [exe, f"--config={semgrep_config()}", "--json", *target_args]
     result = _run_tool(cmd)
     if result is None:
         return []

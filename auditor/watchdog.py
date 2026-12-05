@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -264,11 +263,12 @@ class _Capture(logging.Handler):
         self.lines.append(record.getMessage())
 
 
-def check_canary(*, which: Callable[[str], str | None] = shutil.which) -> list[Check]:
+def check_canary(*, which: Callable[[str], str | None] | None = None) -> list[Check]:
     """Run the scanners the scans use on a seeded file. Installed and silent is a failure (with the scanner's own
     warning, which is otherwise only logged); not installed is a warning."""
     from auditor import static_tools
 
+    which = which or static_tools.tool_path  # the lookup the scans use, so the canary can't see a tool they don't
     out: list[Check] = []
     with tempfile.TemporaryDirectory(prefix="watchdog-canary-") as tmp:
         target = Path(tmp) / "canary.py"
