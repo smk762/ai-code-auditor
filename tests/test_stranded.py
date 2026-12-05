@@ -45,11 +45,20 @@ def _wt(repo: Path, name: str) -> Path:
     return path
 
 
-def _transcript(tmp_path: Path, start: float) -> str:
+def _session(tmp_path: Path, *calls: dict) -> str:
+    """A transcript whose assistant turns made these tool calls (inputs), plus a tool result naming everything."""
     p = tmp_path / "t.jsonl"
-    iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start)) + "Z"
-    p.write_text(json.dumps({"type": "user", "timestamp": iso}) + "\n")
+    lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": c}]}}
+             for c in calls]
+    # a result is what the session read, not what it did: `git worktree list` names every session's worktree
+    lines.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "x",
+                                                            "content": f"{tmp_path} everything everywhere"}]}})
+    p.write_text("".join(json.dumps(x) + "\n" for x in lines))
     return str(p)
+
+
+def _stop(tmp_path: Path, cwd: Path, *calls: dict, **kw) -> dict:
+    return {"cwd": str(cwd), "transcript_path": _session(tmp_path, *calls), **kw}
 
 
 def no_pr(_path: Path, _branch: str):
@@ -60,74 +69,96 @@ def open_pr(_path: Path, _branch: str):
     return {"number": 1, "state": "OPEN", "url": "u"}
 
 
-def test_a_clean_checkout_lets_the_stop_through(repo: Path) -> None:
-    assert st.hook({"cwd": str(repo)}, pr_lookup=no_pr) is None
+def test_a_clean_checkout_lets_the_stop_through(repo: Path, tmp_path: Path) -> None:
+    assert st.hook(_stop(tmp_path, repo, {"command": f"cd {repo} && ls"}), pr_lookup=no_pr) is None
 
 
-def test_an_uncommitted_change_blocks_the_stop_once(repo: Path) -> None:
+def test_an_uncommitted_change_this_session_made_blocks_the_stop_once(repo: Path, tmp_path: Path) -> None:
     (repo / "README.md").write_text("changed\n")
-    answer = st.hook({"cwd": str(repo)}, pr_lookup=no_pr)
+    payload = _stop(tmp_path, repo, {"file_path": str(repo / "README.md"), "old_string": "x", "new_string": "y"})
+    answer = st.hook(payload, pr_lookup=no_pr)
     assert answer and answer["decision"] == "block" and "README.md" in answer["reason"]
     assert "/audit/house-rules" in answer["reason"] and "waiting on the user" in answer["reason"]
     # the second stop goes through, so a session waiting on its user is never trapped
-    assert st.hook({"cwd": str(repo), "stop_hook_active": True}, pr_lookup=no_pr) is None
+    assert st.hook({**payload, "stop_hook_active": True}, pr_lookup=no_pr) is None
+
+
+def test_another_sessions_edits_in_the_shared_checkout_are_not_this_sessions(repo: Path, tmp_path: Path) -> None:
+    (repo / "README.md").write_text("someone else's\n")
+    _commit(repo, "theirs.py")  # and a commit on dev that this session didn't make
+    mine = repo / "mine.txt"
+    _commit(repo, "mine.txt")
+    mine.write_text("edited\n")
+    answer = st.hook(_stop(tmp_path, repo, {"file_path": str(mine)}), pr_lookup=no_pr)
+    assert answer and "mine.txt" in answer["reason"] and "README.md" not in answer["reason"]
+    assert "itself" not in answer["reason"]
+    # a relative path counts only in a command run in the main checkout, not one that cd's elsewhere
+    other = _wt(repo, "elsewhere")
+    assert st.hook(_stop(tmp_path, repo, {"command": f"cd {other} && sed -i s/a/b/ README.md"}),
+                   pr_lookup=no_pr) is None
+    assert st.hook(_stop(tmp_path, repo, {"command": "sed -i s/a/b/ README.md"}), pr_lookup=no_pr)
 
 
 def test_untracked_files_count_off_the_default_branch_only(repo: Path, tmp_path: Path) -> None:
     (repo / "run-output.json").write_text("{}")
-    assert st.hook({"cwd": str(repo)}, pr_lookup=no_pr) is None  # the shared checkout's run output
+    assert st.hook(_stop(tmp_path, repo, {"command": "cat run-output.json"}), pr_lookup=no_pr) is None
     wt = _wt(repo, "x")
     (wt / "new_module.py").write_text("x = 1\n")
-    answer = st.hook({"cwd": str(wt)}, pr_lookup=no_pr)
+    answer = st.hook(_stop(tmp_path, repo, {"file_path": str(wt / "new_module.py")}), pr_lookup=no_pr)
     assert answer and "new_module.py" in answer["reason"]
 
 
-def test_unpushed_commits_and_a_pushed_branch_without_a_pr_block(repo: Path) -> None:
+def test_unpushed_commits_and_a_pushed_branch_without_a_pr_block(repo: Path, tmp_path: Path) -> None:
     wt = _wt(repo, "y")
     _commit(wt, "fix.py")
-    answer = st.hook({"cwd": str(wt)}, pr_lookup=no_pr)
+    payload = _stop(tmp_path, repo, {"command": f"git worktree add {wt} -b feat/y origin/dev"})
+    answer = st.hook(payload, pr_lookup=no_pr)
     assert answer and "never pushed" in answer["reason"]
 
     _git(wt, "push", "-q", "-u", "origin", "feat/y")
-    answer = st.hook({"cwd": str(wt)}, pr_lookup=no_pr)
+    answer = st.hook(payload, pr_lookup=no_pr)
     assert answer and "no PR into dev" in answer["reason"]
-    assert st.hook({"cwd": str(wt)}, pr_lookup=open_pr) is None
+    assert st.hook(payload, pr_lookup=open_pr) is None
 
 
-def test_a_pr_lookup_that_cant_run_never_blocks(repo: Path) -> None:
+def test_a_worktree_is_this_sessions_by_its_branch_too(repo: Path, tmp_path: Path) -> None:
+    wt = _wt(repo, "b")
+    _commit(wt, "fix.py")
+    assert st.hook(_stop(tmp_path, repo, {"command": "git push -u origin feat/b"}), pr_lookup=no_pr)
+    # a longer ref that merely contains the name is a different branch
+    assert st.hook(_stop(tmp_path, repo, {"command": "git log feat/b-old"}), pr_lookup=no_pr) is None
+
+
+def test_a_pr_lookup_that_cant_run_never_blocks(repo: Path, tmp_path: Path) -> None:
     wt = _wt(repo, "z")
     _commit(wt, "fix.py")
     _git(wt, "push", "-q", "-u", "origin", "feat/z")
-    assert st.hook({"cwd": str(wt)}, pr_lookup=lambda p, b: st.UNKNOWN) is None
+    assert st.hook(_stop(tmp_path, repo, {"command": f"cd {wt}"}), pr_lookup=lambda p, b: st.UNKNOWN) is None
 
 
-def test_commits_on_dev_itself_block(repo: Path) -> None:
+def test_commits_this_session_made_on_dev_itself_block(repo: Path, tmp_path: Path) -> None:
     _commit(repo, "oops.py")
-    answer = st.hook({"cwd": str(repo)}, pr_lookup=no_pr)
+    answer = st.hook(_stop(tmp_path, repo, {"command": "git commit -qm oops"}), pr_lookup=no_pr)
     assert answer and "on dev itself" in answer["reason"]
 
 
-def test_the_hook_judges_worktrees_the_session_touched_not_older_ones(repo: Path, tmp_path: Path) -> None:
-    """A session runs from the main checkout and works in sibling worktrees; another session's old ones are not its."""
-    old = _wt(repo, "old")
-    (old / "README.md").write_text("someone else's\n")
-    past = time.time() - 3600
-    import os
-    os.utime(old / "README.md", (past, past))
-    os.utime(Path(_git(old, "rev-parse", "--absolute-git-dir").strip()) / "logs" / "HEAD", (past, past))
-
-    start = time.time() - 5
-    payload = {"cwd": str(repo), "transcript_path": _transcript(tmp_path, start)}
+def test_other_sessions_worktrees_never_count_however_recent(repo: Path, tmp_path: Path) -> None:
+    """Another session working right now, in a sibling worktree this session only read about."""
+    theirs = _wt(repo, "theirs")
+    (theirs / "README.md").write_text("in progress\n")
+    _commit(theirs, "wip.py")
+    payload = _stop(tmp_path, repo, {"command": "git worktree list"})  # the result names it; the call doesn't
     assert st.hook(payload, pr_lookup=no_pr) is None
 
-    mine = _wt(repo, "mine")
-    (mine / "README.md").write_text("mine\n")
-    answer = st.hook(payload, pr_lookup=no_pr)
-    assert answer and str(mine) in answer["reason"] and str(old) not in answer["reason"]
+
+def test_no_readable_transcript_attributes_nothing(repo: Path, tmp_path: Path) -> None:
+    (repo / "README.md").write_text("changed\n")
+    assert st.hook({"cwd": str(repo)}, pr_lookup=no_pr) is None
+    assert st.hook({"cwd": str(repo), "transcript_path": str(tmp_path / "missing.jsonl")}, pr_lookup=no_pr) is None
 
 
 def test_bad_input_or_no_git_never_traps_a_session(tmp_path: Path, monkeypatch, capsys) -> None:
-    assert st.hook({"cwd": str(tmp_path)}, pr_lookup=no_pr) is None  # not a repo
+    assert st.hook(_stop(tmp_path, tmp_path, {"command": "ls"}), pr_lookup=no_pr) is None  # not a repo
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO("not json"))
     assert st.main(["--hook"]) == 0 and capsys.readouterr().out == ""
 
@@ -181,4 +212,14 @@ def test_dev_is_the_base_even_where_origin_head_names_main(repo: Path) -> None:
     _git(repo, "push", "-q", "origin", "dev:main")
     _git(repo, "remote", "set-head", "origin", "main")
     (repo / "run-output.json").write_text("{}")  # untracked on dev: still the default branch
-    assert st.default_branch(repo) == "dev" and st.hook({"cwd": str(repo)}, pr_lookup=no_pr) is None
+    payload = _stop(repo.parent, repo, {"file_path": str(repo / "run-output.json")})
+    assert st.default_branch(repo) == "dev" and st.hook(payload, pr_lookup=no_pr) is None
+
+
+def test_the_installer_names_a_path_by_its_origin_remote_not_its_directory(repo: Path, tmp_path: Path) -> None:
+    wt = _wt(repo, "chore-awareness")
+    _git(wt, "remote", "set-url", "origin", "git@github.com:someone/argus-cull.git")
+    assert pa.repo_name(wt) == "argus-cull"
+    _git(wt, "remote", "set-url", "origin", "https://github.com/someone/argus-lens")
+    assert pa.repo_name(wt) == "argus-lens"
+    assert pa.repo_name(tmp_path) == tmp_path.name  # no remote: the directory

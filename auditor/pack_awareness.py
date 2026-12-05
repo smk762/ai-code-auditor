@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
+import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -483,6 +485,20 @@ def _scan_source(path: Path, dirs: set[Path], roots: list[Path]) -> bool:
     return p in dirs or any(p == r or p.is_relative_to(r) for r in roots)
 
 
+def repo_name(path: Path) -> str:
+    """The repo a checkout belongs to: its ``origin`` remote's last path segment (``…/argus-cull.git`` →
+    ``argus-cull``), else the directory's name. A worktree's directory is often named for its branch or topic,
+    so the directory alone would write the wrong repo into every bundle, validate and search line."""
+    try:
+        url = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"], capture_output=True,
+                             text=True, timeout=10, check=True).stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        url = ""
+    tail = re.split(r"[/:]", url.rstrip("/"))[-1] if url else ""
+    tail = tail[:-4] if tail.endswith(".git") else tail
+    return tail if re.fullmatch(r"[A-Za-z0-9._-]+", tail or "") else path.name
+
+
 def install_all(
     *,
     ecosystem_config: str | Path | None = None,
@@ -495,6 +511,7 @@ def install_all(
     force: bool = False,
     guard_hook: bool = True,
     hook_only: bool = False,
+    name: str = "",
 ) -> list[InstallResult]:
     """Install into the working checkouts of the scanned repos: ``<home>/<name>`` for each enabled
     repo (or just *repo*), or the given *paths* instead. Never into a scan source: every configured
@@ -510,7 +527,9 @@ def install_all(
     cfg = load_ecosystem_config(ecosystem_config)
     dirs, roots = scan_sources(ecosystem_config, mirrors_config)
     if paths:
-        targets = [(Path(p).expanduser().name, Path(p).expanduser()) for p in paths]
+        if name and len(paths) != 1:
+            raise ValueError("--name names one checkout: give exactly one --path with it")
+        targets = [(name or repo_name(Path(p).expanduser()), Path(p).expanduser()) for p in paths]
     else:
         repos = cfg.repos
         if repo:
