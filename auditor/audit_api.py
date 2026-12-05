@@ -54,6 +54,7 @@ GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/ou
 GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
 GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
 GET  /ui/recurrence-labels            Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)
+GET  /ui/class-review                 What pack neighbourhoods say about the class taxonomy (#360); JSON at /audit/class-review.json
 GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label.
                                      ?round=recheck (both): the #336 blind recheck, its own pairs and labels file
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
@@ -1379,6 +1380,23 @@ def get_outcome_labels_page() -> HTMLResponse:
 def get_recurrence_labels_page() -> HTMLResponse:
     """Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)."""
     return HTMLResponse(render_page("recurrence_labels.html", "/ui/recurrence-labels"))
+
+
+@app.get("/ui/class-review", response_class=HTMLResponse)
+def get_class_review_page() -> HTMLResponse:
+    """What active packs' neighbourhoods say about the class taxonomy (#360)."""
+    return HTMLResponse(render_page("class_review.html", "/ui/class-review"))
+
+
+@app.get("/audit/class-review.json")
+def get_class_review_json() -> JSONResponse:
+    """The latest class review (#360), written by ``ai-audit embeddings class-review``. Evidence only."""
+    from auditor import class_review
+
+    res = class_review.load_report(_output_dir())
+    if res is None:
+        raise HTTPException(status_code=404, detail="No class review yet: run `ai-audit embeddings class-review`.")
+    return JSONResponse(res)
 
 
 @app.get("/ui/repro-labels", response_class=HTMLResponse)

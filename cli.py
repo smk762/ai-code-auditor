@@ -435,6 +435,13 @@ def _build_parser() -> argparse.ArgumentParser:
     erc.add_argument("--controls", type=int, default=10, help="Agreed pairs mixed in (default 10)")
     erc.add_argument("--rebuild", action="store_true", help="Pick the round again (its saved labels stay)")
     erc.add_argument("--report", action="store_true", help="Score the round against round 1 and the models")
+    ecr = emb_sub.add_parser("class-review", help="#360: what active packs' neighbourhoods say about the class "
+                                                  "taxonomy: suggestions, new-class, split and boundary candidates "
+                                                  "(class-free vectors; evidence only; /ui/class-review)")
+    ecr.add_argument("--threshold", type=float, default=0.12, help="Cosine distance for close (default 0.12)")
+    ecr.add_argument("--repo", default="", help="One repo (default: all)")
+    ecr.add_argument("--json", action="store_true", help="The full report as JSON")
+    ecr.add_argument("--summary", action="store_true", help="Counts only")
     earea = emb_sub.add_parser("area", help="#336: active packs in a file where a close finding was resolved "
                                             "before (same file + distance, no model), and the rule's gate on the "
                                             "hand labels. Evidence only")
@@ -1343,6 +1350,25 @@ def _run_embeddings(args: argparse.Namespace) -> None:
             out.append({"subset": f"public pairs sent to {o['model']}", "n": len(sub),
                         "by_model": {r["model"]: rj.report(r["preds"], sub) for r in runs}})
         print(json.dumps(out, indent=2, default=str))
+        return
+    if args.emb_command == "class-review":
+        from auditor import class_review as cr
+
+        try:
+            res = cr.run(_output_dir_default(), threshold=args.threshold, repo=args.repo)
+        except (ValueError, RuntimeError) as exc:
+            sys.exit(str(exc))
+        if args.json:
+            print(json.dumps(res, indent=2))
+        elif args.summary:
+            a = res["agreement"]
+            print(f"{res['packs']} active packs ({res['classed']} classed), {res['pairs']} close pairs at "
+                  f"{res['threshold']}; neighbour vote {a['right']}/{a['predicted']} right (precision {a['precision']}, "
+                  f"coverage {a['coverage']}); suggestions {len(res['suggestions'])}, new-class groups "
+                  f"{len(res['new_class'])}, split candidates {len(res['split'])}, boundary class pairs "
+                  f"{len(res['boundary'])}")
+        else:
+            print(cr.markdown(res))
         return
     if args.emb_command == "area":
         from auditor import area_recurrence as ar

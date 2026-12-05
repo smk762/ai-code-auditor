@@ -267,6 +267,40 @@ API was down about 5 minutes, and the backfill of 5,865 packs took 62 s on a loc
 To keep new packs embedded, set `AI_AUDIT_FINDING_EMBEDDER=ollama`, `AI_AUDIT_FINDING_EMBEDDINGS=1`, and an
 `AI_AUDIT_FINDING_EMBEDDER_ENDPOINT` that the API container can reach (`localhost` inside it is not the host).
 
+## Class review (#360)
+
+`ai-audit embeddings class-review` shows what active packs' neighbourhoods say about the finding-class
+taxonomy. It writes `reports/_class_review/report.json`, which `/ui/class-review` and `/audit/class-review.json`
+show. It has four sections:
+
+1. **Suggestions.** An unclassed pack whose classed neighbours agree on a class: at least 2 votes and at least
+   two thirds of them.
+2. **New class candidates.** A cluster of at least 3 unclassed packs that are close to each other and to no
+   classed pack.
+3. **Split candidates.** A class whose packs fall into two or more separate groups of at least 3.
+4. **Boundary candidates.** Close pairs whose classes differ.
+
+**The vectors are class-free.** `finding_text` puts the class in the embedded text, which pulls same-class packs
+together and makes class agreement circular. The review embeds its own text (title, finding type and
+description, without the class) with the finding embedder. It caches those vectors by text hash and runs one
+self-join over a temporary pgvector table. Nothing is stored in the database.
+
+**How far to trust a suggestion.** The report gives the same vote's leave-one-out accuracy on classed packs. On
+2026-12-05 it was 49/49 at distance 0.12 (the default, covering 20% of classed packs), 39/39 at 0.10, and 73/77
+(95%) at 0.15.
+
+**The first run** at 0.12 covered 1,041 active packs, of which 243 were classed. It found:
+
+- 12 suggestions;
+- 11 new-class groups, the largest being agents following remote instructions (21 packs), undecodable UTF-8
+  input (13 + 4), non-JSON responses left unhandled (5), and debug prints (6);
+- 2 split candidates, `fail_open` and `secret_exposure`;
+- 1 boundary pair.
+
+It is evidence only. Nothing writes a class (INVARIANTS row 46). A taxonomy change that follows is a classifier
+change: record it with `ai-audit harness-change add`, judged on `classes.precision` (hold) and `classes.coverage`
+(better).
+
 ## Where the epic ended (#333)
 
 - **#335 (finding embeddings): done.** It provides one filtered pgvector query, the pack page's similar
@@ -278,8 +312,9 @@ To keep new packs embedded, set `AI_AUDIT_FINDING_EMBEDDER=ollama`, `AI_AUDIT_FI
   - Semantic recurrence links and metrics have almost nothing to catch.
   - Cross-file dedupe would close real defects. Among active packs, close cross-file pairs are the same bug
     class at different sites, not duplicates. Up to distance 0.10, every such pair where both sides are classed
-    shares a `finding_class` (33/33). Class packs already handle these.
-  - A possible later use is suggesting a class for unclassed packs from their nearest classified neighbour (43
-    candidate pairs at ≤ 0.10). It would need its own precision check.
+    shares a `finding_class` (33/33). Class packs already handle these. That count used vectors whose text
+    names the class, so it overstated the agreement. With class-free vectors the neighbour vote is 39/39 at
+    0.10, so the conclusion holds.
+  - Suggesting classes from neighbours was built as the class review (#360, above).
 - **#338: not now.** The code-unit index runs on `local-hash`, so moving it to pgvector has no payoff unless
   semantic code search is turned on with a real embedder.
