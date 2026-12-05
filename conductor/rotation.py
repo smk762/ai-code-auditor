@@ -28,12 +28,13 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
-def state_path(output_dir: str | Path) -> Path:
-    return Path(output_dir) / "conductor" / "rotation.json"
+def state_path(output_dir: str | Path, name: str = "rotation.json") -> Path:
+    """The nightly record by default; the weekly Opus pass keeps its own (``weekly_rotation.json``)."""
+    return Path(output_dir) / "conductor" / name
 
 
-def load(output_dir: str | Path) -> dict[str, dict[str, str]]:
-    p = state_path(output_dir)
+def load(output_dir: str | Path, name: str = "rotation.json") -> dict[str, dict[str, str]]:
+    p = state_path(output_dir, name)
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -72,14 +73,15 @@ def order(repos: Iterable[T], state: dict[str, dict[str, str]], heads: dict[str,
     return [r for _, r in sorted(enumerate(items), key=key)]
 
 
-def record(output_dir: str | Path, hunted: dict[str, str], *, now: datetime | None = None) -> None:
+def record(output_dir: str | Path, hunted: dict[str, str], *, now: datetime | None = None,
+           name: str = "rotation.json") -> None:
     """Mark *hunted* (repo name -> ``origin/dev`` SHA it was hunted at) as hunted now."""
     if not hunted:
         return
-    state = load(output_dir)
+    state = load(output_dir, name)
     at = (now or datetime.now(timezone.utc)).isoformat()
     for repo, sha in hunted.items():
         state[repo] = {"hunted_at": at, "sha": sha}
-    p = state_path(output_dir)
+    p = state_path(output_dir, name)
     p.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(p, json.dumps(state, indent=1, sort_keys=True) + "\n")

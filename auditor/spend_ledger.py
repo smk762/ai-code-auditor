@@ -81,7 +81,8 @@ CACHE_READ_MULT: dict[str, float] = {
 OUTSIDE_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != "anthropic")
 DEFAULT_PROVIDER_CAP = 10.0
 DEFAULT_LANE_CAPS = {"audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0,
-                     "prose_rules": 2.0, "fixer_eval": 50.0, "hunter_loop": 15.0}
+                     "prose_rules": 2.0, "fixer_eval": 50.0, "hunter_loop": 15.0,
+                     "hunter_weekly": 15.0}
 DEFAULT_PATH = "index/llm_spend.db"
 # Providers that run on our own hardware: their calls really are free.
 LOCAL_PROVIDERS = ("ollama/", "ollama_chat/")
