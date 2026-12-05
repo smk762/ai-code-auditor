@@ -119,13 +119,24 @@ def _ts(value: Any) -> datetime | None:
 
 
 def _read_only(session) -> None:
-    """Make the session's transaction refuse writes, where the database can."""
-    from sqlalchemy import text
+    """Make the session's transaction refuse writes, where the database can.
+
+    SQLite's ``query_only`` is per connection, not per transaction, and the connection goes back to the
+    pool: it is switched off again on that same connection when the session's transaction ends."""
+    from sqlalchemy import event, text
 
     dialect = session.get_bind().dialect.name
     if dialect == "postgresql":
         session.execute(text("SET TRANSACTION READ ONLY"))
     elif dialect == "sqlite":
+        dbapi_conn = session.connection().connection.dbapi_connection
+        outer = session.get_transaction()
+
+        def _reset(_session, transaction) -> None:
+            if transaction is outer:  # matches once: a later transaction is a new object
+                dbapi_conn.execute("PRAGMA query_only = OFF")
+
+        event.listen(session, "after_transaction_end", _reset)
         session.execute(text("PRAGMA query_only = ON"))
 
 
