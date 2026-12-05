@@ -378,14 +378,20 @@ def prove(rec: dict[str, Any], mirror: Path | None, runner: ProofRunner) -> dict
 
         res = runner(tree, base, tests)
     patched = getattr(res, "patched", {}) or {}
-    repro = list(getattr(res, "repro", []) or [])
+    # only a test that passed on dev shows the guard working: a skipped one proves nothing, even when
+    # the runner lists it as a repro
+    repro = [t for t in getattr(res, "repro", []) or [] if patched.get(t) == "passed"]
     failing = sorted(t for t, s in patched.items() if s != "passed" and s != "skipped")
+    proof_passed = [t for t, s in patched.items()
+                    if s == "passed" and t.split("::", 1)[0] == rec["proof_test"]]
     proof = {"at": now, "dev_sha": dev_sha, "merged_at": merged_at, "tests": sorted(patched),
              "repro": repro, "notes": list(getattr(res, "notes", []) or [])[:5]}
     if not patched:
         return {**proof, "status": "failed", "note": "the proof test produced no results on dev"}
     if failing:
         return {**proof, "status": "failed", "note": f"failing on dev: {', '.join(failing[:5])}"}
+    if not proof_passed:
+        return {**proof, "status": "failed", "note": "no test of the proof test passed on dev (all skipped)"}
     if not repro:
         return {**proof, "status": "failed",
                 "note": "the proof test also passes without the guard, so it doesn't show the guard working"}
