@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 
@@ -82,10 +83,21 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
     ])
 
 
+def semgrep_config() -> str:
+    """The semgrep ruleset (``AI_AUDIT_SEMGREP_CONFIG``, default ``p/default``). Never ``auto``: auto
+    picks rules by sending project metrics, and the image's semgrep runs with metrics off
+    (docker/semgrep.sh), so ``--config=auto`` exits with an error on every scan."""
+    config = os.getenv("AI_AUDIT_SEMGREP_CONFIG", "").strip() or "p/default"
+    if config == "auto":
+        logger.warning("AI_AUDIT_SEMGREP_CONFIG=auto can't run with semgrep metrics off; using p/default")
+        return "p/default"
+    return config
+
+
 def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
     if shutil.which("semgrep") is None:
         return []
-    cmd = ["semgrep", "--config=auto", "--json", *target_args]
+    cmd = ["semgrep", f"--config={semgrep_config()}", "--json", *target_args]
     result = _run_tool(cmd)
     if result is None:
         return []

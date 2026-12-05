@@ -36,3 +36,20 @@ def test_semgrep_runs_with_an_unwritable_home(tmp_path: Path) -> None:
     out = subprocess.run([str(wrapper)], env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
                          capture_output=True, text=True, check=True).stdout
     assert f"HOME={tmp_path} " in out  # a writable HOME is left alone
+
+
+def test_semgrep_never_runs_auto_config_with_metrics_off(monkeypatch) -> None:
+    # The image's semgrep runs with metrics off (docker/semgrep.sh), and semgrep refuses --config=auto
+    # without metrics, so auto failed every scan for a week (2026-11-28 to 2026-12-05) unnoticed.
+    from auditor import static_tools
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(static_tools.shutil, "which", lambda _: "/usr/bin/semgrep")
+    monkeypatch.setattr(static_tools, "_run_tool", lambda cmd: seen.append(cmd))
+    for value in ("", "auto", " auto "):
+        monkeypatch.setenv("AI_AUDIT_SEMGREP_CONFIG", value)
+        static_tools._run_semgrep("r", ["."])
+    monkeypatch.setenv("AI_AUDIT_SEMGREP_CONFIG", "p/python")
+    static_tools._run_semgrep("r", ["."])
+    assert [c[1] for c in seen] == ["--config=p/default"] * 3 + ["--config=p/python"]
+    assert "SEMGREP_SEND_METRICS=off" in (ROOT / "docker" / "semgrep.sh").read_text()
