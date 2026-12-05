@@ -1,4 +1,5 @@
 """Tools baked into the image stay at the versions the rest of the repo expects."""
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -71,3 +72,43 @@ def test_scanners_are_found_beside_the_interpreter_when_the_unit_path_lacks_the_
     monkeypatch.setattr(static_tools, "_run_tool", lambda cmd: seen.append(cmd))
     static_tools._run_semgrep("r", ["."])
     assert seen[0][0] == str(fake)
+
+
+def test_bandit_is_installed_with_the_package_and_runs_the_curated_rules(monkeypatch) -> None:
+    # bandit was called on every scan but never installed (host or image), so it found nothing for months until the
+    # watchdog's canary (#364) said so. Bandit's defaults would flood the packs (about 6,400 hits in this repo alone).
+    from importlib.metadata import version
+
+    from auditor import static_tools
+
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert any(d.startswith("bandit") for d in pyproject["project"]["dependencies"])  # the image's pip install .
+    assert version("bandit")
+    assert static_tools.tool_path("bandit")
+
+    seen: list[list[str]] = []
+    payload = {"results": [
+        {"test_id": "B608", "filename": "/r/app/db.py", "line_number": 3, "issue_severity": "MEDIUM"},
+        {"test_id": "B105", "filename": "/r/tests/test_db.py", "line_number": 1, "issue_severity": "LOW"},
+        {"test_id": "B105", "filename": "/r/app/conftest.py", "line_number": 1, "issue_severity": "LOW"},
+    ]}
+
+    class Done:
+        returncode, stdout, stderr = 1, json.dumps(payload), ""
+
+    monkeypatch.setattr(static_tools, "_run_tool", lambda cmd: seen.append(cmd) or Done())
+    monkeypatch.delenv("AI_AUDIT_BANDIT_TESTS", raising=False)
+    found = static_tools._run_bandit("r", ["-r", "/r"])
+    assert seen[0][seen[0].index("-t") + 1] == static_tools.DEFAULT_BANDIT_TESTS
+    assert not {"B603", "B110", "B112"} & set(static_tools.DEFAULT_BANDIT_TESTS.split(","))
+    assert [f.file_path for f in found] == ["/r/app/db.py"]  # test files are the test's data
+    monkeypatch.setenv("AI_AUDIT_BANDIT_TESTS", " B602, B608 ")
+    static_tools._run_bandit("r", ["-r", "/r"])
+    assert seen[1][seen[1].index("-t") + 1] == "B602,B608"
+
+
+def test_the_real_bandit_flags_the_watchdog_canary() -> None:
+    from auditor import watchdog
+
+    [c] = [c for c in watchdog.check_canary() if c.name == "canary:bandit"]
+    assert c.status == "ok", c.detail
