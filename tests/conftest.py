@@ -198,3 +198,10 @@ def _isolated_merge_poll_state(tmp_path_factory: pytest.TempPathFactory, monkeyp
     """Never read or write the real merge poll state (reports/merge_poll_state.json): the merge worker records
     unaudited merges there (#288). Tests that read it from an output dir delete the variable themselves."""
     monkeypatch.setenv("AI_AUDIT_MERGE_POLL_STATE", str(tmp_path_factory.mktemp("merge-poll") / "merge_poll_state.json"))
+
+
+@pytest.fixture(autouse=True)
+def _audit_model_is_healthy(monkeypatch: pytest.MonkeyPatch):
+    """A merge refresh probes the audit model before auditing (merge_hook.model_unhealthy). Tests never call a real
+    model; tests/test_llm_health.py exercises the probe itself."""
+    monkeypatch.setattr("auditor.merge_hook.model_unhealthy", lambda *a, **k: "")
