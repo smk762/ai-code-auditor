@@ -541,6 +541,13 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--claude", default="", help="Claude Code binary (default $AI_AUDIT_PACK_LOOP_CLAUDE or claude)")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
+                        "unreadable repos and a scanner canary, here and in the API container; alerts once (no LLM)")
+    wd.add_argument("--only", default="", help="Comma-separated checks to run (model,lanes,retries,poll,canary)")
+    wd.add_argument("--json", action="store_true", help="Print the checks as JSON")
+    wd.add_argument("--no-alert", action="store_true", help="Report only; send no webhook")
+    wd.add_argument("--no-container", action="store_true", help="Skip the checks inside the API container")
+
     rd = sub.add_parser("readiness", help="Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, "
                         "Documented, Guarded, beside its waived and unverified rates (report-only, no LLM)")
     rd.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -1015,7 +1022,8 @@ def _run_test_env(args) -> None:
 
 def _run_pack_loop(args, out: str) -> None:
     from dataclasses import asdict
-    from datetime import datetime, time as dtime
+    from datetime import datetime
+    from datetime import time as dtime
 
     from auditor import pack_loop
     from conductor.publish import public_base_url
@@ -1035,6 +1043,24 @@ def _run_pack_loop(args, out: str) -> None:
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run)
     print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep))
+
+def _run_watchdog(args, out: str) -> None:
+    from dataclasses import asdict
+
+    from auditor import watchdog
+
+    only = [c.strip() for c in args.only.split(",") if c.strip()] or list(watchdog.CHECKS)
+    unknown = sorted(set(only) - set(watchdog.CHECKS))
+    if unknown:
+        raise SystemExit(f"unknown check(s): {', '.join(unknown)} (have: {', '.join(watchdog.CHECKS)})")
+    container = "" if args.no_container else watchdog.container_name()
+    checks = watchdog.run_checks(only, container=container)
+    if not args.no_alert:
+        watchdog.write_report(checks, out)
+        watchdog.alert(checks, out)
+    print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
+    if any(c.status == "fail" for c in checks):
+        raise SystemExit(1)
 
 
 def _run_stranded(args, out: str) -> None:
@@ -2564,6 +2590,8 @@ def main() -> None:
         _run_pack_loop(args, _output_dir_default())
     elif args.command == "stranded":
         _run_stranded(args, _output_dir_default())
+    elif args.command == "watchdog":
+        _run_watchdog(args, _output_dir_default())
     elif args.command == "prose-rules":
         _run_prose_rules(args)
     elif args.command == "guard-check":

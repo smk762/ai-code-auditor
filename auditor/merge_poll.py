@@ -127,6 +127,7 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
                 candidates.append(alt)
 
     last_err = ""
+    missing: list[str] = []
     for cand in candidates:
         url = f"https://api.github.com/repos/{slug}/git/ref/heads/{cand}"
         req = urllib.request.Request(url, headers=_github_headers(token), method="GET")
@@ -137,6 +138,7 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
             body = exc.read().decode("utf-8", "replace")[:200]
             last_err = f"GitHub {exc.code} for {slug}@{cand}: {body}"
             if exc.code == 404:
+                missing.append(cand)
                 continue
             raise RuntimeError(last_err) from exc
         except urllib.error.URLError as exc:
@@ -151,6 +153,10 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
     hint = ""
     if not token and "404" in last_err:
         hint = " (set GITHUB_TOKEN if the repo is private)"
+    elif len(missing) > 1 and missing == candidates:
+        # Every name 404'd: the repo itself is invisible to this token far more often than all three are missing.
+        raise RuntimeError(f"GitHub 404 for {slug} on {', '.join(missing)}: GITHUB_TOKEN can't see the repo "
+                           "(private and not granted to the token?) or none of those branches exist")
     raise RuntimeError((last_err or f"no tip for {slug}") + hint)
 
 
@@ -242,6 +248,10 @@ def poll_dev_tips(
         except Exception as exc:  # noqa: BLE001 — one repo's poll failure must not stop the others
             logger.warning("poll failed for %s (%s): %s", name, slug, exc)
             result.errors.append({"repo": name, "error": str(exc)[:400]})
+            # Kept on the repo's entry (its last good sha stays) so the watchdog sees how long it has failed (#364).
+            prev = repos_state.get(name) or {}
+            repos_state[name] = {**prev, "slug": slug, "error": str(exc)[:400], "checked_at": result.polled_at,
+                                 "failing_since": prev.get("failing_since") or result.polled_at}
             time.sleep(0.05)
             continue
 

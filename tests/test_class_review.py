@@ -42,6 +42,22 @@ def test_the_four_sections_and_the_vote_that_says_how_far_to_trust_a_suggestion(
     assert (a["predicted"], a["right"], a["precision"]) == (5, 5, 1.0)
 
 
+def test_a_new_class_group_says_whether_the_models_already_agree_on_a_class() -> None:
+    packs, pairs = _world()
+    known, guarded = {"X", "Y", "Z", "unhandled_error"}, {"X", "Y", "Z"}
+    # the three class models agreed on unhandled_error (no guard) for every pack in the group
+    said = {f"n{i}": "unhandled_error" for i in range(3)}
+    g = cr.build(packs, pairs, said=said, guarded=guarded, known=known)["new_class"][0]
+    assert (g["verdict"], g["models_agreed"]) == ("existing_class_without_guard", "unhandled_error")
+    assert g["packs"][0]["models_said"] == "unhandled_error"
+    g = cr.build(packs, pairs, said={f"n{i}": "logic_error" for i in range(3)}, guarded=guarded,
+                 known=known)["new_class"][0]
+    assert g["verdict"] == "outside_taxonomy"
+    g = cr.build(packs, pairs, said={"n0": "X"}, guarded=guarded, known=known)["new_class"][0]
+    assert g["verdict"] == "no_agreed_class" and g["models_said"] == {"X": 1, "(no agreement)": 2}
+    assert cr.build(packs, pairs)["new_class"][0]["verdict"] == "no_agreed_class"
+
+
 def test_one_neighbour_or_a_split_vote_suggests_nothing() -> None:
     packs = [_p("x1", "X"), _p("x2", "X"), _p("z1", "Z"), _p("u")]
     assert cr.build(packs, [("u", "x1", .05)])["suggestions"] == []  # one vote

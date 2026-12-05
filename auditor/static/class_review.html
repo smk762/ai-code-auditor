@@ -32,6 +32,13 @@
 
 <script>
 const { esc, int } = UI;
+// What the three class models said about a new-class group (class_review.VERDICT_TEXT).
+const VERDICT = {
+  no_agreed_class: "no agreed class: a gap in the taxonomy",
+  existing_class_without_guard: "the models agree on a class that has no guard, so it is never written",
+  outside_taxonomy: "the models agree on a label outside the taxonomy",
+  agreed_guarded_class: "the models agree on a guarded class (not written yet, or a stale index)",
+};
 
 // Titles and repo names come from the scanned repos: text only, always escaped.
 function packLine(p) {
@@ -60,7 +67,8 @@ function render(r) {
     ` <span class="muted">(votes: ${Object.entries(s.votes).map(([k, v]) => `${esc(k)} ${int(v)}`).join(", ")})</span></p>${list(s.neighbours)}</div>`).join("")
     : none("suggestions"));
   set("new_class", r.new_class.length, r.new_class.length ? r.new_class.map((g) =>
-    `<div class="item"><p>${int(g.size)} unclassed packs, close to each other and to no classed pack</p>${list(g.packs)}</div>`).join("")
+    `<div class="item"><p>${int(g.size)} unclassed packs, close to each other and to no classed pack: <b>${esc(VERDICT[g.verdict] || g.verdict || "")}</b>` +
+    `${g.models_agreed ? ` (<span class="mono">${esc(g.models_agreed)}</span>)` : ""}</p>${list(g.packs)}</div>`).join("")
     : none("new-class candidates"));
   set("split", r.split.length, r.split.length ? r.split.map((s) =>
     `<div class="item"><p><b>${esc(s.finding_class)}</b> (${int(s.packs)} packs) falls into groups of ${s.groups.map((g) => int(g.size)).join(", ")}</p>` +
