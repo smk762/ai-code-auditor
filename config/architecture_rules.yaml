@@ -219,12 +219,12 @@ call_graph_rules:
     - from: argus-realms
       to: argus-iris
       note: "Bake runner checks GET /health and warms comfyui (POST /services/comfyui/warm; IRIS_URL, curl)"
+    # `from: "*"`: any repo may call it, except a library (argus-cortex calls no service; #346)
     - from: "*"
       to: agent-composer
       note: "Suite consumes chat/RAG via agent-composer"
-    - from: "*"
-      to: argus-cortex
-      note: "Shared taxonomy / wire schemas"
+    # No edge to argus-cortex: it is a library on PyPI, runs no server and has no image. Callers import
+    # it; its CORTEX_*_URL settings are store URLs (Postgres, Qdrant, S3), not a cortex service (#346).
 
   service_url_env_vars:
     - env_fragment: AGENT_COMPOSER
@@ -235,8 +235,6 @@ call_graph_rules:
       service: voluptas
     - env_fragment: VOLUPTAS
       service: voluptas
-    - env_fragment: ARGUS_CORTEX
-      service: argus-cortex
     - env_fragment: DARKROOM
       service: argus-darkroom
     - env_fragment: CURATOR
@@ -262,12 +260,9 @@ domain_ownership:
     description: "Shared Argus taxonomy and versioned wire schemas — owned by argus-cortex"
     owner: argus-cortex
     severity: HIGH
-    forbidden_in:
-      - argus-cull
-      - argus-safelight
-      - argus-lightbox
-      - argus-sightline
-      - argus-assay
+    # every repo that consumes cortex, not just the UIs (#346). Inert until the duplicate scan infers
+    # this domain from a cluster's symbols (patterns/extraction_candidate_builder.py _DOMAIN_RULES).
+    forbidden_in_roles: [ui, worker, tooling]
 
   - domain: comfyui_runtime
     description: "ComfyUI process and GPU sidecar control — owned by voluptas"

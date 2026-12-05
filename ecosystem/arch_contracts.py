@@ -322,6 +322,13 @@ def validate(data: dict[str, Any], repos: set[str] | None) -> None:
         repo_ok(d.get("owner"), f"{where} owner")
         for repo in repo_list(d.get("forbidden_in"), f"{where} forbidden_in"):
             repo_ok(repo, f"{where} forbidden_in")
+        by_role = d.get("forbidden_in_roles")
+        if by_role is not None and not _str_list(by_role):
+            errors.append(f"{where} forbidden_in_roles must be a list of roles")
+        elif by_role:
+            errors += [f"{where} forbidden_in_roles: no repo holds role {r!r}" for r in by_role if r not in members]
+        if not d.get("forbidden_in") and not by_role:
+            errors.append(f"{where}: forbids nothing (give forbidden_in or forbidden_in_roles)")
 
     cg = data.get("call_graph_rules") or {}
     if isinstance(cg, dict):

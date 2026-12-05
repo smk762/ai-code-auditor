@@ -85,7 +85,8 @@ curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
 
 **Stuck, or the pack is wrong?** Say why before you move on, so the next agent and the person reviewing packs
 see it: `POST /audit/packs/<id>/feedback` (token) with `"category"` (`false_positive`, `cant_reproduce`,
-`blocked_by_env`, `too_big`, `unclear`, `other`), a `"message"` of what you saw and tried (10–2000 chars) and
+`blocked_by_env`, `blocked_on_repo`, `too_big`, `unclear`, `other`; `blocked_on_repo` when the fix lives in another
+repo, which you name, and later hand-offs leave the pack out), a `"message"` of what you saw and tried (10–2000 chars) and
 `"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
 `GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
 separately.

@@ -224,7 +224,7 @@ class AgentCodingPack:
         return (f"`{_one_line(self.shown_path())}`:{loc.get('line', 0)}"
                 + (f" (`{_one_line(loc.get('symbol'))}`)" if loc.get("symbol") else ""))
 
-    def to_brief_md(self, *, note: bool = True) -> str:
+    def to_brief_md(self, *, note: bool = True, link_base: str = "") -> str:
         """The full brief. Everything that comes from the scanned repo (title, path, the finding's text, evidence,
         code, commands built from paths, earlier attempts' failures) is inside an :func:`untrusted.block` (#272);
         the headings, ids and what closes the pack are ours."""
@@ -280,7 +280,10 @@ class AgentCodingPack:
             hits = [f"- {_one_line(r.get('rule_name', r))}: {_one_line(r.get('evidence', ''))}" if isinstance(r, dict)
                     else f"- {_one_line(r)}" for r in rules]
             lines.extend(["", "## Architecture constraints", untrusted.block("\n".join(hits))])
-        pack_url = (self.repair or {}).get("pack_url") or ""
+        # *link_base* is the API's base now: a stored pack_url keeps the base of the run that wrote it, and 805 open
+        # packs still linked a plain-http LAN address after the API moved to https (#346).
+        pack_url = (f"{link_base.rstrip('/')}/audit/packs/{self.work_item_id}" if link_base
+                    else (self.repair or {}).get("pack_url") or "")
         if pack_url:
             lines.extend(["", f"Full pack: {pack_url}"])
         lines.append("")
@@ -566,6 +569,42 @@ def _worker_call_path(raw: Any) -> list[str]:
     return [str(raw)]
 
 
+AUDITOR_REPO = "ai-code-auditor"
+AUDITOR_RULES_FILE = "config/architecture_rules.yaml"
+# keys of the auditor's own config/architecture_rules.yaml, as an invariants worker names them
+_AUDITOR_RULE_KEYS = re.compile(r"\b(?:architecture_rules|service_roles|call_graph_rules|allowed_calls|"
+                                r"service_url_env_vars|domain_ownership|dependency_direction|service_boundary)\b")
+
+
+def fix_lives_in_auditor(finding: dict[str, Any], mission: str) -> bool:
+    """Whether an invariants finding is about the auditor's architecture rules rather than the scanned repo's
+    code (#346): it cites the rules file, or cites no file and names the rules' keys. Such a pack can only be
+    fixed in ai-code-auditor, so it is filed there, whichever repo it describes. A finding that cites a file in
+    the repo stays the repo's."""
+    from auditor import profile
+
+    if mission != "invariants" or profile.active() is not None:  # a profile has no auditor checkout to file against
+        return False
+    cited = str(finding.get("file") or finding.get("file_path") or "")
+    if cited:
+        return cited.replace("\\", "/").endswith("architecture_rules.yaml")
+    text = " ".join(str(finding.get(k) or "") for k in ("rule", "title", "description", "evidence",
+                                                        "recommendation", "missing_evidence"))
+    return bool(_AUDITOR_RULE_KEYS.search(text))
+
+
+def _auditor_repo_path() -> str:
+    try:
+        from auditor.config import load_ecosystem_config
+
+        for r in load_ecosystem_config().repos:
+            if r.name == AUDITOR_REPO:
+                return os.path.abspath(os.path.expanduser(r.path))
+    except (OSError, ValueError, KeyError, AttributeError):
+        logger.warning("no ecosystem entry for %s; its routed packs have no checkout", AUDITOR_REPO)
+    return ""
+
+
 def build_pack_from_worker_finding(
     finding: dict[str, Any],
     *,
@@ -579,6 +618,10 @@ def build_pack_from_worker_finding(
     handoff_path: str = "",
     public_base_url: str = "",
 ) -> AgentCodingPack:
+    describes = ""
+    if repo != AUDITOR_REPO and fix_lives_in_auditor(finding, mission):
+        describes, repo, repo_path = repo, AUDITOR_REPO, _auditor_repo_path()
+        finding = {**finding, "file": AUDITOR_RULES_FILE}
     file_path = str(finding.get("file") or finding.get("file_path") or "")
     line_m = re.match(r"\D*(\d+)", str(finding.get("line") or ""))  # "42", "42-50", "L42", "12.0"
     line = int(line_m.group(1)) if line_m else 0
@@ -613,6 +656,8 @@ def build_pack_from_worker_finding(
         missing_evidence=str(finding.get("missing_evidence") or ""),
     )
     pack.location["symbol"] = str(finding.get("symbol") or "")
+    if describes:
+        pack.governance["describes_repo"] = describes  # filed where the fix lives (#346)
     pack.repair["intent_markdown"] = pack.to_brief_md()
     return pack
 
@@ -1254,7 +1299,7 @@ def build_pack_bundle(
         in_brief = False
         if not budget_exhausted:
             remaining = char_budget - used
-            full = pack.to_brief_md(note=False)  # said once, at the top
+            full = pack.to_brief_md(note=False, link_base=public_base_url)  # note said once, at the top
             compact = pack.to_compact_md()
             if len(full) <= remaining:
                 md = full

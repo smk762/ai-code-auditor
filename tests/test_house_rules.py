@@ -60,3 +60,19 @@ def test_an_irreversible_change_is_never_mergeable_by_an_agent(client, tmp_path:
         body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent, **extra}).json()
         assert body["level"] == "draft_pr" and body["may_merge"] is False and body["irreversible"], extra
 
+
+
+def test_the_brief_links_the_pack_at_the_apis_current_base(client, tmp_path: Path, monkeypatch) -> None:
+    """#346: a pack written when the API was plain http on the LAN kept linking there after it moved to https."""
+    from auditor.agent_pack import AgentCodingPack, rebuild_index, write_pack
+
+    pack = AgentCodingPack.from_dict({"work_item_id": "pack-old", "kind": "nightly", "repo": {"name": "demo"},
+                                      "narrative": {"title": "t"},
+                                      "repair": {"pack_url": "http://192.0.2.7:8765/audit/packs/pack-old"}})
+    write_pack(pack, tmp_path)
+    rebuild_index(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
+    brief = client.get("/audit/packs/pack-old/brief").text
+    assert "Full pack: https://audit.example/audit/packs/pack-old" in brief and "192.0.2.7" not in brief
+    # without a configured base, the stored link is all there is
+    assert "192.0.2.7" in pack.to_brief_md()

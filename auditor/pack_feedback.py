@@ -19,12 +19,14 @@ from typing import Any, Literal, get_args
 
 from auditor.agent_pack import pack_file_path
 
-Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "too_big", "unclear", "other"]
+Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
+                   "other"]
 CATEGORIES: tuple[str, ...] = get_args(Category)
 CATEGORY_HINTS = {
     "false_positive": "the finding is wrong: the code is fine as it is",
     "cant_reproduce": "no test could make the described failure happen on dev",
     "blocked_by_env": "validate_patch or the repo's tests can't run (missing deps, services, credentials)",
+    "blocked_on_repo": "the fix lives in another repo (name it): later hand-offs leave the pack out",
     "too_big": "the fix needs more than one PR or a design decision",
     "unclear": "the brief doesn't say enough to act on",
     "other": "anything else",
@@ -112,3 +114,11 @@ def summary(output_dir: str | Path, *, limit: int = 100) -> dict[str, Any]:
     rows.sort(key=lambda r: str(r.get("at", "")), reverse=True)
     return {"count": len(rows), "by_category": by_category, "by_pack": by_pack,
             "categories": CATEGORY_HINTS, "latest": rows[:limit]}
+
+
+def blocked_on_repo(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
+    """The pack's latest feedback when it says the fix lives in another repo, else None. The hand-off reads it
+    to stop handing the pack out again (#346); it is still never evidence, and never changes the pack."""
+    entries = for_pack(output_dir, pack_id)
+    last = entries[-1] if entries else None
+    return last if last and last.get("category") == "blocked_on_repo" else None

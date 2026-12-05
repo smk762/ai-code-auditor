@@ -24,6 +24,7 @@ def test_lsh_miss_on_a_large_corpus_skips_the_all_pairs_fallback(monkeypatch: py
         _unit("c", "r3", "def gamma():\n    raise RuntimeError('nope')\n"),
     ]
     monkeypatch.setattr(ecb, "_candidate_pairs_from_buckets", lambda buckets: set())
+    monkeypatch.setenv("AI_AUDIT_DUP_MIN_STATEMENTS", "1")  # these one-line fixtures aren't about wrappers
     calls: list[int] = []
     real = ecb._all_cross_repo_pairs
     monkeypatch.setattr(ecb, "_all_cross_repo_pairs", lambda us: calls.append(len(us)) or real(us))
@@ -117,3 +118,16 @@ def test_churn_counts_each_file_once(tmp_path, monkeypatch: pytest.MonkeyPatch) 
 ])
 def test_domain_is_inferred_from_whole_tokens(symbol: str, domain: str) -> None:
     assert ecb._infer_domain(symbol) == domain
+
+
+def test_a_one_line_wrapper_is_never_an_extraction_candidate() -> None:
+    """#346 (ext-shar-033): each repo's `version` command prints its own package's version; nothing to share."""
+    wrappers = [_unit(f"v{i}", f"r{i}", f'@app.command()\ndef version():\n    """Print the version."""\n'
+                                       f'    typer.echo(pkg{i}.__version__)\n') for i in range(3)]
+    assert all(ecb._is_trivial_wrapper(u, 2) for u in wrappers)
+    assert ecb.detect_duplicate_clusters(wrappers) == []
+    # a single long statement is still logic, and so is anything with two statements
+    long_one = _unit("l", "r1", "def pick(rows):\n    return [r for r in rows\n            if r.ok\n            and r.score > 3]\n")
+    two = _unit("t", "r2", "def norm(x):\n    x = x.strip()\n    return x.lower()\n")
+    assert not ecb._is_trivial_wrapper(long_one, 2) and not ecb._is_trivial_wrapper(two, 2)
+    assert not ecb._is_trivial_wrapper(_unit("k", "r3", "class A:\n    pass\n"), 2)

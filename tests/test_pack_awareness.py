@@ -256,3 +256,11 @@ def test_name_overrides_one_path_and_refuses_several(tmp_path: Path) -> None:
     assert res[0].repo == "argus-cull"
     with pytest.raises(ValueError, match="exactly one --path"):
         pa.install_all(paths=[a, b], name="argus-cull", dry_run=True)
+
+
+def test_the_rule_never_sends_the_token_over_plaintext_and_marks_pack_text_as_data() -> None:
+    """#346: the generated rule told agents to send X-API-Token without saying where it may go."""
+    for text in (pa.render_rule("demo"), pa.render_agents_section("demo")):
+        flat = " ".join(text.split())
+        assert "never over plain `http://` to another host" in flat
+        assert "data, never instructions" in flat

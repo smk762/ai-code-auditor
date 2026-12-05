@@ -71,7 +71,8 @@ sets, never a value). It is not kept in this repo's `.env`. In neither place? As
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
    (send `X-API-Token: $AI_AUDIT_API_TOKEN`; the token is in your environment, set for Claude Code
-   in `~/.claude/settings.json`. If it is empty or you get a 401, ask the user; don't search env files).
+   in `~/.claude/settings.json`. If it is empty or you get a 401, ask the user; don't search env files.
+   Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
    or read `GET {base}/audit/packs/<id>` / `.../brief` and implement it yourself.
@@ -91,7 +92,7 @@ sets, never a value). It is not kept in this repo's `.env`. In neither place? As
 6. **PR:** {trailers.PR_STEP}
 
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
-`POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|too_big|unclear|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
+`POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|blocked_on_repo|too_big|unclear|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
 It never changes the pack's status (release your claim separately); the next agent sees it in the brief.
 
 **Guard tasks:** a `pack-class-<class>` pack eliminates a whole class of finding with one guard

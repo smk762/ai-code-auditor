@@ -84,6 +84,11 @@ def test_the_checked_in_rules_load() -> None:
      "unknown repo 'argus-ghost'"),
     ({"rules": [], "service_roles": ROLES,
       "call_graph_rules": {"allowed_calls": [{"from": "*", "to": "argus-ghost"}]}}, "unknown repo 'argus-ghost'"),
+    ({"rules": [], "service_roles": ROLES,
+      "domain_ownership": [{"domain": "d", "owner": "argus-cortex", "forbidden_in_roles": ["gateway"]}]},
+     "no repo holds role 'gateway'"),
+    ({"rules": [], "service_roles": ROLES, "domain_ownership": [{"domain": "d", "owner": "argus-cortex"}]},
+     "forbids nothing"),
 ])
 def test_a_rule_that_cannot_resolve_or_match_is_a_load_error(tmp_path: Path, data: dict, needle: str) -> None:
     with pytest.raises(ValueError, match=needle):

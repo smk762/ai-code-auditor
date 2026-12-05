@@ -76,6 +76,8 @@ _READS_THE_SUITE_ON_PURPOSE = {
     "auditor/autonomy.py": "CONFIG_PATH is the default's path, passed to config_path; and the suite's irreversible floor",
     "auditor/git_ops.py": "scan_source_paths protects the suite's mirrors and the profile's",
     "scripts/build_example_reports.py": "writes a throwaway workspace's own config",
+    "auditor/agent_pack.py": "AUDITOR_RULES_FILE names where a routed invariants pack's fix lives in the auditor's repo "
+                             "(#346); it reads nothing, and routing is off in a profile run",
 }
 
 
