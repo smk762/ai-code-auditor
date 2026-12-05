@@ -24,8 +24,19 @@ the agent judged wrong or blocked is a result. A session that leaves its pack cl
 released, and a worktree it left with no commits is removed. A run killed mid-session (a host restart) leaves both:
 the next run cleans them up first (:func:`recover`).
 
+A session ends when its PR is open: it doesn't watch CI. The loop's **CI pass** (:func:`ci_pass`) does, at the start
+of a run and at its end (waiting up to ``ci_wait_s`` for checks still running, which costs nothing): green is done,
+pending waits for the next pass, and red or conflicting starts one fix session on the PR's branch, with the failure
+log. After :data:`MAX_CI_FIXES` fix sessions, or one that says it can't, the PR is labelled ``needs-human`` with a
+comment, as the house rules say. The PRs it follows are kept in ``pack_loop/prs.json``.
+
+Tests and ``validate_patch`` run only when a rule in :data:`TEST_RULES` calls for them. Each session's transcript is
+read after it ends (:func:`session_metrics`): its test runs, full-suite runs, ``validate_patch`` calls and CI watches,
+with minutes, go on its line, and a breach of the rules is listed there (``breaches``), so it shows in the report.
+
 Every pick appends one line to ``pack_loop/<date>.jsonl`` in the output dir: the pack, the session's cost, turns
-and duration, the pack's status after, and the PR. Nothing here resolves a pack: only ``validate_patch`` does.
+and duration, what it ran, the pack's status after, and the PR. Nothing here resolves a pack: only ``validate_patch``
+does.
 """
 from __future__ import annotations
 
@@ -34,6 +45,7 @@ import fnmatch
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -45,7 +57,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_feedback, work
+from auditor import pack_feedback, untrusted, work
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -64,7 +76,27 @@ HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/au
 PERSON_KINDS = frozenset({"class_guard"})
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
 REPORT_DIR = "pack_loop"
+PRS_NAME = "prs.json"
+MAX_CI_FIXES = 3
+MAX_VALIDATES = 3
+CI_WAIT_S = 900
 BRANCH_PREFIX = "fix/pack-loop-"
+
+TEST_RULES = """Tests: run one only when a rule here calls for it, and only that one.
+1. Repro: a test you add or change to show the bug. Run that test alone once before the fix (it must fail) and once
+   after (it must pass).
+2. After the fix: the test file(s) of the module you changed, once. If one fails, fix it and re-run that file only.
+Never run the whole suite or a directory of tests: validate_patch runs the full suite, isolated. Never re-run a test
+with nothing changed since its last run. A pack you judge wrong or blocked needs no test unless a test is your evidence.
+
+validate_patch: once for each fix you believe complete (rules 1 and 2 pass), at most {max_validates} times.
+- Name your repro test in "pack_tests" and say "agent" on the first call.
+- Save the whole response to a file and read it from there:
+  curl -s --max-time 1800 -o /tmp/vp-{pack_id}.json ... (Bash timeout 600000). Read passed, the pack's status, reason
+  and failures. Never send it again to see its output. If the call times out on your side or moves to the
+  background, the run is still going: wait for the file, don't resend.
+- 429: wait Retry-After seconds and resend. A fail: read why, fix, and only then validate again.
+The loop records every test and validate_patch command you run."""
 
 PREAMBLE = """You are running unattended in the nightly pack loop of the ai-code-auditor. Nobody will answer a question:
 decide, act, and finish.
@@ -74,11 +106,32 @@ decide, act, and finish.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
   "open" with a note, and stop. Don't commit a partial fix.
-- If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, and open the PR into dev as the
-  house rules say (curl -s {base}/audit/house-rules). Watch CI once with `gh pr checks --watch` (at most 20 minutes);
-  fix a real failure up to 3 times, else label needs-human with the reason.
+- If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev as the
+  house rules say, and stop. Don't watch CI or wait for it: the loop checks every PR it opened later and sends a
+  session to fix it if it's red. This overrides "watch CI" in the steps below.
 - End with one line: RESULT: resolved|unverified|gave_up|blocked, then the PR URL if there is one.
 
+""" + TEST_RULES + "\n\n"
+
+CI_FIX = """You are running unattended in the CI pass of the ai-code-auditor's pack loop. Nobody will answer a question:
+decide, act, and finish.
+
+Your working directory is a git worktree of {repo} on branch {branch}: the branch of {pr_url} (pack {pack_id}). Work
+only here. This is fix session {attempt} of at most {max_fixes} for this PR. The problem: {problem}
+
+- Red CI: read the failure below (`gh run view <run> --log-failed` for more). If it looks unrelated or intermittent,
+  rerun it once (`gh run rerun <run> --failed`) and stop. If it's real, fix it on this branch, commit (TZ=UTC), push.
+- Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), resolve it keeping
+  both sides' intent, commit, push.
+- Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard seed,
+  or --no-verify. If that's the only way, don't push.
+- Don't watch CI: the loop checks it again.
+- End with one line: RESULT: pushed|rerun|cant_fix, then why in one sentence.
+
+Tests: run only the failing test(s) the log names, once after your fix, and the tests of a file you resolved in a
+merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a test with nothing changed.
+
+{detail}
 """
 
 
@@ -111,6 +164,9 @@ class Outcome:
     error: str = ""
     worktree: str = ""
     branch: str = ""
+    session_id: str = ""
+    tools: dict[str, Any] = field(default_factory=dict)
+    breaches: list[str] = field(default_factory=list)
 
     @property
     def hit(self) -> bool:
@@ -131,10 +187,29 @@ class Report:
     outcomes: list[Outcome] = field(default_factory=list)
     stopped: str = ""
     recovered: list[str] = field(default_factory=list)
+    ci: list[CiResult] = field(default_factory=list)
 
     @property
     def spent(self) -> float:
-        return round(sum(o.cost_usd for o in self.outcomes), 4)
+        return round(sum(o.cost_usd for o in self.outcomes) + sum(c.cost_usd for c in self.ci), 4)
+
+
+@dataclass
+class CiResult:
+    """One PR the CI pass looked at, and what it did about it."""
+    url: str
+    pack_id: str
+    repo: str
+    state: str  # green | pending | red | conflict | merged | closed | unknown
+    action: str = "none"  # none | fix | needs_human
+    cost_usd: float = 0.0
+    turns: int = 0
+    duration_s: float = 0.0
+    result_line: str = ""
+    error: str = ""
+    session_id: str = ""
+    tools: dict[str, Any] = field(default_factory=dict)
+    breaches: list[str] = field(default_factory=list)
 
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
@@ -352,6 +427,70 @@ def pr_for(worktree: Path, branch: str) -> str:
         return ""
 
 
+# ── what a session ran: read from its transcript ─────────────────────────────
+
+_TEST_CMD = re.compile(r"\b(pytest|vitest|jest|npm (?:run )?test|pnpm (?:run )?test|yarn test|go test|cargo test)\b")
+_NAMED_TEST = re.compile(r"(\S+\.(?:py|[cm]?[jt]sx?)\b|::|\s-k\s)")
+
+
+def classify(cmd: str) -> str:
+    """What a shell command is, for the test rules: validate, ci_watch, full_suite, test, or other."""
+    if "validate_patch" in cmd:
+        return "validate"
+    if "gh pr checks" in cmd and "--watch" in cmd:
+        return "ci_watch"
+    m = _TEST_CMD.search(cmd)
+    if not m:
+        return "other"
+    tail = re.split(r"[|;&]", cmd[m.end():], maxsplit=1)[0]
+    return "test" if _NAMED_TEST.search(tail) else "full_suite"
+
+
+def transcript_path(session_id: str, home: Path | None = None) -> Path | None:
+    if not session_id:
+        return None
+    hits = list(((home or Path.home()) / ".claude" / "projects").glob(f"*/{session_id}.jsonl"))
+    return hits[0] if hits else None
+
+
+def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
+    """Counts and minutes of each kind of command the session ran, and each breach of :data:`TEST_RULES`."""
+    counts: dict[str, int] = {}
+    minutes: dict[str, float] = {}
+    if path is None or not path.exists():
+        return {}, []
+    started: dict[str, tuple[datetime, str]] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        msg = row.get("message") or {}
+        ts = work._ts(row.get("timestamp"))
+        if ts is None or not isinstance(msg.get("content"), list):
+            continue
+        for c in msg["content"]:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "tool_use" and c.get("name") == "Bash":
+                kind = classify(str((c.get("input") or {}).get("command") or ""))
+                counts[kind] = counts.get(kind, 0) + 1
+                started[str(c.get("id"))] = (ts, kind)
+            elif c.get("type") == "tool_result" and str(c.get("tool_use_id")) in started:
+                t0, kind = started.pop(str(c.get("tool_use_id")))
+                minutes[kind] = round(minutes.get(kind, 0.0) + (ts - t0).total_seconds() / 60, 1)
+    counts.pop("other", None)
+    minutes.pop("other", None)
+    breaches = []
+    if counts.get("full_suite"):
+        breaches.append(f"ran the whole suite {counts['full_suite']}x (validate_patch or CI runs it)")
+    if counts.get("ci_watch"):
+        breaches.append(f"watched CI {counts['ci_watch']}x (the CI pass does)")
+    if counts.get("validate", 0) > MAX_VALIDATES:
+        breaches.append(f"{counts['validate']} validate_patch calls (at most {MAX_VALIDATES})")
+    return {"counts": counts, "minutes": minutes}, breaches
+
+
 def _result_line(text: str) -> str:
     for line in reversed(str(text or "").splitlines()):
         if line.strip().startswith("RESULT:"):
@@ -375,13 +514,15 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             return o
         wt, branch = make_worktree(pick.checkout, pick.id)
         o.worktree, o.branch = str(wt), branch
-        prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=AGENT, base=api.base) + \
-            str(hand.get("prompt") or "")
+        prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=AGENT,
+                                 max_validates=MAX_VALIDATES) + str(hand.get("prompt") or "")
         res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
         o.is_error = bool(res.get("is_error"))
         o.subtype = str(res.get("subtype") or "")
+        o.session_id = str(res.get("session_id") or "")
+        o.tools, o.breaches = session_metrics(transcript_path(o.session_id))
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
             o.error = str(res.get("result") or "")[:500]
@@ -401,6 +542,176 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     return o
 
 
+# ── the CI pass: every PR the loop opened, to green or needs-human ───────────
+
+_RED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
+_RUN_ID = re.compile(r"/actions/runs/(\d+)")
+
+
+def ci_state(view: dict[str, Any]) -> str:
+    """green, pending, red, conflict, merged or closed, from ``gh pr view --json state,mergeable,statusCheckRollup``."""
+    state = str(view.get("state") or "").upper()
+    if state in ("MERGED", "CLOSED"):
+        return state.lower()
+    if str(view.get("mergeable") or "").upper() == "CONFLICTING":
+        return "conflict"
+    checks = view.get("statusCheckRollup") or []
+    verdicts = [str(c.get("conclusion") or c.get("state") or "").upper() for c in checks]
+    if any(v in _RED for v in verdicts):
+        return "red"
+    if any(str(c.get("status") or "COMPLETED").upper() != "COMPLETED" or v in ("", "PENDING", "EXPECTED")
+           for c, v in zip(checks, verdicts, strict=True)):
+        return "pending"
+    return "green"
+
+
+def gh_view(url: str) -> dict[str, Any]:
+    out = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeable,headRefName,statusCheckRollup"],
+                         capture_output=True, text=True, timeout=60, check=True).stdout
+    return json.loads(out or "{}")
+
+
+def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
+    """The failed checks and the end of each failed run's log, as untrusted data (CI output quotes the repo)."""
+    failed = [c for c in view.get("statusCheckRollup") or []
+              if str(c.get("conclusion") or c.get("state") or "").upper() in _RED]
+    lines, runs = [], []
+    for c in failed:
+        url = str(c.get("detailsUrl") or c.get("targetUrl") or "")
+        lines.append(f"- {c.get('name') or c.get('context')}: {url}")
+        if (m := _RUN_ID.search(url)) and m.group(1) not in runs:
+            runs.append(m.group(1))
+    for run_id in runs[:2]:
+        try:
+            log = subprocess.run(["gh", "run", "view", run_id, "--log-failed"], cwd=cwd, capture_output=True,
+                                 text=True, timeout=120, check=False).stdout
+        except (subprocess.SubprocessError, OSError):
+            continue
+        lines += ["", f"run {run_id}, last {tail} lines of the failed steps:", *log.splitlines()[-tail:]]
+    return untrusted.NOTE + "\n\n" + untrusted.block("\n".join(lines) or "(no failed check found)")
+
+
+def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
+    """The PRs the loop follows: ``prs.json``, plus any PR on a run's line that isn't in it yet."""
+    d = out / REPORT_DIR
+    try:
+        prs = json.loads((d / PRS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        prs = {}
+    for f in sorted(d.glob("*.jsonl")):
+        for line in f.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            url = row.get("pr_url")
+            if url and url not in prs:
+                pick = row.get("pick") or {}
+                prs[url] = {"pack_id": pick.get("id"), "repo": pick.get("repo"), "checkout": pick.get("checkout"),
+                            "branch": row.get("branch"), "fixes": 0, "state": "", "needs_human": False}
+    return prs
+
+
+def _save_prs(out: Path, prs: dict[str, dict[str, Any]]) -> None:
+    (out / REPORT_DIR).mkdir(parents=True, exist_ok=True)
+    atomic_write_text(out / REPORT_DIR / PRS_NAME, json.dumps(prs, indent=1, sort_keys=True))
+
+
+def branch_worktree(checkout: str | Path, branch: str) -> Path:
+    """The PR branch's worktree beside *checkout*: the one the pick used, or a new one from ``origin/<branch>``."""
+    checkout = Path(checkout)
+    path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
+    _git(checkout, "fetch", "-q", "origin", branch)
+    if not path.exists():
+        _git(checkout, "worktree", "add", "-q", str(path), "-B", branch, f"origin/{branch}")
+    else:
+        _git(path, "merge", "-q", "--ff-only", f"origin/{branch}")
+    return path
+
+
+def needs_human(url: str, cwd: Path, why: str) -> None:
+    body = (f"**needs-human** (pack loop CI pass): {why}\n\nThe loop stops sending fix sessions to this PR. "
+            "What has to change, or who has to act, is in the failure above and the last session's result.")
+    for cmd in (["gh", "label", "create", "needs-human", "--color", "B60205", "--force"],
+                ["gh", "pr", "edit", url, "--add-label", "needs-human"],
+                ["gh", "pr", "comment", url, "--body", body]):
+        subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60, check=False)
+
+
+def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[[], float],
+            wait_s: int = 0, model: str = MODEL, view: Callable[[str], dict[str, Any]] = gh_view,
+            fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
+            max_fixes: int = MAX_CI_FIXES) -> list[CiResult]:
+    """Look at every open PR the loop follows; send one fix session to each red or conflicting one."""
+    out = Path(output_dir)
+    prs = _load_prs(out)
+    live = {u: p for u, p in prs.items() if p.get("state") not in ("merged", "closed") and not p.get("needs_human")}
+    states: dict[str, tuple[str, dict[str, Any]]] = {}
+    deadline = time.monotonic() + wait_s
+    while True:
+        for url in live:
+            if url in states and states[url][0] != "pending":
+                continue
+            try:
+                v = view(url)
+                states[url] = (ci_state(v), v)
+            except (subprocess.SubprocessError, OSError, ValueError) as exc:
+                states[url] = ("unknown", {"error": str(exc)[:200]})
+        if time.monotonic() >= deadline or not any(st == "pending" for st, _ in states.values()):
+            break
+        sleep(60)
+    results = []
+    for url, (state, v) in states.items():
+        p = live[url]
+        p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
+        r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
+        if state in ("red", "conflict"):
+            if int(p.get("fixes") or 0) >= max_fixes:
+                r.action = "needs_human"
+                needs_human(url, Path(str(p.get("checkout"))), f"still {state} after {p.get('fixes')} fix sessions")
+                p["needs_human"] = True
+            elif budget_left() < per_pack_usd:
+                r.error = "budget: no fix session"
+            else:
+                p["fixes"] = int(p.get("fixes") or 0) + 1
+                r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=per_pack_usd, model=model,
+                                      max_fixes=max_fixes)
+                if r.result_line.startswith("RESULT: cant_fix"):
+                    needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
+                    p["needs_human"] = True
+                    r.action = "needs_human"
+        results.append(r)
+        _save_prs(out, {**prs, **live})
+    _save_prs(out, {**prs, **live})
+    return results
+
+
+def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
+           max_fixes: int) -> CiResult:
+    """One session on the PR's branch to clear its red CI or conflict."""
+    r.action = "fix"
+    t0 = time.monotonic()
+    try:
+        branch = str(p.get("branch") or v.get("headRefName") or "")
+        wt = branch_worktree(str(p.get("checkout")), branch)
+        problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
+        detail = "" if r.state == "conflict" else failure_detail(v, wt)
+        prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
+                               max_fixes=max_fixes, problem=problem, detail=detail)
+        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model)
+        r.cost_usd = float(res.get("total_cost_usd") or 0)
+        r.turns = int(res.get("num_turns") or 0)
+        r.result_line = _result_line(res.get("result") or "")
+        r.session_id = str(res.get("session_id") or "")
+        r.tools, r.breaches = session_metrics(transcript_path(r.session_id))
+        if res.get("is_error"):
+            r.error = str(res.get("result") or "")[:500]
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        r.error = f"{type(exc).__name__}: {exc}"[:500]
+    r.duration_s = round(time.monotonic() - t0, 1)
+    return r
+
+
 # ── the loop ─────────────────────────────────────────────────────────────────
 
 def _append(output_dir: Path, o: Outcome) -> None:
@@ -413,7 +724,8 @@ def _append(output_dir: Path, o: Outcome) -> None:
 def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd: float, per_pack_usd: float,
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str = MODEL,
-        max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None, worker: Callable[..., Outcome] = work_one) -> Report:
+        max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
+        ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one) -> Report:
     out = Path(output_dir)
     rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -432,8 +744,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
             rep.stopped = "another pack loop is running"
             return rep
         rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
+
+        def left() -> float:
+            return budget_usd - rep.spent
+
+        # last run's PRs first: a red PR is closer to done than a new pack
+        rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model)
         misses = 0
-        for pick in rep.picks:
+        for pick in ([] if ci_only else rep.picks):
             if len(rep.outcomes) >= limit:
                 rep.stopped = f"limit of {limit} packs"
                 break
@@ -453,7 +771,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
                 rep.stopped = f"{misses} sessions in a row ended without a decision"
                 break
         else:
-            rep.stopped = rep.stopped or "no packs left to try"
+            rep.stopped = rep.stopped or ("CI pass only" if ci_only else "no packs left to try")
+        if any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
+            rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s)
     atomic_write_text(out / REPORT_DIR / "LATEST.json",
                       json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str))
     return rep
@@ -466,7 +786,15 @@ def render(rep: Report, *, show: int = 15) -> str:
         for o in rep.outcomes:
             lines.append(f"  {o.pick.severity:8} {o.pick.id}: ${o.cost_usd:.2f} · {o.turns} turns · "
                          f"{o.duration_s / 60:.0f} min · {o.status_after or '?'} {o.pr_url} {o.error[:80]}")
-    else:
+            lines += [f"      breach: {b}" for b in o.breaches]
+    if rep.ci:
+        lines.append("CI pass: " + ", ".join(f"{s} {sum(c.state == s for c in rep.ci)}"
+                                             for s in dict.fromkeys(c.state for c in rep.ci)))
+        for c in rep.ci:
+            if c.action != "none" or c.error:
+                lines.append(f"  {c.state:8} {c.url}: {c.action} ${c.cost_usd:.2f} {c.result_line[:80]} {c.error[:80]}")
+                lines += [f"      breach: {b}" for b in c.breaches]
+    if not rep.outcomes:
         for p in rep.picks[:show]:
             lines.append(f"  {p.severity:8} {p.repo:18} {p.id}{' (stale claim)' if p.stale_claim else ''} — {p.title[:70]}")
         if len(rep.picks) > show:

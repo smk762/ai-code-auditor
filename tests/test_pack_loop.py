@@ -95,6 +95,7 @@ def _run(tmp_path, n: int, **kw):
     orig = pl.checkouts
     pl.checkouts = lambda: _checkout(tmp_path)
     try:
+        kw.setdefault("ci", lambda *_a, **_k: [])
         return pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", **kw)
     finally:
         pl.checkouts = orig
@@ -176,3 +177,146 @@ def test_no_index_is_an_error_not_an_empty_queue(tmp_path):
     with pytest.raises(FileNotFoundError, match="no pack index"):
         pack_loop.run(tmp_path / "nowhere", api=pack_loop.Api("http://x", "t"), binary="claude", limit=1,
                       budget_usd=1, per_pack_usd=1, dry_run=True)
+
+
+# ── the test rules and what a session ran ────────────────────────────────────
+
+def test_classify_commands():
+    c = pack_loop.classify
+    assert c("PYTHONPATH=. timeout 550 .venv/bin/python -m pytest tests/ -q --tb=no") == "full_suite"
+    assert c("python -m pytest -q") == "full_suite"
+    assert c("npm test") == "full_suite"
+    assert c("python -m pytest tests/test_x.py -q") == "test"
+    assert c("pytest tests/test_x.py::test_y") == "test"
+    assert c("pytest -k crlf -q") == "test"
+    assert c("npx vitest run src/a.test.ts") == "test"
+    assert c("pytest tests/test_x.py | tail -3; pytest tests/ -q") == "test"  # first command only
+    assert c("curl -s -X POST $B/audit/validate_patch -d @p.json") == "validate"
+    assert c("timeout 1200 gh pr checks 375 --watch") == "ci_watch"
+    assert c("git status") == "other"
+
+
+def _transcript(path: Path, cmds: list[tuple[str, int]]) -> Path:
+    t = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    rows = []
+    for i, (cmd, minutes) in enumerate(cmds):
+        rows.append({"timestamp": t.isoformat(), "message": {"content": [
+            {"type": "tool_use", "id": f"c{i}", "name": "Bash", "input": {"command": cmd}}]}})
+        t += timedelta(minutes=minutes)
+        rows.append({"timestamp": t.isoformat(), "message": {"content": [
+            {"type": "tool_result", "tool_use_id": f"c{i}", "content": "ok"}]}})
+    path.write_text("\n".join(json.dumps(r) for r in rows))
+    return path
+
+
+def test_session_metrics_counts_and_breaches(tmp_path):
+    p = _transcript(tmp_path / "s.jsonl", [("pytest tests/test_a.py::t", 1), ("pytest tests/ -q", 9),
+                                          ("curl $B/audit/validate_patch", 5), ("gh pr checks 1 --watch", 4)])
+    tools, breaches = pack_loop.session_metrics(p)
+    assert tools["counts"] == {"test": 1, "full_suite": 1, "validate": 1, "ci_watch": 1}
+    assert tools["minutes"]["full_suite"] == 9.0
+    assert len(breaches) == 2 and "whole suite" in breaches[0] and "watched CI" in breaches[1]
+
+
+def test_a_session_by_the_rules_has_no_breach(tmp_path):
+    p = _transcript(tmp_path / "s.jsonl", [("pytest tests/test_a.py::t", 1), ("pytest tests/test_a.py::t", 1),
+                                          ("pytest tests/test_a.py", 1), ("curl $B/audit/validate_patch", 5)])
+    assert pack_loop.session_metrics(p)[1] == []
+
+
+def test_prompts_format():
+    pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3)
+    assert "Never run the whole suite" in pre and "Don't watch CI" in pre and "/tmp/vp-p.json" in pre
+    fix = pack_loop.CI_FIX.format(repo="r", branch="b", pr_url="u", pack_id="p", attempt=1, max_fixes=3,
+                                  problem="x", detail="{not a field}")
+    assert "fix session 1 of at most 3" in fix
+
+
+# ── the CI pass ──────────────────────────────────────────────────────────────
+
+def _check(conclusion=None, status="COMPLETED", url="https://github.com/o/r/actions/runs/7/job/1"):
+    return {"__typename": "CheckRun", "name": "pytest", "status": status, "conclusion": conclusion, "detailsUrl": url}
+
+
+def test_ci_state():
+    s = pack_loop.ci_state
+    assert s({"state": "OPEN", "statusCheckRollup": [_check("SUCCESS"), _check("SKIPPED")]}) == "green"
+    assert s({"state": "OPEN", "statusCheckRollup": [_check("SUCCESS"), _check(None, "IN_PROGRESS")]}) == "pending"
+    assert s({"state": "OPEN", "statusCheckRollup": [_check("FAILURE"), _check(None, "IN_PROGRESS")]}) == "red"
+    assert s({"state": "OPEN", "mergeable": "CONFLICTING", "statusCheckRollup": []}) == "conflict"
+    assert s({"state": "OPEN", "statusCheckRollup": [{"context": "gg", "state": "ERROR"}]}) == "red"
+    assert s({"state": "MERGED"}) == "merged"
+
+
+def _follow(out: Path, urls: dict[str, dict]) -> None:
+    (out / "pack_loop").mkdir(parents=True, exist_ok=True)
+    (out / "pack_loop" / "prs.json").write_text(json.dumps(
+        {u: {"pack_id": f"p-{u[-1]}", "repo": "r", "checkout": "/x/r", "branch": f"fix/pack-loop-{u[-1]}", "fixes": 0,
+             "state": "", "needs_human": False, **extra} for u, extra in urls.items()}))
+
+
+def test_ci_pass_fixes_red_waits_for_pending_and_leaves_green(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}, "u/2": {}, "u/3": {}, "u/4": {"state": "merged"}})
+    polls = {"u/1": 0}
+
+    def view(url):
+        if url == "u/1":  # pending on the first poll, red on the second
+            polls["u/1"] += 1
+            return {"state": "OPEN", "statusCheckRollup": [_check(None, "IN_PROGRESS") if polls["u/1"] == 1 else _check("FAILURE")]}
+        if url == "u/2":
+            return {"state": "OPEN", "statusCheckRollup": [_check("SUCCESS")]}
+        if url == "u/3":
+            return {"state": "OPEN", "mergeable": "CONFLICTING"}
+        raise AssertionError(f"looked at a merged PR: {url}")
+
+    fixed = []
+
+    def fixer(r, p, v, **_kw):
+        fixed.append((r.url, r.state, p["fixes"]))
+        r.action, r.cost_usd, r.result_line = "fix", 0.5, "RESULT: pushed"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=1, budget_left=lambda: 10, wait_s=300, view=view,
+                            fixer=fixer, sleep=lambda _s: None)
+    assert sorted(fixed) == [("u/1", "red", 1), ("u/3", "conflict", 1)]
+    assert {r.url: r.state for r in res} == {"u/1": "red", "u/2": "green", "u/3": "conflict"}
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert saved["u/1"]["fixes"] == 1 and saved["u/2"]["state"] == "green" and saved["u/4"]["state"] == "merged"
+
+
+def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"fixes": 3}, "u/2": {}})
+    labelled = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append((url, why)))
+
+    def fixer(r, p, v, **_kw):
+        r.result_line = "RESULT: cant_fix the runner lacks a GPU"
+        return r
+
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10, view=lambda _u: red, fixer=fixer)
+    assert [u for u, _ in labelled] == ["u/1", "u/2"] and "after 3 fix sessions" in labelled[0][1]
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert saved["u/1"]["needs_human"] and saved["u/2"]["needs_human"]
+    # a PR handed to a person isn't looked at again
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10,
+                      view=lambda _u: (_ for _ in ()).throw(AssertionError("looked again")), fixer=fixer)
+
+
+def test_ci_pass_respects_the_budget(tmp_path):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda: 1, view=lambda _u: red,
+                            fixer=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("spent past the cap")))
+    assert res[0].error.startswith("budget")
+
+
+def test_prs_from_run_lines_are_followed(tmp_path):
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "2026-12-05.jsonl").write_text(json.dumps(
+        {"pick": {"id": "p1", "repo": "r", "checkout": "/x/r"}, "branch": "fix/pack-loop-p1", "pr_url": "u/9"}) + "\n")
+    assert pack_loop._load_prs(out)["u/9"]["pack_id"] == "p1"
