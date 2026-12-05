@@ -456,6 +456,24 @@ def test_bundle_truncates_lowest_priority_first_and_keeps_ecosystem(tmp_path: Pa
     assert tiny["truncated"] is True
 
 
+def test_bundle_rejects_repo_names_that_are_not_plain_slugs(tmp_path: Path, monkeypatch):
+    """A repo name becomes a pack id and a query value: separators, ``..`` and query syntax are refused."""
+    from auditor.agent_pack import build_pack_bundle
+
+    _seed_world(tmp_path)
+    rebuild_index(tmp_path)
+    for bad in ("../../x", "a/b", "..", "a&status=resolved", "a b", ""):
+        with pytest.raises(ValueError):
+            build_pack_bundle(tmp_path, repo=bad)
+    ok = build_pack_bundle(tmp_path, repo=" argus-cortex ")
+    assert ok["discovery"]["bundle"].endswith("repo=argus-cortex")
+
+    client = _client(tmp_path, monkeypatch)
+    r = client.get("/audit/packs/bundle", params={"repo": "a&status=resolved"})
+    assert r.status_code == 400
+    assert client.get("/audit/packs/bundle", params={"repo": "argus-cortex"}).status_code == 200
+
+
 def _client(tmp_path: Path, monkeypatch) -> TestClient:
     class _Cfg:
         output_dir = str(tmp_path)

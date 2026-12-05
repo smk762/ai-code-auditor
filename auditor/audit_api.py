@@ -3275,8 +3275,8 @@ def get_agent_pack_bundle(
     out = _output_dir()
     if not index_path(out).exists():
         rebuild_index(out, public_base_url=public_base_url())
-    return JSONResponse(
-        build_pack_bundle(
+    try:
+        bundle = build_pack_bundle(
             out,
             repo=repo,
             token_budget=token_budget,
@@ -3285,7 +3285,9 @@ def get_agent_pack_bundle(
             status=status,
             public_base_url=public_base_url(),
         )
-    )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(bundle)
 
 
 class _PackStatusRequest(BaseModel):

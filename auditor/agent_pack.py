@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import yaml
 
@@ -1228,6 +1229,10 @@ def consolidation_first(ranked: list[tuple[float, dict[str, Any]]]) -> list[tupl
     return out
 
 
+# A repo name in a bundle request: it becomes a pack id and a query value, so nothing else gets through.
+_REPO_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def build_pack_bundle(
     output_dir: str | Path,
     *,
@@ -1244,8 +1249,12 @@ def build_pack_bundle(
     top-ranked specialist packs, with ``briefs_markdown`` capped at roughly
     ``token_budget`` tokens (``CHARS_PER_TOKEN`` chars each). Lowest-ranked specialists
     are dropped first; the ecosystem world pack is never dropped (only truncated).
+
+    Raises ``ValueError`` when *repo* is not a plain repo name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
     """
     repo = repo.strip()
+    if not _REPO_NAME.fullmatch(repo) or ".." in repo:
+        raise ValueError(f"invalid repo name {repo!r}: use letters, digits, '.', '_' or '-'")
     char_budget = max(400, int(token_budget) * CHARS_PER_TOKEN)
     index_entries = list_packs(output_dir, status=status, layer="specialist", limit=10_000)
     ranked = sorted(
@@ -1323,7 +1332,7 @@ def build_pack_bundle(
 
     base = public_base_url.rstrip("/")
     discovery = {k: f"{base}{v}" if base else v for k, v in PACK_DISCOVERY.items()}
-    discovery["bundle"] = discovery["bundle"].replace("{repo}", repo)
+    discovery["bundle"] = discovery["bundle"].replace("{repo}", quote(repo, safe=""))
     briefs_markdown = "\n\n".join(sections)
     return {
         "repo": repo,
