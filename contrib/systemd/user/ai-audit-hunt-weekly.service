@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Code Auditor — weekly Opus bughunt pass (conductor/weekly_hunt.py)
+Documentation=file://%h/ai-code-auditor/CLAUDE.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# The bughunt tool loop on Opus over the repos that changed most this week, in the hunter_weekly
+# ledger lane (its cap stops it). Mirrors are only read; findings become packs.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit hunt-weekly
+TimeoutStartSec=3h
+
+[Install]
+WantedBy=default.target

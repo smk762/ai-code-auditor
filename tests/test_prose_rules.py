@@ -133,6 +133,18 @@ def test_unenforced_and_judgment_are_what_the_text_says_and_a_partial_check_keep
     assert r["Don't blur local and cloud backends, this is judgment."]["status"] == pr.JUDGMENT
 
 
+def test_a_partial_row_keeps_its_gap_bold_or_plain() -> None:
+    """Table cells lose their bold before matching, so "**Partial**:" and "Partial:" both mark a gap (argus-mint#98)."""
+    doc = ("| Never | Enforced by |\n|---|---|\n"
+           "| A pin that drifts | **Partial**: `test_sync::test_unique_commit_is_kept` covers local pins only |\n"
+           "| A spoiler that leaks | Partial: `test_sync::test_unique_commit_is_kept`, the rest by review |\n"
+           "| A partial download kept | `test_sync::test_unique_commit_is_kept` |\n")
+    r = _by_text(_assess({"CLAUDE.md": doc, **TESTS}))
+    for row in ("A pin that drifts", "A spoiler that leaks"):
+        assert r[row]["status"] == pr.ENFORCED and r[row]["gap"].startswith("Partial"), r[row]
+    assert not r["A partial download kept"].get("gap")
+
+
 def test_a_check_named_for_the_rule_is_matched_and_a_rule_with_nothing_is_no_check() -> None:
     r = _by_text(_assess({"CLAUDE.md": CLAUDE, **TESTS}))
     timers = r["The scheduler must never overlap a busy window, and nothing else."]
@@ -462,16 +474,33 @@ class _Checkout(pr.Tree):
         return (self.root / path).read_text(encoding="utf-8", errors="replace")
 
 
-def test_every_must_never_row_here_cites_checks_that_exist() -> None:
+CLAUDE_MD_BUDGET = 8_000  # bytes; every session pays for CLAUDE.md, so what a check can catch lives in INVARIANTS.md
+
+
+def _judged(doc: str) -> list[dict[str, Any]]:
     root = Path(__file__).resolve().parents[1]
     tree = _Checkout(root)
-    rep = pr.assess("ai-code-auditor", tree, Ctx("ai-code-auditor", Mirrors({}, {}, {}), None))
-    rows = [r for r in rep["rules"] if r["kind"] == "table" and r["doc"] == "CLAUDE.md"]
+    idx = pr.build_index(tree, Ctx("ai-code-auditor", Mirrors({}, {}, {}), None))
+    return [pr.judge(r, idx).as_dict() for r in pr.extract(doc, tree.text(doc))]
+
+
+def test_every_invariant_cites_checks_that_exist() -> None:
+    rows = [r for r in _judged("INVARIANTS.md") if r["kind"] == "table"]
     assert len(rows) > 50
     stale = [(r["line"], r["missing"]) for r in rows if r["missing"]]
-    assert not stale, f"CLAUDE.md cites checks that don't exist: {stale}"
-    unenforced = [r["line"] for r in rows if r["status"] not in (pr.ENFORCED, pr.UNENFORCED)]
-    assert not unenforced, f"CLAUDE.md rows that name no check and aren't marked UNENFORCED: {unenforced}"
+    assert not stale, f"INVARIANTS.md cites checks that don't exist: {stale}"
+    unchecked = [r["line"] for r in rows if r["status"] != pr.ENFORCED]
+    assert not unchecked, f"INVARIANTS.md rows that name no check (a gap belongs in CLAUDE.md's Known gaps): {unchecked}"
+
+
+def test_claude_md_holds_only_what_no_check_catches() -> None:
+    """CLAUDE.md is in every agent's context: it keeps the known gaps and judgment calls, under a byte budget."""
+    size = len((Path(__file__).resolve().parents[1] / "CLAUDE.md").read_bytes())
+    assert size <= CLAUDE_MD_BUDGET, f"CLAUDE.md is {size} bytes (budget {CLAUDE_MD_BUDGET}): move what a check " \
+                                     "enforces to INVARIANTS.md and what restates code to its module docstring"
+    enforced = [(r["line"], r["text"][:60]) for r in _judged("CLAUDE.md") if r["kind"] == "table"
+                and r["status"] == pr.ENFORCED and not r.get("gap")]
+    assert not enforced, f"CLAUDE.md rows a check already enforces (move them to INVARIANTS.md): {enforced}"
 
 
 def test_brace_paths_workflow_commands_and_basenames_in_another_repo() -> None:

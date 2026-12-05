@@ -7,7 +7,8 @@ broker placed the work on another node, then the same path on that node. iris de
 placement and what to evict; nothing here polls GPUs or other services.
 
 Only :class:`auditor.llm_client.LLMClient` takes leases, and only when its provider is
-local Ollama: a cloud provider never leases. The nightly repo pass holds one lease per
+local Ollama: a cloud provider never leases. The finding embedder
+(:mod:`auditor.finding_embeddings`) holds one ``KIND_EMBED`` lease per backfill or query. The nightly repo pass holds one lease per
 repo (``KIND_REPO``, taken at the repo's first model call, so an all-cached repo never
 waits); any other Ollama call outside such a scope takes its own (``KIND_CALL``).
 
@@ -33,7 +34,8 @@ defaults to ``none`` here, not cortex's ``lease``.
   ``ARGUS_GPU_HOME_NODE`` keeps the configured endpoint.
 * **Footprint** comes from ``config/gpu_lease.yaml``: ``vram_mb`` is the whole footprint,
   ``model_mb`` the weights, which iris doesn't ask for again while the model is loaded.
-  ``gpu-tenant.yaml``'s kinds carry the same figures.
+  ``gpu-tenant.yaml``'s kinds carry the same figures. ``qwen2.5-coder:32b`` (about 22 GB) fits
+  neither of the suite's 8 GB Ollama nodes.
 
 Mirrors agent-composer's ``rag-chat/app/gpu_lease.py``, synchronous.
 """
@@ -64,6 +66,7 @@ TENANT = "ai-code-auditor"
 PRIORITY = "batch"  # the nightly run lands in iris's nightly-audit schedule window
 KIND_REPO = "repo-audit"  # one lease per repo in the nightly pass
 KIND_CALL = "review"  # one model call outside a repo scope (diff audits, equivalence, wiki ask)
+KIND_EMBED = "embed"  # one finding-embeddings session (auditor/finding_embeddings.py, #335)
 
 
 class GpuLeaseUnavailable(Exception):

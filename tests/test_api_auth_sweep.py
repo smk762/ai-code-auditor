@@ -1,4 +1,4 @@
-"""Every route that changes state or starts work requires the API token (CLAUDE.md "Must never happen").
+"""Every route that changes state or starts work requires the API token (INVARIANTS.md).
 
 Sweeps the app's routes, so a new endpoint without ``_require_mutating_auth`` fails here instead of
 relying on someone writing a per-endpoint test."""

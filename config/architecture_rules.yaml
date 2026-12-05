@@ -243,6 +243,19 @@ call_graph_rules:
       service: argus-curator
     - env_fragment: LENS
       service: argus-lens
+    # argus-iris: the broker URL every lessee is given (ARGUS_GPU_BROKER_URL) and the names its own
+    # tools and Realms use (IRIS_URL, IRIS_BROKER_URL). IRIS_AGENT_URL is iris's node agent, inside
+    # argus-iris, so it is left unmapped.
+    - env_fragment: GPU_BROKER
+      service: argus-iris
+    - env_fragment: IRIS_URL
+      service: argus-iris
+    - env_fragment: IRIS_BROKER_URL
+      service: argus-iris
+    # argus-atlas's API as its callers name it. Narrower than ATLAS: atlas's own ATLAS_OVERPASS_URL,
+    # ATLAS_DEM_DIR and the like are not calls to atlas.
+    - env_fragment: ATLAS_URL
+      service: argus-atlas
 
 domain_ownership:
   - domain: taxonomy_and_wire_schema

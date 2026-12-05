@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent install of night-conductor, Docker ecosystem, merge-poll, batch-review, weekly wiki-refresh and weekly
-# history-replay user timers.
+# history-replay and weekly Opus bughunt user timers.
 #
 #   bash scripts/install_overnight_timers.sh                                  # the default profile's timers
 #   bash scripts/install_overnight_timers.sh --profile NAME [--at HH:MM] [--no-enable]
@@ -75,11 +75,14 @@ cp -f "$ROOT/contrib/systemd/user/ai-audit-wiki-refresh.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-wiki-refresh.timer" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-replay.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-replay.timer" "$UNIT_DIR/"
+cp -f "$ROOT/contrib/systemd/user/ai-audit-hunt-weekly.service" "$UNIT_DIR/"
+cp -f "$ROOT/contrib/systemd/user/ai-audit-hunt-weekly.timer" "$UNIT_DIR/"
 
 # Units ship with %h/ai-code-auditor in WorkingDirectory, EnvironmentFile and
 # ExecStart. Rewrite every occurrence if this clone lives elsewhere under $HOME.
 rewrite_home ai-audit-rest.service ai-audit-docker-ecosystem.service ai-audit-merge-poll.service \
-  ai-audit-batch-review.service ai-audit-wiki-refresh.service ai-audit-replay.service
+  ai-audit-batch-review.service ai-audit-wiki-refresh.service ai-audit-replay.service \
+  ai-audit-hunt-weekly.service
 
 systemctl --user daemon-reload
 systemctl --user enable --now \
@@ -88,7 +91,8 @@ systemctl --user enable --now \
   ai-audit-merge-poll.timer \
   ai-audit-batch-review.timer \
   ai-audit-wiki-refresh.timer \
-  ai-audit-replay.timer
+  ai-audit-replay.timer \
+  ai-audit-hunt-weekly.timer
 loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 
 echo "Installed overnight + hourly merge-poll timers:"
@@ -99,4 +103,5 @@ systemctl --user is-enabled \
   ai-audit-merge-poll.timer \
   ai-audit-batch-review.timer \
   ai-audit-wiki-refresh.timer \
-  ai-audit-replay.timer
+  ai-audit-replay.timer \
+  ai-audit-hunt-weekly.timer

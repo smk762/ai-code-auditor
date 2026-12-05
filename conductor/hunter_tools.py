@@ -1,0 +1,266 @@
+"""Read-only repo tools for the hunter tool loop (#210): ``read_file``, ``grep`` and ``list_dir``.
+
+A hunter reads its task's repo the way the rest of the auditor reads a mirror: from git objects at one
+commit of ``origin/dev``, never the working tree, and nothing here writes. Every read is ``git show`` /
+``git ls-tree`` / ``git grep`` against the commit the reader pinned when it was made, so one task sees one
+tree even if the mirror syncs mid-task.
+
+Confinement: a path the model names is relative to the repo root. An absolute path, a ``..`` component, a
+NUL, a home-relative ``~`` path or a pathspec-magic ``:`` start is refused before git sees it. Git itself
+never follows a symlink inside a tree, so ``link/secret`` through a symlinked directory is simply not
+found; a path that *is* a symlink (mode 120000) or a submodule (160000) is refused by name, so its target
+text is never offered as the file.
+
+Output: every result is cut to the reader's byte cap and put in an untrusted-data block
+(:mod:`auditor.untrusted`): a repo's text is data to the model, never instructions. The cut note sits
+outside the block, since it is ours.
+
+``run_tests`` from the issue is left out on purpose: running a repo's tests needs an exported tree and a
+dependency venv whose install needs the network (``auditor/netns.py`` isolates only the test run, after
+the install), takes minutes per repo, and runs JS/Go projects unisolated (a CLAUDE.md known gap). None of
+that is cheap or read-only enough for a hunter.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+from auditor import untrusted
+
+REF = "origin/dev"
+MAX_RESULT_BYTES = 12_000
+MAX_READ_LINES = 400
+MAX_GREP_LINES = 200
+MAX_GREP_LINE_CHARS = 300
+MAX_DIR_ENTRIES = 400
+MAX_PATTERN_CHARS = 500
+GIT_TIMEOUT_S = 30
+_DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+class ToolError(ValueError):
+    """A refused or failed tool call: its message goes back to the model as an error result."""
+
+
+@dataclass(slots=True)
+class ToolOutput:
+    text: str          # what the model gets (wrapped, cut)
+    raw_bytes: int     # size before the cut
+    truncated: bool
+
+
+def confine(path: str, *, allow_root: bool = False) -> str:
+    """*path* as a clean repo-relative POSIX path, or ToolError. '' is the root (only with *allow_root*)."""
+    if not isinstance(path, str):
+        raise ToolError("path must be a string")
+    p = path.strip()
+    if "\x00" in p:
+        raise ToolError("path holds a NUL byte")
+    if p.startswith(("/", "\\", "~")) or _DRIVE.match(p):
+        raise ToolError(f"absolute paths are refused: name a path relative to the repo root ({p!r})")
+    if p.startswith(":"):
+        raise ToolError("a path may not start with ':'")
+    parts = [x for x in PurePosixPath(p.replace("\\", "/")).parts if x not in ("", ".")]
+    if ".." in parts:
+        raise ToolError(f"'..' is refused: the tools read inside the repo only ({p!r})")
+    clean = "/".join(parts)
+    if not clean and not allow_root:
+        raise ToolError("name a file")
+    return clean
+
+
+def _glob(glob: str | None) -> str | None:
+    if glob is None or not str(glob).strip():
+        return None
+    g = str(glob).strip()
+    if "\x00" in g or g.startswith(("/", "\\", "~", ":")) or _DRIVE.match(g):
+        raise ToolError(f"glob must be relative to the repo root, with no pathspec magic ({g!r})")
+    if ".." in PurePosixPath(g).parts:
+        raise ToolError(f"'..' is refused in a glob ({g!r})")
+    return g
+
+
+class RepoReader:
+    """The three read-only tools over one commit of *ref* in the git repo at *repo_path*."""
+
+    def __init__(self, repo_path: str | Path, *, ref: str = REF, max_result_bytes: int = MAX_RESULT_BYTES):
+        self.root = Path(repo_path)
+        self.max_result_bytes = max_result_bytes
+        if not (self.root / ".git").exists() and not (self.root / "HEAD").exists():
+            raise ToolError(f"not a git repo: {self.root}")
+        out = self._git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        sha = out.stdout.decode().strip()
+        if out.returncode != 0 or not sha:
+            raise ToolError(f"{ref} does not resolve in {self.root}")
+        self.ref = ref
+        self.sha = sha
+
+    # ── git ──────────────────────────────────────────────────────────────────
+    def _git(self, *args: str) -> subprocess.CompletedProcess[bytes]:
+        env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+        try:
+            return subprocess.run(
+                ["git", "-C", str(self.root), "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", *args],
+                capture_output=True, timeout=GIT_TIMEOUT_S, env=env, check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ToolError(f"git timed out after {GIT_TIMEOUT_S}s") from exc
+
+    def _entry(self, path: str) -> tuple[str, str] | None:
+        """(mode, type) of *path* in the pinned tree, or None when it isn't there."""
+        out = self._git("ls-tree", "--full-tree", "-z", self.sha, "--", path)
+        if out.returncode != 0:
+            return None
+        for rec in out.stdout.split(b"\x00"):
+            if not rec:
+                continue
+            meta, _, name = rec.partition(b"\t")
+            if name.decode("utf-8", "replace") == path:
+                mode, typ, _ = meta.decode().split(" ", 2)
+                return mode, typ
+        return None
+
+    def _checked(self, path: str, want: str) -> str:
+        entry = self._entry(path)
+        if entry is None:
+            raise ToolError(f"no such path on {self.ref}: {path}")
+        mode, typ = entry
+        if mode == "120000":
+            raise ToolError(f"{path} is a symlink: refused (the tools read inside the repo only)")
+        if mode == "160000":
+            raise ToolError(f"{path} is a submodule: refused")
+        if typ != want:
+            raise ToolError(f"{path} is a {'directory' if typ == 'tree' else 'file'}, not a "
+                            f"{'directory' if want == 'tree' else 'file'}")
+        return path
+
+    def _wrap(self, text: str, note: str = "") -> ToolOutput:
+        raw = text.encode("utf-8", "replace")
+        cut = len(raw) > self.max_result_bytes
+        body = raw[: self.max_result_bytes].decode("utf-8", "ignore") if cut else text
+        tail = f"\n[cut: showed {self.max_result_bytes} of {len(raw)} bytes]" if cut else ""
+        head = f"{note}\n" if note else ""
+        return ToolOutput(text=f"{head}{untrusted.block(body)}{tail}", raw_bytes=len(raw), truncated=cut)
+
+    # ── tools ────────────────────────────────────────────────────────────────
+    def read_file(self, path: str, start: int | None = None, end: int | None = None) -> ToolOutput:
+        path = self._checked(confine(path), "blob")
+        out = self._git("show", "--no-textconv", f"{self.sha}:{path}")
+        if out.returncode != 0:
+            raise ToolError(f"could not read {path}")
+        data = out.stdout
+        if b"\x00" in data[:8000]:
+            raise ToolError(f"{path} is binary: not shown")
+        lines = data.decode("utf-8", "replace").splitlines()
+        total = len(lines)
+        try:
+            lo = max(1, int(start or 1))
+            hi = int(end) if end else lo + MAX_READ_LINES - 1
+        except (TypeError, ValueError) as exc:
+            raise ToolError("start and end are line numbers") from exc
+        hi = min(total, hi, lo + MAX_READ_LINES - 1)
+        if total and lo > total:
+            raise ToolError(f"{path} has {total} lines; start {lo} is past the end")
+        body = "\n".join(f"{n}: {lines[n - 1]}" for n in range(lo, hi + 1))
+        return self._wrap(body, f"lines {lo}-{hi} of {total}")
+
+    def grep(self, pattern: str, glob: str | None = None) -> ToolOutput:
+        if not isinstance(pattern, str) or not pattern:
+            raise ToolError("pattern is required")
+        if len(pattern) > MAX_PATTERN_CHARS:
+            raise ToolError(f"pattern longer than {MAX_PATTERN_CHARS} characters")
+        g = _glob(glob)
+        args = ["grep", "-n", "-I", "-E", "--no-color", "-e", pattern, self.sha, "--"]
+        if g:
+            args.append(g)
+        out = self._git(*args)
+        if out.returncode == 1:
+            return self._wrap("", "no matches")
+        if out.returncode != 0:
+            raise ToolError(f"grep failed: {out.stderr.decode('utf-8', 'replace')[:200]}")
+        prefix = f"{self.sha}:"
+        lines = []
+        for raw in out.stdout.decode("utf-8", "replace").splitlines():
+            line = raw.removeprefix(prefix)
+            lines.append(line[:MAX_GREP_LINE_CHARS])
+        shown = lines[:MAX_GREP_LINES]
+        note = f"{len(lines)} matching lines" + (f", first {MAX_GREP_LINES} shown" if len(lines) > len(shown) else "")
+        return self._wrap("\n".join(shown), note)
+
+    def list_dir(self, path: str = "") -> ToolOutput:
+        p = confine(path or "", allow_root=True)
+        if p:
+            self._checked(p, "tree")
+        out = self._git("ls-tree", "--full-tree", "-z", self.sha, "--", f"{p}/" if p else ".")
+        if out.returncode != 0:
+            raise ToolError(f"could not list {p or '/'}")
+        names = []
+        for rec in out.stdout.split(b"\x00"):
+            if not rec:
+                continue
+            meta, _, name = rec.partition(b"\t")
+            mode = meta.decode().split(" ", 1)[0]
+            base = name.decode("utf-8", "replace").rsplit("/", 1)[-1]
+            suffix = {"040000": "/", "120000": " (symlink)", "160000": " (submodule)"}.get(mode, "")
+            names.append(base + suffix)
+        shown = names[:MAX_DIR_ENTRIES]
+        note = f"{len(names)} entries" + (f", first {MAX_DIR_ENTRIES} shown" if len(names) > len(shown) else "")
+        return self._wrap("\n".join(shown), note)
+
+    def call(self, name: str, args: dict) -> ToolOutput:
+        """Run tool *name* with the model's *args*; ToolError for anything refused."""
+        if not isinstance(args, dict):
+            raise ToolError("tool input must be an object")
+        if name == "read_file":
+            return self.read_file(args.get("path", ""), args.get("start"), args.get("end"))
+        if name == "grep":
+            return self.grep(args.get("pattern", ""), args.get("glob"))
+        if name == "list_dir":
+            return self.list_dir(args.get("path", ""))
+        raise ToolError(f"unknown tool {name!r}")
+
+
+TOOLS: list[dict] = [
+    {
+        "name": "read_file",
+        "description": ("Read lines of a file on the repo's dev branch. Lines come back numbered. At most "
+                        f"{MAX_READ_LINES} lines per call: page with start/end."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path relative to the repo root"},
+                "start": {"type": "integer", "description": "First line (1-based), default 1"},
+                "end": {"type": "integer", "description": "Last line, inclusive"},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "grep",
+        "description": ("Search the repo's dev branch with an extended regex (git grep -E). Returns "
+                        "path:line:text, at most 200 lines. Narrow it with a glob such as '*.py' or 'src/**'."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "description": "Extended regular expression"},
+                "glob": {"type": "string", "description": "Optional pathspec glob relative to the repo root"},
+            },
+            "required": ["pattern"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_dir",
+        "description": "List a directory on the repo's dev branch ('' for the root). Directories end in '/'.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Directory relative to the repo root"}},
+            "required": [],
+            "additionalProperties": False,
+        },
+    },
+]

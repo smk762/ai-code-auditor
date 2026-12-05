@@ -17,6 +17,10 @@ Two parts, split by cost:
   snapshots, from the first night this ran, not a reconstruction.
 
 Nothing here changes a pack, its status or a gate.
+
+The hand-off is ``GET /audit/work/handoff`` (MCP ``work_handoff``): the page copies one line that fetches
+the instructions from it, so a loop can call it without the page. Every agent hand-off takes this shape, a
+UI form plus an API route, and the findings page's copy buttons use the same route.
 """
 from __future__ import annotations
 
@@ -28,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import untrusted
+from auditor import trailers, untrusted
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -286,6 +290,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         "seconds and resend.",
         f"6. Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
         "(the evidence kind validate_patch reported).",
+        f"7. {trailers.PR_STEP}",
     ]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
@@ -361,10 +366,12 @@ def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
         if e["repo"] != repo:
             continue
         kind, status = str(e.get("kind") or ""), str(e.get("status") or "open")
+        # A wontfix the dedupe made (``duplicate_of``) is bookkeeping, not a decision: its own group.
+        group = "duplicate" if status == "wontfix" and e.get("duplicate_of") else GROUP.get(status, "todo")
         items.append({
             "id": e.get("id"), "title": e.get("title") or e.get("id"), "kind": kind, "kind_label": kind_label(kind),
             "severity": str(e.get("severity") or "").upper(), "score": e.get("score"), "status": status,
-            "group": GROUP.get(status, "todo"), "status_updated_at": e.get("status_updated_at"),
+            "group": group, "status_updated_at": e.get("status_updated_at"),
             "path": _rel(repo, str(e.get("file_path") or "")) if e.get("file_path") else "",
             "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
             "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",

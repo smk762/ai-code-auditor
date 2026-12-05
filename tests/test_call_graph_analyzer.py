@@ -151,3 +151,31 @@ def test_unparseable_file_is_skipped_not_fatal(tmp_path: Path) -> None:
     ok = _write(repo / "client.py", 'import os, httpx\nhttpx.get(os.getenv("GOTHMOG_URL"))\n')
     edges = analyze_call_graph({"gen": [deep, ok]}, _RULES)
     assert [(e.from_repo, e.to_service) for e in edges] == [("gen", "gothmog")]
+
+
+def test_the_suite_config_sees_direct_calls_to_iris_and_atlas(tmp_path: Path) -> None:
+    """A direct call built from the broker or atlas URL is an edge to check, not invisible (argus-atlas
+    audit packs ARCH-ATLAS-002, ATLAS-INV-003): a lessee's call is allowed, an unlisted caller's is not,
+    and atlas's own ATLAS_* settings are not calls to atlas."""
+    import yaml
+
+    config = Path(__file__).resolve().parent.parent / "config" / "architecture_rules.yaml"
+    rules = yaml.safe_load(config.read_text(encoding="utf-8"))["call_graph_rules"]
+    calls = {
+        "argus-atlas": 'import os, httpx\nhttpx.post(os.environ["ARGUS_GPU_BROKER_URL"] + "/leases")\n'
+        'httpx.get(os.environ["ATLAS_OVERPASS_URL"])\n',
+        "argus-cull": 'import os, httpx\nhttpx.get(os.environ["IRIS_URL"] + "/health")\n'
+        'httpx.get(os.environ["ATLAS_URL"] + "/jobs")\n',
+    }
+    files = {}
+    for repo, body in calls.items():
+        (tmp_path / repo).mkdir()
+        files[repo] = [_write(tmp_path / repo / "client.py", body)]
+    edges = {
+        (e.from_repo, e.to_service): e.allowed for e in analyze_call_graph(files, rules)
+    }
+    assert edges == {
+        ("argus-atlas", "argus-iris"): True,
+        ("argus-cull", "argus-iris"): False,
+        ("argus-cull", "argus-atlas"): False,
+    }

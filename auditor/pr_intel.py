@@ -16,6 +16,9 @@ then a deterministic classifier and planner:
 
 Nothing here comments on, pushes to or merges a PR. The one write is opt-in: with
 ``--label-p0`` (or ``AI_AUDIT_LINCHPIN_LABELS=1``) linchpins get a ``P0`` label.
+
+The hourly ``merge-poll`` refreshes it after polling (``--no-pr-intel`` skips that), writing
+``reports/pr_intel.json``, which ``/audit/prs`` serves.
 """
 from __future__ import annotations
 

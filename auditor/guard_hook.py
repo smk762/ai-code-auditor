@@ -10,7 +10,8 @@ A hit is shown only when its line is in the file's ``git diff -U0 HEAD`` (or the
 baselined debt never reaches the agent. The output is advice and never evidence: nothing here
 writes a pack, and nothing on the evidence side reads it. A check that can't run (no catalogue, no
 ruff, a crash) exits 0 and shows nothing, so a broken hook never blocks editing; that run is logged
-as ``unavailable`` (or ``partial`` when only some rules ran) and never counts as a fix.
+as ``unavailable`` (or ``partial`` when only some rules ran) and never counts as a fix. A check takes
+about 2-3 s per edit and puts nothing in the agent's context unless it finds a hit.
 
 Each run appends to ``<output_dir>/guard_hook_history.jsonl``: every rule's whole-file hit count,
 and how many of those were shown. ``write_time_metric`` reads it for the informational

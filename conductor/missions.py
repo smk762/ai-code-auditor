@@ -32,6 +32,9 @@ class WorkerResult:
     patch_notes: str = ""
     escalate_reason: str = ""
     raw: str = ""
+    # The tool loop's transcript and counters (#210): written beside the result in the hand-off, never part of
+    # the result's JSON schema, so packs, the classifier and autonomy read the same thing either way.
+    trace: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -44,17 +47,24 @@ class WorkerResult:
         }
 
 
-SECURITY_SYSTEM = """You are a security Hunter worker. Find real, reachable vulnerabilities.
-Return ONLY JSON:
-{"status":"COMPLETED|PARTIAL|FAILED|ESCALATE","summary":"...","findings":[{"category":"...","file":"...","line":0,"symbol":"...","severity":"HIGH","title":"...","call_path":[],"missing_evidence":"..."}],"escalate_reason":""}
+# Every findings worker gets the schema spelled out: each prompt is sent alone, so "the same
+# schema as the security worker" told the bughunt and invariants workers nothing, and their
+# replies came back without status or summary (every run read PARTIAL with no summary).
+FINDINGS_JSON = """Return ONLY JSON:
+{"status":"COMPLETED|PARTIAL|FAILED|ESCALATE","summary":"...","findings":[{"category":"...","file":"...","line":0,"symbol":"...","severity":"HIGH","title":"...","call_path":[],"missing_evidence":"..."}],"escalate_reason":""}"""
+
+SECURITY_SYSTEM = f"""You are a security Hunter worker. Find real, reachable vulnerabilities.
+{FINDINGS_JSON}
 Cap findings at 5. Cite concrete files/symbols. Do not invent issues."""
 
-BUGHUNT_SYSTEM = """You are a bug-hunt worker for logic, concurrency, and error-path bugs.
-Return ONLY JSON with the same schema as the security worker. Cap at 5 findings."""
+BUGHUNT_SYSTEM = f"""You are a bug-hunt worker for logic, concurrency, and error-path bugs.
+{FINDINGS_JSON}
+Cap at 5 findings."""
 
-INVARIANTS_SYSTEM = """You are an architecture invariants worker. Check architecture_rules /
-service-role / forbidden cross-repo calls. Return ONLY JSON with findings schema.
-Cap at 5."""
+INVARIANTS_SYSTEM = f"""You are an architecture invariants worker. Check architecture_rules /
+service-role / forbidden cross-repo calls.
+{FINDINGS_JSON}
+Cap findings at 5."""
 
 REFACTOR_SYSTEM = """You are a behavior-preserving refactor worker. Propose small safe cleanups only.
 Return ONLY JSON: {"status":"...","summary":"...","findings":[],"patch_notes":"...","escalate_reason":""}"""
@@ -150,6 +160,50 @@ def parse_worker_json(raw: str, task_id: str) -> WorkerResult:
     )
 
 
+def _awareness_block(awareness_brief: str) -> str:
+    return f"\nOpen PRs/issues (do not duplicate):\n{awareness_brief}\n" if awareness_brief else ""
+
+
+def security_task(*, repo: str, repo_path: Path, scanner_findings: list[Any], awareness_brief: str = "") -> WorkerTask:
+    """The security mission's task. The conductor plans one only when the scanners hit something; the hunter
+    eval (#210) also builds one with no hits, which is what a night whose scanners found nothing looks like."""
+    sample = scanner_findings[:15]
+    brief = "\n".join(
+        f"- [{getattr(f, 'severity', '?')}] {getattr(f, 'file_path', '')}:{getattr(f, 'line', 0)} {getattr(f, 'title', '')}"
+        for f in sample
+    ) or "(none this run: look for reachable vulnerabilities yourself)"
+    return WorkerTask(
+        id=f"{repo}-security-001",
+        mission="security",
+        title=f"Security pass on {repo}",
+        repo=repo,
+        repo_path=str(repo_path),
+        intensity="max",
+        prompt=(
+            f"Repo: {repo} at {repo_path} (branch:dev)\n"
+            f"Scanner hits to triage and deepen:\n{brief}\n"
+            f"{_awareness_block(awareness_brief)}"
+            "Confirm reachable issues; dismiss false positives and anything already covered by an open PR/issue."
+        ),
+    )
+
+
+def bughunt_task(*, repo: str, repo_path: Path, awareness_brief: str = "") -> WorkerTask:
+    return WorkerTask(
+        id=f"{repo}-bughunt-001",
+        mission="bughunt",
+        title=f"Bug hunt on {repo}",
+        repo=repo,
+        repo_path=str(repo_path),
+        intensity="high",
+        prompt=(
+            f"Repo: {repo} at {repo_path} (branch:dev). "
+            f"Hunt logic/concurrency/error-path bugs in critical modules."
+            f"{_awareness_block(awareness_brief)}"
+        ),
+    )
+
+
 def build_tasks_from_scanners(
     *,
     repo: str,
@@ -161,48 +215,11 @@ def build_tasks_from_scanners(
 ) -> list[WorkerTask]:
     """Conductor planning heuristic (deterministic) — LLM planner can replace later."""
     tasks: list[WorkerTask] = []
-    awareness_block = (
-        f"\nOpen PRs/issues (do not duplicate):\n{awareness_brief}\n"
-        if awareness_brief
-        else ""
-    )
+    awareness_block = _awareness_block(awareness_brief)
     if scanner_findings:
-        sample = scanner_findings[:15]
-        brief = "\n".join(
-            f"- [{getattr(f, 'severity', '?')}] {getattr(f, 'file_path', '')}:{getattr(f, 'line', 0)} {getattr(f, 'title', '')}"
-            for f in sample
-        )
-        tasks.append(
-            WorkerTask(
-                id=f"{repo}-security-001",
-                mission="security",
-                title=f"Security pass on {repo}",
-                repo=repo,
-                repo_path=str(repo_path),
-                intensity="max",
-                prompt=(
-                    f"Repo: {repo} at {repo_path} (branch:dev)\n"
-                    f"Scanner hits to triage and deepen:\n{brief}\n"
-                    f"{awareness_block}"
-                    "Confirm reachable issues; dismiss false positives and anything already covered by an open PR/issue."
-                ),
-            )
-        )
-    tasks.append(
-        WorkerTask(
-            id=f"{repo}-bughunt-001",
-            mission="bughunt",
-            title=f"Bug hunt on {repo}",
-            repo=repo,
-            repo_path=str(repo_path),
-            intensity="high",
-            prompt=(
-                f"Repo: {repo} at {repo_path} (branch:dev). "
-                f"Hunt logic/concurrency/error-path bugs in critical modules."
-                f"{awareness_block}"
-            ),
-        )
-    )
+        tasks.append(security_task(repo=repo, repo_path=repo_path, scanner_findings=scanner_findings,
+                                   awareness_brief=awareness_brief))
+    tasks.append(bughunt_task(repo=repo, repo_path=repo_path, awareness_brief=awareness_brief))
     rules_text = ""
     if architecture_rules_path.exists():
         rules_text = architecture_rules_path.read_text(encoding="utf-8")[:4000]

@@ -1,7 +1,13 @@
 """Per-repo validation runner: detect language, run test suite, return ValidationResult.
 
-Designed to be called both on live repo paths and on temporary copies (used by the
-repair loop to test a patch before surfacing it to the user).
+``validate_patch`` never runs on a checkout: the route exports the ``dev`` tip (``validate_base``),
+applies the patch, and calls :func:`validate_patch_tree`. That maps each changed ``.py`` file to its
+nearest project (:func:`project_root`; TS/JS goes to ``validate_node``), builds the project's test env
+from what it declares, runs its tests with no network route out (``netns``), and reruns failures on the
+unpatched tree so only what the patch broke counts. Whether a pass resolves a pack is ``evidence``'s call.
+
+:func:`validate_repo` runs a whole repo's suite by language, on a repo path or a temporary copy (the
+repair loop tests a patch that way before surfacing it to the user).
 """
 from __future__ import annotations
 

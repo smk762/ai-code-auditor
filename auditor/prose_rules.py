@@ -27,6 +27,8 @@ The generated agent-packs block (ours, the same in every repo) is left out. Each
 ``no_check``     nothing named, marked or matched
 ===============  ============================================================================================
 
+``matched`` was wrong about a third of the time when hand-checked.
+
 Any rule citing a check that isn't on ``dev`` (a row with one good test and one renamed one is still
 ``enforced``) is counted in ``cites_missing`` and lists it in ``missing``.
 
@@ -111,7 +113,9 @@ _FENCE_RE = re.compile(r"^(```|~~~).*?^\1[^\n]*$", re.MULTILINE | re.DOTALL)
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 IMPERATIVE_RE = re.compile(r"\b(never|must|always|don'?t|do not|should not|shouldn'?t|may only|only ever)\b",
                            re.IGNORECASE)
-UNENFORCED_RE = re.compile(r"\bUNENFORCED\b|\bnot enforced\b|\bunenforced\b|\*\*Partial\*\*|\bno check\b")
+# Table cells lose their bold (``_plain``) before this runs, so a partial check is "Partial" followed by ":" or ";".
+UNENFORCED_RE = re.compile(r"\bUNENFORCED\b|\bnot enforced\b|\bunenforced\b|\*\*Partial\*\*|\bPartial\b\s*[:;]|"
+                           r"\bno check\b")
 JUDGMENT_RE = re.compile(r"\bjudge?ment\b|\bby eye\b|\brely on review\b|\bleft to review\b|\bby hand\b"
                          r"|\bmanual(?:ly)? review", re.IGNORECASE)
 _RULE_HEAD_RE = re.compile(r"never|must|rule|invariant|forbidden", re.IGNORECASE)

@@ -17,8 +17,9 @@
 
 Each cycle lists the edges inside it (``file:line``, names, whether every site is lazy) and
 ``cuts``: the fewest edges whose removal leaves no circle, then the fewest names to move. It is a hint,
-not a fix: it counts edges and can't see which dependency is the real one. The names on a cut usually
-belong in a module both ends may use, and a lazy import or a relay removes nothing.
+not a fix: it counts edges and can't see which dependency is the real one, and was wrong about half the
+time when hand-checked. The names on a cut usually belong in a module both ends may use, and a lazy
+import or a relay removes nothing.
 
 Not read: tests, code in other languages, dynamic imports of a computed name, ``from m import *``
 names (the edge counts, the names don't). An import is resolved only to a module of the same repo;

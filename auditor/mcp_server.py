@@ -34,7 +34,7 @@ from mcp.types import ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from auditor import untrusted
+from auditor import trailers, untrusted
 
 logger = logging.getLogger(__name__)
 
@@ -54,12 +54,12 @@ INSTRUCTIONS = """ai-code-auditor's agent coding packs: each pack is one finding
 with a brief that says what to change and what proves it.
 
 Loop: packs_bundle(repo) → pack_set_status(id, "claimed") → fix it in your checkout → validate_patch(repo,
-patch, pack_id) → commit with the trailers from pr_summary. A pack resolves only through validate_patch, and only
+patch, pack_id) → commit with the trailers from pr_summary → push and open the PR. A pack resolves only through validate_patch, and only
 with evidence: for a bug or security pack, a test in the patch that fails on dev and passes with the fix.
 If a pack is wrong or you are blocked, call pack_feedback before moving on, then release the claim
 (pack_set_status(id, "open")). Search the wiki and packs with search before crawling code.
 
-""" + untrusted.NOTE + """
+""" + trailers.PR_STEP + "\n\n" + untrusted.NOTE + """
 
 Tools that change state need the API token as an X-API-Token header on this MCP server's connection."""
 

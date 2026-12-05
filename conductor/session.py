@@ -23,6 +23,7 @@ from conductor.github_awareness import (
     filter_findings_against_awareness,
     overlap_reason,
 )
+from conductor import rotation
 from conductor.mirrors import sync_mirrors
 from conductor.missions import WorkerResult, WorkerTask, build_tasks_from_scanners
 from conductor.publish import public_base_url
@@ -74,6 +75,11 @@ class SessionState:
     draft_pr_by_finding: dict[tuple[str, str], str] = field(default_factory=dict)
     decisions: list[DecisionNeeded] = field(default_factory=list)
     scanner_counts: dict[str, int] = field(default_factory=dict)
+    # "repo: error" for each scanner run that failed or lacked a tool, so a night with no
+    # scanner hits because nothing ran doesn't read as a clean one.
+    scanner_errors: list[str] = field(default_factory=list)
+    # Repos this session didn't reach (task cap); the rotation puts them first next time.
+    repos_deferred: list[str] = field(default_factory=list)
     repos: list[str] = field(default_factory=list)
     confirmed: int = 0
     dismissed: int = 0
@@ -151,7 +157,15 @@ def run_rest_session(
     from auditor import suspension
 
     me = conductor_agent()
-    for repo in cfg.repos:
+    # Rotation: moved or least recently hunted repos first, and planning stops at the task cap, so every
+    # repo gets its turn instead of the first few in config order every night (conductor/rotation.py).
+    heads = {r.name: rotation.head_sha(r.path) for r in cfg.repos}
+    planned: dict[str, str] = {}
+    ordered = rotation.order(cfg.repos, rotation.load(out), heads)
+    for idx, repo in enumerate(ordered):
+        if len(pending_tasks) >= rest.max_tasks_per_session:
+            state.repos_deferred = [r.name for r in ordered[idx:]]
+            break
         state.repos.append(repo.name)
         # The kill switch (#273): no missions in a repo a suspension covers whole for this agent.
         if sus := suspension.covering(repo.name, "", me, output_dir=out):
@@ -178,6 +192,8 @@ def run_rest_session(
         scan = run_scanners(repo_path, scan_out)
         for k, v in scan.counts.items():
             state.scanner_counts[k] = state.scanner_counts.get(k, 0) + v
+        if scan.error:
+            state.scanner_errors.append(f"{repo.name}: {scan.error}")
         kept = filter_by_dispositions(scan.findings, dispositions)
         kept, skipped_open = filter_findings_against_awareness(kept, awareness)
         state.dismissed += max(0, len(scan.findings) - len(kept))
@@ -195,7 +211,13 @@ def run_rest_session(
             max_tasks=rest.max_tasks_per_session,
             awareness_brief=awareness.brief(),
         )
+        if pending_tasks and len(pending_tasks) + len(tasks) > rest.max_tasks_per_session:
+            # Not this repo by halves: it waits whole for the next session, first in line.
+            state.repos.pop()
+            state.repos_deferred = [r.name for r in ordered[idx:]]
+            break
         pending_tasks.extend(tasks)
+        planned[repo.name] = heads.get(repo.name, "")
 
     pending_tasks = pending_tasks[: rest.max_tasks_per_session]
     handoff_dir = out / "conductor" / run_id
@@ -212,6 +234,14 @@ def run_rest_session(
         should_cancel=_cancel,
     )
     by_id = {r.task_id: r for r in results}
+    if not dry_run:
+        # A repo counts as hunted once every task of it ran; one cut by the time budget keeps its place.
+        def _ran(t: WorkerTask) -> bool:
+            r = by_id.get(t.id)
+            return r is not None and not (r.summary or "").startswith("cancelled")
+
+        rotation.record(out, {name: sha for name, sha in planned.items()
+                              if all(_ran(t) for t in pending_tasks if t.repo == name)})
     try:
         agent = conductor_agent()
     except ValueError as exc:  # a model id that can't be an agent id: still attributed, to the tool
@@ -352,6 +382,8 @@ def run_rest_session(
             "failed": sum(1 for r in state.tasks_done if r.status == "FAILED"),
             "escalated": sum(1 for r in state.tasks_done if r.status == "ESCALATE"),
             "autonomy_held": state.autonomy_held,
+            "scanner_errors": list(state.scanner_errors),
+            "repos_deferred": list(state.repos_deferred),
         },
         cost_usd_est=state.cost_usd_est,
         next_rest_window=next_window_start_label(rest),

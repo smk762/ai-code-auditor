@@ -53,6 +53,8 @@ GET  /ui/outcome-labels               Blind hand-labelling of why packs end unve
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
 GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
 GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
+GET  /ui/recurrence-labels            Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)
+GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -64,10 +66,13 @@ GET  /audit/packs                     List/search agent coding packs (repo, seve
 GET  /audit/packs/bundle              Mission bundle: world model + ranked specialists, token-capped briefs
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
+GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvector; repo, status, time, distance); candidates only
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
+GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
+GET  /audit/autonomy/decide           The level an agent may act at for a change (repo, agent, class, paths, title)
 
 Start:
     .venv/bin/uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
@@ -1366,6 +1371,12 @@ def get_outcome_labels_page() -> HTMLResponse:
     return HTMLResponse(render_page("outcome_labels.html", "/ui/outcome-labels"))
 
 
+@app.get("/ui/recurrence-labels", response_class=HTMLResponse)
+def get_recurrence_labels_page() -> HTMLResponse:
+    """Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)."""
+    return HTMLResponse(render_page("recurrence_labels.html", "/ui/recurrence-labels"))
+
+
 @app.get("/ui/repro-labels", response_class=HTMLResponse)
 def get_repro_labels_page() -> HTMLResponse:
     """Hand labels for whether a repro test exercises the bug its pack describes (#251)."""
@@ -1635,6 +1646,37 @@ def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"{body.pack_id} is not in the labelling queue") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+
+
+@app.get("/audit/recurrence-labels.json")
+def get_recurrence_labels_json() -> JSONResponse:
+    """The #334 labelling queue (pairs of a resolved pack and a later one, distances withheld) plus saved labels."""
+    from auditor import recurrence_labels
+
+    q = recurrence_labels.page_queue(_output_dir())
+    if q is None:
+        raise HTTPException(status_code=404, detail="No pair queue yet: run `ai-audit embeddings pairs`.")
+    return JSONResponse(q)
+
+
+class _PairLabel(BaseModel):
+    pair_id: str = Field(min_length=3, max_length=400)
+    label: str = Field(default="", max_length=40)  # "" removes the label
+
+
+@app.post("/audit/recurrence-labels", dependencies=[Depends(_require_mutating_auth)])
+def post_recurrence_label(body: _PairLabel) -> JSONResponse:
+    """Save one hand label to ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` (outside git), with its time."""
+    from auditor import recurrence_labels
+
+    try:
+        return JSONResponse(recurrence_labels.save_label(body.pair_id, body.label, output_dir=_output_dir()))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.pair_id} is not in the labelling queue") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 
@@ -2997,6 +3039,31 @@ def get_packs_board_json(
                                     severity=severity, q=q, cls=cls, per_column=per_column))
 
 
+@app.get("/audit/house-rules", response_class=PlainTextResponse)
+def get_house_rules() -> PlainTextResponse:
+    """How an agent takes work to a merged PR without being prompted at each step. Read-only, no auth."""
+    return PlainTextResponse((Path(__file__).parent / "house_rules.md").read_text(encoding="utf-8"),
+                             media_type="text/markdown; charset=utf-8")
+
+
+@app.get("/audit/autonomy/decide")
+def get_autonomy_decide(
+    repo: str = Query(..., min_length=1, max_length=100),
+    agent: str = Query(default="", max_length=100, description="<tool>:<model>, as in the Agent: trailer"),
+    finding_class: str = Query(default="", alias="class", max_length=100),
+    paths: str = Query(default="", max_length=8000, description="comma-separated repo-relative paths the PR changes"),
+    title: str = Query(default="", max_length=500),
+) -> JSONResponse:
+    """The level *agent* may act at for this change (#61), so an agent knows whether it may merge its own green PR
+    (only at ``auto_merge``). Read-only, no auth: the answer grants nothing the merge itself doesn't still need."""
+    from auditor import autonomy
+
+    d = autonomy.decide(repo, finding_class, agent=agent, title=title, output_dir=_output_dir(),
+                        paths=[p.strip() for p in paths.split(",") if p.strip()][:500])
+    return JSONResponse({"level": d.level, "reason": d.reason, "scope": d.scope, "irreversible": d.irreversible,
+                         "may_merge": d.level == "auto_merge"})
+
+
 @app.get("/audit/pr-summary")
 def get_pr_summary(
     packs: str = Query(..., min_length=1, description="comma-separated pack ids the change fixes"),
@@ -3177,6 +3244,42 @@ def get_agent_pack(pack_id: str) -> JSONResponse:
     if data is None:
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
     return JSONResponse(data)
+
+
+@app.get("/audit/packs/{pack_id}/similar")
+def get_similar_packs(
+    pack_id: str,
+    status: str = Query("resolved", description="Comma-separated statuses to search"),
+    repo: str = Query("", description="Repo to search (default: the pack's; * for any)"),
+    before: str = Query("", description="ISO time: detected before (default: the pack's detection time)"),
+    after: str = Query("", description="ISO time: detected at or after"),
+    max_distance: float = Query(0.35, ge=0.0, le=2.0, description="Cosine distance cap"),
+    k: int = Query(10, ge=1, le=100),
+) -> JSONResponse:
+    """Earlier findings near this pack by meaning (pgvector, #335): one query filtered by repo, status, time and
+    distance. Candidates only: they change no status, metric or autonomy level until #336's gate passes.
+    ``available: false`` on SQLite or a Postgres without pgvector."""
+    from datetime import datetime
+
+    from auditor import finding_embeddings as fe
+
+    def when(s: str) -> datetime | None:
+        if not s:
+            return None
+        try:
+            return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=422, detail=f"not an ISO time: {s!r}") from None
+
+    try:
+        res = fe.similar(pack_id, repo=repo, statuses=[s.strip() for s in status.split(",") if s.strip()],
+                         before=when(before), after=when(after), max_distance=max_distance, k=k)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a DB without the feature, or down, is "unavailable", never a 500 page
+        logger.warning("similar packs for %s: %s", pack_id, exc)
+        res = {"available": False, "matches": [], "reason": type(exc).__name__}
+    return JSONResponse(res)
 
 
 @app.get("/audit/packs/{pack_id}/brief", response_class=PlainTextResponse)

@@ -11,7 +11,8 @@ so it is never copied. This builds the public topology from the same scan, with 
   and links pin the commit that was scanned. A mirror with local changes, or whose HEAD isn't on
   ``origin/dev``, stops the export: its line numbers would point at code nobody else can see.
 
-The opsec gate (``wiki.public.gate``) runs over the finished file and refuses it whole.
+The opsec gate (``wiki.public.gate``) runs over the finished file and refuses it whole. Nothing publishes
+it: copy it to dragonhound-site's ``src/data/topology.json``, where a PR is the review gate.
 """
 from __future__ import annotations
 
