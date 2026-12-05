@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import trailers, untrusted
+from auditor import pack_feedback, trailers, untrusted
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -228,7 +228,7 @@ def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str)
 
     Only work packs of *repo* that are open or unverified are handed over, the :data:`MAX_HANDOFF` most severe
     of them; anything else is listed in ``skipped`` with why. Reads the pack index, not the pack files."""
-    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url)
+    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url, output_dir=output_dir)
 
 
 def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
@@ -238,7 +238,8 @@ def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
                                 for i in distinct[MAX_IDS:]]
 
 
-def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str) -> dict[str, Any]:
+def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str,
+             output_dir: str | Path | None = None) -> dict[str, Any]:
     wanted, skipped = _wanted(ids)
     by_id = {e.get("id"): e for e in entries}
     packs = []
@@ -252,6 +253,10 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
             skipped.append({"id": pid, "why": "context for agents, not work"})
         elif str(e.get("status") or "open") not in ("open", "unverified"):
             skipped.append({"id": pid, "why": f"status is {e.get('status')}: only open or unverified packs are handed over"})
+        elif output_dir is not None and (blocked := pack_feedback.blocked_on_repo(output_dir, pid)):
+            # an agent already said the fix lives elsewhere (#346): don't make the next one re-check it
+            skipped.append({"id": pid, "why": f"blocked on another repo ({str(blocked.get('at') or '')[:10]}): "
+                                              f"{str(blocked.get('message') or '')[:160]}"})
         else:
             packs.append(e)
     packs.sort(key=lambda e: (_SEV_RANK.get(str(e.get("severity") or "").upper(), 5), -float(e.get("score") or 0)))
@@ -279,7 +284,9 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"2. Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
         "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
         "3. Check it against the current code. If it is wrong or blocked, say why with "
-        f"POST {base}/audit/packs/<id>/feedback, then set status \"wontfix\" (wrong) or back to \"open\" "
+        f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.CATEGORIES)}>\", "
+        "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
+        "fix lives in another repo: name it), then set status \"wontfix\" (wrong) or back to \"open\" "
         "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
         "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
         "the API refuses it, because a pack resolves only with evidence.",
@@ -329,7 +336,7 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
             groups.setdefault(repo, []).append(pid)
         else:
             unknown.append({"id": pid, "why": "no such pack"})
-    parts = [_handoff(entries, repo, group, base_url=base_url) for repo, group in sorted(groups.items())]
+    parts = [_handoff(entries, repo, group, base_url=base_url, output_dir=output_dir) for repo, group in sorted(groups.items())]
     live = [p for p in parts if p["ids"]]
     if len(live) == 1:
         instruction = live[0]["instruction"]

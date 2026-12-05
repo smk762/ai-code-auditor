@@ -29,14 +29,16 @@ HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "request", "s
 def analyze_call_graph(
     repo_files: dict[str, list[Path]],
     call_graph_rules: dict,
+    service_roles: list[dict] | None = None,
 ) -> list[ObservedCallEdge]:
     """
     Return every inter-service HTTP edge detected in source, classified against
     ``call_graph_rules.allowed_calls``.
 
     Each ``(from_repo, to_service)`` pair appears once with merged evidence.
-    Edges from wildcard senders (``to: "*"``) and explicit allowed pairs are
-    flagged ``allowed=True``; all others are ``allowed=False``.
+    Edges from wildcard senders (``to: "*"``), explicit allowed pairs, and calls to an open target
+    (``from: "*"``: any repo may call it, except a ``library`` in *service_roles*, which calls nothing)
+    are flagged ``allowed=True``; all others are ``allowed=False``.
     """
     env_to_service: dict[str, str] = {
         item["env_fragment"].upper(): item["service"]
@@ -52,6 +54,10 @@ def analyze_call_graph(
     wildcard_senders: set[str] = {
         item["from"] for item in allowed_calls_raw if "from" in item and item.get("to") == "*"
     }
+    open_targets: set[str] = {
+        item["to"] for item in allowed_calls_raw if item.get("from") == "*" and item.get("to") not in (None, "*")
+    }
+    libraries = {str(r.get("name")) for r in service_roles or [] if r.get("role") == "library"}
 
     if not env_to_service:
         return []
@@ -76,7 +82,8 @@ def analyze_call_graph(
 
     observed: list[ObservedCallEdge] = []
     for (from_repo, to_service), evidence_items in sorted(evidence_map.items()):
-        is_allowed = from_repo in wildcard_senders or (from_repo, to_service) in allowed_set
+        is_allowed = (from_repo in wildcard_senders or (from_repo, to_service) in allowed_set
+                      or (to_service in open_targets and from_repo not in libraries))
         observed.append(
             ObservedCallEdge(
                 from_repo=from_repo,

@@ -112,6 +112,7 @@ from sqlalchemy import delete, select, update
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor import action_log, mcp_server
+from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.agent_pack import CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
@@ -3241,7 +3242,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
 
 
 class _PackFeedbackRequest(BaseModel):
-    category: Literal["false_positive", "cant_reproduce", "blocked_by_env", "too_big", "unclear", "other"]
+    category: FeedbackCategory  # auditor/pack_feedback.py: one list for the route, MCP and the hand-off
     message: str = Field(..., min_length=10, max_length=2000)
     agent: str = Field(default="", max_length=100, description="who is reporting: <tool>[:<model>] (#61)")
 
@@ -3349,7 +3350,9 @@ def get_agent_pack_brief(pack_id: str) -> PlainTextResponse:
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
     from auditor import area_recurrence
 
-    brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md()
+    from conductor.publish import public_base_url
+
+    brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md(link_base=public_base_url())
     # the #336 trial: half of the packs whose file had a close finding fixed before are asked to sweep ("" else)
     brief += area_recurrence.brief_section(out, pack_id)
     # what earlier agents reported (#242), so the next one starts from it

@@ -244,10 +244,12 @@ def run() -> None:
             boundary_violations = detect_boundary_violations(
                 duplicate_clusters=duplicate_clusters,
                 domain_ownership=rules.get("domain_ownership", []),
+                service_roles=rules.get("service_roles", []),
             )
             observed_call_edges = analyze_call_graph(
                 repo_files=repo_files,
                 call_graph_rules=rules.get("call_graph_rules", {}),
+                service_roles=rules.get("service_roles", []),
             )
             call_graph_violations = violations_from_edges(observed_call_edges)
             service_role_violations = detect_ui_in_worker(

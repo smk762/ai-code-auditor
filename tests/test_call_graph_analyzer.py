@@ -179,3 +179,29 @@ def test_the_suite_config_sees_direct_calls_to_iris_and_atlas(tmp_path: Path) ->
         ("argus-cull", "argus-iris"): False,
         ("argus-cull", "argus-atlas"): False,
     }
+
+
+def test_an_open_target_takes_calls_from_any_repo_but_a_library(tmp_path: Path) -> None:
+    """#346: `from: "*"` used to be stored as the literal pair ("*", target), so it allowed nothing; and the
+    shared library must call no service, so the open edge never covers it."""
+    rules = {"service_url_env_vars": [{"env_fragment": "COMPOSER", "service": "composer"}],
+             "allowed_calls": [{"from": "*", "to": "composer"}]}
+    files = {}
+    for repo in ("worker-a", "core-lib"):
+        d = tmp_path / repo
+        d.mkdir()
+        files[repo] = [_write(d / "c.py", 'import os, httpx\nU = os.getenv("COMPOSER_URL")\nhttpx.get(U)\n')]
+    roles = [{"name": "worker-a", "role": "worker"}, {"name": "core-lib", "role": "library"}]
+    allowed = {e.from_repo: e.allowed for e in analyze_call_graph(files, rules, service_roles=roles)}
+    assert allowed == {"worker-a": True, "core-lib": False}
+
+
+def test_a_domain_rule_forbids_by_role_and_never_its_owner() -> None:
+    from patterns.boundary_violation_detector import detect_boundary_violations
+
+    roles = [{"name": "lib", "role": "library"}, {"name": "w", "role": "worker"}, {"name": "t", "role": "tooling"}]
+    rule = [{"domain": "schema", "owner": "lib", "forbidden_in_roles": ["worker", "tooling", "library"]}]
+    cluster = [{"domain": "schema", "symbol": "s", "repos": ["lib", "w", "t"], "units": []}]
+    hit = detect_boundary_violations(cluster, rule, service_roles=roles)
+    assert sorted(v.entities[0] for v in hit) == ["t", "w"]  # by role, and never the owner
+    assert detect_boundary_violations(cluster, rule) == []  # no roles to resolve: nothing forbidden

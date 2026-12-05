@@ -211,3 +211,29 @@ def test_pages_take_their_agent_instructions_from_the_api(page: str) -> None:
     assert re.search(r"UI\.handoff(Copy)?\(", html)  # handoffCopy fetches through UI.handoff too
     for own in ("/audit/validate_patch", "/brief", '"status":"claimed"', "X-API-Token"):
         assert own not in html, f"{page} builds its own agent instructions ({own}); fetch them with UI.handoff"
+
+
+def test_a_pack_an_agent_said_is_blocked_on_another_repo_is_not_handed_out_again(tmp_path) -> None:
+    """#346: 17 cortex packs were handed out again a day after an agent said only the auditor could fix them."""
+    from auditor import pack_feedback, work
+
+    entries = [{"id": p, "repo": "demo", "kind": "nightly", "status": "open"} for p in ("pack-a", "pack-b")]
+    (tmp_path / "pack-a.yaml").write_text("work_item_id: pack-a\n")  # feedback files sit beside the pack
+    pack_feedback.record(tmp_path, "pack-a", category="blocked_on_repo",
+                         message="only ai-code-auditor's architecture_rules.yaml can fix this")
+    res = work._handoff(entries, "demo", ["pack-a", "pack-b"], base_url="http://api", output_dir=tmp_path)
+    assert res["ids"] == ["pack-b"]
+    why = next(s["why"] for s in res["skipped"] if s["id"] == "pack-a")
+    assert why.startswith("blocked on another repo") and "ai-code-auditor" in why
+    # a later word from an agent that it isn't blocked any more puts it back
+    pack_feedback.record(tmp_path, "pack-a", category="unclear", message="the auditor fix landed; recheck it")
+    assert work._handoff(entries, "demo", ["pack-a"], base_url="http://api", output_dir=tmp_path)["ids"] == ["pack-a"]
+
+
+def test_the_hand_off_gives_the_feedback_body() -> None:
+    from auditor import work
+
+    prompt = work._handoff([{"id": "p1", "repo": "demo", "kind": "nightly", "status": "open"}], "demo", ["p1"],
+                           base_url="http://api")["prompt"]
+    assert '"category": "<false_positive|' in prompt and "blocked_on_repo" in prompt and '"message": "<' in prompt
+    assert "}}" not in prompt

@@ -35,6 +35,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from auditor import trailers, untrusted
+from auditor.pack_feedback import Category as FeedbackCategory
 
 logger = logging.getLogger(__name__)
 
@@ -237,12 +238,11 @@ async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: in
 
 @_tool("write")
 async def pack_feedback(ctx: Context, pack_id: str,
-                        category: Literal["false_positive", "cant_reproduce", "blocked_by_env", "too_big",
-                                          "unclear", "other"],
+                        category: FeedbackCategory,
                         message: str, agent: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
-    could reproduce it, the tests can't run (blocked_by_env), it needs more than one PR (too_big), or the
-    brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
+    could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo:
+    name it; later hand-offs leave the pack out), it needs more than one PR (too_big), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
     brief. It never changes the pack's status, so release your claim separately."""
     return (await _call(ctx, "POST", f"/audit/packs/{pack_id}/feedback",
                         body={"category": category, "message": message, "agent": agent})).json()

@@ -45,7 +45,9 @@ def detect_duplicate_clusters(units: list[CodeUnit]) -> list[dict]:
     lsh_bands = _int_env("AI_AUDIT_DUP_LSH_BANDS", 8)
     lsh_rows = _int_env("AI_AUDIT_DUP_LSH_ROWS", 8)
 
-    candidates = [u for u in units if u.kind in {"function", "class"} and u.raw_text.strip()]
+    min_statements = _int_env("AI_AUDIT_DUP_MIN_STATEMENTS", 2)
+    candidates = [u for u in units if u.kind in {"function", "class"} and u.raw_text.strip()
+                  and not _is_trivial_wrapper(u, min_statements)]
     if len(candidates) < 2:
         return []
 
@@ -95,6 +97,33 @@ def detect_duplicate_clusters(units: list[CodeUnit]) -> list[dict]:
             }
         )
     return clusters
+
+
+def _is_trivial_wrapper(unit: CodeUnit, min_statements: int) -> bool:
+    """A Python function whose body (after its docstring) is fewer than *min_statements* statements on at most two
+    lines:
+    a one-line CLI command or accessor such as ``def version(): print(__version__)``. Every repo has its
+    own, each bound to its own package, so there is no logic to share, and extracting one would make the
+    shared library take on the wrappers' framework (#346: ext-shar-033). Classes and unparseable text are
+    never trivial."""
+    if unit.language != "python" or unit.kind != "function":
+        return False
+    try:
+        tree = ast.parse(textwrap.dedent(unit.raw_text))
+    except (SyntaxError, ValueError):
+        return False
+    fn = next((n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    if fn is None:
+        return False
+    body = fn.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body = body[1:]
+    if len(body) >= min_statements:
+        return False
+    # one long statement (a big comprehension, a multi-line call) can still be real logic
+    span = max((getattr(n, "end_lineno", n.lineno) or n.lineno) for n in body) - body[0].lineno + 1 if body else 0
+    return span <= 2
 
 
 def _dominant_symbol(grouped: list[CodeUnit]) -> str:

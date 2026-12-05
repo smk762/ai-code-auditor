@@ -19,8 +19,11 @@ from auditor.contracts import RuleViolation
 def detect_boundary_violations(
     duplicate_clusters: list[dict],
     domain_ownership: list[dict],
+    service_roles: list[dict] | None = None,
 ) -> list[RuleViolation]:
-    """Return RuleViolation objects for clusters that breach domain ownership rules."""
+    """Return RuleViolation objects for clusters that breach domain ownership rules. A rule names the repos
+    it forbids in ``forbidden_in``, by role in ``forbidden_in_roles`` (resolved through *service_roles*), or
+    both; the owner is never forbidden."""
     if not domain_ownership:
         return []
 
@@ -36,8 +39,10 @@ def detect_boundary_violations(
         if rule is None:
             continue
 
-        forbidden_in: set[str] = set(rule.get("forbidden_in", []))
         owner: str = rule.get("owner", "")
+        roles = set(rule.get("forbidden_in_roles", []))
+        forbidden_in: set[str] = set(rule.get("forbidden_in", [])) | {
+            str(r.get("name")) for r in service_roles or [] if r.get("role") in roles} - {owner}
         severity: str = rule.get("severity", "HIGH")
         repos_in_cluster: list[str] = cluster.get("repos", [])
 
