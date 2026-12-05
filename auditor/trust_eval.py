@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -90,7 +91,7 @@ class Gate:
 
     def judge(self, value: float | None, n: int, note: str = "") -> Gate:
         self.value, self.n, self.note = value, n, note
-        if value is None or n < self.min_n:
+        if value is None or math.isnan(value) or n < self.min_n:  # NaN: the metric could not be computed
             self.status = "insufficient"
         else:
             ok = value <= self.threshold if self.op == "<=" else value >= self.threshold
