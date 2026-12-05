@@ -22,7 +22,7 @@ def _e(pid: str, **kw) -> dict:
 
 def _checkout(tmp_path: Path) -> dict[str, Path]:
     co = tmp_path / "r"
-    (co / "pkg").mkdir(parents=True)
+    (co / "pkg").mkdir(parents=True, exist_ok=True)
     (co / "pyproject.toml").write_text("")
     return {"r": co}
 
@@ -139,3 +139,32 @@ def test_ids_pick_a_sample(tmp_path):
     _index(out, [_e("a", severity="LOW"), _e("b"), _e("c", severity="HIGH")])
     picks, _ = _select(out, _checkout(tmp_path), ids=["a", "c"])
     assert [p.id for p in picks] == ["a", "c"]  # the sample's order, not severity
+
+
+def test_recover_cleans_up_after_a_dead_run(tmp_path, monkeypatch):
+    import subprocess
+
+    def git(cwd, *a):
+        subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "fetch", "-q", "origin")
+    for slug in ("r-dead", "r-busy"):
+        git(co, "worktree", "add", "-q", str(tmp_path / f"r-pl-{slug}"), "-b", f"fix/pack-loop-{slug}", "origin/dev")
+    (tmp_path / "r-pl-r-busy" / "wip.py").write_text("x = 1\n")  # work in it: left for a person
+
+    released = []
+
+    class FakeApi(pack_loop.Api):
+        def release(self, pack_id, current, note):
+            released.append((pack_id, current))
+
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, pid: {"status": "claimed"})
+    done = pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
+    assert done == ["r: fix/pack-loop-r-dead"] and released == [("pack-r-dead", "claimed")]
+    assert not (tmp_path / "r-pl-r-dead").exists() and (tmp_path / "r-pl-r-busy").exists()

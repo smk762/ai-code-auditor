@@ -21,7 +21,8 @@ session fetches from ``GET /audit/work/handoff`` (the same route the work page c
 whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended
 without a decision (an error, the session's cap, no RESULT line): that is the environment failing, where a pack
 the agent judged wrong or blocked is a result. A session that leaves its pack claimed without a PR has the claim
-released, and a worktree it left with no commits is removed.
+released, and a worktree it left with no commits is removed. A run killed mid-session (a host restart) leaves both:
+the next run cleans them up first (:func:`recover`).
 
 Every pick appends one line to ``pack_loop/<date>.jsonl`` in the output dir: the pack, the session's cost, turns
 and duration, the pack's status after, and the PR. Nothing here resolves a pack: only ``validate_patch`` does.
@@ -63,6 +64,7 @@ HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/au
 PERSON_KINDS = frozenset({"class_guard"})
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
 REPORT_DIR = "pack_loop"
+BRANCH_PREFIX = "fix/pack-loop-"
 
 PREAMBLE = """You are running unattended in the nightly pack loop of the ai-code-auditor. Nobody will answer a question:
 decide, act, and finish.
@@ -128,6 +130,7 @@ class Report:
     skipped: list[dict[str, str]] = field(default_factory=list)
     outcomes: list[Outcome] = field(default_factory=list)
     stopped: str = ""
+    recovered: list[str] = field(default_factory=list)
 
     @property
     def spent(self) -> float:
@@ -276,7 +279,7 @@ def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
     """A fresh worktree beside *checkout*, on a new branch from ``origin/dev`` (house rules §1)."""
     checkout = Path(checkout)
     slug = pack_id.removeprefix("pack-")[:60]
-    branch = f"fix/pack-loop-{slug}"
+    branch = f"{BRANCH_PREFIX}{slug}"
     path = checkout.parent / f"{checkout.name}-pl-{slug}"
     _git(checkout, "fetch", "-q", "origin")
     _git(checkout, "worktree", "add", "-q", str(path), "-b", branch, "origin/dev")
@@ -308,6 +311,35 @@ def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
         return True
     except (subprocess.SubprocessError, OSError):
         return False
+
+
+def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[str]:
+    """Clean up after a run that died mid-session. Called under the run lock, so no session of ours is live: each
+    loop worktree with nothing in it and no PR is removed, and its pack, if still claimed, is released."""
+    from auditor import stranded
+    from auditor.agent_pack import load_pack
+
+    done = []
+    for repo, checkout in checkout_map.items():
+        try:
+            trees = stranded.worktrees(Path(checkout))
+        except (subprocess.SubprocessError, OSError):
+            continue
+        for wt in trees:
+            branch = str(getattr(wt, "branch", "") or "").removeprefix("refs/heads/")
+            if not branch.startswith(BRANCH_PREFIX) or pr_for(Path(wt.path), branch):
+                continue
+            pack_id = "pack-" + branch.removeprefix(BRANCH_PREFIX)
+            if not remove_if_empty(checkout, Path(wt.path), branch):
+                continue  # work in it: the stranded sweep reports it, a person decides
+            status = str((load_pack(output_dir, pack_id) or {}).get("status") or "")
+            if status in CLAIMED:
+                try:
+                    api.release(pack_id, status, "pack-loop: the run holding this claim died mid-session; released")
+                except (urllib.error.URLError, OSError, ValueError) as exc:
+                    logger.warning("pack-loop: couldn't release %s: %s", pack_id, exc)
+            done.append(f"{repo}: {branch}")
+    return done
 
 
 def pr_for(worktree: Path, branch: str) -> str:
@@ -381,7 +413,7 @@ def _append(output_dir: Path, o: Outcome) -> None:
 def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd: float, per_pack_usd: float,
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str = MODEL,
-        max_misses: int = MAX_CONSECUTIVE_MISSES, worker: Callable[..., Outcome] = work_one) -> Report:
+        max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None, worker: Callable[..., Outcome] = work_one) -> Report:
     out = Path(output_dir)
     rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
@@ -396,6 +428,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
         except BlockingIOError:
             rep.stopped = "another pack loop is running"
             return rep
+        rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
         misses = 0
         for pick in rep.picks:
             if len(rep.outcomes) >= limit:
