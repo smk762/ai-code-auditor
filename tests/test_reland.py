@@ -138,7 +138,11 @@ def test_revert_wording(msg, hit):
 
 # ── through validate_patch ───────────────────────────────────────────────────
 
-EXTRA = [f"def helper_{i}(value):  return transform(value, {i})" for i in range(25)]
+# Lint-clean on purpose: validate_patch lints the patch (ruff), and a lint failure would end the run before the
+# evidence rule. Two distinct lines per function, two blank lines between them.
+EXTRA_SRC = "\n\n\n".join(f"def helper_{i}(value):\n    return f\"{{value}}-suffix-{i}\"" for i in range(13)) + "\n"
+EXTRA = EXTRA_SRC.splitlines()
+EXTRA_LINES = sum(1 for line in EXTRA if len(line.replace(" ", "")) >= 12)  # what the rule counts
 
 
 def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mono, tmp_path) -> None:  # noqa: F811
@@ -146,7 +150,7 @@ def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mo
 
     repo = tmp_path / "mono"
     now = time.time()
-    _commit(repo, {"svc/app/extra.py": "\n".join(EXTRA) + "\n"}, "extras", now - 2 * DAY)
+    _commit(repo, {"svc/app/extra.py": EXTRA_SRC}, "extras", now - 2 * DAY)
     (repo / "svc/app/extra.py").unlink()
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "Revert \"extras\"", when=now - DAY)
@@ -157,7 +161,7 @@ def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mo
     body = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"],
                  evidence_waiver="an agent's waiver must not answer a person's revert")
     assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
-    assert body["pack"]["reason"].startswith(f"re-lands {revert[:7]} (\"Revert \"extras\"\", 25 of its")
+    assert body["pack"]["reason"].startswith(f"re-lands {revert[:7]} (\"Revert \"extras\"\", {EXTRA_LINES} of its")
     assert load_pack(mono["out"], mono["pack"])["verification"]["evidence"]["relands"][0]["sha"] == revert
 
     reviewed = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"],
