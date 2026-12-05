@@ -545,7 +545,15 @@ def _resolve_import(target: str, doc: str, tree: Tree, ctx: Ctx) -> tuple[Tree, 
             rest = PurePosixPath(target).parts[i + 1:]  # leaves the repo: ../<repo>/<path>
             if not rest or rest[0] == "..":
                 raise Unreadable(f"@{target}: outside the scanned repos")
-            return ctx.mirrors.tree(rest[0]), str(PurePosixPath(*rest[1:])) if len(rest) > 1 else ""
+            inner: list[str] = []  # resolved like the in-repo path, never above the target repo's root
+            for s in rest[1:]:
+                if s == "..":
+                    if not inner:
+                        raise Unreadable(f"@{target}: outside the scanned repos")
+                    inner.pop()
+                else:
+                    inner.append(s)
+            return ctx.mirrors.tree(rest[0]), str(PurePosixPath(*inner)) if inner else ""
         parts.append(seg)
     return tree, str(PurePosixPath(*parts)) if parts else ""
 

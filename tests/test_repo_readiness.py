@@ -274,3 +274,12 @@ def test_the_api_serves_it_and_the_repos_page_shows_it(client, tmp_path: Path) -
     assert shown["comparison"] == rep["comparison"]
     page = (Path(rr.__file__).resolve().parent / "static" / "repos.html").read_text(encoding="utf-8")
     assert "<dt>Readiness</dt>" in page and "renderReadiness(d.readiness)" in page
+
+
+def test_a_cross_repo_import_cannot_climb_out_of_its_mirror() -> None:
+    c, doc, tree = ctx(), "CLAUDE.md", DictTree({})
+    src, path = rr._resolve_import("../argus-core/docs/../SUITE.md", doc, tree, c)
+    assert (src, path) == (CORTEX, "SUITE.md")
+    for target in ("../argus-core/../../etc/passwd", "../argus-core/x/../../argus-ci/y.md"):
+        with pytest.raises(rr.Unreadable, match="outside the scanned repos"):
+            rr._resolve_import(target, doc, tree, c)
