@@ -202,6 +202,19 @@ def test_the_patch_round_trips_new_deleted_and_changed_files_and_drops_checker_s
     assert fe.changed_files(base, tree) == []
 
 
+def test_the_patch_round_trips_crlf_and_non_utf8_files_byte_exactly(tmp_path):
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d in (base, tree):
+        d.mkdir()
+    (base / "crlf.py").write_bytes(b"a = 1\r\nb = 2\r\n")
+    (tree / "crlf.py").write_bytes(b"a = 1\r\nb = 3\r\n")
+    (base / "latin.txt").write_bytes(b"caf\xe9 = 1\n")
+    (tree / "latin.txt").write_bytes(b"caf\xe9 = 2\n")
+    fe.apply_patch(base, fe.diff_trees(base, tree))
+    assert (base / "crlf.py").read_bytes() == b"a = 1\r\nb = 3\r\n"
+    assert (base / "latin.txt").read_bytes() == b"caf\xe9 = 2\n"
+
+
 def test_prompts_differ_only_by_the_brief(setup):
     _, task, _ = setup
     task.recommendation, task.project = "use plus", "sub"

@@ -291,10 +291,11 @@ def diff_trees(base: Path, tree: Path) -> str:
         a, b = base / rel, tree / rel
         r = subprocess.run(["git", "diff", "--no-index", "--binary", "--no-color", "--",
                             str(a) if a.exists() else "/dev/null", str(b) if b.exists() else "/dev/null"],
-                           capture_output=True, text=True, timeout=60, check=False)
+                           capture_output=True, timeout=60, check=False)
         if r.returncode > 1:
-            raise RuntimeError(f"git diff failed on {rel}: {r.stderr[:200]}")
-        text = r.stdout
+            raise RuntimeError(f"git diff failed on {rel}: {r.stderr[:200]!r}")
+        # bytes, no newline translation: CRLF and non-UTF-8 lines round-trip through apply_patch
+        text = r.stdout.decode("utf-8", "surrogateescape")
         for side in ("a", "b"):  # name the file by its repo path, not where it sat on disk
             for path in (a, b):
                 text = text.replace(f"{side}{path}", f"{side}/{rel}")
@@ -306,10 +307,11 @@ def apply_patch(tree: Path, patch: str) -> None:
     """Apply *patch* to the plain tree *tree* (no ``.git``); raises when it doesn't apply cleanly."""
     if not patch.strip():
         return
-    r = subprocess.run(["git", "apply", "--binary", "--whitespace=nowarn", "-"], input=patch, cwd=tree,
-                       capture_output=True, text=True, timeout=120, check=False)
+    r = subprocess.run(["git", "apply", "--binary", "--whitespace=nowarn", "-"],
+                       input=patch.encode("utf-8", "surrogateescape"), cwd=tree,
+                       capture_output=True, timeout=120, check=False)
     if r.returncode:
-        raise RuntimeError(f"the patch does not apply: {r.stderr[:300]}")
+        raise RuntimeError(f"the patch does not apply: {r.stderr.decode(errors='replace')[:300]}")
 
 
 def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Path, *,
