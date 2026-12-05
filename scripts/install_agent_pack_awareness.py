@@ -2,7 +2,7 @@
 """Install agent-pack awareness (AGENTS.md section, .cursor rule, write-time guard hook) into ecosystem repos.
 
 Usage:
-    python scripts/install_agent_pack_awareness.py [--dry-run] [--repo NAME | --path DIR ...] [--api-base URL]
+    python scripts/install_agent_pack_awareness.py [--dry-run] [--repo NAME | --path DIR ... [--name REPO]] [--api-base URL]
                                                    [--force] [--no-guard-hook | --hook-only]
 
 Targets the working checkouts at ~/<name> of the scanned repos (or --path), never a scan mirror.
@@ -36,7 +36,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true",
                     help="Overwrite an existing user-authored agent-coding-packs.mdc (no marker)")
     ap.add_argument("--path", action="append", default=[], metavar="DIR",
-                    help="Install into this checkout instead of ~/<name> per scanned repo (repeatable)")
+                    help="Install into this checkout instead of ~/<name> per scanned repo (repeatable); the repo "
+                         "name comes from its origin remote, else the directory name")
+    ap.add_argument("--name", default="", metavar="REPO",
+                    help="The repo name to write for a single --path (overrides the origin remote)")
     hook = ap.add_mutually_exclusive_group()
     hook.add_argument("--no-guard-hook", action="store_true",
                       help="Leave .claude/settings.local.json alone (no write-time guard hook)")
@@ -45,12 +48,14 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.path and args.repo:
         ap.error("--repo and --path are alternatives")
+    if args.name and len(args.path) != 1:
+        ap.error("--name needs exactly one --path")
 
     try:
         results = install_all(
             ecosystem_config=args.config, repo=args.repo, api_base=args.api_base,
             dry_run=args.dry_run, force=args.force, guard_hook=not args.no_guard_hook,
-            hook_only=args.hook_only, paths=args.path,
+            hook_only=args.hook_only, paths=args.path, name=args.name,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

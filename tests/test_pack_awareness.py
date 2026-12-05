@@ -246,3 +246,13 @@ def test_pack_flow_ends_in_a_pr() -> None:
     }
     missing = [name for name, text in surfaces.items() if trailers.PR_STEP not in " ".join(text.split())]
     assert not missing, f"these surfaces don't end the pack loop with the PR step: {missing}"
+
+
+def test_name_overrides_one_path_and_refuses_several(tmp_path: Path) -> None:
+    a, b = tmp_path / "chore-x", tmp_path / "chore-y"
+    for d in (a, b):
+        (d / ".git").mkdir(parents=True)
+    res = pa.install_all(paths=[a], name="argus-cull", dry_run=True, guard_hook=False)
+    assert res[0].repo == "argus-cull"
+    with pytest.raises(ValueError, match="exactly one --path"):
+        pa.install_all(paths=[a, b], name="argus-cull", dry_run=True)

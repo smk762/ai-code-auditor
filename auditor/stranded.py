@@ -4,9 +4,9 @@ Two entry points share one check of a git worktree:
 
 * **Stop hook** (``python -I -m auditor.stranded --hook``, installed by ``scripts/install_agent_pack_awareness.sh``
   into each repo's ``.claude/settings.local.json``). When a Claude Code session is about to stop, it looks at the
-  worktrees of the session's repo that the session touched (a dirty file or a HEAD move newer than the session's
-  start) and blocks the stop once if any of them has uncommitted changes, commits on no remote, or a pushed
-  branch with no PR. ``stop_hook_active`` lets the second stop through, so an agent that is waiting on the user
+  worktrees of the session's repo that the session's own tool calls named (a worktree's path or branch; in the
+  shared main checkout, a dirty file's path) and blocks the stop once if any of them has uncommitted changes,
+  commits on no remote, or a pushed branch with no PR. Other sessions' work, however recent, is never counted. ``stop_hook_active`` lets the second stop through, so an agent that is waiting on the user
   says so and stops. A check that can't run (no git, no gh, bad input) lets the stop through: a broken hook
   never traps a session.
 * **Sweep** (``ai-audit stranded``, daily timer). Every worktree of every suite working checkout, plus the
@@ -23,6 +23,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -157,17 +158,64 @@ def check_worktree(repo: str, wt: Worktree, *, base: str, pr_lookup: PrLookup = 
     return items
 
 
-def _session_start(transcript_path: str) -> float | None:
-    """When the session began: its transcript's first timestamp, else the file's mtime is no help (None)."""
+def session_inputs(transcript_path: str) -> list[str] | None:
+    """Every string in the inputs of this session's own tool calls (commands, file paths, patterns), from its
+    transcript; None when the transcript can't be read. Tool *results* are left out: a ``git worktree list``
+    output names every session's worktrees, and reading one doesn't make them this session's."""
+    out: list[str] = []
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+
     try:
         with open(transcript_path, encoding="utf-8") as fh:
             for line in fh:
-                ts = (json.loads(line) or {}).get("timestamp")
-                if ts:
-                    return datetime.fromisoformat(str(ts)).timestamp()
-    except (OSError, ValueError, AttributeError):
+                if '"tool_use"' not in line:
+                    continue
+                try:
+                    msg = (json.loads(line) or {}).get("message") or {}
+                except (ValueError, AttributeError):
+                    continue
+                for c in msg.get("content") or [] if isinstance(msg, dict) else []:
+                    if isinstance(c, dict) and c.get("type") == "tool_use":
+                        walk(c.get("input"))
+    except OSError:
         return None
-    return None
+    return out
+
+
+def _names(text: str, token: str) -> bool:
+    """*token* in *text* as a whole path or ref, not inside a longer one."""
+    return bool(re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w-])", text))
+
+
+def _runs_in_main(text: str, main: Path, others: list[Path]) -> bool:
+    """A command that works in the main checkout itself: it neither changes directory nor names another worktree."""
+    return not re.search(r"(?:^|[;&|]\s*)cd\s|\bgit\s+-C\s", text) and not any(str(o) in text for o in others)
+
+
+def _attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str], *, base: str) -> list[str] | bool:
+    """Whether this session worked in *wt*. A linked worktree is the session's when its tool calls named its path
+    or its branch. The shared main checkout holds other sessions' edits too, so there it answers with the dirty
+    files the session itself touched (by absolute path, or by relative path in a command run there)."""
+    if wt.path.resolve() != main.resolve():
+        named = any(str(wt.path) in t for t in inputs)
+        return named or bool(wt.branch and wt.branch not in (base, "main", "master")
+                             and any(_names(t, wt.branch) for t in inputs))
+    mine = []
+    for rel in _dirty(wt.path, untracked=wt.branch not in (base, "main", "master")):
+        rel = rel.split(" -> ")[-1].strip('"')
+        absolute = str(wt.path / rel)
+        if any(absolute in t or (_names(t, rel.rstrip("/")) and _runs_in_main(t, main, others)) for t in inputs):
+            mine.append(rel)
+    return mine
 
 
 def _touched_since(wt: Worktree, since: float) -> bool:
@@ -185,24 +233,37 @@ def _touched_since(wt: Worktree, since: float) -> bool:
 
 
 def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, Any] | None:
-    """The Stop hook's answer: a block with the reason, or None to let the stop through."""
+    """The Stop hook's answer: a block with the reason, or None to let the stop through. Only work this session
+    did counts (``_attributed``); without a readable transcript nothing can be attributed, and the stop goes through."""
     if payload.get("stop_hook_active"):
+        return None
+    inputs = session_inputs(str(payload.get("transcript_path") or ""))
+    if not inputs:
         return None
     cwd = Path(str(payload.get("cwd") or os.getcwd()))
     try:
         top = Path(_git(cwd, "rev-parse", "--show-toplevel").strip())
         trees = worktrees(top)
+        main = trees[0].path if trees else top  # git lists the main worktree first
     except (subprocess.SubprocessError, OSError):
         return None
-    since = _session_start(str(payload.get("transcript_path") or ""))
     base = default_branch(top)
+    others = [w.path for w in trees if w.path.resolve() != main.resolve()]
     found: list[Item] = []
     for wt in trees:
-        here = wt.path.resolve() == top.resolve()
-        if not here and (since is None or not _touched_since(wt, since)):
-            continue
         try:
-            found += check_worktree(top.name, wt, base=base, pr_lookup=pr_lookup)
+            mine = _attributed(wt, main, others, inputs, base=base)
+            if isinstance(mine, list) and wt.branch in (base, "main", "master") and (n := _ahead(wt.path, base)) \
+                    and _unpushed(wt.path) and any("git commit" in t and _runs_in_main(t, main, others) for t in inputs):
+                found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
+                                  f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
+            if mine is False or mine == []:
+                continue
+            if isinstance(mine, list):  # the shared main checkout: only this session's files
+                shown = ", ".join(mine[:5]) + (f" (+{len(mine) - 5} more)" if len(mine) > 5 else "")
+                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(mine)} file(s): {shown}"))
+                continue
+            found += check_worktree(main.name, wt, base=base, pr_lookup=pr_lookup)
         except (subprocess.SubprocessError, OSError):
             continue
     if not found:
@@ -210,8 +271,7 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
     lines = [f"- {i.path} ({i.branch or 'detached'}): {i.kind}: {i.detail}" for i in found]
     reason = ("Work is stranded outside a PR (house rules, GET /audit/house-rules):\n" + "\n".join(lines) +
               f"\nCommit it, push, and open a PR into {base}; for a stop before it's done, open a draft PR that "
-              "says where you stopped. If this isn't your session's work, or you are waiting on the user, say so "
-              "in one line and stop.")
+              "says where you stopped. If you are waiting on the user, say so in one line and stop.")
     return {"decision": "block", "reason": reason}
 
 
