@@ -45,3 +45,47 @@ jobs:
 
       - name: Verify Alembic head
         run: alembic current
+
+  # pgvector + TimescaleDB (#335): finding_embeddings is created as a hypertable, and the Postgres tests run on it.
+  # The job above, on stock Postgres as prod runs today, proves the same revision is a clean no-op there.
+  pgvector:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: timescale/timescaledb-ha:pg16@sha256:764c74acd412f3fc9dd186f679b0112b622ab439656575ea1a8c00064e1dcaeb
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: audit_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d audit_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/audit_ci
+      AI_AUDIT_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/audit_ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .[dev]
+
+      - name: Upgrade, downgrade, upgrade
+        run: |
+          alembic upgrade head
+          alembic downgrade 20261118_0002
+          alembic upgrade head
+
+      - name: Finding embeddings on pgvector
+        run: python -m pytest tests/test_finding_embeddings.py -q -p no:cacheprovider -rs

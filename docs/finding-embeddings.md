@@ -1,0 +1,156 @@
+# Finding embeddings (pgvector)
+
+Every finding pack gets an embedding in the audit DB, next to the facts a recurrence question filters by.
+One SQL query can then ask: *resolved packs in this repo, detected before this one, within cosine distance
+d of it.* Tracked in epic #333; this page covers #335 (the table, the embedder, the backfill, the query).
+
+**Status: evidence, not a verdict.** Semantic matches are shown, not counted. They change no pack status,
+no `recurrence_rate`, no dedupe and no autonomy level until a labelled precision gate (#336) passes.
+`test_finding_embeddings::test_no_status_metric_or_autonomy_path_reads_a_semantic_match` holds that line.
+
+## Why
+
+The trust metrics count an issue as a *recurrence* (a fix that didn't hold) only when it comes back in the
+**same file** with a title that shares enough words (`auditor/finding_match.py`, Jaccard ≥ 0.3). If the code
+moved, was split, or the model reworded the finding, it counts as new. That error runs in the unsafe
+direction: an undercounted `recurrence_rate` can let an agent earn autonomy on fixes that didn't hold.
+
+## How it works
+
+```
+pack YAML ──finding_text()──▶ "title\nfinding_type · class\nsummary without paths or line numbers"
+          ──Ollama nomic-embed-text (768d, "clustering: " prefix), under a GPU lease──▶ vector
+          ──upsert──▶ finding_embeddings (Postgres + pgvector; a TimescaleDB hypertable on detected_at)
+```
+
+| Column | |
+|---|---|
+| `pack_id`, `detected_at` | primary key; `detected_at` is the hypertable's time column (30-day chunks) |
+| `profile`, `repo`, `file_path`, `kind`, `finding_class`, `title`, `status`, `severity`, `resolved_at` | the filters, refreshed from `INDEX.json` on every backfill |
+| `embedder` | `provider/model/dim`: a query only compares rows from the same embedder |
+| `text_sha` | the embedded text's hash, so `--recheck` re-embeds only what changed |
+| `embedding` | `vector(768)` |
+
+The query (`auditor/finding_embeddings.py::similar`) is a single statement:
+
+```sql
+WITH q AS (SELECT embedding AS v FROM finding_embeddings WHERE pack_id = :id)
+SELECT f.pack_id, f.title, f.file_path, f.status, f.embedding <=> q.v AS distance
+FROM finding_embeddings f, q
+WHERE f.profile = :profile AND f.embedder = :embedder
+  AND f.repo = :repo AND f.status = ANY(:statuses)
+  AND f.detected_at < :before AND f.detected_at >= :after   -- TimescaleDB skips chunks outside the window
+  AND f.embedding <=> q.v <= :max_distance
+ORDER BY distance LIMIT :k;
+```
+
+It uses an exact scan, with no ANN index. At a few thousand rows the scope index (`profile, repo, status,
+detected_at`) plus chunk exclusion answers in about 3 ms. HNSW or pgvectorscale's DiskANN pays off only at
+far more rows.
+
+### Design decisions
+
+- **What is embedded.** The title, the finding type and class, and the description with paths, file names
+  and line numbers stripped. A pack's brief carries paths and line numbers, which pull matches back toward
+  the same file: the one case the current matcher already handles.
+- **Postgres only, no second path.** On SQLite, or a Postgres without the `vector` extension, the migration
+  is a no-op and every entry point returns `available: false`. CI runs the migration on stock `postgres:16`
+  (no-op) and on `timescale/timescaledb-ha:pg16` (the real thing, plus the tests).
+- **Hypertable where TimescaleDB is loaded.** Recurrence questions are time-bounded ("before this pack",
+  "in the last 90 days"), so chunk exclusion prunes before any distance is computed. Plain pgvector works
+  too, without the chunks.
+- **Local embedder, leased.** `nomic-embed-text` (137M params, F16, 320 MiB VRAM) on local Ollama, under an
+  argus-iris GPU lease (`kind: embed` in `gpu-tenant.yaml`). It is never a cloud call, so it costs no API
+  spend. It fails open: a refused lease or a down node stops the backfill with a reason, and the next run
+  resumes.
+- **`local-hash` is the default** in tests and CI (sha256 bytes, no meaning). Its rows are written but never
+  matched.
+- **The DDL lives in one place.** `ensure_schema()` is called by the Alembic revision and by
+  `ai-audit embeddings init`, for a Postgres that gains pgvector after the migration already ran without it.
+
+## Using it
+
+```bash
+# A local pgvector + TimescaleDB to develop against
+docker run -d --name aca-pgvector -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_PASSWORD=devonly -e POSTGRES_DB=ai_audit timescale/timescaledb-ha:pg16
+export DATABASE_URL=postgresql://postgres:devonly@127.0.0.1:55432/ai_audit
+alembic upgrade head                    # or: ai-audit embeddings init
+
+export AI_AUDIT_FINDING_EMBEDDER=ollama
+export AI_AUDIT_FINDING_EMBEDDER_ENDPOINT=http://<ollama-host>:11434/api/embed
+ai-audit embeddings backfill --dry-run  # plan + price (local: $0, ~1.2M tokens for ~5.8k packs)
+ai-audit embeddings backfill            # idempotent, resumable; commits per batch of 32
+ai-audit embeddings status
+ai-audit embeddings similar <pack-id>                      # earlier resolved packs, same repo
+ai-audit embeddings similar <pack-id> --repo '*' --status resolved,wontfix --after 2026-09-01
+ai-audit embeddings similar --text "subprocess without a timeout can hang the worker"
+```
+
+- API: `GET /audit/packs/{id}/similar?status=resolved&repo=&before=&after=&max_distance=0.35&k=10`
+- UI: the pack page's **Similar past findings** card (hidden when the feature is off or nothing is close).
+- Nightly: with `AI_AUDIT_FINDING_EMBEDDINGS=1`, the repo pass embeds new and reclassified packs and
+  refreshes statuses after it emits packs. It never fails the run.
+
+## First numbers (2026-12-04, about 5.8k finding packs)
+
+| | |
+|---|---|
+| Backfill | 5,692 packs in 126 s on one consumer GPU (~45 packs/s) |
+| Storage | ~3 KB a row: single-digit MB in all |
+| Query | ~3 ms for the filtered top-k |
+| Recall of the existing matcher's 760 links | the linked original is the top hit for 93%, in the top 5 for 99.5%; all within distance 0.30 |
+| Unlinked cross-file candidates | 167 packs within distance 0.10 (140 distinct resolved packs, ~4% of resolved) |
+
+The recall figure only shows that the embeddings agree with links we already trust. It says nothing about
+precision on *new* links. A first look at a few cross-file candidates at 0.10 found roughly half to be the
+same issue moved or reworded, and the rest the same pattern in another module, which is a different issue.
+That is why the next step is hand labelling (#334, #336), not wiring the matches in.
+
+## Measuring what the matcher misses (#334)
+
+`auditor/recurrence_labels.py` turns the embeddings into a labelling task and a decision:
+
+```bash
+ai-audit embeddings pairs            # seeded sample of 200 resolved packs; each one's nearest later pack
+                                     # (same repo, after the resolution, distance <= 0.30) that the
+                                     # current matcher doesn't link -> reports/recurrence_pairs.json
+# label at /ui/recurrence-labels: same issue / same area, other defect / unrelated / can't tell
+ai-audit embeddings labels           # the report
+ai-audit embeddings labels --what-if # ... and the same in the autonomy gate's terms
+```
+
+- **Blind labels.** The page never shows the distance, and the pairs are shuffled. Each label is saved
+  with its time, outside git (`AI_AUDIT_EVAL_DIR/recurrence_labels.json`). The labelling time is reported,
+  because it is the real cost.
+- **The report** gives the share of sampled resolved packs with a missed recurrence and its 95% Wilson
+  interval, split into other-file (moved or split) and same-file (reworded) misses. It also gives
+  precision at each distance, and the loosest threshold that keeps ≥ 90% precision over at least 10 pairs.
+  The verdict is `stop` when the interval lies wholly under 5%, `continue` when it lies wholly over, and
+  `inconclusive` otherwise. Only the top candidate per pack is labelled, so the share is a lower bound.
+- **The what-if** rebuilds the trust report twice, as it is and with every `same_issue` pair linked by
+  `recurrence_of`. It compares each scope's `recurrence_rate` and its `autonomy.step`: which scopes cross
+  the 0.05 threshold, and which verdicts would change. Scopes count only packs fixed through agent PRs,
+  so a miss moves the gate only when it lands on one of them.
+
+On the first queue, 186 of the 200 sampled resolved packs have a candidate within 0.30 (143 in another
+file, 43 in the same file). None of the 46 scopes has a full 20-PR window yet, so no verdict can flip
+today. But one scope sits at a rate of 0.047, so its headroom is a single regression.
+
+## Moving a Postgres onto pgvector
+
+The stock `postgres:16` image has no `vector` extension. To turn the feature on for an existing database:
+
+1. `pg_dump -Fc` the database (keep the dump).
+2. Start `timescale/timescaledb-ha:pg16` (same major version) on a new volume and `pg_restore` into it.
+3. Point `DATABASE_URL` at it, run `alembic upgrade head` (or `ai-audit embeddings init` if already at head),
+   then `ai-audit embeddings backfill --dry-run` and `backfill`.
+4. Keep the old volume until a nightly run has passed on the new one.
+
+## Next
+
+- #334: label about 200 candidates. Is the kill line (would missed recurrences flip any scope's autonomy
+  verdict?) crossed?
+- #336: the labelled pair set and the precision gate (≥ 90%, never below the Jaccard path).
+- #337: semantic candidates in `link_recurrences`, `dedupe_packs` and `recurrence_metric`, once #336 passes.
+- #338 (optional): move the code-unit index from FAISS to pgvector.

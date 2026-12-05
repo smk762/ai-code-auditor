@@ -85,6 +85,17 @@ def _build_parser() -> argparse.ArgumentParser:
     rest.add_argument("--auth-code", default="")
     rest.add_argument("--auth-token", default="")
 
+    hw = sub.add_parser(
+        "hunt-weekly",
+        help="Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed "
+             "most, in the hunter_weekly lane; findings become packs, counted new or already known",
+    )
+    hw.add_argument("--dry-run", action="store_true", help="Print the repos it would hunt; no model call")
+    hw.add_argument("--repos", type=int, default=6, help="How many repos (default 6)")
+    hw.add_argument("--days", type=int, default=7, help="Change window in days (default 7)")
+    hw.add_argument("--auth-code", default="")
+    hw.add_argument("--auth-token", default="")
+
     ask = sub.add_parser("ask", help="Ask ecosystem copilot a question")
     ask.add_argument("query", type=str, help="Natural language query")
     ask.add_argument("--json", action="store_true", help="Output as JSON")
@@ -377,6 +388,38 @@ def _build_parser() -> argparse.ArgumentParser:
     pg.add_argument("eval_dir", help="reports/model_eval/<run> written by scripts/model_eval.py --compare")
     pg.add_argument("--waive", action="append", default=[], metavar="UNIT::ISSUE=WHY",
                     help="accept losing this issue, with why (at least 20 characters); repeatable")
+
+    emb = sub.add_parser("embeddings", help="Finding-pack embeddings in the audit DB (pgvector, #335): set up, "
+                                            "backfill, and find similar past findings")
+    emb_sub = emb.add_subparsers(dest="emb_command", required=True)
+    emb_sub.add_parser("init", help="Create the vector extension and finding_embeddings table (idempotent; Postgres "
+                                    "with pgvector only, a hypertable where TimescaleDB is loaded)")
+    emb_sub.add_parser("status", help="Rows by embedder and status, and whether the table is a hypertable")
+    ebf = emb_sub.add_parser("backfill", help="Embed finding packs that have no row (local Ollama under a GPU "
+                                              "lease), refresh the status of the rest; resumable")
+    ebf.add_argument("--dry-run", action="store_true", help="Plan and price it, write nothing")
+    ebf.add_argument("--limit", type=int, default=0, help="Embed at most this many packs this run")
+    ebf.add_argument("--recheck", action="store_true", help="Re-read every pack's text; re-embed the changed ones")
+    esim = emb_sub.add_parser("similar", help="Earlier findings near a pack (or a text), filtered by repo, status "
+                                              "and time in one query. Candidates only: they change no status")
+    esim.add_argument("pack_id", nargs="?", default="", help="A pack id (uses its stored vector)")
+    esim.add_argument("--text", default="", help="Search by this text instead (embedded now)")
+    esim.add_argument("--repo", default="", help="Repo to search (default: the pack's; * for any)")
+    esim.add_argument("--status", default="resolved", help="Comma-separated statuses to search (default resolved)")
+    esim.add_argument("--before", default="", help="ISO time: detected before (default: the pack's detection time)")
+    esim.add_argument("--after", default="", help="ISO time: detected at or after")
+    esim.add_argument("--max-distance", type=float, default=None, help="Cosine distance cap (default 0.35)")
+    esim.add_argument("-k", type=int, default=10, help="Most matches to return")
+    esim.add_argument("--json", action="store_true")
+    epairs = emb_sub.add_parser("pairs", help="#334: sample resolved packs and queue each one's nearest later pack "
+                                              "the current matcher misses, for hand labels at /ui/recurrence-labels")
+    epairs.add_argument("--sample", type=int, default=200, help="Resolved packs to sample (default 200)")
+    epairs.add_argument("--seed", type=int, default=334)
+    epairs.add_argument("--max-distance", type=float, default=0.30, help="Queue no pair farther than this")
+    elab = emb_sub.add_parser("labels", help="#334 report from the hand labels: the missed-recurrence share with "
+                                             "its interval, precision by distance, the kill-line verdict")
+    elab.add_argument("--what-if", action="store_true", help="Also rebuild the trust metrics with the labelled "
+                      "misses linked and compare every scope's recurrence rate and autonomy step (writes nothing)")
 
     hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
                                                "and what it did")
@@ -1200,6 +1243,60 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
 
 
+def _run_embeddings(args: argparse.Namespace) -> None:
+    from datetime import datetime
+
+    from auditor import finding_embeddings as fe
+    from auditor.db import engine
+
+    if args.emb_command == "init":
+        with engine.begin() as conn:
+            res = fe.ensure_schema(conn)
+        print(json.dumps(res))
+        sys.exit(0 if res.get("available") else 1)
+    if args.emb_command == "status":
+        print(json.dumps(fe.status(), indent=2))
+        return
+    if args.emb_command == "backfill":
+        res = fe.backfill(_output_dir_default(), limit=args.limit, recheck=args.recheck, dry_run=args.dry_run,
+                          log=print)
+        print(json.dumps(res, indent=2, default=str))
+        if args.dry_run and res.get("available"):
+            print(f"dry run: {res['to_embed']} packs to embed with {res['embedder']} (~{res['est_tokens']} tokens, "
+                  f"${res['est_cost_usd'] or 0:.2f}: a local model), {res['metadata_updates']} status refreshes")
+        sys.exit(0 if res.get("available") and not res.get("stopped") else 1)
+    if args.emb_command in ("pairs", "labels"):
+        from auditor import recurrence_labels as rl
+
+        if args.emb_command == "pairs":
+            q = rl.build_queue(_output_dir_default(), sample=args.sample, seed=args.seed,
+                               max_distance=args.max_distance)
+            print(f"{len(q['items'])} pairs from {len(q['sampled'])} sampled resolved packs (of {q['pool']}); "
+                  "label them at /ui/recurrence-labels")
+            return
+        res = rl.report(_output_dir_default())
+        if args.what_if:
+            res["what_if"] = rl.what_if(_output_dir_default())
+        print(json.dumps(res, indent=2, default=str))
+        return
+    if args.emb_command == "similar":
+        def when(s: str) -> datetime | None:
+            return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+
+        res = fe.similar(args.pack_id, query_text=args.text, repo=args.repo,
+                         statuses=[s.strip() for s in args.status.split(",") if s.strip()],
+                         before=when(args.before), after=when(args.after),
+                         max_distance=fe.DEFAULT_MAX_DISTANCE if args.max_distance is None else args.max_distance,
+                         k=args.k)
+        if args.json or not res.get("matches"):
+            print(json.dumps(res, indent=2, default=str))
+            return
+        for m in res["matches"]:
+            where = "same file" if m["same_file"] else m["file_path"] or "-"
+            print(f"{m['distance']:.3f}  {m['pack_id']:28} {m['status']:9} {m['detected_at'][:10]}  {m['title'][:70]}"
+                  f"  [{where}]")
+
+
 def _run_harness_change(args: argparse.Namespace) -> None:
     from auditor import harness_changes as hc
 
@@ -1400,6 +1497,9 @@ def _run_ask(
         enforce_role(token, "analyst", "cli:ask")
     index = EmbeddingIndex(cfg.embedding_index_path)
     search = SemanticSearch(index)
+    if not search.enabled:
+        print("note: code search is off: the embedder is local-hash (no meaning). Configure one in "
+              "config/embedder.yaml and rebuild the index to search code by meaning.", file=sys.stderr)
     graph = GraphBuilder(cfg.graph_db_path)
     try:
         engine = CopilotEngine(search=search, graph=graph)
@@ -1842,7 +1942,7 @@ def main() -> None:
     token = getattr(args, "auth_token", "") or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
     # merge-refresh / merge-poll fetch dev, move dev-tip baselines and force re-audits, and
     # `autonomy --refresh` rewrites the autonomy state: the same admin gate as the runs
-    if args.command in {"repo-run", "ecosystem-run", "rest-run", "merge-refresh", "merge-poll"} or (
+    if args.command in {"repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
             args.command == "autonomy" and getattr(args, "refresh", False)):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
@@ -1891,6 +1991,10 @@ def main() -> None:
             "webhooks": result.get("webhooks"),
             "agent_packs": result.get("agent_packs"),
         }, indent=2))
+    elif args.command == "hunt-weekly":
+        from conductor.weekly_hunt import run_weekly
+
+        print(json.dumps(run_weekly(dry_run=bool(args.dry_run), repos=args.repos, days=args.days), indent=2))
     elif args.command == "packs":
         from auditor.agent_pack import list_packs, load_pack, rebuild_index
         from conductor.publish import public_base_url
@@ -2249,6 +2353,8 @@ def main() -> None:
         sys.exit(prompt_gate.main([args.eval_dir, *(x for w in args.waive for x in ("--waive", w))]))
     elif args.command == "harness-change":
         _run_harness_change(args)
+    elif args.command == "embeddings":
+        _run_embeddings(args)
     elif args.command == "agent-token":
         _run_agent_token(args)
     elif args.command == "pack-savings":

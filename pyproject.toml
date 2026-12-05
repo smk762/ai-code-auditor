@@ -72,4 +72,4 @@ include = ["auditor*", "conductor*", "ecosystem*", "patterns*", "semantic*", "co
 
 [tool.setuptools.package-data]
 # Web UI pages and shared assets served by audit-api (auditor/ui.py).
-auditor = ["static/*"]
+auditor = ["static/*", "house_rules.md"]

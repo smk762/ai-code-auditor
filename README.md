@@ -153,6 +153,8 @@ or a cloud one, which sends the scanned code to that provider and costs money. C
 into the workspace's `config/` first, then set `AI_AUDIT_LLM_PROVIDER`, `AI_AUDIT_LLM_MODEL` and the provider's API key.
 
 Patch validation, nightly timers, Docker and several repos are in [docs/deployment.md](docs/deployment.md).
+On a Postgres with pgvector, finding packs also get embeddings for "similar past findings" search (filtered by repo,
+status and time in one query, with a local embedding model): [docs/finding-embeddings.md](docs/finding-embeddings.md).
 
 To audit a repo that isn't part of your main repo set, give it an audit profile: its own repo list, mirrors, findings
 DB, reports and monthly spend cap, kept outside git and run with `ai-audit --profile <name> repo-run`. A profile
@@ -262,6 +264,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit budget` | Show this budget month's Claude API spend by lane and model |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → draft PRs → status report) |
+| `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
 | `ai-audit ask` | Ask ecosystem copilot a question |
 | `ai-audit search` | Semantic search over the audit RAG collection (wiki sections, packs) via rag-chat |
 | `ai-audit qa-benchmark` | Run benchmark dataset for precision/recall |
@@ -276,6 +279,13 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit autonomy` | Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
+| `ai-audit embeddings` | Finding-pack embeddings in the audit DB (pgvector, #335): set up, backfill, and find similar past findings |
+| `ai-audit embeddings init` | Create the vector extension and finding_embeddings table (idempotent; Postgres with pgvector only, a hypertable where TimescaleDB is loaded) |
+| `ai-audit embeddings status` | Rows by embedder and status, and whether the table is a hypertable |
+| `ai-audit embeddings backfill` | Embed finding packs that have no row (local Ollama under a GPU lease), refresh the status of the rest; resumable |
+| `ai-audit embeddings similar` | Earlier findings near a pack (or a text), filtered by repo, status and time in one query. Candidates only: they change no status |
+| `ai-audit embeddings pairs` | #334: sample resolved packs and queue each one's nearest later pack the current matcher misses, for hand labels at /ui/recurrence-labels |
+| `ai-audit embeddings labels` | #334 report from the hand labels: the missed-recurrence share with its interval, precision by distance, the kill-line verdict |
 | `ai-audit harness-change` | Harness change log (#223): what changed, the metric that judges it, and what it did |
 | `ai-audit harness-change add` | Record a change to a prompt, guard, seed, evidence rule or autonomy setting |
 | `ai-audit harness-change spend` | Add a cost paid for a change outside the spend ledger (a new line; the change's own line is never rewritten) |

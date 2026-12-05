@@ -33,7 +33,9 @@ from typing import Any
 # instructions, the work hand-off) says it in these words: test_pack_flow_ends_in_a_pr pins them together.
 PR_STEP = ("Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "
            "\"Audit packs\" section. Open it as a draft when the change touches auth, secrets, migrations or data "
-           "deletion.")
+           "deletion. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
+           "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
+           "without asking, and merge only where GET /audit/autonomy/decide says auto_merge.")
 
 KEYS = ("Pack", "Evidence", "Class", "Waiver", "Agent", "Co-Authored-By")
 EVIDENCE_KINDS = ("repro", "tests", "test_only", "non_code", "structure", "waiver")

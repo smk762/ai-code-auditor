@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recurrence labels</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-repro-labels">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Did the resolved issue come back?</h1>
+    <div class="sub" id="sub">Loading…</div>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12">
+      <div class="progress" role="progressbar" aria-label="Labels toward the minimum sample" aria-valuemin="0" id="bar"><i id="bar-fill"></i></div>
+      <p class="hint">On the left is a finding that was resolved. On the right is a later finding in the same repo, close in meaning, that today's same-file matcher doesn't link. <b>Same issue</b>: the resolved defect is back, perhaps in moved or split code, or reworded. <b>Same area, different defect</b>: the same code or pattern, but another bug. <b>Unrelated</b>: nothing to do with each other. These labels measure what the matcher misses (#334). They never move a pack. Keys: <span class="mono">1</span>–<span class="mono">4</span> to choose, <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled.</p>
+    </div>
+  </section>
+
+  <section class="grid" id="item-card" hidden>
+    <div class="card span-6 item">
+      <div class="meta">
+        <span class="tag">resolved</span>
+        <span id="repo" class="mono"></span>
+        <a id="old-link" target="_blank" rel="noopener">open pack</a>
+        <span class="muted" id="pos"></span>
+      </div>
+      <h2 id="old-title"></h2>
+      <div class="muted mono" id="old-where"></div>
+      <div class="muted" id="old-when"></div>
+      <div class="text" id="old-description"></div>
+    </div>
+    <div class="card span-6 item">
+      <div class="meta">
+        <span class="tag">later</span>
+        <span id="new-status" class="muted"></span>
+        <a id="new-link" target="_blank" rel="noopener">open pack</a>
+        <span class="muted" id="file-note"></span>
+      </div>
+      <h2 id="new-title"></h2>
+      <div class="muted mono" id="new-where"></div>
+      <div class="muted" id="new-when"></div>
+      <div class="text" id="new-description"></div>
+    </div>
+    <div class="card span-12">
+      <div class="choices" id="choices" role="group" aria-label="Label"></div>
+      <div class="nav-row">
+        <button class="secondary" type="button" id="prev">← Previous</button>
+        <button class="secondary" type="button" id="next-unlabelled">Next unlabelled (n)</button>
+        <button class="secondary" type="button" id="next">Next →</button>
+        <span class="muted" id="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const { esc, int } = UI;
+let q = null, i = 0;
+const KEYS = ["1", "2", "3", "4"];
+
+function counted() { return q.items.filter((it) => it.label && it.label !== "unclear").length; }
+
+function renderProgress() {
+  const n = counted(), min = q.min_sample;
+  const bar = document.getElementById("bar");
+  bar.setAttribute("aria-valuemax", String(min));
+  bar.setAttribute("aria-valuenow", String(Math.min(n, min)));
+  document.getElementById("bar-fill").className = n >= min ? "done" : "";
+  document.getElementById("bar-fill").style.width = `${Math.min(100, (100 * n) / min)}%`;
+  document.getElementById("sub").innerHTML =
+    `${int(n)} labelled of ${int(min)} needed, ${int(q.items.length)} pairs in all (from ${int(q.sampled)} sampled resolved packs, built ${UI.ago(q.generated_at)}).` +
+    " The report is <code>ai-audit embeddings labels</code>. Labels are saved outside git, in the eval dir.";
+}
+
+function side(prefix, s) {
+  document.getElementById(`${prefix}-title`).textContent = s.title || s.pack_id;
+  document.getElementById(`${prefix}-where`).textContent = `${s.path || "(no file)"}${s.line ? `:${s.line}` : ""}` +
+    (s.finding_type || s.finding_class ? ` · ${[s.finding_type, s.finding_class].filter(Boolean).join(" · ")}` : "");
+  document.getElementById(`${prefix}-when`).textContent = `found ${(s.detected_at || "").slice(0, 10)}` +
+    (s.resolved_at ? ` · resolved ${s.resolved_at.slice(0, 10)}` : "");
+  document.getElementById(`${prefix}-description`).textContent = s.description || "(no description recorded)";
+  document.getElementById(`${prefix}-link`).href = `/ui/packs/${encodeURIComponent(s.pack_id)}`;
+}
+
+function render() {
+  const it = q.items[i];
+  document.getElementById("item-card").hidden = false;
+  document.getElementById("repo").textContent = it.repo;
+  document.getElementById("pos").textContent = `${i + 1} of ${q.items.length}`;
+  side("old", it.resolved);
+  side("new", it.later);
+  document.getElementById("new-status").textContent = String(it.later.status || "").replace("_", " ");
+  document.getElementById("file-note").textContent = it.same_file ? "same file" : "another file";
+  document.getElementById("choices").innerHTML = q.choices.map((c, k) =>
+    `<button type="button" class="choice${it.label === c.id ? " picked" : ""}" data-id="${esc(c.id)}" aria-pressed="${it.label === c.id}">` +
+    `<span class="key">${KEYS[k] || ""}</span>${esc(c.label)}</button>`).join("");
+  document.getElementById("prev").disabled = i === 0;
+  document.getElementById("next").disabled = i >= q.items.length - 1;
+  renderProgress();
+}
+
+function nextUnlabelled() {
+  const n = q.items.length;
+  for (let k = 1; k <= n; k++) {
+    const j = (i + k) % n;
+    if (!q.items[j].label) { i = j; render(); return true; }
+  }
+  return false;
+}
+
+async function pick(id) {
+  const it = q.items[i];
+  const label = it.label === id ? "" : id;  // picking the chosen label again clears it
+  const status = document.getElementById("status");
+  status.textContent = "Saving…";
+  try {
+    await UI.send("POST", "/audit/recurrence-labels", { pair_id: it.pair_id, label });
+    it.label = label;
+    status.textContent = label ? "Saved." : "Cleared.";
+    if (label && !nextUnlabelled()) { render(); status.textContent = "Saved. Every pair has a label."; }
+    else if (!label) render();
+  } catch (e) {
+    status.innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+}
+
+document.getElementById("choices").addEventListener("click", (e) => {
+  const b = e.target.closest("button.choice");
+  if (b) pick(b.dataset.id);
+});
+document.getElementById("prev").addEventListener("click", () => { if (i > 0) { i--; render(); } });
+document.getElementById("next").addEventListener("click", () => { if (i < q.items.length - 1) { i++; render(); } });
+document.getElementById("next-unlabelled").addEventListener("click", () => {
+  if (!nextUnlabelled()) document.getElementById("status").textContent = "Every pair has a label.";
+});
+document.addEventListener("keydown", (e) => {
+  if (!q || e.target.closest("input, textarea, dialog, details") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = KEYS.indexOf(e.key);
+  if (k >= 0 && k < q.choices.length) { e.preventDefault(); pick(q.choices[k].id); }
+  else if (e.key === "ArrowLeft") document.getElementById("prev").click();
+  else if (e.key === "ArrowRight") document.getElementById("next").click();
+  else if (e.key === "n") document.getElementById("next-unlabelled").click();
+});
+
+async function load() {
+  const sub = document.getElementById("sub");
+  try {
+    const r = await fetch("/audit/recurrence-labels.json");
+    if (r.status === 404) { sub.innerHTML = "No pair queue yet. Run <code>ai-audit embeddings pairs</code> on a DB with finding embeddings."; return; }
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+    q = await r.json();
+    if (!q.items.length) { sub.textContent = "No candidate pairs: no resolved pack has a close later pack the matcher misses."; return; }
+    i = Math.max(0, q.items.findIndex((it) => !it.label));
+    render();
+  } catch (e) {
+    sub.innerHTML = `<span class="err">Could not load the queue: ${esc(e.message)}</span>`;
+  }
+}
+load();
+</script>
+</body>
+</html>

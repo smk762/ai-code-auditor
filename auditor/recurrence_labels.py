@@ -1,0 +1,360 @@
+"""What does same-file matching miss? Hand labels on semantic recurrence candidates (#334, epic #333).
+
+The current matcher (``agent_pack.link_recurrences``, ``trust_metrics.recurrence_metric``) links an issue
+that comes back only in the **same file** with a similar title. This measures what it misses, before any
+semantic match is allowed to count (#336, #337):
+
+1. **Sample** ``SAMPLE`` resolved finding packs (seeded, so the queue is reproducible).
+2. For each one, take its nearest **later** finding pack in the same repo by cosine distance
+   (``finding_embeddings``, #335): detected after the resolution, within ``MAX_DISTANCE``, and not a pair
+   the current matcher links or could link (``recurrence_of``, or same file with a reworded title).
+3. A person **labels** each pair, blind to the distance:
+
+   ============================  ===============================================================
+   Label                         Meaning
+   ============================  ===============================================================
+   ``same_issue``                The resolved issue came back: moved, split or reworded (a miss)
+   ``same_area_other_issue``     Same code or pattern, but a different defect
+   ``unrelated``                 Nothing to do with each other
+   ``unclear``                   Can't tell from what is shown (a skip: never counted)
+   ============================  ===============================================================
+
+4. :func:`report` gives the share of sampled resolved packs with a missed recurrence, with a 95% Wilson
+   interval, split into moved/split (other file) and reworded (same file). It also gives precision by
+   distance threshold, the loosest threshold that keeps ≥ 90% precision, the kill-line verdict against
+   ``KILL_SHARE``, and the labelling time (the real cost). :func:`what_if` puts it in the gate's terms:
+   rebuild the trust metrics with the labelled misses linked, and compare every scope's
+   ``recurrence_rate`` and autonomy step.
+
+Taking only the top-1 candidate per pack makes the share a lower bound. The queue
+(``reports/recurrence_pairs.json``) and the labels (``AI_AUDIT_EVAL_DIR/recurrence_labels.json``) quote
+findings, so both stay out of git. The labels are #336's first pairs.
+
+This is a report. Nothing here changes a pack, a metric or an autonomy level, and :func:`what_if` writes
+nothing.
+"""
+from __future__ import annotations
+
+import json
+import math
+import random
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import text
+
+LABELS = ("same_issue", "same_area_other_issue", "unrelated")
+UNCLEAR = "unclear"
+LABEL_CHOICES = (*LABELS, UNCLEAR)
+CHOICE_TEXT = {
+    "same_issue": "Same issue came back (moved, split or reworded)",
+    "same_area_other_issue": "Same area or pattern, different defect",
+    "unrelated": "Unrelated",
+    UNCLEAR: "Can't tell (skip)",
+}
+SAMPLE = 200
+SEED = 334
+MAX_DISTANCE = 0.30  # generous: the report finds the threshold; candidates past it are never labelled
+TOP_K = 5  # nearest later packs fetched per resolved pack; the first one the matcher misses is queued
+KILL_SHARE = 0.05
+TARGET_PRECISION = 0.90
+MIN_LABELS = 50
+MIN_AT_THRESHOLD = 10  # labelled pairs a threshold needs before its precision is quoted
+SESSION_GAP_S = 300  # labels further apart than this are separate sittings: the gap isn't labelling time
+TEXT_LIMIT = 1500
+QUEUE_NAME = "recurrence_pairs.json"
+LABELS_NAME = "recurrence_labels.json"
+
+
+def labels_path() -> Path:
+    from auditor.finding_class import eval_dir
+
+    return eval_dir() / LABELS_NAME
+
+
+# --- the queue --------------------------------------------------------------------------------------------------
+
+def _matcher_links(new: dict[str, Any], old: dict[str, Any]) -> bool:
+    """Whether today's matcher links, or could link, *new* as a return of *old*."""
+    from auditor.finding_match import reworded_score
+
+    if new.get("recurrence_of") == old["id"] or new.get("duplicate_of") == old["id"]:
+        return True
+    return (new.get("file_path") == old.get("file_path")
+            and reworded_score(str(new.get("title") or ""), str(old.get("title") or ""),
+                               new.get("line"), old.get("line")) > 0)
+
+
+def _side(entry: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]:
+    narrative = pack.get("narrative") or {}
+    return {
+        "pack_id": entry["id"], "title": entry.get("title") or "", "status": entry.get("status") or "",
+        "path": entry.get("file_path") or "", "line": entry.get("line") or 0,
+        "finding_type": narrative.get("finding_type") or "", "finding_class": entry.get("finding_class") or "",
+        "detected_at": entry.get("detected_at") or "",
+        "resolved_at": entry.get("status_updated_at") if entry.get("status") == "resolved" else "",
+        "description": str(narrative.get("description") or "")[:TEXT_LIMIT],
+    }
+
+
+_CANDIDATES = text("""
+    SELECT r.pack_id AS rid, c.pack_id AS nid, c.d
+    FROM finding_embeddings r
+    CROSS JOIN LATERAL (
+        SELECT f.pack_id, f.embedding <=> r.embedding AS d
+        FROM finding_embeddings f
+        WHERE f.profile = r.profile AND f.embedder = r.embedder AND f.repo = r.repo AND f.pack_id <> r.pack_id
+          AND f.detected_at > COALESCE(r.resolved_at, r.detected_at)
+        ORDER BY d
+        LIMIT :k) c
+    WHERE r.profile = :p AND r.embedder = :emb AND r.pack_id = ANY(:ids) AND c.d <= :cap
+    ORDER BY r.pack_id, c.d""")
+
+
+def build_queue(output_dir: str | Path, *, engine: Any = None, embedder: Any = None, sample: int = SAMPLE,
+                seed: int = SEED, max_distance: float = MAX_DISTANCE, write: bool = True) -> dict[str, Any]:
+    """Sample resolved packs, find each one's nearest later pack the matcher misses, and write the queue.
+
+    Labels already saved stay valid: a pair's id is ``<resolved id>><later id>``. Rebuilding with the same seed
+    and data gives the same queue."""
+    from auditor import finding_embeddings as fe
+    from auditor.agent_pack import _index_entries, load_pack
+
+    eng = engine or fe._engine()
+    emb = embedder or fe.load_embedder()
+    if not emb.matchable:
+        raise ValueError(f"{emb.identity} vectors carry no meaning: set AI_AUDIT_FINDING_EMBEDDER=ollama")
+    entries = {e["id"]: e for e in _index_entries(output_dir) if fe.is_finding_entry(e)}
+    with eng.connect() as conn:
+        if not fe.available(conn):
+            raise RuntimeError("no finding_embeddings table: run `ai-audit embeddings init` and `backfill` first")
+        embedded = {r[0] for r in conn.execute(
+            text(f"SELECT pack_id FROM {fe.TABLE} WHERE profile = :p AND embedder = :e AND status = 'resolved'"),
+            {"p": fe._profile(), "e": emb.identity})}
+        pool = sorted(pid for pid in embedded if pid in entries)
+        picked = sorted(random.Random(seed).sample(pool, min(sample, len(pool))))
+        rows = conn.execute(_CANDIDATES, {"p": fe._profile(), "emb": emb.identity, "ids": picked, "k": TOP_K,
+                                          "cap": float(max_distance)}).all()
+    first: dict[str, tuple[str, float]] = {}
+    for rid, nid, d in rows:  # nearest first per resolved pack
+        if rid in first or nid not in entries or _matcher_links(entries[nid], entries[rid]):
+            continue
+        first[rid] = (nid, float(d))
+    items = []
+    for rid, (nid, d) in sorted(first.items(), key=lambda kv: kv[0]):
+        old, new = entries[rid], entries[nid]
+        items.append({
+            "pair_id": f"{rid}>{nid}", "repo": old.get("repo") or "", "distance": round(d, 4),
+            "same_file": (old.get("file_path") or "") == (new.get("file_path") or ""),
+            "resolved": _side(old, load_pack(output_dir, rid) or {}),
+            "later": _side(new, load_pack(output_dir, nid) or {}),
+        })
+    random.Random(seed).shuffle(items)  # not sorted by repo or distance: the order mustn't hint at the answer
+    queue = {"generated_at": datetime.now(UTC).isoformat(), "embedder": emb.identity, "seed": seed,
+             "max_distance": max_distance, "top_k": TOP_K, "pool": len(pool), "sampled": picked,
+             "items": items}
+    if write:
+        from auditor.fsutil import atomic_write_text
+
+        atomic_write_text(Path(output_dir) / QUEUE_NAME, json.dumps(queue, indent=1))
+    return queue
+
+
+def load_queue(output_dir: str | Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads((Path(output_dir) / QUEUE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
+
+
+# --- labels -----------------------------------------------------------------------------------------------------
+
+def load_labels(path: Path | None = None) -> dict[str, dict[str, str]]:
+    """``{pair id: {"label", "at"}}``, or {} when there are none or the file can't be read."""
+    try:
+        data = json.loads((path or labels_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    raw = data.get("labels") if isinstance(data, dict) else None
+    return {k: v for k, v in (raw or {}).items() if isinstance(v, dict) and v.get("label") in LABEL_CHOICES}
+
+
+def page_queue(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any] | None:
+    """What the labelling page shows: the queue without distances (labelling is blind to them)."""
+    q = load_queue(output_dir)
+    if q is None:
+        return None
+    labels = load_labels() if labels is None else labels
+    items = [{k: v for k, v in it.items() if k != "distance"}
+             | {"label": (labels.get(it["pair_id"]) or {}).get("label", "")} for it in q["items"]]
+    return {"generated_at": q.get("generated_at"), "items": items,
+            "choices": [{"id": c, "label": CHOICE_TEXT[c]} for c in LABEL_CHOICES],
+            "labelled": sum(1 for it in items if it["label"] in LABELS), "min_sample": MIN_LABELS,
+            "sampled": len(q.get("sampled") or [])}
+
+
+def save_label(pair_id: str, label: str, *, output_dir: str | Path, path: Path | None = None,
+               now: datetime | None = None) -> dict[str, Any]:
+    """Record one hand label with its time (``""`` removes it). The pair must be in the queue. Locked, so two
+    tabs can't drop each other's labels."""
+    import fcntl
+
+    from auditor.fsutil import atomic_write_text
+
+    if label and label not in LABEL_CHOICES:
+        raise ValueError(f"unknown label {label!r}")
+    q = load_queue(output_dir)
+    if q is None or pair_id not in {it.get("pair_id") for it in q["items"]}:
+        raise KeyError(pair_id)
+    target = path or labels_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target.with_name(f".{target.name}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
+        if not isinstance(data, dict) or not isinstance(data.get("labels") or {}, dict):
+            raise ValueError(f"{target} is not a labels file ({{\"labels\": {{pair id: ...}}}}): fix it by hand")
+        labels = dict(data.get("labels") or {})
+        if label:
+            labels[pair_id] = {"label": label, "at": (now or datetime.now(UTC)).isoformat()}
+        else:
+            labels.pop(pair_id, None)
+        atomic_write_text(target, json.dumps({**data, "labels": labels}, indent=1, sort_keys=True))
+    return {"pair_id": pair_id, "label": label,
+            "labelled": sum(1 for v in labels.values() if isinstance(v, dict) and v.get("label") in LABELS)}
+
+
+# --- the report -------------------------------------------------------------------------------------------------
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """95% Wilson score interval for k successes in n."""
+    if n <= 0:
+        return None
+    p = k / n
+    den = 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / den
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return round(max(0.0, mid - half), 4), round(min(1.0, mid + half), 4)
+
+
+def labelling_seconds(labels: dict[str, dict[str, str]]) -> int:
+    """Time spent labelling: the gaps between consecutive labels, leaving out breaks over ``SESSION_GAP_S``."""
+    times = sorted(t for v in labels.values() if (t := _ts(v.get("at"))))
+    return int(sum(g for a, b in zip(times[:-1], times[1:], strict=True) if (g := (b - a).total_seconds()) <= SESSION_GAP_S))
+
+
+def _ts(raw: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+
+
+def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
+    """The #334 numbers. ``insufficient`` below ``MIN_LABELS`` counted labels; the share counts a sampled pack
+    with no candidate as having no missed recurrence, and an ``unclear`` pair as not sampled."""
+    q = load_queue(output_dir)
+    if q is None:
+        return {"status": "no_queue"}
+    labels = load_labels() if labels is None else labels
+    items = {it["pair_id"]: it for it in q["items"]}
+    got = {pid: v["label"] for pid, v in labels.items() if pid in items}
+    counts = Counter(got.values())
+    counted = {pid: lab for pid, lab in got.items() if lab in LABELS}
+    sampled = len(q.get("sampled") or [])
+    out: dict[str, Any] = {
+        "informational": True, "embedder": q.get("embedder"), "pool": q.get("pool"), "sampled": sampled,
+        "candidates": len(items), "labels": {c: counts[c] for c in LABEL_CHOICES}, "n": len(counted),
+        "min_sample": MIN_LABELS, "labelling_minutes": round(labelling_seconds(labels) / 60, 1),
+    }
+    if len(counted) < MIN_LABELS:
+        return {**out, "status": "insufficient"}
+    unlabelled = len(items) - len(got)
+    # denominator: sampled packs whose pair (if any) is labelled and not unclear
+    den = sampled - counts[UNCLEAR] - unlabelled
+    hits = [items[pid] for pid, lab in counted.items() if lab == "same_issue"]
+    share = len(hits) / den if den > 0 else 0.0
+    ci = wilson(len(hits), den)
+    verdict = ("stop" if ci and ci[1] < KILL_SHARE else "continue" if ci and ci[0] >= KILL_SHARE
+               else "inconclusive")
+    pairs = sorted(((items[pid]["distance"], lab == "same_issue") for pid, lab in counted.items()))
+    curve, best = [], None
+    for i, (d, _) in enumerate(pairs):
+        if i + 1 < len(pairs) and pairs[i + 1][0] == d:
+            continue
+        upto = pairs[: i + 1]
+        tp = sum(1 for _, ok in upto if ok)
+        prec = tp / len(upto)
+        curve.append({"max_distance": d, "pairs": len(upto), "same_issue": tp, "precision": round(prec, 4)})
+        if len(upto) >= MIN_AT_THRESHOLD and prec >= TARGET_PRECISION:
+            best = curve[-1]
+    return {**out, "status": "measured", "denominator": den,
+            "missed_share": round(share, 4), "missed_share_ci95": ci, "kill_share": KILL_SHARE,
+            "verdict": verdict,
+            "missed": {"other_file": sum(1 for h in hits if not h["same_file"]),
+                       "same_file_reworded": sum(1 for h in hits if h["same_file"])},
+            "precision_curve": curve, "threshold_at_target": best, "target_precision": TARGET_PRECISION}
+
+
+# --- in the gate's terms ----------------------------------------------------------------------------------------
+
+def missed_links(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None) -> dict[str, str]:
+    """``{later pack id: resolved pack id}`` for every pair labelled ``same_issue``."""
+    q = load_queue(output_dir) or {"items": []}
+    labels = load_labels() if labels is None else labels
+    return {it["later"]["pack_id"]: it["resolved"]["pack_id"] for it in q["items"]
+            if (labels.get(it["pair_id"]) or {}).get("label") == "same_issue"}
+
+
+def what_if(output_dir: str | Path, links: dict[str, str] | None = None, *, build: Any = None,
+            now: datetime | None = None) -> dict[str, Any]:
+    """Would the labelled misses move the gate? Rebuild the trust metrics twice, as they are and with each miss
+    linked by ``recurrence_of``, and compare every scope's ``recurrence_rate`` and autonomy step. Writes nothing.
+
+    *build* is ``trust_metrics.build`` (injectable for tests); it is called with ``packs_hook``."""
+    import dataclasses
+
+    from auditor import autonomy, trust_metrics
+
+    links = missed_links(output_dir) if links is None else links
+    build = build or trust_metrics.build
+    now = now or datetime.now(UTC)
+
+    def linked(packs: list[Any]) -> list[Any]:
+        return [dataclasses.replace(p, recurrence_of=links[p.id]) if p.id in links and not p.recurrence_of else p
+                for p in packs]
+
+    before = build(output_dir, now=now)
+    after = build(output_dir, now=now, packs_hook=linked)
+    cfg = autonomy.load_config()
+    state = autonomy.load_state(output_dir)["scopes"]
+    limit = cfg.thresholds.get("recurrence_rate", KILL_SHARE)
+    changed = []
+    for key in sorted(set(before.get("by_scope") or {}) | set(after.get("by_scope") or {})):
+        b, a = (before.get("by_scope") or {}).get(key) or {}, (after.get("by_scope") or {}).get(key) or {}
+        if (b.get("regressed"), b.get("observed")) == (a.get("regressed"), a.get("observed")):
+            continue
+        parts = autonomy.split_scope(key)
+        old = state.get(key) or {}
+        level = old.get("level") if old.get("level") in autonomy.LEVELS else cfg.default
+        since = autonomy._parse(old.get("since")) or now
+        agent = parts[2] if parts else ""
+        step_b = autonomy.step(level, since, b, cfg, now, agent=agent)
+        step_a = autonomy.step(level, since, a, cfg, now, agent=agent)
+        rb, ra = b.get("recurrence_rate"), a.get("recurrence_rate")
+        changed.append({"scope": key, "regressed": [b.get("regressed"), a.get("regressed")],
+                        "recurrence_rate": [rb, ra],
+                        "crosses_threshold": (rb or 0) <= limit < (ra or 0),
+                        "step": [step_b[0], step_a[0]], "verdict_flips": step_b[0] != step_a[0]})
+    rec_b, rec_a = before.get("recurrence") or {}, after.get("recurrence") or {}
+    return {"links": len(links), "threshold": limit,
+            "overall_rate": [rec_b.get("rate"), rec_a.get("rate")],
+            "overall_regressed": [rec_b.get("regressed"), rec_a.get("regressed")],
+            "scopes_changed": changed,
+            "scopes_crossing": [c["scope"] for c in changed if c["crosses_threshold"]],
+            "verdict_flips": [c["scope"] for c in changed if c["verdict_flips"]]}

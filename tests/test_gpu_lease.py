@@ -388,10 +388,12 @@ def test_tenant_manifest_validates_and_matches_the_code() -> None:
     manifest = TenantManifest.model_validate(raw)
     assert manifest.tenant == gpu_lease.TENANT
     kinds = {k.kind: k for k in manifest.kinds}
-    assert set(kinds) == {gpu_lease.KIND_REPO, gpu_lease.KIND_CALL}
+    assert set(kinds) == {gpu_lease.KIND_REPO, gpu_lease.KIND_CALL, gpu_lease.KIND_EMBED}
     for k in kinds.values():
         model = k.target.removeprefix("ollama:")
         assert (k.vram_mb, k.model_mb, k.priority) == (gpu_lease.vram_mb(model), gpu_lease.model_mb(model),
                                                        gpu_lease.PRIORITY)
     generator = yaml.safe_load(Path("config/generator.yaml").read_text(encoding="utf-8"))
     assert kinds[gpu_lease.KIND_REPO].target == f"ollama:{generator['providers']['ollama']['model']}"
+    embedder = yaml.safe_load(Path("config/embedder.yaml").read_text(encoding="utf-8"))
+    assert kinds[gpu_lease.KIND_EMBED].target == f"ollama:{embedder['providers']['ollama']['model']}"
