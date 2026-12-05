@@ -68,6 +68,29 @@ def test_promote_needs_the_whole_set_and_keeps_a_backup(tmp_path: Path) -> None:
     assert (ed / "finding_classes_test.jsonl.bak").read_text() == before
 
 
+def test_a_recheck_picks_rows_by_label_alone_and_outranks_the_first_label(tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    q = cg.build_queue(out, n=3, directory=ed)
+    a, b, c = (it["id"] for it in q["items"])
+    cg.save_label(a, "data_integrity", directory=ed)
+    cg.save_label(b, "silent_failure", directory=ed)
+    cg.save_label(c, "ssrf", directory=ed)
+    rq = cg.recheck_queue(ed)
+    assert {it["id"] for it in rq} == {a, b} and {k for it in rq for k in it} == {"id", "title", "desc", "first", "label"}
+    with pytest.raises(KeyError):
+        cg.save_recheck(c, "logic_error", directory=ed)
+    with pytest.raises(ValueError):
+        cg.save_recheck(a, "bogus", directory=ed)
+    assert cg.save_recheck(a, "logic_error", directory=ed) == {"id": a, "label": "logic_error", "labelled": 1, "total": 2}
+    cg.save_recheck(b, "unclear", directory=ed)
+    gold = {r["id"]: r for r in review.load_gold(ed)}
+    assert gold[a]["label"] == "logic_error" and gold[a]["label_first"] == "data_integrity"
+    assert b not in gold and gold[c]["label"] == "ssrf"  # unclear drops it; an unqueued row is untouched
+    assert {it["id"] for it in cg.recheck_queue(ed)} == {a, b}  # the queue is the first labels: answers don't move it
+    cg.save_recheck(b, "", directory=ed)
+    assert {r["id"]: r for r in review.load_gold(ed)}[b]["label"] == "silent_failure"
+
+
 def test_the_routes(client, monkeypatch, tmp_path: Path) -> None:
     _out, ed = _world(tmp_path)
     monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
@@ -80,5 +103,11 @@ def test_the_routes(client, monkeypatch, tmp_path: Path) -> None:
     assert client.post("/audit/class-gold", json={"id": pid, "label": "ssrf"}).json()["labelled"] == 1
     assert client.post("/audit/class-gold", json={"id": "p0", "label": "ssrf"}).status_code == 404
     assert client.post("/audit/class-gold", json={"id": pid, "label": "bogus"}).status_code == 422
+    client.post("/audit/class-gold", json={"id": pid, "label": "data_integrity"})
+    rc = client.get("/audit/class-gold.json?recheck=1").json()
+    assert [it["id"] for it in rc["items"]] == [pid] and rc["items"][0]["first"] == "data_integrity"
+    assert client.post("/audit/class-gold/recheck", json={"id": pid, "label": "logic_error"}).json()["labelled"] == 1
+    assert client.post("/audit/class-gold/recheck", json={"id": "p0", "label": "ssrf"}).status_code == 404
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret-token-value")
     assert client.post("/audit/class-gold", json={"id": pid, "label": ""}).status_code == 401
+    assert client.post("/audit/class-gold/recheck", json={"id": pid, "label": ""}).status_code == 401
