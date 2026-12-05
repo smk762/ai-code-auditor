@@ -3317,7 +3317,11 @@ def get_agent_pack_brief(pack_id: str) -> PlainTextResponse:
     data = load_pack(out, pack_id)
     if data is None:
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
+    from auditor import area_recurrence
+
     brief = AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md()
+    # the #336 trial: half of the packs whose file had a close finding fixed before are asked to sweep ("" else)
+    brief += area_recurrence.brief_section(out, pack_id)
     # what earlier agents reported (#242), so the next one starts from it
     return PlainTextResponse(brief + pack_feedback.brief_section(pack_feedback.for_pack(out, pack_id)))
 

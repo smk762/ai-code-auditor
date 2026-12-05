@@ -231,9 +231,22 @@ ai-audit embeddings area             # the gate, then every flagged pack with th
   `GET /audit/area-recurrence.json` gives the scan and the gate.
 - **First scan (2026-12-05):** 79 of 1180 active packs flagged (7%). The current matcher already links 49
   of them as recurrences, so 30 are new.
-- **Evidence only.** The flag moves no pack status, metric, dedupe or autonomy level, and no agent brief
-  reads it (INVARIANTS row 43). Putting it in the brief ("this file had a fix of the same kind; consider a
-  sweep") is a prompt change. It goes through `ai-audit harness-change add` with a metric that judges it.
+- **Evidence only.** The flag moves no pack status, metric, dedupe or autonomy level (INVARIANTS row 43).
+
+### The brief trial
+
+From 2026-12-05, half of the flagged packs carry an extra section in the brief served by the API and MCP (not
+the `.md` sidecar). The half is chosen by a hash of the pack id (`brief_arm`). The section says the file had a
+close finding fixed before and lists it, with titles wrapped as untrusted repo data. It asks the agent to look
+for the same pattern elsewhere in the file and its direct callers. The agent fixes other sites that are the same
+defect, each with its own test, and reports the rest with pack_feedback (`other`, starting `related site:`).
+
+The metric is `ai-audit embeddings area --outcome --since 2026-12-05`. It takes resolved packs that were area
+recurrences, and counts the share where the same area came back within 14 days, by arm. Lower is better. The
+baseline over all history before the trial is 24/210 (11.4%). The arms already differ by chance before
+treatment (note 9/97, control 15/113), so each arm is judged on its change from its own baseline. At about a 10%
+rate, detecting a halving needs roughly 400 resolved area recurrences per arm. Expect a direction after about a
+month and a firm answer later. Recorded as a harness change.
 
 ## Moving a Postgres onto pgvector
 

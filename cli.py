@@ -441,6 +441,9 @@ def _build_parser() -> argparse.ArgumentParser:
     earea.add_argument("--repo", default="", help="One repo (default: all)")
     earea.add_argument("--max-distance", type=float, default=None, help="Distance threshold (default: the gated 0.14)")
     earea.add_argument("--gate", action="store_true", help="Only the gate and the precision curve; no DB query")
+    earea.add_argument("--outcome", action="store_true", help="The brief trial's metric: of resolved area "
+                       "recurrences, the share where the area came back again within 14 days, by arm")
+    earea.add_argument("--since", default="", help="--outcome: only packs resolved on or after this ISO date")
     earea.add_argument("--json", action="store_true")
 
     hc = sub.add_parser("harness-change", help="Harness change log (#223): what changed, the metric that judges it, "
@@ -1346,6 +1349,15 @@ def _run_embeddings(args: argparse.Namespace) -> None:
 
         out_dir = _output_dir_default()
         t = ar.THRESHOLD if args.max_distance is None else args.max_distance
+        if args.outcome:
+            from datetime import datetime
+
+            since = datetime.fromisoformat(args.since) if args.since else None
+            if since and since.tzinfo is None:
+                from datetime import UTC
+                since = since.replace(tzinfo=UTC)
+            print(json.dumps(ar.outcome(threshold=t, since=since), indent=2))
+            return
         g, cv = ar.gate(out_dir, threshold=t), ar.curve(out_dir)
         res = {} if args.gate else ar.scan(repo=args.repo, threshold=t)
         if args.json:

@@ -17,11 +17,16 @@ Pieces:
 - ``annotate``: marks the matches that meet the rule in a ``finding_embeddings.similar`` result for the pack page,
   only while the gate passes.
 
-Evidence only, like the rest of #336: nothing here moves a pack status, a metric, dedupe or an autonomy level, and
-no agent brief reads it.
+- ``brief_section``: a trial (harness change, 2026-12-05). For half of the flagged packs, chosen by a hash of the
+  pack id (``brief_arm``), the agent brief asks the agent to look for the same pattern elsewhere in the file.
+  ``outcome`` is the metric that judges it: of resolved packs that were area recurrences, the share where the
+  area came back again within ``OUTCOME_DAYS``, by arm. The note arm should be lower.
+
+Nothing here moves a pack status, a metric, dedupe or an autonomy level. The brief line is advice to the agent.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -31,7 +36,9 @@ from sqlalchemy import text
 from auditor import finding_embeddings as fe
 from auditor import recurrence_labels as rl
 
-THRESHOLD = 0.14  # 14/14 labelled same-file pairs at or under it were same issue or same area (2026-12-05)
+logger = logging.getLogger(__name__)
+
+THRESHOLD = 0.14 # 14/14 labelled same-file pairs at or under it were same issue or same area (2026-12-05)
 HITS = ("same_issue", "same_area_other_issue")
 CURVE = (0.06, 0.08, 0.10, 0.12, 0.14, 0.16, 0.18, 0.20, 0.25, 0.30)
 
@@ -137,3 +144,96 @@ def scan(*, engine: Any = None, repo: str = "", threshold: float = THRESHOLD) ->
         pairs.append(d)
     return {"available": True, "threshold": threshold, "repo": repo or None, "evidence_only": True,
             "packs": len({p["pack_id"] for p in pairs}), "pairs": pairs}
+
+
+# --- the brief trial --------------------------------------------------------------------------------------------
+
+OUTCOME_DAYS = 14
+BRIEF_LIMIT = 3
+
+
+def brief_arm(pack_id: str) -> str:
+    """``note`` or ``control``: a stable half split by pack id, so the trial compares like with like."""
+    import hashlib
+
+    return "note" if int(hashlib.sha256(pack_id.encode()).hexdigest()[:8], 16) % 2 == 0 else "control"
+
+
+def brief_section(output_dir: str | Path, pack_id: str, *, similar_res: dict[str, Any] | None = None,
+                  gate_res: dict[str, Any] | None = None) -> str:
+    """Markdown appended to a pack's brief in the note arm, when the gate passes and an earlier-resolved finding in
+    the same file is close. "" otherwise, and on any error: a brief never fails for this."""
+    from auditor import untrusted
+
+    if brief_arm(pack_id) != "note":
+        return ""
+    try:
+        g = gate(output_dir) if gate_res is None else gate_res
+        if not g.get("passes"):
+            return ""
+        res = fe.similar(pack_id) if similar_res is None else similar_res
+        anchor = (res.get("query") or {}).get("before")
+        hits = [m for m in res.get("matches") or [] if meets(m, anchor)][:BRIEF_LIMIT]
+    except Exception as exc:  # noqa: BLE001 - a DB without pgvector, or down, leaves the brief as it was
+        logger.debug("area recurrence brief for %s: %s", pack_id, exc)
+        return ""
+    if not hits:
+        return ""
+    rows = "\n".join(f"- {m['pack_id']} (resolved {str(m.get('resolved_at') or '')[:10]}): "
+                     f"{' '.join(str(m.get('title') or '').split())}" for m in hits)
+    return "\n".join([
+        "", "## This file had a close finding fixed before",
+        "",
+        (f"A finding in this file, close to this one in meaning, was resolved before this one was found. On the hand "
+        f"labels, {g['hits']} of {g['n']} such pairs were the same defect or the same pattern in the same area "
+        "(#336). The earlier fix may have been a patch where a sweep was needed. Before you fix this one, look for "
+        "the same pattern elsewhere in the file and its direct callers. Fix any other site that is the same defect "
+        "in this patch, with its own test. Report sites you leave alone with pack_feedback (category `other`, "
+        "message starting `related site:`) rather than widening the patch."),
+        "",
+        untrusted.block(rows), ""])
+
+
+def outcome(*, engine: Any = None, threshold: float = THRESHOLD, days: int = OUTCOME_DAYS,
+            since: datetime | None = None) -> dict[str, Any]:
+    """The trial's metric. Take resolved packs that were area recurrences themselves, resolved at least *days* ago
+    (and on or after *since*). Count the share where a new pack in the same file, within *threshold*, was found
+    within *days* of the resolution. Split by ``brief_arm``. Lower is better."""
+    eng = engine or fe._engine()
+    sql = text(f"""
+        WITH ar AS (
+            SELECT DISTINCT l.pack_id
+            FROM {fe.TABLE} l JOIN {fe.TABLE} r
+              ON r.profile = l.profile AND r.embedder = l.embedder AND r.repo = l.repo AND r.file_path = l.file_path
+             AND r.pack_id <> l.pack_id AND r.status = 'resolved' AND r.resolved_at < l.detected_at
+            WHERE l.profile = :p AND l.status = 'resolved' AND l.file_path <> ''
+              AND l.embedder NOT LIKE 'local-hash/%' AND l.embedding <=> r.embedding <= :maxd
+              AND l.resolved_at <= now() - make_interval(days => :days)
+              AND (CAST(:since AS timestamptz) IS NULL OR l.resolved_at >= CAST(:since AS timestamptz))
+        ), a AS (
+            SELECT DISTINCT ON (t.pack_id) t.*
+            FROM {fe.TABLE} t JOIN ar ON ar.pack_id = t.pack_id
+            WHERE t.profile = :p ORDER BY t.pack_id, t.detected_at DESC
+        )
+        SELECT a.pack_id, EXISTS (
+            SELECT 1 FROM {fe.TABLE} n
+            WHERE n.profile = :p AND n.embedder = a.embedder AND n.repo = a.repo AND n.file_path = a.file_path
+              AND n.pack_id <> a.pack_id AND n.detected_at > a.resolved_at
+              AND n.detected_at <= a.resolved_at + make_interval(days => :days)
+              AND n.embedding <=> a.embedding <= :maxd
+        ) AS came_back
+        FROM a""")
+    with eng.connect() as conn:
+        if not fe.available(conn):
+            return {"available": False}
+        rows = conn.execute(sql, {"p": fe._profile(), "maxd": float(threshold), "days": int(days),
+                                  "since": since}).all()
+
+    def rate(sel: list[Any]) -> dict[str, Any]:
+        k = sum(1 for r in sel if r.came_back)
+        return {"n": len(sel), "came_back": k, "rate": round(k / len(sel), 4) if sel else None,
+                "ci95": rl.wilson(k, len(sel))}
+
+    return {"available": True, "threshold": threshold, "days": days, "since": since.isoformat() if since else None,
+            "all": rate(rows), "note": rate([r for r in rows if brief_arm(r.pack_id) == "note"]),
+            "control": rate([r for r in rows if brief_arm(r.pack_id) == "control"])}
