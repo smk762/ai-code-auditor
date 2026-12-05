@@ -78,6 +78,8 @@ _READS_THE_SUITE_ON_PURPOSE = {
     "scripts/build_example_reports.py": "writes a throwaway workspace's own config",
     "auditor/agent_pack.py": "AUDITOR_RULES_FILE names where a routed invariants pack's fix lives in the auditor's repo "
                              "(#346); it reads nothing, and routing is off in a profile run",
+    "auditor/pack_loop.py": "HARNESS_PATHS are globs on a pack's file in a scanned repo, so the loop skips packs that "
+                            "change the harness; it reads nothing",
 }
 
 

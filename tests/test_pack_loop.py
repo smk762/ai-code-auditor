@@ -1,0 +1,322 @@
+"""The pack loop (auditor/pack_loop.py): what it picks, in what order, and when it stops."""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from auditor import pack_feedback, pack_loop
+
+NOW = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
+
+
+def _index(out: Path, entries: list[dict]) -> None:
+    (out / "agent_packs").mkdir(parents=True, exist_ok=True)
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": entries}))
+
+
+def _e(pid: str, **kw) -> dict:
+    return {"id": pid, "repo": "r", "kind": "nightly", "status": "open", "severity": "MEDIUM", "score": 0.5,
+            "file_path": "/host/r/pkg/m.py", **kw}
+
+
+def _checkout(tmp_path: Path) -> dict[str, Path]:
+    co = tmp_path / "r"
+    (co / "pkg").mkdir(parents=True, exist_ok=True)
+    (co / "pyproject.toml").write_text("")
+    return {"r": co}
+
+
+def _select(out: Path, cos: dict[str, Path], fails: dict[str, int] | None = None, **kw):
+    return pack_loop.select(out, now=NOW, checkout_map=cos, failed_attempts=lambda _o, pid: (fails or {}).get(pid, 0), **kw)
+
+
+def test_most_severe_first_then_score(tmp_path):
+    out = tmp_path / "out"
+    _index(out, [_e("low", severity="LOW", score=0.9), _e("med-lo", score=0.2), _e("med-hi", score=0.8),
+                 _e("crit", severity="CRITICAL", score=0.1)])
+    picks, _ = _select(out, _checkout(tmp_path))
+    assert [p.id for p in picks] == ["crit", "med-hi", "med-lo", "low"]
+
+
+def test_claims_live_stale_and_with_pr(tmp_path):
+    out = tmp_path / "out"
+    old = (NOW - timedelta(days=8)).isoformat()
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    _index(out, [_e("live", status="claimed", status_updated_at=fresh),
+                 _e("stale", status="in_progress", status_updated_at=old),
+                 _e("stale-pr", status="claimed", status_updated_at=old, draft_pr_url="https://x/pr/1"),
+                 _e("done", status="resolved")])
+    picks, _ = _select(out, _checkout(tmp_path))
+    assert [(p.id, p.stale_claim) for p in picks] == [("stale", True)]
+
+
+def test_skips_what_an_agent_cant_resolve(tmp_path):
+    out = tmp_path / "out"
+    _index(out, [_e("blocked"), _e("tried", status="unverified"), _e("harness", file_path="/host/r/config/autonomy.yaml"),
+                 _e("guard", kind="class_guard"), _e("elsewhere", repo="nocheckout"), _e("world", kind="world_model"),
+                 _e("ok")])
+    pack_feedback.record(out, "blocked", category="blocked_by_env", message="needs a GPU runner here")
+    cos = _checkout(tmp_path)
+    picks, skipped = _select(out, cos, fails={"tried": 2})
+    assert [p.id for p in picks] == ["ok"]
+    why = {s["id"]: s["why"] for s in skipped}
+    assert set(why) == {"blocked", "tried", "harness", "guard", "elsewhere"}
+    assert "blocked_by_env" in why["blocked"] and "2 failed" in why["tried"]
+
+
+def test_project_marker_in_a_subproject(tmp_path):
+    out = tmp_path / "out"
+    co = tmp_path / "mono"
+    (co / "svc" / "src").mkdir(parents=True)
+    (co / "docs").mkdir()
+    (co / "svc" / "package.json").write_text("{}")
+    _index(out, [_e("in-svc", repo="mono", file_path="/host/mono/svc/src/a.ts"),
+                 _e("in-docs", repo="mono", file_path="/host/mono/docs/a.md")])
+    picks, skipped = _select(out, {"mono": co})
+    assert [p.id for p in picks] == ["in-svc"] and skipped[0]["id"] == "in-docs"
+
+
+def _worker(costs: dict[str, float], hits: set[str]):
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=costs.get(pick.id, 1.0))
+        o.status_after = "resolved" if pick.id in hits else "open"
+        return o
+    return work
+
+
+def _run(tmp_path, n: int, **kw):
+    out = tmp_path / "out"
+    _index(out, [_e(f"p{i}", score=1 - i / 100) for i in range(n)])
+    kw.setdefault("limit", 10)
+    kw.setdefault("budget_usd", 100)
+    kw.setdefault("per_pack_usd", 5)
+    import auditor.pack_loop as pl
+    orig = pl.checkouts
+    pl.checkouts = lambda: _checkout(tmp_path)
+    try:
+        kw.setdefault("ci", lambda *_a, **_k: [])
+        return pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", **kw)
+    finally:
+        pl.checkouts = orig
+
+
+def test_stops_before_a_session_that_could_pass_the_budget(tmp_path):
+    rep = _run(tmp_path, 10, budget_usd=12, per_pack_usd=5, worker=_worker({}, {f"p{i}" for i in range(10)}))
+    assert len(rep.outcomes) == 8 and rep.stopped.startswith("budget")  # $1 each: after 8, $8 + a $5 cap passes $12
+
+
+def test_stops_after_consecutive_misses(tmp_path):
+    rep = _run(tmp_path, 10, worker=_worker({}, {"p0"}))
+    assert [o.pick.id for o in rep.outcomes] == ["p0", "p1", "p2", "p3"] and "in a row" in rep.stopped
+
+
+def test_limit_and_report_lines(tmp_path):
+    rep = _run(tmp_path, 5, limit=2, worker=_worker({}, {"p0", "p1", "p2"}))
+    assert len(rep.outcomes) == 2 and rep.stopped == "limit of 2 packs"
+    lines = (tmp_path / "out" / "pack_loop" / f"{NOW.date()}.jsonl").read_text().splitlines()
+    assert [json.loads(x)["pick"]["id"] for x in lines] == ["p0", "p1"]
+    assert json.loads((tmp_path / "out" / "pack_loop" / "LATEST.json").read_text())["spent"] == 2.0
+
+
+def test_dry_run_spends_nothing(tmp_path):
+    def boom(*_a, **_k):
+        raise AssertionError("a dry run started a session")
+    rep = _run(tmp_path, 3, dry_run=True, worker=boom)
+    assert len(rep.picks) == 3 and not rep.outcomes
+
+
+def test_a_give_up_is_a_decision_not_a_miss(tmp_path):
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.4, status_after="wontfix")
+        o.result_line = "RESULT: gave_up (the finding is wrong)"
+        return o
+    rep = _run(tmp_path, 6, worker=work)
+    assert len(rep.outcomes) == 6 and rep.stopped == "no packs left to try"
+
+
+def test_ids_pick_a_sample(tmp_path):
+    out = tmp_path / "out"
+    _index(out, [_e("a", severity="LOW"), _e("b"), _e("c", severity="HIGH")])
+    picks, _ = _select(out, _checkout(tmp_path), ids=["a", "c"])
+    assert [p.id for p in picks] == ["a", "c"]  # the sample's order, not severity
+
+
+def test_recover_cleans_up_after_a_dead_run(tmp_path, monkeypatch):
+    import subprocess
+
+    def git(cwd, *a):
+        subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "fetch", "-q", "origin")
+    for slug in ("r-dead", "r-busy"):
+        git(co, "worktree", "add", "-q", str(tmp_path / f"r-pl-{slug}"), "-b", f"fix/pack-loop-{slug}", "origin/dev")
+    (tmp_path / "r-pl-r-busy" / "wip.py").write_text("x = 1\n")  # work in it: left for a person
+
+    released = []
+
+    class FakeApi(pack_loop.Api):
+        def release(self, pack_id, current, note):
+            released.append((pack_id, current))
+
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda _o, pid: {"status": "claimed"})
+    done = pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
+    assert done == ["r: fix/pack-loop-r-dead"] and released == [("pack-r-dead", "claimed")]
+    assert not (tmp_path / "r-pl-r-dead").exists() and (tmp_path / "r-pl-r-busy").exists()
+
+
+def test_no_index_is_an_error_not_an_empty_queue(tmp_path):
+    import pytest
+
+    with pytest.raises(FileNotFoundError, match="no pack index"):
+        pack_loop.run(tmp_path / "nowhere", api=pack_loop.Api("http://x", "t"), binary="claude", limit=1,
+                      budget_usd=1, per_pack_usd=1, dry_run=True)
+
+
+# ── the test rules and what a session ran ────────────────────────────────────
+
+def test_classify_commands():
+    c = pack_loop.classify
+    assert c("PYTHONPATH=. timeout 550 .venv/bin/python -m pytest tests/ -q --tb=no") == "full_suite"
+    assert c("python -m pytest -q") == "full_suite"
+    assert c("npm test") == "full_suite"
+    assert c("python -m pytest tests/test_x.py -q") == "test"
+    assert c("pytest tests/test_x.py::test_y") == "test"
+    assert c("pytest -k crlf -q") == "test"
+    assert c("npx vitest run src/a.test.ts") == "test"
+    assert c("pytest tests/test_x.py | tail -3; pytest tests/ -q") == "test"  # first command only
+    assert c("curl -s -X POST $B/audit/validate_patch -d @p.json") == "validate"
+    assert c("timeout 1200 gh pr checks 375 --watch") == "ci_watch"
+    assert c("git status") == "other"
+
+
+def _transcript(path: Path, cmds: list[tuple[str, int]]) -> Path:
+    t = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    rows = []
+    for i, (cmd, minutes) in enumerate(cmds):
+        rows.append({"timestamp": t.isoformat(), "message": {"content": [
+            {"type": "tool_use", "id": f"c{i}", "name": "Bash", "input": {"command": cmd}}]}})
+        t += timedelta(minutes=minutes)
+        rows.append({"timestamp": t.isoformat(), "message": {"content": [
+            {"type": "tool_result", "tool_use_id": f"c{i}", "content": "ok"}]}})
+    path.write_text("\n".join(json.dumps(r) for r in rows))
+    return path
+
+
+def test_session_metrics_counts_and_breaches(tmp_path):
+    p = _transcript(tmp_path / "s.jsonl", [("pytest tests/test_a.py::t", 1), ("pytest tests/ -q", 9),
+                                          ("curl $B/audit/validate_patch", 5), ("gh pr checks 1 --watch", 4)])
+    tools, breaches = pack_loop.session_metrics(p)
+    assert tools["counts"] == {"test": 1, "full_suite": 1, "validate": 1, "ci_watch": 1}
+    assert tools["minutes"]["full_suite"] == 9.0
+    assert len(breaches) == 2 and "whole suite" in breaches[0] and "watched CI" in breaches[1]
+
+
+def test_a_session_by_the_rules_has_no_breach(tmp_path):
+    p = _transcript(tmp_path / "s.jsonl", [("pytest tests/test_a.py::t", 1), ("pytest tests/test_a.py::t", 1),
+                                          ("pytest tests/test_a.py", 1), ("curl $B/audit/validate_patch", 5)])
+    assert pack_loop.session_metrics(p)[1] == []
+
+
+def test_prompts_format():
+    pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3)
+    assert "Never run the whole suite" in pre and "Don't watch CI" in pre and "/tmp/vp-p.json" in pre
+    fix = pack_loop.CI_FIX.format(repo="r", branch="b", pr_url="u", pack_id="p", attempt=1, max_fixes=3,
+                                  problem="x", detail="{not a field}")
+    assert "fix session 1 of at most 3" in fix
+
+
+# ── the CI pass ──────────────────────────────────────────────────────────────
+
+def _check(conclusion=None, status="COMPLETED", url="https://github.com/o/r/actions/runs/7/job/1"):
+    return {"__typename": "CheckRun", "name": "pytest", "status": status, "conclusion": conclusion, "detailsUrl": url}
+
+
+def test_ci_state():
+    s = pack_loop.ci_state
+    assert s({"state": "OPEN", "statusCheckRollup": [_check("SUCCESS"), _check("SKIPPED")]}) == "green"
+    assert s({"state": "OPEN", "statusCheckRollup": [_check("SUCCESS"), _check(None, "IN_PROGRESS")]}) == "pending"
+    assert s({"state": "OPEN", "statusCheckRollup": [_check("FAILURE"), _check(None, "IN_PROGRESS")]}) == "red"
+    assert s({"state": "OPEN", "mergeable": "CONFLICTING", "statusCheckRollup": []}) == "conflict"
+    assert s({"state": "OPEN", "statusCheckRollup": [{"context": "gg", "state": "ERROR"}]}) == "red"
+    assert s({"state": "MERGED"}) == "merged"
+
+
+def _follow(out: Path, urls: dict[str, dict]) -> None:
+    (out / "pack_loop").mkdir(parents=True, exist_ok=True)
+    (out / "pack_loop" / "prs.json").write_text(json.dumps(
+        {u: {"pack_id": f"p-{u[-1]}", "repo": "r", "checkout": "/x/r", "branch": f"fix/pack-loop-{u[-1]}", "fixes": 0,
+             "state": "", "needs_human": False, **extra} for u, extra in urls.items()}))
+
+
+def test_ci_pass_fixes_red_waits_for_pending_and_leaves_green(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}, "u/2": {}, "u/3": {}, "u/4": {"state": "merged"}})
+    polls = {"u/1": 0}
+
+    def view(url):
+        if url == "u/1":  # pending on the first poll, red on the second
+            polls["u/1"] += 1
+            return {"state": "OPEN", "statusCheckRollup": [_check(None, "IN_PROGRESS") if polls["u/1"] == 1 else _check("FAILURE")]}
+        if url == "u/2":
+            return {"state": "OPEN", "statusCheckRollup": [_check("SUCCESS")]}
+        if url == "u/3":
+            return {"state": "OPEN", "mergeable": "CONFLICTING"}
+        raise AssertionError(f"looked at a merged PR: {url}")
+
+    fixed = []
+
+    def fixer(r, p, v, **_kw):
+        fixed.append((r.url, r.state, p["fixes"]))
+        r.action, r.cost_usd, r.result_line = "fix", 0.5, "RESULT: pushed"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=1, budget_left=lambda: 10, wait_s=300, view=view,
+                            fixer=fixer, sleep=lambda _s: None)
+    assert sorted(fixed) == [("u/1", "red", 1), ("u/3", "conflict", 1)]
+    assert {r.url: r.state for r in res} == {"u/1": "red", "u/2": "green", "u/3": "conflict"}
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert saved["u/1"]["fixes"] == 1 and saved["u/2"]["state"] == "green" and saved["u/4"]["state"] == "merged"
+
+
+def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"fixes": 3}, "u/2": {}})
+    labelled = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append((url, why)))
+
+    def fixer(r, p, v, **_kw):
+        r.result_line = "RESULT: cant_fix the runner lacks a GPU"
+        return r
+
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10, view=lambda _u: red, fixer=fixer)
+    assert [u for u, _ in labelled] == ["u/1", "u/2"] and "after 3 fix sessions" in labelled[0][1]
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert saved["u/1"]["needs_human"] and saved["u/2"]["needs_human"]
+    # a PR handed to a person isn't looked at again
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10,
+                      view=lambda _u: (_ for _ in ()).throw(AssertionError("looked again")), fixer=fixer)
+
+
+def test_ci_pass_respects_the_budget(tmp_path):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda: 1, view=lambda _u: red,
+                            fixer=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("spent past the cap")))
+    assert res[0].error.startswith("budget")
+
+
+def test_prs_from_run_lines_are_followed(tmp_path):
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "2026-12-05.jsonl").write_text(json.dumps(
+        {"pick": {"id": "p1", "repo": "r", "checkout": "/x/r"}, "branch": "fix/pack-loop-p1", "pr_url": "u/9"}) + "\n")
+    assert pack_loop._load_prs(out)["u/9"]["pack_id"] == "p1"
