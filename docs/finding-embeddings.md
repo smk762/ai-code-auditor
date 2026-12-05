@@ -258,10 +258,28 @@ The stock `postgres:16` image has no `vector` extension. To turn the feature on 
    then `ai-audit embeddings backfill --dry-run` and `backfill`.
 4. Keep the old volume until a nightly run has passed on the new one.
 
-## Next
+When the database shares its Postgres with other applications, don't change the shared image. Give the audit DB
+its own `timescaledb-ha` container on another port, dump and restore only that database, compare row counts
+table by table, and switch `DATABASE_URL`. The old database stays where it was as the rollback, but it stops
+getting writes at the switch. This is how production moved on 2026-12-05: 15,654 findings matched exactly, the
+API was down about 5 minutes, and the backfill of 5,865 packs took 62 s on a local model.
 
-- #336, re-scoped and built: area recurrence (above). Next is whether a brief should carry it, as a recorded
-  harness change.
-- #337: strict semantic recurrence in `link_recurrences` and `recurrence_metric` is not worth building on
-  this evidence (about 1 missed pair in 186). Dedupe is still open.
-- #338 (optional): move the code-unit index from FAISS to pgvector.
+To keep new packs embedded, set `AI_AUDIT_FINDING_EMBEDDER=ollama`, `AI_AUDIT_FINDING_EMBEDDINGS=1`, and an
+`AI_AUDIT_FINDING_EMBEDDER_ENDPOINT` that the API container can reach (`localhost` inside it is not the host).
+
+## Where the epic ended (#333)
+
+- **#335 (finding embeddings): done.** It provides one filtered pgvector query, the pack page's similar
+  findings, and a TimescaleDB hypertable.
+- **#334 (labels): done.** 186 pairs were labelled, plus a 32-pair blind recheck.
+- **#336: done, re-scoped.** The pairwise LLM judge failed, and strict recurrence turned out to be rare. Area
+  recurrence was built and gated, and the brief trial runs until 2027-01-04 (`hc-20261205-835897`).
+- **#337: not built.**
+  - Semantic recurrence links and metrics have almost nothing to catch.
+  - Cross-file dedupe would close real defects. Among active packs, close cross-file pairs are the same bug
+    class at different sites, not duplicates. Up to distance 0.10, every such pair where both sides are classed
+    shares a `finding_class` (33/33). Class packs already handle these.
+  - A possible later use is suggesting a class for unclassed packs from their nearest classified neighbour (43
+    candidate pairs at ≤ 0.10). It would need its own precision check.
+- **#338: not now.** The code-unit index runs on `local-hash`, so moving it to pgvector has no payoff unless
+  semantic code search is turned on with a real embedder.
