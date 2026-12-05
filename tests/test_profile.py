@@ -469,6 +469,26 @@ def test_autonomy_is_report_only_unless_the_profile_raises_it(tmp_path: Path,
                            output_dir=p.state_dir / "reports").may_open_pr
 
 
+def test_a_profile_can_add_to_the_irreversible_floor_but_never_drop_it(tmp_path: Path,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import autonomy
+
+    monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(ROOT / "config" / "autonomy.yaml"))
+    p = activate(monkeypatch, make_profile(tmp_path))
+    suite = autonomy.load_config(ROOT / "config" / "autonomy.yaml")
+    assert suite.irreversible_classes and suite.irreversible_paths
+    for text in ("irreversible: {}\n", "irreversible:\n", "irreversible:\n  classes: []\n  paths: []\n"):
+        (p.dir / "autonomy.yaml").write_text(text)
+        cfg = autonomy.load_config()
+        assert cfg.irreversible_classes == suite.irreversible_classes, text
+        assert cfg.irreversible_paths == suite.irreversible_paths, text
+        assert [t.pattern for t in cfg.irreversible_titles] == [t.pattern for t in suite.irreversible_titles], text
+    (p.dir / "autonomy.yaml").write_text("irreversible:\n  classes: [billing]\n  paths: ['**/payments/**']\n")
+    cfg = autonomy.load_config()
+    assert cfg.irreversible_classes == suite.irreversible_classes | {"billing"}
+    assert cfg.irreversible_paths == (*suite.irreversible_paths, "**/payments/**")
+
+
 # ── spend ────────────────────────────────────────────────────────────────────
 
 def test_profile_spend_is_tagged_and_capped_and_leaves_the_suite_lanes_alone(

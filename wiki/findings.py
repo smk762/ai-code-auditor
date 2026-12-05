@@ -75,22 +75,29 @@ def build_findings_page(repo: str, output_dir: str | Path) -> str:
             lines += ["", f"Showing the {MAX_FINDINGS} most severe of {total}; the rest are on the Findings page."]
         lines.append("")
 
-    packs = [e for e in _pack_entries(output_dir)
-             if e.get("repo") == repo and e.get("layer") != "world_model" and e.get("status") in ("open", "claimed", "in_progress")]
-    packs.sort(key=lambda e: (SEVERITIES.index(str(e.get("severity", "")).upper()) if str(e.get("severity", "")).upper() in SEVERITIES else 9,
-                              -float(e.get("score") or 0)))
     lines += ["## Agent coding packs in flight", ""]
-    if not packs:
+    try:
+        packs = [e for e in _pack_entries(output_dir)
+                 if e.get("repo") == repo and e.get("layer") != "world_model" and e.get("status") in ("open", "claimed", "in_progress")]
+        packs.sort(key=lambda e: (SEVERITIES.index(str(e.get("severity", "")).upper()) if str(e.get("severity", "")).upper() in SEVERITIES else 9,
+                                  -float(e.get("score") or 0)))
+    except Exception as exc:  # noqa: BLE001 — the page still renders the other sections
+        packs = None
+        lines += [f"_Packs unavailable: {type(exc).__name__}._", ""]
+    if packs == []:
         lines += ["No open packs.", ""]
-    else:
+    elif packs:
         lines += [f"{len(packs)} open, claimed or in progress.", "", "| Severity | Status | Pack |", "|---|---|---|"]
         for e in packs[:MAX_PACKS]:
             lines.append(f"| {str(e.get('severity', '')).lower()} | {_esc(e.get('status'))} | {_esc(e.get('title') or e.get('id'))} (`{e.get('id')}`) |")
         lines.append("")
 
-    v = _violations(Path(output_dir), [repo])
-    mine = [x for x in (v or {}).get("violations", []) if x["repo"] == repo]
     lines += ["## Architecture violations", ""]
+    try:
+        v = _violations(Path(output_dir), [repo])
+        mine = [x for x in (v or {}).get("violations", []) if x["repo"] == repo]
+    except Exception as exc:  # noqa: BLE001 — the page still renders the other sections
+        return "\n".join(lines + [f"_Architecture violations unavailable: {type(exc).__name__}._", ""])
     if v is None:
         lines += ["No architecture report yet.", ""]
     elif not mine:

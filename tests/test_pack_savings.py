@@ -91,3 +91,21 @@ def test_load_history_limit_zero_or_negative_returns_nothing(tmp_path: Path):
     assert pack_savings.load_history(tmp_path, limit=0) == []
     assert pack_savings.load_history(tmp_path, limit=-1) == []
     assert pack_savings.load_history(tmp_path, limit=1) == [{"a": 2}]
+
+
+def test_a_cited_file_outside_the_repo_is_never_returned(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("host file\n", encoding="utf-8")
+    (repo / "link.py").symlink_to(tmp_path / "secret.txt")
+
+    def pack(fp: str, root: str | None = str(repo)) -> dict:
+        return {"location": {"file_path": fp}, "repo": {"path": root} if root else {}}
+
+    for fp in ("../secret.txt", str(tmp_path / "secret.txt"), "/etc/passwd", "link.py", "pkg/../../secret.txt"):
+        assert pack_savings.cited_file(pack(fp)) is None, fp
+    assert pack_savings.cited_file(pack("/etc/passwd", None)) is None  # no repo to anchor it: nothing
+    assert pack_savings.cited_file(pack("pkg/a.py")) == (repo / "pkg" / "a.py").resolve()
+    assert pack_savings.cited_file(pack(str(repo / "pkg" / "a.py"))) == (repo / "pkg" / "a.py").resolve()
+    assert pack_savings.cited_file(pack("pkg/a.py", None), repo) == (repo / "pkg" / "a.py").resolve()

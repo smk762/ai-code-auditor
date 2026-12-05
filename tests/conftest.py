@@ -130,6 +130,9 @@ def _isolate_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("RAG_CHAT_API_KEY", raising=False)
     # nor the host's audit API token (it turns on auth for every mutating route)
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+    # with no token, writes are refused unless the API is opted open: tests take the local dev mode,
+    # and a test of the refusal deletes this
+    monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
 
 
 @pytest.fixture

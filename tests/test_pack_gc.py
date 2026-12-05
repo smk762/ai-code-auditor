@@ -398,6 +398,32 @@ def test_obsolete_is_closed_work(live) -> None:
     assert live["gone"] not in {s["work_item_id"] for s in b["specialists"]}
 
 
+def test_a_write_failing_midway_still_indexes_the_packs_already_closed(live, monkeypatch) -> None:
+    import json
+
+    from auditor import agent_pack
+
+    out = live["out"]
+    real, calls = agent_pack.write_pack, []
+
+    def flaky(pack, output_dir, **kw):
+        calls.append(pack.work_item_id)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(pack, output_dir, **kw)
+
+    monkeypatch.setattr(agent_pack, "write_pack", flaky)
+    closures = [pack_gc.Closure(pack_id=pid, repo="x", path="p", title="t", kind="nightly", rule="file_gone",
+                                reason="gone") for pid in (live["gone"], live["kept"])]
+    with pytest.raises(OSError):
+        pack_gc.apply(out, closures)
+    assert load_pack(out, live["gone"])["status"] == "obsolete"
+    index = json.loads((out / "agent_packs" / "INDEX.json").read_text(encoding="utf-8"))
+    entries = {e["id"]: e for e in index["packs"]} if isinstance(index, dict) else {e["id"]: e for e in index}
+    assert entries[live["gone"]]["status"] == "obsolete"  # the disk and the index agree
+    assert entries[live["kept"]]["status"] == "open"
+
+
 def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
@@ -405,14 +431,30 @@ def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
 
     monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(live["out"]))
     monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})
-    monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
     client = TestClient(app)
-    body = client.post("/audit/packs/gc").json()
+    auth = {"X-API-Token": "secret"}
+    body = client.post("/audit/packs/gc", headers=auth).json()
     assert body["dry_run"] is True and body["planned"] == 1 and body["closed"] == 0
     assert load_pack(live["out"], live["gone"])["status"] == "open"
-    assert client.post("/audit/packs/gc?dry_run=0").json()["closed"] == 1
-    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
     assert client.post("/audit/packs/gc").status_code in (401, 403)
+    assert client.post("/audit/packs/gc?dry_run=0").status_code in (401, 403)
+    assert load_pack(live["out"], live["gone"])["status"] == "open"
+    assert client.post("/audit/packs/gc?dry_run=0", headers=auth).json()["closed"] == 1
+
+
+def test_gc_is_refused_when_no_auth_is_configured(live, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor.audit_api import app
+
+    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(live["out"]))
+    monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})
+    monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+    monkeypatch.delenv("AI_AUDIT_AUTH_OPEN", raising=False)  # a token gone missing: fail closed
+    r = TestClient(app).post("/audit/packs/gc?dry_run=0")
+    assert r.status_code == 401 and "AI_AUDIT_API_TOKEN" in r.json()["detail"]
+    assert load_pack(live["out"], live["gone"])["status"] == "open"
 
 
 def test_run_quietly_toggle_and_errors(tmp_path: Path, monkeypatch) -> None:
