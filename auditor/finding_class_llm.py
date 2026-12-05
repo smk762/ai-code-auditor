@@ -24,11 +24,21 @@ from auditor.finding_class import UNCLASSIFIED, Taxonomy, taxonomy
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v1"
+UNCLEAR = "unclear"
+# v2 (#360): undecodable_input carved out of unhandled_error, debug_print out of logic_error. It failed the held-out
+# gates (coverage fell where a decode error was one cause among several) and wrote no pack.
+# v3: undecodable_input only when the decode itself is the failure; mixed or path-dependent causes stay unhandled_error.
+PROMPT_VERSION = "v3"
+# Per version, the answers an earlier version gave that this one must ask again: the classes it carved up. An
+# earlier answer outside these can't have become one of the new classes, so a pack none of whose answers is in
+# them keeps them (pack_classes). A version not listed here re-asks every pack.
+RECONSIDER: dict[str, frozenset[str]] = {
+    "v2": frozenset({"unhandled_error", "logic_error"}),
+    "v3": frozenset({"unhandled_error", "logic_error", "undecodable_input"}),
+}
 LANE = "classes"
 CHUNK = 20
 DESC_CHARS = 160
-UNCLEAR = "unclear"
 # Answers the model may give beyond the taxonomy's guardable classes. logic_error is a real label
 # (plain logic bugs no guard can eliminate) that the instructions define, so it is a valid answer;
 # it isn't a taxonomy entry because it has no title rule and no guard.
@@ -40,7 +50,9 @@ eliminated with one guard (a lint rule, a shared helper, an import contract) ins
 Rules:
 - Pick exactly one class id per finding from the list below.
 - Classify by the root mechanism, not the consequence. A race that leaks a stream is race_condition; \
-a crash on an empty list is unhandled_error; a value that is accepted unchecked is missing_validation \
+a crash on an empty list is unhandled_error, but a crash on bytes that aren't valid UTF-8 is undecodable_input (only when the decode itself is the failure: \
+when it is one of several ways bad input fails, or which error surfaces depends on the path, it is unhandled_error); \
+a print() left in from debugging is debug_print, not logic_error; a value that is accepted unchecked is missing_validation \
 even if it later crashes.
 - Findings about a test that cannot detect what it claims are test_quality, whatever the test is about.
 - logic_error is for plain logic bugs (wrong computation, wrong condition, wrong mapping) that fit no other class.

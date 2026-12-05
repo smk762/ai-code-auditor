@@ -606,6 +606,11 @@ def _build_parser() -> argparse.ArgumentParser:
     evc.add_argument("--outside", action="store_true",
                      help="With --council: outside models (AI_AUDIT_OUTSIDE_MODELS) answer too, on public repos only, "
                           "as a control with no vote")
+    evc.add_argument("--blind-set", type=int, default=0, metavar="N",
+                     help="Sample N unlabelled finding packs as a fresh blind held-out set, labelled on /ui/class-gold")
+    evc.add_argument("--force", action="store_true", help="With --blind-set: replace a set that already has labels")
+    evc.add_argument("--promote", action="store_true",
+                     help="Make the complete blind set the held-out set (earlier test rows become dev; .bak kept)")
 
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
@@ -854,6 +859,21 @@ def _run_eval_classes(args) -> None:
     from auditor import finding_class as fc
     from auditor import finding_class_review as review
 
+    if args.blind_set or args.promote:
+        from auditor import class_gold
+
+        try:
+            if args.promote:
+                moved = class_gold.promote()
+                print(f"promoted: {moved['test2_to_test']} blind rows are now test, {moved['test_to_dev']} earlier "
+                      "test rows are now dev (.bak files kept)")
+                return
+            q = class_gold.build_queue(_output_dir_default(), n=args.blind_set, force=args.force)
+        except (FileExistsError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(f"blind set: {len(q['items'])} of {q['candidates']} unlabelled finding packs; label them on "
+              f"/ui/class-gold ({class_gold.queue_path()})")
+        return
     if args.council:
         from auditor import finding_class_council as council
 

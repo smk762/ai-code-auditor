@@ -159,7 +159,9 @@ def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypat
     from sqlalchemy.orm import sessionmaker
 
     import auditor.db as db
+    import auditor.finding_class_llm as finding_class_llm
     import auditor.llm_client as llm_mod
+    import auditor.pack_classes as pack_classes
     from pipelines.nightly_repo_audit import run as repo_run
 
     mirror = Path(host_path("~/mirrors/acme-app"))
@@ -177,8 +179,21 @@ def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypat
     monkeypatch.setattr(db, "SessionLocal", own)
     monkeypatch.setattr(db, "normalized_database_url", db.normalize_database_url(p.database_url))
     prompts: list[str] = []
+    classified = {"n": 0}
+
+    def classify(*_a, **_k):
+        classified["n"] += 1
+        return {"skipped": "profile test"}
+
+    def no_model(*_a, **_k):
+        raise AssertionError("profile nightly run must not call finding_class_llm.classify_rows")
+
     monkeypatch.setattr(llm_mod.LLMClient, "health_check", lambda self: (True, "ok"))
     monkeypatch.setattr(llm_mod.LLMClient, "generate", lambda self, prompt: prompts.append(str(prompt)) or "[]")
+    # Same seam as the pipeline smoke test: a frozen class prompt would otherwise
+    # poll the Anthropic batch API from pack_classes.run_quietly.
+    monkeypatch.setattr(pack_classes, "run_quietly", classify)
+    monkeypatch.setattr(finding_class_llm, "classify_rows", no_model)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
@@ -187,6 +202,7 @@ def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypat
 
     repo_run()
 
+    assert classified["n"] == 1
     assert list(cwd.iterdir()) == []
     assert _tree(suite_dirs) == before  # nothing written where the default profile keeps its state
     assert (p.state_dir / "reports" / "nightly_repo_report.md").is_file()

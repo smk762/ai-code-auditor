@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from conductor.schemas import MithrandirStatus, validate_status_dict
 
@@ -29,6 +30,7 @@ _PATH_RE = re.compile(
 
 PUBLIC_BASE_URL_ENV = "AI_AUDIT_PUBLIC_BASE_URL"
 _warned_unset = False
+_warned_plain = False
 
 
 def public_base_url() -> str:
@@ -38,12 +40,22 @@ def public_base_url() -> str:
     ``/reports/mithrandir/LATEST.json``), which still resolve on the API's own pages; callers that must reach the
     API over the network (revalidation) refuse to run without it. Logged once per process.
     """
-    global _warned_unset
+    global _warned_unset, _warned_plain
     base = os.getenv(PUBLIC_BASE_URL_ENV, "").strip().rstrip("/")
     if not base and not _warned_unset:
         _warned_unset = True
         logger.warning("%s is unset: links are relative to the audit API", PUBLIC_BASE_URL_ENV)
+    if base and not _warned_plain and plaintext_remote(base):
+        _warned_plain = True
+        logger.warning("%s is plain http to a non-loopback host: agents following these links send their "
+                       "X-API-Token unencrypted. Use the https name.", PUBLIC_BASE_URL_ENV)
     return base
+
+
+def plaintext_remote(url: str) -> bool:
+    """``url`` is ``http://`` to a host other than this machine: a token sent there crosses the network in clear."""
+    parts = urlsplit(url)
+    return parts.scheme == "http" and (parts.hostname or "") not in {"localhost", "127.0.0.1", "::1"}
 
 
 def mithrandir_dir(output_dir: str | Path = "reports") -> Path:

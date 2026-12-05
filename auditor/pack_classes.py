@@ -4,8 +4,10 @@ would eliminate them.
 Only the classifier that met the gate writes: Haiku, Sonnet and Opus with the frozen, measured
 prompt, and a class is written only when all three agree and the class has a guard. Everything
 else stays unclassified. Each pack's answers are cached by a hash of its title and description in
-``reports/_classes/pack_classes.json``, so a pack is paid for once and re-emits are free. A pack
-whose text changed is asked again, and a class that no longer holds is removed.
+``reports/_classes/pack_classes.json``, with the prompt version that gave them, so a pack is paid for
+once and re-emits are free. A pack whose text changed is asked again, and a class that no longer holds
+is removed. After a prompt version bump, only the packs whose earlier answers it must reconsider are
+asked again (``finding_class_llm.RECONSIDER``).
 
 The class goes on ``governance.finding_class`` as ``{id, guard, by, text_sha}`` and in INDEX.json.
 """
@@ -88,9 +90,23 @@ def static_class(pack: dict[str, Any]) -> str:
     return m.cls if m.rule.startswith("static:") else UNCLASSIFIED
 
 
+def _version(entry: dict[str, Any] | None) -> str:
+    return str((entry or {}).get("v") or "v1")  # entries from before versioning are v1's
+
+
 def _votes(entry: dict[str, Any] | None, sha: str) -> dict[str, str]:
-    """The answers cached for this text (empty when the text changed since)."""
-    return dict((entry or {}).get("votes") or {}) if (entry or {}).get("sha") == sha else {}
+    """The answers cached for this text: empty when the text changed since, or when an earlier prompt gave them and
+    the current one must ask again (``finding_class_llm.RECONSIDER``: some model named a class it carved up, the
+    earlier answers are incomplete, or the version lists nothing it keeps)."""
+    if (entry or {}).get("sha") != sha:
+        return {}
+    votes = dict((entry or {}).get("votes") or {})
+    if _version(entry) == llm.PROMPT_VERSION:
+        return votes
+    carved = llm.RECONSIDER.get(llm.PROMPT_VERSION)
+    if carved is None or not all(votes.get(m) for m in llm.MODELS) or carved & set(votes.values()):
+        return {}
+    return votes
 
 
 def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", runner_factory: Any = None,
@@ -107,7 +123,7 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
     rows = [_row(p) for p in packs]
     todo = [] if system is None else sorted(
         (r for r in rows if not static[r["id"]]
-         and ((cache.get(r["id"]) or {}).get("sha") != r["sha"] or "class" not in (cache.get(r["id"]) or {}))),
+         and ("class" not in (cache.get(r["id"]) or {}) or not _votes(cache.get(r["id"]), r["sha"]))),
         key=lambda r: r["id"])
     # Per model, only the rows it hasn't answered yet: answers are cached as each model returns,
     # so a run that fails part-way keeps what it already paid for.
@@ -135,12 +151,12 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
                     continue  # a failed request: ask again next run rather than cache a non-answer
                 votes = _votes(cache.get(r["id"]), r["sha"])
                 votes[m] = v
-                cache[r["id"]] = {"sha": r["sha"], "votes": votes}
+                cache[r["id"]] = {"sha": r["sha"], "votes": votes, "v": llm.PROMPT_VERSION}
             _save_cache(out, cache)
         for r in todo:
             votes = _votes(cache.get(r["id"]), r["sha"])
             if votes and all(votes.get(m) for m in llm.MODELS):
-                cache[r["id"]] = {"sha": r["sha"], "votes": votes, "class": decide(votes)}
+                cache[r["id"]] = {"sha": r["sha"], "votes": votes, "class": decide(votes), "v": llm.PROMPT_VERSION}
         _save_cache(out, cache)
     tax = taxonomy()
     written = removed = 0
@@ -153,11 +169,11 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
             if data is None or _row(data)["sha"] != r["sha"]:
                 continue  # gone, or its text changed since: the next run classifies the new text
             hit = cache.get(r["id"]) or {}
-            by = BY
+            by = f"consensus:cls-{_version(hit)}"  # a kept earlier answer says which prompt gave it
             if static[r["id"]]:
                 cls, by = static[r["id"]], f"static:{(data.get('provenance') or {}).get('source', '')}"
             else:
-                cls = hit.get("class") if hit.get("sha") == r["sha"] else UNCLASSIFIED
+                cls = hit.get("class") if _votes(hit, r["sha"]) else UNCLASSIFIED
             cur = ((data.get("governance") or {}).get("finding_class") or {})
             want = ({"id": cls, "guard": tax.get(cls).guard, "by": by, "text_sha": r["sha"]}  # type: ignore[union-attr]
                     if cls and tax.get(cls) else None)

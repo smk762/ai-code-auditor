@@ -1,0 +1,84 @@
+"""Fresh blind held-out set for the finding classifier: sampling, blindness, gold rows, promotion. Synthetic data."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from auditor import class_gold as cg
+from auditor import finding_class_review as review
+from tests.test_pack_classes import write
+
+
+def _world(tmp_path: Path) -> tuple[Path, Path]:
+    out, ed = tmp_path / "out", tmp_path / "gold"
+    ed.mkdir(parents=True)
+    for i in range(6):
+        write(out, f"p{i}", f"Finding number {i}")
+    write(out, "p-empty", "  ")
+    write(out, "p-world", "World model", kind="world_model")
+    (ed / "finding_classes_test.jsonl").write_text(
+        json.dumps({"id": "p0", "title": "Finding number 0", "label": "ssrf", "set": "test"}) + "\n"
+        + json.dumps({"id": "old-dev", "title": "x", "label": "ssrf", "set": "dev"}) + "\n")
+    return out, ed
+
+
+def test_the_sample_skips_labelled_and_non_findings_in_a_fixed_order(tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    q = cg.build_queue(out, n=3, directory=ed)
+    ids = [it["id"] for it in q["items"]]
+    assert q["candidates"] == 5 and len(ids) == 3 and not {"p0", "p-empty", "p-world"} & set(ids)
+    assert [it["id"] for it in cg.build_queue(out, n=3, directory=ed)["items"]] == ids  # deterministic
+    cg.save_label(ids[0], "ssrf", directory=ed)
+    with pytest.raises(FileExistsError):
+        cg.build_queue(out, n=3, directory=ed)  # labels refer to this queue
+    assert cg.build_queue(out, n=3, directory=ed, force=True)["items"]
+
+
+def test_the_page_is_blind_and_a_label_is_a_gold_row_of_its_own_set(tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    q = cg.build_queue(out, n=2, directory=ed)
+    a, b = (it["id"] for it in q["items"])
+    page = cg.page_queue(ed)
+    assert {k for it in page["items"] for k in it} == {"id", "title", "desc", "label"}  # no class, repo or model
+    assert cg.save_label(a, "race_condition", directory=ed)["labelled"] == 1
+    with pytest.raises(KeyError):
+        cg.save_label("p0", "ssrf", directory=ed)
+    with pytest.raises(ValueError):
+        cg.save_label(b, "bogus", directory=ed)
+    gold = {r["id"]: r for r in review.load_gold(ed)}
+    assert (gold[a]["label"], gold[a]["set"]) == ("race_condition", cg.SET)
+    cg.save_label(a, "", directory=ed)
+    assert a not in {r["id"] for r in review.load_gold(ed)}
+
+
+def test_promote_needs_the_whole_set_and_keeps_a_backup(tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    q = cg.build_queue(out, n=2, directory=ed)
+    cg.save_label(q["items"][0]["id"], "ssrf", directory=ed)
+    with pytest.raises(ValueError):
+        cg.promote(ed)
+    cg.save_label(q["items"][1]["id"], "unclear", directory=ed)
+    before = (ed / "finding_classes_test.jsonl").read_text()
+    assert cg.promote(ed) == {"test_to_dev": 1, "test2_to_test": 2}
+    sets = {r["id"]: r["set"] for r in review.load_gold(ed, reviewed=False)}
+    assert sets["p0"] == "dev" and sets["old-dev"] == "dev"
+    assert {sets[it["id"]] for it in q["items"]} == {"test"}
+    assert (ed / "finding_classes_test.jsonl.bak").read_text() == before
+
+
+def test_the_routes(client, monkeypatch, tmp_path: Path) -> None:
+    _out, ed = _world(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
+    assert client.get("/audit/class-gold.json").status_code == 404
+    assert client.get("/ui/class-gold").status_code == 200
+    q = cg.build_queue(tmp_path / "out", n=2)
+    pid = q["items"][0]["id"]
+    body = client.get("/audit/class-gold.json").json()
+    assert len(body["items"]) == 2 and {"logic_error", "unclear", "undecodable_input"} <= {c["id"] for c in body["choices"]}
+    assert client.post("/audit/class-gold", json={"id": pid, "label": "ssrf"}).json()["labelled"] == 1
+    assert client.post("/audit/class-gold", json={"id": "p0", "label": "ssrf"}).status_code == 404
+    assert client.post("/audit/class-gold", json={"id": pid, "label": "bogus"}).status_code == 422
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret-token-value")
+    assert client.post("/audit/class-gold", json={"id": pid, "label": ""}).status_code == 401

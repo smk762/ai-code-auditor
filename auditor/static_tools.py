@@ -5,6 +5,8 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 from auditor import rule_fixes
 from auditor.contracts import Finding
@@ -20,6 +22,17 @@ def _run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
     except subprocess.TimeoutExpired:
         logger.warning("%s timed out after %ss; skipping its findings", cmd[0], STATIC_TOOL_TIMEOUT_S)
         return None
+
+
+def tool_path(name: str) -> str | None:
+    """The scanner's executable: on PATH, else beside this interpreter (the venv's bin). systemd user units get a
+    PATH without the venv, so the nightly ``repo-run --batch`` found no semgrep and returned no semgrep findings
+    without a word until the watchdog's canary (#364) said so."""
+    found = shutil.which(name)
+    if found:
+        return found
+    beside = Path(sys.executable).with_name(name)
+    return str(beside) if beside.is_file() and os.access(beside, os.X_OK) else None
 
 
 def run_static_checks(repo_name: str, repo_path: str) -> list[Finding]:
@@ -54,16 +67,43 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
     return findings
 
 
+# The bandit rules the finding classes map (config/finding_classes.yaml), less B603 (subprocess without a shell: low
+# severity and about half of every hit across the suite) and B110/B112 (ruff's S110/S112 in the suite rules already
+# report them, so they would be twin packs). Measured on the 33 mirrors (tests excluded): about 130 findings, against
+# about 6,400 in ai-code-auditor alone with bandit's defaults.
+DEFAULT_BANDIT_TESTS = "B105,B106,B107,B108,B113,B602,B608"
+_BANDIT_SKIP_DIRS = "*/node_modules/*,*/.venv/*,*/venv/*,*/.git/*"
+
+
+def bandit_tests() -> str:
+    """The bandit rule ids to run (``AI_AUDIT_BANDIT_TESTS``, comma-separated), default :data:`DEFAULT_BANDIT_TESTS`."""
+    return os.getenv("AI_AUDIT_BANDIT_TESTS", "").replace(" ", "").strip(",") or DEFAULT_BANDIT_TESTS
+
+
+def _is_test_path(path: str) -> bool:
+    """A test file: hard-coded passwords and SQL strings in fixtures are the test's data, not a finding."""
+    parts = Path(path).parts
+    name = parts[-1] if parts else ""
+    return (any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_")
+            or name.endswith("_test.py") or name == "conftest.py")
+
+
 def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
-    if shutil.which("bandit") is None:
+    exe = tool_path("bandit")
+    if exe is None:
         return []
-    cmd = ["bandit", *target_args, "-f", "json"]
+    cmd = [exe, *target_args, "-t", bandit_tests(), "-x", _BANDIT_SKIP_DIRS, "-f", "json", "-q"]
     result = _run_tool(cmd)
     if result is None or result.returncode not in (0, 1):
+        logger.warning("bandit failed (exit %s) for %s; its findings are missing from this scan: %s",
+                       getattr(result, "returncode", "none"), repo_name,
+                       (getattr(result, "stderr", "") or "").strip()[-500:])
         return []
     try:
         payload = json.loads(result.stdout or "{}")
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        logger.warning("bandit output for %s is not JSON (%s); its findings are missing from this scan",
+                       repo_name, exc)
         return []
     return _unique_ids([
         Finding(
@@ -80,6 +120,7 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
             source="bandit",
         )
         for issue in payload.get("results", [])
+        if not _is_test_path(str(issue.get("filename", "")))
     ])
 
 
@@ -95,9 +136,10 @@ def semgrep_config() -> str:
 
 
 def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
-    if shutil.which("semgrep") is None:
+    exe = tool_path("semgrep")
+    if exe is None:
         return []
-    cmd = ["semgrep", f"--config={semgrep_config()}", "--json", *target_args]
+    cmd = [exe, f"--config={semgrep_config()}", "--json", *target_args]
     result = _run_tool(cmd)
     if result is None:
         return []

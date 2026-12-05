@@ -112,3 +112,27 @@ def test_cli_search_prints_hits(monkeypatch, capsys) -> None:
     monkeypatch.setattr(rag_client, "search", lambda q, **k: (_ for _ in ()).throw(RuntimeError("down")))
     with pytest.raises(SystemExit, match="search failed: down"):
         cli.main()
+
+
+def test_search_links_follow_the_current_public_base(monkeypatch) -> None:
+    """A hit indexed under an old LAN http:// base must not send an agent there now."""
+    from auditor.audit_api import app
+
+    stale = {**HIT, "url": "http://192.0.2.10:8765/ui/wiki/argus-mint/architecture#x"}
+    other = {**HIT, "doc_id": "pack", "url": "https://github.com/smk762/argus-mint/blob/dev/app.py"}
+    monkeypatch.setattr(rag_client, "search", lambda q, **k: {"collection": "audit_docs", "tags": [], "hits": [stale, other, {**HIT, "url": None}]})
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example.org/")
+    hits = TestClient(app).get("/audit/search", params={"q": "x"}).json()["hits"]
+    assert hits[0]["url"] == "https://audit.example.org/ui/wiki/argus-mint/architecture#x"
+    assert hits[1]["url"] == other["url"]
+    assert hits[2]["url"] is None
+
+
+def test_plaintext_remote_base_is_flagged() -> None:
+    from conductor.publish import plaintext_remote
+
+    assert plaintext_remote("http://192.0.2.10:8765")
+    assert plaintext_remote("http://audit.example.org")
+    assert not plaintext_remote("https://audit.example.org")
+    assert not plaintext_remote("http://127.0.0.1:8765")
+    assert not plaintext_remote("http://localhost:8765")
