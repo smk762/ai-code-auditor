@@ -81,7 +81,10 @@ def child_env(**extra: str) -> dict[str, str]:
     # (torch's inductor calls it at import: argus-echo's miso tests errored at collection only here).
     for key in ("USER", "LOGNAME"):
         env.setdefault(key, "validate")
-    if (wire := tripwire.active()) is not None:  # under validate_patch: the decoy HOME, never the host's
-        env["HOME"] = str(wire.home)
+    if (wire := tripwire.active()) is not None:
+        # under validate_patch: the decoy HOME, and a TMPDIR and npm cache of the run's own (the only
+        # places outside the tree a confined run may write, netns.fs_paths); never the host's
+        env.update(HOME=str(wire.home), TMPDIR=str(wire.tmp), TMP=str(wire.tmp), TEMP=str(wire.tmp),
+                   npm_config_cache=str(wire.tmp / "npm-cache"))
     env.update(extra)
     return env
