@@ -112,7 +112,7 @@ def _baseline(session, run: AuditRun) -> AuditRun | None:
     ).scalars().all()
     for c in candidates:
         theirs = set((c.metadata_json or {}).get("scanned_repos") or [])
-        if not repos or not theirs or repos & theirs:
+        if repos & theirs or not (repos or theirs):  # an unscoped run only matches another unscoped one
             return c
     return None
 
