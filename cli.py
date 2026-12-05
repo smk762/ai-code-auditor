@@ -526,6 +526,20 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true", help="Print the report as JSON")
     st.add_argument("--path", action="append", default=[], help="Check only this checkout (repeatable)")
 
+    pl = sub.add_parser("pack-loop", help="Work the most severe resolvable packs, one headless Claude Code session "
+                        "each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free")
+    pl.add_argument("--dry-run", action="store_true", help="List the packs it would work, most severe first; spends nothing")
+    pl.add_argument("--limit", type=int, default=3, help="Packs to work at most (default 3)")
+    pl.add_argument("--budget-usd", type=float, required=False, default=0.0,
+                    help="The run's dollar cap; no session starts whose cap would pass it (required unless --dry-run)")
+    pl.add_argument("--per-pack-usd", type=float, default=5.0, help="Each session's --max-budget-usd (default 5)")
+    pl.add_argument("--severity", action="append", default=[], help="Only this severity (repeatable)")
+    pl.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable)")
+    pl.add_argument("--stale-days", type=int, default=7, help="A claim with no change this long and no PR is taken over")
+    pl.add_argument("--until", default="", help="Start no session after this local time (HH:MM)")
+    pl.add_argument("--claude", default="", help="Claude Code binary (default $AI_AUDIT_PACK_LOOP_CLAUDE or claude)")
+    pl.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     rd = sub.add_parser("readiness", help="Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, "
                         "Documented, Guarded, beside its waived and unverified rates (report-only, no LLM)")
     rd.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -996,6 +1010,30 @@ def _run_test_env(args) -> None:
                       or (f"{p['tests']} tests" if "tests" in p else ", ".join(p.get("checks") or [])))
             print(f"{name:22} {p['kind']:6} {p['project']:28} {p['status']:14} {detail[:110]}")
     print(f"\n{rep['summary']['by_status']}")
+
+
+def _run_pack_loop(args, out: str) -> None:
+    from dataclasses import asdict
+    from datetime import datetime, time as dtime
+
+    from auditor import pack_loop
+    from conductor.publish import public_base_url
+
+    if not args.dry_run and args.budget_usd <= 0:
+        raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
+    deadline = None
+    if args.until:
+        hh, mm = (int(x) for x in args.until.split(":"))
+        deadline = datetime.combine(datetime.now().date(), dtime(hh, mm)).astimezone()
+    base = public_base_url()
+    if not base and not args.dry_run:
+        raise SystemExit("pack-loop: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    api = pack_loop.Api(base, os.getenv("AI_AUDIT_API_TOKEN", ""))
+    rep = pack_loop.run(out, api=api, binary=args.claude or pack_loop.default_binary(), limit=args.limit,
+                        budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
+                        stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
+                        dry_run=args.dry_run)
+    print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep))
 
 
 def _run_stranded(args, out: str) -> None:
@@ -2521,6 +2559,8 @@ def main() -> None:
         _run_replay(args)
     elif args.command == "readiness":
         _run_readiness(args)
+    elif args.command == "pack-loop":
+        _run_pack_loop(args, _output_dir_default())
     elif args.command == "stranded":
         _run_stranded(args, _output_dir_default())
     elif args.command == "prose-rules":
