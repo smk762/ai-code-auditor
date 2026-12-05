@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly early-warning checks (alerts are sent at most once a day per reason)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target

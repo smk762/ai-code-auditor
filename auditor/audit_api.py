@@ -77,6 +77,7 @@ POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + messa
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/autonomy/decide           The level an agent may act at for a change (repo, agent, class, paths, title)
+GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 
 Start:
     .venv/bin/uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
@@ -3119,6 +3120,18 @@ def get_house_rules() -> PlainTextResponse:
     """How an agent takes work to a merged PR without being prompted at each step. Read-only, no auth."""
     return PlainTextResponse((Path(__file__).parent / "house_rules.md").read_text(encoding="utf-8"),
                              media_type="text/markdown; charset=utf-8")
+
+
+@app.get("/audit/watchdog.json")
+def get_watchdog() -> JSONResponse:
+    """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth."""
+    from auditor.watchdog import REPORT_NAME
+
+    path = Path(_output_dir()) / REPORT_NAME
+    try:
+        return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="no watchdog run yet (ai-audit watchdog writes it)") from None
 
 
 @app.get("/audit/autonomy/decide")
