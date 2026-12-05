@@ -137,6 +137,35 @@ On the first queue, 186 of the 200 sampled resolved packs have a candidate withi
 file, 43 in the same file). None of the 46 scopes has a full 20-PR window yet, so no verdict can flip
 today. But one scope sits at a rate of 0.047, so its headroom is a single regression.
 
+All 186 pairs were labelled in 77.5 minutes: 16 same issue, 94 same area with another defect, 76 unrelated.
+The missed share is 0.080 (95% interval 0.050 to 0.126), so the verdict is `inconclusive`. Fourteen of the
+16 misses are rewordings in the same file and two moved to another file. Distance finds the misses (all 16
+lie within 0.186) but can't judge them: no threshold reaches 90% precision, and the best is 50% over 10 pairs.
+Title overlap doesn't separate them either. In the gate's terms, linking the 16 moves one scope from 0.05 to
+0.10, and no verdict flips. That is from a 5.5% sample.
+
+## A pairwise judge (#336)
+
+Embeddings stay the candidate source. A model reads each candidate pair and gives the verdict
+(`auditor/recurrence_judge.py`), and it is measured on the #334 labels before anything uses it:
+
+```bash
+ai-audit embeddings judge --dry-run --model claude-haiku-5-5 --model claude-sonnet-5-5   # price only
+ai-audit embeddings judge --model claude-haiku-5-5                                       # judge and score
+```
+
+- The judge sees what the labeller saw: titles, kinds, paths and descriptions, wrapped as untrusted repo
+  data. It never sees the distance or the label. It answers with one of the three labels.
+- There is one request per pair, sent through the Message Batches API with stable request ids, so a rerun
+  never pays twice. The run is priced before sending and charged to the `recurrence` spend lane
+  (`AI_AUDIT_BUDGET_RECURRENCE_USD`, default $2).
+- The score treats `same_issue` as positive. The judge passes at ≥ 90% precision over at least 10
+  `same_issue` answers, the bar #334 set for a distance threshold. With several models, a consensus
+  (`same_issue` only when every model says so) is scored too.
+- The prompt is versioned. The 186 labels are its only measurement set, because 16 positives are too few to
+  split. Tuning the prompt after reading its errors turns them into development data, and the next
+  measurement then needs fresh labels.
+
 ## Moving a Postgres onto pgvector
 
 The stock `postgres:16` image has no `vector` extension. To turn the feature on for an existing database:
@@ -149,8 +178,7 @@ The stock `postgres:16` image has no `vector` extension. To turn the feature on 
 
 ## Next
 
-- #334: label about 200 candidates. Is the kill line (would missed recurrences flip any scope's autonomy
-  verdict?) crossed?
-- #336: the labelled pair set and the precision gate (≥ 90%, never below the Jaccard path).
+- #336: run the judge on the labels; if it passes, the candidate set for use is every later pack in the same
+  file plus the embedding top-k across files.
 - #337: semantic candidates in `link_recurrences`, `dedupe_packs` and `recurrence_metric`, once #336 passes.
 - #338 (optional): move the code-unit index from FAISS to pgvector.
