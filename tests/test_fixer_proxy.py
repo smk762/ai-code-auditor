@@ -68,3 +68,20 @@ def test_the_ledgers_monthly_lane_cap_holds_too(tmp_path, monkeypatch):
     m.reserve("a", 0.2)
     with pytest.raises(fp.Refused, match="monthly"):
         m.reserve("b", 0.2)
+
+
+@pytest.mark.parametrize(("length", "code"), [("abc", 400), ("-1", 400), (str(33 * 1024 * 1024), 413)])
+def test_a_bad_content_length_is_refused_before_the_body_is_read(meter, length, code):
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", None))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(srv.server_address, timeout=5) as s:
+            s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n".encode())
+            assert s.recv(4096).split(b"\r\n", 1)[0].split()[1] == str(code).encode()
+    finally:
+        srv.shutdown()
+        srv.server_close()
