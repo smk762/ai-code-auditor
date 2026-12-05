@@ -123,3 +123,19 @@ def test_dry_run_spends_nothing(tmp_path):
         raise AssertionError("a dry run started a session")
     rep = _run(tmp_path, 3, dry_run=True, worker=boom)
     assert len(rep.picks) == 3 and not rep.outcomes
+
+
+def test_a_give_up_is_a_decision_not_a_miss(tmp_path):
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.4, status_after="wontfix")
+        o.result_line = "RESULT: gave_up (the finding is wrong)"
+        return o
+    rep = _run(tmp_path, 6, worker=work)
+    assert len(rep.outcomes) == 6 and rep.stopped == "no packs left to try"
+
+
+def test_ids_pick_a_sample(tmp_path):
+    out = tmp_path / "out"
+    _index(out, [_e("a", severity="LOW"), _e("b"), _e("c", severity="HIGH")])
+    picks, _ = _select(out, _checkout(tmp_path), ids=["a", "c"])
+    assert [p.id for p in picks] == ["a", "c"]  # the sample's order, not severity

@@ -535,6 +535,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--per-pack-usd", type=float, default=5.0, help="Each session's --max-budget-usd (default 5)")
     pl.add_argument("--severity", action="append", default=[], help="Only this severity (repeatable)")
     pl.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable)")
+    pl.add_argument("--ids", default="", help="Only these pack ids (comma-separated), e.g. a chosen sample")
     pl.add_argument("--stale-days", type=int, default=7, help="A claim with no change this long and no PR is taken over")
     pl.add_argument("--until", default="", help="Start no session after this local time (HH:MM)")
     pl.add_argument("--claude", default="", help="Claude Code binary (default $AI_AUDIT_PACK_LOOP_CLAUDE or claude)")
@@ -1032,7 +1033,7 @@ def _run_pack_loop(args, out: str) -> None:
     rep = pack_loop.run(out, api=api, binary=args.claude or pack_loop.default_binary(), limit=args.limit,
                         budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
-                        dry_run=args.dry_run)
+                        ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run)
     print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep))
 
 

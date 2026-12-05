@@ -18,7 +18,10 @@ What is left is ordered by severity, then score: the order the work hand-off use
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff`` (the same route the work page copies), under
 ``--max-budget-usd``. The loop stops at ``limit`` packs, the night's ``budget_usd`` (it never starts a session
-whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` packs in a row without a result.
+whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended
+without a decision (an error, the session's cap, no RESULT line): that is the environment failing, where a pack
+the agent judged wrong or blocked is a result. A session that leaves its pack claimed without a PR has the claim
+released, and a worktree it left with no commits is removed.
 
 Every pick appends one line to ``pack_loop/<date>.jsonl`` in the output dir: the pack, the session's cost, turns
 and duration, the pack's status after, and the PR. Nothing here resolves a pack: only ``validate_patch`` does.
@@ -102,6 +105,7 @@ class Outcome:
     status_after: str = ""
     pr_url: str = ""
     result_line: str = ""
+    subtype: str = ""
     error: str = ""
     worktree: str = ""
     branch: str = ""
@@ -110,6 +114,11 @@ class Outcome:
     def hit(self) -> bool:
         """A result worth the spend: the pack resolved, or a PR is open for it."""
         return self.status_after == "resolved" or bool(self.pr_url)
+
+    @property
+    def decided(self) -> bool:
+        """The session reached a verdict (resolved, a PR, wrong, blocked), as opposed to failing to finish."""
+        return self.hit or (not self.is_error and not self.error and self.result_line.startswith("RESULT:"))
 
 
 @dataclass
@@ -163,7 +172,7 @@ def checkouts() -> dict[str, Path]:
 
 
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
-           severities: list[str] | None = None, repos: list[str] | None = None,
+           severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
            checkout_map: dict[str, Path] | None = None,
            failed_attempts: Callable[[Path, str], int] = _failed_attempts) -> tuple[list[Pick], list[dict[str, str]]]:
     """The packs the loop may work, most severe first, and each pack it skipped with why."""
@@ -183,6 +192,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         status = str(e.get("status") or "open")
         sev = str(e.get("severity") or "").upper()
         if not pid or not work.is_work(str(e.get("kind") or "")):
+            continue
+        if ids and pid not in ids:
             continue
         if repos and repo not in repos:
             continue
@@ -221,6 +232,9 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         picks.append(Pick(id=pid, repo=repo, severity=sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160]))
     picks.sort(key=lambda p: (work._SEV_RANK.get(p.severity, 5), -p.score, p.id))
+    if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
+        order = {pid: i for i, pid in enumerate(ids)}
+        picks.sort(key=lambda p: order.get(p.id, len(order)))
     return picks, skipped
 
 
@@ -243,10 +257,14 @@ class Api:
         q = urllib.parse.urlencode({"repo": repo, "ids": pack_id})
         return self._req("GET", f"/audit/work/handoff?{q}")
 
+    def release(self, pack_id: str, current: str, note: str) -> None:
+        """Back to ``open``, only if it is still *current* (compare-and-set)."""
+        self._req("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+                  {"status": "open", "expect_status": [current], "note": note})
+
     def release_stale(self, pick: Pick, stale_days: int) -> None:
-        self._req("POST", f"/audit/packs/{urllib.parse.quote(pick.id)}/status",
-                  {"status": "open", "expect_status": [pick.status],
-                   "note": f"pack-loop: released a stale {pick.status} claim (no change for {stale_days}+ days, no PR)"})
+        self.release(pick.id, pick.status,
+                     f"pack-loop: released a stale {pick.status} claim (no change for {stale_days}+ days, no PR)")
 
 
 def _git(cwd: str | Path, *args: str) -> str:
@@ -278,6 +296,18 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
         return json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"is_error": True, "result": (proc.stderr or proc.stdout)[-500:], "total_cost_usd": None}
+
+
+def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
+    """Remove *worktree* and *branch* when the session left nothing: a clean tree with no commits past origin/dev."""
+    try:
+        if _git(worktree, "status", "--porcelain").strip() or _git(worktree, "rev-list", "--count", "origin/dev..HEAD").strip() != "0":
+            return False
+        _git(checkout, "worktree", "remove", str(worktree))
+        _git(checkout, "branch", "-D", branch)
+        return True
+    except (subprocess.SubprocessError, OSError):
+        return False
 
 
 def pr_for(worktree: Path, branch: str) -> str:
@@ -319,10 +349,17 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
         o.is_error = bool(res.get("is_error"))
+        o.subtype = str(res.get("subtype") or "")
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
             o.error = str(res.get("result") or "")[:500]
         o.pr_url = pr_for(wt, branch)
+        now_status = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
+        if now_status in CLAIMED and not o.pr_url:
+            # the session stopped (its cap, an error) holding the claim: free it for the next agent
+            api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({o.subtype or 'no result'}); claim released")
+        if not o.pr_url:
+            remove_if_empty(pick.checkout, wt, branch)
     except (urllib.error.URLError, subprocess.SubprocessError, OSError, ValueError) as exc:
         o.error = f"{type(exc).__name__}: {exc}"[:500]
     finally:
@@ -343,11 +380,11 @@ def _append(output_dir: Path, o: Outcome) -> None:
 
 def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd: float, per_pack_usd: float,
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
-        repos: list[str] | None = None, dry_run: bool = False, model: str = MODEL,
-        worker: Callable[..., Outcome] = work_one) -> Report:
+        repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str = MODEL,
+        max_misses: int = MAX_CONSECUTIVE_MISSES, worker: Callable[..., Outcome] = work_one) -> Report:
     out = Path(output_dir)
     rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
-    rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos)
+    rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
     if dry_run:
         rep.stopped = "dry run"
         return rep
@@ -375,9 +412,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
                        stale_days=stale_days, model=model)
             rep.outcomes.append(o)
             _append(out, o)
-            misses = 0 if o.hit else misses + 1
-            if misses >= MAX_CONSECUTIVE_MISSES:
-                rep.stopped = f"{misses} packs in a row without a result"
+            misses = 0 if o.decided else misses + 1
+            if misses >= max_misses:
+                rep.stopped = f"{misses} sessions in a row ended without a decision"
                 break
         else:
             rep.stopped = rep.stopped or "no packs left to try"
