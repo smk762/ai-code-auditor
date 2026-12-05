@@ -140,6 +140,24 @@ def test_the_replay_never_writes_the_real_packs_or_the_db(world: World, no_netwo
                 source="llm", created_at=T0))
 
 
+def test_read_only_does_not_leak_to_the_next_session_on_the_pooled_connection(tmp_path: Path) -> None:
+    # one pooled connection: the next session gets the very connection the replay read on
+    engine = create_engine(f"sqlite:///{tmp_path / 'audit.db'}", pool_size=1, max_overflow=0)
+    Base.metadata.create_all(engine)
+    row = FindingRecord.__table__.insert().values(
+        run_id="r", repo="x", file_path="a", line=1, finding_type="bug", severity="LOW", title="t",
+        source="llm", created_at=T0)
+    with Session(engine) as s:
+        hr.load_runs(s)
+        hr._read_only(s)
+        with pytest.raises(OperationalError):
+            s.execute(row)
+    with Session(engine) as s:
+        s.execute(row)
+        s.commit()
+        assert s.execute(select(func.count()).select_from(FindingRecord)).scalar() == 1
+
+
 def test_landings_only_read_the_mirrors(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     mirror = tmp_path / "mirrors" / "x"
     subprocess.run(["git", "init", "-q", "-b", "dev", str(mirror)], check=True)
