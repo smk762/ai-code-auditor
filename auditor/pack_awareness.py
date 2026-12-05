@@ -13,7 +13,8 @@ Local files only: nothing here runs git. Installs are idempotent via marker comm
   file *without* our marker is treated as user-authored and left alone unless ``force=True``.
 * ``.github/pull_request_template.md`` — a marked "Audit packs" section (#73), spliced like AGENTS.md.
 * ``.github/ISSUE_TEMPLATE/audit-finding.yml`` — managed issue form (#73), same rule as the Cursor rule.
-* ``.claude/settings.local.json`` — the write-time guard hook (``auditor.guard_hook``): a Claude Code
+* ``.claude/settings.local.json`` — the Stop hook that refuses to end a session with work outside a PR
+  (``auditor.stranded``), and the write-time guard hook (``auditor.guard_hook``): a Claude Code
   ``PostToolUse`` entry merged into the file, never replacing the user's settings. The command holds
   this host's interpreter path, so the file must stay out of git: the install adds it to
   ``.git/info/exclude`` unless an ignore file already names it, and refuses the hook when it can't.
@@ -276,6 +277,26 @@ def merge_guard_hook(settings: dict, command: str) -> dict:
     return out
 
 
+STOP_HOOK_MODULE = "auditor.stranded"  # the Stop hook: no session ends with work outside a PR (house rules)
+STOP_HOOK_TIMEOUT_S = 45
+
+
+def stop_hook_command(python: str | None = None) -> str:
+    return f"{shlex.quote(python or sys.executable)} -I -m {STOP_HOOK_MODULE} --hook"
+
+
+def merge_stop_hook(settings: dict, command: str) -> dict:
+    """*settings* with exactly one stranded-work entry under ``hooks.Stop`` (ours replaced, the rest kept)."""
+    out = dict(settings)
+    hooks = dict(out.get("hooks") or {})
+    stop = [e for e in hooks.get("Stop") or [] if not (isinstance(e, dict) and any(
+        isinstance(h, dict) and STOP_HOOK_MODULE in str(h.get("command") or "") for h in e.get("hooks") or []))]
+    stop.append({"hooks": [{"type": "command", "command": command, "timeout": STOP_HOOK_TIMEOUT_S}]})
+    hooks["Stop"] = stop
+    out["hooks"] = hooks
+    return out
+
+
 def _ignored(root: Path, rel: str) -> bool | None:
     """Whether an ignore file names *rel* (textually; nothing here runs git). None when the repo has
     no ``.git`` directory to hold a local exclude (a worktree or submodule's ``.git`` is a file)."""
@@ -313,7 +334,8 @@ def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> lis
         return [*actions, f"{label}: skipped (not valid JSON; fix it and re-run)"]
     if not isinstance(current, dict):
         return [*actions, f"{label}: skipped (not a JSON object)"]
-    new = json.dumps(merge_guard_hook(current, hook_command(python)), indent=2) + "\n"
+    merged = merge_stop_hook(merge_guard_hook(current, hook_command(python)), stop_hook_command(python))
+    new = json.dumps(merged, indent=2) + "\n"
     if old.strip() and json.loads(old) == json.loads(new):
         return [*actions, f"{label}: unchanged"]
     return [*actions, _write_if_changed(path, new, path.exists(), old, dry_run=dry_run, label=label)]

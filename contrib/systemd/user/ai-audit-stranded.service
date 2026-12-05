@@ -1,0 +1,13 @@
+[Unit]
+Description=AI Code Auditor — daily sweep for agent work stranded outside a PR (house rules)
+Documentation=file://%h/ai-code-auditor/auditor/house_rules.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# Reports only: writes reports/stranded.json. Pruning merged worktrees stays a manual --prune.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit stranded
+
+[Install]
+WantedBy=default.target
