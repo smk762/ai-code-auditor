@@ -173,6 +173,20 @@ def test_findings_delta_names_repos_the_baseline_never_scanned(memdb) -> None:
     assert d["history"][-1]["new_repos"] == ["z"]
 
 
+def test_baseline_skips_runs_with_a_different_or_missing_scope(memdb) -> None:
+    with memdb() as s:
+        _run(s, "x-1", hours_ago=10, repos=("x",))
+        _run(s, "unscoped", hours_ago=5, repos=())
+        _run(s, "x-2", hours_ago=1, repos=("x",))
+        _run(s, "unscoped-2", hours_ago=0.5, repos=())
+    with memdb() as s:
+        def base(run_id):
+            b = ui_runs._baseline(s, s.query(AuditRun).filter_by(run_id=run_id).one())
+            return b.run_id if b else None
+        assert base("x-2") == "x-1"  # the unscoped run in between is not x's baseline
+        assert base("unscoped-2") == "unscoped"  # only another unscoped run matches an unscoped one
+
+
 def test_findings_matrix_lists_a_scanned_repo_with_no_findings(memdb) -> None:
     with memdb() as s:
         _run(s, "r-1", hours_ago=1, repos=("x", "y"))
