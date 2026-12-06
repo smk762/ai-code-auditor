@@ -10,14 +10,25 @@ repo briefing (LLMClient.build_prompt_blocks), and requests go in grouped by rep
 
 Spend: requests are priced up front and trimmed to what the `audit_batch` lane has left this
 budget month (security-relevant units first); actual usage is recorded in the spend ledger.
+
+Churning files wait: a file changed by at least ``CHURN_MIN_CHANGES`` first-parent commits on the mirror's HEAD in
+the last ``CHURN_WINDOW_H`` hours, the latest within ``CHURN_RECENT_H``, is likely to change again, so its uncached
+units are left for a later night instead of being reviewed today and again tomorrow. A file changed once is reviewed
+the next night as before. A file is deferred for at most ``MAX_DEFER_DAYS`` from its first deferral (state in
+``churn_deferred.json`` beside the review cache), so code that never settles is still reviewed. A deferred unit is a
+cache miss in the cache-only pass that follows, so its file counts as unreviewed, never as clean.
+``AI_AUDIT_BATCH_DEFER_CHURN=0`` turns this off.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
+import subprocess
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from auditor.chunker import extract_code_units
@@ -29,6 +40,7 @@ from auditor.llm_client import LLMClient, _parse_findings_json
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import PRICES, cost_usd, get_ledger
+from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +51,11 @@ MAX_REQUESTS_PER_BATCH = 5000  # API allows 100k / 256 MB; smaller batches finis
 # about twice its real cost, so units were deferred "for budget" with money left.
 EST_OUTPUT_TOKENS = {"claude-haiku-5-5": 1100, "claude-sonnet-5-5": 800, "claude-opus-5-5": 240}
 CHARS_PER_TOKEN = 3.5
+CHURN_WINDOW_H = 72
+CHURN_RECENT_H = 24
+CHURN_MIN_CHANGES = 2
+MAX_DEFER_DAYS = 3
+DEFER_STATE = "churn_deferred.json"
 RISKY = re.compile(
     r"auth|token|jwt|session|passw|secret|permission|role|admin|owner|tenant|user_id|"
     r"sql|execute\(|query|subprocess|shell|open\(|upload|path|request\.|@app\.|@router|"
@@ -55,6 +72,8 @@ class BatchStats:
     candidates: int = 0
     submitted: int = 0
     deferred_for_budget: int = 0
+    deferred_churn: int = 0  # uncached units left for a later night: their file is still changing
+    deferred_churn_files: list[str] = field(default_factory=list)
     estimated_usd: float = 0.0
     cached_new: int = 0
     parse_failed: int = 0
@@ -126,6 +145,42 @@ def _placeholder_unit() -> CodeUnit:
                     start_line=0, end_line=0, raw_text="")
 
 
+def churning_files(root: str | Path, *, now: float | None = None, window_h: float = CHURN_WINDOW_H,
+                   recent_h: float = CHURN_RECENT_H, min_changes: int = CHURN_MIN_CHANGES) -> set[Path]:
+    """Resolved paths of files in *root*'s git checkout changed by at least *min_changes* first-parent commits (one
+    per merged PR) on HEAD in the last *window_h* hours, the latest within *recent_h*. Empty when git can't say."""
+    now = time.time() if now is None else now
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True,
+                             timeout=30, check=True, **LENIENT_TEXT).stdout.strip()
+        log = subprocess.run(["git", "-C", top, "log", "--first-parent", "--diff-merges=first-parent",
+                              f"--since={int(window_h) + 1}.hours.ago", "--format=@%ct", "--name-only", "HEAD"],
+                             capture_output=True, timeout=60, check=True, **LENIENT_TEXT).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    times: dict[str, list[float]] = {}
+    ts = 0.0
+    for line in log.splitlines():
+        if line.startswith("@"):
+            ts = float(line[1:])
+        elif line.strip() and now - ts <= window_h * 3600:
+            times.setdefault(line.strip(), []).append(ts)
+    return {(Path(top) / f).resolve() for f, t in times.items()
+            if len(t) >= min_changes and now - max(t) <= recent_h * 3600}
+
+
+def _defer_state_path(cache: ReviewCache) -> Path:
+    return Path(cache.path).with_name(DEFER_STATE)
+
+
+def _load_defer_state(path: Path) -> dict[str, float]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {str(k): float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
 def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: int | None = None,
                      dry_run: bool = False) -> BatchStats:
     """Review every uncached unit via the Batches API. No-op unless the provider is anthropic."""
@@ -157,6 +212,11 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     candidates: list[tuple[bool, float, str, dict[str, Any], CodeUnit]] = []
     out_per_review = output_tokens(model)
     seen: set[str] = set()
+    defer_churn = os.getenv("AI_AUDIT_BATCH_DEFER_CHURN", "1").strip().lower() not in {"0", "false", "no", "off"}
+    state_path = _defer_state_path(cache)
+    prior = _load_defer_state(state_path) if defer_churn else {}
+    still_deferred: dict[str, float] = {}
+    now = time.time()
     for repo in repos:
         if not repo.enabled:
             continue
@@ -168,7 +228,10 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
             continue
         llm = LLMClient(provider_config=probe.provider_config,
                         repo_briefing=build_repo_briefing(repo.name, root))
+        churn = churning_files(root, now=now) if defer_churn else set()
         for f in files:
+            resolved = Path(f).resolve()
+            state_key = f"{repo.name}::{resolved}"
             for unit in extract_code_units(repo.name, f):
                 stats.units += 1
                 key = llm.cache_key(unit)
@@ -176,6 +239,14 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                     stats.already_cached += 1
                     continue
                 seen.add(key)
+                if resolved in churn:
+                    first = prior.get(state_key, now)
+                    if now - first < MAX_DEFER_DAYS * 86400:
+                        if state_key not in still_deferred:
+                            still_deferred[state_key] = first
+                            stats.deferred_churn_files.append(f"{repo.name}:{resolved}")
+                        stats.deferred_churn += 1
+                        continue
                 if len(unit.raw_text) > max_chars:
                     stats.skipped_oversize += 1
                     continue
@@ -193,6 +264,11 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                 candidates.append((bool(RISKY.search(unit.raw_text)), estimate_usd(model, prompt, out_per_review),
                                    key, params, unit))
     stats.candidates = len(candidates)
+    if defer_churn and not dry_run:  # files reviewed (or settled) tonight drop out; the rest keep their first date
+        try:
+            state_path.write_text(json.dumps(still_deferred, indent=1, sort_keys=True), encoding="utf-8")
+        except OSError as exc:
+            logger.warning("could not write %s: %s", state_path, exc)
 
     # Fit to the lane budget: security-relevant units first, then smallest first.
     budget = get_ledger().remaining(LANE)
@@ -207,9 +283,10 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     stats.estimated_usd = spend
     logger.info(
         "batch prefetch (%s, effort=%s): %d units, %d cached, %d oversize skipped, %d to review "
-        "(~$%.2f est.), %d deferred for budget ($%.2f left in lane)",
+        "(~$%.2f est.), %d deferred for budget ($%.2f left in lane), %d deferred while their %d file(s) churn",
         model, probe.effort, stats.units, stats.already_cached, stats.skipped_oversize,
-        len(chosen), spend, stats.deferred_for_budget, budget,
+        len(chosen), spend, stats.deferred_for_budget, budget, stats.deferred_churn,
+        len(stats.deferred_churn_files),
     )
     if dry_run or not chosen:
         return stats
