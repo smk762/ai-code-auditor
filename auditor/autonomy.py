@@ -14,7 +14,7 @@ is measured but never promoted, and ``decide`` without an agent answers for it.
   limit. Any breach, however small the sample: one revert is a signal, not noise. Never below
   ``floor`` (``draft_pr``): a draft PR already waits for a person, so ``report`` would stop the
   PRs without making anything safer. A scope goes to ``report`` only by an override.
-- **Promote** when the window is full, no threshold is breached, every pack in it was resolved
+- **Promote** when the window is full, every threshold has a number and none is breached, every pack in it was resolved
   with validate_patch evidence (no lint-only, no waiver), the scope has held its level for
   ``min_days_at_level``, the next level is within ``ceiling``, and the agent is named.
 
@@ -129,15 +129,11 @@ def load_config(path: str | Path | None = None) -> Config:
     irr = _string_lists(irr, "irreversible", errors)
     if in_profile:
         # The irreversible floor is a safety rule, not a repo-set one: a profile keeps the suite's whole,
-        # and its own `irreversible` can only add to it (`{}` or null must not empty it).
-        try:
-            suite = (yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}).get("irreversible") or {}
-        except (OSError, yaml.YAMLError, AttributeError):
-            suite = {}
-        if isinstance(suite, dict):
-            suite = _string_lists(suite, f"{CONFIG_PATH}: irreversible", errors)
-            irr = {k: [*(suite.get(k) or []), *(x for x in irr.get(k) or [] if x not in (suite.get(k) or []))]
-                   for k in {*suite, *irr}}
+        # and its own `irreversible` can only add to it (`{}` or null must not empty it). A suite config that
+        # can't be read, parsed or found is an error, never an empty floor.
+        suite = _suite_irreversible(errors)
+        irr = {k: [*(suite.get(k) or []), *(x for x in irr.get(k) or [] if x not in (suite.get(k) or []))]
+               for k in {*suite, *irr}}
     titles = []
     for pat in irr.get("title_patterns") or []:
         try:
@@ -173,6 +169,25 @@ def load_config(path: str | Path | None = None) -> Config:
 
 
 _IRREVERSIBLE_KEYS = ("classes", "paths", "title_patterns")
+
+
+def _suite_irreversible(errors: list[str]) -> dict[str, list[str]]:
+    """The suite's ``irreversible`` lists, the floor a profile can't remove. Any failure to read it (missing,
+    unreadable, broken YAML, not a mapping) goes to *errors*: a profile must not run with the floor gone."""
+    where = f"{CONFIG_PATH}: irreversible"
+    try:
+        raw = yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        errors.append(f"the suite's irreversible floor can't be read from {CONFIG_PATH}: {exc}")
+        return {}
+    if not isinstance(raw, dict):
+        errors.append(f"the suite's irreversible floor can't be read from {CONFIG_PATH}: expected a mapping")
+        return {}
+    suite = raw.get("irreversible") or {}
+    if not isinstance(suite, dict):
+        errors.append(f"{where}: must be a mapping")
+        return {}
+    return _string_lists(suite, where, errors)
 
 
 def _string_lists(irr: dict, where: str, errors: list[str]) -> dict[str, list[str]]:
@@ -241,6 +256,11 @@ def step(level: str, since: datetime, metrics: dict[str, Any] | None, cfg: Confi
     prs = int(m.get("prs") or 0)
     if prs < cfg.window_prs:
         missing.append(f"{prs} of {cfg.window_prs} mature agent PRs")
+    # A threshold with no number (no outcomes observed yet, a renamed key, a partial computation) was never
+    # shown to be met: it blocks promotion, though it isn't a breach to demote on.
+    unmeasured = [k for k in cfg.thresholds if not isinstance(m.get(k), (int, float)) or isinstance(m.get(k), bool)]
+    if unmeasured:
+        missing.append("no data for " + ", ".join(unmeasured))
     if m.get("unproven"):
         missing.append(f"{m['unproven']} pack(s) resolved without evidence")
     days = (now - since).days
