@@ -90,7 +90,11 @@ def _float_env(name: str, default: float) -> float:
 def _fetchable_url(url: str, top: Path) -> str:
     """*url* as ``git fetch`` should see it from the cache repo: a relative local path is
     resolved against the mirror's top, where its ``remote.origin.url`` is meant. URLs with a
-    scheme, scp-style ``host:path`` and absolute paths are left alone."""
+    scheme, scp-style ``host:path`` and absolute paths are left alone. A URL starting with ``-``
+    raises :class:`ValueError`: git would read it as an option (``--upload-pack=...``), and no
+    repository location starts with one."""
+    if url.startswith("-"):
+        raise ValueError("origin url starts with '-', which git would read as an option")
     if "://" in url or os.path.isabs(url):
         return url
     colon, slash = url.find(":"), url.find("/")
@@ -178,6 +182,10 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
     url = _git("config", "--get", "remote.origin.url", cwd=top).stdout.strip()
     if not url:
         return _mirror_base(top, prefix, branch, "mirror has no origin remote")
+    try:
+        fetch_url = _fetchable_url(url, top)
+    except ValueError as exc:
+        return _mirror_base(top, prefix, branch, str(exc))
     objects = Path(_git("rev-parse", "--git-path", "objects", cwd=top).stdout.strip())
     objects = (top / objects).resolve() if not objects.is_absolute() else objects
 
@@ -216,11 +224,10 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
             if sha and age < ttl and not force:
                 return BaseRef(git_dir=cache, ref=f"origin/{branch}", sha=sha, prefix=prefix, source="cached")
 
-            fetch_url = _fetchable_url(url, top)
             auth_env, token = _fetch_auth(fetch_url)
             try:
                 # tags too: tests may `git describe` the tree (attach_head copies those on the base)
-                r = _git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", fetch_url,
+                r = _git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", fetch_url,
                          f"+refs/heads/{branch}:{remote_ref}", "+refs/tags/*:refs/tags/*",
                          git_dir=cache, timeout=timeout, env=auth_env)
                 err = "" if r.returncode == 0 else _sanitize_git_output(
@@ -249,7 +256,12 @@ def pin_base(tip: BaseRef, base_ref: str, repo_path: Path) -> BaseRef:
     *base_ref* is resolved in the cache repo, then among the mirror's own refs. Nothing is
     fetched: an ancestor of the tip is already present wherever the tip is, so a sha that isn't
     there couldn't pass the ancestry check anyway. Raises :class:`BaseRefError` when it is
-    unsafe, unknown, or not on ``dev``."""
+    unsafe, unknown, or not an ancestor of ``tip.sha``.
+
+    That ancestry check is the only "on dev" check: it means on ``dev`` only because the caller
+    (``validate_patch``) passes :func:`resolve_base`'s ``dev`` tip as *tip*. When that falls back
+    to a mirror with no ``origin/dev``, *tip* is the mirror's ``HEAD``, and *base_ref* must be an
+    ancestor of that, the same tree the unpinned validation would use."""
     from auditor.diff_auditor import git_ref_arg
 
     try:
