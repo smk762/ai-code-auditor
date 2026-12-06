@@ -15,6 +15,11 @@ can't resolve before any money is spent:
 
 What is left is ordered by severity, then score: the order the work hand-off uses (:mod:`auditor.work`).
 
+**Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
+irreversible areas, or a security word in the title), Sonnet for MEDIUM, and LOW split between Haiku and Sonnet by a
+hash of the pack id, so the two can be compared on like work. Each session signs as its own model's agent, so
+autonomy measures each model separately, and a PR's CI fixes run on the model that opened it. ``--model`` overrides.
+
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff`` (the same route the work page copies), under
 ``--max-budget-usd``. The loop stops at ``limit`` packs, the night's ``budget_usd`` (it never starts a session
@@ -42,6 +47,7 @@ from __future__ import annotations
 
 import fcntl
 import fnmatch
+import hashlib
 import json
 import logging
 import os
@@ -63,8 +69,18 @@ from auditor.textio import LENIENT_TEXT, read_text_lenient
 
 logger = logging.getLogger(__name__)
 
+MODEL = "claude-opus-5-5"  # the most capable: HIGH and above, security packs, and a PR whose model isn't recorded
+SONNET = "claude-sonnet-5-5"
+HAIKU = "claude-haiku-5-5"
 AGENT = "claude-code:claude-opus-5.5"
-MODEL = "claude-opus-5-5"
+# Security packs go to the most capable model whatever their severity: these classes, autonomy's irreversible
+# areas (auth, secrets, migrations, data deletion) and, for the many unclassified packs, a security word in the title.
+SECURITY_CLASSES = frozenset({"injection", "fail_open", "secret_exposure", "path_traversal", "ssrf", "info_leak"})
+SECURITY_TITLE = re.compile(r"\b(auth\w*|login|password|credential\w*|secrets?|tokens?|permissions?|privilege\w*|"
+                            r"role checks?|csrf|xss|injection|traversal|ssrf|signatures?|replay|sandbox\w*)\b", re.IGNORECASE)
+# LOW packs are split between Haiku and Sonnet by a hash of the pack id, so a pack keeps its arm on a retry and
+# the two arms can be compared on the same kind of work. A new salt starts a new trial.
+LOW_TRIAL_SALT = "low-haiku-vs-sonnet-1"
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
@@ -149,12 +165,64 @@ class Pick:
     checkout: str
     stale_claim: bool = False
     title: str = ""
+    finding_class: str = ""
+    file_path: str = ""
+
+
+@dataclass(frozen=True)
+class Route:
+    """The model a pick goes to, its tier, and why."""
+    model: str
+    tier: str  # opus | sonnet | low_trial
+    why: str
+
+
+def agent_for(model: str) -> str:
+    """The ``Agent:`` trailer for a session on *model* (``claude-sonnet-5-5`` → ``claude-code:claude-sonnet-5.5``):
+    autonomy earns and loses levels per agent, so each model must sign as itself."""
+    return "claude-code:" + re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", model)
+
+
+def security_reason(pick: Pick) -> str:
+    """Why *pick* counts as a security pack, or ""."""
+    if pick.finding_class in SECURITY_CLASSES:
+        return f"class {pick.finding_class}"
+    try:
+        from auditor import autonomy
+
+        why = autonomy.irreversible_reason(autonomy.load_config(), pick.finding_class,
+                                           [pick.file_path] if pick.file_path else [], pick.title)
+    except (OSError, ValueError) as exc:  # a bad autonomy config: treat the pack as security, the safe side
+        return f"autonomy config unreadable ({exc})"[:200]
+    if why:
+        return why
+    if m := SECURITY_TITLE.search(pick.title):
+        return f"title says {m.group(0)!r}"
+    return ""
+
+
+def route(pick: Pick) -> Route:
+    """Opus for HIGH and above and for any security pack; Sonnet for MEDIUM; LOW (and INFO) split between Haiku
+    and Sonnet by :data:`LOW_TRIAL_SALT`. An unknown severity goes to Opus."""
+    if pick.severity in ("CRITICAL", "HIGH"):
+        return Route(MODEL, "opus", pick.severity)
+    if sec := security_reason(pick):
+        return Route(MODEL, "opus", f"security: {sec}")
+    if pick.severity == "MEDIUM":
+        return Route(SONNET, "sonnet", "MEDIUM")
+    if pick.severity in ("LOW", "INFO"):
+        h = int(hashlib.sha256(f"{LOW_TRIAL_SALT}:{pick.id}".encode()).hexdigest(), 16)
+        return Route(HAIKU if h % 2 == 0 else SONNET, "low_trial", f"{pick.severity}, trial {LOW_TRIAL_SALT}")
+    return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
 
 
 @dataclass
 class Outcome:
     pick: Pick
     started_at: str
+    model: str = ""
+    tier: str = ""
+    route_why: str = ""
     ended_at: str = ""
     released_stale: bool = False
     cost_usd: float = 0.0
@@ -206,6 +274,7 @@ class CiResult:
     repo: str
     state: str  # green | pending | red | conflict | merged | closed | unknown
     action: str = "none"  # none | fix | needs_human
+    model: str = ""
     cost_usd: float = 0.0
     turns: int = 0
     duration_s: float = 0.0
@@ -312,7 +381,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             skip(e, f"{n} failed validate_patch runs already")
             continue
         picks.append(Pick(id=pid, repo=repo, severity=sev, score=float(e.get("score") or 0), status=status,
-                          checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160]))
+                          checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
+                          finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or "")))
     picks.sort(key=lambda p: (work._SEV_RANK.get(p.severity, 5), -p.score, p.id))
     if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
         order = {pid: i for i, pid in enumerate(ids)}
@@ -503,10 +573,13 @@ def _result_line(text: str) -> str:
 
 
 def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd: float, stale_days: int,
-             model: str = MODEL) -> Outcome:
+             model: str | None = None) -> Outcome:
+    """Work one pick on *model*, or on the model :func:`route` gives it when *model* is None."""
     from auditor.agent_pack import load_pack
 
-    o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"))
+    r = Route(model, "forced", "--model") if model else route(pick)
+    o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model, tier=r.tier,
+                route_why=r.why)
     t0 = time.monotonic()
     try:
         if pick.stale_claim:
@@ -518,9 +591,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             return o
         wt, branch = make_worktree(pick.checkout, pick.id)
         o.worktree, o.branch = str(wt), branch
-        prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=AGENT,
+        prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=agent_for(o.model),
                                  max_validates=MAX_VALIDATES) + str(hand.get("prompt") or "")
-        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model)
+        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
         o.is_error = bool(res.get("is_error"))
@@ -612,7 +685,8 @@ def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
             if url and url not in prs:
                 pick = row.get("pick") or {}
                 prs[url] = {"pack_id": pick.get("id"), "repo": pick.get("repo"), "checkout": pick.get("checkout"),
-                            "branch": row.get("branch"), "fixes": 0, "state": "", "needs_human": False}
+                            "branch": row.get("branch"), "model": row.get("model") or "", "fixes": 0, "state": "",
+                            "needs_human": False}
     return prs
 
 
@@ -643,10 +717,13 @@ def needs_human(url: str, cwd: Path, why: str) -> None:
 
 
 def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[[], float],
-            wait_s: int = 0, model: str = MODEL, view: Callable[[str], dict[str, Any]] = gh_view,
+            wait_s: int = 0, model: str | None = None, view: Callable[[str], dict[str, Any]] = gh_view,
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
             max_fixes: int = MAX_CI_FIXES) -> list[CiResult]:
-    """Look at every open PR the loop follows; send one fix session to each red or conflicting one."""
+    """Look at every open PR the loop follows; send one fix session to each red or conflicting one.
+
+    The fix session runs on *model* if given, else on the model that opened the PR (so a tier's cost includes its
+    own CI fixes), else on :data:`MODEL`."""
     out = Path(output_dir)
     prs = _load_prs(out)
     live = {u: p for u, p in prs.items() if p.get("state") not in ("merged", "closed") and not p.get("needs_human")}
@@ -678,7 +755,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.error = "budget: no fix session"
             else:
                 p["fixes"] = int(p.get("fixes") or 0) + 1
-                r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=per_pack_usd, model=model,
+                r.model = model or str(p.get("model") or "") or MODEL
+                r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=per_pack_usd, model=r.model,
                                       max_fixes=max_fixes)
                 if r.result_line.startswith("RESULT: cant_fix"):
                     needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
@@ -727,7 +805,7 @@ def _append(output_dir: Path, o: Outcome) -> None:
 
 def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd: float, per_pack_usd: float,
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
-        repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str = MODEL,
+        repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str | None = None,
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one) -> Report:
     out = Path(output_dir)
@@ -801,6 +879,7 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
             "outcomes": [{
                 "id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
                 "severity": (o.get("pick") or {}).get("severity"), "title": (o.get("pick") or {}).get("title"),
+                "model": o.get("model") or "", "tier": o.get("tier") or "",
                 "status_after": o.get("status_after") or "", "cost_usd": o.get("cost_usd") or 0,
                 "minutes": round((o.get("duration_s") or 0) / 60, 1), "pr_url": o.get("pr_url") or "",
                 "result": _result_line(o.get("result_line") or ""), "breaches": o.get("breaches") or [],
@@ -823,10 +902,17 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
             except ValueError:
                 continue
         ran = [r for r in rows if r.get("cost_usd")]
-        per_day.append({"date": day, "sessions": len(ran), "spent": round(sum(r["cost_usd"] for r in ran), 2),
-                        "resolved": sum(r.get("status_after") == "resolved" for r in ran),
-                        "prs": sum(bool(r.get("pr_url")) for r in ran)})
+        per_day.append({**_tally(ran), "date": day,
+                        "by_model": {m: _tally([r for r in ran if (r.get("model") or MODEL) == m])
+                                     for m in sorted({r.get("model") or MODEL for r in ran})}})
     return {"last": last, "days": per_day}
+
+
+def _tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sessions, spend, resolves and PRs of some pack-loop lines (a line with no model ran before tiers: Opus)."""
+    return {"sessions": len(rows), "spent": round(sum(r["cost_usd"] for r in rows), 2),
+            "resolved": sum(r.get("status_after") == "resolved" for r in rows),
+            "prs": sum(bool(r.get("pr_url")) for r in rows)}
 
 
 def render(rep: Report, *, show: int = 15) -> str:
@@ -834,7 +920,7 @@ def render(rep: Report, *, show: int = 15) -> str:
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")
         for o in rep.outcomes:
-            lines.append(f"  {o.pick.severity:8} {o.pick.id}: ${o.cost_usd:.2f} · {o.turns} turns · "
+            lines.append(f"  {o.pick.severity:8} {o.pick.id} [{o.model or MODEL}]: ${o.cost_usd:.2f} · {o.turns} turns · "
                          f"{o.duration_s / 60:.0f} min · {o.status_after or '?'} {o.pr_url} {o.error[:80]}")
             lines += [f"      breach: {b}" for b in o.breaches]
     if rep.ci:
@@ -842,11 +928,14 @@ def render(rep: Report, *, show: int = 15) -> str:
                                              for s in dict.fromkeys(c.state for c in rep.ci)))
         for c in rep.ci:
             if c.action != "none" or c.error:
-                lines.append(f"  {c.state:8} {c.url}: {c.action} ${c.cost_usd:.2f} {c.result_line[:80]} {c.error[:80]}")
+                lines.append(f"  {c.state:8} {c.url}: {c.action}{f' [{c.model}]' if c.model else ''} ${c.cost_usd:.2f} "
+                             f"{c.result_line[:80]} {c.error[:80]}")
                 lines += [f"      breach: {b}" for b in c.breaches]
     if not rep.outcomes:
         for p in rep.picks[:show]:
-            lines.append(f"  {p.severity:8} {p.repo:18} {p.id}{' (stale claim)' if p.stale_claim else ''} — {p.title[:70]}")
+            r = route(p)
+            lines.append(f"  {p.severity:8} {p.repo:18} {p.id}{' (stale claim)' if p.stale_claim else ''} "
+                         f"→ {r.model} ({r.why[:40]}) — {p.title[:70]}")
         if len(rep.picks) > show:
             lines.append(f"  … {len(rep.picks) - show} more")
     return "\n".join(lines)

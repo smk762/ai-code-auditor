@@ -551,6 +551,8 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--until", default="", help="Start no session after this local time (HH:MM)")
     pl.add_argument("--claude", default="", help="Claude Code binary (default $AI_AUDIT_PACK_LOOP_CLAUDE or claude)")
     pl.add_argument("--ci-only", action="store_true", help="Only the CI pass: the loop's open PRs, a fix session for each red one")
+    pl.add_argument("--model", default="", help="Run every session on this model instead of routing by severity "
+                    "(Opus for HIGH+ and security packs, Sonnet for MEDIUM, Haiku or Sonnet for LOW)")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
@@ -1084,7 +1086,7 @@ def _run_pack_loop(args, out: str) -> None:
                         budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
-                        ci_only=args.ci_only)
+                        ci_only=args.ci_only, model=args.model or None)
     print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep))
 
 def _run_watchdog(args, out: str) -> None:

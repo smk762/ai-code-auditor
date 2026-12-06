@@ -342,11 +342,13 @@ def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
     (d / "2026-12-05.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
     (d / "2026-11-01.jsonl").write_text(json.dumps(rows[0]) + "\n")  # older than the window
     s = pack_loop.status(tmp_path, now=NOW)
-    assert s["last"]["outcomes"] == [{"id": "p1", "repo": "r", "severity": "HIGH", "title": "T", "status_after": "resolved",
+    assert s["last"]["outcomes"] == [{"id": "p1", "repo": "r", "severity": "HIGH", "title": "T", "model": "", "tier": "",
+                                      "status_after": "resolved",
                                       "cost_usd": 1.0, "minutes": 1.5, "pr_url": "https://github.com/o/r/pull/1",
                                       "result": "RESULT: resolved https://...", "breaches": ["x"]}]
     assert s["last"]["ci"] == [{"url": "u2", "state": "red", "action": "fix", "cost_usd": 0.5}]  # only sessions that ran
-    assert s["days"] == [{"date": "2026-12-05", "sessions": 2, "spent": 1.25, "resolved": 1, "prs": 1}]
+    opus = {"sessions": 2, "spent": 1.25, "resolved": 1, "prs": 1}  # lines from before tiers ran on Opus
+    assert s["days"] == [{"date": "2026-12-05", **opus, "by_model": {pack_loop.MODEL: opus}}]
     monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
     assert TestClient(audit_api.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
 
@@ -361,3 +363,96 @@ def test_the_nightly_unit_follows_the_batch_review_and_spends_nothing_unbudgeted
     assert not (units / "ai-audit-pack-loop.timer").exists()  # started by the batch review, not on its own clock
     installer = (root / "scripts/install_overnight_timers.sh").read_text()
     assert 'contrib/systemd/user/ai-audit-pack-loop.service"' in installer
+
+
+# ── model tiers: which model works a pack ────────────────────────────────────
+
+def _p(pid: str = "p", severity: str = "MEDIUM", **kw) -> pack_loop.Pick:
+    return pack_loop.Pick(id=pid, repo="r", severity=severity, score=0.5, status="open", checkout="/x/r", **kw)
+
+
+def test_route_by_severity():
+    assert pack_loop.route(_p(severity="CRITICAL")).model == pack_loop.MODEL
+    assert pack_loop.route(_p(severity="HIGH")).model == pack_loop.MODEL
+    assert pack_loop.route(_p(severity="MEDIUM", title="Off-by-one in the page count")).model == pack_loop.SONNET
+    assert pack_loop.route(_p(severity="")).model == pack_loop.MODEL  # unknown: the most capable
+
+
+def test_security_packs_go_to_the_most_capable_model_whatever_their_severity():
+    for sev in ("MEDIUM", "LOW"):
+        for kw in ({"finding_class": "path_traversal"}, {"finding_class": "fail_open"},
+                   {"file_path": "/host/r/pkg/auth/session.py"},  # autonomy's irreversible paths
+                   {"title": "Purge old rows before the copy lands"},  # and its data-deletion titles
+                   {"title": "Role checks are skipped when no token is supplied"}):  # unclassified, a security word
+            r = pack_loop.route(_p(severity=sev, **kw))
+            assert (r.model, r.tier) == (pack_loop.MODEL, "opus") and r.why.startswith("security"), (sev, kw, r)
+
+
+def test_low_packs_split_between_haiku_and_sonnet_and_keep_their_arm():
+    routes = {pid: pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) for pid in
+              (f"pack-r-{i:04x}" for i in range(200))}
+    assert {r.tier for r in routes.values()} == {"low_trial"}
+    haiku = sum(r.model == pack_loop.HAIKU for r in routes.values())
+    assert sum(r.model == pack_loop.SONNET for r in routes.values()) == 200 - haiku
+    assert 70 < haiku < 130  # about half each
+    assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
+
+
+def test_each_model_signs_as_its_own_agent():
+    assert pack_loop.agent_for(pack_loop.MODEL) == pack_loop.AGENT == "claude-code:claude-opus-5.5"
+    assert pack_loop.agent_for(pack_loop.SONNET) == "claude-code:claude-sonnet-5.5"
+    assert pack_loop.agent_for(pack_loop.HAIKU) == "claude-code:claude-haiku-5.5"
+
+
+def _work_one(tmp_path, monkeypatch, pick, **kw):
+    seen = {}
+
+    class FakeApi:
+        def handoff(self, _repo, pid):
+            return {"ids": [pid], "prompt": "do it"}
+
+    def session(_bin, prompt, _cwd, *, budget_usd, model):
+        seen.update(prompt=prompt, model=model)
+        return {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked"}
+
+    monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
+    monkeypatch.setattr(pack_loop, "run_session", session)
+    monkeypatch.setattr(pack_loop, "session_metrics", lambda _p: ({}, []))
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "")
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
+    import auditor.agent_pack as ap
+    monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "open"})
+    o = pack_loop.work_one(pick, api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7, **kw)
+    return o, seen
+
+
+def test_a_session_runs_on_its_routed_model_and_records_it(tmp_path, monkeypatch):
+    o, seen = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM", title="Off-by-one in the page count"))
+    assert seen["model"] == o.model == pack_loop.SONNET and o.tier == "sonnet"
+    assert '"claude-code:claude-sonnet-5.5"' in seen["prompt"]
+    o, seen = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM"), model="claude-x-1-0")
+    assert seen["model"] == o.model == "claude-x-1-0" and o.tier == "forced"
+
+
+def test_a_ci_fix_runs_on_the_model_that_opened_the_pr(tmp_path):
+    out = tmp_path / "out"
+    _follow(out, {"u/h": {"model": pack_loop.HAIKU}, "u/old": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    used = {}
+
+    def fixer(r, p, v, *, model, **_kw):
+        used[r.url] = model
+        r.result_line = "RESULT: pushed"
+        return r
+
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10, view=lambda _u: red, fixer=fixer)
+    assert used == {"u/h": pack_loop.HAIKU, "u/old": pack_loop.MODEL}  # a PR from before tiers: Opus, as it was
+
+
+def test_a_new_pr_carries_its_session_model_from_the_run_line(tmp_path):
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "2026-12-06.jsonl").write_text(json.dumps(
+        {"pick": {"id": "p1", "repo": "r", "checkout": "/x/r"}, "branch": "b", "pr_url": "u/9",
+         "model": pack_loop.HAIKU}) + "\n")
+    assert pack_loop._load_prs(out)["u/9"]["model"] == pack_loop.HAIKU
