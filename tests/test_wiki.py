@@ -354,3 +354,29 @@ def test_build_stops_cleanly_when_over_budget(ecosystem: Path, monkeypatch) -> N
     fake = FakeClient()
     rep = build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
     assert "wiki notes" in rep.stopped and not fake.batches_created
+
+
+def test_an_unharvested_batch_keeps_its_money_reserved_for_other_runs(tmp_path: Path, monkeypatch) -> None:
+    """#411: the wiki lane was checked against recorded spend only, so a second process saw a submitted
+    batch's money as free until the harvest charged it."""
+    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "1.5")
+    fake = FakeClient(reply=lambda p: "late answer")
+    first = Runner(tmp_path, client=fake, poll_s=0)
+    first._harvest = lambda *a, **k: False  # submitted, not ended yet
+    first.run("t", [_req(1, est=1.0)])
+    assert get_ledger().reserved("wiki") == pytest.approx(1.0)
+
+    other = Runner(tmp_path / "other", client=fake, poll_s=0)
+    with pytest.raises(BudgetExceeded):
+        other.run("t", [_req(2, est=1.0)])  # $1.00 recorded + reserved would pass the old check (0 spent)
+    assert len(fake.batches_created) == 1
+
+    Runner(tmp_path, client=fake, poll_s=0).run("t", [_req(1, est=1.0)])  # harvests and charges it
+    assert get_ledger().reserved("wiki") == 0
+
+
+def test_errored_and_unsent_requests_free_their_reservation(tmp_path: Path) -> None:
+    reqs = [_req(1), _req(2)]
+    fake = FakeClient(reply=lambda p: "ok", fail_ids={reqs[1].custom_id})
+    Runner(tmp_path, client=fake, poll_s=0).run("t", reqs)
+    assert get_ledger().reserved("wiki") == 0

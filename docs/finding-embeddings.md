@@ -158,7 +158,7 @@ ai-audit embeddings judge --model claude-haiku-5-5                              
   data. It never sees the distance or the label. It answers with one of the three labels.
 - There is one request per pair, sent through the Message Batches API with stable request ids, so a rerun
   never pays twice. The run is priced before sending and charged to the `recurrence` spend lane
-  (`AI_AUDIT_BUDGET_RECURRENCE_USD`, default $2).
+  (`AI_AUDIT_BUDGET_RECURRENCE_USD`, default $0 since #415 retired the lane: set it to run the judge).
 - The score treats `same_issue` as positive. The judge passes at ≥ 90% precision over at least 10
   `same_issue` answers, the bar #334 set for a distance threshold. With several models, a consensus
   (`same_issue` only when every model says so) is scored too.

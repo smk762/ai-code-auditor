@@ -18,6 +18,12 @@ class _Ledger:
     def remaining(self, lane):
         return 100.0
 
+    def reserve(self, lane, amounts, **k):
+        pass
+
+    def release(self, keys):
+        pass
+
     def record_usage(self, lane, model, usage, *, batch=False, note=""):
         if self.die:
             raise SystemExit("killed between storing the reply and charging it")
