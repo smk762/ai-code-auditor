@@ -110,3 +110,17 @@ def test_an_unreadable_token_file_opens_nothing(api: TestClient) -> None:
     agent_tokens.path().write_text("tokens: [unclosed")
     r = api.post("/audit/packs/pack-a/status", headers=_h("aat_anything"), json={"status": "claimed"})
     assert r.status_code == 401
+
+
+def test_expect_status_cant_take_over_a_held_claim(api: TestClient, tmp_path: Path) -> None:
+    # pack-ai-code-auditor-138bc119a2: naming the holder's status in expect_status acted like force.
+    first, second = agent_tokens.add("cursor", "work"), agent_tokens.add("codex", "work")
+    assert api.post("/audit/packs/pack-a/status", headers=_h(first), json={"status": "claimed"}).status_code == 200
+    for held in (["claimed"], ["claimed", "open"], ["in_progress"]):
+        r = api.post("/audit/packs/pack-a/status", headers=_h(second),
+                     json={"status": "claimed", "expect_status": held})
+        assert r.status_code == 409, held
+    # Narrowing still works: a claim that expects "open" on an open pack goes through.
+    assert api.post("/audit/packs/pack-a/status", headers=_h(first), json={"status": "open"}).status_code == 200
+    r = api.post("/audit/packs/pack-a/status", headers=_h(second), json={"status": "claimed", "expect_status": ["open"]})
+    assert r.status_code == 200
