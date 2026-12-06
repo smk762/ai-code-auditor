@@ -973,6 +973,22 @@ def test_owner_has_follows_local_bases() -> None:
     assert evidence._owner_has(src, "attr", "Nowhere", "x") is None
 
 
+def test_owner_has_ignores_method_locals_and_nested_defs() -> None:
+    src = [("m.py", ("class C:\n    y: int = 0\n    if True:\n        z = 1\n\n"
+                     "    def run(self, other):\n        x = 1\n        def helper():\n            pass\n"
+                     "        other.w = 2\n        def inner():\n            self.v = 3\n        return x\n"
+                     "    @classmethod\n    def make(cls):\n        cls.u = 4\n"))]
+
+    def has(n: str) -> bool | None:
+        return evidence._owner_has(src, "attr", "C", n)
+
+    assert has("x") is False        # a method's local variable is not an attribute
+    assert has("helper") is False   # nor a def nested in a method
+    assert has("w") is False        # a store on another object
+    assert (has("y"), has("z"), has("run")) == (True, True, True)  # class-level names, guarded ones too
+    assert (has("v"), has("u")) == (True, True)  # self.<name> (in a closure too) and cls.<name>
+
+
 CODE_PACK = {**BUG, "location": {"file_path": "svc/app/calc.py"}}
 TEST_PACK = {**BUG, "location": {"file_path": "svc/tests/test_calc.py"}}
 CONFIG_PACK = {**BUG, "location": {"file_path": "deploy/compose.yaml"}}
