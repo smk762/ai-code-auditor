@@ -196,3 +196,45 @@ def test_the_fallback_estimate_is_within_a_quarter_of_what_a_review_costs() -> N
     real = cost_usd("claude-opus-5-5", 1563, 237, batch=True) + 664 * 0.2 / 1e6
     est = br.estimate_usd("claude-opus-5-5", "x" * int(2227 * br.CHARS_PER_TOKEN))
     assert abs(est - real) / real < 0.25, (est, real)
+
+
+def test_a_rows_cost_rebuilds_from_its_columns_and_the_summary_shows_cache(ledger_env: Path) -> None:
+    """#413: the 1-hour cache write is stored, so cost_usd() on a row's columns gives its recorded cost back,
+    and summary() sums cache writes and reads so hit rates are visible in `ai-audit budget`."""
+    import sqlite3
+
+    led = SpendLedger(ledger_env)
+    usage = {"input_tokens": 1_000, "output_tokens": 500, "cache_creation_input_tokens": 4_000,
+             "cache_read_input_tokens": 15_000, "cache_creation": {"ephemeral_1h_input_tokens": 3_000}}
+    usd = led.record_usage("wiki", "claude-opus-5-5", usage, batch=True)
+    row = sqlite3.connect(ledger_env).execute(
+        "SELECT model, input_tokens, output_tokens, cache_write, cache_read, cache_write_1h, batch, cost_usd "
+        "FROM spend").fetchone()
+    model, i, o, w, r, w1h, batch, stored = row
+    assert w1h == 3_000
+    assert cost_usd(model, i, o, cache_write=w, cache_read=r, cache_write_1h=w1h, batch=bool(batch)) \
+        == pytest.approx(stored) == pytest.approx(usd)
+
+    m = led.summary()["by_model"][0]
+    assert (m["cache_write"], m["cache_read"], m["cache_write_1h"]) == (4_000, 15_000, 3_000)
+    assert m["cache_hit_rate"] == pytest.approx(15_000 / 20_000)
+
+
+def test_a_ledger_from_before_cache_write_1h_gains_the_column(ledger_env: Path) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(ledger_env)
+    conn.execute("CREATE TABLE spend (ts REAL NOT NULL, lane TEXT NOT NULL, model TEXT NOT NULL, "
+                 "input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, "
+                 "cache_write INTEGER NOT NULL DEFAULT 0, cache_read INTEGER NOT NULL DEFAULT 0, "
+                 "batch INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL, note TEXT DEFAULT '', "
+                 "profile TEXT NOT NULL DEFAULT '')")
+    conn.execute("INSERT INTO spend VALUES (strftime('%s','now'), 'audit', 'claude-haiku-5-5', 10, 10, 0, 0, 0, "
+                 "0.5, '', '')")
+    conn.commit()
+    led = SpendLedger(ledger_env)
+    led.record_manual("audit", 1.0)
+    m = {r["model"]: r for r in led.summary()["by_model"]}
+    assert m["claude-haiku-5-5"]["cache_write_1h"] == 0
+    assert m["claude-haiku-5-5"]["cache_hit_rate"] == 0
+    assert m["manual"]["cache_hit_rate"] is None
