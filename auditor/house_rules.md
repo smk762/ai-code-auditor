@@ -29,6 +29,19 @@ the work is done, push anyway and open a draft PR whose body says where you stop
 Code Stop hook (`auditor.stranded`) holds the first stop of a session that would leave work like that,
 and `ai-audit stranded` sweeps every checkout daily for what got through.
 
+**No evidence yet.** When `validate_patch` can't finish (its test run times out, or its environment can't
+run the tests) and nothing else is wrong, don't retry it by hand or wait on it. Open the PR as a draft
+labelled `awaiting-evidence`, say so in its body, and set the packs back to `open` with `blocked_by_env`
+feedback. Each night `ai-audit awaiting-evidence` re-validates these PRs. On a pass it removes the label
+and marks the PR ready. A test that fails, or 3 timeouts on the same commit, swaps the label for
+`needs-human`. Use the label only for a PR that is a draft for no other reason: one drafted for auth,
+secrets, migrations or data deletion stays a draft for a person.
+
+```bash
+gh label create awaiting-evidence --color FBCA04 --force
+gh pr edit <pr> --add-label awaiting-evidence
+```
+
 ## 3. Watch CI to a result
 
 ```bash

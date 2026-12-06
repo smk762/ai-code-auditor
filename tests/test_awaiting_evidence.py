@@ -1,0 +1,181 @@
+"""The nightly re-validation of PRs held as drafts for want of validate_patch evidence (auditor/awaiting_evidence.py)."""
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+from auditor import awaiting_evidence as ae
+
+BASE = "b" * 40
+HEAD = "a" * 40
+PACK = "pack-ai-code-auditor-0123456789"
+
+
+class FakeHub:
+    def __init__(self, prs):
+        self.prs = prs
+        self.comments: list[tuple[int, str]] = []
+        self.label_calls: list[tuple[int, list[str], list[str]]] = []
+        self.ready: list[str] = []
+        self.compared: list[tuple[str, str, str]] = []
+
+    def open_prs(self, owner, label):
+        assert label == ae.LABEL
+        return self.prs
+
+    def compare(self, slug, base, head):
+        self.compared.append((slug, base, head))
+        return BASE, "diff --git a/x.py b/x.py\n"
+
+    def comment(self, slug, number, body):
+        self.comments.append((number, body))
+
+    def labels(self, slug, number, *, add, remove):
+        self.label_calls.append((number, add, remove))
+
+    def mark_ready(self, node_id):
+        self.ready.append(node_id)
+
+
+def _pr(number=7, head=HEAD, labels=(ae.LABEL,), repo="ai-code-auditor", draft=True, packs=(PACK,)):
+    msgs = [f"Fix it\n\nPack: {p}\n" for p in packs]
+    return {"url": f"https://github.com/o/{repo}/pull/{number}", "number": number, "node_id": f"PR_{number}",
+            "draft": draft, "body": "", "head": head, "base_branch": "dev", "repo": repo, "slug": f"o/{repo}",
+            "labels": list(labels), "messages": msgs}
+
+
+def _passed(*packs, evidence="repro"):
+    return {"passed": True, "patch_applied": True,
+            "packs": [{"id": p, "status": "resolved", "evidence": evidence, "updated": True} for p in packs]}
+
+
+TIMED_OUT = {"passed": False, "patch_applied": True, "errors": ["tests timed out after 600s"], "failure_summary": ["== ."]}
+
+
+def _run(tmp_path, hub, post, **kw):
+    return ae.run(tmp_path, hub=hub, post=post, repos={"ai-code-auditor"}, **kw)
+
+
+def test_a_proven_pr_is_commented_unlabelled_and_marked_ready_never_merged(tmp_path):
+    hub, sent = FakeHub([_pr()]), []
+    rep = _run(tmp_path, hub, lambda body: sent.append(body) or _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert sent == [{"repo": "ai-code-auditor", "patch": "diff --git a/x.py b/x.py\n", "pack_ids": [PACK],
+                     "base_ref": BASE, "timeout_s": ae.DEFAULT_TIMEOUT_S, "agent": "ai-audit:awaiting-evidence"}]
+    assert hub.compared == [("o/ai-code-auditor", "dev", HEAD)]
+    assert hub.label_calls == [(7, [], [ae.LABEL])]
+    assert hub.ready == ["PR_7"]
+    assert PACK in hub.comments[0][1] and "repro" in hub.comments[0][1]
+    assert not hasattr(hub, "merge") and "merge(" not in Path(ae.__file__).read_text(encoding="utf-8")
+
+
+def test_a_ready_pr_is_not_marked_ready_again(tmp_path):
+    hub = FakeHub([_pr(draft=False)])
+    _run(tmp_path, hub, lambda body: _passed(PACK))
+    assert hub.ready == [] and hub.label_calls == [(7, [], [ae.LABEL])]
+
+
+def test_env_failures_retry_quietly_then_escalate_and_a_new_head_resets_the_count(tmp_path):
+    hub = FakeHub([_pr()])
+    for night in range(1, ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, lambda body: TIMED_OUT)
+        assert rep["counts"] == {"env": 1}
+        assert rep["prs"][_pr()["url"]]["env_failures"] == night
+        assert hub.comments == [] and hub.label_calls == []
+    hub.prs = [_pr(head="c" * 40)]  # the agent pushed: the count starts again
+    rep = _run(tmp_path, hub, lambda body: TIMED_OUT)
+    assert rep["counts"] == {"env": 1} and rep["prs"][_pr()["url"]]["env_failures"] == 1
+    for _ in range(ae.MAX_ENV_FAILURES - 1):
+        rep = _run(tmp_path, hub, lambda body: TIMED_OUT)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+    assert "timed out" in hub.comments[0][1] and _pr()["url"] not in rep["prs"]
+
+
+@pytest.mark.parametrize(("body", "result"), [
+    ({"passed": False, "patch_applied": True, "errors": [], "failure_summary": ["test_x failed"]}, "failed"),
+    ({"passed": True, "patch_applied": True,
+      "packs": [{"id": PACK, "status": "unverified", "reason": "no test fails on dev"}]}, "weak"),
+    ({"passed": False, "patch_applied": False, "patch_error": "does not apply"}, "no_patch"),
+])
+def test_a_real_failure_goes_to_a_person_at_once(tmp_path, body, result):
+    hub = FakeHub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: body)
+    assert rep["counts"] == {result: 1}
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])] and hub.ready == []
+    assert hub.comments[0][1].startswith(ae.NEEDS_HUMAN)
+
+
+def test_one_unresolved_pack_of_two_is_weak_not_proven(tmp_path):
+    other = "pack-ai-code-auditor-9999999999"
+    hub = FakeHub([_pr(packs=(PACK, other))])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"weak": 1} and hub.ready == []
+
+
+def test_a_pr_naming_no_pack_is_never_validated(tmp_path):
+    hub, sent = FakeHub([_pr(packs=())]), []
+    rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed())
+    assert rep["counts"] == {"no_packs": 1} and sent == [] and hub.compared == []
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+
+
+def test_needs_human_prs_and_other_repos_are_left_alone(tmp_path):
+    hub, sent = FakeHub([_pr(1, labels=(ae.LABEL, ae.NEEDS_HUMAN)), _pr(2, repo="elsewhere")]), []
+    rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed(PACK))
+    assert rep["outcomes"] == [] and sent == [] and hub.comments == []
+
+
+def test_a_dry_run_validates_nothing_and_writes_nothing(tmp_path):
+    hub, sent = FakeHub([_pr()]), []
+    rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed(PACK), dry_run=True)
+    assert rep["counts"] == {"dry_run": 1} and sent == []
+    assert hub.comments == [] and hub.label_calls == [] and not (tmp_path / ae.REPORT_NAME).exists()
+
+
+def _http(code):
+    return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b'{"detail":"unknown pack"}'))
+
+
+def test_a_refused_request_goes_to_a_person_and_a_down_api_retries_uncounted(tmp_path):
+    hub = FakeHub([_pr()])
+
+    def down(body):
+        raise _http(502)
+
+    rep = _run(tmp_path, hub, down)
+    assert rep["counts"] == {"error": 1} and hub.comments == [] and rep["prs"] == {}
+
+    def refused(body):
+        raise _http(422)
+
+    rep = _run(tmp_path, hub, refused)
+    assert rep["counts"] == {"rejected": 1} and "unknown pack" in hub.comments[0][1]
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+
+
+def test_packs_come_from_trailers_and_the_body_in_order_once():
+    pr = {"messages": [f"x\n\nPack: {PACK}\n"], "body": f"| `{PACK}` |\nalso pack-ai-code-auditor-aaaaaaaaaa"}
+    assert ae.pack_ids(pr) == [PACK, "pack-ai-code-auditor-aaaaaaaaaa"]
+
+
+def test_the_report_keeps_only_prs_still_waiting(tmp_path):
+    hub = FakeHub([_pr()])
+    _run(tmp_path, hub, lambda b: TIMED_OUT)
+    assert list(json.loads((tmp_path / ae.REPORT_NAME).read_text())["prs"]) == [_pr()["url"]]
+    _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert json.loads((tmp_path / ae.REPORT_NAME).read_text())["prs"] == {}
+
+
+def test_the_pipeline_tail_never_raises(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("no token")
+
+    monkeypatch.setattr(ae, "run", boom)
+    assert ae.run_quietly(tmp_path) == {"error": "no token"}
+    monkeypatch.setenv("AI_AUDIT_AWAITING_EVIDENCE", "0")
+    assert "skipped" in ae.run_quietly(tmp_path)
