@@ -74,6 +74,7 @@ MODEL = "claude-opus-5-5"  # the most capable: HIGH and above, security packs, a
 SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
 AGENT = "claude-code:claude-opus-5.5"
+LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai-audit budget` and its cap see it
 # Security packs go to the most capable model whatever their severity: these classes, autonomy's irreversible
 # areas (auth, secrets, migrations, data deletion) and, for the many unclassified packs, a security word in the title.
 SECURITY_CLASSES = frozenset({"injection", "fail_open", "secret_exposure", "path_traversal", "ssrf", "info_leak"})
@@ -450,9 +451,40 @@ def session_env(base: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def record_spend(res: dict[str, Any], model: str, note: str) -> None:
+    """Record a session's cost in the spend ledger's ``pack_loop`` lane (#412).
+
+    One row per model from the JSON's ``modelUsage`` (tokens, cache included, priced by the ledger like every
+    other lane), else the session's own ``total_cost_usd`` as one manual row. On a subscription that figure is
+    Claude Code's estimate, not an invoice. A ledger failure is logged, never fatal: the session's work stands."""
+    from auditor.spend_ledger import get_ledger
+
+    try:
+        led = get_ledger()
+        usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
+        rows = [(m, u) for m, u in usage.items() if isinstance(u, dict)]
+        if rows:
+            for m, u in rows:
+                led.record(LANE, m, int(u.get("inputTokens") or 0), int(u.get("outputTokens") or 0),
+                           cache_write=int(u.get("cacheCreationInputTokens") or 0),
+                           cache_read=int(u.get("cacheReadInputTokens") or 0), note=note)
+        elif res.get("total_cost_usd"):
+            led.record_manual(LANE, float(res["total_cost_usd"]), note=f"{note} ({model})")
+    except Exception:  # the ledger is accounting: losing a row must not lose the session's result
+        logger.exception("could not record pack-loop spend for %s", note)
+
+
+def lane_left() -> float:
+    """USD left in the ledger's ``pack_loop`` lane this budget month (and the total cap)."""
+    from auditor.spend_ledger import get_ledger
+
+    return get_ledger().remaining(LANE)
+
+
 def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model: str = MODEL,
-                timeout_s: int = 5400) -> dict[str, Any]:
-    """One headless Claude Code session; its JSON result (``total_cost_usd``, ``num_turns``, ``result`` …)."""
+                timeout_s: int = 5400, note: str = "") -> dict[str, Any]:
+    """One headless Claude Code session; its JSON result (``total_cost_usd``, ``num_turns``, ``result`` …).
+    Its cost goes in the ledger's ``pack_loop`` lane under *note*."""
     cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
            "--max-budget-usd", f"{budget_usd:.2f}"]
     try:
@@ -461,9 +493,11 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     except subprocess.TimeoutExpired:
         return {"is_error": True, "result": f"session timed out after {timeout_s}s", "total_cost_usd": None}
     try:
-        return json.loads(proc.stdout.strip().splitlines()[-1])
+        res = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"is_error": True, "result": (proc.stderr or proc.stdout)[-500:], "total_cost_usd": None}
+    record_spend(res, model, note or f"session:{cwd.name}")
+    return res
 
 
 def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
@@ -609,7 +643,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.worktree, o.branch = str(wt), branch
         prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=agent_for(o.model),
                                  max_validates=MAX_VALIDATES) + str(hand.get("prompt") or "")
-        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model)
+        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}")
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
         o.is_error = bool(res.get("is_error"))
@@ -796,7 +830,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         detail = "" if r.state == "conflict" else failure_detail(v, wt)
         prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
                                max_fixes=max_fixes, problem=problem, detail=detail)
-        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model)
+        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model, note=f"ci-fix:{r.pack_id}")
         r.cost_usd = float(res.get("total_cost_usd") or 0)
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
@@ -823,7 +857,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str | None = None,
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
-        ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one) -> Report:
+        ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
+        month_left: Callable[[], float] = lane_left) -> Report:
     out = Path(output_dir)
     rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -843,8 +878,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
             return rep
         rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
 
-        def left() -> float:
-            return budget_usd - rep.spent
+        def left() -> float:  # the night's budget, or the month's pack_loop lane if that is tighter
+            return min(budget_usd - rep.spent, month_left())
 
         # last run's PRs first: a red PR is closer to done than a new pack
         rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model)
@@ -855,6 +890,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
                 break
             if rep.spent + per_pack_usd > budget_usd:
                 rep.stopped = f"budget: ${rep.spent:.2f} spent, the next session's ${per_pack_usd:.2f} cap would pass ${budget_usd:.2f}"
+                break
+            if (month := month_left()) < per_pack_usd:
+                rep.stopped = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
+                               f"under the next session's ${per_pack_usd:.2f} cap")
                 break
             if deadline and datetime.now(UTC) >= deadline:
                 rep.stopped = "deadline"

@@ -5,6 +5,8 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from auditor import pack_feedback, pack_loop
 
 NOW = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
@@ -453,7 +455,7 @@ def _work_one(tmp_path, monkeypatch, pick, **kw):
         def handoff(self, _repo, pid):
             return {"ids": [pid], "prompt": "do it"}
 
-    def session(_bin, prompt, _cwd, *, budget_usd, model):
+    def session(_bin, prompt, _cwd, *, budget_usd, model, note=""):
         seen.update(prompt=prompt, model=model)
         return {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked"}
 
@@ -498,3 +500,44 @@ def test_a_new_pr_carries_its_session_model_from_the_run_line(tmp_path):
         {"pick": {"id": "p1", "repo": "r", "checkout": "/x/r"}, "branch": "b", "pr_url": "u/9",
          "model": pack_loop.HAIKU}) + "\n")
     assert pack_loop._load_prs(out)["u/9"]["model"] == pack_loop.HAIKU
+
+
+# ── spend in the ledger (#412) ───────────────────────────────────────────────
+
+def test_a_session_is_recorded_in_the_pack_loop_lane_per_model(tmp_path, monkeypatch):
+    from auditor.spend_ledger import cost_usd, get_ledger
+
+    out = {"total_cost_usd": 0.9, "modelUsage": {"claude-sonnet-5-5": {
+        "inputTokens": 1_000, "outputTokens": 2_000, "cacheCreationInputTokens": 30_000,
+        "cacheReadInputTokens": 400_000}}}
+    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
+        cmd, 0, stdout=json.dumps(out), stderr=""))
+    pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, model="claude-sonnet-5-5", note="pack:p1")
+    (row,) = get_ledger().rows_since(0)
+    _ts, lane, model, note, tin, tout, _batch, usd = row
+    assert (lane, model, note, tin, tout) == ("pack_loop", "claude-sonnet-5-5", "pack:p1", 1_000, 2_000)
+    assert usd == pytest.approx(cost_usd("claude-sonnet-5-5", 1_000, 2_000, cache_write=30_000, cache_read=400_000))
+    assert get_ledger().summary()["lanes"]["pack_loop"]["spent"] == pytest.approx(usd, abs=1e-4)
+
+
+def test_a_session_without_model_usage_records_its_reported_total(tmp_path, monkeypatch):
+    from auditor.spend_ledger import get_ledger
+
+    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
+        cmd, 0, stdout='{"total_cost_usd": 0.52}', stderr=""))
+    pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, note="ci-fix:p2")
+    assert get_ledger().spent("pack_loop") == pytest.approx(0.52)
+    assert get_ledger().rows_since(0)[0][3].startswith("ci-fix:p2")
+
+
+def test_stops_when_the_months_pack_loop_lane_is_spent(tmp_path):
+    month = {"left": 12.0}
+    worker = _worker({}, {f"p{i}" for i in range(10)})
+
+    def spending_worker(pick, **kw):
+        month["left"] -= 1.0
+        return worker(pick, **kw)
+
+    rep = _run(tmp_path, 10, budget_usd=100, per_pack_usd=5, worker=spending_worker,
+               month_left=lambda: month["left"])
+    assert len(rep.outcomes) == 8 and "pack_loop lane" in rep.stopped  # $12 left: after 8 sessions, $4 < a $5 cap
