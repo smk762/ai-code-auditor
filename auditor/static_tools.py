@@ -1,3 +1,10 @@
+"""The static scanners (bandit, semgrep, the suite rules, workaround comments) a scan runs beside the model.
+
+A scanner that fails (not installed, timed out, a bad exit, output that isn't JSON) returns no findings, like a
+clean run, so every failure is also recorded where a caller can see it: wrap the call in
+:func:`recording_failures` and the list it yields names each failed tool and why. The nightly scan stores them
+per repo (``static_failures``) and a scan with any is incomplete, so its silence closes no pack.
+"""
 from __future__ import annotations
 
 import json
@@ -6,6 +13,9 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from auditor import rule_fixes
@@ -14,6 +24,29 @@ from auditor.contracts import Finding
 logger = logging.getLogger(__name__)
 # Upper bound per tool run, so a pathological file or huge repo can't stall the audit.
 STATIC_TOOL_TIMEOUT_S = 900
+
+_FAILURES: ContextVar[list[str] | None] = ContextVar("static_tool_failures", default=None)
+
+
+@contextmanager
+def recording_failures() -> Iterator[list[str]]:
+    """Collect ``"<tool>: <why>"`` for every scanner that fails inside the block."""
+    sink: list[str] = []
+    token = _FAILURES.set(sink)
+    try:
+        yield sink
+    finally:
+        _FAILURES.reset(token)
+
+
+def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Finding]:
+    """Log and record a failed scanner run. Returns the empty findings list its caller returns."""
+    logger.warning("%s failed (%s) for %s; its findings are missing from this scan: %s", tool, why, repo_name,
+                   detail)
+    sink = _FAILURES.get()
+    if sink is not None:
+        sink.append(f"{tool}: {why}{': ' + detail if detail else ''}"[:500])
+    return []
 
 
 def _run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
@@ -110,20 +143,17 @@ def _is_test_path(path: str) -> bool:
 def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
     exe = tool_path("bandit")
     if exe is None:
-        return []
+        return _failed("bandit", repo_name, "not installed")
     cmd = [exe, *target_args, "-t", bandit_tests(), "-x", _BANDIT_SKIP_DIRS, "-f", "json", "-q"]
     result = _run_tool(cmd)
-    if result is None or result.returncode not in (0, 1):
-        logger.warning("bandit failed (exit %s) for %s; its findings are missing from this scan: %s",
-                       getattr(result, "returncode", "none"), repo_name,
-                       (getattr(result, "stderr", "") or "").strip()[-500:])
-        return []
+    if result is None:
+        return _failed("bandit", repo_name, f"timed out after {STATIC_TOOL_TIMEOUT_S}s")
+    if result.returncode not in (0, 1):
+        return _failed("bandit", repo_name, f"exit {result.returncode}", (result.stderr or "").strip()[-400:])
     try:
         payload = json.loads(result.stdout or "{}")
     except json.JSONDecodeError as exc:
-        logger.warning("bandit output for %s is not JSON (%s); its findings are missing from this scan",
-                       repo_name, exc)
-        return []
+        return _failed("bandit", repo_name, "output is not JSON", str(exc))
     return _unique_ids([
         Finding(
             id=f"bandit:{issue.get('test_id') or 'unknown'}:{issue.get('filename')}:{issue.get('line_number')}",
@@ -157,23 +187,19 @@ def semgrep_config() -> str:
 def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
     exe = tool_path("semgrep")
     if exe is None:
-        return []
+        return _failed("semgrep", repo_name, "not installed")
     cmd = [exe, f"--config={semgrep_config()}", "--json", *target_args]
     result = _run_tool(cmd)
     if result is None:
-        return []
+        return _failed("semgrep", repo_name, f"timed out after {STATIC_TOOL_TIMEOUT_S}s")
     # 0 clean, 1 findings; anything else (registry unreachable, rate-limited, a config or parse
-    # error) is a failed run, not a clean one, so it is never passed off silently as "nothing".
+    # error) is a failed run, not a clean one: recorded (recording_failures), never passed off as "nothing".
     if result.returncode not in (0, 1):
-        logger.warning("semgrep failed (exit %d) for %s; its findings are missing from this scan: %s",
-                       result.returncode, repo_name, (result.stderr or "").strip()[-500:])
-        return []
+        return _failed("semgrep", repo_name, f"exit {result.returncode}", (result.stderr or "").strip()[-400:])
     try:
         payload = json.loads(result.stdout or "{}")
     except json.JSONDecodeError as exc:
-        logger.warning("semgrep output for %s is not JSON (%s); its findings are missing from this scan",
-                       repo_name, exc)
-        return []
+        return _failed("semgrep", repo_name, "output is not JSON", str(exc))
     errors = payload.get("errors") or []
     if errors:
         first = errors[0] if isinstance(errors[0], dict) else {"message": str(errors[0])}

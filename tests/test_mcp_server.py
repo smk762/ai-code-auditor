@@ -137,3 +137,9 @@ def test_every_write_tool_is_covered_by_the_token_test() -> None:
 
     src = inspect.getsource(test_every_write_tool_needs_the_token)
     assert {n for n, r in mcp_server.TOOLS.items() if r == "write"} <= set(re.findall(r'\("(\w+)", \{', src))
+
+
+def test_validate_patch_does_not_offer_the_reland_review(mcp) -> None:
+    # pack-ai-code-auditor-341edcc4c2: the tool forwarded reland_reviewed, a person's note, for any agent to send.
+    tools = {t["name"]: t for t in _rpc(mcp, "tools/list")["tools"]}
+    assert "reland_reviewed" not in tools["validate_patch"]["inputSchema"].get("properties", {})

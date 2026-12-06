@@ -139,6 +139,10 @@ def _write_atomic(path: Path, text: str) -> None:
         raise
 
 
+class StateUnreadable(RuntimeError):
+    """``_batches.json`` exists but can't be read or parsed: fix or move it by hand; it is never overwritten."""
+
+
 @dataclass
 class StageStats:
     requested: int = 0
@@ -177,10 +181,22 @@ class Runner:
         return self._client
 
     def _load_state(self) -> dict[str, Any]:
+        """The batch state; empty only when the file doesn't exist yet. An unreadable or corrupt file raises
+        :class:`StateUnreadable` and is left as it is: read as empty, ``_update_state`` would write over every
+        submitted-but-unharvested batch, and the next run would submit (and pay for) them again."""
         try:
-            return json.loads(self.state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            text = self.state_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return {"batches": {}}
+        except (OSError, UnicodeDecodeError) as exc:  # unreadable, or not text: never "empty"
+            raise StateUnreadable(f"{self.state_path}: {exc}") from exc
+        try:
+            state = json.loads(text)
+        except ValueError as exc:
+            raise StateUnreadable(f"{self.state_path}: not JSON ({exc})") from exc
+        if not isinstance(state, dict) or not isinstance(state.get("batches"), dict):
+            raise StateUnreadable(f"{self.state_path}: expected an object with a 'batches' object")
+        return state
 
     def _save_state(self, state: dict[str, Any]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)

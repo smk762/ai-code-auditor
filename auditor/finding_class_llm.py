@@ -181,14 +181,20 @@ def classes_dir(output_dir: str | Path) -> Path:
     return Path(output_dir) / "_classes"
 
 
-def frozen_system(output_dir: str | Path, gold: list[dict[str, Any]] | None = None) -> str | None:
+def frozen_system(output_dir: str | Path, gold: list[dict[str, Any]] | None = None, *,
+                  freeze: bool = True) -> str | None:
     """The exact prompt the eval measured. Its few-shot examples come from the private dev gold
     set, so it is frozen under ``reports/_classes/`` (gitignored, mounted in the container) the
     first time the gold set is at hand. Without either, there's no prompt: a different one would
-    be an unmeasured classifier."""
+    be an unmeasured classifier.
+
+    ``freeze=False`` builds the prompt from *gold* without writing it: a dry run that only prices
+    the eval measures nothing, so it must not replace the prompt the pack classifier uses."""
     path = classes_dir(output_dir) / SYSTEM_FILE
     if gold:
         system = build_system(taxonomy(), few_shot(gold, taxonomy()))
+        if not freeze:
+            return system
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists() or path.read_text(encoding="utf-8") != system:
             path.write_text(system, encoding="utf-8")

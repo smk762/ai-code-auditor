@@ -218,6 +218,18 @@ def test_past_the_turn_budget_the_task_ends_partial_with_its_findings(tmp_path):
     assert res.trace["tool_calls"] == 3
 
 
+def test_a_server_that_keeps_pausing_is_stopped_by_the_turn_budget(tmp_path):
+    repo = make_repo(tmp_path, {"calc.py": CALC})
+    def script(kw, n):
+        assert n <= 10, "the loop kept resuming a paused turn past its turn budget"
+        return [{"type": "text", "text": "still working"}], "pause_turn"
+
+    client = FakeClient(script)
+    res = run_tool_loop(_task(repo), model="claude-sonnet-5-5", client=client, budget=LoopBudget(max_turns=3))
+    assert len(client.requests) == 3 and res.trace["turns_used"] == 3
+    assert res.status == "PARTIAL" and res.trace["budget_hit"] == "turns"
+
+
 def test_past_the_byte_budget_calls_are_not_run_and_the_task_ends_partial_not_failed(tmp_path):
     repo = make_repo(tmp_path, {"big.py": "x = 1\n" * 3000})
 

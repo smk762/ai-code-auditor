@@ -164,8 +164,10 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
             headers["x-api-key"] = key
             got = b""
             sent = True
+            answered = False  # once the status line is out, an error can only cut the stream short
             try:
                 with client.stream("POST", UPSTREAM + m[2], headers=headers, json=body) as r:
+                    answered = True
                     self.send_response(r.status_code)
                     for h in ("content-type", "request-id", "retry-after"):
                         if h in r.headers:
@@ -178,10 +180,16 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
                             self.wfile.write(chunk)
                     if not sent:
                         logger.warning("upstream %s: %s", r.status_code, got[:300])
-            except httpx.ConnectError:
+            except httpx.ConnectError as exc:
                 sent = False
+                if not answered:
+                    with contextlib.suppress(OSError):
+                        self._fail(502, f"fixer proxy: upstream unreachable: {exc}")
             except (httpx.HTTPError, OSError) as exc:
                 logger.warning("stream ended early: %s", exc)
+                if not answered:
+                    with contextlib.suppress(OSError):
+                        self._fail(502, f"fixer proxy: upstream failed: {type(exc).__name__}")
             finally:
                 meter.settle(token, model, read_usage(got), sent=sent)
 

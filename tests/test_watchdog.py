@@ -221,6 +221,21 @@ def test_the_container_checks_are_named_for_it_and_an_old_image_says_rebuild() -
     assert watchdog.check_container("audit-api", runner=down)[0].status == "fail"
 
 
+@pytest.mark.parametrize(("code", "stdout"), [
+    (1, '{"error": "settings failed to load"}'),
+    (0, '{"checks": []}'),
+    (0, "[]"),
+    (0, '{"checks": [{"detail": "no name or status"}]}'),
+], ids=["error_object", "empty_checks", "not_an_object", "malformed_entry"])
+def test_a_container_payload_with_no_usable_checks_fails(code: int, stdout: str) -> None:
+    got = watchdog.check_container("audit-api", runner=lambda cmd: subprocess.CompletedProcess(
+        cmd, code, stdout=stdout, stderr=""))
+    fails = [c for c in got if c.status == "fail" and c.name == "audit-api: reachable"]
+    assert fails and f"exit {code}" in fails[0].detail, got
+    if "error" in stdout:
+        assert "settings failed to load" in fails[0].detail
+
+
 def test_the_container_runs_only_its_checks_without_alerting_or_recursing() -> None:
     cmds: list[list[str]] = []
     watchdog.check_container("audit-api", runner=lambda c: cmds.append(c) or subprocess.CompletedProcess(

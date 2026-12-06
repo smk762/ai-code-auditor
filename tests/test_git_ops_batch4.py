@@ -59,6 +59,12 @@ def test_push_names_reject_refspec_and_url_syntax() -> None:
     assert _valid_push_name("origin", remote=True)
 
 
+def test_push_names_reject_a_trailing_newline() -> None:
+    # pack-ai-code-auditor-9868d903d0: "^...$" matched "main\n", carrying the newline into git's argument.
+    assert not _valid_push_name("main\n")
+    assert not _valid_push_name("origin\n", remote=True)
+
+
 def test_push_refuses_force_refspec_and_unconfigured_remote(tmp_path: Path, monkeypatch) -> None:
     repo = _init(tmp_path / "r")
     _run(repo, "remote", "add", "origin", "https://example.invalid/o/r.git")

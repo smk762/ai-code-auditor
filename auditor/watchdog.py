@@ -319,8 +319,19 @@ def check_container(name: str, *, runner: Callable[[list[str]], subprocess.Compl
         step = (f"Rebuild {name} so its ai-audit has the watchdog (docker compose up -d --build {name})"
                 if "invalid choice" in err else f"Start {name}: docker compose up -d {name}")
         return [Check(f"{name}: reachable", "fail", f"exit {proc.returncode}: {err or 'no output'}", step)]
-    return [Check(f"{name}: {c['name']}", c["status"], c["detail"], c.get("next_step", ""))
-            for c in report.get("checks") or []]
+    # The container always runs its checks (CONTAINER_CHECKS), and each reports at least one result: a payload
+    # with none (an error object, `"checks": []`, a malformed entry) is a failed run, never "nothing to report".
+    checks = report.get("checks") if isinstance(report, dict) else None
+    out = [Check(f"{name}: {c['name']}", str(c["status"]), str(c.get("detail") or ""), str(c.get("next_step") or ""))
+           for c in checks or [] if isinstance(c, dict) and c.get("name") and c.get("status")]
+    if not isinstance(checks, list) or not out or len(out) != len(checks):
+        why = (report.get("error") if isinstance(report, dict) else None) or (proc.stderr or "").strip()[-300:]
+        out.append(Check(f"{name}: reachable", "fail",
+                         f"exit {proc.returncode}: its watchdog returned no usable checks"
+                         + (f": {str(why)[:300]}" if why else f" ({str(proc.stdout or '')[:200]})"),
+                         f"Run it by hand: docker exec {name} ai-audit watchdog --only "
+                         f"{','.join(CONTAINER_CHECKS)} --json --no-alert --no-container"))
+    return out
 
 
 # ── running and alerting ───────────────────────────────────────────────────

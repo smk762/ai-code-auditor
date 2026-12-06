@@ -352,16 +352,36 @@ def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str)
                 out += [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == cls]
         return out
 
+    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+    def class_level(node: ast.ClassDef):
+        """The class body's own nodes: a nested def or class is yielded, its body is not entered."""
+        stack: list[ast.AST] = list(reversed(node.body))
+        while stack:
+            sub = stack.pop()
+            yield sub
+            if not isinstance(sub, scopes):
+                stack.extend(reversed(list(ast.iter_child_nodes(sub))))
+
     def defines(node: ast.ClassDef) -> bool:
-        for sub in ast.walk(node):
+        # Only the class's own scope counts (a method's local variable or nested def is not an attribute),
+        # plus ``self.<name> = ...`` stores on a method's first parameter.
+        for sub in class_level(node):
             if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
                 return True
             if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, ast.Store):
                 return True
-            if isinstance(sub, ast.Attribute) and sub.attr == name and isinstance(sub.ctx, ast.Store):
-                return True
-            if isinstance(sub, ast.FunctionDef) and sub.name == "__getattr__":
-                return True  # anything can be there
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if sub.name == "__getattr__":
+                    return True  # anything can be there
+                params = [*sub.args.posonlyargs, *sub.args.args]
+                if not params:
+                    continue
+                me = params[0].arg
+                for inner in ast.walk(sub):
+                    if (isinstance(inner, ast.Attribute) and inner.attr == name and isinstance(inner.ctx, ast.Store)
+                            and isinstance(inner.value, ast.Name) and inner.value.id == me):
+                        return True
         return False
 
     def has(cls: str, seen: frozenset[str]) -> bool | None:
@@ -898,6 +918,9 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
             return done("unverified", "none", str(verdict.get("reason") or "the violation is still there"))
         if tests_ran(tool, tests):
             return done("resolved", "structure", f"{verdict.get('reason')}; tests ran and passed")
+        if not waiver:  # only a waiver stands in for the tests: not the docs/config or test-only shortcuts
+            return done("unverified", "none", f"{verdict.get('reason')}, but "
+                        + (_nothing_passed(tests) or "no tests ran (lint only)"))
     if waiver:
         if len(waiver.strip()) < MIN_WAIVER_CHARS:
             return done("unverified", "none", f"evidence_waiver needs a reason of at least {MIN_WAIVER_CHARS} characters")

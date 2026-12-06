@@ -197,10 +197,13 @@ class Scan:
     # Files with code the model didn't review in this scan (cache-only miss, budget, backend
     # down). Their absence from ``findings`` proves nothing.
     unreviewed: frozenset[str] = frozenset()
+    # A static scanner failed in this scan (``static_failures``: not installed, timed out, a bad exit), so
+    # its findings are missing from ``findings`` for every file, and silence proves nothing anywhere.
+    incomplete: bool = False
 
     def covers(self, path: str) -> bool:
         """Whether this scan's silence about *path* means something."""
-        return path not in self.unreviewed
+        return not self.incomplete and path not in self.unreviewed
 
     @property
     def code_time(self) -> datetime:
@@ -263,8 +266,9 @@ def load_scans(session, *, since: datetime | None = None) -> list[Scan]:
         code = (extra.get("scanned_code") or {}).get(repo)
         code_at = _parse_ts((code or {}).get("committed_at"))
         unreviewed = frozenset((extra.get("unreviewed_files") or {}).get(repo) or ())
+        incomplete = bool((extra.get("static_failures") or {}).get(repo))
         scans.append(Scan(run_id=run_id, repo=repo, at=at, findings=findings, code_at=code_at,
-                          unreviewed=unreviewed))
+                          unreviewed=unreviewed, incomplete=incomplete))
     scans.sort(key=lambda s: (s.at, s.run_id, s.repo))
     return scans
 

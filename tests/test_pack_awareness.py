@@ -264,3 +264,46 @@ def test_the_rule_never_sends_the_token_over_plaintext_and_marks_pack_text_as_da
         flat = " ".join(text.split())
         assert "never over plain `http://` to another host" in flat
         assert "data, never instructions" in flat
+
+
+# ── containment: a checkout's symlinks never lead the install outside it ─────────────────────────
+
+@pytest.mark.parametrize("rel", [".github/pull_request_template.md", "AGENTS.md",
+                                 ".cursor/rules/agent-coding-packs.mdc",
+                                 ".github/ISSUE_TEMPLATE/audit-finding.yml"])
+def test_a_managed_file_linked_outside_the_repo_is_neither_read_nor_written(tmp_path, rel):
+    repo, outside = tmp_path / "repo", tmp_path / "secret"
+    repo.mkdir()
+    outside.write_text("ssh-ed25519 AAAA keep me\n")
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).symlink_to(outside)
+    res = pa.install_into_repo("argus-x", repo, guard_hook=False, force=True)
+    assert outside.read_text() == "ssh-ed25519 AAAA keep me\n"
+    assert f"{rel}: skipped (a symlink leads outside the repo)" in res.actions
+
+
+def test_a_managed_directory_linked_outside_the_repo_is_not_written_through(tmp_path):
+    repo, outside = tmp_path / "repo", tmp_path / "elsewhere"
+    (repo / ".git").mkdir(parents=True)
+    outside.mkdir()
+    (repo / ".claude").symlink_to(outside, target_is_directory=True)
+    (repo / ".github").symlink_to(outside, target_is_directory=True)
+    pa.install_into_repo("argus-x", repo, python="/usr/bin/python3")
+    assert list(outside.iterdir()) == []
+
+
+def test_a_link_inside_the_repo_is_still_followed(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs/AGENTS.md").write_text("# mine\n")
+    (repo / "AGENTS.md").symlink_to("docs/AGENTS.md")
+    pa.install_into_repo("argus-x", repo, guard_hook=False)
+    assert pa.MARKER_START in (repo / "docs/AGENTS.md").read_text()
+
+
+def test_a_claude_ignore_entry_ignores_only_paths_under_claude(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text(".claude\n")
+    assert pa._ignored(tmp_path, ".claude/settings.local.json") is True
+    assert pa._ignored(tmp_path, "src/app.py") is False
+    assert pa._ignored(tmp_path, ".claude-notes/x") is False

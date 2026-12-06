@@ -129,3 +129,54 @@ def test_never_runs_without_a_denylist_or_over_another_file(tmp_path: Path, repo
     (tmp_path / "map.json").write_text(json.dumps({"mine": 1}))
     with pytest.raises(RuntimeError, match="refusing to replace"):
         _export(tmp_path)
+
+
+def _github_answers(monkeypatch, exc: Exception | None, body: bytes = b"") -> None:
+    import io
+
+    def urlopen(req, timeout=0):
+        if exc is not None:
+            raise exc
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(tp.urllib.request, "urlopen", urlopen)
+
+
+def _http(code: int) -> Exception:
+    import urllib.error
+
+    return urllib.error.HTTPError("https://api.github.com/repos/x/y", code, "err", {}, None)
+
+
+def test_a_404_is_private(monkeypatch) -> None:
+    _github_answers(monkeypatch, _http(404))
+    assert tp.github_info("argus-lens") is None
+
+
+@pytest.mark.parametrize("exc", [_http(403), _http(429), _http(502), TimeoutError("timed out"), None],
+                         ids=["rate_limited_403", "rate_limited_429", "bad_gateway", "timeout", "bad_json"])
+def test_a_transient_failure_is_not_read_as_private(monkeypatch, exc: Exception | None) -> None:
+    _github_answers(monkeypatch, exc, b"<html>")
+    # Raises (LookupFailed, a RuntimeError) rather than answer None, which the export reads as private.
+    with pytest.raises(RuntimeError, match="argus-lens"):
+        tp.github_info("argus-lens")
+
+
+def test_a_rate_limited_lookup_stops_the_export_and_writes_nothing(tmp_path: Path, repos, monkeypatch) -> None:
+    import io
+    import json as _json
+
+    def urlopen(req, timeout=0):
+        name = req.full_url.rsplit("/", 1)[-1]
+        if name == "argus-quarry":  # public, but GitHub's unauthenticated limit answered 403
+            raise _http(403)
+        info = _info(name)
+        if info is None:
+            raise _http(404)
+        return io.BytesIO(_json.dumps(info).encode())
+
+    monkeypatch.setattr(tp.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr("auditor.merge_poll.github_token", lambda: "")
+    with pytest.raises(RuntimeError, match="not exporting.*argus-quarry"):
+        tp.export(tmp_path / "map.json", denylist_path=tmp_path / "deny.txt")
+    assert not (tmp_path / "map.json").exists()

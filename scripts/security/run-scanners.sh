@@ -9,6 +9,9 @@ PATH="$PATH:$_repo/.venv/bin:$HOME/.local/bin"
 ROOT="${1:-.}"
 out="${SECURITY_OUT:-security-out}"
 mkdir -p "$out"
+# Absolute before any cd: semgrep runs inside ROOT, so a relative path had it write its SARIF under ROOT while
+# the stub loop below found nothing here and wrote an empty "clean" SARIF over the real results.
+out="$(cd "$out" && pwd)"
 : > "$out/exit-codes.txt"
 echo "commit=${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)}" > "$out/run-meta.txt"
 {

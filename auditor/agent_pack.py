@@ -342,15 +342,21 @@ class AgentCodingPack:
         return [a for a in (self.verification or {}).get("attempts") or [] if isinstance(a, dict)]
 
     def to_rag_text(self) -> str:
-        """Slim text for audit_docs retrieval (not a full dump)."""
+        """Slim text for audit_docs retrieval (not a full dump). Retrieval hands it to agents, so the
+        repo-derived fields (title, path, recommendation) sit in one untrusted block, as in a brief (#272),
+        and the recommendation is the one the brief shows."""
         entry = self.to_index_entry(path="")
+        data = [
+            f"title={_one_line(entry['title'])}" if entry["title"] else "",
+            f"file={self.shown_path()}" if entry["file_path"] else "",
+            self._brief_text()[0],
+        ]
         parts = [
             f"Agent coding pack {self.work_item_id}",
             f"kind={self.kind} layer={entry['layer']} status={entry['status']} "
             f"severity={entry['severity']} repo={entry['repo']}",
-            f"title={entry['title']}",
-            f"file={entry['file_path']}",
-            (self.narrative or {}).get("recommendation") or "",
+            untrusted.NOTE,
+            untrusted.block("\n".join(d for d in data if d)),
             f"Fetch full pack via GET /audit/packs/{self.work_item_id}",
         ]
         return "\n".join(p for p in parts if p)
@@ -1072,21 +1078,29 @@ def restore_pack_lifecycle(
     *,
     public_base_url: str = "",
 ) -> int:
-    """Re-apply a :func:`snapshot_pack_lifecycle` onto packs that were re-emitted."""
+    """Re-apply a :func:`snapshot_pack_lifecycle` onto packs that were re-emitted.
+
+    Each pack is read and written under :func:`pack_lock`, and a pack whose status changed after the
+    snapshot (a claim, a ``validate_patch`` result landing while the emit ran) keeps that newer status:
+    the snapshot only puts back what the emit lost, never what an agent set since."""
     restored = 0
     for pack_id, state in snapshot.items():
-        data = load_pack(output_dir, pack_id)
-        if data is None:
-            continue
-        pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
-        pack.status = state.get("status") or DEFAULT_PACK_STATUS
-        pack.status_note = str(state.get("status_note") or "")
-        pack.status_updated_at = str(state.get("status_updated_at") or "")
-        pack.status_history = list(state.get("status_history") or [])
-        if state.get("draft_pr_url") and not pack.repair.get("draft_pr_url"):
-            pack.repair["draft_pr_url"] = state["draft_pr_url"]
-        write_pack(pack, output_dir, preserve_status=False)
-        restored += 1
+        with pack_lock(output_dir):
+            data = load_pack(output_dir, pack_id)
+            if data is None:
+                continue
+            pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
+            snap_at = str(state.get("status_updated_at") or "")
+            if pack.status_updated_at and pack.status_updated_at > snap_at:
+                continue  # changed since the snapshot: the newer status stands
+            pack.status = state.get("status") or DEFAULT_PACK_STATUS
+            pack.status_note = str(state.get("status_note") or "")
+            pack.status_updated_at = snap_at
+            pack.status_history = list(state.get("status_history") or [])
+            if state.get("draft_pr_url") and not pack.repair.get("draft_pr_url"):
+                pack.repair["draft_pr_url"] = state["draft_pr_url"]
+            write_pack(pack, output_dir, preserve_status=False)
+            restored += 1
     if restored:
         rebuild_index(output_dir, public_base_url=public_base_url)
     return restored

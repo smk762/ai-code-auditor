@@ -87,6 +87,32 @@ def test_a_bad_content_length_is_refused_before_the_body_is_read(meter, length, 
         srv.server_close()
 
 
+def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter):
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    import httpx
+
+    class _Down:
+        def stream(self, *a, **kw):
+            raise httpx.ConnectError("connection refused")
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Down()))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"model": MODEL, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    try:
+        with socket.create_connection(srv.server_address, timeout=5) as s:
+            s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n"
+                      f"{body}".encode())
+            got = s.recv(4096)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
+    meter.reserve("r1", 0.6)  # the refused request's reservation was released, not charged
+
+
 def _served_on(monkeypatch, tmp_path, **env) -> tuple:
     bound = []
 
