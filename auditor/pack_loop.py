@@ -74,6 +74,15 @@ MODEL = "claude-opus-5-5"  # the most capable: HIGH and above, security packs, a
 SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
 AGENT = "claude-code:claude-opus-5.5"
+# Billing trial (2026-12): a session bills the API key from .env ("api") or the Claude Code login's plan ("plan",
+# the key dropped from its env). "trial" splits packs 50/50 by BILLING_TRIAL_SALT until BILLING_UNTIL_VAR's date,
+# then falls back to "api". Only API sessions are money, so only they go in the ledger.
+BILLING_VAR = "AI_AUDIT_PACK_LOOP_BILLING"
+BILLING_UNTIL_VAR = "AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL"
+BILLING_TRIAL_SALT = "billing-1"
+API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# A plan session refused for usage: every later plan session that night would be refused too.
+USAGE_LIMIT = re.compile(r"(?i)usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage")
 LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai-audit budget` and its cap see it
 # Security packs go to the most capable model whatever their severity: these classes, autonomy's irreversible
 # areas (auth, secrets, migrations, data deletion) and, for the many unclassified packs, a security word in the title.
@@ -227,6 +236,8 @@ class Outcome:
     model: str = ""
     tier: str = ""
     route_why: str = ""
+    billing: str = "api"
+    limited: bool = False  # a plan session refused for usage
     ended_at: str = ""
     released_stale: bool = False
     cost_usd: float = 0.0
@@ -279,6 +290,8 @@ class CiResult:
     state: str  # green | pending | red | conflict | merged | closed | unknown
     action: str = "none"  # none | fix | needs_human
     model: str = ""
+    billing: str = "api"
+    limited: bool = False
     cost_usd: float = 0.0
     turns: int = 0
     duration_s: float = 0.0
@@ -440,7 +453,32 @@ def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
     return path, branch
 
 
-def session_env(base: dict[str, str] | None = None) -> dict[str, str]:
+def billing_mode(today: str | None = None) -> str:
+    """api | plan | trial, from the env; a trial past its end date reads as api."""
+    mode = (os.getenv(BILLING_VAR) or "api").strip().lower()
+    if mode not in ("api", "plan", "trial"):
+        logger.warning("%s=%r is not api, plan or trial: using api", BILLING_VAR, mode)
+        return "api"
+    until = (os.getenv(BILLING_UNTIL_VAR) or "").strip()
+    if mode == "trial" and until and (today or datetime.now(UTC).date().isoformat()) > until:
+        return "api"
+    return mode
+
+
+def billing_for(pack_id: str, mode: str | None = None) -> str:
+    """The billing one pack's sessions (and its PR's CI fixes) use: the mode, or in a trial a stable 50/50 split."""
+    mode = mode or billing_mode()
+    if mode != "trial":
+        return mode
+    h = int(hashlib.sha256(f"{BILLING_TRIAL_SALT}:{pack_id}".encode()).hexdigest(), 16)
+    return "plan" if h % 2 == 0 else "api"
+
+
+def usage_limited(res: dict[str, Any]) -> bool:
+    return bool(res.get("is_error")) and bool(USAGE_LIMIT.search(str(res.get("result") or "")))
+
+
+def session_env(base: dict[str, str] | None = None, *, billing: str = "api") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
@@ -448,6 +486,9 @@ def session_env(base: dict[str, str] | None = None) -> dict[str, str]:
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
+    if billing == "plan":  # with a key in its env, a headless session bills the key, not the login's plan
+        for var in API_KEY_VARS:
+            env.pop(var, None)
     return env
 
 
@@ -482,21 +523,23 @@ def lane_left() -> float:
 
 
 def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model: str = MODEL,
-                timeout_s: int = 5400, note: str = "") -> dict[str, Any]:
+                timeout_s: int = 5400, note: str = "", billing: str = "api") -> dict[str, Any]:
     """One headless Claude Code session; its JSON result (``total_cost_usd``, ``num_turns``, ``result`` …).
-    Its cost goes in the ledger's ``pack_loop`` lane under *note*."""
+    On *billing* "api" its cost goes in the ledger's ``pack_loop`` lane under *note*; a "plan" session's
+    ``total_cost_usd`` is Claude Code's estimate of plan usage, not money, so it stays in the run log only."""
     cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
            "--max-budget-usd", f"{budget_usd:.2f}"]
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=timeout_s, check=False,
-                              env=session_env())
+                              env=session_env(billing=billing))
     except subprocess.TimeoutExpired:
         return {"is_error": True, "result": f"session timed out after {timeout_s}s", "total_cost_usd": None}
     try:
         res = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"is_error": True, "result": (proc.stderr or proc.stdout)[-500:], "total_cost_usd": None}
-    record_spend(res, model, note or f"session:{cwd.name}")
+    if billing == "api":
+        record_spend(res, model, note or f"session:{cwd.name}")
     return res
 
 
@@ -629,7 +672,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
 
     r = Route(model, "forced", "--model") if model else route(pick)
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model, tier=r.tier,
-                route_why=r.why)
+                route_why=r.why, billing=billing_for(pick.id))
     t0 = time.monotonic()
     try:
         if pick.stale_claim:
@@ -643,7 +686,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.worktree, o.branch = str(wt), branch
         prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=agent_for(o.model),
                                  max_validates=MAX_VALIDATES) + str(hand.get("prompt") or "")
-        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}")
+        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
+                          billing=o.billing)
+        o.limited = o.billing == "plan" and usage_limited(res)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
         o.is_error = bool(res.get("is_error"))
@@ -830,7 +875,10 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         detail = "" if r.state == "conflict" else failure_detail(v, wt)
         prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
                                max_fixes=max_fixes, problem=problem, detail=detail)
-        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model, note=f"ci-fix:{r.pack_id}")
+        r.billing = billing_for(r.pack_id)  # the billing of the session that opened the PR
+        res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model, note=f"ci-fix:{r.pack_id}",
+                          billing=r.billing)
+        r.limited = r.billing == "plan" and usage_limited(res)
         r.cost_usd = float(res.get("total_cost_usd") or 0)
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
@@ -884,6 +932,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
         # last run's PRs first: a red PR is closer to done than a new pack
         rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model)
         misses = 0
+        plan_limited = False
         for pick in ([] if ci_only else rep.picks):
             if len(rep.outcomes) >= limit:
                 rep.stopped = f"limit of {limit} packs"
@@ -898,11 +947,16 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
             if deadline and datetime.now(UTC) >= deadline:
                 rep.stopped = "deadline"
                 break
+            if plan_limited and billing_for(pick.id) == "plan":
+                continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
             logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
             o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=per_pack_usd,
                        stale_days=stale_days, model=model)
             rep.outcomes.append(o)
             _append(out, o)
+            if o.limited:
+                plan_limited = True
+                continue  # a usage refusal says nothing about the pack: not counted as a miss
             misses = 0 if o.decided else misses + 1
             if misses >= max_misses:
                 rep.stopped = f"{misses} sessions in a row ended without a decision"
@@ -934,7 +988,7 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
             "outcomes": [{
                 "id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
                 "severity": (o.get("pick") or {}).get("severity"), "title": (o.get("pick") or {}).get("title"),
-                "model": o.get("model") or "", "tier": o.get("tier") or "",
+                "model": o.get("model") or "", "tier": o.get("tier") or "", "billing": o.get("billing") or "api",
                 "status_after": o.get("status_after") or "", "cost_usd": o.get("cost_usd") or 0,
                 "minutes": round((o.get("duration_s") or 0) / 60, 1), "pr_url": o.get("pr_url") or "",
                 "result": _result_line(o.get("result_line") or ""), "breaches": o.get("breaches") or [],
@@ -959,8 +1013,20 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
         ran = [r for r in rows if r.get("cost_usd")]
         per_day.append({**_tally(ran), "date": day,
                         "by_model": {m: _tally([r for r in ran if (r.get("model") or MODEL) == m])
-                                     for m in sorted({r.get("model") or MODEL for r in ran})}})
+                                     for m in sorted({r.get("model") or MODEL for r in ran})},
+                        "by_billing": {b: _billing_tally([r for r in rows if (r.get("billing") or "api") == b])
+                                       for b in sorted({r.get("billing") or "api" for r in rows})}})
     return {"last": last, "days": per_day}
+
+
+def _billing_tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The billing trial's view: _tally plus usage refusals, errors and minutes per session (lines with no
+    billing ran before the trial: api). A plan line's spend is Claude Code's estimate, not money."""
+    ran = [r for r in rows if r.get("cost_usd")]
+    mins = [float(r.get("duration_s") or 0) / 60 for r in rows if not r.get("limited")]
+    return {**_tally(ran), "attempts": len(rows), "limited": sum(bool(r.get("limited")) for r in rows),
+            "errors": sum(bool(r.get("is_error")) for r in rows),
+            "mean_min": round(sum(mins) / len(mins), 1) if mins else None}
 
 
 def _tally(rows: list[dict[str, Any]]) -> dict[str, Any]:

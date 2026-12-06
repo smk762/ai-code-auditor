@@ -386,13 +386,14 @@ def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
     (d / "2026-12-05.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
     (d / "2026-11-01.jsonl").write_text(json.dumps(rows[0]) + "\n")  # older than the window
     s = pack_loop.status(tmp_path, now=NOW)
-    assert s["last"]["outcomes"] == [{"id": "p1", "repo": "r", "severity": "HIGH", "title": "T", "model": "", "tier": "",
+    assert s["last"]["outcomes"] == [{"id": "p1", "repo": "r", "severity": "HIGH", "title": "T", "model": "", "tier": "", "billing": "api",
                                       "status_after": "resolved",
                                       "cost_usd": 1.0, "minutes": 1.5, "pr_url": "https://github.com/o/r/pull/1",
                                       "result": "RESULT: resolved https://...", "breaches": ["x"]}]
     assert s["last"]["ci"] == [{"url": "u2", "state": "red", "action": "fix", "cost_usd": 0.5}]  # only sessions that ran
     opus = {"sessions": 2, "spent": 1.25, "resolved": 1, "prs": 1}  # lines from before tiers ran on Opus
-    assert s["days"] == [{"date": "2026-12-05", **opus, "by_model": {pack_loop.MODEL: opus}}]
+    assert s["days"] == [{"date": "2026-12-05", **opus, "by_model": {pack_loop.MODEL: opus},
+                          "by_billing": {"api": {**opus, "attempts": 3, "limited": 0, "errors": 0, "mean_min": 0.0}}}]
     monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
     assert TestClient(audit_api.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
 
@@ -455,7 +456,7 @@ def _work_one(tmp_path, monkeypatch, pick, **kw):
         def handoff(self, _repo, pid):
             return {"ids": [pid], "prompt": "do it"}
 
-    def session(_bin, prompt, _cwd, *, budget_usd, model, note=""):
+    def session(_bin, prompt, _cwd, *, budget_usd, model, note="", billing="api"):
         seen.update(prompt=prompt, model=model)
         return {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked"}
 
@@ -541,3 +542,64 @@ def test_stops_when_the_months_pack_loop_lane_is_spent(tmp_path):
     rep = _run(tmp_path, 10, budget_usd=100, per_pack_usd=5, worker=spending_worker,
                month_left=lambda: month["left"])
     assert len(rep.outcomes) == 8 and "pack_loop lane" in rep.stopped  # $12 left: after 8 sessions, $4 < a $5 cap
+
+
+# ── billing trial: API key vs the login's plan ───────────────────────────────
+
+def test_a_trial_splits_packs_stably_and_ends_on_its_date(monkeypatch):
+    monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING", "trial")
+    monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL", "2026-12-09")
+    ids = [f"pack-{i}" for i in range(400)]
+    split = [pack_loop.billing_for(i, pack_loop.billing_mode("2026-12-07")) for i in ids]
+    assert split == [pack_loop.billing_for(i, "trial") for i in ids]  # stable per pack
+    assert 160 < split.count("plan") < 240
+    assert pack_loop.billing_mode("2026-12-09") == "trial" and pack_loop.billing_mode("2026-12-10") == "api"
+    monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING", "bogus")
+    assert pack_loop.billing_mode() == "api"
+    monkeypatch.delenv("AI_AUDIT_PACK_LOOP_BILLING")
+    assert pack_loop.billing_for("pack-1") == "api"  # unset: as before the trial
+
+
+def test_a_plan_session_runs_without_the_api_key_and_spends_nothing_in_the_ledger(tmp_path, monkeypatch):
+    from auditor.spend_ledger import get_ledger
+
+    base = {"PATH": "/bin", "ANTHROPIC_API_KEY": "sk-x", "ANTHROPIC_AUTH_TOKEN": "t"}
+    assert pack_loop.session_env(base, billing="plan") == {"PATH": "/bin", "CLAUDE_CODE_PROMPT_CACHE_TTL": "1h"}
+    assert pack_loop.session_env(base)["ANTHROPIC_API_KEY"] == "sk-x"
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw)
+        return pack_loop.subprocess.CompletedProcess(cmd, 0, stdout='{"total_cost_usd": 0.4}', stderr="")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
+    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="plan")["total_cost_usd"] == 0.4
+    assert "ANTHROPIC_API_KEY" not in seen["env"] and get_ledger().spent("pack_loop") == 0
+    pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="api")
+    assert seen["env"]["ANTHROPIC_API_KEY"] == "sk-x" and get_ledger().spent("pack_loop") == pytest.approx(0.4)
+
+
+def test_after_a_plan_usage_refusal_the_night_skips_plan_packs_but_not_api_ones(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING", "trial")
+    monkeypatch.delenv("AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL", raising=False)
+
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.1,
+                              billing=pack_loop.billing_for(pick.id), status_after="resolved")
+        o.limited = o.billing == "plan"  # the plan refuses every session
+        return o
+
+    rep = _run(tmp_path, 10, worker=work, limit=20)
+    plan = [o for o in rep.outcomes if o.billing == "plan"]
+    api_ids = {f"p{i}" for i in range(10) if pack_loop.billing_for(f"p{i}") == "api"}
+    assert len(plan) == 1 and plan[0].limited  # one refusal, then no more plan sessions
+    assert {o.pick.id for o in rep.outcomes if o.billing == "api"} == api_ids  # api packs all ran, no "misses" stop
+
+    day = pack_loop.status(tmp_path / "out", now=NOW)["days"][0]["by_billing"]
+    assert day["plan"]["limited"] == 1 and day["api"]["sessions"] == len(api_ids)
+
+
+def test_usage_limited_reads_only_errors():
+    assert pack_loop.usage_limited({"is_error": True, "result": "Claude usage limit reached. Resets 4am"})
+    assert not pack_loop.usage_limited({"is_error": False, "result": "fixed the rate limit in the client"})
