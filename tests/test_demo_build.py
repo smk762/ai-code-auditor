@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -36,5 +37,9 @@ def test_a_named_deny_list_is_applied(tmp_path: Path, monkeypatch) -> None:
     term = tape["packs"][0]["title"].split()[0]
     (tmp_path / "deny.txt").write_text(term + "\n")
     monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(tmp_path / "deny.txt"))
-    with pytest.raises(Exception, match=term):
+    from auditor.demo_tape import TapeError
+
+    # the opsec gate's own refusal, naming the term: not any failure whose message happens to quote the title
+    with pytest.raises(TapeError, match=rf"^opsec gate refused the tape \(.*{re.escape(repr(term))}"):
         _build_module().build(tmp_path / "out", tape)
+    assert not (tmp_path / "out").exists()

@@ -69,7 +69,8 @@ classes:
       - '\barbitrary (filesystem )?paths?\b'
       - '\b(bypass|escape)\w*\b.*\b(confine|root|fence|sandbox)\b'
       - '\b(symlink\w*|hardlink\w*|O_NOFOLLOW)\b'
-      - '\b(\.\.|dot-dot)\b.*\b(escaped|validated|confined)\b'
+      # no \b before or after '..': it has no word characters, so a boundary there never matches '../'
+      - '((?<!\.)\.\.(?!\.)|\bdot-dot\b).*\b(escaped|validated|confined)\b'
 
   - id: secret_exposure
     description: A secret (token, key, password) is sent, stored, logged or defaulted where others can read or guess it.

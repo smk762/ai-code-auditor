@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Pinned deterministic scanners for night conductor.
 # Versions: semgrep 1.180.0 (the .[rules] pin), gitleaks 8.30.1, osv-scanner 2.6.0 (bump in own PR).
+#
+# Exit contract (conductor/scanners.py): findings are reported in the SARIF files and each tool's own exit code
+# in exit-codes.txt, not in this script's status. The script exits 1 when a scanner that is installed ran but
+# left no SARIF (a crash, a config or network error): that SARIF is then absent, never an empty "clean" stub.
 set -u
 # The night conductor runs from a systemd unit whose PATH has neither the venv nor ~/.local/bin,
 # so without this every scanner was "missing" (exit 127) and every night read as clean.
@@ -12,6 +16,8 @@ mkdir -p "$out"
 # Absolute before any cd: semgrep runs inside ROOT, so a relative path had it write its SARIF under ROOT while
 # the stub loop below found nothing here and wrote an empty "clean" SARIF over the real results.
 out="$(cd "$out" && pwd)"
+# An earlier run's SARIF must not stand in for this one when a scanner fails without writing its own.
+rm -f "$out/semgrep.sarif" "$out/gitleaks.sarif" "$out/osv.sarif"
 : > "$out/exit-codes.txt"
 echo "commit=${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)}" > "$out/run-meta.txt"
 {
@@ -20,30 +26,50 @@ echo "commit=${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo u
   command -v osv-scanner >/dev/null && osv-scanner --version | head -1
 } > "$out/tool-versions.txt" 2>/dev/null || true
 
+EMPTY='{"version":"2.1.0","runs":[]}'
+failed=0
+
+# done_tool <name> <exit code> <exit codes meaning "ran, nothing to report">...: record the code; with no SARIF,
+# write the empty one only when the tool said it ran clean, else leave it absent and mark the run failed.
+done_tool() {
+  local name=$1 rc=$2 ok
+  shift 2
+  echo "$name=$rc" >> "$out/exit-codes.txt"
+  test -s "$out/$name.sarif" && return
+  rm -f "$out/$name.sarif"
+  for ok in "$@"; do
+    if [ "$rc" = "$ok" ]; then echo "$EMPTY" > "$out/$name.sarif"; return; fi
+  done
+  echo "$name exited $rc without writing $name.sarif" >&2
+  failed=1
+}
+
 if command -v semgrep >/dev/null 2>&1; then
   (cd "$ROOT" && semgrep scan --config p/default --metrics=off --error --sarif-output="$out/semgrep.sarif")
-  echo "semgrep=$?" >> "$out/exit-codes.txt"
+  done_tool semgrep $? 0
 else
   echo "semgrep=127" >> "$out/exit-codes.txt"
-  echo '{"version":"2.1.0","runs":[]}' > "$out/semgrep.sarif"
+  echo "$EMPTY" > "$out/semgrep.sarif"
 fi
 
 if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks git --redact --report-format sarif --report-path "$out/gitleaks.sarif" "$ROOT"
-  echo "gitleaks=$?" >> "$out/exit-codes.txt"
+  # git mode reads history; a ROOT that isn't a git repository has none, so scan its files instead
+  mode=dir
+  git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 && mode=git
+  gitleaks "$mode" --redact --report-format sarif --report-path "$out/gitleaks.sarif" "$ROOT"
+  done_tool gitleaks $? 0
 else
   echo "gitleaks=127" >> "$out/exit-codes.txt"
-  echo '{"version":"2.1.0","runs":[]}' > "$out/gitleaks.sarif"
+  echo "$EMPTY" > "$out/gitleaks.sarif"
 fi
 
 if command -v osv-scanner >/dev/null 2>&1; then
   osv-scanner scan source -r --format sarif --output-file "$out/osv.sarif" "$ROOT"
-  echo "osv=$?" >> "$out/exit-codes.txt"
+  # 128: no lockfile or manifest to scan, which is a clean result for a repo without dependencies
+  done_tool osv $? 0 128
 else
   echo "osv=127" >> "$out/exit-codes.txt"
-  echo '{"version":"2.1.0","runs":[]}' > "$out/osv.sarif"
+  echo "$EMPTY" > "$out/osv.sarif"
 fi
 
-for f in semgrep gitleaks osv; do
-  test -s "$out/$f.sarif" || echo '{"version":"2.1.0","runs":[]}' > "$out/$f.sarif"
-done
+exit "$failed"

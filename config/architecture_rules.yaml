@@ -226,7 +226,19 @@ call_graph_rules:
     # No edge to argus-cortex: it is a library on PyPI, runs no server and has no image. Callers import
     # it; its CORTEX_*_URL settings are store URLs (Postgres, Qdrant, S3), not a cortex service (#346).
 
+  # Matched as substrings, first entry first (ecosystem/call_graph_analyzer.py): a narrower fragment must
+  # come before a broader one it contains.
   service_url_env_vars:
+    # argus-retina's detectors under their callers' names (ARGUS_CURATOR_NUDENET_URL, PROOF_NUDENET_URL,
+    # _ERAX_URL, _WATERMARK_URL, LENS_OCR_URL): before CURATOR, DARKROOM and LENS, which they contain.
+    - env_fragment: NUDENET
+      service: argus-retina
+    - env_fragment: _ERAX_URL
+      service: argus-retina
+    - env_fragment: _WATERMARK_URL
+      service: argus-retina
+    - env_fragment: LENS_OCR
+      service: argus-retina
     - env_fragment: AGENT_COMPOSER
       service: agent-composer
     - env_fragment: RAG_

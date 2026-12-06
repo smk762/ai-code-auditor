@@ -85,7 +85,7 @@ def test_the_brief_says_once_what_the_blocks_are() -> None:
 @pytest.mark.parametrize("closer", ["```", "````", "   ```", "\t```", "~~~", "x\r```", "x\r\n```", "```untrusted-repo-data"])
 def test_no_fence_line_survives_escaping(closer: str) -> None:
     body = untrusted.block(f"a\n{closer}\n{INJECT}")
-    lines = body.split("\n")
+    lines = re.split(r"\r\n|\r|\n", body)  # every line ending a renderer honours, a bare CR included
     assert [ln for ln in lines if FENCE_LINE.match(ln)] == [f"```{untrusted.LABEL}", "```"]
     assert lines[0] == f"```{untrusted.LABEL}" and lines[-1] == "```"
 
