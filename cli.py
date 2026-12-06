@@ -384,6 +384,16 @@ def _build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--timeout", type=int, default=300, help="validate_patch timeout per pack, seconds")
     rv.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    ae = sub.add_parser(
+        "awaiting-evidence",
+        help="Re-validate open PRs labelled awaiting-evidence (drafts only for want of validate_patch evidence); "
+             "marks a proven one ready, hands a failing one to a person",
+    )
+    ae.add_argument("--limit", type=int, default=0, help="At most this many PRs (0: all)")
+    ae.add_argument("--dry-run", action="store_true", help="Find each PR's diff and packs, send nothing, change no PR")
+    ae.add_argument("--timeout", type=int, default=600, help="validate_patch timeout per test run, seconds")
+    ae.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
     pg = sub.add_parser("prompt-gate", help="Prompt promotion gate (#224): decide a model_eval --compare run "
                         "again, waiving MEDIUM+ losses a reviewer accepts")
     pg.add_argument("eval_dir", help="reports/model_eval/<run> written by scripts/model_eval.py --compare")
@@ -1284,6 +1294,20 @@ def _run_replay(args: argparse.Namespace) -> None:
               f"unlanded {c['unlanded']}, blind later scans skipped {c.get('blind_scans_skipped', 0)}")
     for what, why in rep["not_replayed"].items():
         print(f"{what}: {why}")
+
+
+def _run_awaiting_evidence(args: argparse.Namespace) -> None:
+    from auditor import awaiting_evidence
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    rep = awaiting_evidence.run(out, limit=args.limit, timeout_s=args.timeout, dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return
+    print(f"{len(rep['outcomes'])} awaiting-evidence PRs: "
+          + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
+    for o in rep["outcomes"]:
+        print(f"  {o['result']:9s} {o['url']}  {o['detail'][:140]}")
 
 
 def _run_revalidate(args: argparse.Namespace) -> None:
@@ -2550,6 +2574,8 @@ def main() -> None:
                 print("  no measured scope yet: every scope is at the default")
     elif args.command == "revalidate":
         _run_revalidate(args)
+    elif args.command == "awaiting-evidence":
+        _run_awaiting_evidence(args)
     elif args.command == "prompt-gate":
         from auditor import prompt_gate
 

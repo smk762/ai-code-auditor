@@ -295,7 +295,8 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"5. Validate: POST {base}/audit/validate_patch "
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. A pass with evidence "
         "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: wait Retry-After "
-        "seconds and resend.",
+        "seconds and resend. If it times out or can't run the tests, don't retry: open the PR as a draft labelled "
+        "awaiting-evidence (house rules §2) and a nightly pass re-validates it.",
         f"6. Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
         "(the evidence kind validate_patch reported).",
         f"7. {trailers.PR_STEP}",
