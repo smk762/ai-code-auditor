@@ -126,6 +126,7 @@ def load_config(path: str | Path | None = None) -> Config:
     if not isinstance(irr, dict):
         errors.append("irreversible: must be a mapping")
         irr = {}
+    irr = _string_lists(irr, "irreversible", errors)
     if in_profile:
         # The irreversible floor is a safety rule, not a repo-set one: a profile keeps the suite's whole,
         # and its own `irreversible` can only add to it (`{}` or null must not empty it).
@@ -134,6 +135,7 @@ def load_config(path: str | Path | None = None) -> Config:
         except (OSError, yaml.YAMLError, AttributeError):
             suite = {}
         if isinstance(suite, dict):
+            suite = _string_lists(suite, f"{CONFIG_PATH}: irreversible", errors)
             irr = {k: [*(suite.get(k) or []), *(x for x in irr.get(k) or [] if x not in (suite.get(k) or []))]
                    for k in {*suite, *irr}}
     titles = []
@@ -168,6 +170,25 @@ def load_config(path: str | Path | None = None) -> Config:
         irreversible_classes=frozenset(str(c) for c in irr.get("classes") or []),
         irreversible_paths=tuple(str(p) for p in irr.get("paths") or []),
         irreversible_titles=tuple(titles), overrides=tuple(overrides))
+
+
+_IRREVERSIBLE_KEYS = ("classes", "paths", "title_patterns")
+
+
+def _string_lists(irr: dict, where: str, errors: list[str]) -> dict[str, list[str]]:
+    """*irr*'s known keys, each a list of strings. Anything else is an error, never iterated: a scalar
+    (``classes: deploy``) would split into characters and quietly drop the class from the safety floor."""
+    out: dict[str, list[str]] = {}
+    for k, v in irr.items():
+        if k not in _IRREVERSIBLE_KEYS:
+            out[k] = v  # not read here; left as it was
+        elif v is None:
+            out[k] = []
+        elif not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            errors.append(f"{where}.{k}: must be a list of strings, got {v!r}")
+        else:
+            out[k] = v
+    return out
 
 
 def _agent(agent: str) -> str:
