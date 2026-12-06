@@ -25,6 +25,10 @@ repos:
     enabled: true
     provider: local
     subpath: ""
+    # The suite rules' test samples: each positive must trigger its rule, so no scan pass reads them as product
+    # code. The nightly rules.fixtures gate runs check.py on them from the catalogue, not through the scan.
+    exclude:
+      - suite-rules/fixtures/**
 
   - name: argus-cortex
     path: ~/mirrors/argus-cortex

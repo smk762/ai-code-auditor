@@ -15,6 +15,7 @@ from auditor.diff_parser import changed_files as diff_changed_files, hunk_new_ra
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.impact_analyzer import analyze_impact
 from auditor.llm_client import LLMClient
+from auditor.repo_paths import excluded
 from auditor.repo_scanner import IGNORE_DIRS
 from auditor.static_tools import run_static_checks_on_files
 
@@ -151,6 +152,9 @@ def run_diff_audit(
     vend = vendored.for_checkout(repo_path, IGNORE_DIRS)
     read = vendored.disk_reader(repo_path)
     changed = [p for p in changed if not vend.why(str(p), read)]
+    # Files the repo's config names as not product code (argus-ci's suite-rules fixtures) are not audited.
+    exclude = tuple(getattr(repo, "exclude", ()) or ())
+    changed = [p for p in changed if not excluded(str(p), exclude)]
 
     if not changed:
         return DiffAuditResult(
@@ -167,7 +171,7 @@ def run_diff_audit(
     # 2. Impact analysis — which other files import from the changed files?
     impact = analyze_impact(repo_path, changed)
     all_paths = sorted(p for p in impact.directly_changed | impact.transitively_affected
-                       if not vend.why(str(p), read))
+                       if not vend.why(str(p), read) and not excluded(str(p), exclude))
 
     # 3. Extract CodeUnits from every affected file
     all_units: list[CodeUnit] = []
@@ -204,7 +208,7 @@ def run_diff_audit(
         for p in _contained_paths(repo_path, sorted(impact.directly_changed))
         if (repo_path / p).is_file()
     ]
-    static = run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path))
+    static = run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path), exclude=exclude)
     if path_root is not None:
         static = [_renamed_finding(f, repo_path, named_root) for f in static]
     findings.extend(static)

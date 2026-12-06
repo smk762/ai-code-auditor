@@ -26,6 +26,9 @@ class RepoConfig:
     local_cache_path: str = ""
     # Optional directory inside the repo root to scan (local path or post-clone). Empty = whole repo.
     subpath: str = ""
+    # Globs, relative to the repo root, of files that are not product code: test samples a scanner must not
+    # report (argus-ci's suite-rules fixtures). No scan pass, model or static, reads or reports them.
+    exclude: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -103,6 +106,15 @@ def _opt(raw: dict[str, Any], key: str, default: Any) -> Any:
     return default if v is None else v
 
 
+def _str_list(value: Any, key: str) -> tuple[str, ...]:
+    """A YAML list of strings; a bare key or a missing one is empty, anything else a config error."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ValueError(f"config: {key} must be a list of non-empty strings, got {value!r}")
+    return tuple(v.strip() for v in value)
+
+
 def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
     """The repo set: ``config/ecosystem.yaml``, or the active profile's (``auditor.profile.config_path``)."""
     path = path or config_path("ecosystem.yaml")
@@ -117,6 +129,7 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
             provider=_opt(item, "provider", "local"),
             local_cache_path=_opt(item, "local_cache_path", ""),
             subpath=str(item.get("subpath", "") or ""),
+            exclude=_str_list(item.get("exclude"), f"repos[{item.get('name')}].exclude"),
         )
         for item in raw.get("repos") or []  # a bare `repos:` is None
     ]

@@ -6,7 +6,9 @@ which tied packs and the suite rules into one import cycle with everything trust
 from __future__ import annotations
 
 import logging
-from pathlib import Path
+from collections.abc import Iterable
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,21 @@ def anchored(repo: str, path: str) -> bool:
     while p.startswith("./"):
         p = p[2:]
     return repo not in p.split("/")[:-1]
+
+
+def excluded(rel: str, patterns: Iterable[str]) -> bool:
+    """Whether repo-relative *rel* matches one of a repo's ``exclude`` globs (``config/ecosystem.yaml``).
+
+    A glob is matched against the whole posix path, and ``*`` crosses ``/``, so ``suite-rules/fixtures/**``
+    covers every file below that directory. A bare directory (``suite-rules/fixtures``) covers it too."""
+    path = PurePosixPath(str(rel or "").replace("\\", "/")).as_posix()
+    while path.startswith("./"):
+        path = path[2:]
+    for pat in patterns:
+        pat = str(pat).strip().strip("/")
+        if pat and (fnmatchcase(path, pat) or path.startswith(pat + "/")):
+            return True
+    return False
 
 
 def mirror_paths(mirrors_path: str | Path | None = None) -> dict[str, Path]:

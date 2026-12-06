@@ -74,7 +74,7 @@ def test_diff_paths_outside_the_repo_are_never_read(monkeypatch, tmp_path):
     monkeypatch.setattr(da, "build_repo_briefing", lambda *a, **k: "")
     monkeypatch.setattr(da, "LLMClient", FakeLLM)
     monkeypatch.setattr(da, "run_static_checks_on_files",
-                        lambda name, files, root=None: seen_static.append(list(files)) or [])
+                        lambda name, files, root=None, **_: seen_static.append(list(files)) or [])
 
     repo = RepoConfig(name="r", path=str(root))
     da.run_diff_audit(repo, diff)
