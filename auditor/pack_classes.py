@@ -10,6 +10,11 @@ is removed. After a prompt version bump, only the packs whose earlier answers it
 asked again (``finding_class_llm.RECONSIDER``).
 
 The class goes on ``governance.finding_class`` as ``{id, guard, by, text_sha}`` and in INDEX.json.
+
+**Parked (MODEL_CLASSES = False).** The model classifier met the gate on a held-out set its prompt had been shaped
+against, and failed it on a fresh blind set: about 55% precision where 95% is required, even for the classes it would
+write. While parked, a run asks no model and removes every model-written class. Static-rule classes stay. The cached
+answers are kept, so unparking costs nothing for packs already asked.
 """
 from __future__ import annotations
 
@@ -29,6 +34,9 @@ CACHE = "pack_classes.json"
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
     "module_cycle", "private_import"})
 BY = f"consensus:cls-{llm.PROMPT_VERSION}"
+# Model-written classes are parked until a classifier passes the precision gate on a fresh blind set (class_gold).
+# Flip this only in a person's commit, with that measurement cited. No env override: nothing should unpark it quietly.
+MODEL_CLASSES = False
 
 
 def enabled() -> bool:
@@ -121,7 +129,7 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
         return {"skipped": "no frozen prompt (run `ai-audit eval classes --llm` once where the gold set is)"}
     cache = _load_cache(out)
     rows = [_row(p) for p in packs]
-    todo = [] if system is None else sorted(
+    todo = [] if system is None or not MODEL_CLASSES else sorted(
         (r for r in rows if not static[r["id"]]
          and ("class" not in (cache.get(r["id"]) or {}) or not _votes(cache.get(r["id"]), r["sha"]))),
         key=lambda r: r["id"])
@@ -132,7 +140,7 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
               for m in llm.MODELS if need[m]]
     est = round(sum(p["est_usd"] for p in priced), 4)
     if dry_run:
-        return {"packs": len(rows), "to_classify": len(todo), "est_usd": est}
+        return {"packs": len(rows), "to_classify": len(todo), "est_usd": est, "parked": not MODEL_CLASSES}
     cost = 0.0
     if todo:
         for m in llm.MODELS:
@@ -173,7 +181,7 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
             if static[r["id"]]:
                 cls, by = static[r["id"]], f"static:{(data.get('provenance') or {}).get('source', '')}"
             else:
-                cls = hit.get("class") if _votes(hit, r["sha"]) else UNCLASSIFIED
+                cls = hit.get("class") if MODEL_CLASSES and _votes(hit, r["sha"]) else UNCLASSIFIED
             cur = ((data.get("governance") or {}).get("finding_class") or {})
             want = ({"id": cls, "guard": tax.get(cls).guard, "by": by, "text_sha": r["sha"]}  # type: ignore[union-attr]
                     if cls and tax.get(cls) else None)
@@ -192,7 +200,8 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
         if written or removed:
             rebuild_index(out, public_base_url=public_base_url)
     return {"packs": len(rows), "classified_now": len(todo), "est_usd": est, "cost_usd": round(cost, 4),
-            "written": written, "removed": removed, "with_class": sum(by_class.values()), "by_class": by_class}
+            "written": written, "removed": removed, "with_class": sum(by_class.values()), "by_class": by_class,
+            "parked": not MODEL_CLASSES}
 
 
 def run_quietly(output_dir: str | Path, **kw: Any) -> dict[str, Any]:

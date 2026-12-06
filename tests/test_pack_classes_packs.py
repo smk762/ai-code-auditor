@@ -38,7 +38,8 @@ class Runner:
 
 
 @pytest.fixture
-def out(tmp_path: Path) -> Path:
+def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(pack_classes, "MODEL_CLASSES", True)  # the model-writing path, as when unparked
     llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
     _write(tmp_path, "p1", "Callback URL enables SSRF")
     return tmp_path

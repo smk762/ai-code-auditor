@@ -71,7 +71,8 @@ class Fake:
         return out, StageStats(requested=len(requests), cost_usd=0.01)
 
 
-def test_run_writes_caches_and_removes(tmp_path: Path) -> None:
+def test_run_writes_caches_and_removes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(pack_classes, "MODEL_CLASSES", True)
     llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
     write(tmp_path, "p-ssrf", "Callback URL enables SSRF")
     write(tmp_path, "p-split", "Something ambiguous")
@@ -100,6 +101,7 @@ def test_run_writes_caches_and_removes(tmp_path: Path) -> None:
 
 
 def test_a_prompt_bump_asks_again_only_where_an_earlier_answer_was_carved_up(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(pack_classes, "MODEL_CLASSES", True)
     llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
     for pid, title in (("p-kept", "Callback URL enables SSRF"), ("p-carved", "Non-UTF-8 file crashes the loader"),
                        ("p-partial", "Callback URL fetched server-side")):
@@ -148,6 +150,33 @@ def test_the_v2_classes_and_their_title_rules() -> None:
         "Entity guard can be bypassed with a non-UTF-8 encoded sidecar": "",
     }
     assert {t: fc.classify(t, tax=tax).cls for t in cases} == cases
+
+
+def test_parked_model_classes_ask_nothing_and_come_off_while_static_ones_stay(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(pack_classes, "MODEL_CLASSES", True)
+    llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
+    write(tmp_path, "p-ssrf", "Callback URL enables SSRF")
+    write(tmp_path, "p-new", "Another callback URL enables SSRF")
+    sha = pack_classes._row(load_pack(tmp_path, "p-ssrf"))["sha"]
+    pack_classes._save_cache(tmp_path, {"p-ssrf": {"sha": sha, "votes": dict.fromkeys(llm.MODELS, "ssrf"),
+                                                   "class": "ssrf", "v": llm.PROMPT_VERSION}})
+    monkeypatch.setattr(pack_classes, "static_class", lambda d: "")
+    pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, l: "ssrf"))
+    assert load_pack(tmp_path, "p-ssrf")["governance"]["finding_class"]["id"] == "ssrf"
+    cache = pack_classes._load_cache(tmp_path)
+
+    monkeypatch.setattr(pack_classes, "MODEL_CLASSES", False)
+    write(tmp_path, "p-later", "A third callback URL enables SSRF")
+    assert pack_classes.run(tmp_path, dry_run=True) == {"packs": 3, "to_classify": 0, "est_usd": 0, "parked": True}
+    Fake.calls = 0
+    rep = pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, l: "ssrf"))
+    assert Fake.calls == 0 and rep["removed"] == 2 and rep["with_class"] == 0 and rep["parked"]
+    assert not any("finding_class" in (load_pack(tmp_path, p)["governance"] or {}) for p in ("p-ssrf", "p-new", "p-later"))
+    assert pack_classes._load_cache(tmp_path) == cache  # paid answers kept for unparking
+
+    monkeypatch.setattr(pack_classes, "static_class", lambda d: "debug_print" if d["work_item_id"] == "p-new" else "")
+    pack_classes.run(tmp_path)
+    assert load_pack(tmp_path, "p-new")["governance"]["finding_class"]["id"] == "debug_print"  # a static rule still writes
 
 
 def test_no_frozen_prompt_skips(tmp_path: Path) -> None:
