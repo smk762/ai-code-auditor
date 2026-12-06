@@ -342,7 +342,12 @@ def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
     ro = [*SYSTEM_RO, *(str(p) for p in _tool_prefixes(cmd[0]) if allowed(p))]
     modules = root / "node_modules"
     if modules.is_symlink():  # validate_node links the cache's node_modules in: readable, never writable
-        ro.append(str(modules.resolve()))
+        # The tree is untrusted and may commit its own link (to HOME, ~/.ssh, the checkout, /): only a target
+        # shaped like a cache entry (``<name>-<hash>/node_modules``, validate_node) that passes allowed().
+        target = modules.resolve()
+        if (target.name == "node_modules" and re.search(r"-[0-9a-f]{16}$", target.parent.name)
+                and allowed(target)):
+            ro.append(str(target))
     tree = root
     if (scope := _scope.get()) is not None:
         try:

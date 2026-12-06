@@ -124,12 +124,21 @@ def test_writable_is_the_tree_the_runs_tmp_and_home_and_dev(tmp_path):
 
 
 def test_linked_node_modules_are_readable_not_writable(tmp_path):
-    cache = tmp_path / "cache/node_modules"
+    cache = tmp_path / "cache/repo-0123456789abcdef/node_modules"  # validate_node's cache entry
     cache.mkdir(parents=True)
     (tmp_path / "tree").mkdir()
     (tmp_path / "tree/node_modules").symlink_to(cache)
     ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
     assert str(cache.resolve()) in ro and str(cache.resolve()) not in rw
+
+
+@pytest.mark.parametrize("target", [lambda: Path.home(), lambda: Path.home() / ".ssh",
+                                    lambda: Path(netns._SELF).parents[1], lambda: Path("/")])
+def test_a_committed_node_modules_link_to_home_checkout_or_root_is_not_readable(tmp_path, target):
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree/node_modules").symlink_to(target())
+    ro, _ = netns.fs_paths(tmp_path / "tree", [sys.executable])
+    assert str(target().resolve()) not in ro
 
 
 def test_a_project_allowed_the_network_still_runs_confined(tmp_path, monkeypatch):
