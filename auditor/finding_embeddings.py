@@ -470,6 +470,7 @@ def similar(pack_id: str = "", *, query_text: str = "", repo: str = "", statuses
     """Earlier findings near *pack_id* (its stored vector), or near *query_text* (embedded now), in one SQL query.
 
     For a pack: the same repo and detected before it, unless *repo* (``"*"`` for any) or *before* say otherwise.
+    For a text: every repo, unless *repo* names one.
     Only rows written by the same embedder are compared, and never ``local-hash`` rows. Returns
     ``{"available", "matches": [...], ...}``; each match has its cosine ``distance`` and ``same_file``."""
     if not pack_id and not query_text:
@@ -510,6 +511,8 @@ def similar(pack_id: str = "", *, query_text: str = "", repo: str = "", statuses
                 vec = embed([normalise(query_text)])[0]
             q_vec = "CAST(:qv AS vector)"
             params.update(qv=_vec_literal(vec), id="", emb=emb.identity, anchor_file="")
+            if params["repo"] is None:  # a text has no repo of its own to default to: search every repo
+                params["any_repo"] = True
             emb_id = emb.identity
         sql = text(f"""
             WITH q AS (SELECT {q_vec} AS v)
