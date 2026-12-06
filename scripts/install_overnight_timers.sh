@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Idempotent install of night-conductor, Docker ecosystem, merge-poll, batch-review, weekly wiki-refresh and weekly
+# Idempotent install of night-conductor, Docker ecosystem, merge-poll, batch-review (and the pack loop it starts), weekly wiki-refresh and weekly
 # history-replay, weekly Opus bughunt, daily stranded-work sweep and hourly watchdog user timers.
 #
 #   bash scripts/install_overnight_timers.sh                                  # the default profile's timers
@@ -71,6 +71,7 @@ cp -f "$ROOT/contrib/systemd/user/ai-audit-merge-poll.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-merge-poll.timer" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-batch-review.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-batch-review.timer" "$UNIT_DIR/"
+cp -f "$ROOT/contrib/systemd/user/ai-audit-pack-loop.service" "$UNIT_DIR/"  # no timer: batch-review starts it
 cp -f "$ROOT/contrib/systemd/user/ai-audit-wiki-refresh.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-wiki-refresh.timer" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-replay.service" "$UNIT_DIR/"
@@ -85,7 +86,7 @@ cp -f "$ROOT/contrib/systemd/user/ai-audit-watchdog.timer" "$UNIT_DIR/"
 # Units ship with %h/ai-code-auditor in WorkingDirectory, EnvironmentFile and
 # ExecStart. Rewrite every occurrence if this clone lives elsewhere under $HOME.
 rewrite_home ai-audit-rest.service ai-audit-docker-ecosystem.service ai-audit-merge-poll.service \
-  ai-audit-batch-review.service ai-audit-wiki-refresh.service ai-audit-replay.service \
+  ai-audit-batch-review.service ai-audit-pack-loop.service ai-audit-wiki-refresh.service ai-audit-replay.service \
   ai-audit-hunt-weekly.service ai-audit-stranded.service ai-audit-watchdog.service
 
 systemctl --user daemon-reload

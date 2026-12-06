@@ -29,6 +29,15 @@
     </div>
   </section>
 
+  <section class="grid">
+    <div class="card span-12" data-panel="pack-loop" id="loop-card" hidden>
+      <h2>Nightly pack loop</h2>
+      <p class="hint" id="loop-sub"></p>
+      <div class="table-wrap"><table id="loop-table"></table></div>
+      <details class="tbl"><summary>Recent nights</summary><div class="table-wrap"><table id="loop-days"></table></div></details>
+    </div>
+  </section>
+
   <div id="body" hidden>
     <section class="grid">
       <div class="card span-3 kpi"><div class="label">To do</div><div class="value" id="k-todo">—</div><div class="note">open, ready to hand over</div></div>
@@ -75,7 +84,7 @@
 </main>
 
 <script>
-const { esc, int } = UI;
+const { esc, int, money } = UI;
 const p = UI.params();
 const GROUPS = [["todo", "To do"], ["in_flight", "In flight"], ["unverified", "Unverified"],
                 ["resolved", "Resolved"], ["wontfix", "Wontfix"], ["duplicate", "Duplicates"], ["obsolete", "Obsolete"]];
@@ -297,6 +306,34 @@ async function load() {
   fillKinds(); renderShow(); renderKpis(); closedChart(); backlogChart(); renderGroups();
 }
 
+const safeUrl = (u) => /^https:\/\//.test(u || "") ? u : "";
+async function loadLoop() {
+  let L;
+  try { L = await (await fetch("/audit/pack-loop.json")).json(); } catch (_) { return; }
+  if (!L || (!L.last && !(L.days || []).length)) return;
+  $("loop-card").hidden = false;
+  const last = L.last;
+  if (last) {
+    const outs = last.outcomes || [];
+    const resolved = outs.filter((o) => o.status_after === "resolved").length;
+    $("loop-sub").innerHTML = `Last run ${esc(UI.ago(last.started_at))}: ${UI.plural(outs.length, "pack")} worked, ${int(resolved)} resolved, ` +
+      `${int(outs.filter((o) => o.pr_url).length)} PRs, ${money(last.spent)} spent · stopped: ${esc(last.stopped)}` +
+      ((last.ci || []).length ? ` · ${UI.plural(last.ci.length, "CI fix session")}` : "") +
+      ` · <a href="/audit/pack-loop.json">json</a>`;
+    $("loop-table").innerHTML = outs.length ? `<thead><tr><th>Pack</th><th>Severity</th><th>After</th><th class="num">Cost</th><th class="num">Min</th><th>Result</th></tr></thead><tbody>` +
+      outs.map((o) => `<tr><td class="title"><a href="/ui/packs/${encodeURIComponent(o.id)}">${esc(o.title || o.id)}</a><div class="muted mono">${esc(o.repo)}</div></td>` +
+        `<td>${esc(o.severity)}</td><td><span class="status ${STATUS_CLASS[o.status_after] || ""}">${esc(o.status_after || "—")}</span>` +
+        `${safeUrl(o.pr_url) ? ` <a href="${esc(safeUrl(o.pr_url))}">PR</a>` : ""}</td>` +
+        `<td class="num">${money(o.cost_usd)}</td><td class="num">${esc(String(o.minutes))}</td>` +
+        `<td class="muted">${esc(o.result)}${(o.breaches || []).length ? `<div class="status warn">${esc(o.breaches.join("; "))}</div>` : ""}</td></tr>`).join("") + `</tbody>` : "";
+  } else {
+    $("loop-sub").textContent = "No run report yet.";
+  }
+  const days = L.days || [];
+  $("loop-days").innerHTML = days.length ? `<thead><tr><th>Night</th><th class="num">Sessions</th><th class="num">Resolved</th><th class="num">PRs</th><th class="num">Spent</th></tr></thead><tbody>` +
+    days.map((d) => `<tr><td>${esc(d.date)}</td><td class="num">${int(d.sessions)}</td><td class="num">${int(d.resolved)}</td><td class="num">${int(d.prs)}</td><td class="num">${money(d.spent)}</td></tr>`).join("") + `</tbody>` : "";
+}
+
 async function copyHandoff() {
   const ids = visible().filter((i) => selected.has(i.id)).map((i) => i.id)
     .concat([...selected].filter((id) => !visible().some((i) => i.id === id)));
@@ -343,6 +380,7 @@ let rz;
 addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (data?.items) { closedChart(); backlogChart(); } }, 150); });
 renderShow();
 load();
+loadLoop();
 </script>
 </body>
 </html>

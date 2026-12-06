@@ -83,6 +83,7 @@ GET  /audit/feedback.json             Agent feedback across packs: counts by cat
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/autonomy/decide           The level an agent may act at for a change (repo, agent, class, paths, title)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
+GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
 
 Start:
     .venv/bin/uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
@@ -3291,6 +3292,14 @@ def get_watchdog() -> JSONResponse:
         return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         raise HTTPException(status_code=404, detail="no watchdog run yet (ai-audit watchdog writes it)") from None
+
+
+@app.get("/audit/pack-loop.json")
+def get_pack_loop() -> JSONResponse:
+    """The nightly pack loop's last run and its recent days (``auditor/pack_loop.status``). Read-only, no auth."""
+    from auditor.pack_loop import status
+
+    return JSONResponse(status(_output_dir()))
 
 
 @app.get("/audit/autonomy/decide")

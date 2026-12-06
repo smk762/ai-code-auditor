@@ -59,6 +59,7 @@ from typing import Any
 
 from auditor import pack_feedback, untrusted, work
 from auditor.fsutil import atomic_write_text
+from auditor.textio import LENIENT_TEXT, read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -349,7 +350,7 @@ class Api:
 
 
 def _git(cwd: str | Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, **LENIENT_TEXT,
                           timeout=300).stdout
 
 
@@ -370,7 +371,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
            "--max-budget-usd", f"{budget_usd:.2f}"]
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s, check=False)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired:
         return {"is_error": True, "result": f"session timed out after {timeout_s}s", "total_cost_usd": None}
     try:
@@ -423,7 +424,7 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
 def pr_for(worktree: Path, branch: str) -> str:
     try:
         out = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--limit", "1"],
-                             cwd=worktree, capture_output=True, text=True, timeout=60, check=False).stdout
+                             cwd=worktree, capture_output=True, **LENIENT_TEXT, timeout=60, check=False).stdout
         rows = json.loads(out or "[]")
         return str(rows[0]["url"]) if rows else ""
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError):
@@ -570,7 +571,7 @@ def ci_state(view: dict[str, Any]) -> str:
 
 def gh_view(url: str) -> dict[str, Any]:
     out = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeable,headRefName,statusCheckRollup"],
-                         capture_output=True, text=True, timeout=60, check=True).stdout
+                         capture_output=True, **LENIENT_TEXT, timeout=60, check=True).stdout
     return json.loads(out or "{}")
 
 
@@ -587,7 +588,7 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
     for run_id in runs[:2]:
         try:
             log = subprocess.run(["gh", "run", "view", run_id, "--log-failed"], cwd=cwd, capture_output=True,
-                                 text=True, timeout=120, check=False).stdout
+                                 **LENIENT_TEXT, timeout=120, check=False).stdout
         except (subprocess.SubprocessError, OSError):
             continue
         lines += ["", f"run {run_id}, last {tail} lines of the failed steps:", *log.splitlines()[-tail:]]
@@ -602,7 +603,7 @@ def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
     except (OSError, ValueError):
         prs = {}
     for f in sorted(d.glob("*.jsonl")):
-        for line in f.read_text(encoding="utf-8").splitlines():
+        for line in read_text_lenient(f).splitlines():
             try:
                 row = json.loads(line)
             except ValueError:
@@ -638,7 +639,7 @@ def needs_human(url: str, cwd: Path, why: str) -> None:
     for cmd in (["gh", "label", "create", "needs-human", "--color", "B60205", "--force"],
                 ["gh", "pr", "edit", url, "--add-label", "needs-human"],
                 ["gh", "pr", "comment", url, "--body", body]):
-        subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60, check=False)
+        subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=False)
 
 
 def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[[], float],
@@ -782,6 +783,52 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
     return rep
 
 
+def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = None) -> dict[str, Any]:
+    """The work page's panel (``GET /audit/pack-loop.json``): the last run, and each recent day's sessions.
+
+    ``last`` is ``LATEST.json`` cut to what the panel shows; ``days`` sums the per-pack lines of the last *days* days,
+    newest first, so a night that never ran shows as a gap rather than a zero."""
+    d = Path(output_dir) / REPORT_DIR
+    last = None
+    try:
+        rep = json.loads((d / "LATEST.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rep = None
+    if isinstance(rep, dict):
+        last = {
+            "started_at": rep.get("started_at"), "stopped": rep.get("stopped") or "", "spent": rep.get("spent") or 0,
+            "eligible": len(rep.get("picks") or []),
+            "outcomes": [{
+                "id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
+                "severity": (o.get("pick") or {}).get("severity"), "title": (o.get("pick") or {}).get("title"),
+                "status_after": o.get("status_after") or "", "cost_usd": o.get("cost_usd") or 0,
+                "minutes": round((o.get("duration_s") or 0) / 60, 1), "pr_url": o.get("pr_url") or "",
+                "result": _result_line(o.get("result_line") or ""), "breaches": o.get("breaches") or [],
+            } for o in rep.get("outcomes") or []],
+            "ci": [{"url": c.get("url"), "state": c.get("state"), "action": c.get("action"),
+                    "cost_usd": c.get("cost_usd") or 0} for c in rep.get("ci") or [] if c.get("action") != "none"],
+        }
+    today = (now or datetime.now(UTC)).date()
+    per_day = []
+    for i in range(days):
+        day = (today - timedelta(days=i)).isoformat()
+        try:
+            lines = read_text_lenient(d / f"{day}.jsonl").splitlines()
+        except OSError:
+            continue
+        rows = []
+        for line in lines:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+        ran = [r for r in rows if r.get("cost_usd")]
+        per_day.append({"date": day, "sessions": len(ran), "spent": round(sum(r["cost_usd"] for r in ran), 2),
+                        "resolved": sum(r.get("status_after") == "resolved" for r in ran),
+                        "prs": sum(bool(r.get("pr_url")) for r in ran)})
+    return {"last": last, "days": per_day}
+
+
 def render(rep: Report, *, show: int = 15) -> str:
     lines = [f"Pack loop · {len(rep.picks)} packs eligible, {len(rep.skipped)} skipped · stopped: {rep.stopped}"]
     if rep.outcomes:
@@ -809,7 +856,7 @@ def preflight(binary: str) -> str:
     """The binary's version line, or an error that names it: a missing or broken binary fails the run at once,
     not one pick at a time. (An editor-bundled binary moves with every extension update.)"""
     try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, check=True).stdout
+        out = subprocess.run([binary, "--version"], capture_output=True, **LENIENT_TEXT, timeout=30, check=True).stdout
     except (subprocess.SubprocessError, OSError) as exc:
         raise RuntimeError(f"pack-loop: Claude Code binary {binary!r} doesn't run ({exc}); "
                            "set AI_AUDIT_PACK_LOOP_CLAUDE or --claude") from exc

@@ -320,3 +320,44 @@ def test_prs_from_run_lines_are_followed(tmp_path):
     (out / "pack_loop" / "2026-12-05.jsonl").write_text(json.dumps(
         {"pick": {"id": "p1", "repo": "r", "checkout": "/x/r"}, "branch": "fix/pack-loop-p1", "pr_url": "u/9"}) + "\n")
     assert pack_loop._load_prs(out)["u/9"]["pack_id"] == "p1"
+
+
+def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from auditor import audit_api
+
+    d = tmp_path / pack_loop.REPORT_DIR
+    d.mkdir()
+    assert pack_loop.status(tmp_path, now=NOW) == {"last": None, "days": []}
+    pick = {"id": "p1", "repo": "r", "severity": "HIGH", "title": "T"}
+    (d / "LATEST.json").write_text(json.dumps({
+        "started_at": "2026-12-05T01:00:00+00:00", "stopped": "no packs left to try", "spent": 1.5, "picks": [pick],
+        "outcomes": [{"pick": pick, "status_after": "resolved", "cost_usd": 1.0, "duration_s": 90, "breaches": ["x"],
+                      "pr_url": "https://github.com/o/r/pull/1", "result_line": "noise\nRESULT: resolved https://..."}],
+        "ci": [{"url": "u1", "state": "green", "action": "none"}, {"url": "u2", "state": "red", "action": "fix",
+                                                                  "cost_usd": 0.5}]}))
+    rows = [{"cost_usd": 1.0, "status_after": "resolved", "pr_url": "x"}, {"cost_usd": 0, "status_after": "open"},
+            {"cost_usd": 0.25, "status_after": "open"}]
+    (d / "2026-12-05.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+    (d / "2026-11-01.jsonl").write_text(json.dumps(rows[0]) + "\n")  # older than the window
+    s = pack_loop.status(tmp_path, now=NOW)
+    assert s["last"]["outcomes"] == [{"id": "p1", "repo": "r", "severity": "HIGH", "title": "T", "status_after": "resolved",
+                                      "cost_usd": 1.0, "minutes": 1.5, "pr_url": "https://github.com/o/r/pull/1",
+                                      "result": "RESULT: resolved https://...", "breaches": ["x"]}]
+    assert s["last"]["ci"] == [{"url": "u2", "state": "red", "action": "fix", "cost_usd": 0.5}]  # only sessions that ran
+    assert s["days"] == [{"date": "2026-12-05", "sessions": 2, "spent": 1.25, "resolved": 1, "prs": 1}]
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    assert TestClient(audit_api.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
+
+
+def test_the_nightly_unit_follows_the_batch_review_and_spends_nothing_unbudgeted():
+    root = Path(__file__).resolve().parents[1]
+    units = root / "contrib/systemd/user"
+    assert "OnSuccess=ai-audit-pack-loop.service" in (units / "ai-audit-batch-review.service").read_text()
+    svc = (units / "ai-audit-pack-loop.service").read_text()
+    assert 'ExecCondition=/bin/sh -c \'test -n "$AI_AUDIT_PACK_LOOP_BUDGET_USD"\'' in svc
+    assert "--budget-usd ${AI_AUDIT_PACK_LOOP_BUDGET_USD}" in svc
+    assert not (units / "ai-audit-pack-loop.timer").exists()  # started by the batch review, not on its own clock
+    installer = (root / "scripts/install_overnight_timers.sh").read_text()
+    assert 'contrib/systemd/user/ai-audit-pack-loop.service"' in installer
