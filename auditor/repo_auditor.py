@@ -7,9 +7,9 @@ from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit, Finding
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.llm_client import LLMClient
-from auditor.repo_resolver import resolve_scan_root
+from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
-from auditor.static_tools import run_static_checks
+from auditor.static_tools import drop_excluded, run_static_checks
 
 
 def run_repo_audit(
@@ -54,7 +54,11 @@ def run_repo_audit(
         if lease_events is not None:
             lease_events.extend(llm.lease_events)
 
-    findings.extend(run_static_checks(repo.name, str(resolved_root)))
+    static = run_static_checks(repo.name, str(resolved_root))
+    exclude = tuple(getattr(repo, "exclude", ()) or ())
+    if exclude:  # scanned whole, then the repo's excluded files (test samples, not product code) are dropped
+        static = drop_excluded(static, str(resolve_repo_path(repo)), exclude)
+    findings.extend(static)
     if unreviewed is not None:
         unreviewed.update(llm.unreviewed_files)
     return all_units, findings

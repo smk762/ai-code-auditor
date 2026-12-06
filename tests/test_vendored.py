@@ -140,6 +140,6 @@ def test_a_diff_audit_reviews_the_repos_own_change_and_not_the_vendored_copy(tmp
                         ImpactResult(directly_changed=frozenset(changed), transitively_affected=frozenset()))
     monkeypatch.setattr(da, "build_repo_briefing", lambda *a, **k: "")
     monkeypatch.setattr(da, "LLMClient", FakeLLM)
-    monkeypatch.setattr(da, "run_static_checks_on_files", lambda name, files, root=None: [])
+    monkeypatch.setattr(da, "run_static_checks_on_files", lambda name, files, root=None, **_: [])
     da.run_diff_audit(RepoConfig(name="r", path=str(root)), diff)
     assert seen == [["src/app.py"]]

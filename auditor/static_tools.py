@@ -46,17 +46,36 @@ def run_static_checks(repo_name: str, repo_path: str) -> list[Finding]:
     return findings
 
 
-def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: str | None = None) -> list[Finding]:
+def drop_excluded(findings: list[Finding], root: str, exclude: tuple[str, ...]) -> list[Finding]:
+    """*findings* less those on a file *exclude* names (globs relative to the repo root *root*). Tools report
+    absolute paths (semgrep, bandit) or root-relative ones (the suite rules), so both are matched."""
+    if not exclude:
+        return findings
+    from auditor.repo_paths import excluded
+
+    base = os.path.abspath(root)
+
+    def rel(path: str) -> str:
+        return os.path.relpath(path, base) if os.path.isabs(path) else path
+
+    return [f for f in findings if not excluded(rel(str(f.file_path or "")), exclude)]
+
+
+def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: str | None = None,
+                               exclude: tuple[str, ...] = ()) -> list[Finding]:
     """Run static analysis on specific files (for diff-targeted auditing). With *root*, the suite
-    rules run too (they key hits by path relative to the repo root)."""
+    rules run too (they key hits by path relative to the repo root), and files the repo's *exclude*
+    globs name are not scanned."""
+    if root and exclude:
+        from auditor.repo_paths import excluded
+
+        file_paths = [p for p in file_paths if not excluded(os.path.relpath(p, root), exclude)]
     if not file_paths:
         return []
     findings: list[Finding] = []
     findings.extend(_run_bandit(repo_name, list(file_paths)))
     findings.extend(_run_semgrep(repo_name, list(file_paths)))
     if root:
-        import os
-
         from auditor import suite_rules
 
         from auditor import workaround
