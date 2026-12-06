@@ -888,7 +888,7 @@ def load_pack(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
         path = Path(output_dir) / rel
     try:
         data = _load_yaml(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return None
     return data if isinstance(data, dict) else None
 

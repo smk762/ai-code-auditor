@@ -1,0 +1,64 @@
+# UDI001 hits that predate the guard (tests/test_undecodable_input_guard.py). Only ever delete rows:
+# fix one with auditor.textio, or by catching UnicodeDecodeError/ValueError, then remove its row.
+auditor/agent_tokens.py: data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+auditor/autonomy.py: raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+auditor/autonomy.py: suite = (yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}).get("irreversible") or {}
+auditor/decisions.py: text = p.read_text(encoding="utf-8")
+auditor/extraction.py: data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+auditor/git_ops.py: data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+auditor/git_ops.py: r = subprocess.run(
+auditor/gpu_lease.py: raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+auditor/guard_hook.py: data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+auditor/guard_hook.py: top = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
+auditor/impact_analyzer.py: result = subprocess.run(
+auditor/merge_poll.py: payload = json.loads(resp.read().decode("utf-8"))
+auditor/outcome_causes.py: data = json.loads(target.read_text(encoding="utf-8"))
+auditor/recurrence_labels.py: data = json.loads(target.read_text(encoding="utf-8"))
+auditor/repo_readiness.py: self.sha = self._git("rev-parse", "--verify", "-q", "origin/dev^{commit}").decode().strip()
+auditor/repo_resolver.py: out = subprocess.run(["git", "-C", str(repo_path), "log", "-1", "--format=%H%x1f%cI"],
+auditor/repo_resolver.py: result = subprocess.run(
+auditor/repo_resolver.py: result = subprocess.run(args, capture_output=True, text=True, env=git_env,
+auditor/repo_resolver.py: return script.read_text(encoding="utf-8") == _ASKPASS_BODY
+auditor/repro_fidelity.py: data = json.loads(target.read_text(encoding="utf-8"))
+auditor/revalidate.py: return json.loads(resp.read().decode())
+auditor/static_tools.py: return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=STATIC_TOOL_TIMEOUT_S)
+auditor/test_env_readiness.py: proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=CONTAINER_TIMEOUT_S,
+auditor/test_env_readiness.py: proc = subprocess.run(plan.wrap(cmd), cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s,
+auditor/test_env_readiness.py: subprocess.run(["docker", "rm", "-f", name], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60,
+auditor/test_env_readiness.py: text = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+auditor/trust_metrics.py: r = subprocess.run(["git", "rev-parse", "--verify", f"HEAD@{{{stamp}}}"], cwd=path,
+auditor/trust_metrics.py: t = subprocess.run(["git", "show", "-s", "--format=%cI", r.stdout.strip()], cwd=path,
+auditor/ui_arch.py: data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+auditor/ui_repos.py: r = subprocess.run(["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+auditor/ui_repos.py: r = subprocess.run(["git", "-C", str(repo_path), "show", "-s", "--format=%cI", "--end-of-options", sha],
+auditor/ui_topology.py: r = subprocess.run(["git", "-C", path, "ls-files"], capture_output=True, text=True, timeout=10)
+auditor/ui_topology.py: r = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+auditor/ui_wiki.py: r = subprocess.run(["git", "-C", str(path), "rev-list", "--count", f"{built_sha}..{tip_sha}"],
+auditor/validate_base.py: c = subprocess.run(["git", "-C", str(dest), "commit-tree", base.treeish, "-p", base.sha, "-m",
+auditor/validate_base.py: w = subprocess.run(["git", "-C", str(dest), "update-ref", "--stdin"], input=stdin, capture_output=True,
+auditor/validate_node.py: return subprocess.run(["node", "--version"], check=False, capture_output=True, text=True, timeout=10).stdout.strip()
+auditor/validate_node.py: subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=entry,
+auditor/validator.py: subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True,
+auditor/validator.py: text = (python.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
+conductor/draft_pr.py: r = subprocess.run(
+conductor/draft_pr.py: r = subprocess.run(
+conductor/draft_pr.py: r = subprocess.run(["gh", "--version"], capture_output=True, text=True, check=False)
+conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True, check=False,
+conductor/rotation.py: res = subprocess.run(
+conductor/weekly_hunt.py: data = json.loads((output_dir / "INDEX.json").read_text(encoding="utf-8"))
+conductor/weekly_hunt.py: res = subprocess.run(
+scripts/fixer_eval_run.py: r = subprocess.run(["docker", "run", "-i", *CHECK, "-v", f"{SRC}:/src:ro", "-v", f"{cand}:/cand:ro", "-v",
+scripts/fixer_eval_run.py: r = subprocess.run(cmd, text=True, capture_output=True, timeout=self.args.minutes * 60, check=False)
+scripts/mount_ecosystem_sshfs.py: r = subprocess.run(
+scripts/mount_ecosystem_sshfs.py: r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=err, text=True, timeout=120)
+scripts/mount_ecosystem_sshfs.py: r2 = subprocess.run(
+scripts/mount_ecosystem_sshfs.py: return subprocess.run(cmd, text=True, timeout=60, **kw)
+scripts/repo_readiness.py: scripts = tomllib.loads(pyproject.read_text()).get("project", {}).get("scripts", {}) or {}
+tests/test_git_ops_packs.py: assert (copy / "a.py").read_text() == "a = 2\n"
+tests/test_git_ops_packs.py: assert (copy / "a.py").read_text() == "a = 2\n"
+tests/test_next_round_features.py: notes = Path("memory/context_notes.md").read_text(encoding="utf-8")
+tests/test_proc.py: return "\nState:\tZ" not in status.read_text()  # a zombie is dead, just not reaped
+tests/test_profile.py: items = (yaml.safe_load((d / f).read_text(encoding="utf-8")) or {}).get(key) or []
+tests/test_scanners_batch4.py: stat = Path(f"/proc/{pid}/stat").read_text()
+tests/test_validate_fs.py: r = subprocess.run([sys.executable, "-I", netns._SELF, "--keep-net", "--ro", str(unreadable / "x" / ".."),
+wiki/refresh.py: r = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
