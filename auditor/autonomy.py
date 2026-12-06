@@ -177,13 +177,12 @@ _IRREVERSIBLE_KEYS = ("classes", "paths", "title_patterns")
 
 def _string_lists(irr: dict, where: str, errors: list[str]) -> dict[str, list[str]]:
     """*irr*'s known keys, each a list of strings. Anything else is an error, never iterated: a scalar
-    (``classes: deploy``) would split into characters and quietly drop the class from the safety floor."""
+    (``classes: deploy``) would split into characters and quietly drop the class from the safety floor, and a
+    null (a bare ``classes:``) would empty it. "No entries" is an explicit ``[]``."""
     out: dict[str, list[str]] = {}
     for k, v in irr.items():
         if k not in _IRREVERSIBLE_KEYS:
             out[k] = v  # not read here; left as it was
-        elif v is None:
-            out[k] = []
         elif not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             errors.append(f"{where}.{k}: must be a list of strings, got {v!r}")
         else:
