@@ -2037,8 +2037,10 @@ async def github_merge_webhook(
 ) -> JSONResponse:
     """GitHub push webhook → debounced merge refresh when ``refs/heads/<branch>``.
 
-    Auth: ``AI_AUDIT_MERGE_WEBHOOK_SECRET`` via ``X-Hub-Signature-256``. When the
-    secret is unset, falls back to the normal mutating API auth (or open if none).
+    Auth: ``AI_AUDIT_MERGE_WEBHOOK_SECRET`` via ``X-Hub-Signature-256``, checked before the body is
+    parsed. With the secret unset the route refuses every request (401), ``AI_AUDIT_AUTH_OPEN`` included:
+    it is the one route meant to face the internet, and GitHub can't send the API token anyway
+    (``POST /audit/merge`` is the token-authenticated way to schedule a refresh).
     """
     from auditor.merge_hook import (
         get_scheduler,
@@ -2050,17 +2052,11 @@ async def github_merge_webhook(
 
     body = await request.body()
     secret = merge_webhook_secret()
-    if secret:
-        if not verify_github_signature(body, x_hub_signature_256, secret):
-            raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
-    else:
-        # No dedicated webhook secret — require mutating auth headers if configured.
-        _check_mutating_auth(
-            authorization=request.headers.get("authorization"),
-            x_auth_code=request.headers.get("x-auth-code"),
-            x_api_token=request.headers.get("x-api-token"),
-            method=request.method, route=_route_template(request),
-        )
+    if not secret:
+        raise HTTPException(status_code=401, detail="GitHub webhook disabled: set AI_AUDIT_MERGE_WEBHOOK_SECRET "
+                                                    "(POST /audit/merge schedules a refresh with the API token)")
+    if not verify_github_signature(body, x_hub_signature_256, secret):
+        raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
 
     if not merge_hook_enabled():
         return JSONResponse({"accepted": False, "reason": "merge hook disabled"})
@@ -2743,6 +2739,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             semantic = equivalence.classify_patch(request.patch)
             response["semantic"] = semantic
             refuted = semantic.get("refuted") or []
+        from auditor.evidence import reland_hold
+
         pack_ids = _request_pack_ids(request)
         repro_cache: dict[str, Any] = {}
         results: list[dict[str, Any]] = []
@@ -2760,11 +2758,22 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 res = {"pack": {"id": pid, "updated": False,
                                 "reason": "revalidation needs the evidence bar (AI_AUDIT_EVIDENCE_BAR)"}}
             elif not evidence_bar_enabled():
-                res = {"pack": _resolve_pack_after_validation(
-                    pid, repo=request.repo, tool=val_result.tool,
-                    note=(f"validate_patch passed (repo={request.repo}, tool={val_result.tool}, "
-                          f"base={request.base_ref.strip()} {base.sha[:12]})" if request.base_ref else ""),
-                )}
+                # The bar off skips the evidence, never the reland guard: a person's revert still stands.
+                if "relands" not in repro_cache:
+                    repro_cache["relands"] = _reland_scan(request.patch, base)
+                relands = repro_cache["relands"][0]
+                if hold := reland_hold(relands, request.reland_reviewed or ""):
+                    res = {"pack": {**_resolve_pack_after_validation(
+                        pid, repo=request.repo, tool=val_result.tool, status="unverified",
+                        note=f"validate_patch passed, unverified (repo={request.repo}, tool={val_result.tool}): {hold}",
+                        evidence={"kind": "none", "reason": hold, "relands": relands},
+                    ), "reason": hold}}
+                else:
+                    res = {"pack": _resolve_pack_after_validation(
+                        pid, repo=request.repo, tool=val_result.tool,
+                        note=(f"validate_patch passed (repo={request.repo}, tool={val_result.tool}, "
+                              f"base={request.base_ref.strip()} {base.sha[:12]})" if request.base_ref else ""),
+                    )}
             else:
                 res = _judge_evidence(
                     request, tool=val_result.tool, changed=changed, tree=repo_copy, fresh_base=_fresh_base,

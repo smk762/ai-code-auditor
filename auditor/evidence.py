@@ -822,6 +822,19 @@ def for_pack(repro: ReproResult, pack: dict[str, Any], tree: Path, *, named: lis
                        new_api={t: n for t, n in repro.new_api.items() if t in keep})
 
 
+def reland_hold(relands: list[dict[str, Any]] | None, reland_reviewed: str = "") -> str:
+    """Why a patch re-landing *relands* must stay unverified, or ``""`` when it may go on: none, or a person's
+    *reland_reviewed* note (``reland.MIN_REVIEW_CHARS``+). Every path that resolves a pack asks this first."""
+    from auditor.reland import MIN_REVIEW_CHARS
+
+    if not relands or len(reland_reviewed.strip()) >= MIN_REVIEW_CHARS:
+        return ""
+    r = relands[0]
+    more = f" and {len(relands) - 1} more revert(s)" if len(relands) > 1 else ""
+    return (f"re-lands {str(r['sha'])[:7]} (\"{r['subject']}\", {r['lines']} of its removed lines){more}: a revert "
+            "stands until a person reviews the change against the revert's reason")
+
+
 def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproResult | None,
            waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None,
            tests: dict[str, Any] | None = None, relands: list[dict[str, Any]] | None = None,
@@ -832,7 +845,6 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
     *relands* (``reland.check``) are recent reverts the patch puts back: the patch stays unverified, whatever
     the waiver, unless a person passes *reland_reviewed* (``reland.MIN_REVIEW_CHARS``+). *relands_check* is
     why that check was skipped, if it was."""
-    from auditor.reland import MIN_REVIEW_CHARS
     ch = classify_changes(changed)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
@@ -852,12 +864,8 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
     if relands:
         # First, before the waiver: a person's revert has a reason an agent's waiver doesn't answer.
         ev["relands"] = relands
-        if len(reland_reviewed.strip()) < MIN_REVIEW_CHARS:
-            r = relands[0]
-            more = f" and {len(relands) - 1} more revert(s)" if len(relands) > 1 else ""
-            return done("unverified", "none", f"re-lands {str(r['sha'])[:7]} (\"{r['subject']}\", {r['lines']} of its "
-                        f"removed lines){more}: a revert stands until a person reviews the change against the "
-                        "revert's reason")
+        if hold := reland_hold(relands, reland_reviewed):
+            return done("unverified", "none", hold)
         ev["reland_reviewed"] = reland_reviewed.strip()[:1000]
     if pack.get("kind") in STRUCTURE_KINDS:
         # Before the waiver and the docs/test-only shortcuts: none of them says the structure changed.

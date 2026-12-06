@@ -132,7 +132,7 @@ class MergeJobStatus:
 
 def verify_github_signature(body: bytes, signature_header: str | None, secret: str) -> bool:
     """Validate ``X-Hub-Signature-256`` against *secret*. Fails closed: with no secret nothing
-    verifies (the webhook route then asks for the API token instead, without calling this)."""
+    verifies (the webhook route then refuses every request, without calling this)."""
     if not secret:
         return False
     if not signature_header or not signature_header.startswith("sha256="):

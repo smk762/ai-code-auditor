@@ -40,7 +40,9 @@ curl -s "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide?repo=<repo>&agent=<tool
 ```
 
 Merge (`gh pr merge <pr> --merge --delete-branch`) only if it answers `"level": "auto_merge"` and the
-PR isn't a draft. Otherwise leave the PR open and ready for review, and you're done.
+PR isn't a draft. Otherwise leave the PR open and ready for review, and you're done. Pass every path the
+PR changes, conflict resolutions included: a PR that touches the merge policy itself (`autonomy.yaml`,
+guard seeds, the evidence and reland rules, the kill switch, these rules) never gets `auto_merge`.
 
 **Red.** Read the failure (`gh run view <run> --log-failed`).
 
@@ -69,11 +71,14 @@ git fetch origin && git merge origin/dev     # merge, never rebase a pushed bran
 # resolve, run the tests, commit, push
 ```
 
-Keep both sides' intent. Two cases need more than a textual merge:
+Keep both sides' intent. Three cases need more than a textual merge:
 
 - **Alembic heads.** Two migrations on one parent: add a merge revision (`alembic merge heads`).
-- **Files that change behaviour by meaning**: prompts, guard seeds, evidence rules, `autonomy.yaml`.
-  Resolve them, then say in a PR comment how you combined the two sides.
+- **Files that change behaviour by meaning**: prompts and the like. Resolve them, then say in a PR
+  comment how you combined the two sides.
+- **The merge policy**: `autonomy.yaml`, guard seeds, evidence rules. Don't resolve a conflict in
+  them: they decide whether you may merge, so label `needs-human` and comment with both sides. Never
+  merge a PR that changes them yourself, whatever `/audit/autonomy/decide` says.
 
 If a conflict can't be resolved without choosing one side's intent over the other's, treat it like
 red CI you can't fix: label `needs-human` and comment with the choice to be made.

@@ -68,3 +68,27 @@ def test_the_ledgers_monthly_lane_cap_holds_too(tmp_path, monkeypatch):
     m.reserve("a", 0.2)
     with pytest.raises(fp.Refused, match="monthly"):
         m.reserve("b", 0.2)
+
+
+def _served_on(monkeypatch, tmp_path, **env) -> tuple:
+    bound = []
+
+    class _Server:
+        def __init__(self, addr, _handler):
+            bound.append(addr)
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setattr(fp, "ThreadingHTTPServer", _Server)
+    monkeypatch.delenv("FIXER_PROXY_BIND", raising=False)
+    for k, v in {"FIXER_MODEL": MODEL, "AI_AUDIT_SPEND_DB": str(tmp_path / "s.db"), "FIXER_TOTAL_USD": "1",
+                 "FIXER_RUN_USD": "1", "ANTHROPIC_API_KEY": "sk-test", **env}.items():
+        monkeypatch.setenv(k, v)
+    fp.serve(port=8123)
+    return bound[0]
+
+
+def test_the_proxy_holding_the_key_listens_on_loopback_unless_told_otherwise(monkeypatch, tmp_path):
+    assert _served_on(monkeypatch, tmp_path) == ("127.0.0.1", 8123)
+    assert _served_on(monkeypatch, tmp_path, FIXER_PROXY_BIND="0.0.0.0") == ("0.0.0.0", 8123)

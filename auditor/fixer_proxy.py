@@ -172,13 +172,17 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client) -> type[B
     return Handler
 
 
-def serve(port: int = 8080) -> None:
+def serve(port: int = 8080, host: str | None = None) -> None:
+    """Serve on *host* (``FIXER_PROXY_BIND``, default loopback): the proxy spends the real key, so it is
+    reachable from another machine only when the caller opts in. The eval's container sets ``0.0.0.0``: it
+    publishes no port to the host, and the fixers reach it over the internal network."""
     logging.basicConfig(level=logging.WARNING)
+    host = host if host is not None else (os.environ.get("FIXER_PROXY_BIND") or "127.0.0.1")
     models = os.environ["FIXER_MODEL"]
     meter = Meter(SpendLedger(os.environ["AI_AUDIT_SPEND_DB"]), total_usd=float(os.environ["FIXER_TOTAL_USD"]),
                   run_usd=float(os.environ["FIXER_RUN_USD"]))
     with httpx.Client(timeout=900) as client:
-        ThreadingHTTPServer(("", port), handler(meter, models, os.environ["ANTHROPIC_API_KEY"], client)).serve_forever()
+        ThreadingHTTPServer((host, port), handler(meter, models, os.environ["ANTHROPIC_API_KEY"], client)).serve_forever()
 
 
 if __name__ == "__main__":
