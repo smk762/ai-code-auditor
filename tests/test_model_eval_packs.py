@@ -52,3 +52,42 @@ def test_every_eval_call_is_recorded_in_the_ledger_and_checked_against_its_caps(
     monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "0.000001")  # the total is spent: no call is made
     refused = me.call(client, arm, "review this", 1000)
     assert "BudgetExceeded" in refused["error"] and len(calls) == 1
+
+
+def test_a_failed_rerun_is_not_read_as_found_nothing_and_cannot_pass_the_gate(tmp_path: Path, monkeypatch) -> None:
+    """The incumbent's rerun errors: before, it was recorded as zero findings, so the incumbent lost its second
+    review and the candidate's gain over it passed the gate. Now the rerun is marked failed and the verdict is
+    ``insufficient``."""
+    import json
+
+    from auditor import prompt_gate
+    from auditor.contracts import CodeUnit
+
+    me = _load(monkeypatch)
+    monkeypatch.setattr(prompt_gate, "MIN_MEDIUM", 1)
+    inc, cand = me.Arm("v2", "m", "low", "v2"), me.Arm("v3", "m", "low", "v3")
+    unit = CodeUnit(id="u1", repo="r", file_path="u1.py", symbol="f", kind="function", language="python",
+                    start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n")
+    # first run: only the candidate found the MEDIUM issue "g", so u1 is rerun by both arms
+    first = {"u1": {"judgement": {"missed_issues": [], "findings": [
+        {"id": "F1", "verdict": "real", "issue_key": "g", "true_severity": "MEDIUM"}]}}}
+    first_labels = {"u1": {"F1": "v3"}}
+    judgements, labels = dict(first), dict(first_labels)
+
+    def fake_call(client, arm, content, max_tokens, schema=None):
+        if arm.name == "v2":
+            return {"error": "OverloadedError: overloaded", "latency_s": 0.0, "cost": 0.0}
+        return {"text": json.dumps([{"title": "g", "severity": "MEDIUM", "line": 2}]), "cost": 0.001}
+
+    def run_judge(uid, extra=None):  # the rerun judge agrees: still only the candidate found "g"
+        judgements[uid], labels[uid] = first[uid], first_labels[uid]
+
+    monkeypatch.setattr(me, "call", fake_call)
+    result, _ = me.run_compare(object(), ("v2", "v3"), {"v2": inc, "v3": cand}, [inc, cand], {},
+                               {("v2", "u1"): "p", ("v3", "u1"): "p"}, judgements, labels, first, first_labels,
+                               run_judge, tmp_path, 1, {"u1": unit})
+    assert result["status"] == "insufficient", result["reason"]
+    assert result["rerun_failures"] == ["u1::v2"]
+    rows = {r["arm"]: r for r in map(json.loads, (tmp_path / "raw_rerun.jsonl").read_text().splitlines())}
+    assert rows["v2"]["failed"] is True and rows["v3"]["failed"] is False
+    assert json.loads((tmp_path / prompt_gate.GATE_NAME).read_text())["status"] == "insufficient"
