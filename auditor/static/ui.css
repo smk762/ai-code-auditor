@@ -598,3 +598,16 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-work) .chart .tip td { padding: 1px 4px; border: 0; }
 :where(.page-work) .chart .tip td.n { text-align: right; }
 :where(.page-work) .chart .tip i.sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+
+/* ── timers.html (body.page-timers) ── */
+:where(.page-timers) .runs { display: flex; flex-wrap: wrap; gap: 2px; max-width: 260px; }
+:where(.page-timers) .run { display: inline-block; width: 8px; height: 14px; border-radius: 2px; background: var(--text-muted); opacity: .45; }
+:where(.page-timers) .run.success { background: var(--ok); opacity: 1; }
+:where(.page-timers) .run.failed { background: var(--critical); opacity: 1; }
+:where(.page-timers) .run.running { background: var(--warn); opacity: 1; }
+:where(.page-timers) .legend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
+:where(.page-timers) .legend .run { margin-left: 8px; }
+:where(.page-timers) tr.job { cursor: pointer; }
+:where(.page-timers) tr.job:focus-visible { outline: 2px solid var(--ok); outline-offset: -2px; }
+:where(.page-timers) tr.detail > td { background: var(--grid); }
+:where(.page-timers) .sub-runs { margin-top: 6px; max-width: 640px; }

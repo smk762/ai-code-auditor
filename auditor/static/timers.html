@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timers</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-timers">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Timers</h1>
+    <div class="sub" id="sub">Loading…</div>
+  </header>
+
+  <section class="grid" id="kpis" aria-label="Headline numbers"></section>
+
+  <section class="grid">
+    <div class="card span-12">
+      <h2>Jobs</h2>
+      <p class="hint">Problems first, then by next run. Each square is one run in the window, oldest on the left: hover it for when and how long. Click a job for its runs.</p>
+      <div class="legend"><span class="run success"></span> success <span class="run failed"></span> failed <span class="run skipped"></span> skipped <span class="run running"></span> running</div>
+      <div class="table-wrap"><table id="jobs"></table></div>
+    </div>
+  </section>
+</main>
+<script>
+const { esc, int } = UI;
+const $ = (id) => document.getElementById(id);
+const HEALTH = { ok: ["ok", "ok"], running: ["running", "warn"], warn: ["check", "warn"], fail: ["failed", "critical"] };
+const open = new Set((UI.params().open || "").split(",").filter(Boolean));
+
+function dur(s) { return s == null ? "—" : UI.duration(s * 1000); }
+function until(iso) {
+  if (!iso) return "—";
+  const s = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
+  if (s < 0) return UI.ago(iso);
+  if (s < 3600) return `in ${Math.max(1, Math.floor(s / 60))} min`;
+  if (s < 86400) return `in ${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `in ${Math.floor(s / 86400)} d`;
+}
+const when = (iso) => iso ? new Date(iso).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+const safeLink = (u) => /^\/[a-z]/.test(u || "") ? u : "";
+
+function strip(runs) {
+  return `<div class="runs">` + runs.slice().reverse().map((r) =>
+    `<span class="run ${esc(r.result)}" title="${esc(`${when(r.started_at)} · ${r.result}${r.duration_s != null ? ` · ${dur(r.duration_s)}` : ""}${r.cpu ? ` · ${r.cpu} CPU` : ""}`)}"></span>`).join("") + `</div>`;
+}
+
+function lastRun(u) {
+  const r = u.runs.find((x) => x.result !== "running") || null;
+  if (r) return `<span class="status ${r.result === "failed" ? "critical" : r.result === "success" ? "ok" : ""}">${esc(r.result)}</span> ${esc(UI.ago(r.ended_at || r.started_at))}<div class="muted">${dur(r.duration_s)}</div>`;
+  if (u.last_start) return `<span class="status ${u.result === "success" ? "ok" : "critical"}">${esc(u.result || "—")}</span> ${esc(UI.ago(u.last_exit || u.last_start))}<div class="muted">not in the journal</div>`;
+  return `<span class="muted">never</span>`;
+}
+
+function detail(u) {
+  const rows = u.runs.map((r) => `<tr><td>${esc(when(r.started_at))}</td><td><span class="status ${r.result === "failed" ? "critical" : r.result === "success" ? "ok" : r.result === "running" ? "warn" : ""}">${esc(r.result)}</span>${r.detail ? ` <span class="muted">${esc(r.detail)}</span>` : ""}</td><td class="num">${dur(r.duration_s)}</td><td class="num">${esc(r.cpu || "—")}</td></tr>`).join("");
+  return `<tr class="detail"><td></td><td colspan="6"><div class="muted mono">${esc(u.unit)}.service · state ${esc(u.state)} · last result ${esc(u.result || "—")}${u.exit_status ? ` (exit ${esc(u.exit_status)})` : ""}${u.last_trigger ? ` · last triggered ${esc(when(u.last_trigger))}` : ""}</div>` +
+    (rows ? `<table class="sub-runs"><thead><tr><th>Started</th><th>Result</th><th class="num">Took</th><th class="num">CPU</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="empty">No runs in the journal in the last ${int(data.run_days)} days.</p>`) + `</td></tr>`;
+}
+
+let data = null;
+function render() {
+  const units = data.units || [];
+  const c = (h) => units.filter((u) => u.health === h).length;
+  const next = units.filter((u) => u.next_run && new Date(u.next_run) > Date.now()).sort((a, b) => a.next_run.localeCompare(b.next_run))[0];
+  const runs = units.flatMap((u) => u.runs);
+  const failed = runs.filter((r) => r.result === "failed").length;
+  const tile = (label, value, note, cls = "") => `<div class="card span-3 kpi"><div class="label">${label}</div><div class="value ${cls}">${value}</div><div class="note">${note}</div></div>`;
+  $("kpis").innerHTML =
+    tile("Jobs", int(units.length), `${int(c("ok"))} ok · ${int(c("running"))} running`) +
+    tile("Need a look", int(c("fail") + c("warn")), c("fail") ? `${int(c("fail"))} failed last run` : c("warn") ? "a timer is off" : "nothing failing", c("fail") ? "status critical" : c("warn") ? "status warn" : "status ok") +
+    tile(`Runs, ${int(data.run_days)} days`, int(runs.length), `${int(failed)} failed · ${int(runs.filter((r) => r.result === "skipped").length)} skipped`, failed ? "status warn" : "") +
+    tile("Next", next ? esc(until(next.next_run)) : "—", next ? esc(next.unit.replace("ai-audit-", "")) : "no timer scheduled");
+  $("jobs").innerHTML = `<thead><tr><th>Health</th><th>Job</th><th>Schedule</th><th>Last run</th><th>Next</th><th>Runs</th><th>Results</th></tr></thead><tbody>` +
+    units.map((u) => {
+      const [label, cls] = HEALTH[u.health] || [u.health, ""];
+      const sched = u.schedule ? `<span class="mono">${esc(u.schedule)}</span>` : u.started_by ? `after <span class="mono">${esc(u.started_by.replace("ai-audit-", ""))}</span>` : `<span class="muted">manual</span>`;
+      const st = u.stats || {};
+      const link = safeLink(st.link);
+      const cnt = u.counts || {};
+      return `<tr class="job" data-unit="${esc(u.unit)}" tabindex="0" aria-expanded="${open.has(u.unit)}">` +
+        `<td><span class="status ${cls}">${esc(label)}</span>${u.enabled ? "" : `<div class="muted">not enabled</div>`}</td>` +
+        `<td class="title"><b>${esc(u.unit.replace("ai-audit-", ""))}</b><div class="muted">${esc(u.description)}</div></td>` +
+        `<td>${sched}${u.median_s != null ? `<div class="muted">usually ${dur(u.median_s)}</div>` : ""}</td>` +
+        `<td>${lastRun(u)}</td>` +
+        `<td title="${esc(when(u.next_run))}">${esc(until(u.next_run))}</td>` +
+        `<td>${strip(u.runs)}<div class="muted">${int(cnt.success)} ok${cnt.failed ? ` · <span class="status critical">${int(cnt.failed)} failed</span>` : ""}${cnt.skipped ? ` · ${int(cnt.skipped)} skipped` : ""}</div></td>` +
+        `<td>${st.summary ? esc(st.summary) : `<span class="muted">—</span>`}${link ? ` <a href="${esc(link)}">more</a>` : ""}${st.at ? `<div class="muted">${esc(UI.ago(st.at))}</div>` : ""}</td></tr>` +
+        (open.has(u.unit) ? detail(u) : "");
+    }).join("") + `</tbody>`;
+}
+
+function toggle(row) {
+  const u = row.dataset.unit;
+  open.has(u) ? open.delete(u) : open.add(u);
+  UI.setParams({ open: [...open].join(",") });
+  render();
+}
+
+async function load() {
+  try {
+    const res = await fetch("/audit/timers.json");
+    if (res.status === 404) { $("sub").textContent = "No snapshot yet: the hourly watchdog writes it, or run `ai-audit timers` on the host."; return; }
+    data = await res.json();
+  } catch (e) {
+    $("sub").textContent = `Couldn't load: ${e}`;
+    return;
+  }
+  $("sub").innerHTML = `The host's ai-audit timers and jobs · snapshot from ${esc(UI.ago(data.generated_at))} (refreshed hourly by the watchdog, or <span class="mono">ai-audit timers</span>) · <a href="/audit/timers.json">json</a>`;
+  render();
+}
+
+$("jobs").addEventListener("click", (e) => { const r = e.target.closest("tr.job"); if (r && !e.target.closest("a")) toggle(r); });
+$("jobs").addEventListener("keydown", (e) => { const r = e.target.closest("tr.job"); if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(r); } });
+load();
+</script>
+</body>
+</html>

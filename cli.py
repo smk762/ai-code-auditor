@@ -560,6 +560,10 @@ def _build_parser() -> argparse.ArgumentParser:
     wd.add_argument("--no-alert", action="store_true", help="Report only; send no webhook")
     wd.add_argument("--no-container", action="store_true", help="Skip the checks inside the API container")
 
+    tm = sub.add_parser("timers", help="The host's ai-audit timers and jobs: state, recent runs from the journal and a "
+                        "line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly)")
+    tm.add_argument("--json", action="store_true", help="Print the snapshot as JSON")
+
     rd = sub.add_parser("readiness", help="Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, "
                         "Documented, Guarded, beside its waived and unverified rates (report-only, no LLM)")
     rd.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -1097,6 +1101,14 @@ def _run_watchdog(args, out: str) -> None:
     if not args.no_alert:
         watchdog.write_report(checks, out)
         watchdog.alert(checks, out)
+        import subprocess
+
+        from auditor import timers
+
+        try:  # the hourly timer keeps /ui/timers fresh; a failure here must not hide the checks
+            timers.write(out)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)
@@ -2647,6 +2659,11 @@ def main() -> None:
         _run_pack_loop(args, _output_dir_default())
     elif args.command == "stranded":
         _run_stranded(args, _output_dir_default())
+    elif args.command == "timers":
+        from auditor import timers
+
+        snap = timers.write(_output_dir_default())
+        print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
     elif args.command == "watchdog":
         _run_watchdog(args, _output_dir_default())
     elif args.command == "prose-rules":

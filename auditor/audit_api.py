@@ -31,6 +31,7 @@ GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
 POST /audit/wiki/{repo}/ask           Answer a question from the repo's wiki + notes, cited (auth; ask lane)
 GET  /ui/night                        Night summary (data: /audit/night.json?run=)
+GET  /ui/timers                       Host timers and jobs: health, schedule, recent runs (data: /audit/timers.json)
 GET  /ui/architecture                 Architecture & patterns (data: /audit/architecture.json)
 POST /audit/extraction/{id}/decision  Approve or dismiss an extraction candidate (writes its pack; auth)
 DELETE /audit/extraction/{id}/decision  Withdraw that decision (auth)
@@ -83,6 +84,7 @@ GET  /audit/feedback.json             Agent feedback across packs: counts by cat
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/autonomy/decide           The level an agent may act at for a change (repo, agent, class, paths, title)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
+GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
 
 Start:
@@ -3293,6 +3295,23 @@ def get_watchdog() -> JSONResponse:
         return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         raise HTTPException(status_code=404, detail="no watchdog run yet (ai-audit watchdog writes it)") from None
+
+
+@app.get("/audit/timers.json")
+def get_timers() -> JSONResponse:
+    """The host's timers and jobs as ``ai-audit timers`` last wrote them (``auditor/timers.py``). Read-only, no auth."""
+    from auditor.timers import REPORT_NAME
+
+    try:
+        return JSONResponse(json.loads((Path(_output_dir()) / REPORT_NAME).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="no timers snapshot yet (ai-audit timers writes it)") from None
+
+
+@app.get("/ui/timers", response_class=HTMLResponse)
+def get_timers_page() -> HTMLResponse:
+    """Every host timer and job: health, schedule, next run, recent runs and a line of results."""
+    return HTMLResponse(render_page("timers.html", "/ui/timers"))
 
 
 @app.get("/audit/pack-loop.json")
