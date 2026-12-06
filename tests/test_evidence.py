@@ -784,6 +784,22 @@ def test_decide_names_tests_that_belong_to_other_packs() -> None:
     assert d.status == "unverified" and "none is this pack's own" in d.reason
 
 
+def test_decide_says_when_the_packs_own_tests_had_no_result_on_dev() -> None:
+    """argus-handbook#55: the fix moved code into a new module whose test can't load on dev. The pack's own test
+    passing with the fix and absent on dev is that, not "none is this pack's own" (other packs' tests scoped out)."""
+    own = "web/src/lib/servedPath.test.ts::refuses a sibling directory"
+    repro = evidence.ReproResult(tool="vitest", patched={own: "passed"}, scoped_out=["web/src/lib/docsOpsec.test.ts::x"])
+    d = evidence.decide(_pack_at("web/scripts/check-overflow.mjs"), tool="npm_checks",
+                        changed=["web/scripts/check-overflow.mjs", "web/src/lib/servedPath.test.ts"], repro=repro)
+    assert d.status == "unverified" and "give no result on dev" in d.reason and own in d.reason
+    assert "none is this pack's own" not in d.reason and "evidence_waiver" in d.reason
+    # with a dev result that doesn't fail, it's the usual "none fails on dev"
+    ran = evidence.ReproResult(tool="vitest", patched={own: "passed"}, base={own: "passed"})
+    d = evidence.decide(_pack_at("web/scripts/check-overflow.mjs"), tool="npm_checks",
+                        changed=["web/scripts/check-overflow.mjs", "web/src/lib/servedPath.test.ts"], repro=ran)
+    assert "none of the patch's tests fails on dev" in d.reason
+
+
 def _bug_pack_in(mono, rel: str, title: str) -> str:
     from auditor.agent_pack import emit_packs_from_findings
     from auditor.contracts import Finding

@@ -55,6 +55,7 @@ TEXT_LIMIT = 2000
 _R = re.IGNORECASE
 RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple((rid, cause, re.compile(p, _R)) for rid, cause, p in (
     # the validator's fixed messages (evidence.decide), most specific first
+    ("own_tests_no_dev_result", "no_repro", r"of this pack's own test\(s\) pass with the fix but give no result on dev"),
     ("scoped_out", "no_repro", r"but none is this pack's own"),
     ("new_api_only", "no_repro", r"fail on dev only because they use"),
     ("no_dev_failure", "no_repro", r"none of the patch's tests fails on dev"),
