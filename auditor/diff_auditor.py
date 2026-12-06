@@ -280,9 +280,11 @@ def _filter_units_to_hunks(
 ) -> list[CodeUnit]:
     """Return units whose line range overlaps with at least one changed hunk.
 
-    New files are fully included (every line is "changed").
-    Units from transitively-affected files (not in the diff) are included wholesale
-    since we want to flag any issues introduced by the change in their callers.
+    New files are fully included (every line is "changed"). A unit from a file that imports the change
+    (not in the diff) is included only when its text names a symbol the change defines
+    (:func:`_changed_names`): those are the callers a change can break. Taking every importer whole
+    reviewed up to three import hops of untouched code on each merge, so a four-file change to a widely
+    imported module filed ~800 packs about code it never touched.
     """
     # Build lookup structures from the diff
     hunk_ranges: dict[str, list[tuple[int, int]]] = {}  # path → [(start, end), ...]
@@ -301,6 +303,7 @@ def _filter_units_to_hunks(
             hunk_ranges.setdefault(key, []).append((start, end))
 
     result: list[CodeUnit] = []
+    importers: list[CodeUnit] = []
     seen: set[str] = set()
 
     for unit in units:
@@ -309,8 +312,8 @@ def _filter_units_to_hunks(
         matched_key = _match_path(unit.file_path, diff_paths, repo_root)
 
         if matched_key is None:
-            # Transitively affected file — include the whole unit
-            result.append(unit)
+            # An importer of the change: kept below only when it names a changed symbol.
+            importers.append(unit)
             seen.add(unit.id)
             continue
 
@@ -325,7 +328,79 @@ def _filter_units_to_hunks(
                 seen.add(unit.id)
                 break
 
+    # Names of what changed, before the units below: those use a changed import, and didn't change.
+    names = _changed_names(result)
+    if names:
+        uses = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
+        callers = [u for u in importers if uses.search(u.raw_text or "")]
+    else:
+        callers = []
+    # A hunk no unit covers (an import line): the file's own units that name what it added or removed are
+    # where the change shows (a dropped import still used below).
+    by_file: dict[str, list[CodeUnit]] = {}
+    for unit in units:
+        if (key := _match_path(unit.file_path, diff_paths, repo_root)) is not None:
+            by_file.setdefault(key, []).append(unit)
+    for fd in file_diffs:
+        key = fd.new_path or fd.old_path
+        if not key or not key.endswith(".py"):
+            continue
+        for h in fd.hunks:
+            start, end = hunk_new_range(h)
+            if any(u.id in seen and _ranges_overlap(u.start_line, u.end_line, start, end)
+                   for u in by_file.get(key, [])):
+                continue
+            idents = _hunk_identifiers(h.raw_hunk)
+            if not idents:
+                continue
+            named = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(idents)) + r")\b")
+            for u in by_file.get(key, []):
+                if u.id not in seen and named.search(u.raw_text or ""):
+                    result.append(u)
+                    seen.add(u.id)
+
+    result.extend(callers)
     return result
+
+
+_DEF_NAME = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
+_MODULE_NAME = re.compile(r"^([A-Za-z_]\w*)[ \t]*(?::[^=\n]*)?=(?!=)", re.MULTILINE)
+
+
+# Names nearly every module defines for itself: a match says nothing about calling the changed one.
+_UBIQUITOUS_NAMES = frozenset({"logger", "log", "app", "router", "main", "run", "cli", "self", "cls"})
+
+
+_IDENT = re.compile(r"[A-Za-z_]\w*")
+
+
+def _hunk_identifiers(raw_hunk: str) -> set[str]:
+    """Identifiers on a hunk's added and removed lines, less keywords and :data:`_UBIQUITOUS_NAMES`."""
+    import keyword
+
+    lines = [ln[1:] for ln in raw_hunk.splitlines()
+             if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+    return {n for ln in lines for n in _IDENT.findall(ln.split("#", 1)[0])
+            if not keyword.iskeyword(n) and n not in _UBIQUITOUS_NAMES}
+
+
+def _changed_names(changed_units: list[CodeUnit]) -> set[str]:
+    """Names a caller could use from *changed_units*: each Python unit's symbol, the defs and classes inside
+    it (a changed method is called by its own name), and a module unit's top-level assignments. Other
+    languages' units aren't imported by the Python importers the impact walk finds (a pyproject's
+    ``name =`` would match every caller of ``.name``). Dunders and
+    :data:`_UBIQUITOUS_NAMES` match too much code to say anything about a caller."""
+    names: set[str] = set()
+    for u in changed_units:
+        if u.language != "python":
+            continue
+        text = u.raw_text or ""
+        if u.symbol and u.symbol != "<module>":
+            names.add(u.symbol)
+        names.update(_DEF_NAME.findall(text))
+        if u.kind == "module":
+            names.update(_MODULE_NAME.findall(text))
+    return {n for n in names if n not in _UBIQUITOUS_NAMES and not (n.startswith("__") and n.endswith("__"))}
 
 
 def _match_path(unit_path: str, candidates: set[str], repo_root: Path | None = None) -> str | None:

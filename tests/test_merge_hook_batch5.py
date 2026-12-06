@@ -311,18 +311,20 @@ def test_a_short_sha_for_the_merge_itself_is_not_an_empty_diff(world) -> None:
     assert out["ok"] is True
 
 
-def test_unreviewed_importers_of_a_change_with_no_code_unit_are_not_audited(world) -> None:
-    """A change to an import line leaves no changed unit; if every importer then goes unreviewed, nothing
-    of the merge was reviewed."""
+def test_an_import_line_change_reviews_the_units_that_use_it(world) -> None:
+    """A change to an import line leaves no changed unit: the file's units naming what it changed are
+    reviewed (not every importer of the file), and their going unreviewed means nothing was audited."""
     (world.upstream / "g.py").write_text("from f import x\n\n\ndef y():\n    return x\n", encoding="utf-8")
     _git(world.upstream, "add", "g.py")
-    body = "\n\n\n\n\n\n\ndef x():\n    return 0\n"
+    body = "\n\n\n\n\n\n\ndef x():\n    return sys.argv\n"
     start = _commit(world.upstream, "import os" + body)
-    world.rec["blind"] = {"g.py"}
+    world.rec["blind"] = {"f.py"}
     merged = _commit(world.upstream, "import sys" + body)  # an import line, far from any def
     out = run_merge_refresh(MergeEvent(repo="r", before=start, after=merged), sync_mirror=True)
-    assert out["unreviewed_files"] == [str(world.mirror / "g.py")], out
-    assert out["ok"] is False and "reviewed none of the 1 file(s) the change affects" in out["error"]
+    reviewed = {Path(a["file_path"]).name for a in world.rec["audits"]}
+    # f.py's x() (it uses sys) went to the blind model; g.py calls x, which didn't change
+    assert reviewed == set(), world.rec["audits"]
+    assert out["ok"] is False and "changed file" in out["error"], out
     assert world.rec["packs"] == [] and world.rec["world"] == []
 
 
