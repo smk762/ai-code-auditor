@@ -192,7 +192,7 @@ def repro_test_sources(tree: Path, repro_ids: list[str], changed_tests: list[str
             if not p.resolve().is_relative_to(root) or not p.is_file():
                 continue
             raw = p.read_bytes()
-        except OSError:
+        except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop (3.12-); ValueError: a NUL byte
             continue
         out.append({"path": f, "sha256": hashlib.sha256(raw).hexdigest(), "repro": f in repro_files,
                     "source": raw[:SOURCE_FILE_BYTES].decode("utf-8", errors="replace"),
@@ -313,36 +313,76 @@ def _py_sources(root: Path) -> list[tuple[str, str]]:
 
 def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str) -> bool | None:
     """Whether the code defines *name* on *owner*: as a parameter of a function called *owner* (``kw``), or
-    as a method, class attribute or ``self.<name>`` of a class called *owner* (``attr``). None when no such
-    owner is defined there (a builtin, a third-party class): then the owner can't decide it."""
+    as a method, class attribute or ``self.<name>`` of a class called *owner* (``attr``), its own or one its
+    bases define. None when no such owner is defined there (a builtin, a third-party class), or when a base
+    (or a metaclass) isn't: then the owner can't decide it, because the name may come from there."""
     import ast
 
-    found_owner = False
-    for _rel, src in sources:
-        if owner not in src:
-            continue
-        try:
-            tree = ast.parse(src)
-        except (SyntaxError, ValueError):
-            continue
-        for node in ast.walk(tree):
-            if kind == "kw" and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == owner:
-                found_owner = True
-                a = node.args
-                if a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}:
+    if kind == "kw":
+        found_owner = False
+        for _rel, src in sources:
+            if owner not in src:
+                continue
+            try:
+                tree = ast.parse(src)
+            except (SyntaxError, ValueError):
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == owner:
+                    found_owner = True
+                    a = node.args
+                    if a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}:
+                        return True
+        return False if found_owner else None
+    if kind != "attr":
+        return None
+    trees: dict[int, ast.Module | None] = {}
+
+    def classes(cls: str) -> list[ast.ClassDef]:
+        out: list[ast.ClassDef] = []
+        for i, (_rel, src) in enumerate(sources):
+            if cls not in src:
+                continue
+            if i not in trees:
+                try:
+                    trees[i] = ast.parse(src)
+                except (SyntaxError, ValueError):
+                    trees[i] = None
+            if (tree := trees[i]) is not None:
+                out += [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == cls]
+        return out
+
+    def defines(node: ast.ClassDef) -> bool:
+        for sub in ast.walk(node):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
+                return True
+            if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, ast.Store):
+                return True
+            if isinstance(sub, ast.Attribute) and sub.attr == name and isinstance(sub.ctx, ast.Store):
+                return True
+            if isinstance(sub, ast.FunctionDef) and sub.name == "__getattr__":
+                return True  # anything can be there
+        return False
+
+    def has(cls: str, seen: frozenset[str]) -> bool | None:
+        nodes = classes(cls)
+        if not nodes:
+            return None
+        undecided = False
+        for node in nodes:
+            if defines(node):
+                return True
+            for base in [*node.bases, *(k.value for k in node.keywords if k.arg == "metaclass")]:
+                bname = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ""
+                if bname == "object":
+                    continue
+                verdict = has(bname, seen | {cls}) if bname and bname not in seen | {cls} else None
+                if verdict:
                     return True
-            elif kind == "attr" and isinstance(node, ast.ClassDef) and node.name == owner:
-                found_owner = True
-                for sub in ast.walk(node):
-                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
-                        return True
-                    if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, ast.Store):
-                        return True
-                    if isinstance(sub, ast.Attribute) and sub.attr == name and isinstance(sub.ctx, ast.Store):
-                        return True
-                    if isinstance(sub, ast.FunctionDef) and sub.name == "__getattr__":
-                        return True  # anything can be there
-    return False if found_owner else None
+                undecided = undecided or verdict is None
+        return None if undecided else False
+
+    return has(owner, frozenset())
 
 
 def _names_only(src: str) -> set[str]:
@@ -864,7 +904,15 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         ev["waiver"] = waiver.strip()[:1000]
         return done("resolved", "waiver", "evidence waived: " + waiver.strip()[:200])
     if not ch["code"] and not ch["tests"]:
-        return done("resolved", "non_code", "docs/config-only change")
+        # Only for a pack that cites docs or config (or nothing): a README edit doesn't fix the code or the test
+        # a pack cites, and must not slip past the test-file check and the repro bar below.
+        cited = cited_path(pack)
+        what = next((k for k, v in classify_changes([cited]).items() if v), "non_code") if cited else "non_code"
+        if what == "non_code":
+            return done("resolved", "non_code", "docs/config-only change")
+        return done("unverified", "none", f"the pack cites {cited.rsplit('/', 1)[-1]}, "
+                    f"{'a test' if what == 'tests' else 'code'}, but the patch changes only docs or config: change "
+                    "what it cites, or pass evidence_waiver")
     if is_test_file(cited_path(pack)):
         # A finding about a test is fixed by changing that test, and is proven by it running. Another pack's
         # repro in the same diff says nothing about it (argus-puppet's eight test packs were each credited

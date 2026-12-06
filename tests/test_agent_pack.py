@@ -596,7 +596,9 @@ PATCH = """--- a/a.txt
 
 def test_validate_patch_pass_resolves_pack(tmp_path: Path, monkeypatch):
     out = _validate_setup(tmp_path, monkeypatch, passed=True)
-    write_pack(_mk_pack("pack-fixme"), out)
+    fixme = _mk_pack("pack-fixme")
+    fixme.location["file_path"] = "a.txt"  # the docs/config rule resolves a pack that cites docs, not one citing code
+    write_pack(fixme, out)
     write_pack(_mk_pack("pack-untouched"), out)
     rebuild_index(out)
     client = TestClient(app)

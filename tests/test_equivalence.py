@@ -84,7 +84,9 @@ def test_refuted_trust_me_blocks_auto_resolve(tmp_path: Path, monkeypatch) -> No
 def test_semantic_check_off_by_default_and_unproven_still_resolves(tmp_path: Path, monkeypatch) -> None:
     out = _validate_setup(tmp_path, monkeypatch, passed=True)
     monkeypatch.delenv("AI_AUDIT_VALIDATE_SEMANTIC", raising=False)
-    write_pack(_mk_pack("pack-fixme"), out)
+    fixme = _mk_pack("pack-fixme")
+    fixme.location["file_path"] = "a.txt"  # PATCH edits a.txt: the docs/config rule resolves only a pack citing docs
+    write_pack(fixme, out)
     rebuild_index(out)
     calls: list[str] = []
     monkeypatch.setattr(equivalence, "classify_patch",
