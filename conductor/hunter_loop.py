@@ -185,6 +185,10 @@ def run_tool_loop(
             stop = _get(resp, "stop_reason")
             uses = [b for b in content if _get(b, "type") == "tool_use"]
             if stop == "pause_turn":
+                if trace["turns_used"] >= budget.max_turns:
+                    # a paused turn can only be resumed, not wrapped up: end on what it has so far
+                    trace["budget_hit"] = "turns"
+                    return finish(resp, partial=True)
                 messages.append({"role": "assistant", "content": content})
                 continue
             if stop != "tool_use" or not uses:
