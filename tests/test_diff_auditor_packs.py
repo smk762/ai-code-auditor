@@ -161,3 +161,10 @@ def test_the_repo_path_is_resolved_at_call_time() -> None:
     import auditor.diff_auditor as da
 
     assert not hasattr(da, "resolve_repo_path")
+
+
+def test_hunk_identifiers_keep_content_lines_that_start_with_a_doubled_sign():
+    # pack-ai-code-auditor-d34d51c0b0: "---"/"+++" were filtered as file headers, but a raw hunk has none,
+    # so a removed "--retry_count" or an added "++counter" line lost its identifiers.
+    raw = "@@ -1,2 +1,2 @@\n--- retry_count\n+++counter\n context_only\n"
+    assert da._hunk_identifiers(raw) == {"retry_count", "counter"}

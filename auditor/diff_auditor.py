@@ -387,8 +387,9 @@ def _hunk_identifiers(raw_hunk: str) -> set[str]:
     """Identifiers on a hunk's added and removed lines, less keywords and :data:`_UBIQUITOUS_NAMES`."""
     import keyword
 
-    lines = [ln[1:] for ln in raw_hunk.splitlines()
-             if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+    # A raw hunk holds its @@ header and body only (diff_parser), so a "+++"/"---" line here is content
+    # ("--flag" removed, "++i" added), never a file header.
+    lines = [ln[1:] for ln in raw_hunk.split("\n") if ln[:1] in "+-"]
     return {n for ln in lines for n in _IDENT.findall(ln.split("#", 1)[0])
             if not keyword.iskeyword(n) and n not in _UBIQUITOUS_NAMES}
 
