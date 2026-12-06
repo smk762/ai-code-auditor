@@ -603,3 +603,126 @@ def test_after_a_plan_usage_refusal_the_night_skips_plan_packs_but_not_api_ones(
 def test_usage_limited_reads_only_errors():
     assert pack_loop.usage_limited({"is_error": True, "result": "Claude usage limit reached. Resets 4am"})
     assert not pack_loop.usage_limited({"is_error": False, "result": "fixed the rate limit in the client"})
+
+
+# ── claims, attempts and spend survive a crash ───────────────────────────────
+
+def _crashing_work_one(tmp_path, monkeypatch, *, release_fails=False):
+    released, removed = [], []
+
+    class FakeApi:
+        def handoff(self, _repo, pid):
+            return {"ids": [pid], "prompt": "do it"}
+
+        def release(self, pid, current, note):
+            if release_fails:
+                raise pack_loop.urllib.error.URLError("api down")
+            released.append((pid, current))
+
+    def session(*_a, **_kw):
+        raise FileNotFoundError("claude: not found")
+
+    monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
+    monkeypatch.setattr(pack_loop, "run_session", session)
+    monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "")
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *a: removed.append(a) or True)
+    import auditor.agent_pack as ap
+    monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "claimed"})
+    o = pack_loop.work_one(_p(), api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
+    return o, released, removed
+
+
+def test_a_session_that_raises_still_releases_its_claim(tmp_path, monkeypatch):
+    o, released, removed = _crashing_work_one(tmp_path, monkeypatch)
+    assert o.error.startswith("FileNotFoundError") and released == [(o.pick.id, "claimed")] and removed
+
+
+def test_a_failed_release_keeps_the_worktree_for_recover(tmp_path, monkeypatch):
+    o, released, removed = _crashing_work_one(tmp_path, monkeypatch, release_fails=True)
+    assert o.error.startswith("FileNotFoundError")  # the session's error, not the release's
+    assert not released and not removed  # recover() finds the worktree next run and retries
+
+
+def test_recover_keeps_the_worktree_until_its_claim_is_released(tmp_path, monkeypatch):
+    import subprocess
+
+    def git(cwd, *a):
+        subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "fetch", "-q", "origin")
+    for slug in ("r-down", "r-corrupt", "r-ok"):
+        git(co, "worktree", "add", "-q", str(tmp_path / f"r-pl-{slug}"), "-b", f"fix/pack-loop-{slug}", "origin/dev")
+
+    released = []
+
+    class FakeApi(pack_loop.Api):
+        def release(self, pack_id, current, note):
+            if pack_id == "pack-r-down":
+                raise pack_loop.urllib.error.URLError("api down")
+            released.append(pack_id)
+
+    def load(_o, pid):
+        if pid == "pack-r-corrupt":
+            raise ValueError("bad pack json")
+        return {"status": "claimed"}
+
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr("auditor.agent_pack.load_pack", load)
+    done = pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
+    assert done == ["r: fix/pack-loop-r-ok"] and released == ["pack-r-ok"]
+    assert (tmp_path / "r-pl-r-down").exists() and (tmp_path / "r-pl-r-corrupt").exists()  # retried next pass
+    assert not (tmp_path / "r-pl-r-ok").exists()
+
+
+def test_ci_pass_counts_a_fix_before_running_it_and_survives_a_crash(tmp_path):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}, "u/2": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    seen = []
+
+    def fixer(r, p, v, **_kw):
+        saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+        seen.append((r.url, saved[r.url]["fixes"]))  # the attempt is on disk before the session starts
+        if r.url == "u/1":
+            raise RuntimeError("session exploded")
+        r.result_line = "RESULT: pushed"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10, view=lambda _u: red,
+                            fixer=fixer)
+    assert sorted(seen) == [("u/1", 1), ("u/2", 1)]  # u/1's crash didn't stop u/2
+    assert {r.url: r.error.split(":")[0] for r in res} == {"u/1": "RuntimeError", "u/2": ""}
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 1
+
+
+def test_a_timed_out_api_session_is_charged_at_its_cap(tmp_path, monkeypatch):
+    from auditor.spend_ledger import get_ledger
+
+    def run(cmd, **kw):
+        raise pack_loop.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=3, note="pack:p1")
+    assert res["is_error"] and res["total_cost_usd"] == 3
+    assert get_ledger().spent("pack_loop") == pytest.approx(3)
+    assert "cost unknown" in get_ledger().rows_since(0)[0][3]
+    pack_loop.run_session("claude", "p", tmp_path, budget_usd=3, billing="plan")
+    assert get_ledger().spent("pack_loop") == pytest.approx(3)  # plan sessions stay out of the ledger
+
+
+def test_unparseable_api_output_is_charged_and_an_empty_one_noted(tmp_path, monkeypatch):
+    from auditor.spend_ledger import get_ledger
+
+    outs = iter(["partial output, then a crash", ""])
+    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
+        cmd, 1, stdout=next(outs), stderr="boom"))
+    assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=2, note="ci-fix:p2")["total_cost_usd"] == 2
+    assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=2, note="ci-fix:p3")["total_cost_usd"] == 0
+    rows = get_ledger().rows_since(0)
+    assert len(rows) == 2 and get_ledger().spent("pack_loop") == pytest.approx(2)
+    assert all("cost unknown" in r[3] for r in rows)
