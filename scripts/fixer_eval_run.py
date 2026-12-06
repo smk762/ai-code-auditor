@@ -203,7 +203,7 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
         r = subprocess.run(["docker", "run", "-i", "--name", name, *CHECK, "-v", f"{SRC}:/src:ro", "-v",
                             f"{cand}:/cand:ro", "-v", f"{args.mirrors / task.repo}:/mirror:ro", "-v",
                             f"{venvs}:/out/venvs", "--entrypoint", "python", IMAGE, "-c", code],
-                           input=json.dumps({"task": asdict(task), "tag": tag}), text=True,
+                           input=json.dumps({"task": asdict(task), "tag": tag}), **LENIENT_TEXT,
                            capture_output=True, timeout=2400, check=False)
     except subprocess.TimeoutExpired:
         # the timeout kills only the docker client: remove the container before its venv mount goes

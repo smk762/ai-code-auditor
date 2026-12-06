@@ -28,6 +28,8 @@ sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(SRC / "scripts"))
 from fixer_eval_run import CHECK, HARD, IMAGE
 
+from auditor.textio import LENIENT_TEXT
+
 PACKS = Path.home() / "ai-code-auditor" / "reports" / "agent_packs"
 
 
@@ -50,7 +52,7 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess | None:
     name = f"fixer-admit-{secrets.token_hex(6)}"
     cmd = [*cmd[:2], "--name", name, *cmd[2:]]
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return subprocess.run(cmd, capture_output=True, **LENIENT_TEXT, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
         return None
