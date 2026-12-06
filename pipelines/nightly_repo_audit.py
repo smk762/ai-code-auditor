@@ -202,6 +202,10 @@ def run() -> None:
     from auditor.revalidate import run_quietly as revalidate
 
     logger.info("revalidate: %s", revalidate(cfg.output_dir))
+    # Open PRs drafted only for want of evidence (label awaiting-evidence): re-validate, mark ready or hand over.
+    from auditor.awaiting_evidence import run_quietly as awaiting_evidence
+
+    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir))
     logger.info("trust metrics: %s", refresh_trust(cfg.output_dir))
     # Trust-gated autonomy (#61): each (repo, class) moves at most one level on the fresh metrics.
     from auditor.autonomy import refresh_quietly as refresh_autonomy

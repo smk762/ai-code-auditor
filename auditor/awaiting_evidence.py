@@ -1,0 +1,346 @@
+"""Open agent PRs held as drafts only because validate_patch couldn't run: re-validate them nightly.
+
+An agent that fixes a pack but can't get validate_patch to finish (the validator's test run timed out,
+its environment couldn't run the suite) has no evidence to resolve the pack with, so it opens its PR as
+a draft labelled ``awaiting-evidence`` (auditor/house_rules.md §2) and moves on. Before this, such a PR
+waited for a person to re-run validate_patch by hand once the validator was fixed.
+
+Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evidence`` by hand) this:
+
+1. finds the open PRs labelled ``awaiting-evidence`` (and not ``needs-human``) in the scanned repos;
+2. takes each PR's change from GitHub (the compare diff from its base branch to its head) and the merge
+   base it applies to, and the packs it names (``Pack:`` trailers and pack ids in the body);
+3. sends that to ``POST /audit/validate_patch`` with ``base_ref`` = the merge base. The API runs the
+   evidence bar as usual and resolves each pack that passes with evidence: nothing here resolves a pack;
+4. acts on the result:
+
+   * **proven** (passed, every pack resolved): comment with each pack's evidence, drop the label, mark
+     the PR ready for review. It never merges: that stays with ``/audit/autonomy/decide``.
+   * **env** (timed out or skipped again): leave it labelled and try again next night. After
+     ``MAX_ENV_FAILURES`` such runs on the same head commit, hand it to a person (``needs-human``) with
+     the reason: retrying one commit on one validator forever changes nothing.
+   * **failed** (a test failed), **weak** (passed, but a pack wasn't resolved), **no_packs**,
+     **no_patch**: hand it to a person.
+
+A new commit on the PR resets its count. The label means "a draft only for want of evidence": an agent
+that drafts a PR for another reason (auth, secrets, migrations, data deletion) does not add it, so
+marking it ready on proof is safe. ``awaiting_evidence.json`` keeps each PR's outcome and its count.
+Nothing here writes a pack, a mirror, or anything that gates packs or decides autonomy.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from auditor.fsutil import atomic_write_text
+
+logger = logging.getLogger(__name__)
+
+LABEL = "awaiting-evidence"
+NEEDS_HUMAN = "needs-human"
+REPORT_NAME = "awaiting_evidence.json"
+MAX_ENV_FAILURES = 3
+DEFAULT_TIMEOUT_S = 600  # the validator's per-run maximum (audit_api clamps to it)
+_PACK_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*[a-z0-9]\b")
+_ENV_MARKERS = ("timed out", "timeout")
+
+Poster = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+class Hub(Protocol):
+    """The GitHub calls this needs; ``GitHubHub`` is the real one, tests pass a fake."""
+
+    def open_prs(self, owner: str, label: str) -> list[dict[str, Any]]: ...
+    def compare(self, slug: str, base: str, head: str) -> tuple[str, str]: ...
+    def comment(self, slug: str, number: int, body: str) -> None: ...
+    def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None: ...
+    def mark_ready(self, node_id: str) -> None: ...
+
+
+@dataclass
+class Outcome:
+    url: str
+    repo: str
+    number: int
+    head: str
+    result: str = ""  # proven | env | escalated | failed | weak | rejected | no_packs | no_patch | error | dry_run
+    detail: str = ""
+    packs: list[str] = field(default_factory=list)
+    evidence: dict[str, str] = field(default_factory=dict)
+    env_failures: int = 0
+
+
+def pack_ids(pr: dict[str, Any]) -> list[str]:
+    """The packs a PR names: its commits' ``Pack:`` trailers, then pack ids in its body."""
+    from auditor.trailers import pack_ids as trailer_ids
+
+    found: list[str] = []
+    for msg in pr.get("messages") or []:
+        found += trailer_ids(msg)
+    found += _PACK_RE.findall(pr.get("body") or "")
+    seen: list[str] = []
+    for pid in found:
+        if pid not in seen:
+            seen.append(pid)
+    return seen
+
+
+def classify(body: dict[str, Any], packs: list[str]) -> tuple[str, str, dict[str, str]]:
+    """``(result, detail, {pack: evidence})`` for one validate_patch response."""
+    rows = body.get("packs") or ([body["pack"]] if body.get("pack") else [])
+    evidence = {str(p.get("id")): str(p.get("evidence") or "") for p in rows
+                if isinstance(p, dict) and p.get("status") == "resolved"}
+    if not body.get("patch_applied", True):
+        return "no_patch", "the PR's diff didn't apply to its merge base: " + str(body.get("patch_error") or "")[:200], {}
+    if body.get("passed"):
+        missing = [p for p in packs if p not in evidence]
+        if missing:
+            why = "; ".join(f"{p.get('id')}: {p.get('reason') or 'not resolved'}" for p in rows
+                            if isinstance(p, dict) and p.get("id") in missing)
+            return "weak", (why or f"not resolved: {', '.join(missing)}")[:500], evidence
+        return "proven", "; ".join(f"{p}: {e}" for p, e in evidence.items()), evidence
+    errors = " ".join(str(e) for e in body.get("errors") or [])
+    if body.get("skipped") or any(m in errors.lower() for m in _ENV_MARKERS):
+        return "env", (errors or str(body.get("skipped_reason") or "skipped"))[:300], {}
+    summary = "; ".join(str(s) for s in (body.get("failure_summary") or [])[:3])
+    return "failed", (summary or errors or "validation did not pass")[:500], {}
+
+
+def _comment(o: Outcome) -> str:
+    if o.result == "proven":
+        rows = "\n".join(f"| `{p}` | {o.evidence.get(p, '')} |" for p in o.packs)
+        return (f"validate_patch passed on this PR's diff (head `{o.head[:12]}`), so it is no longer waiting for "
+                f"evidence: label `{LABEL}` removed, marked ready for review.\n\n| Pack | Evidence |\n|---|---|\n{rows}\n\n"
+                "Merging still follows `/audit/autonomy/decide`.")
+    why = {"escalated": f"validate_patch couldn't finish {o.env_failures} times on head `{o.head[:12]}`",
+           "failed": "validate_patch ran and a test failed",
+           "weak": "validate_patch passed but did not resolve every pack",
+           "no_packs": "this PR names no pack (no `Pack:` trailer and no pack id in its body)",
+           "no_patch": "this PR's diff couldn't be validated",
+           "rejected": "the audit API refused the validation request"}.get(o.result, o.result)
+    return (f"{NEEDS_HUMAN}: {why}, so the nightly re-validation (`ai-audit awaiting-evidence`) has handed this "
+            f"PR to a person.\n\n{o.detail}\n\nThe way past: fix the cause and push (the next night re-validates "
+            f"a new head), or re-run validate_patch by hand, then put the `{LABEL}` label back or mark the PR ready.")
+
+
+def _http_detail(exc: urllib.error.HTTPError) -> str:
+    try:
+        return exc.read().decode("utf-8", errors="replace")[:300]
+    except Exception:  # noqa: BLE001 — the code alone is enough to report
+        return str(exc.reason)
+
+
+def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *,
+            timeout_s: int = DEFAULT_TIMEOUT_S, dry_run: bool = False) -> Outcome:
+    """Re-validate one labelled PR and act on the result. *state* is its saved record (count, head)."""
+    o = Outcome(pr["url"], pr["repo"], int(pr["number"]), pr.get("head") or "")
+    o.packs = pack_ids(pr)
+    prev = state if state.get("head") == o.head else {}
+    o.env_failures = int(prev.get("env_failures") or 0)
+    if not o.packs:
+        o.result = "no_packs"
+    else:
+        try:
+            base, diff = hub.compare(pr["slug"], pr["base_branch"], o.head)
+        except Exception as exc:  # noqa: BLE001 — a GitHub hiccup retries next night
+            o.result, o.detail = "error", f"compare failed: {exc}"[:300]
+            return o
+        if not diff.strip() or not base:
+            o.result, o.detail = "no_patch", "GitHub returned no diff or no merge base for this PR"
+        elif dry_run:
+            o.result, o.detail = "dry_run", f"would validate {len(diff)} bytes of diff on {base[:12]}"
+            return o
+        else:
+            try:
+                body = post({"repo": pr["repo"], "patch": diff, "pack_ids": o.packs, "base_ref": base,
+                             "timeout_s": timeout_s, "agent": "ai-audit:awaiting-evidence"})
+            except urllib.error.HTTPError as exc:
+                if 400 <= exc.code < 500:  # the request itself is wrong (an unknown pack, a bad diff): resending won't help
+                    o.result, o.detail = "rejected", f"validate_patch answered {exc.code}: {_http_detail(exc)}"[:500]
+                else:
+                    o.result, o.detail = "error", f"validate_patch answered {exc.code}"
+                    return o
+            except Exception as exc:  # noqa: BLE001 — the API being down retries next night, uncounted
+                o.result, o.detail = "error", f"validate_patch failed: {exc}"[:300]
+                return o
+            else:
+                o.result, o.detail, o.evidence = classify(body, o.packs)
+                if o.result == "env":
+                    o.env_failures += 1
+                    if o.env_failures >= MAX_ENV_FAILURES:
+                        o.result = "escalated"
+    if dry_run or o.result in ("env", "error"):
+        return o
+    slug, n = pr["slug"], o.number
+    try:
+        hub.comment(slug, n, _comment(o))
+        if o.result == "proven":
+            hub.labels(slug, n, add=[], remove=[LABEL])
+            if pr.get("draft") and pr.get("node_id"):
+                hub.mark_ready(pr["node_id"])
+        else:
+            hub.labels(slug, n, add=[NEEDS_HUMAN], remove=[LABEL])
+    except Exception as exc:  # noqa: BLE001 — the validation stands; the PR update retries next night
+        o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
+    return o
+
+
+def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None = None, owner: str = "smk762",
+        repos: set[str] | None = None, limit: int = 0, timeout_s: int = DEFAULT_TIMEOUT_S,
+        dry_run: bool = False) -> dict[str, Any]:
+    out = Path(output_dir)
+    try:
+        saved = dict(json.loads((out / REPORT_NAME).read_text()).get("prs") or {})
+    except (OSError, ValueError):
+        saved = {}
+    if hub is None:
+        hub = GitHubHub()
+    if repos is None:
+        from auditor.repo_paths import mirror_paths
+
+        repos = set(mirror_paths()) or None
+    if post is None:
+        from auditor.revalidate import api_poster
+
+        post = api_poster(timeout_s=timeout_s * 2 + 600)  # base and patched runs, plus setup
+    prs = [p for p in hub.open_prs(owner, LABEL) if repos is None or p.get("repo") in repos]
+    prs = [p for p in prs if NEEDS_HUMAN not in (p.get("labels") or [])]
+    if limit:
+        prs = prs[:limit]
+    outcomes = [process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run) for p in prs]
+    now = datetime.now(UTC).isoformat()
+    for o in outcomes:
+        if o.result == "env":
+            saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now}
+        elif o.result != "error" and not dry_run:
+            saved.pop(o.url, None)
+    counts: dict[str, int] = {}
+    for o in outcomes:
+        counts[o.result] = counts.get(o.result, 0) + 1
+    report = {"at": now, "dry_run": dry_run, "prs": saved, "counts": counts,
+              "outcomes": [asdict(o) for o in outcomes]}
+    if not dry_run:
+        atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))
+    return report
+
+
+def enabled() -> bool:
+    return os.getenv("AI_AUDIT_AWAITING_EVIDENCE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
+    """Pipeline tail: at most ``AI_AUDIT_AWAITING_EVIDENCE_LIMIT`` PRs a night (default 5; each run of a
+    slow suite takes about 15 minutes). Never raises."""
+    if not enabled():
+        return {"skipped": "AI_AUDIT_AWAITING_EVIDENCE=0"}
+    try:
+        r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
+                limit=int(os.getenv("AI_AUDIT_AWAITING_EVIDENCE_LIMIT", "5")))
+        return dict(r["counts"])
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
+        logger.warning("awaiting-evidence pass failed: %s", exc)
+        return {"error": str(exc)[:300]}
+
+
+# ── GitHub ───────────────────────────────────────────────────────────────────
+
+_SEARCH = """query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 50, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      id number url isDraft body headRefOid baseRefName
+      repository { name nameWithOwner }
+      labels(first: 30) { nodes { name } }
+      commits(last: 100) { nodes { commit { message } } }
+    } }
+  }
+}"""
+
+
+class GitHubHub:
+    """REST and GraphQL with the API's GitHub token (``auditor.github_auth``)."""
+
+    def __init__(self, token: str = "", api: str = "https://api.github.com") -> None:
+        from auditor.github_auth import github_token
+
+        self.token = token or github_token()
+        if not self.token:
+            raise RuntimeError("GITHUB_TOKEN (or GH_TOKEN) is required to re-validate awaiting-evidence PRs")
+        self.api = api
+
+    def _call(self, method: str, path: str, body: Any = None, accept: str = "application/vnd.github+json") -> Any:
+        req = urllib.request.Request(self.api + path, method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": f"Bearer {self.token}", "Accept": accept,
+                                              "Content-Type": "application/json",
+                                              "User-Agent": "ai-code-auditor-awaiting-evidence"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return raw if "diff" in accept else (json.loads(raw) if raw.strip() else {})
+
+    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        from auditor.pr_intel import github_graphql
+
+        return github_graphql(self.token)(query, variables)
+
+    def open_prs(self, owner: str, label: str) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        cursor = None
+        for _ in range(10):
+            data = self._graphql(_SEARCH, {"q": f'user:{owner} is:pr is:open label:"{label}"', "cursor": cursor})
+            search = data.get("search") or {}
+            for n in search.get("nodes") or []:
+                if not n or not n.get("number"):
+                    continue
+                found.append({
+                    "url": n["url"], "number": n["number"], "node_id": n.get("id") or "",
+                    "draft": bool(n.get("isDraft")), "body": n.get("body") or "",
+                    "head": n.get("headRefOid") or "", "base_branch": n.get("baseRefName") or "dev",
+                    "repo": (n.get("repository") or {}).get("name") or "",
+                    "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
+                    "labels": [x["name"] for x in ((n.get("labels") or {}).get("nodes") or []) if x],
+                    "messages": [c["commit"].get("message") or "" for c in ((n.get("commits") or {}).get("nodes") or [])
+                                 if c and c.get("commit")],
+                })
+            info = search.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                break
+            cursor = info.get("endCursor")
+        return found
+
+    def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
+        meta = self._call("GET", f"/repos/{slug}/compare/{base}...{head}")
+        diff = self._call("GET", f"/repos/{slug}/compare/{base}...{head}", accept="application/vnd.github.diff")
+        return str(((meta or {}).get("merge_base_commit") or {}).get("sha") or ""), diff
+
+    def comment(self, slug: str, number: int, body: str) -> None:
+        self._call("POST", f"/repos/{slug}/issues/{number}/comments", {"body": body})
+
+    def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
+        for name in add:
+            try:  # create it on first use; 422 means it exists
+                self._call("POST", f"/repos/{slug}/labels", {"name": name, "color": "B60205"})
+            except urllib.error.HTTPError as exc:
+                if exc.code != 422:
+                    raise
+        if add:
+            self._call("POST", f"/repos/{slug}/issues/{number}/labels", {"labels": add})
+        for name in remove:
+            try:
+                self._call("DELETE", f"/repos/{slug}/issues/{number}/labels/{name}")
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+
+    def mark_ready(self, node_id: str) -> None:
+        self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+                      "{ pullRequest { isDraft } } }", {"id": node_id})
