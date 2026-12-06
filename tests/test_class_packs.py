@@ -415,7 +415,11 @@ def test_board_filters_by_class_and_page_lists_children(tmp_path: Path) -> None:
     assert card["class_parent"] == "pack-class-ssrf" and card["finding_class"] == "ssrf"
     meta = _class_meta(tmp_path, AgentCodingPack.from_dict(load_pack(tmp_path, "pack-class-ssrf")))
     assert [k["id"] for k in meta["children"]] == ["a", "b"] and meta["guard_type"] == "helper"
-    assert _class_meta(tmp_path, AgentCodingPack.from_dict(load_pack(tmp_path, "a")))["class_parent"] == "pack-class-ssrf"
+    a = _class_meta(tmp_path, AgentCodingPack.from_dict(load_pack(tmp_path, "a")))
+    assert a["class_parent"] == "pack-class-ssrf" and a["class_unverified"] is False  # no consensus: by
+    pa = AgentCodingPack.from_dict(load_pack(tmp_path, "a"))
+    pa.governance["finding_class"] = {**pa.governance["finding_class"], "by": "consensus:cls-v2"}
+    assert _class_meta(tmp_path, pa)["class_unverified"] is True  # a model-given class is shown as unverified
 
 
 def test_an_except_hit_is_attributed_through_its_try_body() -> None:
