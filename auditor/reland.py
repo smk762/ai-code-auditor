@@ -46,6 +46,7 @@ _REVERT_RE = re.compile(r"\brevert(s|ed)?\b", re.IGNORECASE)
 _GENERATED_SUFFIXES = (".lock", ".min.js", "package-lock.json")
 _GENERATED_HEAD_RE = re.compile(r"generated|do not edit", re.IGNORECASE)
 _SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
 @dataclass
@@ -75,11 +76,32 @@ def generated_head(text: str | None) -> bool:
 
 def diff_lines(diff: str, sign: str) -> dict[str, list[str]]:
     """``{path: [lines]}`` a unified diff adds (*sign* ``+``) or deletes (``-``), unnormalised.
-    The path is the new side's for ``+`` and the old side's for ``-`` (``/dev/null`` sides are dropped)."""
+    The path is the new side's for ``+`` and the old side's for ``-`` (``/dev/null`` sides are dropped).
+
+    Inside a hunk, its ``@@`` line counts say how many lines are content: a deleted ``-- comment`` reads
+    ``--- comment`` and is a deleted line, not a file header."""
     out: dict[str, list[str]] = {}
     path = ""
     header = "+++ " if sign == "+" else "--- "
-    for line in diff.splitlines():
+    old_left = new_left = 0  # content lines left in the current hunk, per side
+    for line in diff.split("\n"):  # not splitlines(): a form feed or \x1c inside a line isn't a line break
+        mark = line[:1]
+        if (old_left > 0 or new_left > 0) and mark in (" ", "", "-", "+", "\\"):
+            if mark in (" ", ""):  # context (an empty line is context whose space was stripped)
+                old_left, new_left = old_left - 1, new_left - 1
+            elif mark == "-":
+                old_left -= 1
+            elif mark == "+":
+                new_left -= 1
+            # "\ No newline at end of file" counts on neither side
+            if path and mark == sign:
+                out.setdefault(path, []).append(line[1:])
+            continue
+        old_left = new_left = 0  # any other line ends a hunk its counts overstated
+        if m := _HUNK_RE.match(line):
+            old_left = 1 if m.group(1) is None else int(m.group(1))
+            new_left = 1 if m.group(2) is None else int(m.group(2))
+            continue
         if line.startswith(("+++ ", "--- ")):
             if line.startswith(header):
                 name = line[4:].split("\t", 1)[0].strip()

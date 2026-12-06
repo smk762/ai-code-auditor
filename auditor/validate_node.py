@@ -183,6 +183,24 @@ def _lock_key_in_node_modules(key: str) -> bool:
     return True
 
 
+def _registry_alias(spec: str) -> bool:
+    """*spec* is an ``npm:`` alias of a registry package: ``npm:name[@range]`` or ``npm:@scope/name[@range]``.
+
+    npm resolves the alias's inner spec, so ``npm:x@github:u/r``, ``npm:x@https://...`` or ``npm:x@file:..``
+    would fetch from git, any host or a host path: the target's name and range may hold no ``:`` or ``/``
+    beyond the scope's one slash."""
+    if not spec.startswith("npm:"):
+        return False
+    inner = spec[4:]
+    scope = ""
+    if inner.startswith("@"):
+        scope, slash, inner = inner[1:].partition("/")
+        if not scope or not slash:
+            return False
+    name, _, version = inner.partition("@")
+    return bool(name) and not any(c in part for c in ":/" for part in (scope, name, version))
+
+
 def install_refusal(pkg_bytes: bytes, lock_bytes: bytes) -> str:
     """Why the audited repo's manifests must not reach ``npm ci``, or "" when they may.
 
@@ -201,7 +219,7 @@ def install_refusal(pkg_bytes: bytes, lock_bytes: bytes) -> str:
         deps = pkg.get(field_)
         for name, spec in (deps.items() if isinstance(deps, dict) else []):
             spec = str(spec).strip()
-            if not spec.startswith("npm:") and (":" in spec or "/" in spec):  # url, path, git, user/repo
+            if (":" in spec or "/" in spec) and not _registry_alias(spec):  # url, path, git, user/repo
                 return f"{field_} {name!r} is not a registry version ({spec[:80]!r})"
     packages = lock.get("packages") if isinstance(lock.get("packages"), dict) else {}
     for name in packages:  # "" is the project; anything else outside node_modules is a local dir
@@ -215,7 +233,7 @@ def install_refusal(pkg_bytes: bytes, lock_bytes: bytes) -> str:
         if resolved is not None and _origin(str(resolved)) not in allowed:
             return f"lockfile package {name[:80]!r} resolves outside the allowed registries ({str(resolved)[:80]!r})"
         version = str(meta.get("version") or "")
-        if ":" in version and not version.startswith("npm:"):
+        if ":" in version and not _registry_alias(version):
             return f"lockfile package {name[:80]!r} is not a registry version ({version[:80]!r})"
     return ""
 
@@ -506,13 +524,13 @@ def validate_node_projects(
         if not checks:
             out.unvalidated.append(f"{label}: package.json declares no typecheck, lint, *:check or test script")
             continue
+        net = netns.plan_for(root)
+        if net.skip:  # nothing of the patch's may run with a way out (#274), and npm ci isn't worth a fetch
+            out.unvalidated.append(f"{label}: {net.skip}")
+            continue
         modules, err = ensure_node_modules(root, cache_dir)
         if modules is None:
             out.unvalidated.append(f"{label}: npm ci failed, so its checks didn't run: {err[:300]}")
-            continue
-        net = netns.plan_for(root)
-        if net.skip:  # nothing of the patch's may run with a way out (#274)
-            out.unvalidated.append(f"{label}: {net.skip}")
             continue
         if net.note:
             out.notes.append(f"{label}: {net.note}")
