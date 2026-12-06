@@ -257,3 +257,21 @@ def test_scope_metric_splits_by_agent_and_unattributed_prs_are_unknown() -> None
     assert (out[f"a/ssrf/{CC}"]["prs"], out[f"a/ssrf/{CC}"]["reverted"]) == (1, 0)
     assert out["a/ssrf/unknown"]["prs"] == 1
     assert set(out) == {f"a/ssrf/{CUR}", f"a/ssrf/{CC}", "a/ssrf/unknown"}
+
+
+@pytest.mark.parametrize("title,hit", [
+    ("Fixture teardown deletes every row in lens.asset", True),
+    ("Clone voices can be deleted without authentication", True),
+    ("Cleanup watcher deletion runs with no retention", True),
+    ("Example docs are wiped before their replacements exist", True),
+    ("Token-less renewal erases the stored admin token", True),
+    ("Migration purges old rows", True),
+    ("DROP TABLE runs on every start", True),
+    ("Truncate the log table on reset", True),
+    ("Repo-prefixed path is silently dropped", False),  # a silent failure, not a deletion
+    ("Truncated rerun output turns real failures into flaky", False),
+    ("Off-by-one in the page count", False),
+])
+def test_the_suite_deletion_pattern_catches_every_form_of_delete(title: str, hit: bool) -> None:
+    cfg = au.load_config(Path(__file__).resolve().parents[1] / "config" / "autonomy.yaml")
+    assert bool(au.irreversible_reason(cfg, "", [], title)) is hit, title
