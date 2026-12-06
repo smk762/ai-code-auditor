@@ -58,3 +58,25 @@ def test_all_repos_disabled_is_rejected(tmp_path):
     cfg.write_text("repos:\n  - name: a\n    path: /x\n    enabled: false\n")
     with pytest.raises(ValueError, match="enabled"):
         load_ecosystem_config(cfg)
+
+
+@pytest.mark.parametrize("block, override", [
+    ("    model: m\n", ""),                                            # no endpoint key
+    ("    model: m\n    endpoint: null\n", ""),                       # was the string "None"
+    ("    model: m\n", "http://localhost:11434/api/generate"),        # a stale Ollama override
+    ("    model: m\n    endpoint: http://localhost:11434/api/generate\n", ""),
+])
+def test_a_hosted_provider_never_gets_an_ollama_route_as_its_endpoint(tmp_path, monkeypatch, block, override):
+    # pack-ai-code-auditor-5963d8b97e: the fallback was the Ollama URL whatever the provider, so the guard
+    # against a stale Ollama override could return the very URL it rejected.
+    cfg = tmp_path / "generator.yaml"
+    cfg.write_text("provider: anthropic\nproviders:\n  anthropic:\n" + block)
+    if override:
+        monkeypatch.setenv("AI_AUDIT_LLM_ENDPOINT", override)
+    assert load_model_provider_config(cfg).endpoint == ""
+
+
+def test_ollama_keeps_its_default_route(tmp_path):
+    cfg = tmp_path / "generator.yaml"
+    cfg.write_text("provider: ollama\nproviders:\n  ollama:\n    model: m\n")
+    assert load_model_provider_config(cfg).endpoint == "http://localhost:11434/api/generate"
