@@ -1,10 +1,10 @@
-"""Keep the wiki fresh: rebuild only stale pages, at most weekly per repo, then export + publish.
+"""Keep the wiki fresh: rebuild only stale pages, at a set interval per repo, then export + publish.
 
 A page is stale when the text at a line range it cites changed, or the cited file
 disappeared (``cited_ranges`` in the repo's INDEX; older entries fall back to whole-file
 hashes in ``cited_files``). Those are rebuilt only when the mirror moved past the SHA the repo
-was built from, and at most once every ``AI_AUDIT_WIKI_MIN_INTERVAL_DAYS`` days (default 7)
-unless forced. Pages whose last build failed, or that don't exist yet, are retried on the next
+was built from, and at most once every ``AI_AUDIT_WIKI_MIN_INTERVAL_DAYS`` days (default 7), or
+``AI_AUDIT_WIKI_INTERNAL_MIN_INTERVAL_DAYS`` for internal pages that never reach the public site, unless forced. Pages whose last build failed, or that don't exist yet, are retried on the next
 run regardless: they aren't waiting on new code. That retry also rebuilds the repo's other
 stale pages, because the build stamps the repo with the mirror's HEAD. Both variants are kept:
 the internal wiki and, for public argus repos, the public one.
@@ -35,8 +35,16 @@ from wiki.sources import content_hash, read_text
 logger = logging.getLogger(__name__)
 
 
-def min_interval() -> timedelta:
-    return timedelta(days=float(os.getenv("AI_AUDIT_WIKI_MIN_INTERVAL_DAYS", "7")))
+def min_interval(*, private: bool = False) -> timedelta:
+    """How long a built variant waits before it is rebuilt for new code.
+
+    ``private`` is an internal build whose pages never reach the public site (the repo has its
+    own public variant, or isn't published). Agents seldom read those, so they can wait longer:
+    ``AI_AUDIT_WIKI_INTERNAL_MIN_INTERVAL_DAYS``, defaulting to the shared interval."""
+    days = os.getenv("AI_AUDIT_WIKI_MIN_INTERVAL_DAYS", "7")
+    if private:
+        days = os.getenv("AI_AUDIT_WIKI_INTERNAL_MIN_INTERVAL_DAYS") or days
+    return timedelta(days=float(days))
 
 
 def _wiki(out: Path) -> Path:
@@ -197,7 +205,7 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
     out, now = Path(output_dir), _aware(now or datetime.now(timezone.utc))
     repos = [r for r in load_ecosystem_config().repos if r.enabled and (not repo_names or r.name in repo_names)]
     result = Plan()
-    refused = _refused_by_last_export(out)
+    refused, live = _refused_by_last_export(out), _live_repos(out)
     for repo in repos:
         try:
             if not source_files(repo):
@@ -227,8 +235,10 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
                     built = _aware(datetime.fromisoformat(idx.get("built_at") or ""))
                 except (TypeError, ValueError):
                     built = None
-                if built and now - built < min_interval():
-                    result.skipped[key] = f"built {(now - built).days}d ago (weekly at most)"
+                # internal pages reach the site when the repo is published without a public variant
+                private = variant == "internal" and (repo.name not in live or _index(out, repo.name, True) is not None)
+                if built and now - built < (wait := min_interval(private=private)):
+                    result.skipped[key] = f"built {(now - built).days}d ago (every {wait.days}d at most)"
                     continue
             pages, why = (set(pages_mod.PAGES), {p: "forced" for p in pages_mod.PAGES}) if force else stale_pages(
                 repo, idx, _wiki(out) / ("_public" if variant == "public" else "") / repo.name)
