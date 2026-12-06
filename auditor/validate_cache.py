@@ -44,6 +44,15 @@ def _env_float(name: str, default: float) -> float:
 ENV_GONE = "the cached test env was evicted while this run was using it, so its tests did not run; validate again"
 
 
+def is_cache_modules(path: Path) -> bool:
+    """Whether *path* is the ``node_modules`` of a finished ``validate_node.ensure_node_modules`` cache entry (its
+    ``.ready`` marker written, its lock file beside it): the only ``node_modules`` link a confined run
+    may read through (``netns.fs_paths``)."""
+    entry = path.parent
+    return (path.name == "node_modules" and path.is_dir() and (entry / ".ready").is_file()
+            and (entry.parent / f".{entry.name}.lock").is_file())
+
+
 def touch(entry: Path) -> bool:
     """Record a use of *entry* (its ``.ready`` mtime is the last-used time). False when *entry* is a cache
     entry that eviction has taken: its ``.ready`` is gone but its lock file, never deleted, is there. A run

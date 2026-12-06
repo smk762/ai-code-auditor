@@ -124,8 +124,9 @@ def test_writable_is_the_tree_the_runs_tmp_and_home_and_dev(tmp_path):
 
 
 def test_linked_node_modules_are_readable_not_writable(tmp_path):
-    cache = tmp_path / "cache/node_modules"
-    cache.mkdir(parents=True)
+    from tests.test_netns import cache_entry
+
+    cache = cache_entry(tmp_path / "cache")
     (tmp_path / "tree").mkdir()
     (tmp_path / "tree/node_modules").symlink_to(cache)
     ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])

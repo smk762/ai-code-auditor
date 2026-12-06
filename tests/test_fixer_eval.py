@@ -285,3 +285,28 @@ def test_the_fixer_reaches_only_the_proxy_and_the_judge_nothing(setup, monkeypat
     monkeypatch.setattr(fr.time, "sleep", lambda s: None)
     fr.up(argparse.Namespace(model="m", total_usd=1, run_usd=1, ledger=tmp), "m")
     assert ["docker", "network", "create", "--internal", fr.NET] in up
+
+
+@pytest.mark.parametrize("rel", ["../outside/x.py", "ABS/x.py", "link/x.py"])
+def test_put_refuses_a_path_outside_the_tree_before_creating_anything(tmp_path, rel):
+    mirror, tree = tmp_path / "mirror", tmp_path / "tree"
+    mirror.mkdir()
+    _git(mirror, "init", "-q")
+    sha = _commit(mirror, {"calc.py": BUGGY})
+    tree.mkdir()
+    (tmp_path / "linked").mkdir()
+    (tree / "link").symlink_to(tmp_path / "linked", target_is_directory=True)
+    rel = rel.replace("ABS", str(tmp_path / "abs"))
+    with pytest.raises(ValueError):
+        fe.put(mirror, sha, rel, tree)
+    assert not (tmp_path / "outside").exists() and not (tmp_path / "abs").exists()
+    assert list((tmp_path / "linked").iterdir()) == []
+
+
+def test_put_writes_a_path_inside_the_tree(tmp_path):
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q")
+    sha = _commit(mirror, {"pkg/calc.py": FIXED})
+    fe.put(mirror, sha, "pkg/calc.py", tmp_path / "tree")
+    assert (tmp_path / "tree/pkg/calc.py").read_text() == FIXED

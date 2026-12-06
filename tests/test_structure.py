@@ -242,3 +242,23 @@ def test_a_package_that_re_exports_is_run_too() -> None:
            "app/user.py": "def u():\n    from app.one import x\n    return x\n"}
     [c] = structure.scan_sources(src)["cycles"]
     assert "app/one/__init__.py" in c["members"] and "app/core.py" not in c["members"]
+
+
+def test_scan_tree_never_opens_a_fifo(tmp_path: Path) -> None:
+    """Opening a FIFO with no writer blocks: the scan must skip it, not hang on it."""
+    import os
+    import threading
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/ok.py").write_text("x = 1\n")
+    os.mkfifo(tmp_path / "pkg/pipe.py")
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(structure.scan_tree(tmp_path)), daemon=True)
+    t.start()
+    t.join(10)
+    if t.is_alive():  # unblock the reader so the thread ends, then fail
+        with open(tmp_path / "pkg/pipe.py", "w"):
+            pass
+        t.join(5)
+        pytest.fail("scan_tree blocked opening a FIFO")
+    assert "pkg/pipe.py" in out["unparsed"] and not out["complete"]
