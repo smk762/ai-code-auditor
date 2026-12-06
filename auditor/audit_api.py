@@ -2494,13 +2494,22 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
                 "base_sha": str(response.get("base_sha") or "")[:12],
                 "evidence": res.get("evidence", {}).get("kind") if isinstance(res.get("evidence"), dict) else "",
                 "waiver": bool(request.evidence_waiver) or None,
-                # a failure's own lines say more than "did not pass"; a runner error with none, its errors
-                "reason": reason if outcome != "failed" else
-                ("" if response.get("failure_summary") else "; ".join(map(str, (response.get("errors") or [])[:2]))),
+                # a failure's first error line says more than "did not pass"; with none, the runner's errors (#382)
+                "reason": reason if outcome != "failed" else _failed_attempt_reason(response),
                 "failures": list(response.get("failure_summary") or []) if outcome == "failed" else [],
             })
         except Exception as exc:  # noqa: BLE001 — history is best-effort; the validation result stands
             logger.warning("could not record a validate_patch attempt on pack %s: %s", pid, exc)
+
+
+def _failed_attempt_reason(response: dict) -> str:
+    """The first line of a failed run's summary that isn't a test id (those are kept as ``failures``),
+    else its runner errors when the summary is empty."""
+    summary = [str(s) for s in response.get("failure_summary") or []]
+    first_error = next((s for s in summary if not s.startswith(("FAILED ", "ERROR "))), "")
+    if first_error or summary:
+        return first_error
+    return "; ".join(map(str, (response.get("errors") or [])[:2]))
 
 
 # Packs a revalidation may touch: resolved on a waiver, or left unverified. Evidence it may record.
@@ -2703,7 +2712,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 scans.append(scan_tree_isolated(tree, timeout_s=timeout_s))
             return scans[0], scans[1]
 
-        summary = extract_failure_summary(val_result.raw_output, val_result.tool)
+        summary = extract_failure_summary(val_result.raw_output, val_result.tool, val_result.errors)
         skipped = bool(val_result.skipped_reason)
         passed = val_result.passed and not skipped
         wire.check(request.patch)  # a host secret in the patch itself

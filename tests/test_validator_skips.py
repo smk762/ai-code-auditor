@@ -57,6 +57,31 @@ def test_a_root_project_still_runs_its_checks_on_a_docs_patch(tmp_path, monkeypa
     assert ran == [tmp_path] and r.tool == "pytest"
 
 
+# argus-cull's shape (#399): no project marker, Python found only by its .py files, no pytest, and old lint
+# findings under scripts/ that no docs/config patch touches
+CULL_REPO = {"scripts/rec.py": "import os  # noqa: E402\n", "Dockerfile": "FROM python:3.12\n",
+             "README.md": "# cull\n", ".github/workflows/ci.yml": "on: push\njobs: {}\n"}
+OLD_FINDINGS = ValidationResult(False, "lint_only", 18, ["scripts/rec.py:1:13: RUF100 Unused `noqa` directive"],
+                                "scripts/rec.py:1:13: RUF100 Unused `noqa` directive\nFound 1 error.")
+
+
+@pytest.mark.parametrize("changed", [["Dockerfile", "README.md"], [".github/workflows/ci.yml", ".github/dependabot.yml"]])
+def test_a_docs_or_config_patch_is_not_failed_by_a_whole_repo_lint(tmp_path, monkeypatch, changed):
+    _write(tmp_path, CULL_REPO)
+    monkeypatch.setattr(validator, "_find_python_runner", lambda path: None)
+    monkeypatch.setattr(validator, "_run_lint_only_python", lambda path, timeout: OLD_FINDINGS)
+    r = validator.validate_patch_tree(_Repo(), tmp_path, changed)
+    assert (r.passed, r.tool, r.skipped_reason) == (True, validator.NOTHING_TO_RUN, ""), r
+    assert evidence.classify_changes(changed)["non_code"] == changed  # the evidence bar's docs/config rule takes it
+
+
+def test_a_code_patch_still_gets_the_whole_repo_lint(tmp_path, monkeypatch):
+    _write(tmp_path, {**CULL_REPO, "deploy.sh": "echo hi\n"})
+    monkeypatch.setattr(validator, "_find_python_runner", lambda path: None)
+    monkeypatch.setattr(validator, "_run_lint_only_python", lambda path, timeout: OLD_FINDINGS)
+    assert validator.validate_patch_tree(_Repo(), tmp_path, ["deploy.sh", "README.md"]) is OLD_FINDINGS
+
+
 # ── the endpoint ─────────────────────────────────────────────────────────────
 
 def _git(repo: Path, *args: str) -> None:
