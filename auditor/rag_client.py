@@ -51,7 +51,9 @@ def profile_block(url: str | None = None) -> str:
     """Why a send or delete must not happen in the active audit profile, or "" (also "" without a profile).
 
     A profile sends only to its own collection at its own ingest URL (``profile.yaml`` ``rag``), never the suite's
-    (``auditor/profile.py``); activation set both variables, and an explicit *url* must be that one."""
+    (``auditor/profile.py``); activation set both variables, and each is checked against the profile's own value
+    (``AI_AUDIT_RAG_INGEST_URL`` against the profile's ``ingest_url_env``), so a suite value set since is refused.
+    An explicit *url* must be that one."""
     from auditor.profile import active
 
     p = active()
@@ -59,9 +61,12 @@ def profile_block(url: str | None = None) -> str:
         return ""
     if not p.rag_enabled:
         return f"audit profile {p.name!r} has no RAG target of its own (profile.yaml rag): nothing is sent"
-    own = (os.getenv("AI_AUDIT_RAG_INGEST_URL") or "").strip()
-    if not own:
+    want = (os.getenv(p.rag_ingest_url_env) or "").strip() if p.rag_ingest_url_env else ""
+    if not want:
         return f"audit profile {p.name!r}: {p.rag_ingest_url_env} (its RAG ingest URL) is unset"
+    own = (os.getenv("AI_AUDIT_RAG_INGEST_URL") or "").strip()
+    if own.rstrip("/") != want.rstrip("/"):
+        return f"audit profile {p.name!r}: the RAG ingest URL is not the profile's own ({p.rag_ingest_url_env})"
     if os.getenv("AI_AUDIT_RAG_COLLECTION") != p.rag_collection:
         return f"audit profile {p.name!r}: the RAG collection is not the profile's own"
     if url and url.rstrip("/") not in {own.rstrip("/"), delete_url().rstrip("/")}:

@@ -384,7 +384,8 @@ def pack_file_path(output_dir: str | Path, pack_id: str) -> Path:
     """
     safe = re.sub(r"[^a-zA-Z0-9._-]+", "-", pack_id).strip("-")[:120]
     if safe != pack_id or not safe:
-        digest = hashlib.sha1(pack_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        # an id, not a signature; sha256 would change every existing id
+        digest = hashlib.sha1(pack_id.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:16]  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
         safe = f"{safe[:103]}~{digest}" if safe else f"pack~{digest}"
     return packs_dir(output_dir) / f"{safe}.yaml"
 
@@ -400,8 +401,9 @@ def stable_pack_id(
 ) -> str:
     if finding_id and re.fullmatch(r"[a-zA-Z0-9._-]{4,120}", finding_id):
         return finding_id if finding_id.startswith("pack-") else f"pack-{finding_id}"
-    digest = hashlib.sha1(
-        f"{repo}|{file_path}|{title}|{source}|{run_id}".encode()
+    # an id, not a signature: sha256 would change every existing pack id
+    digest = hashlib.sha1(  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+        f"{repo}|{file_path}|{title}|{source}|{run_id}".encode(), usedforsecurity=False
     ).hexdigest()[:10]
     repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
     return f"pack-{repo_slug}-{digest}"
@@ -1666,7 +1668,8 @@ def architecture_issue(rule_name: str, violating_path: str) -> str:
 
 def architecture_pack_id(repo: str, rule_name: str, violating_path: str) -> str:
     """The stable pack id for an architecture issue, the same on every run that reports it."""
-    digest = hashlib.sha1(architecture_issue(rule_name, violating_path).encode()).hexdigest()[:10]
+    # an id, not a signature; sha256 would change every existing id
+    digest = hashlib.sha1(architecture_issue(rule_name, violating_path).encode(), usedforsecurity=False).hexdigest()[:10]  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
     repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
     return f"pack-{repo_slug}-arch-{digest}"
 

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+from auditor import http_open
 from auditor.config import _bool_env
 from auditor.github_auth import github_token  # noqa: F401 — callers import it from here too
 from auditor.merge_state import (  # noqa: F401 — callers import the state helpers from here too
@@ -132,7 +133,7 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
         url = f"https://api.github.com/repos/{slug}/git/ref/heads/{cand}"
         req = urllib.request.Request(url, headers=_github_headers(token), method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with http_open.urlopen(req, timeout=timeout_s) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")[:200]

@@ -48,6 +48,7 @@ import requests
 import yaml
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import DBAPIError
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +225,14 @@ def extension_available(conn: Connection, ext: str) -> bool:
 def _timescale_loadable(conn: Connection) -> bool:
     if not extension_available(conn, "timescaledb"):
         return False
-    preload = str(conn.execute(text("SHOW shared_preload_libraries")).scalar() or "")
+    # a role without pg_read_all_settings may not read this setting: a savepoint keeps the refusal from
+    # aborting the caller's transaction, and an unreadable setting means "not loadable", not an error
+    try:
+        with conn.begin_nested():
+            preload = str(conn.execute(text("SHOW shared_preload_libraries")).scalar() or "")
+    except DBAPIError as exc:
+        logger.info("finding embeddings: cannot read shared_preload_libraries, skipping timescaledb: %s", exc)
+        return False
     return "timescaledb" in preload
 
 

@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from auditor import http_open
 from auditor.pr_model import (
     WAITING,
     PrIntel,
@@ -454,7 +455,7 @@ def _rest(token: str, method: str, path: str, body: dict[str, Any] | None = None
         },
         method=method,
     )
-    with urllib.request.urlopen(req, timeout=timeout_s):
+    with http_open.urlopen(req, timeout=timeout_s):
         pass
 
 

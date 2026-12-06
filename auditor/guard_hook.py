@@ -149,7 +149,9 @@ def changed_lines(root: Path, rel: str) -> set[int] | None:
             return None
         if git("ls-files", "--error-unmatch", "--", rel).returncode != 0:
             return None  # untracked: all of it is the agent's
-        d = git("diff", "-U0", "--no-color", "--no-ext-diff", "HEAD", "--", rel)
+        # --text and --no-textconv: the repo's .gitattributes (``*.py -diff``, a textconv driver) must not turn
+        # an edit into "Binary files differ" with no hunks, or remap its lines.
+        d = git("diff", "-U0", "--no-color", "--no-ext-diff", "--text", "--no-textconv", "HEAD", "--", rel)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if d.returncode != 0:
@@ -158,6 +160,8 @@ def changed_lines(root: Path, rel: str) -> set[int] | None:
     for m in _HUNK.finditer(d.stdout):
         start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
         out.update(range(start, start + n))
+    if not out and d.stdout.strip():
+        return None  # a diff with no hunks we can read: every line, never none
     return out
 
 

@@ -16,11 +16,13 @@ Models come from ``AI_AUDIT_OUTSIDE_MODELS`` (comma-separated ``<provider>/<mode
 provider's OpenAI-compatible endpoint, are recorded in the spend ledger (at $0 for a provider in
 ``AI_AUDIT_FREE_TIER_PROVIDERS``) and are paced by ``AI_AUDIT_OUTSIDE_PACE_S`` (default 7s, inside
 Gemini's free-tier requests-per-minute). Replies are cached by request hash, so a rerun sends only
-what changed.
+what changed. Parallel processes share a cache file: each write merges what is on disk under a lock,
+and an unreadable cache reads as empty (with a warning) rather than stopping every run.
 """
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import logging
@@ -32,6 +34,7 @@ from typing import Any
 
 import requests
 
+from auditor.fsutil import atomic_write_text
 from auditor.providers import BY_ID, api_key, free_tier, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import cost_usd, get_ledger
@@ -133,12 +136,36 @@ class OutsideClient:
         self.pace_s = float(os.getenv("AI_AUDIT_OUTSIDE_PACE_S", "7") if pace_s is None else pace_s)
         self._post = post or requests.post
         self._cache_path = Path(cache_dir) / f"outside-{self.provider}-{self.name}.json"
-        self._cache: dict[str, str] = (json.loads(self._cache_path.read_text(encoding="utf-8"))
-                                       if self._cache_path.is_file() else {})
+        self._cache: dict[str, str] = self._read_cache()
         self._last = 0.0
         self.sent = self.cached = 0
         # The latest call: tokens, cost, latency, attempts (1 + retries), cached.
         self.last: dict[str, Any] = {}
+
+    def _read_cache(self) -> dict[str, str]:
+        """The cache on disk; empty when missing, and empty with a warning when unreadable."""
+        if not self._cache_path.is_file():
+            return {}
+        try:
+            data = json.loads(self._cache_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            logger.warning("outside model cache %s unreadable, starting empty: %s", self._cache_path, exc)
+            return {}
+        if not isinstance(data, dict):
+            logger.warning("outside model cache %s is not a JSON object, starting empty", self._cache_path)
+            return {}
+        return data
+
+    def _save(self, k: str, text: str) -> None:
+        """Add one reply to the cache file, keeping what other processes wrote since this one read it."""
+        self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._cache_path.with_name(f".{self._cache_path.name}.lock"), "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                self._cache = {**self._read_cache(), **self._cache, k: text}
+                atomic_write_text(self._cache_path, json.dumps(self._cache, indent=1))
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
     @staticmethod
     def key(system: str, user: str, model: str) -> str:
@@ -176,7 +203,7 @@ class OutsideClient:
 
         # held at its worst case (the whole max_tokens) until the real cost is recorded, so a parallel
         # process can't spend the same money while this call runs (#411)
-        worst = cost_usd(self.name, int(len(system + user) / 3.5), max_tokens)
+        worst = cost_usd(self.model, int(len(system + user) / 3.5), max_tokens)
         with (get_ledger().hold(self.lane, worst, model=self.model) if paid else contextlib.nullcontext()):
             t0 = time.monotonic()
             try:
@@ -186,9 +213,10 @@ class OutsideClient:
                 self.last = {"cached": False, "latency_s": round(self._last - t0, 2), "attempts": attempts,
                              "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
             tin, tout = billed_tokens(data.get("usage") or {})
-            self.last.update(input_tokens=tin, output_tokens=tout, cost=cost_usd(self.name, tin, tout))
+            self.last.update(input_tokens=tin, output_tokens=tout, cost=cost_usd(self.model, tin, tout))
             try:
-                get_ledger().record(self.lane, self.name, tin, tout, note=note)
+                # the full id, as check and hold get it: the bare name can lose the provider (and its free tier)
+                get_ledger().record(self.lane, self.model, tin, tout, note=note)
             except Exception:
                 logger.exception("spend ledger record failed")
         choices = data.get("choices") or [{}]
@@ -196,9 +224,5 @@ class OutsideClient:
         self.sent += 1
         if not text.strip():
             return text  # no answer is not cached: the next run asks again
-        self._cache[k] = text
-        self._cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._cache_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._cache, indent=1), encoding="utf-8")
-        tmp.replace(self._cache_path)
+        self._save(k, text)
         return text

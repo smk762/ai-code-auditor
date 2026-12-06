@@ -45,6 +45,29 @@ def test_item_outcomes_take_the_worst_severity_and_count_false_positives() -> No
     assert {r["arm"]: r["false_positives"] for r in fps} == {"v2": 0, "v3": 1}
 
 
+def test_item_outcomes_normalise_a_missed_issues_severity_as_a_findings() -> None:
+    """A missed issue graded ``NONE`` or outside the scale used to keep that grade, so it weighed nothing (or
+    an unknown amount) while a found issue graded the same counted as LOW."""
+    judgements = {"u1": {"judgement": {
+        "findings": [{"id": "F1", "verdict": "real", "issue_key": "a", "true_severity": "NONE"}],
+        "missed_issues": [{"issue_key": "b", "title": "t", "severity": "NONE"},
+                          {"issue_key": "c", "title": "t", "severity": "SEVERE"}]}}}
+    issues, _ = pg.item_outcomes(judgements, {"u1": {"F1": "v2"}}, ["v2", "v3"])
+    assert issues == [_issue("u1", "a", "LOW", "v2"), _issue("u1", "b", "LOW"), _issue("u1", "c", "LOW")]
+
+
+def test_item_outcomes_skip_an_entry_without_an_issue_key() -> None:
+    """One finding or missed issue with no ``issue_key`` used to raise KeyError and lose every unit's outcomes."""
+    judgements = {"u1": {"judgement": {
+        "findings": [{"id": "F1", "verdict": "real", "true_severity": "HIGH"},
+                     {"id": "F2", "verdict": "real", "issue_key": "sqli", "true_severity": "MEDIUM"}],
+        "missed_issues": [{"title": "no key", "severity": "HIGH"}]}},
+        "u2": {"judgement": {"findings": [], "missed_issues": [{"issue_key": "race", "severity": "HIGH"}]}}}
+    issues, fps = pg.item_outcomes(judgements, {"u1": {"F1": "v2", "F2": "v3"}}, ["v2", "v3"])
+    assert issues == [_issue("u1", "sqli", "MEDIUM", "v3"), _issue("u2", "race", "HIGH")]
+    assert len(fps) == 4
+
+
 def test_a_lost_medium_issue_fails_however_much_is_gained() -> None:
     issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "MEDIUM", "v2"),
               *(_issue(f"g{i}", "won", "CRITICAL", "v3") for i in range(5))]

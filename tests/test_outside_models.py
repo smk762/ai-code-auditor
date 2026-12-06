@@ -261,3 +261,61 @@ def test_a_paid_outside_call_holds_its_worst_case_until_recorded(monkeypatch, tm
     c.complete("S", "U", max_tokens=8000)
     assert seen and seen[0] > 0
     assert get_ledger().reserved("classes") == 0
+
+
+def test_an_unreadable_cache_reads_as_empty(monkeypatch, tmp_path) -> None:
+    """pack fd580aa2b1: a corrupt cache file must not make every client construction raise."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    (tmp_path / "outside-gemini-gemini-2.5-flash.json").write_text('{"half": ', encoding="utf-8")
+    post = FakePost()
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete("S", "U") == "answer" and len(post.calls) == 1
+    again = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert again.complete("S", "U") == "answer" and len(post.calls) == 1  # the rewritten cache is whole
+
+
+def test_two_clients_on_one_cache_keep_each_others_replies(monkeypatch, tmp_path) -> None:
+    """pack fd580aa2b1: the last writer must not drop what another process cached since it read the file."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    post = FakePost()
+    a = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    b = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    a.complete("S", "from a")
+    b.complete("S", "from b")
+    assert len(post.calls) == 2
+    fresh = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert fresh.complete("S", "from a") == "answer" and fresh.complete("S", "from b") == "answer"
+    assert len(post.calls) == 2 and fresh.cached == 2
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_budget_check_hold_and_record_name_the_same_model(monkeypatch, tmp_path) -> None:
+    """pack f9e1e56d3d: the ledger is checked, held and charged for one model id, the full one."""
+    seen: dict[str, list[str]] = {"check": [], "hold": [], "record": []}
+    costs: list[float] = []
+
+    class Ledger:
+        def check(self, lane, model=None):
+            seen["check"].append(model)
+
+        @__import__("contextlib").contextmanager
+        def hold(self, lane, usd, *, model=None):
+            seen["hold"].append(model)
+            yield
+
+        def record(self, lane, model, tin, tout, **kw):
+            seen["record"].append(model)
+            costs.append(cost_usd(model, tin, tout))
+
+    monkeypatch.setattr(om, "get_ledger", Ledger)
+    monkeypatch.setenv("XAI_API_KEY", "k")
+    c = om.OutsideClient("xai/mystery-1", tmp_path, lane="classes", pace_s=0, post=FakePost())
+    c.complete("S", "U")
+    assert seen == {"check": ["xai/mystery-1"], "hold": ["xai/mystery-1"], "record": ["xai/mystery-1"]}
+    # on a free tier, a model whose bare name doesn't say its provider is still charged $0
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "xai")
+    free = om.OutsideClient("xai/mystery-1", tmp_path / "free", lane="classes", pace_s=0, post=FakePost())
+    free.complete("S", "U")
+    assert costs[-1] == 0.0 and free.last["cost"] == 0.0

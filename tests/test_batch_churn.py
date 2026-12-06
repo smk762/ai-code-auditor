@@ -46,6 +46,14 @@ def test_only_a_file_changed_again_within_a_day_counts_as_churning(repo: Path) -
     assert br.churning_files(repo / "missing") == set()  # not a checkout: nothing deferred
 
 
+def test_a_path_starting_with_at_is_a_file_not_a_commit_time(repo: Path) -> None:
+    # An npm scope directory (@types/..., @scope/...) printed by `git log --name-only` once read as a timestamp.
+    (repo / "@scope").mkdir()
+    _commit(repo, {"@scope/pkg.js": "x=1\n"}, 20)
+    _commit(repo, {"@scope/pkg.js": "x=2\n"}, 1)
+    assert br.churning_files(repo) == {(repo / "noisy.py").resolve(), (repo / "@scope" / "pkg.js").resolve()}
+
+
 def test_a_churning_file_waits_then_is_reviewed_after_max_defer_days(
         repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
@@ -96,3 +104,39 @@ def test_deferral_can_be_turned_off_and_a_dry_run_writes_no_state(
     monkeypatch.setenv("AI_AUDIT_BATCH_DEFER_CHURN", "0")
     stats = br.prefetch_reviews(repos, dry_run=True)
     assert stats.deferred_churn == 0 and stats.candidates == 1
+
+
+def test_deferral_state_of_repos_not_scanned_tonight_is_kept(
+        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    # Only repos scanned tonight may drop entries: another repo's (not in this run, disabled, or unreadable) keep their
+    # first-deferral date, or their MAX_DEFER_DAYS clock would restart.
+    monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("AI_AUDIT_LLM_MODEL", "claude-haiku-5-5")
+    f = repo / "once.py"
+    unit = CodeUnit(id="o", repo="r", file_path=str(f), symbol="o", kind="module", language="python",
+                    start_line=1, end_line=1, raw_text=f.read_text())
+
+    def scan(r: RepoConfig) -> list[str]:
+        if r.name == "broken":
+            raise OSError("mirror unreadable")
+        return [str(f)]
+
+    monkeypatch.setattr(br, "resolve_scan_root", lambda r: repo)
+    monkeypatch.setattr(br, "scan_repo", scan)
+    monkeypatch.setattr(br, "extract_code_units", lambda name, p: [unit])
+    monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: "")
+    fake = _FakeBatches("[]")
+    import anthropic
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=fake)))
+    state_path = cache_env.with_name(br.DEFER_STATE)
+    first = time.time() - 86400
+    prior = {"other::/m/a.py": first, "off::/m/b.py": first, "broken::/m/c.py": first,
+             f"r::{(repo / 'gone.py').resolve()}": first}
+    state_path.write_text(json.dumps(prior))
+    repos = [RepoConfig(name="r", path=str(repo)), RepoConfig(name="off", path=str(repo), enabled=False),
+             RepoConfig(name="broken", path=str(repo))]
+
+    br.prefetch_reviews(repos, poll_s=0)
+    # r was scanned: its entry for a file no longer deferred (here, gone) drops out.
+    assert json.loads(state_path.read_text()) == {k: v for k, v in prior.items() if not k.startswith("r::")}

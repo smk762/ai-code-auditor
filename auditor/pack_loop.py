@@ -64,7 +64,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_feedback, untrusted, work
+from auditor import http_open, pack_feedback, untrusted, work
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
@@ -419,7 +419,7 @@ class Api:
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method,
                                      headers={"Content-Type": "application/json", "X-API-Token": self.token})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+        with http_open.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
     def handoff(self, repo: str, pack_id: str) -> dict[str, Any]:
