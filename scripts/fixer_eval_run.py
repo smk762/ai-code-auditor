@@ -104,7 +104,10 @@ def up(args: argparse.Namespace, models: str) -> None:
                for x in ("-e", k)]
     subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", *budgets, "-e",
                     f"FIXER_MODEL={models}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
-                    f"FIXER_RUN_USD={args.run_usd}", "-e", "AI_AUDIT_SPEND_DB=/ledger/llm_spend.db", "-v",
+                    f"FIXER_RUN_USD={args.run_usd}", "-e", "AI_AUDIT_SPEND_DB=/ledger/llm_spend.db",
+                    # every interface of the container: no port is published to the host, and the fixers on
+                    # the internal network reach it there (the module's own default is loopback)
+                    "-e", "FIXER_PROXY_BIND=0.0.0.0", "-v",
                     f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", "-w", "/src", "--entrypoint", "python", IMAGE,
                     "-m", "auditor.fixer_proxy"], check=True)
     subprocess.run(["docker", "network", "connect", NET, PROXY], check=True)
