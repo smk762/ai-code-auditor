@@ -20,6 +20,7 @@ what changed.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -153,7 +154,8 @@ class OutsideClient:
         key = api_key(self.provider)
         if not key:
             raise RuntimeError(f"{BY_ID[self.provider].key_env} is not set")
-        if not free_tier(self.provider):
+        paid = not free_tier(self.provider)
+        if paid:
             get_ledger().check(self.lane, self.model)
         wait = self.pace_s - (time.monotonic() - self._last)
         if self._last and wait > 0:
@@ -172,19 +174,23 @@ class OutsideClient:
             resp.raise_for_status()
             return resp.json()
 
-        t0 = time.monotonic()
-        try:
-            data = with_retries(call, retries=4, base_delay_s=15.0, retry_if=_transient)
-        finally:
-            self._last = time.monotonic()
-            self.last = {"cached": False, "latency_s": round(self._last - t0, 2), "attempts": attempts,
-                         "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
-        tin, tout = billed_tokens(data.get("usage") or {})
-        self.last.update(input_tokens=tin, output_tokens=tout, cost=cost_usd(self.name, tin, tout))
-        try:
-            get_ledger().record(self.lane, self.name, tin, tout, note=note)
-        except Exception:
-            logger.exception("spend ledger record failed")
+        # held at its worst case (the whole max_tokens) until the real cost is recorded, so a parallel
+        # process can't spend the same money while this call runs (#411)
+        worst = cost_usd(self.name, int(len(system + user) / 3.5), max_tokens)
+        with (get_ledger().hold(self.lane, worst, model=self.model) if paid else contextlib.nullcontext()):
+            t0 = time.monotonic()
+            try:
+                data = with_retries(call, retries=4, base_delay_s=15.0, retry_if=_transient)
+            finally:
+                self._last = time.monotonic()
+                self.last = {"cached": False, "latency_s": round(self._last - t0, 2), "attempts": attempts,
+                             "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
+            tin, tout = billed_tokens(data.get("usage") or {})
+            self.last.update(input_tokens=tin, output_tokens=tout, cost=cost_usd(self.name, tin, tout))
+            try:
+                get_ledger().record(self.lane, self.name, tin, tout, note=note)
+            except Exception:
+                logger.exception("spend ledger record failed")
         choices = data.get("choices") or [{}]
         text = str((choices[0].get("message") or {}).get("content") or "")
         self.sent += 1

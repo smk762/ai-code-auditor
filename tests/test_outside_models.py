@@ -245,3 +245,19 @@ def test_a_scheduled_price_change_applies_from_its_date() -> None:
 
     assert model_rates("gemini/gemini-3.8-flash", date(2026, 12, 31)) == (0.75, 3.75)
     assert model_rates("gemini-3.8-flash", date(2027, 1, 1)) == (1.50, 7.50)
+
+
+def test_a_paid_outside_call_holds_its_worst_case_until_recorded(monkeypatch, tmp_path) -> None:
+    """#411: while the call runs, its max_tokens worst case is reserved, so another process can't spend it."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    seen: list[float] = []
+
+    class Watching(FakePost):
+        def __call__(self, *a, **k):
+            seen.append(get_ledger().reserved("classes", provider="gemini"))
+            return super().__call__(*a, **k)
+
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=Watching())
+    c.complete("S", "U", max_tokens=8000)
+    assert seen and seen[0] > 0
+    assert get_ledger().reserved("classes") == 0

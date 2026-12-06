@@ -231,7 +231,21 @@ class Runner:
             return False
         r.unpaid = None
         self._store(r)
+        self._release([r.custom_id])
         return True
+
+    def _release(self, custom_ids: list[str]) -> None:
+        try:
+            get_ledger().release(custom_ids)
+        except Exception:  # noqa: BLE001 — an unreleased reservation lapses on its own; never lose a reply over it
+            logger.exception("could not release %d reservation(s) in the %s lane", len(custom_ids), self.lane)
+
+    def _release_unsent(self, todo: list[Request]) -> None:
+        """Release what *todo* reserved but will not be charged for: never sent, or answered with an error.
+        Requests still in an unfinished batch, and replies whose charge failed, stay reserved: they are owed."""
+        pending = self.in_flight()
+        self._release([r.custom_id for r in todo if r.custom_id not in pending
+                       and ((st := self._stored(r.custom_id)) is None or st.error is not None)])
 
     def _record(self, custom_id: str, msg: Any, note: str, *, batch: bool) -> Result:
         # the response is paid for: store it before anything that can fail, so a rerun reuses it,
@@ -311,6 +325,7 @@ class Runner:
                 logger.warning("batch %s can no longer be fetched (%s); dropping it from %s",
                                batch_id, exc, self.state_path.name)
                 self._update_state(lambda batches, batch_id=batch_id: batches.pop(batch_id, None))
+                self._release(list(info.get("notes") or {}))
                 continue
             if harvested:
                 done += 1
@@ -339,16 +354,23 @@ class Runner:
         if not todo:
             stats.failed = sum(1 for r in results.values() if not r.ok)
             return results, stats
-        left = get_ledger().remaining(self.lane)
-        if stats.est_usd > left:
+        # reserved, not just checked: a batch is charged only when harvested, and until then another
+        # process would see this money as still free (#411)
+        mult = 1 if self.mode == "batch" else 2
+        try:
+            get_ledger().reserve(self.lane, {r.custom_id: r.est_usd * mult for r in todo})
+        except BudgetExceeded as exc:
             raise BudgetExceeded(f"{self.lane} {stage}: estimated ${stats.est_usd:.2f} for {len(todo)} requests, "
-                                 f"but the {self.lane} lane has ${left:.2f} left this budget month")
+                                 f"but the {self.lane} lane can't hold it this budget month ({exc})") from exc
         stats.submitted = len(todo)
         logger.info("wiki %s: %d requests (~$%.2f), %d reused", stage, len(todo), stats.est_usd, stats.reused)
-        if self.mode == "sync":
-            self._run_sync(stage, todo, stats)
-        else:
-            self._run_batch(stage, todo, stats)
+        try:
+            if self.mode == "sync":
+                self._run_sync(stage, todo, stats)
+            else:
+                self._run_batch(stage, todo, stats)
+        finally:
+            self._release_unsent(todo)
         for req in requests:
             if req.custom_id not in results:
                 r = self._stored(req.custom_id) or Result(req.custom_id, error="no result (batch not finished?)")

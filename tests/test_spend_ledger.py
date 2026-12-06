@@ -198,6 +198,43 @@ def test_the_fallback_estimate_is_within_a_quarter_of_what_a_review_costs() -> N
     assert abs(est - real) / real < 0.25, (est, real)
 
 
+def test_reserved_money_is_spent_for_every_process_until_released(ledger_env: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """#411: a batch is charged only at harvest; its reservation keeps a second process from spending the same
+    money meanwhile, and a re-reservation of the same key is not counted twice."""
+    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "2.00")
+    a, b = SpendLedger(ledger_env), SpendLedger(ledger_env)  # two processes on one ledger
+    a.reserve("wiki", {"req-1": 1.5})
+    assert b.remaining("wiki") == pytest.approx(0.5)
+    with pytest.raises(BudgetExceeded):
+        b.reserve("wiki", {"req-2": 1.0})
+    assert b.reserved("wiki") == pytest.approx(1.5)  # the refused reservation held nothing
+    a.reserve("wiki", {"req-1": 1.5})  # a rerun re-reserving its own request
+    assert b.remaining("wiki") == pytest.approx(0.5)
+
+    a.record("wiki", "claude-haiku-5-5", 0, 2_000_000, note="req-1")  # harvested: $1.00 real cost
+    a.release(["req-1"])
+    assert b.remaining("wiki") == pytest.approx(1.0)
+    assert b.summary()["lanes"]["wiki"]["reserved"] == 0
+
+
+def test_a_reservation_also_holds_the_total_cap_and_lapses(ledger_env: Path,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "3.00")
+    led = SpendLedger(ledger_env)
+    led.reserve("wiki", {"k": 2.5})
+    assert led.remaining("conductor") == pytest.approx(0.5)  # another lane, same total
+    led.reserve("wiki", {"old": 0.4}, ttl_s=-1)  # a dead process's reservation, already expired
+    assert led.remaining("conductor") == pytest.approx(0.5)
+
+
+def test_hold_releases_after_the_call_even_when_it_fails(ledger_env: Path) -> None:
+    led = SpendLedger(ledger_env)
+    with pytest.raises(RuntimeError), led.hold("audit", 1.0):
+        assert led.reserved("audit") == pytest.approx(1.0)
+        raise RuntimeError("call failed")
+    assert led.reserved("audit") == 0
+
 def test_a_rows_cost_rebuilds_from_its_columns_and_the_summary_shows_cache(ledger_env: Path) -> None:
     """#413: the 1-hour cache write is stored, so cost_usd() on a row's columns gives its recorded cost back,
     and summary() sums cache writes and reads so hit rates are visible in `ai-audit budget`."""
