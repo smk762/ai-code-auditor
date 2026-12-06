@@ -1915,21 +1915,23 @@ def _run_repair(
             raise SystemExit(f"--repo {repo_name} does not match {pack_id}'s repo ({pack_repo}).")
         repo_name = repo_name or pack_repo
 
-    if push and pack_id:
-        # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR.
+    if push:
+        # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR, with a pack or without
+        # one (then the repo's scope with no class: pack-ai-code-auditor-cb2e33c6af).
         from auditor.autonomy import decide
 
         cls = ((pk.get("governance") or {}).get("finding_class") or {})
+        path = str((pk.get("location") or {}).get("file_path") or "")
         gate = decide(repo_name,
                       str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
-                      paths=[str((pk.get("location") or {}).get("file_path") or "")],
+                      paths=[path] if path else [],
                       title=str((pk.get("narrative") or {}).get("title") or ""), output_dir=cfg.output_dir)
         if not gate.may_open_pr:
             if not override_autonomy.strip():
                 raise SystemExit(f"{gate.scope} is at `report` ({gate.reason}): not pushing. "
                                  "Pass --override-autonomy REASON to push anyway.")
-            print(f"autonomy override for {pack_id} ({gate.scope}, {gate.reason}): {override_autonomy.strip()}",
-                  file=sys.stderr)
+            print(f"autonomy override for {pack_id or repo_name} ({gate.scope}, {gate.reason}): "
+                  f"{override_autonomy.strip()}", file=sys.stderr)
 
     # Acquire diff text
     if repair_compare_branch:
