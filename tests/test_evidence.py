@@ -951,3 +951,39 @@ def test_an_owner_outside_the_code_falls_back_to_the_vocabulary(tmp_path: Path) 
     patched, dev = _owner_trees(tmp_path, "x = {}\n", "x = {}\n\ndef setup(d):\n    d.setup = 1\n")
     msgs = {"t.py::test_d": "AttributeError: 'dict' object has no attribute 'setup'"}
     assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_d": "setup"}
+
+
+# ── untrusted test paths, inherited attributes, docs-only patches on code packs ──────────────────────────
+
+def test_repro_test_sources_skips_symlink_loops_and_nul_paths(tmp_path: Path) -> None:
+    _write(tmp_path, {"tests/test_ok.py": "def test_ok():\n    pass\n"})
+    (tmp_path / "tests" / "test_loop.py").symlink_to("test_loop.py")  # a patch can add a symlink to itself
+    out = evidence.repro_test_sources(tmp_path, [], ["tests/test_loop.py", "tests/test_\0nul.py", "tests/test_ok.py"])
+    assert [f["path"] for f in out] == ["tests/test_ok.py"]
+
+
+def test_owner_has_follows_local_bases() -> None:
+    src = [("m.py", ("class Base:\n    def setup(self):\n        self.x = 1\n\n"
+                     "class Sub(Base):\n    pass\n\n"
+                     "class Plain:\n    y = 2\n\n"
+                     "class Ext(SomeLibraryModel):\n    pass\n"))]
+    assert evidence._owner_has(src, "attr", "Sub", "x") is True        # set by the base: not missing on Sub
+    assert evidence._owner_has(src, "attr", "Plain", "x") is False      # whole MRO inspected, nowhere defined
+    assert evidence._owner_has(src, "attr", "Ext", "x") is None         # the base isn't here: can't decide
+    assert evidence._owner_has(src, "attr", "Nowhere", "x") is None
+
+
+CODE_PACK = {**BUG, "location": {"file_path": "svc/app/calc.py"}}
+TEST_PACK = {**BUG, "location": {"file_path": "svc/tests/test_calc.py"}}
+CONFIG_PACK = {**BUG, "location": {"file_path": "deploy/compose.yaml"}}
+
+
+@pytest.mark.parametrize("pack,status,kind", [
+    (CODE_PACK, "unverified", "none"),     # a README edit doesn't fix calc.py, and skips no repro bar
+    (TEST_PACK, "unverified", "none"),     # nor the test the pack cites
+    (CONFIG_PACK, "resolved", "non_code"),
+    (BUG, "resolved", "non_code"),         # cites nothing
+])
+def test_docs_only_patch_resolves_only_packs_citing_docs_or_config(pack, status, kind) -> None:
+    d = decide(pack, tool="pytest", changed=["README.md", "deploy/compose.yaml"], repro=None)
+    assert (d.status, d.kind) == (status, kind), d.reason
