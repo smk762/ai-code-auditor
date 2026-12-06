@@ -1,0 +1,110 @@
+"""The timers page (auditor/timers.py): unit discovery, journal runs, health, per-job stats, the route and the page."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from auditor import timers
+
+T0 = 1796234000_000000  # µs
+
+
+def _j(mid: str, s: int, msg: str = "", **kw) -> str:
+    return json.dumps({"MESSAGE_ID": mid, "__REALTIME_TIMESTAMP": str(T0 + s * 1_000_000), "MESSAGE": msg, **kw})
+
+
+JOURNAL = "\n".join([
+    # a success, with its CPU line just after "Finished"
+    _j(timers.MSG_STARTING, 0, "Starting x..."),
+    _j(timers.MSG_JOB_DONE, 120, "Finished x.", JOB_RESULT="done"),
+    _j(timers.MSG_RESOURCES, 120, "x: Consumed 6min 17.434s CPU time, 763.3M memory peak."),
+    # skipped by ExecCondition
+    _j(timers.MSG_STARTING, 1000, "Starting x..."),
+    _j(timers.MSG_SKIPPED, 1000, "x: Skipped due to 'exec-condition'.", UNIT_RESULT="exec-condition"),
+    _j(timers.MSG_JOB_DONE, 1000, "Condition check resulted in x being skipped.", JOB_RESULT="done"),
+    # a failure
+    _j(timers.MSG_STARTING, 2000, "Starting x..."),
+    _j(timers.MSG_UNIT_FAILED, 2030, "x: Failed with result 'exit-code'.", UNIT_RESULT="exit-code"),
+    _j(timers.MSG_JOB_DONE, 2030, "Failed to start x.", JOB_RESULT="failed"),
+    "not json",
+    # still running
+    _j(timers.MSG_STARTING, 3000, "Starting x..."),
+])
+
+
+def test_runs_read_success_skip_failure_and_running_from_the_journal() -> None:
+    rs = timers.runs("ai-audit-x", lambda _cmd: JOURNAL)
+    assert [r["result"] for r in rs] == ["running", "failed", "skipped", "success"]  # newest first
+    assert rs[3]["duration_s"] == 120 and rs[3]["cpu"] == "6min 17.434s"
+    assert rs[1]["detail"] == "exit-code" and rs[1]["duration_s"] == 30
+    assert rs[0]["ended_at"] == "" and "duration_s" not in rs[0]
+
+
+def _units(tmp_path: Path) -> Path:
+    d = tmp_path / "units"
+    d.mkdir()
+    (d / "ai-audit-batch.service").write_text("[Unit]\nOnSuccess=ai-audit-loop.service\n")
+    (d / "ai-audit-batch.timer").write_text("")
+    (d / "ai-audit-loop.service").write_text("[Unit]\n")
+    (d / "ai-audit-profile@.service").write_text("")  # a template: shown only per instance
+    return d
+
+
+def _runner(service: dict[str, dict[str, str]], journal: dict[str, str]):
+    def run(cmd: list[str]) -> str:
+        if cmd[:3] == ["systemctl", "--user", "list-units"]:
+            return "ai-audit-profile@acme.timer loaded active waiting acme\n"
+        if cmd[:3] == ["systemctl", "--user", "list-timers"]:
+            return json.dumps([{"unit": "ai-audit-batch.timer", "last": T0, "next": T0 + 86400_000000}])
+        if cmd[:3] == ["systemctl", "--user", "show"]:
+            return "\n".join(f"{k}={v}" for k, v in service.get(cmd[3], {}).items())
+        if cmd[0] == "journalctl":
+            return journal.get(cmd[3], "")
+        raise AssertionError(cmd)
+    return run
+
+
+def test_collect_names_every_shipped_service_and_profile_and_ranks_failures_first(tmp_path: Path) -> None:
+    run = _runner({
+        "ai-audit-batch.service": {"Description": "AI Code Auditor — nightly batch", "ActiveState": "inactive",
+                                   "Result": "success", "ExecMainStartTimestamp": "@1796234000"},
+        "ai-audit-batch.timer": {"TimersCalendar": "{ OnCalendar=*-*-* 01:30:00 ; next_elapse=@1 }",
+                                 "UnitFileState": "enabled"},
+        "ai-audit-loop.service": {"ActiveState": "failed", "Result": "exit-code"},
+        "ai-audit-profile@acme.timer": {"UnitFileState": "disabled"},
+    }, {"ai-audit-batch.service": "\n".join(JOURNAL.splitlines()[:6])})
+    snap = timers.collect(tmp_path, runner=run, unit_dir=_units(tmp_path))
+    by = {u["unit"]: u for u in snap["units"]}
+    assert set(by) == {"ai-audit-batch", "ai-audit-loop", "ai-audit-profile@acme"}
+    assert snap["units"][0]["unit"] == "ai-audit-loop"  # failed first
+    b = by["ai-audit-batch"]
+    assert (b["health"], b["schedule"], b["description"]) == ("ok", "*-*-* 01:30:00", "nightly batch")
+    assert b["last_trigger"] == "2026-12-02T17:53:20+00:00" and b["next_run"] == "2026-12-03T17:53:20+00:00"
+    assert b["last_start"] == "2026-12-02T17:53:20+00:00" and b["counts"] == {"success": 1, "skipped": 1}
+    loop = by["ai-audit-loop"]
+    assert (loop["health"], loop["started_by"], loop["enabled"], loop["schedule"]) == ("fail", "ai-audit-batch", True, "")
+    assert by["ai-audit-profile@acme"]["health"] == "warn"  # its timer is off
+
+
+def test_a_job_s_stats_come_from_its_report_and_a_broken_one_is_left_blank(tmp_path: Path) -> None:
+    (tmp_path / "watchdog.json").write_text(json.dumps({"ran_at": "t", "checks": [
+        {"name": "a", "status": "ok"}, {"name": "canary", "status": "fail"}]}))
+    assert timers._stats("ai-audit-watchdog", tmp_path) == {"summary": "1 ok, 0 warn, 1 fail: canary",
+                                                            "link": "/audit/watchdog.json", "at": "t"}
+    (tmp_path / "stranded.json").write_text("{not json")
+    assert timers._stats("ai-audit-stranded", tmp_path) == {}
+    assert timers._stats("ai-audit-unknown", tmp_path) == {}
+
+
+def test_the_route_serves_the_snapshot_and_the_page_is_in_the_nav(tmp_path: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor import audit_api
+
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    client = TestClient(audit_api.app)
+    assert client.get("/audit/timers.json").status_code == 404
+    (tmp_path / timers.REPORT_NAME).write_text(json.dumps({"generated_at": "t", "run_days": 14, "units": []}))
+    assert client.get("/audit/timers.json").json()["units"] == []
+    page = client.get("/ui/timers")
+    assert page.status_code == 200 and 'href="/ui/timers"' in page.text and "/audit/timers.json" in page.text
