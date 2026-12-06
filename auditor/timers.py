@@ -268,8 +268,8 @@ def health(svc: dict[str, str], timer: dict[str, str] | None, recent: list[dict[
     if (last and last["result"] == "failed") or svc.get("ActiveState") == "failed" \
             or svc.get("Result", "success") not in ("success", ""):
         return "fail"
-    if timer is not None and timer.get("UnitFileState") != "enabled":
-        return "warn"
+    if timer is not None and (timer.get("UnitFileState") != "enabled" or last is None):
+        return "warn"  # off, or on but it never fired in the window (a stale OnCalendar, a stopped timer)
     return "ok"
 
 

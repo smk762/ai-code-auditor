@@ -943,14 +943,18 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
             except BudgetExceeded as exc:
                 stats["errors"].append(f"{req['repo']}: {exc}"[:300])
                 break
-            if client is None:
-                import anthropic
+            import anthropic
 
+            if client is None:
                 client = anthropic.Anthropic()
-            msg = client.messages.create(model=model, max_tokens=MAX_TOKENS,
-                                         messages=[{"role": "user", "content": req["prompt"]}],
-                                         output_config={"effort": "medium",
-                                                        "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}})
+            try:
+                msg = client.messages.create(model=model, max_tokens=MAX_TOKENS,
+                                             messages=[{"role": "user", "content": req["prompt"]}],
+                                             output_config={"effort": "medium",
+                                                            "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}})
+            except anthropic.APIError as exc:  # overload, rate limit, network: this repo only, the pass goes on
+                stats["errors"].append(f"{req['repo']}: {type(exc).__name__}: {exc}"[:300])
+                continue
             stats["cost_usd"] += ledger.record_usage(LANE, model, msg.usage, note=f"prose-rules {req['repo']}")
             stats["requests"] += 1
             stop = getattr(msg, "stop_reason", "end_turn")

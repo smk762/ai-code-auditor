@@ -86,6 +86,14 @@ def test_collect_names_every_shipped_service_and_profile_and_ranks_failures_firs
     assert by["ai-audit-profile@acme"]["health"] == "warn"  # its timer is off
 
 
+def test_an_enabled_timer_that_never_ran_in_the_window_warns() -> None:
+    svc, on = {"ActiveState": "inactive", "Result": "success"}, {"UnitFileState": "enabled"}
+    assert timers.health(svc, on, []) == "warn"
+    assert timers.health(svc, on, [{"result": "running"}]) == "warn"  # only a run the journal never saw end
+    assert timers.health(svc, on, [{"result": "success"}]) == "ok"
+    assert timers.health(svc, None, []) == "ok"  # no timer: started by another unit, which owns the schedule
+
+
 def test_a_job_s_stats_come_from_its_report_and_a_broken_one_is_left_blank(tmp_path: Path) -> None:
     (tmp_path / "watchdog.json").write_text(json.dumps({"ran_at": "t", "checks": [
         {"name": "a", "status": "ok"}, {"name": "canary", "status": "fail"}]}))
