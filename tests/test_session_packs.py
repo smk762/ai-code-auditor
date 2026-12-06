@@ -190,3 +190,23 @@ def test_a_completed_finding_stays_a_pack_without_a_pr_by_default(monkeypatch: p
     assert out["status"]["draft_prs"] == []
     assert out["status"]["findings"]["confirmed"] == 1
     assert packs and not packs[0].get("draft_pr_by_pack")
+
+
+def test_a_partial_result_is_listed_unverified_with_prs_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    created = _setup(monkeypatch, tmp_path, [_task("t1", "a", tmp_path)],
+                     [_found("t1", "guessed", status="PARTIAL")], freeze_after_first=False, pr_repos={"a"})
+    out = cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
+    assert created == []
+    [held] = out["status"]["worker_stats"]["unverified_held"]
+    assert held["title"] == "guessed"
+
+
+def test_a_partial_result_gets_a_pack_but_no_pr(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # argus-cull#154: a worker that never saw the file returned PARTIAL with a provisional HIGH, and got a PR.
+    tasks = [_task("t1", "a", tmp_path), _task("t2", "a", tmp_path)]
+    results = [_found("t1", "guessed from scanner lines", status="PARTIAL"), _found("t2", "checked bug")]
+    created = _setup(monkeypatch, tmp_path, tasks, results, freeze_after_first=False, pr_repos={"a"})
+    out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
+    assert created == ["https://github.com/smk762/a/pull/1"]  # the COMPLETED one only
+    [held] = out["status"]["worker_stats"]["unverified_held"]
+    assert held["title"] == "guessed from scanner lines" and "PARTIAL" in held["reason"]

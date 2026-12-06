@@ -1,5 +1,5 @@
 """cli: the repair autonomy gate judges the pack's own repo, a broken repair stream is a clear
-exit, and the merge commands and ``autonomy --refresh`` need an admin JWT when auth is on."""
+exit, and the merge commands and ``autonomy --refresh|suspend|resume`` need an admin JWT when auth is on."""
 from __future__ import annotations
 
 import sys
@@ -94,11 +94,16 @@ def test_a_broken_stream_is_a_clear_exit(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("argv", [["merge-refresh", "--repo", "r", "--now"], ["merge-poll"],
-                                  ["autonomy", "--refresh"]], ids=["merge_refresh", "merge_poll", "autonomy"])
+                                  ["autonomy", "--refresh"],
+                                  ["autonomy", "suspend", "--reason", "a reason of twenty characters"],
+                                  ["autonomy", "resume", "--id", "sus-1", "--reason", "a reason of twenty chars"]],
+                         ids=["merge_refresh", "merge_poll", "autonomy", "autonomy_suspend", "autonomy_resume"])
 def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> None:
     import auditor.autonomy
     import auditor.merge_hook
     import auditor.merge_poll
+    import auditor.suspension
+    import auditor.trust_eval
 
     ran: list = []
     monkeypatch.setattr(sys, "argv", ["ai-audit", *argv])
@@ -109,6 +114,9 @@ def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> 
     monkeypatch.setattr(auditor.merge_hook, "run_merge_refresh", lambda *a, **k: ran.append("refresh") or {})
     monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda *a, **k: ran.append("poll") or {})
     monkeypatch.setattr(auditor.autonomy, "refresh", lambda *a, **k: ran.append("autonomy") or {})
+    monkeypatch.setattr(auditor.suspension, "suspend", lambda *a, **k: ran.append("suspend") or {})
+    monkeypatch.setattr(auditor.suspension, "resume", lambda *a, **k: ran.append("resume") or {})
+    monkeypatch.setattr(auditor.trust_eval, "evaluate", lambda *a, **k: {})
     with pytest.raises(PermissionError, match="admin JWT"):
         cli.main()
     assert ran == []

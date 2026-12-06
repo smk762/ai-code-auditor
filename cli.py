@@ -2142,9 +2142,11 @@ def main() -> None:
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
     token = getattr(args, "auth_token", "") or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
     # merge-refresh / merge-poll fetch dev, move dev-tip baselines and force re-audits, and
-    # `autonomy --refresh` rewrites the autonomy state: the same admin gate as the runs
+    # `autonomy --refresh` rewrites the autonomy state and `autonomy suspend|resume` flips the kill switch:
+    # the same admin gate as the runs (listing suspensions only reads)
     if args.command in {"repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
-            args.command == "autonomy" and getattr(args, "refresh", False)):
+            args.command == "autonomy" and (getattr(args, "refresh", False)
+                                            or getattr(args, "action", None) in {"suspend", "resume"})):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
         _budget(args)

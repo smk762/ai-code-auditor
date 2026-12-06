@@ -76,3 +76,22 @@ def test_the_brief_links_the_pack_at_the_apis_current_base(client, tmp_path: Pat
     assert "Full pack: https://audit.example/audit/packs/pack-old" in brief and "192.0.2.7" not in brief
     # without a configured base, the stored link is all there is
     assert "192.0.2.7" in pack.to_brief_md()
+
+
+@pytest.mark.parametrize("path", ["config/autonomy.yaml", "profiles/acme/autonomy.yaml", "config/guard_seeds.yaml",
+                                  "auditor/evidence.py", "auditor/reland.py", "auditor/autonomy.py",
+                                  "auditor/house_rules.md", "./auditor/suspension.py"])
+def test_a_change_to_the_merge_policy_is_never_mergeable_by_an_agent(client, tmp_path: Path, merge_ceiling,
+                                                                     path: str) -> None:
+    # A conflict an agent resolves in autonomy.yaml must not loosen the rules that then let it merge (house rules §4).
+    agent = "claude-code:claude-opus-5.5"
+    _state(tmp_path, autonomy.scope_key("demo", "", agent), "auto_merge")
+    body = client.get("/audit/autonomy/decide",
+                      params={"repo": "demo", "agent": agent, "paths": f"app/x.py,{path}"}).json()
+    assert body["level"] == "ready_pr" and body["may_merge"] is False and "merge policy" in body["reason"], body
+
+
+def test_the_house_rules_keep_agents_out_of_merge_policy_conflicts() -> None:
+    text = (Path(__file__).resolve().parents[1] / "auditor" / "house_rules.md").read_text(encoding="utf-8")
+    section4 = text.split("## 4.", 1)[1].split("## 5.", 1)[0]
+    assert "Don't resolve a conflict in" in section4 and "`autonomy.yaml`" in section4 and "needs-human" in section4
