@@ -21,7 +21,10 @@ is measured but never promoted, and ``decide`` without an agent answers for it.
 ``decide`` is what the conductor asks before opening a PR. It caps a change touching an
 irreversible area (auth, secrets, migrations, data deletion: ``irreversible`` in the config) at
 ``draft_pr``, whatever the metrics say, and applies the config's ``overrides`` (by repo, and
-optionally class and agent).
+optionally class and agent). A change to the policy that gates an agent's own merge (``POLICY_PATHS``:
+this file and its config, the evidence and reland rules, the kill switch, guard seeds, the house rules)
+never reaches ``auto_merge``: an agent must not merge under rules its own PR (or its conflict
+resolution) just changed. The list lives here, not in the config, so editing the config can't drop it.
 
 State is ``reports/autonomy.json`` (levels, since when, why, the metrics). Each refresh appends one
 line to ``reports/autonomy_history.jsonl``, which is never overwritten: it is the record of a month
@@ -315,6 +318,24 @@ class Decision:
         return self.level == "draft_pr"
 
 
+# The rules that decide whether an agent may merge (fnmatch globs, any repo): a PR touching one waits for a person.
+POLICY_PATHS: tuple[str, ...] = (
+    "autonomy.yaml", "*/autonomy.yaml", "guard_seeds.yaml", "*/guard_seeds.yaml",
+    "auditor/autonomy.py", "auditor/evidence.py", "auditor/reland.py", "auditor/suspension.py",
+    "auditor/house_rules.md",
+)
+
+
+def policy_reason(paths: list[str] | tuple[str, ...]) -> str:
+    """Why a change touches the merge policy itself (``POLICY_PATHS``), or ""."""
+    for p in paths:
+        p = p.strip().removeprefix("./")
+        hit = next((g for g in POLICY_PATHS if fnmatch.fnmatch(p.lower(), g)), None)
+        if hit:
+            return f"{p} matches {hit}"
+    return ""
+
+
 def irreversible_reason(cfg: Config, finding_class: str, paths: list[str] | tuple[str, ...], title: str) -> str:
     """Why a change counts as irreversible (auth, secrets, migrations, data deletion), or ""."""
     if finding_class in cfg.irreversible_classes:
@@ -353,5 +374,7 @@ def decide(repo: str, finding_class: str = "", *, agent: str = "", paths: list[s
     irr = irreversible_reason(cfg, finding_class, paths, title)
     if irr and _rank(level) > _rank("draft_pr"):
         return Decision("draft_pr", f"irreversible ({irr}): never above draft_pr", key, True)
+    if (pol := policy_reason(paths)) and _rank(level) > _rank("ready_pr"):
+        return Decision("ready_pr", f"merge policy ({pol}): a person merges it", key, bool(irr))
     return Decision(level, why, key, bool(irr))
 

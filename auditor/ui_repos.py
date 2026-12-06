@@ -384,7 +384,10 @@ def packs_board(
 def _class_meta(output_dir: str | Path, pack: Any) -> dict[str, Any]:
     """Class pack links for the page (#54): a class pack's children and guards, a child's parent."""
     gov = pack.governance or {}
-    out: dict[str, Any] = {"finding_class": (gov.get("finding_class") or {}).get("id") or "",
+    fc = gov.get("finding_class") or {}
+    out: dict[str, Any] = {"finding_class": fc.get("id") or "",
+                           # model-given classes failed the gate on a fresh blind set: the page says so (#53)
+                           "class_unverified": str(fc.get("by") or "").startswith("consensus:"),
                            "class_parent": gov.get("class_parent") or "",
                            "class_exception": gov.get("class_exception") or None}
     if pack.kind != "class_guard":

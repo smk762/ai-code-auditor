@@ -167,3 +167,28 @@ def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mo
     reviewed = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"],
                      reland_reviewed="a person checked the extras against the revert's reason; it no longer applies")
     assert reviewed["pack"]["status"] == "resolved" and reviewed["pack"]["evidence"] == "repro", reviewed["pack"]
+
+
+def test_endpoint_keeps_the_reland_guard_with_the_evidence_bar_off(mono, tmp_path, monkeypatch) -> None:  # noqa: F811
+    # AI_AUDIT_EVIDENCE_BAR=0 skips the evidence, not the guard: a person's revert still stands (audit_api).
+    from auditor.agent_pack import load_pack
+
+    monkeypatch.setenv("AI_AUDIT_EVIDENCE_BAR", "0")
+    repo = tmp_path / "mono"
+    now = time.time()
+    _commit(repo, {"svc/app/extra.py": EXTRA_SRC}, "extras", now - 2 * DAY)
+    (repo / "svc/app/extra.py").unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "Revert \"extras\"", when=now - DAY)
+    revert = _git(repo, "rev-parse", "HEAD").strip()
+    re_add = (f"--- /dev/null\n+++ b/svc/app/extra.py\n@@ -0,0 +1,{len(EXTRA)} @@\n"
+              + "".join(f"+{line}\n" for line in EXTRA))
+
+    body = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"])
+    assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
+    assert body["pack"]["reason"].startswith(f"re-lands {revert[:7]}")
+    assert load_pack(mono["out"], mono["pack"])["verification"]["evidence"]["relands"][0]["sha"] == revert
+
+    reviewed = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"],
+                     reland_reviewed="a person checked the extras against the revert's reason; it no longer applies")
+    assert reviewed["pack"]["status"] == "resolved", reviewed["pack"]

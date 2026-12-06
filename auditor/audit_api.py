@@ -61,6 +61,7 @@ GET  /ui/class-relabel                Relabelling class-gold rows a taxonomy cha
 GET  /audit/class-relabel.json        Its queue; POST /audit/class-relabel (auth) saves one relabel
 GET  /ui/class-gold                   Blind labelling of a fresh held-out set for the finding classifier
 GET  /audit/class-gold.json           Its queue (text only); POST /audit/class-gold (auth) saves one label
+GET  /ui/class-gold?recheck=1         Re-checking its data_integrity / silent_failure labels against the definitions; POST /audit/class-gold/recheck (auth)
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -126,6 +127,7 @@ from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
+from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -1490,8 +1492,9 @@ def get_class_gold_page() -> HTMLResponse:
 
 
 @app.get("/audit/class-gold.json")
-def get_class_gold_json() -> JSONResponse:
-    """The blind set (title and description only) with saved labels, and the classes to choose from."""
+def get_class_gold_json(recheck: bool = False) -> JSONResponse:
+    """The blind set (title and description only) with saved labels, and the classes to choose from. With *recheck*,
+    the rows to re-check against the definitions, each with its first label (``class_gold.RECHECK``)."""
     from auditor import class_gold
     from auditor import finding_class_review as review
     from auditor.finding_class import taxonomy
@@ -1499,6 +1502,9 @@ def get_class_gold_json() -> JSONResponse:
     q = class_gold.page_queue()
     if q is None:
         raise HTTPException(status_code=404, detail="No blind set yet: run `ai-audit eval classes --blind-set 100`.")
+    if recheck:
+        q = {"set": q["set"], "generated_at": q["generated_at"], "recheck": list(class_gold.RECHECK),
+             "items": class_gold.recheck_queue()}
     tax = taxonomy()
     q["choices"] = [{"id": c.id, "description": c.description} for c in tax.classes] + [
         {"id": "logic_error", "description": "A plain logic bug (wrong computation, condition or mapping) that fits "
@@ -1525,6 +1531,21 @@ def post_class_gold(body: _GoldLabel) -> JSONResponse:
         raise HTTPException(status_code=404, detail=f"{body.id} is not in the blind set") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the gold file: {exc}") from exc
+
+
+@app.post("/audit/class-gold/recheck", dependencies=[Depends(_require_mutating_auth)])
+def post_class_gold_recheck(body: _GoldLabel) -> JSONResponse:
+    """Save one re-check of a blind-set label to ``review_classes.jsonl`` in the eval dir (outside git)."""
+    from auditor import class_gold
+
+    try:
+        return JSONResponse(class_gold.save_recheck(body.id, body.label))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.id} is not in the re-check queue") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
 
 
 @app.get("/ui/repro-labels", response_class=HTMLResponse)
@@ -2017,8 +2038,10 @@ async def github_merge_webhook(
 ) -> JSONResponse:
     """GitHub push webhook → debounced merge refresh when ``refs/heads/<branch>``.
 
-    Auth: ``AI_AUDIT_MERGE_WEBHOOK_SECRET`` via ``X-Hub-Signature-256``. When the
-    secret is unset, falls back to the normal mutating API auth (or open if none).
+    Auth: ``AI_AUDIT_MERGE_WEBHOOK_SECRET`` via ``X-Hub-Signature-256``, checked before the body is
+    parsed. With the secret unset the route refuses every request (401), ``AI_AUDIT_AUTH_OPEN`` included:
+    it is the one route meant to face the internet, and GitHub can't send the API token anyway
+    (``POST /audit/merge`` is the token-authenticated way to schedule a refresh).
     """
     from auditor.merge_hook import (
         get_scheduler,
@@ -2030,17 +2053,11 @@ async def github_merge_webhook(
 
     body = await request.body()
     secret = merge_webhook_secret()
-    if secret:
-        if not verify_github_signature(body, x_hub_signature_256, secret):
-            raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
-    else:
-        # No dedicated webhook secret — require mutating auth headers if configured.
-        _check_mutating_auth(
-            authorization=request.headers.get("authorization"),
-            x_auth_code=request.headers.get("x-auth-code"),
-            x_api_token=request.headers.get("x-api-token"),
-            method=request.method, route=_route_template(request),
-        )
+    if not secret:
+        raise HTTPException(status_code=401, detail="GitHub webhook disabled: set AI_AUDIT_MERGE_WEBHOOK_SECRET "
+                                                    "(POST /audit/merge schedules a refresh with the API token)")
+    if not verify_github_signature(body, x_hub_signature_256, secret):
+        raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
 
     if not merge_hook_enabled():
         return JSONResponse({"accepted": False, "reason": "merge hook disabled"})
@@ -2723,6 +2740,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             semantic = equivalence.classify_patch(request.patch)
             response["semantic"] = semantic
             refuted = semantic.get("refuted") or []
+        from auditor.evidence import reland_hold
+
         pack_ids = _request_pack_ids(request)
         repro_cache: dict[str, Any] = {}
         results: list[dict[str, Any]] = []
@@ -2740,11 +2759,22 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 res = {"pack": {"id": pid, "updated": False,
                                 "reason": "revalidation needs the evidence bar (AI_AUDIT_EVIDENCE_BAR)"}}
             elif not evidence_bar_enabled():
-                res = {"pack": _resolve_pack_after_validation(
-                    pid, repo=request.repo, tool=val_result.tool,
-                    note=(f"validate_patch passed (repo={request.repo}, tool={val_result.tool}, "
-                          f"base={request.base_ref.strip()} {base.sha[:12]})" if request.base_ref else ""),
-                )}
+                # The bar off skips the evidence, never the reland guard: a person's revert still stands.
+                if "relands" not in repro_cache:
+                    repro_cache["relands"] = _reland_scan(request.patch, base)
+                relands = repro_cache["relands"][0]
+                if hold := reland_hold(relands, request.reland_reviewed or ""):
+                    res = {"pack": {**_resolve_pack_after_validation(
+                        pid, repo=request.repo, tool=val_result.tool, status="unverified",
+                        note=f"validate_patch passed, unverified (repo={request.repo}, tool={val_result.tool}): {hold}",
+                        evidence={"kind": "none", "reason": hold, "relands": relands},
+                    ), "reason": hold}}
+                else:
+                    res = {"pack": _resolve_pack_after_validation(
+                        pid, repo=request.repo, tool=val_result.tool,
+                        note=(f"validate_patch passed (repo={request.repo}, tool={val_result.tool}, "
+                              f"base={request.base_ref.strip()} {base.sha[:12]})" if request.base_ref else ""),
+                    )}
             else:
                 res = _judge_evidence(
                     request, tool=val_result.tool, changed=changed, tree=repo_copy, fresh_base=_fresh_base,
@@ -2929,7 +2959,7 @@ def git_raw_diff(request: _RawDiffRequest) -> JSONResponse:
     try:
         r = subprocess.run(
             ["git", "-C", str(repo_path), "diff", f"{ref}...HEAD"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, timeout=30, **LENIENT_TEXT,  # a Latin-1 file in the diff must not 500
         )
     except subprocess.TimeoutExpired:
         return JSONResponse({
@@ -3154,7 +3184,7 @@ def mithrandir_latest_json() -> JSONResponse:
         raise HTTPException(status_code=404, detail="LATEST.json not published yet.")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:  # bad JSON or a non-UTF-8 byte
         raise HTTPException(status_code=500, detail=f"LATEST.json corrupt: {exc}") from exc
     return JSONResponse(data)
 
@@ -3210,7 +3240,7 @@ def list_agent_packs(
     idx_meta: dict[str, Any] = {}
     try:
         idx_meta = json.loads(index_path(out).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         pass
     return JSONResponse({
         "count": len(packs),
@@ -3559,8 +3589,8 @@ def trigger_ingest() -> JSONResponse:
         result = subprocess.run(
             [sys.executable, str(script)],
             capture_output=True,
-            text=True,
             env=os.environ.copy(),
+            **LENIENT_TEXT,
             timeout=timeout_s,  # a hung RAG service must not hold this worker forever
         )
     except subprocess.TimeoutExpired as exc:

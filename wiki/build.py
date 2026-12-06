@@ -20,6 +20,7 @@ from argus_cortex.timestamps import utc_now_iso
 from auditor.fsutil import atomic_write_text
 from auditor.repo_resolver import resolve_scan_root
 from auditor.spend_ledger import BudgetExceeded, get_ledger
+from auditor.textio import LENIENT_TEXT
 from wiki import citations, notes as notes_mod, pages as pages_mod
 from wiki.batch import LANE, Request, Runner, StageStats, estimate_usd, request_id
 from wiki.findings import build_findings_page
@@ -40,7 +41,7 @@ def wiki_dir(output_dir: str | Path) -> Path:
 
 def _git(path: Path, *args: str) -> str | None:
     try:
-        r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=10, **LENIENT_TEXT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:

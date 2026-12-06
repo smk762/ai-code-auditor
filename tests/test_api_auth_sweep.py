@@ -15,7 +15,7 @@ from auditor.diff_auditor import git_ref_arg
 
 # Routes that authenticate another way. Each needs its reason.
 OWN_AUTH = {
-    ("POST", "/audit/hooks/github"): "GitHub HMAC signature, else the same token check inline",
+    ("POST", "/audit/hooks/github"): "GitHub HMAC signature; refused outright when no webhook secret is set",
     ("POST", "/mcp"): "each write tool forwards the caller's token to its route's _require_mutating_auth "
                       "(test_mcp_server::test_a_write_tool_is_refused_without_the_token_and_works_with_it)",
     ("DELETE", "/mcp"): "a stateless MCP server holds no session to delete; tool calls arrive by POST",

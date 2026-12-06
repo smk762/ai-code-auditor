@@ -86,12 +86,36 @@ def _ranges_from_history(repo, entry: dict[str, Any], page_dir: Path | None) -> 
         return None
     out: dict[str, dict[str, Any]] = {}
     for path, ranges in _ranges(md).items():
+        if _inside(Path("/"), path) is None:
+            return None  # not a repo-relative path: use the whole-file check instead
         old = _text_at(repo, sha, path)
         h = range_hash(old.splitlines(), ranges) if old is not None else None
         if h is None:
             return None  # can't reconstruct: use the whole-file check instead
         out[path] = {"ranges": ranges, "hash": h}
     return out
+
+
+def _inside(root: Path, path: str) -> Path | None:
+    """``root / path`` when the index-supplied ``path`` is relative, has no ``..`` and resolves
+    under ``root`` (symlinks included); None otherwise, so a crafted citation can't read outside."""
+    p = Path(path)
+    if not path or p.is_absolute() or ".." in p.parts:
+        return None
+    full = root / p
+    try:
+        full.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return full
+
+
+def _read_cited(root: Path, path: str) -> tuple[str | None, str]:
+    """(text, why-if-missing) for a cited path: outside the root counts as unreadable."""
+    full = _inside(root, path)
+    if full is None:
+        return None, f"cited path outside the repo: {path}"
+    return read_text(full), f"cited file removed: {path}"
 
 
 def stale_pages(repo, idx: dict[str, Any] | None, page_dir: Path | None = None) -> tuple[set[str], dict[str, str]]:
@@ -113,18 +137,18 @@ def stale_pages(repo, idx: dict[str, Any] | None, page_dir: Path | None = None) 
         elif ranges := (e.get("cited_ranges") or _ranges_from_history(repo, e, page_dir)):
             # precise: only the cited lines matter
             for path, info in ranges.items():
-                text = read_text(root / path)
+                text, missing = _read_cited(root, path)
                 if text is None:
-                    why[page] = f"cited file removed: {path}"
+                    why[page] = missing
                     break
                 if range_hash(text.splitlines(), info["ranges"]) != info["hash"]:
                     why[page] = f"cited lines changed: {path}"
                     break
         else:
             for path, h in (e.get("cited_files") or {}).items():  # older entries: whole-file hashes
-                text = read_text(root / path)
+                text, missing = _read_cited(root, path)
                 if text is None:
-                    why[page] = f"cited file removed: {path}"
+                    why[page] = missing
                     break
                 if content_hash(text) != h:
                     why[page] = f"cited file changed: {path}"

@@ -304,6 +304,7 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
     first_issues, first_fps = prompt_gate.item_outcomes(first_judgements, first_labels, names)
     redo = prompt_gate.disagreements(first_issues, *compare)
     cost = 0.0
+    failed: list[str] = []  # unit::arm reruns whose call failed
     if redo:
         units = set(redo)
         again: dict[tuple[str, str], dict] = {}
@@ -313,6 +314,8 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
             arm = by_name[name]
             r = call(client, arm, arm_prompts[(arm.prompt, uid)], max_tokens=8192)
             parsed = _parse_findings_json(r.get("text", ""), unit_of[uid]) if "text" in r else None
+            # a call that errored or returned no findings list is a failed rerun, not a clean "found nothing"
+            r["failed"] = "error" in r or parsed is None
             r["findings"] = [asdict(f) for f in (parsed or [])]
             again[job] = r
 
@@ -330,8 +333,9 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
         with (out / "judgements_rerun.jsonl").open("w") as fh:
             for uid in sorted(units):
                 fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **judgements[uid]}) + "\n")
+        failed = sorted(f"{uid}::{name}" for (name, uid), r in again.items() if r["failed"])
     issues, fps = prompt_gate.item_outcomes(judgements, labels, names)
-    result = prompt_gate.decide(issues, fps, *compare, retention=retention)
+    result = prompt_gate.decide(issues, fps, *compare, retention=retention, rerun_failures=failed)
     first = prompt_gate.decide(first_issues, first_fps, *compare)
     result["reruns"] = len(redo)
     prompt_gate.write(out, issues, fps, result, retention=retention, extra={

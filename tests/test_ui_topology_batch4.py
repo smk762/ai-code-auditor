@@ -114,3 +114,36 @@ def test_reap_kills_a_worker_that_ignores_sigterm_and_a_replacement_started_mean
     ui_topology._reap(_Ex(), deadline_s=5)
     assert stubborn.signals[:2] == ["TERM", "KILL"] and not stubborn.alive
     assert not replacement.alive
+
+
+def test_reap_still_finds_a_replacement_started_after_shutdown_dropped_the_process_table() -> None:
+    # CPython's shutdown() sets _processes and _executor_manager_thread to None, but the manager
+    # thread keeps the table it was given and can add a replacement worker to it afterwards.
+    stubborn, replacement = _Proc(ignores_term=True), _Proc()
+    table = {1: stubborn}
+
+    class _Manager:
+        joined = False
+
+        def join(self, _t: float | None = None) -> None:
+            self.joined = True
+
+    manager = _Manager()
+
+    class _Ex:
+        def __init__(self) -> None:
+            self._processes, self._executor_manager_thread = table, manager
+
+        def shutdown(self, **_kw) -> None:
+            self._processes = self._executor_manager_thread = None
+
+    def kill_and_replace() -> None:
+        stubborn.alive = False
+        stubborn.signals.append("KILL")
+        table[2] = replacement  # the manager thread starts a replacement as the worker dies
+
+    stubborn.kill = kill_and_replace
+    ui_topology._reap(_Ex(), deadline_s=5)
+    assert not stubborn.alive
+    assert not replacement.alive and replacement.signals
+    assert manager.joined
