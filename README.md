@@ -278,6 +278,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
 | `ai-audit autonomy` | Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
+| `ai-audit awaiting-evidence` | Re-validate open PRs labelled awaiting-evidence (drafts only for want of validate_patch evidence); marks a proven one ready, hands a failing one to a person |
 | `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
 | `ai-audit embeddings` | Finding-pack embeddings in the audit DB (pgvector, #335): set up, backfill, and find similar past findings |
 | `ai-audit embeddings init` | Create the vector extension and finding_embeddings table (idempotent; Postgres with pgvector only, a hypertable where TimescaleDB is loaded) |
