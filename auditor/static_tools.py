@@ -43,10 +43,27 @@ def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Findi
     """Log and record a failed scanner run. Returns the empty findings list its caller returns."""
     logger.warning("%s failed (%s) for %s; its findings are missing from this scan: %s", tool, why, repo_name,
                    detail)
+    _record(tool, why, detail)
+    return []
+
+
+def _record(tool: str, why: str, detail: str = "") -> None:
     sink = _FAILURES.get()
     if sink is not None:
         sink.append(f"{tool}: {why}{': ' + detail if detail else ''}"[:500])
-    return []
+
+
+def _line(value: object) -> int:
+    """A tool's reported line as an int: 0 when it is missing, null or not a number, so one odd result
+    can't throw away the rest of the run's findings."""
+    try:
+        return int(value or 0)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
@@ -154,6 +171,15 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
         payload = json.loads(result.stdout or "{}")
     except json.JSONDecodeError as exc:
         return _failed("bandit", repo_name, "output is not JSON", str(exc))
+    errors = payload.get("errors") or []
+    if errors:
+        # Files bandit couldn't parse (a syntax or decode error) went unscanned; the rest did not. Logged, not
+        # recorded as a failed run: one unparseable file would otherwise leave every scan of the repo incomplete,
+        # and an incomplete scan closes no pack anywhere in it (as semgrep's per-file warnings).
+        first = _dict(errors[0])
+        logger.warning("bandit could not analyse %d file(s) in %s, so their findings are missing; first: %s %s",
+                       len(errors), repo_name, str(first.get("filename") or "")[:200],
+                       str(first.get("reason") or errors[0])[:200])
     return _unique_ids([
         Finding(
             id=f"bandit:{issue.get('test_id') or 'unknown'}:{issue.get('filename')}:{issue.get('line_number')}",
@@ -161,7 +187,7 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
             severity=_bandit_to_severity(issue.get("issue_severity", "LOW")),
             repo=repo_name,
             file_path=issue.get("filename", ""),
-            line=int(issue.get("line_number", 0)),
+            line=_line(issue.get("line_number")),
             title=issue.get("test_name", "Bandit issue"),
             description=issue.get("issue_text", ""),
             evidence=issue.get("code", ""),
@@ -205,21 +231,29 @@ def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
         first = errors[0] if isinstance(errors[0], dict) else {"message": str(errors[0])}
         logger.warning("semgrep reported %d error(s) for %s, so its findings may be incomplete; first: %s",
                        len(errors), repo_name, str(first.get("message") or first.get("type") or first)[:300])
+        # Level "error" is a rule or config error, which stops rules running on every file: the run is recorded
+        # as incomplete. A per-file parse or timeout problem is level "warn" and only logged (one odd file would
+        # else leave every scan of the repo incomplete). The findings that came back are kept either way.
+        fatal = [e for e in errors if isinstance(e, dict) and str(e.get("level") or "").lower() == "error"]
+        if fatal:
+            _record("semgrep", f"{len(fatal)} error(s), findings incomplete",
+                    str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
     return _unique_ids([
         Finding(
-            id=f"semgrep:{issue.get('check_id') or 'unknown'}:{issue.get('path')}:{issue.get('start', {}).get('line')}",
+            id=f"semgrep:{issue.get('check_id') or 'unknown'}:{issue.get('path')}:{_dict(issue.get('start')).get('line')}",
             type="code_quality",
-            severity=_semgrep_to_severity(issue.get("extra", {}).get("severity", "WARNING")),
+            severity=_semgrep_to_severity(_dict(issue.get("extra")).get("severity") or "WARNING"),
             repo=repo_name,
-            file_path=issue.get("path", ""),
-            line=int(issue.get("start", {}).get("line", 0)),
-            title=issue.get("check_id", "Semgrep finding"),
-            description=issue.get("extra", {}).get("message", ""),
-            evidence=issue.get("extra", {}).get("lines", ""),
+            file_path=issue.get("path") or "",
+            line=_line(_dict(issue.get("start")).get("line")),
+            title=issue.get("check_id") or "Semgrep finding",
+            description=_dict(issue.get("extra")).get("message") or "",
+            evidence=_dict(issue.get("extra")).get("lines") or "",
             recommendation="Apply the Semgrep recommendation and re-run checks.",
             source="semgrep",
         )
-        for issue in payload.get("results", [])
+        for issue in payload.get("results") or []
+        if isinstance(issue, dict)
     ])
 
 

@@ -59,3 +59,48 @@ def test_a_scan_with_a_failed_scanner_covers_nothing() -> None:
     at = datetime(2026, 12, 1, tzinfo=UTC)
     assert Scan(run_id="a", repo="r", at=at, findings=[]).covers("x.py")
     assert not Scan(run_id="a", repo="r", at=at, findings=[], incomplete=True).covers("x.py")
+
+
+def test_a_semgrep_rule_error_is_recorded_but_a_per_file_warning_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-462d1acdc8: a level "error" (a rule or config error) stops rules running everywhere,
+    so the run is incomplete; a file semgrep couldn't parse (level "warn") is only logged."""
+    hit = {"check_id": "r1", "path": "a.py", "start": {"line": 3}, "extra": {"severity": "ERROR"}}
+    _tools(monkeypatch, 1, json.dumps({"results": [hit], "errors": [
+        {"level": "error", "type": "InvalidRuleSchemaError", "message": "bad rule r2"}]}))
+    with static_tools.recording_failures() as failed:
+        assert len(static_tools._run_semgrep("r", ["/x"])) == 1  # what came back is kept
+    assert len(failed) == 1 and failed[0].startswith("semgrep: ") and "bad rule r2" in failed[0], failed
+
+    _tools(monkeypatch, 1, json.dumps({"results": [hit], "errors": [
+        {"level": "warn", "type": "Syntax error", "message": "could not parse b.py"}]}))
+    with static_tools.recording_failures() as failed:
+        assert len(static_tools._run_semgrep("r", ["/x"])) == 1
+    assert failed == []
+
+
+@pytest.mark.parametrize("odd", [{"start": None}, {"start": {"line": None}}, {"start": {}}, {"extra": None}],
+                         ids=["start_null", "line_null", "no_line", "extra_null"])
+def test_one_odd_semgrep_result_keeps_the_others(monkeypatch: pytest.MonkeyPatch, odd: dict) -> None:
+    """pack-ai-code-auditor-73b2060f39: int(None) or None.get() on one result threw away the whole run."""
+    good = {"check_id": "r1", "path": "a.py", "start": {"line": 3}, "extra": {"severity": "ERROR"}}
+    bad = {"check_id": "r2", "path": "b.py", "start": {"line": 9}, "extra": {"severity": "ERROR"}, **odd}
+    _tools(monkeypatch, 1, json.dumps({"results": [good, bad], "errors": []}))
+    found = static_tools._run_semgrep("r", ["/x"])
+    assert [f.title for f in found] == ["r1", "r2"] and found[0].line == 3
+
+
+def test_a_null_bandit_line_keeps_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    issues = [{"test_id": "B105", "filename": "a.py", "line_number": None, "issue_severity": "LOW"},
+              {"test_id": "B105", "filename": "b.py", "line_number": 4, "issue_severity": "LOW"}]
+    _tools(monkeypatch, 1, json.dumps({"results": issues, "errors": []}))
+    assert [f.line for f in static_tools._run_bandit("r", ["/x"])] == [0, 4]
+
+
+def test_files_bandit_could_not_analyse_are_named_in_the_log(monkeypatch: pytest.MonkeyPatch,
+                                                             caplog: pytest.LogCaptureFixture) -> None:
+    """pack-ai-code-auditor-da39ccbc4f: bandit's per-file errors were dropped without a word."""
+    _tools(monkeypatch, 0, json.dumps({"results": [], "errors": [
+        {"filename": "/x/broken.py", "reason": "syntax error while parsing AST from file"}]}))
+    with caplog.at_level("WARNING", logger="auditor.static_tools"):
+        assert static_tools._run_bandit("r", ["/x"]) == []
+    assert "broken.py" in caplog.text and "could not analyse 1 file" in caplog.text

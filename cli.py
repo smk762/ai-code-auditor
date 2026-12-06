@@ -1909,6 +1909,11 @@ def _run_repair(
         from auditor.agent_pack import load_pack
 
         pk = load_pack(cfg.output_dir, pack_id) or {}
+        if not pk and push:
+            # rag-chat can fetch a pack this host doesn't hold (--audit-api-base), but the autonomy gate below
+            # judges the pack's own class, file and title: on a missing pack it would judge blanks
+            raise SystemExit(f"Pack {pack_id} not found in {cfg.output_dir}: the autonomy gate can't judge "
+                             "a --push without it.")
         pack_repo = str((pk.get("repo") or {}).get("name") or "")
         if repo_name and pack_repo and repo_name != pack_repo:
             # the autonomy gate and the repair run must judge the pack's own repo
