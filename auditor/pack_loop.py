@@ -21,7 +21,8 @@ hash of the pack id, so the two can be compared on like work. Each session signs
 autonomy measures each model separately, and a PR's CI fixes run on the model that opened it. ``--model`` overrides.
 
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
-session fetches from ``GET /audit/work/handoff`` (the same route the work page copies), under
+session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
+step stops at the open PR instead of watching CI), with a 1-hour prompt cache (:func:`session_env`), under
 ``--max-budget-usd``. The loop stops at ``limit`` packs, the night's ``budget_usd`` (it never starts a session
 whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended
 without a decision (an error, the session's cap, no RESULT line): that is the environment failing, where a pack
@@ -98,6 +99,7 @@ MAX_CI_FIXES = 3
 MAX_VALIDATES = 3
 CI_WAIT_S = 900
 BRANCH_PREFIX = "fix/pack-loop-"
+CACHE_TTL_VAR, CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"  # Claude Code takes "5m" or "1h"
 
 TEST_RULES = """Tests: run one only when a rule here calls for it, and only that one.
 1. Repro: a test you add or change to show the bug. Run that test alone once before the fix (it must fail) and once
@@ -128,7 +130,7 @@ decide, act, and finish.
   stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
   the same, but open it as a draft whose body says what evidence it waits for.
 - Don't watch CI or wait for it: the loop checks every PR it opened later and sends a session to fix it if it's
-  red. This overrides "watch CI" in the steps below.
+  red.
 - End with one line: RESULT: resolved|unverified|gave_up|blocked, then the PR URL if there is one.
 
 """ + TEST_RULES + "\n\n"
@@ -139,7 +141,8 @@ decide, act, and finish.
 Your working directory is a git worktree of {repo} on branch {branch}: the branch of {pr_url} (pack {pack_id}). Work
 only here. This is fix session {attempt} of at most {max_fixes} for this PR. The problem: {problem}
 
-- Red CI: read the failure below (`gh run view <run> --log-failed` for more). If it looks unrelated or intermittent,
+- Red CI: read the failure below. If you need more, `gh run view <run> --log-failed | tail -200`, never the whole
+  log uncapped (grep it for a name first if the tail misses it). If it looks unrelated or intermittent,
   rerun it once (`gh run rerun <run> --failed`) and stop. If it's real, fix it on this branch, commit (TZ=UTC), push.
 - Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), resolve it keeping
   both sides' intent, commit, push.
@@ -406,7 +409,8 @@ class Api:
             return json.loads(r.read().decode() or "{}")
 
     def handoff(self, repo: str, pack_id: str) -> dict[str, Any]:
-        q = urllib.parse.urlencode({"repo": repo, "ids": pack_id})
+        # loop=1: the hand-off whose last step stops at the open PR, so it doesn't contradict PREAMBLE (#417)
+        q = urllib.parse.urlencode({"repo": repo, "ids": pack_id, "loop": 1})
         return self._req("GET", f"/audit/work/handoff?{q}")
 
     def release(self, pack_id: str, current: str, note: str) -> None:
@@ -435,13 +439,25 @@ def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
     return path, branch
 
 
+def session_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one.
+
+    A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
+    5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
+    On a subscription the default is already 1 hour, so this changes nothing there."""
+    env = dict(os.environ if base is None else base)
+    env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
+    return env
+
+
 def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model: str = MODEL,
                 timeout_s: int = 5400) -> dict[str, Any]:
     """One headless Claude Code session; its JSON result (``total_cost_usd``, ``num_turns``, ``result`` …)."""
     cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
            "--max-budget-usd", f"{budget_usd:.2f}"]
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=timeout_s, check=False)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=timeout_s, check=False,
+                              env=session_env())
     except subprocess.TimeoutExpired:
         return {"is_error": True, "result": f"session timed out after {timeout_s}s", "total_cost_usd": None}
     try:

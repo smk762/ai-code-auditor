@@ -183,6 +183,28 @@ def test_handoff_many_gives_each_repo_its_part_and_one_instruction(tmp_path: Pat
 
 # ── the routes ───────────────────────────────────────────────────────────────
 
+def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tmp_path: Path, monkeypatch) -> None:
+    """#417: the pack loop's session must not be told both "watch CI" (the hand-off) and "don't" (its preamble)."""
+    from auditor import audit_api, trailers
+
+    write_index(tmp_path, [entry("f1")])
+    page = work.handoff(tmp_path, "r", ["f1"], base_url="http://h")
+    loop = work.handoff(tmp_path, "r", ["f1"], base_url="http://h", loop=True)
+    assert trailers.PR_STEP in page["prompt"] and trailers.LOOP_PR_STEP not in page["prompt"]
+    assert trailers.LOOP_PR_STEP in loop["prompt"] and trailers.PR_STEP not in loop["prompt"]
+    for said in ("watch CI,", "GET /audit/house-rules", "/audit/autonomy/decide"):
+        assert said not in loop["prompt"]
+    # only the last step differs, and the page's copy line and URL are the same
+    assert loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP) == page["prompt"]
+    assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
+
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h")
+    c = TestClient(audit_api.app)
+    assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1", "loop": 1}).json()["prompt"] == loop["prompt"]
+    assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()["prompt"] == page["prompt"]
+
+
 def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: Path, monkeypatch) -> None:
     from auditor import audit_api
 

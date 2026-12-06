@@ -230,6 +230,48 @@ def test_prompts_format():
     fix = pack_loop.CI_FIX.format(repo="r", branch="b", pr_url="u", pack_id="p", attempt=1, max_fixes=3,
                                   problem="x", detail="{not a field}")
     assert "fix session 1 of at most 3" in fix
+    # #417: more of the failure log only through a cap, never the whole log into the context
+    assert "gh run view <run> --log-failed | tail -200" in fix
+    assert "--log-failed`" not in fix and "--log-failed for" not in fix
+
+
+def test_the_loop_prompt_says_dont_watch_ci_and_nothing_else(tmp_path, monkeypatch):
+    """#417: the session prompt is PREAMBLE + the loop hand-off; no part of it may tell the agent to watch CI or
+    to follow the house rules' CI step, whichever model the pack is routed to."""
+    from auditor import trailers, work
+
+    calls = []
+    api = pack_loop.Api("http://h", "t")
+    monkeypatch.setattr(api, "_req", lambda method, path, body=None: calls.append(path) or {})
+    api.handoff("r", "p1")
+    assert "loop=1" in calls[0]
+
+    (tmp_path / "agent_packs").mkdir()
+    (tmp_path / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [_e("p1")]}))
+    hand = work.handoff(tmp_path, "r", ["p1"], base_url="http://h", loop=True)
+    for model in (pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU):
+        prompt = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p1", agent=pack_loop.agent_for(model),
+                                           max_validates=3) + hand["prompt"]
+        assert "Don't watch CI" in prompt and trailers.LOOP_PR_STEP in prompt
+        for contradiction in (trailers.PR_STEP, "watch CI,", "GET /audit/house-rules", "overrides"):
+            assert contradiction not in prompt
+
+
+def test_sessions_get_a_one_hour_prompt_cache_unless_the_host_set_one(tmp_path, monkeypatch):
+    """#417: a validate_patch wait outlasts a 5-minute cache; the host's own setting wins."""
+    assert pack_loop.session_env({"PATH": "/bin"}) == {"PATH": "/bin", "CLAUDE_CODE_PROMPT_CACHE_TTL": "1h"}
+    assert pack_loop.session_env({"CLAUDE_CODE_PROMPT_CACHE_TTL": "5m"})["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw)
+        return pack_loop.subprocess.CompletedProcess(cmd, 0, stdout='{"total_cost_usd": 0.1}', stderr="")
+
+    monkeypatch.delenv("CLAUDE_CODE_PROMPT_CACHE_TTL", raising=False)
+    monkeypatch.setenv("SOME_HOST_VAR", "kept")
+    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=1)["total_cost_usd"] == 0.1
+    assert seen["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h" and seen["env"]["SOME_HOST_VAR"] == "kept"
 
 
 # ── the CI pass ──────────────────────────────────────────────────────────────

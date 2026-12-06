@@ -33,12 +33,17 @@ from auditor.textio import LENIENT_TEXT
 
 # The pack loop's last step. Every surface that hands an agent the loop (AGENTS.md, the awareness block, the MCP
 # instructions, the work hand-off) says it in these words: test_pack_flow_ends_in_a_pr pins them together.
-PR_STEP = ("Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "
-           "\"Audit packs\" section. Open it ready for review; open it as a draft only when the change touches auth, "
-           "secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that "
-           "can't run yet, evidence still unverified), and say in its body what it waits for. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
+_PR_OPEN = ("Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "
+            "\"Audit packs\" section. Open it ready for review; open it as a draft only when the change touches auth, "
+            "secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that "
+            "can't run yet, evidence still unverified), and say in its body what it waits for.")
+PR_STEP = (_PR_OPEN + " Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
            "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
            "without asking, and merge only where GET /audit/autonomy/decide says auto_merge.")
+# The same step for the unattended pack loop (#417): its session stops at the open PR, and the loop's CI pass
+# follows CI, conflicts and needs-human, so its hand-off (``loop=1``) must not also tell it to watch CI.
+LOOP_PR_STEP = (_PR_OPEN + " Then stop: don't watch CI or wait for it. The pack loop follows the PR's CI and "
+                "conflicts itself and sends a session to fix it if it's red.")
 
 KEYS = ("Pack", "Evidence", "Class", "Waiver", "Agent", "Co-Authored-By")
 EVIDENCE_KINDS = ("repro", "tests", "test_only", "non_code", "structure", "waiver")
