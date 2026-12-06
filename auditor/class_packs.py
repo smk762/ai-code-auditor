@@ -448,10 +448,23 @@ def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | N
     return out
 
 
+# Selectors that name a group of linters, not one linter's code prefix.
+_RUFF_GROUPS = {"PL": ("PLC", "PLE", "PLR", "PLW")}
+
+
+def _covers(sel: str, code: str) -> bool:
+    if sel in ("ALL", code):
+        return True
+    if sel in _RUFF_GROUPS:
+        return any(_covers(g, code) for g in _RUFF_GROUPS[sel])
+    # Like ruff, a selector is a linter prefix or a linter prefix and the start of the number ("B9" selects
+    # B901 to B905). A bare letter match isn't enough: "E" must not select EM101, nor "PT" PTH100.
+    return code.startswith(sel) and (sel[-1].isdigit() or code[len(sel):len(sel) + 1].isdigit())
+
+
 def _selected(code: str, select: list[str]) -> bool:
-    """Whether ruff's ``--select`` entries cover *code*: like ruff, an entry is a code or a prefix of
-    codes ("B9" selects B901 to B905), and "ALL" is every rule."""
-    return any(s == "ALL" or code.startswith(s) for s in select)
+    """Whether ruff's ``--select`` entries cover *code*, by ruff's selector rules; "ALL" is every rule."""
+    return any(_covers(s, code) for s in select)
 
 
 _STOP_NAMES = frozenset(keyword.kwlist) | frozenset(dir(builtins)) | {"self", "cls"}
