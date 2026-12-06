@@ -42,7 +42,7 @@ import yaml
 
 from auditor.evidence import _pytest, is_test_file
 from auditor.fsutil import atomic_write_text
-from auditor.safe_paths import extract_tar
+from auditor.safe_paths import contained, extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -177,9 +177,13 @@ def export(mirror: Path, sha: str, dest: Path) -> None:
 
 
 def put(mirror: Path, sha: str, rel: str, tree: Path) -> None:
-    target = tree / rel
+    """Write *rel* as of *sha* into *tree*. *rel* comes from a pack (model output and patch paths), so a
+    path that is absolute or leads out of *tree*, through ``..`` or a symlink, raises ``ValueError``
+    before anything is created."""
+    target = contained(tree, rel)
+    data = _git(mirror, "show", f"{sha}:{rel}")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(_git(mirror, "show", f"{sha}:{rel}"))
+    target.write_bytes(data)
 
 
 def python_for(tree: Path, rel: str, venv_cache: Path) -> tuple[Path, Path]:

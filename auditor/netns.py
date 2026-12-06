@@ -342,7 +342,13 @@ def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
     ro = [*SYSTEM_RO, *(str(p) for p in _tool_prefixes(cmd[0]) if allowed(p))]
     modules = root / "node_modules"
     if modules.is_symlink():  # validate_node links the cache's node_modules in: readable, never writable
-        ro.append(str(modules.resolve()))
+        # The tree is the patch's: a committed node_modules -> ~/.ssh must not open HOME up, so only
+        # a link into validate_node's install cache counts.
+        from auditor.validate_cache import is_cache_modules
+
+        target = modules.resolve()
+        if allowed(target) and is_cache_modules(target):
+            ro.append(str(target))
     tree = root
     if (scope := _scope.get()) is not None:
         try:

@@ -40,6 +40,7 @@ import ast
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -543,7 +544,7 @@ def judge(pack: dict[str, Any], base: dict[str, Any], patched: dict[str, Any]) -
 
 
 def scan_tree(root: Path) -> dict[str, Any]:
-    """Scan a directory's files. Symlinks are never followed."""
+    """Scan a directory's files. Symlinks are never followed, and only regular files are read."""
     sources: dict[str, str] = {}
     skipped: list[str] = []
     for d, dirs, files in os.walk(root):
@@ -551,10 +552,14 @@ def scan_tree(root: Path) -> dict[str, Any]:
         for f in files:
             p = Path(d) / f
             rel = p.relative_to(root).as_posix()
-            if p.is_symlink() or not in_scope(rel):
+            if not in_scope(rel):
                 continue
             try:
-                if p.stat().st_size > MAX_FILE_BYTES:
+                st = p.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                # a FIFO, socket or device: opening one with no writer blocks the scan
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
                     skipped.append(rel)
                 else:
                     sources[rel] = p.read_bytes().decode("utf-8-sig", errors="replace")
