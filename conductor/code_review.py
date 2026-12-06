@@ -120,9 +120,10 @@ def review_draft_pr(
         # doesn't change that.
         status = "review_failed"
     elif not findings:
-        # Merge-ready only from a review that completed and didn't reject the PR: a PARTIAL review, or a
-        # needs_fix verdict with nothing to fix, goes to a person.
-        status = "clean" if result.status == "COMPLETED" and declared in ("", "clean") else "escalate"
+        # Merge-ready only from a review that completed and declared the PR clean: a PARTIAL review, a
+        # needs_fix verdict with nothing to fix, or no structured verdict at all (prose, JSON without the
+        # field, a value outside the allowed set) goes to a person.
+        status = "clean" if result.status == "COMPLETED" and declared == "clean" else "escalate"
     else:
         # Findings (a "clean" verdict that lists findings contradicts itself: the findings win). Nothing
         # applies a fix, so a person takes it.

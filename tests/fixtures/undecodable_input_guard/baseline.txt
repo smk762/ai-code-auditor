@@ -2,7 +2,6 @@
 # fix one with auditor.textio, or by catching UnicodeDecodeError/ValueError, then remove its row.
 auditor/agent_tokens.py: data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
 auditor/autonomy.py: raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-auditor/autonomy.py: suite = (yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}).get("irreversible") or {}
 auditor/decisions.py: text = p.read_text(encoding="utf-8")
 auditor/extraction.py: data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 auditor/git_ops.py: data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}

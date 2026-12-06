@@ -10,8 +10,9 @@ a scope rose again. A suspension covers a scope (repo, finding class, agent; ``*
   and a person on the shared token, keep working;
 - after the nightly gates, a failed zero-tolerance gate (``<= 0%`` or ``>= 100%``, not informational) suspends
   every scope (``auto:<gate>``) and sends the status webhooks;
-- ``resume`` needs a reason (20+ characters) and a fresh gate evaluation in which no non-informational gate
-  fails, and every gate an automatic suspension names passes.
+- ``resume`` needs a reason (20+ characters) and a fresh gate evaluation (it lists gates, and ran within
+  ``MAX_GATES_AGE`` and after the suspension) in which no non-informational gate fails, and every gate an
+  automatic suspension names passes.
 
 ``reports/autonomy_suspensions.jsonl`` is the record: one line per suspend or resume, only ever appended. The
 current state is the fold of it.
@@ -23,7 +24,7 @@ import logging
 import os
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 LOG_NAME = "autonomy_suspensions.jsonl"
 ANY = "*"
 MIN_REASON = 20
+MAX_GATES_AGE = timedelta(hours=1)  # `autonomy resume` evaluates the gates just before it asks
 
 
 class ResumeRefused(Exception):
@@ -104,6 +106,30 @@ def suspend(*, reason: str, repo: str = ANY, finding_class: str = ANY, agent: st
     return row
 
 
+def _parse_at(ts: Any) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(ts))
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _check_fresh(gates_report: dict[str, Any], sus: dict[str, Any], now: datetime) -> None:
+    """Refuse a gate report that proves nothing: no gates, no parseable time, older than ``MAX_GATES_AGE``, or
+    from before the suspension. An empty or stale report must not lift a suspension."""
+    gates = gates_report.get("gates") if isinstance(gates_report, dict) else None
+    if not isinstance(gates, list) or not any(isinstance(g, dict) for g in gates):
+        raise ResumeRefused("the gate report lists no gates: run a fresh gate evaluation")
+    at = _parse_at(gates_report.get("at"))
+    if at is None:
+        raise ResumeRefused("the gate report has no evaluation time: run a fresh gate evaluation")
+    if now - at > MAX_GATES_AGE or at - now > MAX_GATES_AGE:
+        raise ResumeRefused(f"the gate report ({at.isoformat()}) is not fresh: run a gate evaluation now")
+    since = _parse_at(sus.get("at"))
+    if since is not None and at < since:
+        raise ResumeRefused(f"the gate report ({at.isoformat()}) is older than the suspension ({since.isoformat()})")
+
+
 def resume(suspension_id: str, *, reason: str, gates_report: dict[str, Any], by: str = "cli",
            output_dir: str | Path | None = None, now: datetime | None = None) -> dict[str, Any]:
     """Lift one suspension. *gates_report* must be a fresh ``trust_eval.evaluate`` result."""
@@ -112,7 +138,8 @@ def resume(suspension_id: str, *, reason: str, gates_report: dict[str, Any], by:
     sus = next((s for s in active(output_dir) if s.get("id") == suspension_id), None)
     if sus is None:
         raise ResumeRefused(f"no active suspension {suspension_id!r}")
-    gates = {g.get("id"): g for g in gates_report.get("gates") or []}
+    _check_fresh(gates_report, sus, now or datetime.now(UTC))
+    gates = {g.get("id"): g for g in gates_report.get("gates") or [] if isinstance(g, dict)}
     red = sorted(gid for gid, g in gates.items() if g.get("status") == "fail" and not g.get("informational"))
     if red:
         raise ResumeRefused(f"gates still failing on a fresh run: {', '.join(red)}")
