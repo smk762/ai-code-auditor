@@ -280,7 +280,6 @@ def poll_dev_tips(
                     )
                     recorded_sha = prev_sha
                 else:
-                    send = dispatch or get_scheduler().enqueue
                     event = MergeEvent(
                         repo=name,
                         before=prev_sha,
@@ -290,6 +289,9 @@ def poll_dev_tips(
                         force=force_queue,
                     )
                     try:
+                        # Resolved here, not before the try: a scheduler that fails to start must keep the old
+                        # sha like any failed dispatch, not abort the poll before the state is saved.
+                        send = dispatch or get_scheduler().enqueue
                         queued = send(event)
                     except Exception as exc:  # noqa: BLE001 — keeps the old sha, so the merge is retried next poll
                         logger.warning("dispatch failed for %s: %s", name, exc)
