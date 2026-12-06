@@ -98,7 +98,8 @@ def _served_on(monkeypatch, tmp_path, **env) -> tuple:
             pass
 
     monkeypatch.setattr(fp, "ThreadingHTTPServer", _Server)
-    monkeypatch.delenv("FIXER_PROXY_BIND", raising=False)
+    for k in ("FIXER_PROXY_BIND", "FIXER_PROXY_KEY"):
+        monkeypatch.delenv(k, raising=False)
     for k, v in {"FIXER_MODEL": MODEL, "AI_AUDIT_SPEND_DB": str(tmp_path / "s.db"), "FIXER_TOTAL_USD": "1",
                  "FIXER_RUN_USD": "1", "ANTHROPIC_API_KEY": "sk-test", **env}.items():
         monkeypatch.setenv(k, v)
@@ -108,4 +109,29 @@ def _served_on(monkeypatch, tmp_path, **env) -> tuple:
 
 def test_the_proxy_holding_the_key_listens_on_loopback_unless_told_otherwise(monkeypatch, tmp_path):
     assert _served_on(monkeypatch, tmp_path) == ("127.0.0.1", 8123)
-    assert _served_on(monkeypatch, tmp_path, FIXER_PROXY_BIND="0.0.0.0") == ("0.0.0.0", 8123)
+    assert _served_on(monkeypatch, tmp_path, FIXER_PROXY_BIND="0.0.0.0", FIXER_PROXY_KEY="k" * 32) == ("0.0.0.0", 8123)
+
+
+def test_beyond_loopback_the_proxy_needs_an_access_key(monkeypatch, tmp_path):
+    # pack-ai-code-auditor-99b5902cc7 / 166923e394: on 0.0.0.0 anyone on the default bridge could spend the key.
+    with pytest.raises(SystemExit, match="FIXER_PROXY_KEY"):
+        _served_on(monkeypatch, tmp_path, FIXER_PROXY_BIND="0.0.0.0")
+
+
+def test_a_request_without_the_access_key_is_refused_unread(meter):
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "sk-real", None, "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for key in (None, "", "wrong", "sk-real"):
+            conn = http.client.HTTPConnection(*srv.server_address, timeout=5)
+            conn.request("POST", "/run/r1/v1/messages", body=b"{}", headers={"x-api-key": key} if key is not None else {})
+            assert conn.getresponse().status == 401, key
+            conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert meter._open == {}

@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import random
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -37,6 +38,7 @@ from auditor.fixer_eval import (
     sample,
 )
 from auditor.spend_ledger import model_rates
+from auditor.textio import LENIENT_TEXT
 
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
 HARD = ["--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt",
@@ -47,6 +49,7 @@ USERNS = ["--security-opt", f"seccomp={SRC / 'docker' / 'seccomp-userns.json'}"]
 CHECK = [*HARD, *USERNS, "--network", "none",
          "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*"]
 PILOT = Path.home() / ".local/share/fixer-eval/results.jsonl"
+PROXY_KEY = Path.home() / ".local/share/fixer-eval/proxy.key"
 PILOT_MODEL = "claude-opus-5-5"
 CHECKER = "python /src/scripts/fixer_eval_validate.py"
 
@@ -97,6 +100,18 @@ def price_table(n_tasks: int, n_min: int, fixers: list[str], costs: list[float],
 
 # ── the fixer and the judge, in containers ───────────────────────────────────
 
+def proxy_key(path: Path | None = None) -> str:
+    """The key a fixer must send the proxy (``FIXER_PROXY_KEY``): made once, kept 0600 outside the repo, so
+    a later run without ``--up`` reaches the proxy that ``--up`` started. Never put on a command line."""
+    path = path or PROXY_KEY
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(32))
+    return path.read_text().strip()
+
+
 def up(args: argparse.Namespace, models: str) -> None:
     subprocess.run(["docker", "network", "create", "--internal", NET], capture_output=True, check=False)
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False)
@@ -106,10 +121,12 @@ def up(args: argparse.Namespace, models: str) -> None:
                     f"FIXER_MODEL={models}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
                     f"FIXER_RUN_USD={args.run_usd}", "-e", "AI_AUDIT_SPEND_DB=/ledger/llm_spend.db",
                     # every interface of the container: no port is published to the host, and the fixers on
-                    # the internal network reach it there (the module's own default is loopback)
-                    "-e", "FIXER_PROXY_BIND=0.0.0.0", "-v",
+                    # the internal network reach it there (the module's own default is loopback). It is on
+                    # the default bridge too (its route out), where the host and other containers reach it,
+                    # so it serves only requests that carry FIXER_PROXY_KEY.
+                    "-e", "FIXER_PROXY_BIND=0.0.0.0", "-e", "FIXER_PROXY_KEY", "-v",
                     f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", "-w", "/src", "--entrypoint", "python", IMAGE,
-                    "-m", "auditor.fixer_proxy"], check=True)
+                    "-m", "auditor.fixer_proxy"], check=True, env={**os.environ, "FIXER_PROXY_KEY": proxy_key()})
     subprocess.run(["docker", "network", "connect", NET, PROXY], check=True)
     time.sleep(3)
 
@@ -128,7 +145,8 @@ def venv_copy(args: argparse.Namespace, task: Task, dest: Path) -> Path:
 
 
 class ClaudeCodeFixer:
-    """Claude Code in a container on the proxy's internal network: no key, no host env, only the base tree."""
+    """Claude Code in a container on the proxy's internal network: no real key (only the proxy's access key),
+    no host env, only the base tree."""
 
     def __init__(self, model: str, effort: str, run: str, args: argparse.Namespace, *, checker: bool) -> None:
         self.name = f"{model}:{effort}"
@@ -141,7 +159,7 @@ class ClaudeCodeFixer:
         export(self.args.mirrors / task.repo, task.base_sha, base)
         name = f"fixer-{self.run}"[:100]
         cmd = ["docker", "run", "--name", name, *HARD, *USERNS, "--network", NET, "-e",
-               f"ANTHROPIC_BASE_URL=http://{PROXY}:8080/run/{self.run}", "-e", "ANTHROPIC_API_KEY=none", "-e",
+               f"ANTHROPIC_BASE_URL=http://{PROXY}:8080/run/{self.run}", "-e", "ANTHROPIC_API_KEY", "-e",
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-v", f"{tree}:/work/repo", "-v",
                f"{venv_copy(self.args, task, work / 'venvs')}:/out/venvs", "-v",
                f"{self.args.claude}:/usr/local/bin/claude:ro"]
@@ -153,7 +171,9 @@ class ClaudeCodeFixer:
         t0 = time.monotonic()
         final: dict = {}
         try:
-            r = subprocess.run(cmd, text=True, capture_output=True, timeout=self.args.minutes * 60, check=False)
+            # the fixer's API key is the proxy's access key, never the real one (that stays in the proxy)
+            r = subprocess.run(cmd, **LENIENT_TEXT, capture_output=True, timeout=self.args.minutes * 60, check=False,
+                               env={**os.environ, "ANTHROPIC_API_KEY": proxy_key()})
             (work / "claude.json").write_text(r.stdout + "\n" + r.stderr)
             exit_reason = "done" if r.returncode == 0 else f"error: exit {r.returncode}"
             try:
