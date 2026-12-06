@@ -136,6 +136,30 @@ def test_revert_wording(msg, hit):
     assert bool(reland._REVERT_RE.search(msg)) is hit
 
 
+def test_content_lines_that_look_like_file_headers_stay_content():  # aaa6ad6008
+    diff = "\n".join([
+        "diff --git a/db/schema.sql b/db/schema.sql",
+        "--- a/db/schema.sql",
+        "+++ b/db/schema.sql",
+        "@@ -1,3 +1,2 @@",
+        "--- the users table, dropped by the revert",
+        "-CREATE TABLE users (id integer primary key);",
+        "+++ counter bumped",
+        " SELECT 1;",
+        "\\ No newline at end of file",
+        "diff --git a/src/a.py b/src/a.py",
+        "--- a/src/a.py",
+        "+++ b/src/a.py",
+        "@@ -1 +1 @@",
+        "-old = 1",
+        "+new = 2",
+    ])
+    assert reland.diff_lines(diff, "-") == {
+        "db/schema.sql": ["-- the users table, dropped by the revert", "CREATE TABLE users (id integer primary key);"],
+        "src/a.py": ["old = 1"]}
+    assert reland.diff_lines(diff, "+") == {"db/schema.sql": ["++ counter bumped"], "src/a.py": ["new = 2"]}
+
+
 # ── through validate_patch ───────────────────────────────────────────────────
 
 # Lint-clean on purpose: validate_patch lints the patch (ruff), and a lint failure would end the run before the
