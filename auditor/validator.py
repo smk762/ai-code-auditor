@@ -1092,7 +1092,7 @@ def _has_project(root: Path) -> bool:
 
 
 def _docs_or_config_only(changed: list[str]) -> bool:
-    from auditor.evidence import classify_changes
+    from auditor.change_kinds import classify_changes
 
     ch = classify_changes(changed)
     return bool(changed) and not ch["code"] and not ch["tests"]
