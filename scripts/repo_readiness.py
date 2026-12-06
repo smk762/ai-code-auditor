@@ -45,6 +45,7 @@ import anthropic  # noqa: E402
 from auditor.config import load_ecosystem_config  # noqa: E402
 from auditor.repo_resolver import resolve_repo_path  # noqa: E402
 from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS  # noqa: E402
+from auditor.safe_paths import extract_tar  # noqa: E402
 from auditor.spend_ledger import get_ledger  # noqa: E402
 
 LANE, NOTE = "wiki", "baseline: repo readiness audit"
@@ -137,7 +138,7 @@ def snapshot(repo, dest: Path) -> dict:
     # Export the resolved sha, not the ref: a fetch in between would move origin/<branch>.
     data = subprocess.run(["git", "archive", "--format=tar", sha], cwd=src, capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
-        tf.extractall(out, filter="data")
+        extract_tar(tf, out)
     return {"path": out, "sha": sha, "ref": ref, "git": src}
 
 

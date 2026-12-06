@@ -293,6 +293,8 @@ def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
     import shutil
     import tarfile
 
+    from auditor.safe_paths import extract_tar
+
     if base.git_dir is None:
         # Links are copied as links, never followed (a link to ~/.ssh or / would copy host files into
         # the tree, or recurse forever), then every link that leads out of the tree is removed, so a
@@ -310,7 +312,7 @@ def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
         assert proc.stdout is not None
         try:
             with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
-                tar.extractall(dest, filter=_skip_escaping_links)
+                extract_tar(tar, dest, drop_escaping_links=True)
         except (tarfile.TarError, OSError) as exc:
             # A git that exited non-zero on its own explains an empty or cut-off stream. One still
             # writing is killed, and its -9 is not a git failure: the extraction error is the cause.
@@ -329,21 +331,6 @@ def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
             err.seek(0)
             raise RuntimeError(f"git archive {base.ref} failed: {err.read().decode(errors='replace').strip()[:300]}")
     attach_head(base, dest)
-
-
-def _skip_escaping_links(member, path: str):
-    """tarfile's ``data`` filter (no absolute paths, no ``..``, no links out of *path*), except that
-    a link it refuses is left out rather than aborting the export, as :func:`_drop_escaping_links`
-    does for a plain copy."""
-    import tarfile
-
-    try:
-        return tarfile.data_filter(member, path)
-    except tarfile.FilterError:
-        if member.issym() or member.islnk():
-            logger.info("validate_patch: link %s leads out of the tree; left out", member.name)
-            return None
-        raise
 
 
 def _drop_escaping_links(dest: Path) -> None:

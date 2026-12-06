@@ -33,3 +33,9 @@ jobs:
       # tests/test_blind_except_guard.py is the same rule in stdlib and also requires the reason.
       - name: Run ruff (blind-except guard)
         run: ruff check . --select BLE001 --exclude tests/fixtures
+
+      # Path traversal (pack-class-path-traversal): an archive is unpacked only through
+      # auditor.safe_paths.extract_tar. tests/test_path_traversal_guard.py is the stricter stdlib half
+      # (any extractall or unpack_archive outside the helper) and requires a reason on each noqa.
+      - name: Run ruff (path-traversal guard)
+        run: ruff check . --select S202 --exclude tests/fixtures

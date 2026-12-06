@@ -53,6 +53,7 @@ from typing import Any
 import yaml
 
 from auditor.fsutil import atomic_write_text
+from auditor.safe_paths import normalize_rel
 
 logger = logging.getLogger(__name__)
 
@@ -545,7 +546,11 @@ def _resolve_import(target: str, doc: str, tree: Tree, ctx: Ctx) -> tuple[Tree, 
             rest = PurePosixPath(target).parts[i + 1:]  # leaves the repo: ../<repo>/<path>
             if not rest or rest[0] == "..":
                 raise Unreadable(f"@{target}: outside the scanned repos")
-            return ctx.mirrors.tree(rest[0]), str(PurePosixPath(*rest[1:])) if len(rest) > 1 else ""
+            try:
+                inner = normalize_rel(PurePosixPath(*rest[1:])) if len(rest) > 1 else ""
+            except ValueError:
+                raise Unreadable(f"@{target}: outside the scanned repos") from None
+            return ctx.mirrors.tree(rest[0]), inner
         parts.append(seg)
     return tree, str(PurePosixPath(*parts)) if parts else ""
 
