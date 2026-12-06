@@ -39,6 +39,10 @@ def _decided(**kw) -> evidence.Decision:
                       repro=evidence.ReproResult(tool="pytest", notes=["the patch's tests produced no "
                                                                                     "results on the patched tree"])),
      "environment", "validator_env"),
+    (lambda: _decided(changed=["src/app.py", "web/src/new.test.ts"],
+                      repro=evidence.ReproResult(tool="vitest", patched={"web/src/new.test.ts::t": "passed"},
+                                                 scoped_out=["web/src/other.test.ts::u"])),
+     "no_repro", "own_tests_no_dev_result"),
     (lambda: evidence.decide({"kind": "nightly", "narrative": {"finding_type": "style"}}, tool="lint_only",
                              changed=["src/app.py"], repro=None), "no_test_ran", "lint_only"),
 ])

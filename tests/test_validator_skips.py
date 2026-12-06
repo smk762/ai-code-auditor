@@ -173,3 +173,31 @@ def test_the_vitest_report_is_written_where_the_sandbox_lets_the_run_write(tmp_p
     outcomes, _, _ = evidence._vitest(root, ["src/a.test.ts"], 30)
     assert outcomes == {"src/a.test.ts::adds": "passed"}
     assert not list(root.glob(".ai_audit_vitest.*"))  # the report doesn't outlive the run
+
+
+def test_a_vitest_file_that_loads_nothing_on_dev_is_noted(tmp_path, monkeypatch):
+    """The vitest repro says which test file gave no results on dev, as the pytest repro does for an uncollected one."""
+    import shutil
+
+    from auditor import validate_node
+
+    tree, base = tmp_path / "patched", tmp_path / "base"
+    for t in (tree, base):
+        (t / "web" / "src").mkdir(parents=True)
+        (t / "web" / "package.json").write_text(json.dumps({"scripts": {"test": "vitest run"}}))
+    for name in ("new.test.ts", "old.test.ts"):
+        (tree / "web" / "src" / name).write_text("it('t', () => {})\n")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(validate_node, "ensure_node_modules", lambda root, cache: (root, ""))
+    monkeypatch.setattr(validate_node, "_link_modules", lambda root, modules: None)
+
+    def vitest(root, files, timeout_s):
+        if Path(root).resolve().is_relative_to(tree.resolve()):
+            return {"src/new.test.ts::t": "passed", "src/old.test.ts::t": "passed"}, "", {}
+        return {"src/old.test.ts::t": "failed"}, "", {}  # new.test.ts imports a module dev doesn't have
+
+    monkeypatch.setattr(evidence, "_vitest", vitest)
+    res = evidence.node_repro(tree, lambda: base, ["web/src/new.test.ts", "web/src/old.test.ts"], cache_dir=tmp_path)
+    assert res.repro == ["web/src/old.test.ts::t"]
+    assert any("src/new.test.ts gave no results on dev" in n for n in res.notes), res.notes
+    assert not any("old.test.ts gave no results" in n for n in res.notes)

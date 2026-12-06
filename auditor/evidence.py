@@ -672,6 +672,10 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
         _link_modules(base_root, base_modules)
         base_out, out_b, msgs_b = _vitest(base_root, runnable, timeout_s)
         prefix = "" if label == "." else f"{label}/"
+        loaded = {k.split("::")[0] for k in base_out}
+        if unloaded := sorted(f for f in runnable if f not in loaded and any(k.startswith(f + "::") for k in patched)):
+            res.notes.append(f"{label}: {', '.join(unloaded)} gave no results on dev (it likely imports something the "
+                             "patch adds), so it proves nothing there")
         res.patched.update({prefix + k: v for k, v in patched.items()})
         res.base.update({prefix + k: v for k, v in base_out.items()})
         dev_failures = {k: m for k, m in msgs_b.items() if base_out.get(k) == "failed" and patched.get(k) == "passed"}
@@ -883,7 +887,15 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         if not ch["tests"]:
             return done("unverified", "none", "no test added or changed: add one that fails on dev and passes "
                         "with the fix, or pass evidence_waiver")
-        if repro is not None and repro.scoped_out:
+        # A test is in ``patched`` only once the dev side ran for its project, so one of the pack's own that passed
+        # but has no dev result couldn't load there: a test of a module the patch adds (argus-handbook's servedPath).
+        no_dev = sorted(t for t, s in repro.patched.items() if s == "passed" and t not in repro.base) if repro else []
+        if no_dev:
+            return done("unverified", "none", f"{len(no_dev)} of this pack's own test(s) pass with the fix but give no "
+                        f"result on dev ({', '.join(no_dev[:3])}): they couldn't load there, often because they import "
+                        "a module the patch adds, so they can't show the bug. Make a test fail on dev through code "
+                        "that is already there, or pass evidence_waiver")
+        if repro is not None and repro.scoped_out and not repro.patched:
             return done("unverified", "none", f"{len(repro.scoped_out)} test(s) fail on dev and pass with the fix, "
                         "but none is this pack's own: their test files don't name the pack's module, or they "
                         "aren't among the tests pack_tests names for it. Name this pack's tests in pack_tests")
