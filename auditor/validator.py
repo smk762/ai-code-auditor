@@ -311,18 +311,17 @@ def _skipped(reason: str) -> ValidationResult:
 
 # ── Failure summary (LLM-friendly compact output) ────────────────────────────
 
-def extract_failure_summary(raw_output: str, tool: str) -> list[str]:
+def extract_failure_summary(raw_output: str, tool: str, errors: list[str] | None = None) -> list[str]:
     """Extract the most actionable failure lines from test runner output.
 
     Returns at most ``_SUMMARY_LINE_LIMIT`` lines, chosen to be maximally
     informative for a local LLM with a limited context window.  Strips
     boilerplate (progress bars, timing lines, PASSED lines) and keeps only
-    failed-test names and short error messages.
+    failed-test names and short error messages. When the output holds nothing
+    else (a timeout or a runner that never started leaves it empty), the end of
+    *errors* stands in, so a summary never consists of headers alone (#382).
     """
-    if not raw_output:
-        return []
-
-    lines = raw_output.splitlines()
+    lines = (raw_output or "").splitlines()
 
     result: list[str] = []
     for part in tool.split("+"):  # a composite tool ("pytest+npm_checks") reads each part's own way
@@ -334,6 +333,9 @@ def extract_failure_summary(raw_output: str, tool: str) -> list[str]:
     # Universal fallback: last N non-empty, non-boilerplate lines
     if not result:
         result = [l for l in lines if l.strip() and not _is_boilerplate(l)][-10:]
+    if not result:
+        err_lines = [l for e in errors or [] for l in str(e).splitlines()]
+        result = [l for l in err_lines if not _is_boilerplate(l)][-10:]
 
     return result[:_SUMMARY_LINE_LIMIT]
 
@@ -348,6 +350,12 @@ def _is_boilerplate(line: str) -> bool:
         return True
     # only a bare rule: "==== FAILURES ====" or "==== 2 failed, 3 passed in 1s ====" carry the verdict
     if re.fullmatch(r"[=\-]{5,}", stripped):
+        return True
+    # no letter or digit at all: rules, progress dots, the root project's "== ." header (#382)
+    if not re.search(r"[^\W_]", stripped):
+        return True
+    # validate_patch_tree's project header ("== web") says where, not what failed
+    if re.fullmatch(r"== \S+", stripped):
         return True
     # a fully clean count line; one that also reports errors, warnings or xpasses is kept
     if re.fullmatch(r"=*\s*\d+ passed(?:, \d+ (?:skipped|deselected|xfailed))*(?: in [\d.]+s(?: \([^)]*\))?)?\s*=*",
@@ -1134,6 +1142,12 @@ def validate_patch_tree(
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
                                     raw_output="no project at the repo root and the patch changes only docs or "
                                                "config: nothing to run")
+        if whole.tool == "lint_only" and _docs_or_config_only(changed):
+            # No test runner, so validate_repo linted the whole tree: every file it read is one this docs/config
+            # patch leaves alone, and old findings there would fail it whatever it changed (#399).
+            return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
+                                    raw_output="no tests to run and the patch changes only docs or config: a lint "
+                                               "of the repo's untouched code says nothing about it")
         return whole
     cache = cache_dir or Path(".validate_venvs")
     notes: list[str] = []
