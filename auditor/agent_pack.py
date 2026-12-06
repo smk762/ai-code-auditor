@@ -1729,8 +1729,16 @@ def emit_packs_from_violations(
 ) -> list[AgentCodingPack]:
     """One pack per architecture issue, under an id stable across runs, so a re-report updates
     the same pack (keeping its status) instead of adding another. Closing the ones a run no
-    longer reports is ``pack_gc.close_unreported_architecture``."""
-    findings = architecture_findings(violations)[: max(1, limit)]
+    longer reports is ``pack_gc.close_unreported_architecture``.
+
+    Only the first *limit* issues are written. The rest are still reported, so anything that closes
+    or removes packs must read ``architecture_findings(violations)``, never the packs returned here."""
+    reported = architecture_findings(violations)
+    findings = reported[: max(1, limit)]
+    if len(reported) > len(findings):
+        logger.warning("architecture packs: wrote %d of %d reported issues (limit %d); the other %d "
+                       "keep their existing packs", len(findings), len(reported), limit,
+                       len(reported) - len(findings))
     return emit_packs_from_findings(
         findings,
         output_dir=output_dir,

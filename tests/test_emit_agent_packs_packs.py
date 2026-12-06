@@ -75,6 +75,27 @@ def test_a_successful_run_drops_only_owned_packs_it_no_longer_emits(env, monkeyp
     assert sorted(p.name for p in packs.iterdir()) == ["pack-n.md", "pack-n.yaml", "pack-w.md", "pack-w.yaml"]
 
 
+def test_an_issue_past_the_limit_keeps_its_pack(env, monkeypatch) -> None:
+    # --limit caps the packs written; an issue past it is still reported, so its pack (claimed,
+    # with history) must not be deleted as one this run no longer produces
+    from auditor.agent_pack import architecture_findings
+    from auditor.contracts import RuleViolation
+
+    mod, packs, _ = env
+    violations = [RuleViolation(rule_name="ui_in_worker", violating_path=f"repo-{n}: app/main.py:1",
+                                entities=[f"repo-{n}"], evidence="HTML from a worker") for n in (1, 2)]
+    first, second = (f.id for f in architecture_findings(violations))
+    (packs / f"{second}.yaml").write_text(yaml.safe_dump({"work_item_id": second, "kind": "architecture",
+                                                          "status": "claimed"}))
+    monkeypatch.setattr(mod, "ArchitectureEngine", lambda **kw: SimpleNamespace(evaluate=lambda: violations))
+    monkeypatch.setattr(mod, "emit_packs_from_violations",
+                        lambda v, **kw: [SimpleNamespace(work_item_id=first)][: kw["limit"]])
+    monkeypatch.setattr(sys, "argv", ["emit_agent_packs.py", "--quick", "--no-rag", "--limit", "1"])
+    mod.main()
+    assert yaml.safe_load((packs / f"{second}.yaml").read_text())["status"] == "claimed"
+    assert not (packs / "pack-stale.yaml").exists()  # an issue no longer reported still goes
+
+
 def test_sample_printing_survives_none_valued_index_fields(env, monkeypatch) -> None:
     mod, _, _ = env
     refreshed = []
