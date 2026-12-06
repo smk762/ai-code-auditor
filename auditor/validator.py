@@ -32,6 +32,8 @@ from auditor import netns, validate_cache
 
 logger = logging.getLogger(__name__)
 
+NO_PROJECT = "no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)"
+NOTHING_TO_RUN = "none"  # tool: a docs/config-only patch in a repo with no project at its root (#405)
 _OUTPUT_LIMIT = 8000  # chars — cap raw_output to avoid huge payloads
 _SUMMARY_LINE_LIMIT = 20  # max lines returned by extract_failure_summary
 
@@ -64,7 +66,7 @@ def validate_repo(
 
     lang = _detect_language(repo_path)
     if lang is None:
-        return _skipped("no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)")
+        return _skipped(NO_PROJECT)
 
     if lang == "python":
         return _run_python(repo_path, timeout_s)
@@ -1089,6 +1091,13 @@ def _has_project(root: Path) -> bool:
     return tests.is_dir() and next(tests.rglob("*.py"), None) is not None
 
 
+def _docs_or_config_only(changed: list[str]) -> bool:
+    from auditor.evidence import classify_changes
+
+    ch = classify_changes(changed)
+    return bool(changed) and not ch["code"] and not ch["tests"]
+
+
 def validate_patch_tree(
     repo: RepoConfig, tree: Path, changed: list[str], *, timeout_s: int = 120, cache_dir: Path | None = None,
     base_tree: "Callable[[], Path | None] | None" = None, node_cache_dir: Path | None = None,
@@ -1117,7 +1126,15 @@ def validate_patch_tree(
     py_projects = sorted({f for f in changed if f.endswith(".py")})
     js = validate_node.node_files(tree, changed)
     if not py_projects and not js:  # a patch that only deletes .py files still tests their projects
-        return validate_repo(repo, path_override=tree, timeout_s=timeout_s)
+        whole = validate_repo(repo, path_override=tree, timeout_s=timeout_s)
+        if whole.skipped_reason == NO_PROJECT and _docs_or_config_only(changed):
+            # The repo's projects live in subdirectories (argus-handbook's web/), so its root has nothing to run,
+            # and the patch touches only docs or config there. A skip would stop the evidence bar before its
+            # docs/config rule (non_code); with code or tests in the patch, the skip stands.
+            return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
+                                    raw_output="no project at the repo root and the patch changes only docs or "
+                                               "config: nothing to run")
+        return whole
     cache = cache_dir or Path(".validate_venvs")
     notes: list[str] = []
     ran: list[tuple[str, ValidationResult]] = []

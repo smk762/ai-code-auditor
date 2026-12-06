@@ -19,8 +19,9 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
    * **env** (timed out or skipped again): leave it labelled and try again next night. After
      ``MAX_ENV_FAILURES`` such runs on the same head commit, hand it to a person (``needs-human``) with
      the reason: retrying one commit on one validator forever changes nothing.
-   * **failed** (a test failed), **weak** (passed, but a pack wasn't resolved), **no_packs**,
-     **no_patch**: hand it to a person.
+   * **failed** (a test failed), **weak** (passed, but a pack wasn't resolved), **unrunnable** (skipped for a
+     reason a retry won't change, such as no project to run), **rejected**, **no_packs**, **no_patch**: hand it
+     to a person.
 
 A new commit on the PR resets its count. The label means "a draft only for want of evidence": an agent
 that drafts a PR for another reason (auth, secrets, migrations, data deletion) does not add it, so
@@ -51,7 +52,9 @@ REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
 DEFAULT_TIMEOUT_S = 600  # the validator's per-run maximum (audit_api clamps to it)
 _PACK_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*[a-z0-9]\b")
-_ENV_MARKERS = ("timed out", "timeout")
+# What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
+# other skip ("no recognised project type", #405) is the same on every run, so it goes to a person at once.
+_ENV_MARKERS = ("timed out", "timeout", "network isolation failed", "isolation is unavailable")
 
 Poster = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -72,7 +75,7 @@ class Outcome:
     repo: str
     number: int
     head: str
-    result: str = ""  # proven | env | escalated | failed | weak | rejected | no_packs | no_patch | error | dry_run
+    result: str = ""  # proven | env | escalated | failed | weak | rejected | unrunnable | no_packs | no_patch | error | dry_run
     detail: str = ""
     packs: list[str] = field(default_factory=list)
     evidence: dict[str, str] = field(default_factory=dict)
@@ -109,8 +112,11 @@ def classify(body: dict[str, Any], packs: list[str]) -> tuple[str, str, dict[str
             return "weak", (why or f"not resolved: {', '.join(missing)}")[:500], evidence
         return "proven", "; ".join(f"{p}: {e}" for p, e in evidence.items()), evidence
     errors = " ".join(str(e) for e in body.get("errors") or [])
-    if body.get("skipped") or any(m in errors.lower() for m in _ENV_MARKERS):
-        return "env", (errors or str(body.get("skipped_reason") or "skipped"))[:300], {}
+    skipped = str(body.get("skipped_reason") or "")
+    if any(m in f"{errors} {skipped}".lower() for m in _ENV_MARKERS):
+        return "env", (errors or skipped)[:300], {}
+    if body.get("skipped"):
+        return "unrunnable", f"validate_patch skipped it, and would again: {skipped or 'no reason given'}"[:500], {}
     summary = "; ".join(str(s) for s in (body.get("failure_summary") or [])[:3])
     return "failed", (summary or errors or "validation did not pass")[:500], {}
 
@@ -126,7 +132,8 @@ def _comment(o: Outcome) -> str:
            "weak": "validate_patch passed but did not resolve every pack",
            "no_packs": "this PR names no pack (no `Pack:` trailer and no pack id in its body)",
            "no_patch": "this PR's diff couldn't be validated",
-           "rejected": "the audit API refused the validation request"}.get(o.result, o.result)
+           "rejected": "the audit API refused the validation request",
+           "unrunnable": "validate_patch can't run this PR's checks, and retrying won't change that"}.get(o.result, o.result)
     return (f"{NEEDS_HUMAN}: {why}, so the nightly re-validation (`ai-audit awaiting-evidence`) has handed this "
             f"PR to a person.\n\n{o.detail}\n\nThe way past: fix the cause and push (the next night re-validates "
             f"a new head), or re-run validate_patch by hand, then put the `{LABEL}` label back or mark the PR ready.")

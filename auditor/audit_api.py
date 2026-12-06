@@ -2751,8 +2751,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             res: dict[str, Any]
             if wire.tripped:
                 res = {"pack": {"id": pid, "updated": False, "reason": wire.reason()}}
-            elif not passed:
-                res = {"pack": {"id": pid, "updated": False, "reason": "validation did not pass"}}
+            elif not passed:  # a skip is "not run", never a failed check (#405)
+                why = f"not validated: {val_result.skipped_reason}" if skipped else "validation did not pass"
+                res = {"pack": {"id": pid, "updated": False, "reason": why}}
             elif refuted:
                 # tests pass, but a claimed-equivalent change has a counterexample: a human decides
                 res = {"pack": {"id": pid, "updated": False,

@@ -179,3 +179,20 @@ def test_the_pipeline_tail_never_raises(tmp_path, monkeypatch):
     assert ae.run_quietly(tmp_path) == {"error": "no token"}
     monkeypatch.setenv("AI_AUDIT_AWAITING_EVIDENCE", "0")
     assert "skipped" in ae.run_quietly(tmp_path)
+
+
+def test_a_skip_a_retry_cannot_change_goes_to_a_person_at_once(tmp_path):
+    hub = FakeHub([_pr()])
+    skipped = {"passed": False, "skipped": True, "patch_applied": True, "errors": [],
+               "skipped_reason": "no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)"}
+    rep = _run(tmp_path, hub, lambda b: skipped)
+    assert rep["counts"] == {"unrunnable": 1} and "no recognised project type" in hub.comments[0][1]
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+
+
+def test_a_sandbox_that_failed_to_start_is_retried(tmp_path):
+    hub = FakeHub([_pr()])
+    skipped = {"passed": False, "skipped": True, "patch_applied": True, "errors": [],
+               "skipped_reason": "network isolation failed, so the check didn't run: unshare: EPERM"}
+    rep = _run(tmp_path, hub, lambda b: skipped)
+    assert rep["counts"] == {"env": 1} and hub.comments == []

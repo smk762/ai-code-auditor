@@ -610,7 +610,10 @@ def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str
     """Outcomes, the run's output, and each failing test's message (:func:`parse_vitest_failure_messages`)."""
     from auditor.validate_node import _run
 
-    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as fh:
+    # Inside the project: under validate_patch the run may write only to the tree under test, its own TMPDIR and a
+    # decoy HOME (netns Landlock, #356). A report in the auditor's /tmp was never written, so every vitest repro
+    # came back with no results on the patched tree (#398).
+    with tempfile.NamedTemporaryFile(suffix=".json", prefix=".ai_audit_vitest.", dir=root, delete=False) as fh:
         report = Path(fh.name)
     try:
         # Absolute paths: a file name from the repo ("--outputFile=...") is never read as an option.
