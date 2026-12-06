@@ -87,5 +87,5 @@ jobs:
           alembic downgrade 20261118_0002
           alembic upgrade head
 
-      - name: Finding embeddings on pgvector
-        run: python -m pytest tests/test_finding_embeddings.py -q -p no:cacheprovider -rs
+      - name: Finding embeddings and area recurrence on pgvector
+        run: python -m pytest tests/test_finding_embeddings.py tests/test_area_recurrence.py -q -p no:cacheprovider -rs

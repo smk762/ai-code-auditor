@@ -257,12 +257,18 @@ def _endpoint_for(provider: str, selected: dict[str, Any]) -> str:
     API is ignored, loudly: the Anthropic SDK took it as its base URL and posted to
     ``…/api/generate/v1/messages``, so every Haiku call 404'd and every merge refresh in all 28 repos went
     unaudited from the provider switch (2026-12-03) until this check (2026-12-05)."""
-    default = str(selected.get("endpoint", "http://localhost:11434/api/generate"))
+    ollama = provider.startswith("ollama")
+    default = str(selected.get("endpoint") or ("http://localhost:11434/api/generate" if ollama else ""))
+    if not ollama and default.rstrip("/").endswith(_OLLAMA_ROUTES):
+        # The block itself names an Ollama route for a hosted provider: "" leaves the SDK its own default.
+        logging.getLogger(__name__).warning("the %s provider block's endpoint is an Ollama route (%s): ignoring it",
+                                            provider, default)
+        default = ""
     override = os.getenv("AI_AUDIT_LLM_ENDPOINT", "").strip()
     if not override:
         return default
     is_ollama_route = override.rstrip("/").endswith(_OLLAMA_ROUTES)
-    if is_ollama_route and not provider.startswith("ollama"):
+    if is_ollama_route and not ollama:
         logging.getLogger(__name__).warning("AI_AUDIT_LLM_ENDPOINT is an Ollama route (%s) but the provider is %s: ignoring it and using "
                        "%s. Unset it, or set it to this provider's endpoint.", override, provider,
                        default or "the provider's default")

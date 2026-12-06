@@ -275,3 +275,17 @@ def test_scope_metric_splits_by_agent_and_unattributed_prs_are_unknown() -> None
 def test_the_suite_deletion_pattern_catches_every_form_of_delete(title: str, hit: bool) -> None:
     cfg = au.load_config(Path(__file__).resolve().parents[1] / "config" / "autonomy.yaml")
     assert bool(au.irreversible_reason(cfg, "", [], title)) is hit, title
+
+
+@pytest.mark.parametrize("key, value", [("classes", "deploy"), ("paths", "*auth*"),
+                                        ("title_patterns", r"\bdelete\b"), ("classes", [1, 2])])
+def test_a_scalar_irreversible_entry_is_refused_not_split_into_characters(key: str, value) -> None:
+    # pack-ai-code-auditor-fc3054f3bf: `classes: deploy` became {'d','e','p','l','o','y'}, so the class
+    # `deploy` silently left the irreversible floor.
+    with pytest.raises(ValueError, match=f"irreversible.{key}: must be a list of strings"):
+        _load({"irreversible": {key: value}})
+
+
+def test_an_empty_irreversible_entry_is_still_allowed() -> None:
+    c = _load({"irreversible": {"classes": None, "paths": [], "title_patterns": ["x"]}})
+    assert c.irreversible_classes == frozenset() and c.irreversible_paths == () and len(c.irreversible_titles) == 1

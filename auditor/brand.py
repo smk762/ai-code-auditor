@@ -88,6 +88,18 @@ def _safe(svg: bytes) -> bool:
     markup or pull in a stylesheet after the check."""
     if len(svg) > MAX_SVG_BYTES:
         return False
+    # The byte checks below only see ASCII markup, so the parser must read the same bytes as UTF-8:
+    # refuse NULs (UTF-16/32, with or without a BOM) and any declared encoding but UTF-8/ASCII.
+    if b"\x00" in svg or svg.startswith((b"\xfe\xff", b"\xff\xfe")):
+        return False
+    try:
+        svg.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    decl = _XML_DECL.match(svg)
+    enc = decl and re.search(rb"""encoding\s*=\s*["']([^"']*)["']""", decl.group(0))
+    if enc and enc.group(1).lower() not in (b"utf-8", b"utf8", b"us-ascii", b"ascii"):
+        return False
     lowered = svg.lower()
     if b"<!doctype" in lowered or b"<!entity" in lowered:
         return False
