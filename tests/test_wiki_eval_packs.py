@@ -228,3 +228,30 @@ def test_judge_stage_refuses_to_run_without_an_existing_run(we, tmp_path: Path, 
             we.main()
         assert e.value.code == 2
     assert not (tmp_path / "out").exists() and not (tmp_path / "missing").exists()
+
+
+def test_a_rerun_keeps_the_earlier_paid_pages_and_drafts_only_what_failed(we, repo, tmp_path: Path,
+                                                                           monkeypatch) -> None:
+    monkeypatch.setattr(we, "load_notes", lambda repo: [{"path": "app.py"}])
+    monkeypatch.setattr(we, "repo_context", lambda repo, notes: "ctx")
+    monkeypatch.setattr(we, "structure_block", lambda repo: "struct")
+    monkeypatch.setattr(we, "check_citations", lambda text, repo: {"valid": 0, "total": 0, "matched": 0, "named": 0})
+    calls: list[str] = []
+
+    def call(cl, model, effort, *, system=None, content, max_tokens, schema=None):
+        calls.append(content)
+        if "**interfaces**" in content and len(calls) <= len(we.PAGES):
+            raise RuntimeError("boom")
+        return {"text": "page text", "latency_s": 1.0, "cost": 0.5 if len(calls) <= len(we.PAGES) else 0.25}
+
+    monkeypatch.setattr(we, "call", call)
+    run = tmp_path / "run"
+    we.stage_pages(["svc"], ["haiku"], run, concurrency=2)
+    assert len(calls) == len(we.PAGES)
+    with (run / "pages.jsonl").open("a") as fh:
+        fh.write('{"repo": "svc", "arm": "hai')  # a line a crash cut short is skipped, not fatal
+    results = we.stage_pages(["svc"], ["haiku"], run, concurrency=2)
+    assert len(calls) == len(we.PAGES) + 1 and "**interfaces**" in calls[-1], "only the failed page is redrafted"
+    recs = [json.loads(line) for line in (run / "pages.jsonl").read_text().splitlines() if line.strip()]
+    assert len(results) == len(recs) == len(we.PAGES) and not [r for r in recs if "error" in r]
+    assert sorted(r["cost"] for r in recs) == [0.25] + [0.5] * (len(we.PAGES) - 1), "earlier paid pages kept"

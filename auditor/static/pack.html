@@ -129,7 +129,7 @@ function renderClass() {
   } else if (pack.class_parent) {
     card.hidden = false;
     document.getElementById("class-body").innerHTML =
-      `<p>Class <b>${esc(pack.finding_class.replace(/_/g, " "))}</b>. Guard task: ${link(pack.class_parent)}</p>` +
+      `<p>Class <b>${esc(pack.finding_class.replace(/_/g, " "))}</b>${pack.class_unverified ? ` <span class="muted" title="Given by the three-model classifier, which agreed with hand labels on about 55% of fresh findings">(model-given, unverified)</span>` : ""}. Guard task: ${link(pack.class_parent)}</p>` +
       (pack.class_exception ? `<p class="hint">Still reported after the guard merged, so it stays open: ${esc(pack.class_exception.reason || "")}</p>` : "");
   }
 }

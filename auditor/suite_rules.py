@@ -31,6 +31,7 @@ from typing import Any
 from auditor import dropped_findings
 from auditor.contracts import Finding
 from auditor.repo_paths import mirror_paths
+from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +92,7 @@ def export_catalogue(mirror: Path, cache: Path) -> Path | None:
     tmp.mkdir(parents=True)
     try:
         with tarfile.open(fileobj=io.BytesIO(arch.stdout)) as tf:
-            tf.extractall(tmp, filter="data")
+            extract_tar(tf, tmp)
     except (tarfile.TarError, OSError) as exc:
         # Pruning below skips .tmp-* and the next run has another pid: never leave it behind.
         shutil.rmtree(tmp, ignore_errors=True)
