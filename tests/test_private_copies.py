@@ -43,6 +43,26 @@ def _short_lists() -> dict[str, set[str]]:
     return out
 
 
+DEMO_TAPE = ROOT / "demo" / "tape" / "tape.json"
+
+
+def _public_by_gate(tape_path: Path = DEMO_TAPE) -> set[str]:
+    """Lines of the hosted demo's tape, when it passes the opsec gate with this machine's deny-list: public text
+    (findings in public repos) that a private file, such as the blind queue, may hold too. If the gate refuses
+    the tape, or there is no deny-list to check it with, nothing is exempt."""
+    import json
+
+    from auditor.demo_tape import TapeError, check_public
+    from wiki.public import load_denylist
+
+    try:
+        text = tape_path.read_text(encoding="utf-8")
+        check_public(json.loads(text), load_denylist(), [])
+    except (OSError, ValueError, TapeError):  # FileNotFoundError is an OSError: no deny-list, nothing exempt
+        return set()
+    return {ln.strip() for ln in text.splitlines()}
+
+
 def _tracked() -> list[Path]:
     out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT,
                          capture_output=True, check=True).stdout
@@ -50,7 +70,8 @@ def _tracked() -> list[Path]:
 
 
 def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
-    private = _private_lines()
+    public = _public_by_gate()
+    private = {ln: src for ln, src in _private_lines().items() if ln not in public}
     copies = {}
     for f in _tracked():
         if not f.is_file() or f.stat().st_size > 5_000_000:
@@ -73,3 +94,16 @@ def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
                 if terms <= have:
                     copies.setdefault(str(t.relative_to(ROOT)), []).append(f)
     assert not copies, f"tracked files quoting ~/.config/ai-code-auditor (move them out of git): {copies}"
+
+
+def test_a_tape_the_gate_refuses_exempts_nothing(tmp_path: Path, monkeypatch) -> None:
+    deny = tmp_path / "deny.txt"
+    deny.write_text("gandalf\nsecretbox\n")
+    monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(deny))
+    tape = tmp_path / "tape.json"
+    tape.write_text('{\n"title": "a finding in a public repo, long enough"\n}\n')
+    assert '"title": "a finding in a public repo, long enough"' in _public_by_gate(tape)
+    tape.write_text('{\n"title": "runs on the gandalf box, long enough"\n}\n')
+    assert _public_by_gate(tape) == set()
+    monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(tmp_path / "missing.txt"))
+    assert _public_by_gate(tape) == set()
