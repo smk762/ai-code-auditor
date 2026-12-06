@@ -3462,8 +3462,10 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
                                                     "override_reason; ask a person (admin)")
     expect = request.expect_status
-    if expect is None and request.status == "claimed" and not request.force:
-        expect = CLAIMABLE_STATUSES
+    if request.status == "claimed" and not request.force:
+        # A caller's expect_status may narrow the claimable set, never widen it: otherwise naming the
+        # current holder's status ("claimed") would take the pack over, the same as force.
+        expect = CLAIMABLE_STATUSES if expect is None else CLAIMABLE_STATUSES.intersection(expect)
     try:
         updated = update_pack_status(
             _output_dir(),
