@@ -16,7 +16,7 @@ from conductor.schemas import DraftPr
 @pytest.fixture
 def run(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(cr, "load_review_config", lambda: cr.ReviewConfig(
-        intensity_default="high", intensity_by_mission={}, max_fix_rounds={"high": 2},
+        intensity_default="high", intensity_by_mission={},
     ))
 
     def _run(review: WorkerResult) -> tuple[DraftPr, list[str]]:
@@ -24,11 +24,10 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Any:
 
         def worker(task: Any, dry_run: bool = False) -> WorkerResult:
             missions.append(task.mission)
-            if task.mission == "pr_fix":
-                return WorkerResult(task_id=task.id, status="COMPLETED", summary="fixed")
             return review
 
         monkeypatch.setattr(cr, "run_worker", worker)
+        monkeypatch.setattr(cr, "fetch_pr_diff", lambda url, repo_path: "+x = 2\n")
         draft = DraftPr(url="https://example.invalid/pr/1", title="t", severity="HIGH", repo="r")
         return cr.review_draft_pr(draft, mission="security", repo_path="/nonexistent"), missions
 

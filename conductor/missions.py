@@ -11,7 +11,7 @@ from typing import Any, Literal
 from auditor.untrusted import NOTE as UNTRUSTED_NOTE
 from auditor.untrusted import block
 
-MissionType = Literal["security", "bughunt", "invariants", "refactor", "pr_review", "pr_fix"]
+MissionType = Literal["security", "bughunt", "refactor", "pr_review"]
 
 
 @dataclass(slots=True)
@@ -51,7 +51,7 @@ class WorkerResult:
 
 
 # Every findings worker gets the schema spelled out: each prompt is sent alone, so "the same
-# schema as the security worker" told the bughunt and invariants workers nothing, and their
+# schema as the security worker" told the other findings workers nothing, and their
 # replies came back without status or summary (every run read PARTIAL with no summary).
 FINDINGS_JSON = """Return ONLY JSON:
 {"status":"COMPLETED|PARTIAL|FAILED|ESCALATE","summary":"...","findings":[{"category":"...","file":"...","line":0,"symbol":"...","severity":"HIGH","title":"...","call_path":[],"missing_evidence":"..."}],"escalate_reason":""}"""
@@ -64,31 +64,22 @@ BUGHUNT_SYSTEM = f"""You are a bug-hunt worker for logic, concurrency, and error
 {FINDINGS_JSON}
 Cap at 5 findings."""
 
-INVARIANTS_SYSTEM = f"""You are an architecture invariants worker. Check architecture_rules /
-service-role / forbidden cross-repo calls.
-{FINDINGS_JSON}
-Cap findings at 5."""
-
 REFACTOR_SYSTEM = """You are a behavior-preserving refactor worker. Propose small safe cleanups only.
 Return ONLY JSON: {"status":"...","summary":"...","findings":[],"patch_notes":"...","escalate_reason":""}"""
 
-PR_REVIEW_SYSTEM = """You are an independent PR code reviewer (not the author). Review the diff.
+PR_REVIEW_SYSTEM = """You are an independent PR code reviewer (not the author). Review the diff in the prompt;
+judge only what it shows.
 Intensity levels: standard=bugs/regressions/tests; high=+security+call paths; max=+skeptic+architecture.
 Return ONLY JSON:
 {"status":"COMPLETED|ESCALATE","summary":"...","verdict":"clean|needs_fix|escalate","findings":[{"file":"...","title":"...","severity":"..."}],"escalate_reason":""}"""
-
-PR_FIX_SYSTEM = """You are a PR fix worker. Apply the smallest patch addressing reviewer findings.
-Return ONLY JSON: {"status":"...","summary":"...","findings":[],"patch_notes":"...","escalate_reason":""}"""
 
 
 def system_for(mission: MissionType) -> str:
     return {
         "security": SECURITY_SYSTEM,
         "bughunt": BUGHUNT_SYSTEM,
-        "invariants": INVARIANTS_SYSTEM,
         "refactor": REFACTOR_SYSTEM,
         "pr_review": PR_REVIEW_SYSTEM,
-        "pr_fix": PR_FIX_SYSTEM,
     }[mission]
 
 
@@ -289,32 +280,16 @@ def build_tasks_from_scanners(
     repo: str,
     repo_path: Path,
     scanner_findings: list[Any],
-    architecture_rules_path: Path,
     max_tasks: int = 12,
     awareness_brief: str = "",
 ) -> list[WorkerTask]:
-    """Conductor planning heuristic (deterministic) — LLM planner can replace later."""
+    """Conductor planning heuristic (deterministic) — LLM planner can replace later.
+
+    No architecture-invariants task (#416): it was one call holding the first 4,000 characters of the rules
+    file and no code, so it could not find a violation. Deterministic import-linter contracts (#57) replace it."""
     tasks: list[WorkerTask] = []
-    awareness_block = _awareness_block(awareness_brief)
     if scanner_findings:
         tasks.append(security_task(repo=repo, repo_path=repo_path, scanner_findings=scanner_findings,
                                    awareness_brief=awareness_brief))
     tasks.append(bughunt_task(repo=repo, repo_path=repo_path, awareness_brief=awareness_brief))
-    rules_text = ""
-    if architecture_rules_path.exists():
-        rules_text = architecture_rules_path.read_text(encoding="utf-8")[:4000]
-    tasks.append(
-        WorkerTask(
-            id=f"{repo}-invariants-001",
-            mission="invariants",
-            title=f"Architecture invariants for {repo}",
-            repo=repo,
-            repo_path=str(repo_path),
-            intensity="high",
-            prompt=(
-                f"Repo: {repo}. Architecture rules excerpt:\n{rules_text}\n"
-                f"Check for violations involving this repo.{awareness_block}"
-            ),
-        )
-    )
     return tasks[:max_tasks]

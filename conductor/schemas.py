@@ -60,7 +60,6 @@ class CodeReviewSummary:
     intensity: str
     status: str
     findings_count: int = 0
-    fix_rounds: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -3,9 +3,5 @@ intensity_by_mission:
   security: max
   bughunt: high
   refactor: standard
-  invariants: high
-# Max fix rounds after reviewer findings (capped further by intensity).
-max_fix_rounds:
-  standard: 0
-  high: 1
-  max: 2
+# One review of the draft PR's diff (capped). There are no fix rounds: a fix worker's reply was never applied
+# (#416), so a PR the reviewer rejects goes to a person.

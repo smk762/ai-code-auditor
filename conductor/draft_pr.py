@@ -20,6 +20,7 @@ from auditor.git_ops import (
     push_repair_branch,
     sanitize_branch_slug,
 )
+from auditor.textio import LENIENT_TEXT
 from conductor.schemas import CodeReviewSummary, DraftPr
 
 logger = logging.getLogger(__name__)
@@ -260,6 +261,23 @@ def _delete_pushed_branch(repo_path: Path, remote: str, branch: str) -> None:
         return
     if r.returncode != 0:
         logger.warning("could not delete orphan branch %s on %s: %s", branch, remote, (r.stderr or "")[:300])
+
+
+def fetch_pr_diff(url: str, repo_path: str | Path) -> str:
+    """The PR's unified diff from ``gh pr diff``, or '' when gh is missing, fails or times out. Read-only:
+    nothing is written to *repo_path*, which only gives gh a repo context."""
+    cwd = str(repo_path) if repo_path and Path(repo_path).is_dir() else None
+    try:
+        # A diff can hold any bytes (a binary or Latin-1 file): decoded leniently, never a decode error.
+        r = subprocess.run(["gh", "pr", "diff", url], cwd=cwd, capture_output=True, check=False, **LENIENT_TEXT,
+                           timeout=GH_TIMEOUT_S, env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        logger.warning("gh pr diff %s failed: %s", url, exc)
+        return ""
+    if r.returncode != 0:
+        logger.warning("gh pr diff %s failed: %s", url, (r.stderr or "")[:300])
+        return ""
+    return r.stdout or ""
 
 
 def annotate_pr_review(draft: DraftPr, review: CodeReviewSummary) -> DraftPr:
