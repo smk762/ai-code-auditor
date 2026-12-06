@@ -124,6 +124,29 @@ def test_outcome_counts_areas_that_came_back_after_an_area_recurrence_was_resolv
     assert ar.outcome(engine=engine, since=datetime(2026, 12, 1, tzinfo=UTC))["all"]["n"] == 0
 
 
+@pg
+def test_outcome_judges_a_pack_by_the_row_that_qualified_it(pg_env) -> None:  # noqa: F811
+    # pack-ai-code-auditor-3a27be6d69: `a` took each pack's newest row, whatever its status or embedder. A later
+    # row that isn't resolved (resolved_at NULL) made every comparison NULL, so came_back was silently false.
+    import sqlalchemy as sa
+
+    from auditor import finding_embeddings as fe
+
+    engine, out, profile, _ = pg_env
+    _pack(out, "b1", title="Unbounded buffer", detected="2026-09-01T00:00:00+00:00")
+    _pack(out, "b2", title="Buffer grows unbounded", detected="2026-10-01T00:00:00+00:00")
+    _pack(out, "b3", title="Unbounded buffer again", status="open", detected="2026-10-10T00:00:00+00:00")
+    rebuild_index(out)
+    fe.backfill(out, engine=engine, embedder=FAKE)
+    keep = "pack_id, profile, repo, file_path, kind, finding_class, title, severity, embedder, text_sha, embedding"
+    with engine.begin() as conn:  # b2 seen again later, not resolved this time: a newer row, no resolved_at
+        conn.execute(sa.text(f"INSERT INTO {fe.TABLE} ({keep}, status, detected_at, resolved_at) "
+                             f"SELECT {keep}, 'open', detected_at + interval '30 days', NULL "
+                             f"FROM {fe.TABLE} WHERE pack_id = 'b2' AND profile = :p"), {"p": profile})
+    res = ar.outcome(engine=engine)
+    assert res["all"]["n"] == 1 and res["all"]["came_back"] == 1  # still b2's resolved row: b3 came back
+
+
 def test_the_area_recurrence_route_answers_without_pgvector(client, tmp_path: Path) -> None:
     _labelled(tmp_path)
     r = client.get("/audit/area-recurrence.json")

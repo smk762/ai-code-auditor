@@ -202,7 +202,7 @@ def outcome(*, engine: Any = None, threshold: float = THRESHOLD, days: int = OUT
     eng = engine or fe._engine()
     sql = text(f"""
         WITH ar AS (
-            SELECT DISTINCT l.pack_id
+            SELECT DISTINCT l.pack_id, l.detected_at  -- the qualifying row itself (the key), not just the pack
             FROM {fe.TABLE} l JOIN {fe.TABLE} r
               ON r.profile = l.profile AND r.embedder = l.embedder AND r.repo = l.repo AND r.file_path = l.file_path
              AND r.pack_id <> l.pack_id AND r.status = 'resolved' AND r.resolved_at < l.detected_at
@@ -212,7 +212,7 @@ def outcome(*, engine: Any = None, threshold: float = THRESHOLD, days: int = OUT
               AND (CAST(:since AS timestamptz) IS NULL OR l.resolved_at >= CAST(:since AS timestamptz))
         ), a AS (
             SELECT DISTINCT ON (t.pack_id) t.*
-            FROM {fe.TABLE} t JOIN ar ON ar.pack_id = t.pack_id
+            FROM {fe.TABLE} t JOIN ar ON ar.pack_id = t.pack_id AND ar.detected_at = t.detected_at
             WHERE t.profile = :p ORDER BY t.pack_id, t.detected_at DESC
         )
         SELECT a.pack_id, EXISTS (
