@@ -127,6 +127,7 @@ from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
+from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -2949,7 +2950,7 @@ def git_raw_diff(request: _RawDiffRequest) -> JSONResponse:
     try:
         r = subprocess.run(
             ["git", "-C", str(repo_path), "diff", f"{ref}...HEAD"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, timeout=30, **LENIENT_TEXT,  # a Latin-1 file in the diff must not 500
         )
     except subprocess.TimeoutExpired:
         return JSONResponse({
@@ -3174,7 +3175,7 @@ def mithrandir_latest_json() -> JSONResponse:
         raise HTTPException(status_code=404, detail="LATEST.json not published yet.")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:  # bad JSON or a non-UTF-8 byte
         raise HTTPException(status_code=500, detail=f"LATEST.json corrupt: {exc}") from exc
     return JSONResponse(data)
 
@@ -3230,7 +3231,7 @@ def list_agent_packs(
     idx_meta: dict[str, Any] = {}
     try:
         idx_meta = json.loads(index_path(out).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         pass
     return JSONResponse({
         "count": len(packs),
@@ -3579,8 +3580,8 @@ def trigger_ingest() -> JSONResponse:
         result = subprocess.run(
             [sys.executable, str(script)],
             capture_output=True,
-            text=True,
             env=os.environ.copy(),
+            **LENIENT_TEXT,
             timeout=timeout_s,  # a hung RAG service must not hold this worker forever
         )
     except subprocess.TimeoutExpired as exc:
