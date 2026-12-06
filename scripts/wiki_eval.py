@@ -580,13 +580,35 @@ def copy_baseline(baseline_run: Path, run: Path, repo_names: list[str], src_arm:
     return recs
 
 
+def earlier_pages(run: Path) -> list[dict]:
+    """The good records an earlier run left in *run*/pages.jsonl whose page is still on disk, last one per
+    (repo, arm, page). Failed records are dropped: their pages are drafted again."""
+    path = run / "pages.jsonl"
+    if not path.is_file():
+        return []
+    keep: dict[tuple[str, str, str], dict] = {}
+    for line in path.read_text().splitlines():
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:  # a line cut short by a crash
+            continue
+        if not isinstance(r, dict) or "error" in r or not {"repo", "arm", "page"} <= r.keys():
+            continue
+        if (run / "pages" / r["repo"] / r["arm"] / f"{r['page']}.md").is_file():
+            keep[(r["repo"], r["arm"], r["page"])] = r
+    return list(keep.values())
+
+
 def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurrency: int,
                 baseline_run: Path | None = None) -> list[dict]:
     cl = client()
     repos = repos_by_name()
-    results: list[dict] = []
+    pages_path = run / "pages.jsonl"
+    # a re-run keeps what an earlier run in this dir already paid for: its good pages stay and aren't redone
+    done = {(r["repo"], r["arm"], r["page"]): r for r in earlier_pages(run)}
     if baseline_run:
-        results += copy_baseline(baseline_run, run, repo_names)
+        done |= {(r["repo"], r["arm"], r["page"]): r for r in copy_baseline(baseline_run, run, repo_names)}
+    results: list[dict] = list(done.values())
     gen_arms = [a for a in arm_names if a not in VERIFY_BASE and a != "opus-v1"]
     for a in arm_names:  # a verify arm needs its base generated too
         if a in VERIFY_BASE and VERIFY_BASE[a] not in gen_arms:
@@ -604,13 +626,16 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
         ctx_struct = ctx + "\n\n" + structure_block(repo)
         for arm in gen_arms:
             for page in PAGES:
-                jobs.append((repo, arm, page, ctx_struct if arm in STRUCTURE_ARMS else ctx))
+                if (name, arm, page) not in done:
+                    jobs.append((repo, arm, page, ctx_struct if arm in STRUCTURE_ARMS else ctx))
     print(f"pages: {len(jobs)} draft calls + {len(verify_arms) * len(PAGES) * len(repo_names)} "
           f"check-and-fix calls", flush=True)
 
-    pages_path = run / "pages.jsonl"
     pages_path.parent.mkdir(parents=True, exist_ok=True)
-    pages_path.write_text("".join(json.dumps(r) + "\n" for r in results))
+    # rewrite whole or not at all: the kept records go to a temp file that replaces pages.jsonl in one step
+    tmp = pages_path.with_suffix(".jsonl.tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in results))
+    os.replace(tmp, pages_path)
 
     def log(rec):
         results.append(rec)
@@ -675,7 +700,7 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
         structs = {n: structure_block(repos[n]) for n in repo_names}
         vjobs = [(repos[n], a, p, by_key[(n, VERIFY_BASE[a], p)], structs[n])
                  for n in repo_names for a in verify_arms for p in PAGES
-                 if "error" not in by_key.get((n, VERIFY_BASE[a], p), {"error": 1})]
+                 if (n, a, p) not in done and "error" not in by_key.get((n, VERIFY_BASE[a], p), {"error": 1})]
         with ThreadPoolExecutor(concurrency) as pool:
             futs = {pool.submit(verify, j): j for j in vjobs}
             for fut in as_completed(futs):

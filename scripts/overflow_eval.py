@@ -31,6 +31,7 @@ import random
 import sys
 import threading
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
@@ -63,6 +64,24 @@ OUT_ROOT = Path(os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports") / "model_e
 def relative(text: str, root: str) -> str:
     root = root.rstrip("/")
     return text.replace(root + "/", "").replace(root, ".") if root else text
+
+
+UNIT_TEXT = ("file_path", "symbol", "raw_text")
+
+
+def public_unit(unit: CodeUnit, root: str, scrub: Callable[[str], str]) -> dict[str, Any]:
+    """*unit* as a dict whose free text (path, symbol, source, AST features) is repo-relative and scrubbed like
+    the prompt. Ids, hashes, kind and line numbers carry no names and stay as they are."""
+    d = asdict(unit)
+    for k in UNIT_TEXT:
+        d[k] = scrub(relative(d[k], root))
+    d["ast_features"] = json.loads(scrub(relative(json.dumps(d["ast_features"], ensure_ascii=False), root)))
+    return d
+
+
+def unit_text(d: dict[str, Any]) -> str:
+    """Every free-text field of a unit dict, for the opsec gate."""
+    return "\n".join([*(d[k] for k in UNIT_TEXT), json.dumps(d["ast_features"], ensure_ascii=False)])
 
 
 def public_prompts(n: int, seed: int, risky_share: float, scope: PublicScope) -> tuple[dict, Counter, int]:
@@ -106,12 +125,13 @@ def public_prompts(n: int, seed: int, risky_share: float, scope: PublicScope) ->
             llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
                             repo_briefing=briefings[unit.repo])
             prompt = scrub(relative(llm.build_prompt(unit, repo_path=root), root))
-            why = scope.refusal(unit.repo, prompt)
+            public = public_unit(unit, root, scrub)
+            # the unit is written beside the prompt, so its source and names pass the same gate
+            why = scope.refusal(unit.repo, prompt) or scope.refusal(unit.repo, unit_text(public))
             if why:
                 skipped[why] += 1
                 continue
-            picked[unit.id] = {"unit": {**asdict(unit), "file_path": relative(unit.file_path, root)},
-                               "prompt": prompt}
+            picked[unit.id] = {"unit": public, "prompt": prompt}
 
     take(risky, want_risky)
     take(other, n)

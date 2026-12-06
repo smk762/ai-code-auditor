@@ -281,9 +281,17 @@ def run(args: argparse.Namespace, tasks: list[WorkerTask], db: Path) -> int:
                 "summary": res.summary, "findings": res.findings,
                 "trace": {k: tr.get(k) for k in ("turns_used", "tool_calls", "tool_bytes", "budget_hit", "sha")}}
 
+    def guarded(job: tuple[WorkerTask, str]) -> dict[str, Any]:
+        try:
+            return one(job)
+        except Exception as exc:  # noqa: BLE001 - one job's error must not discard the other jobs' paid results
+            task, arm = job
+            return {"task_id": task.id, "repo": task.repo, "mission": task.mission, "arm": arm,
+                    "status": "ERROR", "findings": [], "summary": f"{type(exc).__name__}: {exc}"}
+
     jobs = [(t, arm) for t in tasks for arm in stats.ARMS]
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
-        rows = [r for r in ex.map(one, jobs) if r["status"] != "SKIPPED"]
+        rows = [r for r in ex.map(guarded, jobs) if r["status"] != "SKIPPED"]
     # each arm's cost from the ledger rows it wrote (single-shot calls return no usage of their own)
     from auditor.spend_ledger import get_ledger
 

@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor.fsutil import atomic_write_text
+from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -221,7 +222,7 @@ def _export(mirror: Path, dest: Path) -> bool:
                 fh.write(r.stdout)
                 fh.seek(0)
                 with tarfile.open(fileobj=fh) as tar:
-                    tar.extractall(dest, filter="data")
+                    extract_tar(tar, dest)
             return True
     return False
 

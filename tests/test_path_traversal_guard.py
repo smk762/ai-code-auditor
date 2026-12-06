@@ -1,0 +1,179 @@
+"""Path-traversal class guard (``pack-class-path-traversal``, CWE-22).
+
+An archive is unpacked only through :func:`auditor.safe_paths.extract_tar` (tarfile's ``data`` filter
+on every member: no absolute names, no ``..`` out of the root, no links out of it). Any other
+``.extractall(...)`` or ``unpack_archive(...)`` call is a hit, reported as ``S202`` so one reasoned
+``# noqa: S202 <why>`` waives it here and in ruff. CI also runs ruff ``S202`` (``lint.yml``), the
+static rule recorded on the class pack; it only sees an ``extractall`` without ``filter="data"``,
+so this test is the stricter half.
+
+Baseline: none. Every call site in the repo was moved to the helper when the guard landed, so the
+repo test allows no hit outside ``auditor/safe_paths.py``.
+
+It fires on ``fixtures/path_traversal_guard/unguarded.py``, stays quiet on ``guarded.py``, and the
+helpers refuse the escapes they exist for.
+"""
+from __future__ import annotations
+
+import ast
+import io
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from auditor.safe_paths import contained, extract_tar, normalize_rel
+
+REPO = Path(__file__).resolve().parents[1]
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "path_traversal_guard"
+SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures", "build", "dist",
+             ".claude", "reports", "alembic"}
+MIN_REASON = 10
+_CALLS = {"extractall", "unpack_archive"}
+
+
+def _reasoned_noqa(line: str) -> bool:
+    """A ``# noqa:`` naming S202 whose text after the code list (up to another comment) is a reason."""
+    m = re.search(r"#\s*noqa:\s*((?:[A-Z]+[0-9]+[,\s]*)+)([^#]*)", line)
+    if not m or "S202" not in re.findall(r"[A-Z]+[0-9]+", m.group(1)):
+        return False
+    return len(m.group(2).strip(" —-:")) >= MIN_REASON
+
+
+def findings(path: Path) -> list[str]:
+    """``file:line S202`` for each archive unpacked outside the helper without a reasoned noqa."""
+    source = path.read_text(encoding="utf-8")
+    lines = source.splitlines()
+    out = []
+    for node in ast.walk(ast.parse(source, filename=str(path))):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        if name in _CALLS and not _reasoned_noqa(lines[node.lineno - 1]):
+            out.append(f"{path.relative_to(REPO)}:{node.lineno} S202")
+    return out
+
+
+def repo_files() -> list[Path]:
+    return sorted(p for p in REPO.rglob("*.py")
+                  if not SKIP_DIRS.intersection(p.relative_to(REPO).parts[:-1]))
+
+
+def _expected(name: str, marker: str) -> list[int]:
+    lines = (FIXTURES / name).read_text(encoding="utf-8").splitlines()
+    return [i for i, line in enumerate(lines, 1) if marker in line]
+
+
+def test_fires_on_the_positive_fixture() -> None:
+    got = sorted(int(h.split(":")[1].split()[0]) for h in findings(FIXTURES / "unguarded.py"))
+    assert got == _expected("unguarded.py", "# expect: S202") and len(got) == 6, got
+
+
+def test_silent_on_the_negative_fixture() -> None:
+    assert findings(FIXTURES / "guarded.py") == []
+
+
+def test_ruff_agrees_on_the_fixtures() -> None:
+    """Ruff's S202 fires on the marked ``ruff`` lines (an extractall without ``filter="data"``)."""
+    ruff = shutil.which("ruff") or shutil.which("ruff", path=str(Path(sys.executable).parent))
+    if not ruff:
+        pytest.skip("ruff is not installed")
+    r = subprocess.run([ruff, "check", "--isolated", "--select", "S202", "--output-format", "concise",
+                        "unguarded.py", "guarded.py"], cwd=FIXTURES, capture_output=True, text=True, timeout=60)
+    got = sorted(line.split(":")[:2] for line in r.stdout.splitlines() if ": S202 " in line)
+    assert got == sorted(["unguarded.py", str(i)] for i in _expected("unguarded.py", "# expect: S202 ruff")), r.stdout
+
+
+@pytest.mark.parametrize(("line", "ok"), [
+    ("tar.extractall(d)  # noqa: S202", False),
+    ("tar.extractall(d)  # noqa: S202  # expect: S202", False),
+    ("tar.extractall(d)  # noqa: S110 data_filter on every member", False),
+    ("tar.extractall(d)  # noqa: S202 data_filter on every member", True),
+])
+def test_a_noqa_needs_a_reason(line: str, ok: bool) -> None:
+    assert _reasoned_noqa(line) is ok
+
+
+def test_repo_unpacks_archives_only_through_the_helper() -> None:
+    files = repo_files()
+    assert len(files) > 100, "the scan found too few files: REPO moved?"
+    hits = [h for f in files for h in findings(f)]
+    assert hits == [], "unpack with auditor.safe_paths.extract_tar, or add '# noqa: S202 <reason>'"
+
+
+# ── the helpers ──────────────────────────────────────────────────────────────
+
+def _tar(*members: tarfile.TarInfo, data: bytes = b"x") -> tarfile.TarFile:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for m in members:
+            if m.isfile():
+                m.size = len(data)
+                tf.addfile(m, io.BytesIO(data))
+            else:
+                tf.addfile(m)
+    buf.seek(0)
+    return tarfile.open(fileobj=buf)
+
+
+def _link(name: str, target: str) -> tarfile.TarInfo:
+    m = tarfile.TarInfo(name)
+    m.type, m.linkname = tarfile.SYMTYPE, target
+    return m
+
+
+def test_extract_tar_writes_a_plain_tree(tmp_path: Path) -> None:
+    with _tar(tarfile.TarInfo("a/b.txt"), _link("a/c", "b.txt")) as tar:
+        extract_tar(tar, tmp_path / "out")
+    assert (tmp_path / "out" / "a" / "b.txt").read_bytes() == b"x"
+    assert (tmp_path / "out" / "a" / "c").is_symlink()
+
+
+@pytest.mark.parametrize("member", [tarfile.TarInfo("../evil.txt"), tarfile.TarInfo("a/../../evil.txt"),
+                                    _link("up", "../../etc/passwd"), _link("abs", "/etc/passwd")])
+def test_extract_tar_refuses_what_leaves_the_root(tmp_path: Path, member: tarfile.TarInfo) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with _tar(member) as tar, pytest.raises(tarfile.FilterError):
+        extract_tar(tar, dest)
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_extract_tar_keeps_an_absolute_name_under_the_root(tmp_path: Path) -> None:
+    with _tar(tarfile.TarInfo("/srv/evil.txt")) as tar:
+        extract_tar(tar, tmp_path / "out")
+    assert (tmp_path / "out" / "srv" / "evil.txt").exists()
+
+
+def test_extract_tar_can_drop_escaping_links_but_not_escaping_files(tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    with _tar(tarfile.TarInfo("ok.txt"), _link("up", "../../etc/passwd")) as tar:
+        extract_tar(tar, dest, drop_escaping_links=True)
+    assert (dest / "ok.txt").exists() and not (dest / "up").exists()
+    with _tar(tarfile.TarInfo("../evil.txt")) as tar, pytest.raises(tarfile.FilterError):
+        extract_tar(tar, tmp_path / "out2", drop_escaping_links=True)
+
+
+@pytest.mark.parametrize(("path", "want"), [("a/./b/../c", "a/c"), (".", ""), ("a/..", ""), ("x", "x")])
+def test_normalize_rel_collapses_inside_the_root(path: str, want: str) -> None:
+    assert normalize_rel(path) == want
+
+
+@pytest.mark.parametrize("path", ["..", "a/../../b", "/etc/passwd", "x/../../argus-ci/y.md"])
+def test_normalize_rel_refuses_escapes(path: str) -> None:
+    with pytest.raises(ValueError):
+        normalize_rel(path)
+
+
+def test_contained_keeps_paths_under_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    (root / "d").mkdir(parents=True)
+    (root / "out").symlink_to(tmp_path)
+    assert contained(root, "d/../d") == (root / "d").resolve()
+    for rel in ("../x", "/etc/passwd", "out/secret"):
+        with pytest.raises(ValueError):
+            contained(root, rel)

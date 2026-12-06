@@ -34,6 +34,7 @@ from urllib.parse import quote
 
 from auditor import pack_feedback, trailers, untrusted
 from auditor.fsutil import atomic_write_text
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +142,7 @@ def snapshot(packs: list[Any]) -> dict[str, dict[str, int]]:
 def _read_history(path: Path) -> list[dict[str, Any]]:
     rows = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_text_lenient(path).splitlines()  # a bad byte spoils only its own row
     except OSError:
         return []
     for line in lines:

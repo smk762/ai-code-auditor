@@ -1,9 +1,13 @@
 """Write finding classes onto packs (#53), so class packs (#54) can group them by the guard that
 would eliminate them.
 
-Only the classifier that met the gate writes: Haiku, Sonnet and Opus with the frozen, measured
-prompt, and a class is written only when all three agree and the class has a guard. Everything
-else stays unclassified. Each pack's answers are cached by a hash of its title and description in
+The writer is Haiku, Sonnet and Opus with the frozen, measured prompt, and a class is written only
+when all three agree and the class has a guard. Everything else stays unclassified. These classes are
+**unverified**: the classifier passed the gate on a held-out set its prompt had been shaped against,
+and on a fresh blind set its written classes agreed with hand labels about 55% of the time (95% is the
+gate). They stay because imperfect grouping beats none. That is safe because a class guard closes a
+child only on rule evidence (``class_packs.judge_child``), never on the class alone. The pack page marks
+a model-given class unverified (``by`` starts ``consensus:``). Each pack's answers are cached by a hash of its title and description in
 ``reports/_classes/pack_classes.json``, with the prompt version that gave them, so a pack is paid for
 once and re-emits are free. A pack whose text changed is asked again, and a class that no longer holds
 is removed. After a prompt version bump, only the packs whose earlier answers it must reconsider are

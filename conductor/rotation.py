@@ -39,7 +39,7 @@ def load(output_dir: str | Path, name: str = "rotation.json") -> dict[str, dict[
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError: bad JSON or a non-UTF-8 byte
         # An unreadable record only costs ordering: every repo reads as never hunted.
         logger.warning("rotation record unreadable (%s): %s", p, exc)
         return {}

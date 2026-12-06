@@ -188,3 +188,27 @@ def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: 
     assert "Prompt gate: haiku-v3 against haiku-v2: **fail**" in (run_dir / "summary.md").read_text()
     [obs] = hc.load(tmp_path / "reports")[0]["observations"]
     assert obs["after"] == {"value": 0.5, "n": 4, "min_n": 2} and obs["source"] == f"model_eval:{run_dir.name}"
+
+
+def test_a_missing_outcomes_file_is_refused_not_read_as_nothing_lost(tmp_path: Path, capsys) -> None:
+    """Deciding again without outcomes.jsonl used to weigh no issues at all: a recorded ``fail`` became
+    ``insufficient`` and an empty outcomes file was written over the evidence. Now the gate refuses (exit 2) and
+    rewrites nothing."""
+    issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "HIGH", "v2")]
+    pg.write(tmp_path, issues, _fps(0, 0), pg.decide(issues, _fps(0, 0), "v2", "v3"))
+    (tmp_path / pg.OUTCOMES_NAME).unlink()
+    before = (tmp_path / pg.GATE_NAME).read_text()
+    assert json.loads(before)["status"] == "fail"
+    assert pg.main([str(tmp_path)]) == 2
+    assert "outcomes" in capsys.readouterr().err
+    assert (tmp_path / pg.GATE_NAME).read_text() == before and not (tmp_path / pg.OUTCOMES_NAME).exists()
+
+
+def test_a_failed_rerun_keeps_the_verdict_insufficient_when_decided_again(tmp_path: Path) -> None:
+    issues = [*_medium(20, "v2", "v3"), _issue("b", "won", "CRITICAL", "v3")]
+    result = pg.decide(issues, _fps(0, 0), "v2", "v3", rerun_failures=["b::v2"])
+    assert result["status"] == "insufficient" and result["rerun_failures"] == ["b::v2"]
+    assert pg.decide(issues, _fps(0, 0), "v2", "v3")["status"] == "pass"
+    pg.write(tmp_path, issues, _fps(0, 0), result)
+    assert pg.main([str(tmp_path)]) == 1
+    assert json.loads((tmp_path / pg.GATE_NAME).read_text())["rerun_failures"] == ["b::v2"]

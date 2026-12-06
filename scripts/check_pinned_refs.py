@@ -141,7 +141,7 @@ def _files(root: Path) -> list[Path]:
     try:
         out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                              capture_output=True, check=True, timeout=60).stdout
-        return sorted({Path(p.decode()) for p in out.split(b"\0") if p})
+        return sorted({Path(os.fsdecode(p)) for p in out.split(b"\0") if p})  # a non-UTF-8 name survives
     except (OSError, subprocess.SubprocessError):
         pass  # not a git checkout (or no git): walk the tree instead
     found = []
