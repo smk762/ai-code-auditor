@@ -52,6 +52,19 @@ def test_only_real_looking_host_secrets_count() -> None:
     assert found == {"ghp_abcdefghijklmnop1234": "GITHUB_TOKEN"}
 
 
+def test_a_password_inside_any_env_var_s_url_is_a_host_secret(tmp_path: Path) -> None:
+    pw = "Xq7vR2mK9pL4sT8wZ3nB"
+    found = tripwire.host_secrets({
+        "DATABASE_URL": f"postgresql://audit:{pw}@db.internal:5433/audit",  # no secret word in the name
+        "REDIS_URL": "redis://:short@cache:6379/0",                          # too short to tell from text
+        "CDN_BASE_URL": "https://cdn.example.com/assets",                     # no userinfo
+        "BROKEN_URL": "http://[::1:80@x",                                     # unparsable: ignored, not raised
+    })
+    assert found == {pw: "DATABASE_URL (its password)"}
+    wire = tripwire.arm(tmp_path / "h", environ={"DATABASE_URL": f"postgresql://audit:{pw}@db/audit"})
+    assert pw not in wire.screen(f"connected with {pw}") and wire.hits == ["this host's secret $DATABASE_URL (its password)"]
+
+
 def test_children_get_the_decoy_home_and_screened_output_only_while_armed(tmp_path: Path) -> None:
     host_home = child_env().get("HOME")
     with tripwire.armed(tmp_path / "h") as wire:
