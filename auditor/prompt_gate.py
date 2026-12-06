@@ -141,11 +141,14 @@ def retention_block(rows: list[dict[str, Any]], incumbent: str, candidate: str) 
 
 
 def decide(issues: list[dict[str, Any]], fps: list[dict[str, Any]], incumbent: str, candidate: str,
-           waivers: dict[str, str] | None = None, retention: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+           waivers: dict[str, str] | None = None, retention: list[dict[str, Any]] | None = None,
+           rerun_failures: list[str] | None = None) -> dict[str, Any]:
     """The verdict: ``pass``, ``fail`` or ``insufficient``, with what was gained and lost. With *retention*
     (the retention set's rows) the sample size is the MEDIUM+ issues the incumbent retains there, and each of
-    those the candidate loses blocks too."""
+    those the candidate loses blocks too. *rerun_failures* (``unit::arm`` reruns whose call failed) turn what
+    would be a pass into ``insufficient``: that arm never had its second review, so a gain over it is unproven."""
     waivers = dict(waivers or {})
+    rerun_failures = sorted(rerun_failures or [])
     gained = [i for i in issues if candidate in i["found_by"] and incumbent not in i["found_by"]]
     lost = [i for i in issues if incumbent in i["found_by"] and candidate not in i["found_by"]]
     ret = retention_block(retention, incumbent, candidate) if retention is not None else None
@@ -177,10 +180,14 @@ def decide(issues: list[dict[str, Any]], fps: list[dict[str, Any]], incumbent: s
         status, why = "insufficient", "keeps every retained MEDIUM+ issue, but no random sample weighed gains and losses"
     elif gain <= loss:
         status, why = "fail", f"gains {gain} do not outweigh losses {loss}"
+    elif rerun_failures:
+        status, why = "insufficient", (f"{len(rerun_failures)} rerun(s) failed, so not every disagreement was "
+                                       "reviewed twice; run the eval again")
     else:
         status, why = "pass", f"gains {gain} outweigh losses {loss}, no MEDIUM+ issue lost unwaived"
     return {
         "incumbent": incumbent, "candidate": candidate, "status": status, "reason": why,
+        "rerun_failures": rerun_failures,
         "gain": gain, "loss": loss, "medium_known": len(medium), "issues_known": len(issues), "sample_n": sample_n,
         "medium_recall": {incumbent: recall(incumbent), candidate: recall(candidate)},
         "false_positives": fp,
@@ -253,7 +260,9 @@ def main(argv: list[str] | None = None) -> int:
     d = Path(args.eval_dir)
     try:
         prev = json.loads((d / GATE_NAME).read_text(encoding="utf-8"))
-        issues, fps = read_outcomes(d) if (d / OUTCOMES_NAME).exists() else ([], [])
+        if not (d / OUTCOMES_NAME).is_file():  # no evidence is never "nothing lost"
+            raise PromptGateError(f"{d / OUTCOMES_NAME} is missing: the gate can't be decided without its outcomes")
+        issues, fps = read_outcomes(d)
         retention = read_retention(d)
         waivers = dict(prev.get("waivers") or {})
         for w in args.waive:
@@ -261,7 +270,8 @@ def main(argv: list[str] | None = None) -> int:
             if not sep:
                 raise PromptGateError(f"--waive {w!r}: want UNIT::ISSUE=WHY")
             waivers[key.strip()] = why.strip()
-        result = decide(issues, fps, prev["incumbent"], prev["candidate"], waivers, retention)
+        result = decide(issues, fps, prev["incumbent"], prev["candidate"], waivers, retention,
+                        rerun_failures=prev.get("rerun_failures"))
     except (OSError, ValueError, KeyError) as exc:
         print(f"prompt-gate: {exc}", file=sys.stderr)
         return 2

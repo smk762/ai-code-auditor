@@ -154,3 +154,41 @@ def test_the_judge_sees_the_cited_code_and_anonymised_findings_never_the_arm(tmp
     assert "detail: the bound is off by one" in p, "the judge sees every field a worker wrote"
     assert "single" not in p.split("=== FINDINGS")[1] and "loop" not in p.split("=== FINDINGS")[1]
     assert len(j["judgement"]["findings"]) == 2
+
+
+def test_one_failing_job_keeps_every_other_rows_results(tmp_path, monkeypatch):
+    """A job that raises becomes an ERROR row: raw.jsonl is written and the judge still runs on the rest."""
+    import argparse
+
+    sys.path.insert(0, str(SRC / "scripts"))
+    import anthropic
+    import hunter_eval as he
+
+    from auditor import spend_ledger
+    from conductor import hunter_loop, workers
+    from conductor.missions import WorkerResult, bughunt_task
+
+    tasks = [bughunt_task(repo=n, repo_path=tmp_path) for n in ("r1", "r2")]
+
+    def single(task, **k):
+        if task.repo == "r1":
+            raise RuntimeError("api timeout")
+        return WorkerResult(task_id=task.id, status="COMPLETED", summary="ok", findings=[{"title": "s"}])
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda: None)
+    monkeypatch.setattr(workers, "run_worker", single)
+    monkeypatch.setattr(workers, "write_worker_handoff", lambda *a, **k: None)
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", lambda task, **k: WorkerResult(
+        task_id=task.id, status="COMPLETED", summary="ok", findings=[{"title": "l"}]))
+    monkeypatch.setattr(he, "run_spent", lambda *a: 0.0)
+    monkeypatch.setattr(spend_ledger, "get_ledger", lambda: type("L", (), {"rows_since": lambda self, s: []})())
+    judged = {}
+    monkeypatch.setattr(he, "judge_and_summarize", lambda args, client, tasks, rows, *a: judged.update(rows=rows) or 0)
+    args = argparse.Namespace(out=str(tmp_path / "o"), max_turns=2, max_tool_bytes=100, model="m", effort="low",
+                              max_usd=10.0, concurrency=2)
+    assert he.run(args, tasks, tmp_path / "spend.db") == 0
+    raw = [json.loads(x) for x in (tmp_path / "o" / "raw.jsonl").read_text().splitlines()]
+    assert len(raw) == len(judged["rows"]) == 4
+    err = [r for r in raw if r["status"] == "ERROR"]
+    assert len(err) == 1 and err[0]["repo"] == "r1" and err[0]["arm"] == "single"
+    assert "api timeout" in err[0]["summary"] and err[0]["findings"] == []
