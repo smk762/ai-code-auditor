@@ -171,11 +171,19 @@ def _materialize_remote_repo(repo: RepoConfig) -> Path:
     cache_root.mkdir(parents=True, exist_ok=True)
     token = get_secret_from_env(repo.access_token_env)
     git_env = _git_env(token, cache_root)
-    if repo_dir.exists() and not (repo_dir / ".git").exists():
+    if repo_dir.is_symlink():
+        # git -C would follow it out of the cache: into another repository, whose checkout -f and clean -fdx
+        # below would discard its work, or into a plain directory whose enclosing repository it would find.
+        logger.warning("repo '%s': cache entry %s is a symlink; replacing it with a clone", repo.name, repo_dir)
+        repo_dir.unlink()
+    elif repo_dir.exists() and not (repo_dir / ".git").exists():
         # Not a clone (a failed clone, or made by hand): git -C would search upward and act on an
         # enclosing repository, so replace it. repo_dir is a direct child of the cache.
         logger.warning("repo '%s': cache dir %s is not a git clone; re-cloning", repo.name, repo_dir)
-        shutil.rmtree(repo_dir, ignore_errors=True)
+        shutil.rmtree(repo_dir)  # a failure raises: never fall through to git -C on what is left
+    if repo_dir.exists() and not (repo_dir / ".git").exists():
+        msg = f"repo '{repo.name}': cache dir {repo_dir} is still not a git clone; not running git in it"
+        raise RuntimeError(msg)
     if not repo_dir.exists():
         _clone_with_branch_fallback(repo, git_env)
         return repo_dir
