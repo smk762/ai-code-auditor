@@ -36,7 +36,9 @@ irreversible:
     - "*credential*"
     - "*.env*"
   title_patterns:                             # data deletion, matched case-insensitively
-    - "\\b(delete|drop|truncate|purge|wipe|erase)\\b"
+    # delete/purge/wipe/erase in any form ("deleted", "deletes", "deletion"); drop and truncate only bare
+    # (the SQL verbs): "dropped" and "truncated" titles are nearly all silent failures, not deletion.
+    - "\\b(delet(e|es|ed|ing|ion|ions)|drop|truncate|purg(e|es|ed|ing)|wip(e|es|ed|ing)|eras(e|es|ed|ing|ure))\\b"
 
 # Pin a scope regardless of its metrics. `class` and `agent` default to "*"; the most specific
 # match wins (an exact class first, then an exact agent).
