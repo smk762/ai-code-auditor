@@ -93,3 +93,18 @@ def test_attempts_on_failure_count_every_retry(tmp_path, monkeypatch) -> None:
     nightly.run()
     repo, status, kw = seen["repo_runs"][-1]
     assert (repo, status, kw["attempts"]) == ("r1", "failed", 3)
+
+
+def test_a_failed_static_scanner_marks_the_repo_scan_incomplete(tmp_path, monkeypatch) -> None:
+    import auditor.static_tools as st
+
+    def audit(repo, llm=None, unreviewed=None, lease_events=None):
+        st._failed("semgrep", repo.name, "exit 2", "registry unreachable")  # what _run_semgrep does on a bad exit
+        return [], []
+
+    seen = _harness(tmp_path, monkeypatch, audit)
+    nightly.run()
+    meta = seen["meta"]
+    assert meta.scanned_repos == ["r1"]
+    assert meta.extra["static_failures"] == {"r1": ["semgrep: exit 2: registry unreachable"]}
+    assert any("static scan incomplete" in e for e in meta.errors)

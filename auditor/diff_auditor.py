@@ -17,7 +17,7 @@ from auditor.impact_analyzer import analyze_impact
 from auditor.llm_client import LLMClient
 from auditor.repo_paths import excluded
 from auditor.repo_scanner import IGNORE_DIRS
-from auditor.static_tools import run_static_checks_on_files
+from auditor.static_tools import recording_failures, run_static_checks_on_files
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ def blind_reason(result: DiffAuditResult, root: Path) -> str:
 
     Silence about code the model never saw is not a clean diff (a blind scan): a changed file with code to
     review that went unreviewed, or nothing the change affects reviewed at all (no changed file had a unit,
-    an import line say, and every importer went unreviewed). Judged on the changed files first: their
+    an import line say, and every importer went unreviewed, or there was no unit to review at all). Judged on the changed files first: their
     importers are mostly cached reviews, which would make a change whose own code went unreviewed look
     audited (#287, #289)."""
     unreviewed = set(result.unreviewed_files)
@@ -118,6 +118,13 @@ def blind_reason(result: DiffAuditResult, root: Path) -> str:
                 f"changed file(s) with code to review")
     if unit_files and not unit_files - unreviewed:
         return f"the model reviewed none of the {len(unreviewed)} file(s) the change affects"
+    if not unit_files:
+        # No unit at all: nothing was reviewed. Only a change with no content left to read (deleted files,
+        # pure renames, binary files) has nothing to review.
+        with_content = {fd.new_path for fd in getattr(result, "file_diffs", None) or []
+                        if fd.hunks and not fd.is_deleted and fd.new_path in result.impact.directly_changed}
+        if with_content:
+            return f"no code unit was reviewed for the {len(with_content)} changed file(s) with content"
     return ""
 
 
@@ -208,7 +215,8 @@ def run_diff_audit(
         for p in _contained_paths(repo_path, sorted(impact.directly_changed))
         if (repo_path / p).is_file()
     ]
-    static = run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path), exclude=exclude)
+    with recording_failures() as static_failed:
+        static = run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path), exclude=exclude)
     if path_root is not None:
         static = [_renamed_finding(f, repo_path, named_root) for f in static]
     findings.extend(static)
@@ -220,6 +228,7 @@ def run_diff_audit(
         units_analyzed=relevant_units,
         findings=findings,
         unreviewed_files=sorted(getattr(audit_llm, "unreviewed_files", None) or []),
+        static_failures=list(static_failed),
     )
 
 

@@ -3,7 +3,8 @@
 A static replay of demo/tape/tape.json (scripts/record_demo_tape.py records it): a run page and one page per
 pack, with the shared design layer (vendor/dh, the strip pasted in). No inline script or style, so _headers'
 CSP allows only this origin. Before writing, every string on the tape goes through the opsec gate again, with
-the deny-list when ``AI_AUDIT_OPSEC_DENYLIST`` names one (CI passes it as a secret); a hit stops the build.
+the deny-list when ``AI_AUDIT_OPSEC_DENYLIST`` names one (CI passes it as a secret); a hit stops the build, and
+so does a named deny-list that is missing, unreadable or empty.
 """
 
 from __future__ import annotations
@@ -358,11 +359,13 @@ def build(out: Path, tape: dict) -> None:
     from auditor.profile import refuse
 
     refuse("the demo tape")  # public or suite-only (auditor/profile.py)
-    denylist_path = os.getenv("AI_AUDIT_OPSEC_DENYLIST", "")
+    # Unset: no deny-list on purpose (CI without the secret says so), the gate's other checks still run. Set: it
+    # must load, so a typo or a wrong mount stops the build instead of publishing with no deny-list screening.
+    denylist_path = os.getenv("AI_AUDIT_OPSEC_DENYLIST", "").strip()
     denylist = []
-    if denylist_path and Path(denylist_path).is_file():
+    if denylist_path:
         from wiki.public import load_denylist
-        denylist = load_denylist(denylist_path)
+        denylist = load_denylist(denylist_path)  # raises when missing, unreadable or empty
     check_public(tape, denylist, [])
 
     if out.exists():
