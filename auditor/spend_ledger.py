@@ -81,7 +81,8 @@ CACHE_READ_MULT: dict[str, float] = {
 # toward the total cap.
 OUTSIDE_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != "anthropic")
 DEFAULT_PROVIDER_CAP = 10.0
-DEFAULT_LANE_CAPS = {"audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0,
+DEFAULT_LANE_CAPS = {"pack_loop": 60.0,  # the nightly pack loop (#412): AI_AUDIT_PACK_LOOP_BUDGET_USD bounds a night
+                     "audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0,
                      "prose_rules": 2.0, "fixer_eval": 50.0, "hunter_loop": 15.0,
                      "hunter_weekly": 15.0, "recurrence": 2.0}
 DEFAULT_PATH = "index/llm_spend.db"
