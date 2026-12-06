@@ -240,3 +240,36 @@ def test_one_failing_judge_call_keeps_every_other_judgement_and_the_summary(tmp_
     assert "repo unreadable" in judged[tasks[0].id]["error"] and judged[tasks[1].id]["cost"] == 0.2
     summary = json.loads((out / "summary.json").read_text())
     assert summary["run"]["judge_errors"] == 1 and summary["run"]["judge_usd"] == 0.2
+
+
+def test_a_ledger_read_error_keeps_every_other_judgement_and_the_summary(tmp_path, monkeypatch):
+    # pack-ai-code-auditor-0db2f152eb: the --max-usd read is inside the per-task guard
+    import argparse
+
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    from auditor import spend_ledger
+    from conductor.missions import bughunt_task
+
+    tasks = [bughunt_task(repo=n, repo_path=tmp_path) for n in ("r1", "r2")]
+    rows = [_row(t.id, "bughunt", arm, [{"title": f"{arm} {t.repo}"}]) for t in tasks for arm in stats.ARMS]
+    calls = []
+
+    def run_spent(*a):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return 0.0
+
+    monkeypatch.setattr(he, "judge_task", lambda client, task, by_arm, seed: {
+        "labels": {}, "judgement": {"findings": [], "missed_issues": []}, "cost": 0.2, "error": ""})
+    monkeypatch.setattr(he, "run_spent", run_spent)
+    monkeypatch.setattr(spend_ledger, "spent_matching", lambda **k: 0.0)
+    args = argparse.Namespace(max_usd=10.0, concurrency=1, seed=1, model="m", effort="low")
+    out = tmp_path / "o"
+    out.mkdir()
+    assert he.judge_and_summarize(args, None, tasks, rows, out, tmp_path / "spend.db", "run1", 0.0) == 0
+    judged = [json.loads(line) for line in (out / "judgements.jsonl").read_text().splitlines()]
+    assert len(judged) == 2 and sum("database is locked" in (j.get("error") or "") for j in judged) == 1
+    assert (out / "summary.json").exists()

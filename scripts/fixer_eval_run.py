@@ -191,19 +191,31 @@ class ClaudeCodeFixer:
 
 
 def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict:
+    # The verdict line carries a per-call tag sent on stdin: the candidate's code runs in this process and may
+    # print anything, a verdict-looking line included, so only the last line with the tag counts.
+    tag = f"@@{secrets.token_hex(16)}:"
     code = ("import sys,json;sys.path.insert(0,'/src');from pathlib import Path;from auditor.fixer_eval import *;"
-            "t=Task(**json.loads(sys.stdin.read()));w=Path('/tmp/w');w.mkdir();"
-            "print('@@'+json.dumps(judge(t,Path('/cand'),Path('/mirror'),w,Path('/out/venvs'))))")
+            "d=json.loads(sys.stdin.read());t=Task(**d['task']);w=Path('/tmp/w');w.mkdir();"
+            "r=judge(t,Path('/cand'),Path('/mirror'),w,Path('/out/venvs'));print(d['tag']+json.dumps(r),flush=True)")
     venvs = venv_copy(args, task, cand.parent.parent / "judge-venvs")
+    name = f"fixer-judge-{secrets.token_hex(6)}"
     try:
-        r = subprocess.run(["docker", "run", "-i", *CHECK, "-v", f"{SRC}:/src:ro", "-v", f"{cand}:/cand:ro", "-v",
-                            f"{args.mirrors / task.repo}:/mirror:ro", "-v", f"{venvs}:/out/venvs", "--entrypoint",
-                            "python", IMAGE, "-c", code], input=json.dumps(asdict(task)), text=True,
+        r = subprocess.run(["docker", "run", "-i", "--name", name, *CHECK, "-v", f"{SRC}:/src:ro", "-v",
+                            f"{cand}:/cand:ro", "-v", f"{args.mirrors / task.repo}:/mirror:ro", "-v",
+                            f"{venvs}:/out/venvs", "--entrypoint", "python", IMAGE, "-c", code],
+                           input=json.dumps({"task": asdict(task), "tag": tag}), text=True,
                            capture_output=True, timeout=2400, check=False)
+    except subprocess.TimeoutExpired:
+        # the timeout kills only the docker client: remove the container before its venv mount goes
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+        return {"correct": None, "judge_error": "judge timed out after 2400s"}
     finally:
         shutil.rmtree(venvs, ignore_errors=True)
-    line = next((x for x in r.stdout.splitlines() if x.startswith("@@")), None)
-    return json.loads(line[2:]) if line else {"correct": None, "judge_error": r.stderr[-800:]}
+    lines = [x for x in r.stdout.splitlines() if x.startswith(tag)]
+    try:
+        return json.loads(lines[-1][len(tag):])
+    except (IndexError, json.JSONDecodeError):
+        return {"correct": None, "judge_error": r.stderr[-800:]}
 
 
 def image_id() -> str:
