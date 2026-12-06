@@ -713,8 +713,8 @@ def _is_local_path_remote(url: str) -> bool:
     return True
 
 
-_PUSH_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
-_PUSH_REMOTE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_PUSH_BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]+")
+_PUSH_REMOTE_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def _valid_push_name(name: str, *, remote: bool = False) -> bool:
@@ -727,7 +727,7 @@ def _valid_push_name(name: str, *, remote: bool = False) -> bool:
     """
     if not name or name.startswith("-") or ".." in name:
         return False
-    return bool((_PUSH_REMOTE_RE if remote else _PUSH_BRANCH_RE).match(name))
+    return bool((_PUSH_REMOTE_RE if remote else _PUSH_BRANCH_RE).fullmatch(name))  # "$" alone lets "main\n" by
 
 
 def _configured_remotes(repo_path: Path) -> set[str]:
