@@ -103,7 +103,10 @@ def run_rest_session(
     force: bool = False,
     output_dir: str | None = None,
     max_workers: int = 4,
-    enable_draft_prs: bool = True,
+    # Off by default: no conductor worker writes a patch, so every PR it opened held only a notes
+    # file (argus-cull#155). A confirmed finding stays a pack, and the pack loop opens the PR with
+    # a fix and its test.
+    enable_draft_prs: bool = False,
     enable_pr_review: bool = True,
     send_webhook: bool = True,
     ingest_rag: bool = True,
@@ -273,8 +276,9 @@ def run_rest_session(
         confirmed_findings = [f for f in result.findings if isinstance(f, dict)]
         state.confirmed += len(confirmed_findings)
 
-        if enable_draft_prs and confirmed_findings and result.status == "PARTIAL":
+        if confirmed_findings and result.status == "PARTIAL":
             # A PARTIAL worker didn't finish checking: its findings go to packs, a PR needs COMPLETED.
+            # Listed with or without --draft-prs, so the night page shows how many went unverified.
             state.unverified_held.append({
                 "repo": task.repo, "title": str(confirmed_findings[0].get("title") or task.title)[:160],
                 "reason": f"worker returned PARTIAL: {(result.summary or '')[:200]}"})

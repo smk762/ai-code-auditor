@@ -44,7 +44,7 @@ def test_the_conductor_starts_no_missions_in_a_suspended_repo(monkeypatch: pytes
     real = cs.build_tasks_from_scanners
     monkeypatch.setattr(cs, "build_tasks_from_scanners", lambda **k: built.append(k["repo"]) or real(**k))
     suspension.suspend(reason=REASON, output_dir=tmp_path / "out")
-    out = cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
+    out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
     assert built == [] and created == []
     assert any(d["id"].startswith("suspended-") for d in out["status"]["decisions_needed"])
 
