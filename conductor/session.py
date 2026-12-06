@@ -15,15 +15,20 @@ from auditor.agent_pack import (
     stable_pack_id,
 )
 from auditor.config import load_ecosystem_config
+from conductor import rotation
 from conductor.code_review import review_draft_pr
-from conductor.draft_pr import create_draft_pr, finding_to_pr_body
+from conductor.draft_pr import (
+    PR_TITLE_CHARS,
+    create_draft_pr,
+    finding_to_pr_body,
+    shorten,
+)
 from conductor.github_awareness import (
     RepoAwareness,
     fetch_repo_awareness,
     filter_findings_against_awareness,
     overlap_reason,
 )
-from conductor import rotation
 from conductor.mirrors import sync_mirrors
 from conductor.missions import WorkerResult, WorkerTask, build_tasks_from_scanners
 from conductor.publish import public_base_url
@@ -87,6 +92,9 @@ class SessionState:
     cost_usd_est: float = 0.0
     # PRs trust-gated autonomy held back at `report` (#61): {repo, title, scope, reason}
     autonomy_held: list[dict[str, str]] = field(default_factory=list)
+    # Findings from a PARTIAL result: still packs, but no PR, since the worker said it couldn't finish
+    # checking them (#154 was a guess from a worker that never saw the file): {repo, title, reason}
+    unverified_held: list[dict[str, str]] = field(default_factory=list)
 
 
 def run_rest_session(
@@ -265,7 +273,12 @@ def run_rest_session(
         confirmed_findings = [f for f in result.findings if isinstance(f, dict)]
         state.confirmed += len(confirmed_findings)
 
-        if enable_draft_prs and confirmed_findings and result.status in ("COMPLETED", "PARTIAL"):
+        if enable_draft_prs and confirmed_findings and result.status == "PARTIAL":
+            # A PARTIAL worker didn't finish checking: its findings go to packs, a PR needs COMPLETED.
+            state.unverified_held.append({
+                "repo": task.repo, "title": str(confirmed_findings[0].get("title") or task.title)[:160],
+                "reason": f"worker returned PARTIAL: {(result.summary or '')[:200]}"})
+        if enable_draft_prs and confirmed_findings and result.status == "COMPLETED":
             if _cancel() and not force:
                 # Out of time for new PRs only: every finished task still gets its
                 # handoff, escalation and confirmed count above.
@@ -291,7 +304,7 @@ def run_rest_session(
                 run_id=run_id,
                 finding_id=str(top.get("id") or ""),
             )
-            title = str(top.get("title") or task.title)[:70]
+            title = shorten(str(top.get("title") or task.title), PR_TITLE_CHARS)
             gate = _autonomy(task.repo, pack_id, str(top.get("file") or top.get("file_path") or ""), title, out,
                              agent)
             if not gate.may_open_pr:
@@ -300,7 +313,8 @@ def run_rest_session(
                 state.autonomy_held.append({"repo": task.repo, "title": title, "scope": gate.scope,
                                             "reason": gate.reason})
                 continue
-            body = finding_to_pr_body(top, result.summary, pack_id=pack_id, repo_path=str(task.repo_path))
+            body = finding_to_pr_body(top, result.summary, pack_id=pack_id, repo_path=str(task.repo_path),
+                                      others=confirmed_findings[1:])
             pr_res = create_draft_pr(
                 Path(task.repo_path),
                 repo_name=task.repo,
@@ -382,6 +396,7 @@ def run_rest_session(
             "failed": sum(1 for r in state.tasks_done if r.status == "FAILED"),
             "escalated": sum(1 for r in state.tasks_done if r.status == "ESCALATE"),
             "autonomy_held": state.autonomy_held,
+            "unverified_held": state.unverified_held,
             "scanner_errors": list(state.scanner_errors),
             "repos_deferred": list(state.repos_deferred),
         },

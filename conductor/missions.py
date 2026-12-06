@@ -8,6 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from auditor.untrusted import NOTE as UNTRUSTED_NOTE
+from auditor.untrusted import block
+
 MissionType = Literal["security", "bughunt", "invariants", "refactor", "pr_review", "pr_fix"]
 
 
@@ -164,6 +167,76 @@ def _awareness_block(awareness_brief: str) -> str:
     return f"\nOpen PRs/issues (do not duplicate):\n{awareness_brief}\n" if awareness_brief else ""
 
 
+# Code around each scanner hit, so the single-shot security worker reads the lines it judges (argus-cull#154 was
+# a provisional HIGH from a worker that had only the scanner's one-line titles). Bounded so a night's prompts stay
+# small: ~6k tokens at most per repo.
+_EXCERPT_CONTEXT = 15          # lines either side of a hit
+_WHOLE_FILE_LINES = 200        # a file this short goes in whole: a workflow's trigger sits far above its steps
+_EXCERPT_MAX_CHARS = 24_000    # all excerpts of one task together
+# Hits whose lines must not reach a model: a gitleaks hit's line is the secret itself.
+_NO_EXCERPT_SOURCES = {"gitleaks"}
+
+
+def _repo_file(repo_path: Path, file_path: str) -> Path | None:
+    """*file_path* (a scanner's repo-relative or absolute path) as a file inside *repo_path*, or None."""
+    rel = str(file_path or "").removeprefix("file://")
+    if not rel:
+        return None
+    root = Path(repo_path).resolve()
+    try:
+        path = (root / rel).resolve()
+        path.relative_to(root)  # no ../ or symlink out of the repo
+    except (OSError, ValueError):
+        return None
+    return path if path.is_file() else None
+
+
+def scanner_excerpts(repo_path: Path, scanner_findings: list[Any], *, context: int = _EXCERPT_CONTEXT,
+                     max_chars: int = _EXCERPT_MAX_CHARS) -> str:
+    """The repo's lines around each hit, one numbered excerpt per file (overlapping windows merged, a short file
+    whole), each in an untrusted-repo-data block. Hits without a readable file or line, and secret-scanner hits,
+    get none."""
+
+    windows: dict[Path, list[tuple[int, int]]] = {}
+    names: dict[Path, str] = {}
+    for f in scanner_findings:
+        if str(getattr(f, "source", "") or getattr(f, "type", "")).lower() in _NO_EXCERPT_SOURCES:
+            continue
+        line = int(getattr(f, "line", 0) or 0)
+        path = _repo_file(repo_path, str(getattr(f, "file_path", "") or ""))
+        if path is None or line <= 0:
+            continue
+        names[path] = str(getattr(f, "file_path", "")).removeprefix("file://")
+        windows.setdefault(path, []).append((max(1, line - context), line + context))
+    parts: list[str] = []
+    used = 0
+    for path, spans in windows.items():
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        if len(lines) <= _WHOLE_FILE_LINES:
+            spans = [(1, len(lines))]
+        merged: list[list[int]] = []
+        for a, b in sorted(spans):
+            if merged and a <= merged[-1][1] + 1:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        body = "\n...\n".join(
+            "\n".join(f"{n:>5}  {lines[n - 1]}" for n in range(a, min(b, len(lines)) + 1))
+            for a, b in merged if a <= len(lines))
+        if not body:
+            continue
+        part = f"{names[path]}:\n{block(body)}"
+        if used + len(part) > max_chars:
+            parts.append(f"(excerpts stop here: {max_chars} characters reached)")
+            break
+        parts.append(part)
+        used += len(part)
+    return "\n\n".join(parts)
+
+
 def security_task(*, repo: str, repo_path: Path, scanner_findings: list[Any], awareness_brief: str = "") -> WorkerTask:
     """The security mission's task. The conductor plans one only when the scanners hit something; the hunter
     eval (#210) also builds one with no hits, which is what a night whose scanners found nothing looks like."""
@@ -172,6 +245,12 @@ def security_task(*, repo: str, repo_path: Path, scanner_findings: list[Any], aw
         f"- [{getattr(f, 'severity', '?')}] {getattr(f, 'file_path', '')}:{getattr(f, 'line', 0)} {getattr(f, 'title', '')}"
         for f in sample
     ) or "(none this run: look for reachable vulnerabilities yourself)"
+    excerpts = scanner_excerpts(repo_path, sample)
+    code = (
+        "\nThe repo's code around those hits (line numbers on the left). Judge only what these lines show; a "
+        "finding that needs code not shown here goes in with status PARTIAL and what's missing in "
+        f"missing_evidence. {UNTRUSTED_NOTE}\n{excerpts}\n"
+    ) if excerpts else ""
     return WorkerTask(
         id=f"{repo}-security-001",
         mission="security",
@@ -182,6 +261,7 @@ def security_task(*, repo: str, repo_path: Path, scanner_findings: list[Any], aw
         prompt=(
             f"Repo: {repo} at {repo_path} (branch:dev)\n"
             f"Scanner hits to triage and deepen:\n{brief}\n"
+            f"{code}"
             f"{_awareness_block(awareness_brief)}"
             "Confirm reachable issues; dismiss false positives and anything already covered by an open PR/issue."
         ),

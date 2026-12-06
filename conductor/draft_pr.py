@@ -93,6 +93,21 @@ def scratch_clone(repo_path: Path, base_branch: str | None) -> Path:
         raise
 
 
+def shorten(text: str, limit: int) -> str:
+    """*text* in at most *limit* characters, cut at a word and marked with "…" when it had to be cut."""
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    if " " in cut[limit // 2:]:
+        cut = cut[: cut.rindex(" ")]
+    return cut.rstrip(" ,;:-") + "…"
+
+
+# GitHub allows 256; past ~100 a title stops reading as one in lists.
+PR_TITLE_CHARS = 100
+
+
 def create_draft_pr(
     repo_path: Path,
     *,
@@ -165,7 +180,7 @@ def _draft_pr_in(
     try:
         intent.parent.mkdir(parents=True, exist_ok=True)
         intent.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
-        message = f"audit: {title[:60]}" + (f"\n\nAgent: {agent}" if agent else "")
+        message = f"audit: {shorten(title, 64)}" + (f"\n\nAgent: {agent}" if agent else "")
         commit_repair(repo_path, message=message, paths=[intent_rel])
         push = push_repair_branch(repo_path, branch=br.branch)
     except (GitError, OSError, TypeError, ValueError) as exc:
@@ -186,9 +201,9 @@ def _draft_pr_in(
                 "create",
                 *(["--draft"] if draft else []),
                 "--title",
-                title[:70],
+                shorten(title, PR_TITLE_CHARS),
                 "--body",
-                body[:4000],
+                body[:MAX_PR_BODY],
                 "--head",
                 br.branch,
                 *(["--base", base_branch] if base_branch else []),
@@ -263,17 +278,25 @@ _HOST_PATH_RE = re.compile(r"(?<![\w/.~-])(?:/home/[^/\s]+|/Users/[^/\s]+|/root(
 # Field values are cut before serialising (never the JSON itself), so the block stays whole and the body
 # under the 4000 characters `gh pr create` is given: each limit is tried until the JSON fits.
 _FIELD_CHAR_LIMITS = (600, 200, 60)
+# Fields that say what the finding is and whether it holds keep this much at every limit: a cut
+# missing_evidence dropped the worker's own "downgrade to LOW if ..." from argus-cull#154.
+_KEEP_LONG = frozenset({"title", "missing_evidence"})
+_KEEP_LONG_CHARS = 1500
 _MAX_FINDING_JSON = 3000
 _MAX_LIST_ITEMS = 20
+# What `gh pr create` is given; the worker summary is the part that gives way.
+MAX_PR_BODY = 4000
+_MAX_OTHER_FINDINGS = 5
 
 
-def _redact(text: str, repo_path: str = "") -> str:
+def _redact(text: str, repo_path: str = "", root_as: str = ".") -> str:
     """*text* with nothing about the machine that scanned it (#128): the repo root dropped wherever it
-    appears, any other home-directory path cut to its file name, and the audit API's base URL removed."""
+    appears (the root itself becomes *root_as*), any other home-directory path cut to its file name, and the
+    audit API's base URL removed."""
     root = (repo_path or "").rstrip("/")
     if root:
         text = text.replace(root + "/", "")
-        text = re.sub(re.escape(root) + r"(?![\w.-])", ".", text)
+        text = re.sub(re.escape(root) + r"(?![\w.-])", root_as, text)
     base = os.getenv("AI_AUDIT_PUBLIC_BASE_URL", "").strip().rstrip("/")
     if base:
         text = text.replace(base, "<audit API>")
@@ -287,6 +310,8 @@ def _public_value(key: str, value: Any, repo_path: str, limit: int) -> Any:
         ):
             value = Path(value).name  # an absolute path outside the repo: keep only the file name
         value = _redact(value, repo_path)
+        if key in _KEEP_LONG:
+            limit = max(limit, _KEEP_LONG_CHARS)
         return value if len(value) <= limit else value[:limit] + "…"
     if isinstance(value, dict):
         return {k: _public_value(str(k), v, repo_path, limit) for k, v in value.items()}
@@ -316,10 +341,13 @@ def finding_to_pr_body(
     *,
     pack_id: str = "",
     repo_path: str = "",
+    others: list[dict[str, Any]] | None = None,
 ) -> str:
     """The draft PR body. It is public: packs are named by id and never linked, because the audit
     API's base URL is a private host (#128). The worker's summary is free text, so it gets the same
-    redaction as the finding."""
+    redaction as the finding. *others* are the same worker's other findings, listed one line each so
+    the PR doesn't hide them. The whole body fits :data:`MAX_PR_BODY`: the summary is shortened to make
+    room, never the finding."""
     pack_lines = ""
     if pack_id:
         pack_lines = (
@@ -331,14 +359,34 @@ def finding_to_pr_body(
         if len(payload) <= _MAX_FINDING_JSON:
             break
     fence = _fence(payload)
-    return (
-        "## Night conductor remediation\n\n"
-        f"{_redact(worker_summary or '', repo_path)}\n\n"
-        "### Finding\n"
+    other_lines = ""
+    rest = [f for f in (others or []) if isinstance(f, dict)]
+    if rest:
+        items = []
+        for f in rest[:_MAX_OTHER_FINDINGS]:
+            where = _redact(str(f.get("file") or f.get("file_path") or ""), repo_path)
+            where = Path(where).name if where.startswith("/") else where
+            line = f":{f['line']}" if isinstance(f.get("line"), int) and f.get("line") else ""
+            title = shorten(_redact(str(f.get("title") or f.get("symbol") or "finding"), repo_path), 140)
+            items.append(f"- [{shorten(str(f.get('severity') or '?'), 12)}] `{where}{line}` {title}")
+        more = len(rest) - _MAX_OTHER_FINDINGS
+        if more > 0:
+            items.append(f"- and {more} more in the pack list")
+        # Model text: no mentions or links may fire from it, so it reads as code-ish plain text.
+        other_lines = "\n### Other findings in this pass (no PR)\n" + "\n".join(items).replace("@", "@\u200b") + "\n"
+    head = "## Night conductor remediation\n\n"
+    tail = (
+        "\n\n### Finding\n"
         f"{fence}json\n{payload}\n{fence}\n"
+        f"{other_lines}"
         f"{pack_lines}\n"
         "Draft PR — do not auto-merge.\n"
     )
+    summary = _redact(worker_summary or "", repo_path, root_as="the repo")
+    room = max(0, MAX_PR_BODY - len(head) - len(tail))
+    if len(summary) > room:
+        summary = summary[: max(0, room - 1)].rstrip() + "…" if room else ""
+    return head + summary + tail
 
 
 def pr_number_from_url(url: str) -> str | None:

@@ -81,3 +81,38 @@ def test_branch_cleanup_that_times_out_is_logged_not_raised(
     with caplog.at_level("WARNING"):
         draft_pr._delete_pushed_branch(tmp_path, "origin", "repair/x")
     assert "could not delete orphan branch repair/x" in caplog.text
+
+
+# ── argus-cull#154: what decides a finding survives the body, and nothing is hidden ──
+
+_GUARD = "If the trigger is restricted to push on main, or if no PR-controlled code executes, downgrade to LOW."
+
+
+def test_missing_evidence_keeps_its_last_sentence_and_the_summary_gives_way() -> None:
+    finding = {"title": "workflow_run job may check out untrusted code", "severity": "HIGH",
+               "missing_evidence": "Severity is provisional. " + "Need to confirm a thing. " * 40 + _GUARD,
+               "call_path": ["step " * 50] * 4}
+    summary = f"I had no file contents for {ROOT} in this context. " + "More triage notes. " * 400
+    body = _body(finding, summary)
+    assert _finding_json(body)["missing_evidence"].endswith(_GUARD)
+    assert len(body) <= 4000 and "pack-x-1" in body and body.rstrip().endswith("do not auto-merge.")
+    assert "no file contents for the repo in this context" in body  # not "for ."
+
+
+def test_the_workers_other_findings_are_listed() -> None:
+    from conductor.draft_pr import finding_to_pr_body
+
+    others = [{"title": "Actions pinned to mutable tags @everyone", "file": f"{ROOT}/.github/workflows/ci.yml",
+               "line": 18, "severity": "LOW"}] + [{"title": f"n{i}", "severity": "LOW"} for i in range(6)]
+    body = finding_to_pr_body({"title": "t"}, "s", repo_path=ROOT, others=others)
+    section = body.split("### Other findings in this pass (no PR)\n")[1]
+    assert "- [LOW] `.github/workflows/ci.yml:18` Actions pinned to mutable tags" in section
+    assert "@everyone" not in section and "and 2 more" in section and ROOT not in body
+
+
+def test_titles_are_cut_at_a_word() -> None:
+    from conductor.draft_pr import shorten
+
+    title = "workflow_run job may check out and build untrusted pull-request code in a privileged context"
+    assert shorten(title, 70) == "workflow_run job may check out and build untrusted pull-request code…"
+    assert shorten("short", 70) == "short" and len(shorten("x" * 300, 100)) == 100

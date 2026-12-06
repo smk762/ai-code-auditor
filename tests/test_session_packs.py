@@ -176,3 +176,14 @@ def test_the_conductors_scope_is_its_own_and_follows_its_model(monkeypatch: pyte
         "a/unclassified/conductor:claude-opus-4-5": {"level": "ready_pr", "reason": "promoted"}}}))
     cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
     assert seen["draft"] is True and seen["agent"] == "conductor:claude-opus-5-5"
+
+
+def test_a_partial_result_gets_a_pack_but_no_pr(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # argus-cull#154: a worker that never saw the file returned PARTIAL with a provisional HIGH, and got a PR.
+    tasks = [_task("t1", "a", tmp_path), _task("t2", "a", tmp_path)]
+    results = [_found("t1", "guessed from scanner lines", status="PARTIAL"), _found("t2", "checked bug")]
+    created = _setup(monkeypatch, tmp_path, tasks, results, freeze_after_first=False, pr_repos={"a"})
+    out = cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
+    assert created == ["https://github.com/smk762/a/pull/1"]  # the COMPLETED one only
+    [held] = out["status"]["worker_stats"]["unverified_held"]
+    assert held["title"] == "guessed from scanner lines" and "PARTIAL" in held["reason"]
