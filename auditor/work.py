@@ -223,13 +223,17 @@ KIND_NOTES = {
 }
 
 
-def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str) -> dict[str, Any]:
+def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str, loop: bool = False) -> dict[str, Any]:
     """The agent instructions for working the packs *ids* in *repo*: the text the work page copies, and what
     an agent or an autonomous loop reads from ``GET /audit/work/handoff`` without the page.
 
     Only work packs of *repo* that are open or unverified are handed over, the :data:`MAX_HANDOFF` most severe
-    of them; anything else is listed in ``skipped`` with why. Reads the pack index, not the pack files."""
-    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url, output_dir=output_dir)
+    of them; anything else is listed in ``skipped`` with why. Reads the pack index, not the pack files.
+
+    *loop* is the unattended pack loop's variant (:mod:`auditor.pack_loop`): its last step stops at the open PR
+    (:data:`trailers.LOOP_PR_STEP`), because the loop's CI pass, not the session, follows CI. Everything else
+    is the same text."""
+    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url, output_dir=output_dir, loop=loop)
 
 
 def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
@@ -240,7 +244,7 @@ def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str,
-             output_dir: str | Path | None = None) -> dict[str, Any]:
+             output_dir: str | Path | None = None, loop: bool = False) -> dict[str, Any]:
     wanted, skipped = _wanted(ids)
     by_id = {e.get("id"): e for e in entries}
     packs = []
@@ -299,7 +303,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         "awaiting-evidence (house rules §2) and a nightly pass re-validates it.",
         f"6. Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
         "(the evidence kind validate_patch reported).",
-        f"7. {trailers.PR_STEP}",
+        f"7. {trailers.LOOP_PR_STEP if loop else trailers.PR_STEP}",
     ]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:

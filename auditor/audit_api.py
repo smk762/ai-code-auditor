@@ -25,7 +25,7 @@ GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
-GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text]): what the work and findings pages copy
+GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
 GET  /ui/packs, /ui/packs/{id}        Packs board and pack page (data: /audit/packs/board.json)
 GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]])
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
@@ -958,10 +958,13 @@ def get_work_handoff(
     ids: str = Query(..., min_length=1, max_length=40000,
                      description="comma-separated pack ids; the 25 most severe per repo are handed over"),
     format: Literal["json", "text"] = Query(default="json"),  # noqa: A002 — query-parameter name
+    loop: bool = Query(default=False, description="the pack loop's variant: its last step stops at the open PR"),
 ):
     """Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.
 
-    Read-only, no auth: it names packs and routes, and every step it describes needs the token."""
+    Read-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one
+    repo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because
+    the loop's CI pass follows CI (#417)."""
     from conductor.publish import public_base_url
 
     from auditor.work import handoff, handoff_many
@@ -969,7 +972,7 @@ def get_work_handoff(
     # The instruction is a curl an agent runs from its own shell, so it needs an absolute URL. Without
     # AI_AUDIT_PUBLIC_BASE_URL, use the base this request reached the API on (what the page's origin was).
     base = public_base_url() or str(request.base_url).rstrip("/")
-    res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=base) if repo.strip()
+    res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=base, loop=loop) if repo.strip()
            else handoff_many(_output_dir(), ids.split(","), base_url=base))
     if format == "text":
         return PlainTextResponse(res["prompt"])
