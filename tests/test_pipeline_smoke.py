@@ -12,11 +12,13 @@ def _stub_llm_client(monkeypatch) -> dict[str, int]:
     ``wiki.batch`` harvest), and that harvest polls the Anthropic Message
     Batches API for up to six hours. When ``AI_AUDIT_OUTPUT_DIR`` already holds
     a frozen class prompt and finding packs, the poll is a real one. This test
-    only checks that the reports are written.
+    only checks that the reports are written. Revalidation's agent-PR refresh
+    calls the GitHub GraphQL API; it is stubbed to fail, so revalidate uses the cache.
     """
     import auditor.finding_class_llm as finding_class_llm
     import auditor.llm_client as llm_mod
     import auditor.pack_classes as pack_classes
+    import auditor.trust_metrics as trust_metrics
 
     called = {"pack_classes": 0}
 
@@ -33,6 +35,11 @@ def _stub_llm_client(monkeypatch) -> dict[str, int]:
     # instead of submitting a batch and sleeping in the poll loop.
     monkeypatch.setattr(pack_classes, "run_quietly", classify)
     monkeypatch.setattr(finding_class_llm, "classify_rows", no_model)
+
+    def no_github(*_a, **_k):
+        raise RuntimeError("pipeline smoke stays off the GitHub API")
+
+    monkeypatch.setattr(trust_metrics, "refresh_prs", no_github)
     return called
 
 

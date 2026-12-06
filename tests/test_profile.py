@@ -162,6 +162,7 @@ def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypat
     import auditor.finding_class_llm as finding_class_llm
     import auditor.llm_client as llm_mod
     import auditor.pack_classes as pack_classes
+    import auditor.trust_metrics as trust_metrics
     from pipelines.nightly_repo_audit import run as repo_run
 
     mirror = Path(host_path("~/mirrors/acme-app"))
@@ -194,6 +195,11 @@ def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypat
     # poll the Anthropic batch API from pack_classes.run_quietly.
     monkeypatch.setattr(pack_classes, "run_quietly", classify)
     monkeypatch.setattr(finding_class_llm, "classify_rows", no_model)
+    # Revalidation's agent-PR refresh calls the GitHub API: fail it so revalidate uses the cache.
+    def no_github(*_a, **_k):
+        raise RuntimeError("profile nightly run stays off the GitHub API")
+
+    monkeypatch.setattr(trust_metrics, "refresh_prs", no_github)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
