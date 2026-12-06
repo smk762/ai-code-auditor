@@ -278,15 +278,15 @@ def test_bughunt_loops_security_stays_single_shot_and_the_flag_switches_a_hunter
     monkeypatch.setattr(hunter_loop, "loop_enabled", lambda m, *a: True)
     workers.run_worker(_task(repo))
     workers.run_worker(_task(repo, "security"))
-    workers.run_worker(WorkerTask(id="i", mission="invariants", title="t", repo="demo", repo_path=str(repo),
+    workers.run_worker(WorkerTask(id="i", mission="refactor", title="t", repo="demo", repo_path=str(repo),
                                   prompt="p"))
     assert seen == ["single", "loop", "loop", "single"]
 
 
 def test_the_env_names_the_missions_that_loop_and_only_hunters_can(monkeypatch):
-    monkeypatch.setenv("AI_AUDIT_TOOL_LOOP_MISSIONS", "bughunt,invariants")
+    monkeypatch.setenv("AI_AUDIT_TOOL_LOOP_MISSIONS", "bughunt,refactor")
     assert hunter_loop.loop_enabled("bughunt") and not hunter_loop.loop_enabled("security")
-    assert not hunter_loop.loop_enabled("invariants")
+    assert not hunter_loop.loop_enabled("refactor")
 
 
 def test_the_hand_off_carries_the_transcript_beside_an_unchanged_result(tmp_path):

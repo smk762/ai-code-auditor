@@ -1,4 +1,9 @@
-"""Optional draft-PR code-review phase (off/standard/high/max)."""
+"""Optional draft-PR code-review phase (off/standard/high/max).
+
+One fresh reviewer worker (not the author) reads the PR's diff, capped and in an untrusted-repo-data block. A PR
+whose diff can't be fetched is not reviewed: a reviewer given only the URL and title can't see the change (#416).
+There are no fix rounds: the fix worker's reply was never applied to the PR, so a rejected PR goes to a person.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +15,9 @@ from typing import Any
 
 import yaml
 
-from conductor.draft_pr import annotate_pr_review
+from auditor.untrusted import NOTE as UNTRUSTED_NOTE
+from auditor.untrusted import block
+from conductor.draft_pr import annotate_pr_review, fetch_pr_diff
 from conductor.missions import WorkerTask, extract_json_object, parse_worker_json
 from conductor.schemas import CodeReviewSummary, DraftPr
 from conductor.workers import run_worker  # noqa: F401 — used via run_worker below
@@ -19,12 +26,15 @@ logger = logging.getLogger(__name__)
 
 VERDICTS = ("clean", "needs_fix", "escalate")
 
+# The diff the reviewer reads, at most: a conductor draft PR is one finding's fix, so this is room to spare
+# (~12k tokens). A longer diff is cut at a line and the reviewer is told so.
+MAX_DIFF_CHARS = 48_000
+
 
 @dataclass(slots=True)
 class ReviewConfig:
     intensity_default: str = "high"
     intensity_by_mission: dict[str, str] | None = None
-    max_fix_rounds: dict[str, int] | None = None
 
 
 def load_review_config(path: str | Path | None = None) -> ReviewConfig:
@@ -37,7 +47,6 @@ def load_review_config(path: str | Path | None = None) -> ReviewConfig:
     return ReviewConfig(
         intensity_default=str(raw.get("intensity_default") or "high"),
         intensity_by_mission=dict(raw.get("intensity_by_mission") or {}),
-        max_fix_rounds=dict(raw.get("max_fix_rounds") or {}),
     )
 
 
@@ -47,10 +56,14 @@ def intensity_for(mission: str, cfg: ReviewConfig | None = None) -> str:
     return str(by.get(mission) or cfg.intensity_default or "high")
 
 
-def max_rounds(intensity: str, cfg: ReviewConfig | None = None) -> int:
-    cfg = cfg or load_review_config()
-    rounds = cfg.max_fix_rounds or {}
-    return int(rounds.get(intensity, 0 if intensity == "off" else 1))
+def diff_for_review(diff: str, max_chars: int = MAX_DIFF_CHARS) -> str:
+    """*diff* cut at a line to *max_chars*, in an untrusted-repo-data block, with a note when cut."""
+    text = diff or ""
+    cut = len(text) > max_chars
+    if cut:
+        text = text[:max_chars].rsplit("\n", 1)[0]
+    note = f"\n(diff cut at {max_chars} characters of {len(diff)}: judge only what is shown)" if cut else ""
+    return block(text) + note
 
 
 def review_draft_pr(
@@ -61,7 +74,7 @@ def review_draft_pr(
     dry_run: bool = False,
     skip: bool = False,
 ) -> DraftPr:
-    """Run a fresh reviewer worker (not the author). Updates draft.action / code_review."""
+    """Run a fresh reviewer worker (not the author) on the PR's diff. Updates draft.action / code_review."""
     cfg = load_review_config()
     intensity = intensity_for(mission, cfg)
     if intensity == "off" or skip:
@@ -70,89 +83,54 @@ def review_draft_pr(
             CodeReviewSummary(
                 intensity=intensity if intensity != "off" else "off",
                 status="review_skipped_time_budget" if skip else "skipped",
-                findings_count=0,
-                fix_rounds=0,
             ),
         )
+    if dry_run:  # a dry run's PR URL is a placeholder: nothing to fetch, nothing to pay for
+        return annotate_pr_review(draft, CodeReviewSummary(intensity=intensity, status="clean"))
 
-    rounds_left = max_rounds(intensity, cfg)
-    fix_rounds = 0
-    status = "needs_fix"
-    findings_count = 0
+    diff = fetch_pr_diff(draft.url, repo_path)
+    if not diff.strip():
+        # No diff, no review: the model would judge a title. A person looks at it instead.
+        return annotate_pr_review(draft, CodeReviewSummary(intensity=intensity, status="review_no_diff"))
 
-    while True:
-        task = WorkerTask(
-            id=f"review-{draft.repo}-{fix_rounds}",
-            mission="pr_review",
-            title=f"Review {draft.title}",
-            repo=draft.repo,
-            repo_path=repo_path,
-            intensity=intensity,
-            prompt=(
-                f"Review draft PR {draft.url} for repo {draft.repo}.\n"
-                f"Title: {draft.title}\nIntensity: {intensity}\n"
-                f"Prior fix rounds: {fix_rounds}\n"
-                "You are not the author. Be skeptical."
-            ),
-        )
-        result = run_worker(task, dry_run=dry_run)
-        if dry_run:
-            status = "clean"
-            findings_count = 0
-            break
-
-        again = parse_worker_json(result.raw or result.summary, task.id)
-        findings = again.findings or result.findings
-        findings_count = len(findings)
-        # The verdict comes from the reviewer's structured JSON, never from a substring of
-        # its prose ("no need to escalate", "privilege escalation", ...).
-        declared = _declared_verdict(result.raw or result.summary)
-        if declared == "escalate" or result.status == "ESCALATE":
-            status = "escalate"
-            break
-        if result.status not in ("COMPLETED", "PARTIAL"):
-            # The review never ran (FAILED, timeout, unparseable): don't send the author
-            # blind fix rounds, say so. A "clean" verdict in its text doesn't change that.
-            status = "review_failed"
-            break
-        if not findings:
-            # Merge-ready only from a review that completed and didn't reject the PR: a
-            # PARTIAL review, or a needs_fix verdict with nothing to fix, goes to a person.
-            # (A "clean" verdict that still lists findings contradicts itself: the findings
-            # win, so the PR goes through the fix rounds below.)
-            ok = result.status == "COMPLETED" and declared in ("", "clean")
-            status = "clean" if ok else "escalate"
-            break
-        if rounds_left <= 0:
-            status = "escalate"
-            break
-
-        # Fix round
-        fix = WorkerTask(
-            id=f"fix-{draft.repo}-{fix_rounds}",
-            mission="pr_fix",
-            title=f"Fix review findings for {draft.title}",
-            repo=draft.repo,
-            repo_path=repo_path,
-            intensity=intensity,
-            prompt=(
-                f"Address reviewer findings on {draft.url}:\n"
-                f"{json_dumps(findings)}\n"
-                "Smallest patch only."
-            ),
-        )
-        run_worker(fix, dry_run=dry_run)
-        fix_rounds += 1
-        rounds_left -= 1
+    task = WorkerTask(
+        id=f"review-{draft.repo}-0",
+        mission="pr_review",
+        title=f"Review {draft.title}",
+        repo=draft.repo,
+        repo_path=repo_path,
+        intensity=intensity,
+        prompt=(
+            f"Review draft PR {draft.url} for repo {draft.repo}.\n"
+            f"Title: {draft.title}\nIntensity: {intensity}\n"
+            "You are not the author. Be skeptical.\n"
+            f"The PR's diff. {UNTRUSTED_NOTE}\n{diff_for_review(diff)}\n"
+        ),
+    )
+    result = run_worker(task, dry_run=dry_run)
+    again = parse_worker_json(result.raw or result.summary, task.id)
+    findings = again.findings or result.findings
+    # The verdict comes from the reviewer's structured JSON, never from a substring of
+    # its prose ("no need to escalate", "privilege escalation", ...).
+    declared = _declared_verdict(result.raw or result.summary)
+    if declared == "escalate" or result.status == "ESCALATE":
+        status = "escalate"
+    elif result.status not in ("COMPLETED", "PARTIAL"):
+        # The review never ran (FAILED, timeout, unparseable): say so. A "clean" verdict in its text
+        # doesn't change that.
+        status = "review_failed"
+    elif not findings:
+        # Merge-ready only from a review that completed and didn't reject the PR: a PARTIAL review, or a
+        # needs_fix verdict with nothing to fix, goes to a person.
+        status = "clean" if result.status == "COMPLETED" and declared in ("", "clean") else "escalate"
+    else:
+        # Findings (a "clean" verdict that lists findings contradicts itself: the findings win). Nothing
+        # applies a fix, so a person takes it.
+        status = "escalate"
 
     return annotate_pr_review(
         draft,
-        CodeReviewSummary(
-            intensity=intensity,
-            status=status,
-            findings_count=findings_count,
-            fix_rounds=fix_rounds,
-        ),
+        CodeReviewSummary(intensity=intensity, status=status, findings_count=len(findings)),
     )
 
 
@@ -166,9 +144,3 @@ def _declared_verdict(raw: str) -> str:
         return ""
     verdict = re.sub(r"[\s-]+", "_", str(data.get("verdict") or "").strip().lower())
     return verdict if verdict in VERDICTS else ""
-
-
-def json_dumps(obj: Any) -> str:
-    import json
-
-    return json.dumps(obj, indent=2)[:4000]

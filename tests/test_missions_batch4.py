@@ -66,7 +66,7 @@ def test_every_findings_worker_is_given_the_schema_it_must_return():
     # replies with no status or summary.
     from conductor.missions import parse_worker_json, system_for
 
-    for mission in ("security", "bughunt", "invariants"):
+    for mission in ("security", "bughunt"):
         prompt = system_for(mission)
         assert "same schema" not in prompt
         for key in ('"status"', '"summary"', '"findings"', '"file"', '"line"', '"severity"'):
@@ -74,6 +74,21 @@ def test_every_findings_worker_is_given_the_schema_it_must_return():
     reply = '{"status":"COMPLETED","summary":"one bug","findings":[],"escalate_reason":""}'
     res = parse_worker_json(reply, "t1")
     assert res.status == "COMPLETED" and res.summary == "one bug"
+
+
+def test_no_worker_is_planned_that_sees_no_code(tmp_path):
+    # #416: the invariants worker got a cut of the rules file and no code, so it couldn't find a violation.
+    from types import SimpleNamespace
+
+    from conductor.missions import build_tasks_from_scanners, system_for
+
+    hit = SimpleNamespace(severity="HIGH", file_path="a.py", line=1, title="t", source="semgrep")
+    for hits in ([], [hit]):
+        tasks = build_tasks_from_scanners(repo="r", repo_path=tmp_path, scanner_findings=hits)
+        assert {t.mission for t in tasks} == ({"security", "bughunt"} if hits else {"bughunt"})
+    for gone in ("invariants", "pr_fix"):
+        with pytest.raises(KeyError):
+            system_for(gone)  # type: ignore[arg-type]
 
 
 # ── code excerpts for the security worker (argus-cull#154) ──────────────────

@@ -63,7 +63,7 @@ def _night(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], *,
 
     def _tasks(*, repo: str, repo_path: Path, **_k: Any) -> list[WorkerTask]:
         return [WorkerTask(id=f"{repo}-{m}", mission=m, title=m, repo=repo, repo_path=str(repo_path), prompt="p")
-                for m in ("security", "bughunt", "invariants")]
+                for m in ("security", "bughunt", "refactor")]
 
     def _workers(pending: list[WorkerTask], **_k: Any) -> list[WorkerResult]:
         out = []

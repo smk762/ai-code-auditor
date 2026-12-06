@@ -29,7 +29,6 @@ pr_review:
     security: max
     bughunt: high
     refactor: standard
-    invariants: high
 
 # Anthropic or local models only: anything else is skipped (conductor.llm.fallbacks_allowed),
 # because a fallback would send repo code, private repos included, to another provider unseen.
