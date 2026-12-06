@@ -100,4 +100,8 @@ RUN uv python install --no-cache --no-bin --install-dir /opt/scan-python ${SCAN_
     && chmod -R a+rX /opt/scan-python && scan-python --version
 ENV AI_AUDIT_SCAN_PYTHON=/usr/local/bin/scan-python
 
+# Not root by default. Compose runs it as the host's uid (HOST_UID, default 1000) so its bind mounts stay the
+# host user's; a bare `docker run` gets the same uid rather than root.
+USER 1000:1000
+
 CMD ["python", "pipelines/nightly_repo_audit.py"]
