@@ -162,3 +162,5 @@ class DiffAuditResult:
     generated_at: str = field(default_factory=utc_now_iso)
     # files the model couldn't review (budget, backend, cache-only miss): unknown, never clean
     unreviewed_files: list[str] = field(default_factory=list)
+    # static scanners that failed on the changed files ("<tool>: <why>"): their silence is not a clean result
+    static_failures: list[str] = field(default_factory=list)

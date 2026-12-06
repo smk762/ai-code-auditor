@@ -499,6 +499,7 @@ def run_merge_refresh(
 
     findings_count = 0
     unreviewed: list[str] = []
+    static_failed: list[str] = []
     packs_ids: list[str] = []
     files_changed = 0
     message = ""
@@ -528,6 +529,7 @@ def run_merge_refresh(
                 files_changed = len(result.impact.directly_changed)
                 findings_count = len(result.findings)
                 unreviewed = sorted(result.unreviewed_files)
+                static_failed = list(getattr(result, "static_failures", None) or [])
                 # A blind audit's other findings wait for a full audit rather than stand in for one.
                 if blind := blind_reason(result, mirror):
                     not_audited = f"{blind}; no packs emitted"
@@ -551,6 +553,9 @@ def run_merge_refresh(
                 # Only files importing the change can be left here: a changed one makes it not audited.
                 message = (f"audited; {len(unreviewed)} file(s) importing the change couldn't be reviewed "
                            f"(unreviewed_files)")
+            if static_failed and not not_audited:
+                # The model reviewed the change, but a scanner's silence is not a clean result: say so.
+                message = "; ".join(x for x in (message or "audited", "static scan incomplete (static_failures)") if x)
             if not_audited:
                 findings_count = 0  # none were emitted
                 message = "merge not audited; world pack left as the last audited run built it"
@@ -586,6 +591,7 @@ def run_merge_refresh(
         "files_changed": files_changed,
         "findings": findings_count,
         "unreviewed_files": unreviewed,
+        "static_failures": static_failed,
         "agent_packs": packs_ids,
         "ingest_rag": do_rag,
         "message": message,
