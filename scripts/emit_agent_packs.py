@@ -68,6 +68,35 @@ def remove_owned_packs(out: Path, keep: frozenset[str] | set[str] = frozenset())
     return removed
 
 
+# Architecture rules checked by reading repo files (call graph, service roles), not from the graph db:
+# a run that skips them (--quick) or can't scan a repo has no evidence their issues there are gone.
+FILE_RULES = frozenset({"call_graph_violation", "ui_in_worker", "competing_providers"})
+
+
+def file_rule_packs(out: Path, repos: set[str] | None) -> set[str]:
+    """Ids of architecture packs from :data:`FILE_RULES` in *repos* (every repo when None)."""
+    import yaml
+
+    if repos is not None and not repos:
+        return set()
+    ids = set()
+    for path in (out / "agent_packs").glob("pack-*.yaml"):
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if not isinstance(data, dict) or data.get("kind") != "architecture":
+            continue
+        narrative, repo, impact = (v if isinstance(v := data.get(k), dict) else {}
+                                   for k in ("narrative", "repo", "impact"))
+        if str(narrative.get("finding_type") or "") not in FILE_RULES:
+            continue
+        touched = {str(repo.get("name") or ""), *map(str, impact.get("impacted_repos") or [])}
+        if repos is None or touched & repos:
+            ids.add(str(data.get("work_item_id") or path.stem))
+    return ids
+
+
 def _load_packs(out: Path) -> list:
     """Reload emitted packs from disk (picks up restored status)."""
     from auditor.agent_pack import AgentCodingPack, load_pack
@@ -102,6 +131,9 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
         violations = engine.evaluate()
         print(f"  graph rule violations: {len(violations)}")
 
+        # Repos the file-read checks (call graph, roles) didn't cover this run; None means every repo
+        # (--quick). Their packs from those checks can't be judged gone, so they are kept below.
+        unchecked: set[str] | None = None
         if not args.quick:
             repo_files: dict[str, list[Path]] = {}
             for repo in cfg.repos:
@@ -113,6 +145,7 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
                         repo_files[repo.name] = files
                 except Exception as exc:  # noqa: BLE001 — a repo that can't be scanned is skipped
                     print(f"  skip scan {repo.name}: {exc}")
+            unchecked = {r.name for r in cfg.repos if r.enabled and r.name not in repo_files}
 
             if repo_files:
                 observed = analyze_call_graph(
@@ -151,6 +184,10 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
         # --limit caps the packs written, not the issues reported: one past the cap is still live
         # and its pack (status, history) must survive remove_owned_packs
         reported_arch = {f.id for f in architecture_findings(violations)}
+        unjudged = file_rule_packs(out, unchecked)
+        if unjudged:
+            print(f"  keeping {len(unjudged)} call-graph/role packs this run didn't check")
+        reported_arch |= unjudged
     finally:
         graph.close()
 
