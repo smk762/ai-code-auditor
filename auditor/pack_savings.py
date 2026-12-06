@@ -42,6 +42,7 @@ from auditor.agent_pack import (
     list_packs,
     load_pack,
 )
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -299,7 +300,7 @@ def load_report(output_dir: str | Path | None = None) -> dict[str, Any] | None:
 
 def load_history(output_dir: str | Path | None = None, *, limit: int = 365) -> list[dict[str, Any]]:
     try:
-        lines = history_path(output_dir).read_text().splitlines()
+        lines = read_text_lenient(history_path(output_dir)).splitlines()  # a bad byte spoils only its row
     except OSError:
         return []
     if limit <= 0:

@@ -289,3 +289,21 @@ def test_text_at_survives_a_file_that_is_not_utf8(tmp_path: Path) -> None:
     text = rf._text_at(RepoConfig("r", str(repo)), sha, "latin.py")
     assert text is not None and text.splitlines()[0] == "name = 'caf�'"
     assert rf._text_at(RepoConfig("r", str(repo)), sha, "missing.py") is None
+
+
+def test_cited_paths_outside_the_repo_are_not_read(tmp_path: Path) -> None:
+    # an index entry citing ../secret or an absolute path must not read it: the page is stale instead
+    from wiki.sources import content_hash
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("token=hunter2\n")
+    h = content_hash(secret.read_text())
+    pages = list(rf.pages_mod.PAGES)
+    idx = {"pages": [{"slug": p, "cited_files": {}} for p in pages]}
+    idx["pages"][0]["cited_files"] = {"../secret.txt": h}
+    idx["pages"][1]["cited_files"] = {str(secret): h}
+    stale, why = rf.stale_pages(RepoConfig("r", str(repo)), idx)
+    assert why == {pages[0]: "cited path outside the repo: ../secret.txt",
+                   pages[1]: f"cited path outside the repo: {secret}"}

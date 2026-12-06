@@ -145,7 +145,7 @@ def _capture_fetch(monkeypatch, stderr: str = "") -> list[dict]:
 
     def fake(*args, **kw):
         if args and args[0] == "fetch":
-            seen.append({"url": args[4], "env": dict(kw.get("env") or {})})
+            seen.append({"url": args[args.index("--") + 1], "env": dict(kw.get("env") or {})})
             return subprocess.CompletedProcess(args, 128, "", stderr)
         return real(*args, **kw)
 
@@ -213,6 +213,21 @@ def test_relative_origin_url_is_resolved_against_the_mirror(repos, tmp_path, mon
                                  "file:///srv/r.git"], ids=["https", "scp", "absolute", "file"])
 def test_remote_urls_other_than_relative_paths_are_untouched(url) -> None:
     assert validate_base._fetchable_url(url, Path("/m/top")) == url
+
+
+@pytest.mark.parametrize("url", ["--upload-pack=touch pwned:x", "-uhost:path", "--config=core.x=y"])
+def test_an_origin_url_that_git_would_read_as_an_option_is_refused(url) -> None:
+    with pytest.raises(ValueError, match="starts with '-'"):
+        validate_base._fetchable_url(url, Path("/m/top"))
+
+
+def test_a_dash_origin_url_is_never_fetched_and_falls_back_to_the_mirror(repos) -> None:
+    _, mirror, _ = repos
+    marker = mirror.parent / "pwned"
+    _git(mirror, "config", "--", "remote.origin.url", f"--upload-pack=touch {marker}:x")
+    base = resolve_base(mirror)
+    assert base.source == "mirror" and "starts with '-'" in base.fetch_error, base.fetch_error
+    assert not marker.exists()
 
 
 def test_fetch_disabled_uses_the_mirror(repos, monkeypatch) -> None:

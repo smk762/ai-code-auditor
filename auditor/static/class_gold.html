@@ -18,13 +18,14 @@
   <section class="grid">
     <div class="card span-12">
       <div class="progress" role="progressbar" aria-label="Findings labelled" aria-valuemin="0" id="bar"><i id="bar-fill"></i></div>
-      <p class="hint">A fresh blind held-out set for the finding classifier: findings nobody has labelled, in a fixed random order. You see the finding's text only. Pick the class by the <b>root mechanism</b>, not the consequence. <b>undecodable_input</b> only when the decode itself is the failure; when it is one of several ways bad input fails, or which error surfaces depends on the path, it is <b>unhandled_error</b>. <b>logic_error</b> is a plain logic bug that fits no other class; <b>unclear</b> when the text can't tell you. Picking the chosen class again clears it. Keys: <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled, <span class="mono">u</span> unclear. Labels are saved outside git, in the eval dir.</p>
+      <p class="hint" id="hint">A fresh blind held-out set for the finding classifier: findings nobody has labelled, in a fixed random order. You see the finding's text only. Pick the class by the <b>root mechanism</b>, not the consequence. <b>undecodable_input</b> only when the decode itself is the failure; when it is one of several ways bad input fails, or which error surfaces depends on the path, it is <b>unhandled_error</b>. <b>logic_error</b> is a plain logic bug that fits no other class; <b>unclear</b> when the text can't tell you. Picking the chosen class again clears it. Keys: <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled, <span class="mono">u</span> unclear. Labels are saved outside git, in the eval dir.</p>
     </div>
   </section>
 
   <section class="grid" id="item-card" hidden>
     <div class="card span-12 item">
       <div class="meta"><span class="muted" id="pos"></span></div>
+      <p class="hint" id="first" hidden></p>
       <h2 id="title"></h2>
       <div class="text" id="desc"></div>
     </div>
@@ -44,6 +45,9 @@
 <script>
 const { esc, int } = UI;
 let q = null, i = 0;
+// ?recheck=1: re-check the labels of some classes against the definitions; the first label is shown, no model answer.
+const RECHECK = new URLSearchParams(location.search).has("recheck");
+const POST_URL = RECHECK ? "/audit/class-gold/recheck" : "/audit/class-gold";
 
 function renderProgress() {
   const n = q.items.filter((it) => it.label).length;
@@ -52,7 +56,7 @@ function renderProgress() {
   bar.setAttribute("aria-valuenow", String(n));
   document.getElementById("bar-fill").className = n >= q.items.length ? "done" : "";
   document.getElementById("bar-fill").style.width = `${q.items.length ? (100 * n) / q.items.length : 100}%`;
-  document.getElementById("sub").textContent = `${int(n)} of ${int(q.items.length)} labelled (set ${q.set}, sampled ${UI.ago(q.generated_at)}).`;
+  document.getElementById("sub").textContent = `${int(n)} of ${int(q.items.length)} ${RECHECK ? "re-checked" : "labelled"} (set ${q.set}, sampled ${UI.ago(q.generated_at)}).`;
 }
 function render() {
   const it = q.items[i];
@@ -61,8 +65,14 @@ function render() {
   // Titles and descriptions quote scanned repos: text only.
   document.getElementById("title").textContent = it.title || it.id;
   document.getElementById("desc").textContent = it.desc || "(no description recorded)";
+  const first = document.getElementById("first");
+  first.hidden = !RECHECK;
+  if (RECHECK) {
+    const d = q.choices.find((c) => c.id === it.first);
+    first.innerHTML = `Your first label: <b class="mono">${esc(it.first)}</b> (dashed). Its definition: ${esc(d ? d.description : "")}`;
+  }
   document.getElementById("choices").innerHTML = q.choices.map((c) =>
-    `<button type="button" class="choice${it.label === c.id ? " picked" : ""}" data-id="${esc(c.id)}" aria-pressed="${it.label === c.id}" title="${esc(c.description)}">${esc(c.id)}</button>`).join("");
+    `<button type="button" class="choice${it.label === c.id ? " picked" : ""}${RECHECK && it.first === c.id ? " first" : ""}" data-id="${esc(c.id)}" aria-pressed="${it.label === c.id}" title="${esc(c.description)}">${esc(c.id)}</button>`).join("");
   document.getElementById("prev").disabled = i === 0;
   document.getElementById("next").disabled = i >= q.items.length - 1;
   renderProgress();
@@ -81,7 +91,7 @@ async function pick(id) {
   const status = document.getElementById("status");
   status.textContent = "Saving…";
   try {
-    await UI.send("POST", "/audit/class-gold", { id: it.id, label });
+    await UI.send("POST", POST_URL, { id: it.id, label });
     it.label = label;
     status.textContent = label ? "Saved." : "Cleared.";
     if (label && !nextTodo()) { render(); status.textContent = "Saved. Every finding is labelled."; }
@@ -110,13 +120,17 @@ document.addEventListener("keydown", (e) => {
 async function load() {
   const sub = document.getElementById("sub");
   try {
-    const r = await fetch("/audit/class-gold.json");
+    const r = await fetch(RECHECK ? "/audit/class-gold.json?recheck=1" : "/audit/class-gold.json");
     if (r.status === 404) { sub.innerHTML = "No blind set yet. Run <code>ai-audit eval classes --blind-set 100</code>."; return; }
     if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
     q = await r.json();
     document.getElementById("defs").innerHTML = q.choices.map((c) =>
       `<dt class="mono">${esc(c.id)}</dt><dd>${esc(c.description)}</dd>`).join("");
-    if (!q.items.length) { sub.textContent = "The blind set is empty."; return; }
+    if (RECHECK) {
+      document.querySelector("h1").textContent = "Does the label meet its definition?";
+      document.getElementById("hint").innerHTML = `Re-checking every finding in the set you labelled <b>${q.recheck.map(esc).join("</b> or <b>")}</b>, against the written definitions. Pick by the <b>root mechanism</b>: a wrong value or a wrong branch with nothing stored or swallowed is <b>logic_error</b>. Keep your first label by picking it (dashed); <b>unclear</b> drops the finding from the gold set. No model answer is shown. Keys as before.`;
+    }
+    if (!q.items.length) { sub.textContent = RECHECK ? "Nothing to re-check." : "The blind set is empty."; return; }
     i = Math.max(0, q.items.findIndex((it) => !it.label));
     render();
   } catch (e) {

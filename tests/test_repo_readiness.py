@@ -262,6 +262,16 @@ def test_imports_skip_code_and_mentions() -> None:
     assert rr.doc_imports(text) == ["SUITE.md", "docs/a.md"]
 
 
+def test_a_cross_repo_import_cannot_climb_out_of_its_mirror() -> None:
+    """A '..' after the target repo's name is resolved inside that repo, never above it (pack 1dcf456c62)."""
+    c, home = ctx(), DictTree({"CLAUDE.md": "x"})
+    src, path = rr._resolve_import("../argus-core/docs/../SUITE.md", "CLAUDE.md", home, c)
+    assert src is CORTEX and path == "SUITE.md"
+    for target in ("../argus-core/../../etc/passwd", "../argus-core/x/../../argus-ci/y.md"):
+        with pytest.raises(rr.Unreadable, match="outside the scanned repos"):
+            rr._resolve_import(target, "CLAUDE.md", home, c)
+
+
 def test_the_api_serves_it_and_the_repos_page_shows_it(client, tmp_path: Path) -> None:
     from auditor import ui_repos
 

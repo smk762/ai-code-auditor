@@ -29,6 +29,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from auditor.textio import LENIENT_TEXT
+
 # The pack loop's last step. Every surface that hands an agent the loop (AGENTS.md, the awareness block, the MCP
 # instructions, the work hand-off) says it in these words: test_pack_flow_ends_in_a_pr pins them together.
 PR_STEP = ("Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "
@@ -213,7 +215,7 @@ def range_pack_ids(repo_path: str | Path, rev_range: str) -> list[str]:
     if not rev_range or rev_range.startswith("-"):
         raise ValueError(f"not a revision range: {rev_range[:60]!r}")
     r = subprocess.run(["git", "log", "--format=%B%x1e", "--end-of-options", rev_range, "--"], cwd=repo_path,
-                       capture_output=True, text=True, timeout=60, check=False)
+                       capture_output=True, timeout=60, check=False, **LENIENT_TEXT)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip()[:300] or f"git log {rev_range} failed")
     out: list[str] = []

@@ -270,14 +270,20 @@ BUILD_TIMEOUT_S = 300
 def _reap(ex: Any, deadline_s: float = 10.0) -> None:
     """Stop every worker of *ex* and make sure it's gone. SIGTERM first, SIGKILL for one that
     ignores it, and keep looking until none is alive: the pool can start a replacement worker
-    while the first one is dying, and one terminate() pass would leave that one running."""
+    while the first one is dying, and one terminate() pass would leave that one running.
+
+    shutdown() sets the executor's ``_processes`` and ``_executor_manager_thread`` to None, so both
+    are taken first: the manager thread keeps adding to that same process table after shutdown."""
     seen: dict[int, Any] = {}
+    table = getattr(ex, "_processes", None)
+    thread = getattr(ex, "_executor_manager_thread", None)
 
     def collect() -> None:
-        for proc in list((getattr(ex, "_processes", None) or {}).values()):
-            seen.setdefault(id(proc), proc)
+        for procs in (table, getattr(ex, "_processes", None)):
+            for proc in list((procs or {}).values()):
+                seen.setdefault(id(proc), proc)
 
-    collect()  # before shutdown(), which drops the executor's process table
+    collect()
     stop = time.monotonic() + deadline_s
     ex.shutdown(wait=False, cancel_futures=True)
     while True:
@@ -292,9 +298,9 @@ def _reap(ex: Any, deadline_s: float = 10.0) -> None:
             if proc.is_alive():
                 proc.kill()
                 proc.join(1)
-    thread = getattr(ex, "_executor_manager_thread", None)
     if thread is not None:
         thread.join(2)
+    collect()
     for proc in seen.values():  # pick up anything the manager thread started on its way out
         if proc.is_alive():
             proc.kill()

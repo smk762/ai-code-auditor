@@ -175,7 +175,8 @@ def session_inputs(transcript_path: str) -> list[str] | None:
                 walk(x)
 
     try:
-        with open(transcript_path, encoding="utf-8") as fh:
+        # errors="replace": a transcript still being appended can end mid-character; keep the intact lines
+        with open(transcript_path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 if '"tool_use"' not in line:
                     continue

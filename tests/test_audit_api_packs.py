@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -352,12 +354,49 @@ def test_patch_paths_raises_when_git_fails(tmp_path) -> None:
 
 # ── endpoint hardening: webhook, merge switch, diff runs, discovery, ingest, reports ──
 
+def _signed(body: bytes, secret: str) -> str:
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
 def test_webhook_with_non_utf8_body_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "s3cret")
     monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    body = b"\xff\xfe{"
     r = TestClient(audit_api.app, raise_server_exceptions=False).post(
-        "/audit/hooks/github", content=b"\xff\xfe{", headers={"X-GitHub-Event": "push"})
+        "/audit/hooks/github", content=body,
+        headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(body, "s3cret")})
     assert r.status_code == 400
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-API-Token": "anything"}], ids=["bare", "token"])
+def test_webhook_without_a_secret_refuses_everything_even_with_auth_open(monkeypatch: pytest.MonkeyPatch,
+                                                                          headers) -> None:
+    # The route is the one meant to face the internet: AUTH_OPEN (a local dev switch) must not open it.
+    from auditor import merge_hook
+
+    queued: list = []
+
+    class _Sched:
+        def enqueue(self, event):
+            queued.append(event)
+            return {"accepted": True}
+
+    monkeypatch.setattr(merge_hook, "get_scheduler", lambda: _Sched())
+    monkeypatch.delenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    body = json.dumps({"ref": "refs/heads/dev", "repository": {"name": "x"}, "after": "a" * 40}).encode()
+    r = TestClient(audit_api.app).post("/audit/hooks/github", content=body,
+                                       headers={"X-GitHub-Event": "push", **headers})
+    assert r.status_code == 401 and "webhook disabled" in r.text and queued == []
+
+
+def test_webhook_with_a_bad_signature_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "s3cret")
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    r = TestClient(audit_api.app).post("/audit/hooks/github", content=b"{}",
+                                       headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(b"{}", "x")})
+    assert r.status_code == 401
 
 
 def test_force_does_not_override_the_merge_hook_kill_switch(monkeypatch: pytest.MonkeyPatch) -> None:

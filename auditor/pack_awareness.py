@@ -36,6 +36,7 @@ from pathlib import Path
 
 from auditor import trailers, untrusted
 from auditor.config import load_ecosystem_config
+from auditor.textio import LENIENT_TEXT, read_text_lenient
 
 # Committed files must not carry a real LAN address: agents read the base URL from the env
 # var at runtime (real value lives in each machine's local .env).
@@ -305,7 +306,7 @@ def _ignored(root: Path, rel: str) -> bool | None:
     no ``.git`` directory to hold a local exclude (a worktree or submodule's ``.git`` is a file)."""
     for f in (root / ".gitignore", root / ".claude" / ".gitignore", root / ".git" / "info" / "exclude"):
         try:
-            text = f.read_text(encoding="utf-8")
+            text = read_text_lenient(f)
         except OSError:
             continue
         names = {ln.strip().lstrip("/") for ln in text.splitlines()}
@@ -330,10 +331,10 @@ def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> lis
                                encoding="utf-8")
         actions.append(f".git/info/exclude: {'would add' if dry_run else 'added'} /{rel}")
     path = root / CLAUDE_SETTINGS_RELPATH
-    old = path.read_text(encoding="utf-8") if path.exists() else ""
     try:
+        old = path.read_text(encoding="utf-8") if path.exists() else ""
         current = json.loads(old) if old.strip() else {}
-    except ValueError:
+    except ValueError:  # bad JSON or a non-UTF-8 byte: never rewrite a file it can't read faithfully
         return [*actions, f"{label}: skipped (not valid JSON; fix it and re-run)"]
     if not isinstance(current, dict):
         return [*actions, f"{label}: skipped (not a JSON object)"]
@@ -492,7 +493,7 @@ def repo_name(path: Path) -> str:
     so the directory alone would write the wrong repo into every bundle, validate and search line."""
     try:
         url = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"], capture_output=True,
-                             text=True, timeout=10, check=True).stdout.strip()
+                             timeout=10, check=True, **LENIENT_TEXT).stdout.strip()
     except (subprocess.SubprocessError, OSError):
         url = ""
     tail = re.split(r"[/:]", url.rstrip("/"))[-1] if url else ""

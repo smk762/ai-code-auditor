@@ -20,6 +20,7 @@ from auditor.env_loader import load_env_file
 load_env_file()
 
 from auditor.agent_pack import (
+    architecture_findings,
     emit_packs_from_violations,
     emit_world_model_packs,
     ingest_packs_to_rag,
@@ -147,6 +148,9 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
             limit=args.limit,
         )
         print(f"  architecture packs: {len(arch)}")
+        # --limit caps the packs written, not the issues reported: one past the cap is still live
+        # and its pack (status, history) must survive remove_owned_packs
+        reported_arch = {f.id for f in architecture_findings(violations)}
     finally:
         graph.close()
 
@@ -159,7 +163,7 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
     # holds or closed, so only open/obsolete leftovers of the old unapproved emit are removed.
     extraction = {str(e.get("id")) for e in list_packs(out, kind="extraction", limit=1_000_000)
                   if e.get("status") not in ("open", "obsolete")} | set(ext["left"])
-    return {p.work_item_id for p in (*world, *arch)} | extraction
+    return {p.work_item_id for p in (*world, *arch)} | reported_arch | extraction
 
 
 def main() -> None:

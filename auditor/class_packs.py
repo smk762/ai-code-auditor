@@ -57,6 +57,7 @@ from tokenize import NAME, TokenError, generate_tokens
 from typing import Any
 
 from auditor.finding_class import taxonomy
+from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -324,7 +325,7 @@ def _export(mirror: Path, rev: str, dest: Path) -> bool:
             return False
         dest.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=BytesIO(r.stdout)) as tf:
-            tf.extractall(dest, filter="data")
+            extract_tar(tf, dest)
     except (subprocess.TimeoutExpired, OSError, tarfile.TarError) as exc:
         logger.warning("class guard: could not export %s at %s: %s", mirror, rev, exc)
         return False

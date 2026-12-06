@@ -400,6 +400,7 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-repro-labels) button.choice { display: flex; gap: 10px; align-items: baseline; text-align: left; font: inherit; font-size: 13px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
 :where(.page-repro-labels) button.choice:hover { background: var(--surface-2); }
 :where(.page-repro-labels) button.choice.picked { border-color: var(--text-primary); background: var(--surface-2); font-weight: 600; }
+:where(.page-repro-labels) button.choice.first { border-style: dashed; border-color: var(--text-muted); }
 :where(.page-repro-labels) button.choice .key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-muted); min-width: 1ch; }
 :where(.page-repro-labels) .nav-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 

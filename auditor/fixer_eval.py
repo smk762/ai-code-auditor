@@ -42,6 +42,7 @@ import yaml
 
 from auditor.evidence import _pytest, is_test_file
 from auditor.fsutil import atomic_write_text
+from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +173,7 @@ def export(mirror: Path, sha: str, dest: Path) -> None:
         fh.write(_git(mirror, "archive", "--format=tar", sha))
         fh.seek(0)
         with tarfile.open(fileobj=fh) as tar:
-            tar.extractall(dest, filter="data")
+            extract_tar(tar, dest)
 
 
 def put(mirror: Path, sha: str, rel: str, tree: Path) -> None:

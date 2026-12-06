@@ -41,6 +41,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from auditor.textio import read_text_lenient
+
 logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]  # this repo: the hook runs with another repo as its cwd
@@ -262,7 +264,7 @@ def main(stdin: Any = None) -> int:
 def load_history(out: Path) -> list[dict[str, Any]]:
     rows = []
     try:
-        text = (out / HISTORY_NAME).read_text(encoding="utf-8")
+        text = read_text_lenient(out / HISTORY_NAME)  # a torn multi-byte append spoils only its line
     except OSError:
         return []
     for line in text.splitlines():

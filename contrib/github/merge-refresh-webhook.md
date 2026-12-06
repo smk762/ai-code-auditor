@@ -53,7 +53,7 @@ The host poll and the API worker share the file through `reports/`, so every wri
 |--------|------|---------|
 | `POST` | `/audit/merge` | Explicit schedule `{repo, before?, after?, force?}` |
 | `GET`  | `/audit/merge` | Pending / running / recent jobs |
-| `POST` | `/audit/hooks/github` | Optional push webhook if you later expose a tunnel |
+| `POST` | `/audit/hooks/github` | Optional push webhook if you later expose a tunnel (needs the webhook secret) |
 
 ## Debounce / burst control
 
@@ -62,16 +62,20 @@ The host poll and the API worker share the file through `reports/`, so every wri
 | `AI_AUDIT_MERGE_HOOK_ENABLED` | `1` | Refresh worker switch |
 | `AI_AUDIT_MERGE_DEBOUNCE_S` | `900` | Per-repo quiet window (webhook/manual) |
 | `AI_AUDIT_MERGE_GLOBAL_GAP_S` | `120` | Pause between different repos in a burst |
-| `AI_AUDIT_MERGE_WEBHOOK_SECRET` | _(empty)_ | Only needed for `/audit/hooks/github` |
+| `AI_AUDIT_MERGE_WEBHOOK_SECRET` | _(empty)_ | Required for `/audit/hooks/github`: unset, the route refuses every request (401) |
 
 ## Optional webhook (tunnel / public URL only)
 
-Prefer the hourly poll on LAN. If you expose audit-api publicly:
+Prefer the hourly poll on LAN. The webhook route fails closed: until `AI_AUDIT_MERGE_WEBHOOK_SECRET` is
+set it refuses every request (even with `AI_AUDIT_AUTH_OPEN=1`), and once set it checks the
+`X-Hub-Signature-256` HMAC before it reads the payload. Expose **only** `/audit/hooks/github` through the
+tunnel or reverse proxy, never the whole audit-api: the other routes are meant for the LAN.
 
-1. Repo → Settings → Webhooks → Add webhook  
-2. Payload URL: your **public** HTTPS URL + `/audit/hooks/github`  
-3. Secret: `AI_AUDIT_MERGE_WEBHOOK_SECRET`  
-4. Events: **Just the push event**
+1. Generate a secret (`openssl rand -hex 32`) and set `AI_AUDIT_MERGE_WEBHOOK_SECRET` in the API's `.env`  
+2. Repo → Settings → Webhooks → Add webhook  
+3. Payload URL: your **public** HTTPS URL + `/audit/hooks/github` (a path-restricted tunnel route)  
+4. Secret: the same value  
+5. Events: **Just the push event**
 
 ## CLI
 

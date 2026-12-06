@@ -74,13 +74,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     rest = sub.add_parser(
         "rest-run",
-        help="Night conductor rest session (scanners → Opus workers → draft PRs → status report)",
+        help="Night conductor rest session (scanners → Opus workers → packs → status report)",
     )
     rest.add_argument("--dry-run", action="store_true", help="Stub workers; still publish LATEST")
     rest.add_argument("--force", action="store_true", help="Run outside the rest window")
     rest.add_argument("--no-webhook", action="store_true", help="Skip the companion status webhook")
     rest.add_argument("--no-rag", action="store_true", help="Skip slim RAG ingest")
-    rest.add_argument("--no-draft-prs", action="store_true")
+    rest.add_argument("--draft-prs", action="store_true",
+                      help="Open notes-only draft PRs for findings (off: findings stay packs)")
     rest.add_argument("--no-pr-review", action="store_true")
     rest.add_argument("--auth-code", default="")
     rest.add_argument("--auth-token", default="")
@@ -2188,9 +2189,11 @@ def main() -> None:
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
     token = getattr(args, "auth_token", "") or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
     # merge-refresh / merge-poll fetch dev, move dev-tip baselines and force re-audits, and
-    # `autonomy --refresh` rewrites the autonomy state: the same admin gate as the runs
+    # `autonomy --refresh` rewrites the autonomy state and `autonomy suspend|resume` flips the kill switch:
+    # the same admin gate as the runs (listing suspensions only reads)
     if args.command in {"repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
-            args.command == "autonomy" and getattr(args, "refresh", False)):
+            args.command == "autonomy" and (getattr(args, "refresh", False)
+                                            or getattr(args, "action", None) in {"suspend", "resume"})):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
         _budget(args)
@@ -2225,7 +2228,7 @@ def main() -> None:
             force=bool(args.force),
             no_webhook=bool(args.no_webhook),
             no_rag=bool(args.no_rag),
-            no_draft_prs=bool(args.no_draft_prs),
+            draft_prs=bool(args.draft_prs),
             no_pr_review=bool(args.no_pr_review),
         )
         print(json.dumps({
