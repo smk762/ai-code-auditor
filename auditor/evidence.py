@@ -58,6 +58,9 @@ from typing import Any
 from auditor import netns, validate_cache
 from auditor.proc import child_env, run as proc_run
 
+# The path classes live in auditor.change_kinds: the validator reads them too, without importing this module.
+from auditor.change_kinds import _JS_TEST_RE, _NON_CODE_RE, _PY_TEST_RE, classify_changes, is_test_file  # noqa: F401
+
 logger = logging.getLogger(__name__)
 
 REPRO_KINDS = frozenset({"bug", "security", ""})  # "" = a finding pack from before finding_type was stored
@@ -71,13 +74,6 @@ SOURCE_FILE_BYTES = 8192    # of each file's source; its sha256 is of the whole 
 CHANGED_PATHS = 50          # paths kept per class (tests, non_code, code); the counts stay whole
 RESPONSE_OMITS = ("repro_sources",)  # kept on the pack, not echoed to the agent that wrote the test
 
-_PY_TEST_RE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$)")
-_JS_TEST_RE = re.compile(r"(^|/)(__tests__/|[^/]*\.(test|spec)\.(ts|tsx|js|jsx|mts|mjs|cts|cjs)$)")
-_NON_CODE_RE = re.compile(
-    r"(\.(md|rst|txt|adoc|ya?ml|json|toml|ini|cfg|conf|env\.example|example|lock|svg|png|jpe?g|gif|ico)$"
-    r"|(^|/)(LICENSE|NOTICE|CODEOWNERS|Dockerfile|\.gitignore|\.dockerignore|\.editorconfig)[^/]*$)",
-    re.IGNORECASE,
-)
 # A test id: no spaces, except inside its closing [param id], which may hold any (pytest keeps "has space" as is).
 # `\S+` dropped such a test outright: its line never matched, so a repro case with a spaced id was never seen.
 TEST_ID = r"[^\s\[]+(?:\[[^\]\n]*\])?"
@@ -95,28 +91,8 @@ def enabled() -> bool:
 
 # ── classifying a patch ──────────────────────────────────────────────────────
 
-_TEST_DIR_RE = re.compile(r"(^|/)(tests?|__tests__)/")
 
 
-def is_test_file(path: str) -> bool:
-    """A test, or anything a test may load (fixtures, data) under a tests directory. All of it is
-    copied onto the dev tree, so a test never fails there just for lack of its own fixture."""
-    if _TEST_DIR_RE.search(path):
-        return True
-    return bool(_PY_TEST_RE.search(path) if path.endswith(".py") else _JS_TEST_RE.search(path))
-
-
-def classify_changes(changed: list[str]) -> dict[str, list[str]]:
-    """Split a patch's paths into ``tests``, ``non_code`` and ``code``."""
-    out: dict[str, list[str]] = {"tests": [], "non_code": [], "code": []}
-    for p in changed:
-        if is_test_file(p):
-            out["tests"].append(p)
-        elif _NON_CODE_RE.search(p):
-            out["non_code"].append(p)
-        else:
-            out["code"].append(p)
-    return out
 
 
 def pack_finding_type(pack: dict[str, Any]) -> str:
@@ -610,7 +586,10 @@ def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str
     """Outcomes, the run's output, and each failing test's message (:func:`parse_vitest_failure_messages`)."""
     from auditor.validate_node import _run
 
-    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as fh:
+    # Inside the project: under validate_patch the run may write only to the tree under test, its own TMPDIR and a
+    # decoy HOME (netns Landlock, #356). A report in the auditor's /tmp was never written, so every vitest repro
+    # came back with no results on the patched tree (#398).
+    with tempfile.NamedTemporaryFile(suffix=".json", prefix=".ai_audit_vitest.", dir=root, delete=False) as fh:
         report = Path(fh.name)
     try:
         # Absolute paths: a file name from the repo ("--outputFile=...") is never read as an option.
