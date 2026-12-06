@@ -95,7 +95,10 @@ def run_rest_session(
     force: bool = False,
     output_dir: str | None = None,
     max_workers: int = 4,
-    enable_draft_prs: bool = True,
+    # Off by default: no conductor worker writes a patch, so every PR it opened held only a notes
+    # file (argus-cull#155). A confirmed finding stays a pack, and the pack loop opens the PR with
+    # a fix and its test.
+    enable_draft_prs: bool = False,
     enable_pr_review: bool = True,
     send_webhook: bool = True,
     ingest_rag: bool = True,

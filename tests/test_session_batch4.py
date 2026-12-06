@@ -25,7 +25,7 @@ def test_dry_run_outside_the_window_is_not_cancelled(monkeypatch: pytest.MonkeyP
         return [_found("t1", "bug in a")]
 
     monkeypatch.setattr(cs, "run_workers_parallel", _workers)
-    out = cs.run_rest_session(dry_run=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
+    out = cs.run_rest_session(dry_run=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
     status = out["status"]
 
     assert cancel_seen == [False]
@@ -41,7 +41,7 @@ def test_overlap_skip_is_not_also_a_dismissal(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setattr(cs, "overlap_reason", lambda **_k: "open PR #7 touches x.py")
     monkeypatch.setattr(cs, "fetch_repo_awareness", lambda _p, repo_slug="": RepoAwareness(repo="a"))
 
-    out = cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
+    out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
     findings = out["status"]["findings"]
 
     assert created == []
