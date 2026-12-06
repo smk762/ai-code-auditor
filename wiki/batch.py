@@ -170,6 +170,7 @@ class Runner:
         self.lock_path = self.root / "_batches.lock"
         self.mode, self.poll_s, self.max_wait_s, self.concurrency = mode, poll_s, max_wait_s, concurrency
         self._client = client
+        self._unrecorded: set[str] = set()  # custom_ids in a batch that was submitted but never made _batches.json
 
     # ── plumbing ─────────────────────────────────────────────────────────────
     @property
@@ -259,11 +260,19 @@ class Runner:
     def _release_unsent(self, todo: list[Request]) -> None:
         """Release what *todo* reserved but will not be charged for: never sent, or answered with an error.
         Requests still in an unfinished batch, and replies whose charge failed, stay reserved: they are owed."""
-        pending = self.in_flight()
+        try:
+            pending = self.in_flight() | self._unrecorded
+        except StateUnreadable:
+            return  # can't tell what is still in a batch: holding too much lapses, releasing it could overspend
         self._release([r.custom_id for r in todo if r.custom_id not in pending
                        and ((st := self._stored(r.custom_id)) is None or st.error is not None)])
 
     def _record(self, custom_id: str, msg: Any, note: str, *, batch: bool) -> Result:
+        """Store and charge a fresh reply under the lock, so another runner's ``_settle`` can't charge it too."""
+        with self._locked():
+            return self._record_locked(custom_id, msg, note, batch=batch)
+
+    def _record_locked(self, custom_id: str, msg: Any, note: str, *, batch: bool) -> Result:
         # the response is paid for: store it before anything that can fail, so a rerun reuses it,
         # marked unpaid until the ledger has the charge, so a crash in between is charged later
         text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
@@ -310,18 +319,24 @@ class Runner:
             time.sleep(self.poll_s)
         for entry in self.client.messages.batches.results(batch_id):
             cid, res = entry.custom_id, entry.result
-            prior = self._stored(cid)
-            if prior is not None and prior.error is None:
-                # recorded by a harvest that was interrupted mid-stream; charged unless it died
-                # between storing the reply and the ledger write
-                stats.cost_usd += self._settle(prior)
-                continue
-            if res.type == "succeeded":
-                r = self._record(cid, res.message, notes.get(cid, "wiki"), batch=True)
-                stats.cost_usd += r.cost
-            else:
-                err = getattr(getattr(res, "error", None), "type", None) or res.type
-                self._store(Result(cid, error=f"batch result {res.type}: {err}"))
+            # Two runners can harvest the same batch (each starts with harvest_pending): the check, the store
+            # and the charge share the lock, so the second one finds the reply already stored and paid.
+            with self._locked():
+                prior = self._stored(cid)
+                if prior is not None and prior.error is None:
+                    # recorded by a harvest that was interrupted mid-stream (or by another runner); charged
+                    # unless it died between storing the reply and the ledger write
+                    if prior.unpaid:
+                        logger.warning("charging %s: stored before its spend reached the %s lane", cid, self.lane)
+                        if self._charge(prior):
+                            stats.cost_usd += prior.cost
+                    continue
+                if res.type == "succeeded":
+                    r = self._record_locked(cid, res.message, notes.get(cid, "wiki"), batch=True)
+                    stats.cost_usd += r.cost
+                else:
+                    err = getattr(getattr(res, "error", None), "type", None) or res.type
+                    self._store(Result(cid, error=f"batch result {res.type}: {err}"))
         self._update_state(lambda batches: batches.pop(batch_id, None))
         return True
 
@@ -406,7 +421,20 @@ class Runner:
                     raise _usage_limit_stop(stage, exc) from exc
                 raise
             entry = {"stage": stage, "submitted_at": time.time(), "notes": {r.custom_id: r.note for r in chunk}}
-            self._update_state(lambda batches, bid=batch.id, entry=entry: batches.__setitem__(bid, entry))
+            try:
+                self._update_state(lambda batches, bid=batch.id, entry=entry: batches.__setitem__(bid, entry))
+            except BaseException:
+                # Submitted but not in _batches.json: no rerun would harvest it, and every one would submit
+                # (and pay for) these requests again. Cancel it so it stops billing, and keep the chunk's
+                # reservations held (they lapse on their own) for what it ran before the cancel.
+                self._unrecorded.update(r.custom_id for r in chunk)
+                logger.error("batch %s was submitted but could not be recorded in %s; cancelling it",
+                             batch.id, self.state_path)
+                try:
+                    self.client.messages.batches.cancel(batch.id)
+                except Exception:  # noqa: BLE001 — the state error is the one to raise
+                    logger.exception("could not cancel unrecorded batch %s: cancel it by hand", batch.id)
+                raise
             stats.batch_ids.append(batch.id)
             logger.info("wiki %s: submitted batch %s (%d requests)", stage, batch.id, len(chunk))
         for batch_id in stats.batch_ids:

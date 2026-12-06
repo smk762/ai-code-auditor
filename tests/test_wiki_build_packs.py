@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from tests.test_wiki import FakeClient, ecosystem  # noqa: F401 — fixture
 from wiki import build as build_mod
+from wiki.batch import Runner
 
 
 def test_top_index_survives_a_write_that_dies_halfway(tmp_path: Path, monkeypatch) -> None:
@@ -86,3 +89,25 @@ def test_public_build_does_not_scan_notes_for_skipped_repos(tmp_path: Path, monk
     assert scanned == ["argus-good"]
     assert rep.repos["argus-private"].skipped == "not a public argus repo"
     assert rep.repos["voluptas"].skipped == "not a public argus repo"
+
+
+def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> None:  # noqa: F811
+    """A draft that stopped at max_tokens was stored and served from the store on every rerun, so the page
+    failed until someone cleared the store by hand."""
+    fake = FakeClient()
+    original = fake.messages.batches.results
+
+    def cut_overview_drafts(bid):
+        for e in original(bid):
+            if e.custom_id.startswith("d-svc-overview"):
+                msg = SimpleNamespace(**{**vars(e.result.message), "stop_reason": "max_tokens"})
+                e = SimpleNamespace(custom_id=e.custom_id, result=SimpleNamespace(type="succeeded", message=msg))
+            yield e
+
+    fake.messages.batches.results = cut_overview_drafts
+    rep = build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
+    assert rep.repos["svc"].pages_failed == {"overview": "draft: max_tokens"}
+
+    fake.messages.batches.results = original  # the model answers in full this time
+    rep = build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
+    assert "overview" in rep.repos["svc"].pages_written and not rep.repos["svc"].pages_failed
