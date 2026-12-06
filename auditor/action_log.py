@@ -148,7 +148,10 @@ def read(output_dir: str | Path | None = None, *, tail_bytes: int = READ_TAIL_BY
 
 def summary(output_dir: str | Path | None = None, *, days: int = 14, now: datetime | None = None) -> dict[str, Any]:
     """Writes and refusals (4xx) per route per day over the last *days*, for /ui/trust."""
-    since = (now or datetime.now(UTC)) - timedelta(days=days)
+    now = now or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    since = now - timedelta(days=days)
     total: dict[str, int] = defaultdict(int)
     refused: dict[tuple[str, str], int] = defaultdict(int)
     by_caller: dict[str, int] = defaultdict(int)
@@ -158,6 +161,8 @@ def summary(output_dir: str | Path | None = None, *, days: int = 14, now: dateti
             at = datetime.fromisoformat(str(row.get("at")))
         except ValueError:
             continue
+        if at.tzinfo is None:  # a legacy or hand-written row without an offset: rows are written in UTC
+            at = at.replace(tzinfo=UTC)
         if at < since:
             continue
         n += 1
