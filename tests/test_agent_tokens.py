@@ -124,3 +124,26 @@ def test_expect_status_cant_take_over_a_held_claim(api: TestClient, tmp_path: Pa
     assert api.post("/audit/packs/pack-a/status", headers=_h(first), json={"status": "open"}).status_code == 200
     r = api.post("/audit/packs/pack-a/status", headers=_h(second), json={"status": "claimed", "expect_status": ["open"]})
     assert r.status_code == 200
+
+
+NOTE = "a person checked this re-land against the revert's reason; it no longer applies"
+NO_REPO = {"repo": "no-such-repo", "patch": "diff --git a/x b/x\n"}
+
+
+def test_a_work_token_cant_send_a_reland_review(api: TestClient) -> None:
+    # pack-ai-code-auditor-27b8554f41 / 922682eb20: reland_reviewed is a person's note, but any caller could send it.
+    body = {**NO_REPO, "reland_reviewed": NOTE}
+    tok = agent_tokens.add("cursor", "work")
+    r = api.post("/audit/validate_patch", headers=_h(tok), json=body)
+    assert r.status_code == 403 and "reland_reviewed" in r.json()["detail"], r.text
+    # without the note the same token gets through to the repo lookup
+    assert api.post("/audit/validate_patch", headers=_h(tok), json=NO_REPO).status_code == 404
+    # a person: the shared token or an admin token
+    assert api.post("/audit/validate_patch", headers=_h(SHARED), json=body).status_code == 404
+    admin = agent_tokens.add("person", "admin")
+    assert api.post("/audit/validate_patch", headers=_h(admin), json=body).status_code == 404
+
+
+def test_a_short_reland_review_is_refused_not_held(api: TestClient) -> None:
+    r = api.post("/audit/validate_patch", headers=_h(SHARED), json={**NO_REPO, "reland_reviewed": "ok, reviewed"})
+    assert r.status_code == 422 and "reland_reviewed" in r.text, r.text

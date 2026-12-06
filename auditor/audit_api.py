@@ -2284,7 +2284,9 @@ class _ValidatePatchRequest(BaseModel):
     evidence_waiver: str | None = None
     # A person's note (≥ 40 chars) that they reviewed a patch re-landing a recent revert against the
     # revert's reason (auditor/reland.py); recorded on the pack. Agents must never set it themselves:
-    # it exists so a revert stands against automated loops until a person says otherwise.
+    # it exists so a revert stands against automated loops until a person says otherwise. A blank note is
+    # none; a shorter one is refused here (422) rather than held quietly, and an agent token below admin
+    # can't send one at all (validate_patch_endpoint, 403). The MCP tool doesn't offer it.
     reland_reviewed: str | None = None
     # apply the patch to this commit (an ancestor of dev) instead of the dev tip, for a fix that
     # has merged already; the "before" runs use it too (#91). None: the dev tip, as before.
@@ -2308,6 +2310,18 @@ class _ValidatePatchRequest(BaseModel):
             raise ValueError("not an agent id: want <tool>[:<model>] (letters, digits, . _ -), e.g. cursor or "
                              "claude-code:claude-opus-5.5")
         return aid
+
+    @field_validator("reland_reviewed")
+    @classmethod
+    def _reland_note(cls, value: str | None) -> str | None:
+        from auditor.reland import MIN_REVIEW_CHARS
+
+        if value is None or not value.strip():
+            return None
+        if len(value.strip()) < MIN_REVIEW_CHARS:
+            raise ValueError(f"a reland review is a person's note of at least {MIN_REVIEW_CHARS} characters "
+                             "saying what was checked against the revert's reason")
+        return value.strip()
 
 
 def _load_pack_for_repo(pack_id: str, repo: str) -> tuple[dict[str, Any] | None, str]:
@@ -2604,6 +2618,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     stray = sorted(set(request.pack_tests) - set(_request_pack_ids(request)))
     if stray:  # before any work: a typo here would otherwise cost a whole validation run
         raise HTTPException(status_code=422, detail=f"pack_tests names packs not in this request: {stray[:5]}")
+    caller = action_log.current() or {}
+    if request.reland_reviewed and caller.get("agent") and caller.get("scope") != "admin":
+        # the server knows this caller is an agent (#270): a revert stands against agents until a person reviews
+        raise HTTPException(status_code=403, detail=f"reland_reviewed is a person's review; {caller['agent']}'s "
+                                                    f"{caller.get('scope')!r} token can't send it")
     cfg = load_ecosystem_config()
     repo_cfg = next((r for r in cfg.repos if r.name == request.repo), None)
     if repo_cfg is None:
