@@ -178,6 +178,8 @@ class SpendLedger:
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(spend)")}
         if "profile" not in cols:  # ledgers from before audit profiles: every row was the default's
             self._conn.execute("ALTER TABLE spend ADD COLUMN profile TEXT NOT NULL DEFAULT ''")
+        if "cache_write_1h" not in cols:  # the 1-hour part of cache_write, priced at 2x: a row's cost rebuilds from it
+            self._conn.execute("ALTER TABLE spend ADD COLUMN cache_write_1h INTEGER NOT NULL DEFAULT 0")
         self._conn.commit()
 
     @staticmethod
@@ -195,9 +197,9 @@ class SpendLedger:
                        cache_read=cache_read, cache_write_1h=cache_write_1h, batch=batch)
         with self._lock:
             self._conn.execute(
-                f"INSERT INTO spend ({_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                f"INSERT INTO spend ({_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (time.time(), lane, bare_model(model), input_tokens, output_tokens,
-                 cache_write, cache_read, int(batch), usd, note, self.scope()),
+                 cache_write, cache_read, min(cache_write_1h, cache_write), int(batch), usd, note, self.scope()),
             )
             self._conn.commit()
         return usd
@@ -219,8 +221,8 @@ class SpendLedger:
     def record_manual(self, lane: str, usd: float, note: str = "") -> None:
         with self._lock:
             self._conn.execute(
-                f"INSERT INTO spend ({_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (time.time(), lane, "manual", 0, 0, 0, 0, 0, usd, note, self.scope()),
+                f"INSERT INTO spend ({_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (time.time(), lane, "manual", 0, 0, 0, 0, 0, 0, usd, note, self.scope()),
             )
             self._conn.commit()
 
@@ -336,7 +338,8 @@ class SpendLedger:
     def summary(self) -> dict[str, Any]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT lane, model, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cost_usd) "
+                "SELECT lane, model, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cost_usd), "
+                "SUM(cache_write), SUM(cache_read), SUM(cache_write_1h) "
                 "FROM spend WHERE ts >= ? AND profile = ? GROUP BY lane, model ORDER BY SUM(cost_usd) DESC",
                 (self._since(), self.scope()),
             ).fetchall()
@@ -367,7 +370,8 @@ class SpendLedger:
             },
             "by_model": [
                 {"lane": r[0], "model": r[1], "calls": r[2], "input_tokens": r[3],
-                 "output_tokens": r[4], "cost": round(r[5], 4)}
+                 "output_tokens": r[4], "cache_write": r[6], "cache_read": r[7], "cache_write_1h": r[8],
+                 "cache_hit_rate": _hit_rate(r[3], r[6], r[7]), "cost": round(r[5], 4)}
                 for r in rows
             ],
         }
@@ -417,7 +421,14 @@ def spent_matching(*, lanes: list[str] | tuple[str, ...] = (), note_prefix: str 
         conn.close()
 
 
-_COLS = "ts, lane, model, input_tokens, output_tokens, cache_write, cache_read, batch, cost_usd, note, profile"
+_COLS = ("ts, lane, model, input_tokens, output_tokens, cache_write, cache_read, cache_write_1h, batch, cost_usd, "
+         "note, profile")
+
+
+def _hit_rate(uncached: int | None, write: int | None, read: int | None) -> float | None:
+    """Share of prompt tokens served from the cache: read / (uncached + written + read). None with no input."""
+    total = (uncached or 0) + (write or 0) + (read or 0)
+    return round((read or 0) / total, 4) if total else None
 _LEDGER: SpendLedger | None = None
 _LEDGER_LOCK = threading.Lock()
 

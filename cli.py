@@ -2184,7 +2184,13 @@ def _budget(args: argparse.Namespace) -> None:
         print("By lane/model:")
         for r in summary["by_model"]:
             print(f"  {r['lane']:12s} {r['model']:20s} {r['calls']:6d} calls  "
-                  f"{r['input_tokens'] or 0:>11,} in  {r['output_tokens'] or 0:>10,} out  ${r['cost']:.2f}")
+                  f"{r['input_tokens'] or 0:>11,} in  {r['output_tokens'] or 0:>10,} out  "
+                  f"{r['cache_write'] or 0:>11,} cache-w  {r['cache_read'] or 0:>12,} cache-r  "
+                  f"hit {_pct(r['cache_hit_rate'])}  ${r['cost']:.2f}")
+
+
+def _pct(rate: float | None) -> str:
+    return "   -" if rate is None else f"{rate:4.0%}"
 
 
 def _run_profile(args: argparse.Namespace) -> None:
