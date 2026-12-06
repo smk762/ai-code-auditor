@@ -84,6 +84,7 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 |---|---|---|
 | `ai-audit-rest` | daily 00:30 | `rest-run`: mirror sync, then the night conductor's missions until the window closes |
 | `ai-audit-batch-review` | daily 01:30 | `repo-run --batch`: the nightly repo audit of changed code (Batch API), then GC, trust and gates |
+| `ai-audit-pack-loop` | after a successful batch review | `ai-audit pack-loop` (`auditor/pack_loop.py`): one headless Claude Code session per resolvable pack, most severe first, $3 cap each, until `AI_AUDIT_PACK_LOOP_BUDGET_USD` is spent, 20 packs or 08:00. Skipped while that variable is unset. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
 | `ai-audit-docker-ecosystem` | daily 02:00 | the ecosystem run, in Docker |
 | `ai-audit-merge-poll` | hourly | the merge refresh of packs and RAG |
 | `ai-audit-wiki-refresh` | Sunday 04:30 | stale wiki pages, then the gated publish |

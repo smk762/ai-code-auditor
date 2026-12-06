@@ -3,7 +3,8 @@
 # agent's Co-Authored-By line), so each agent earns its own level; `unknown` is never promoted.
 # Levels, lowest first:
 #   report     findings only: no PR
-#   draft_pr   a draft PR a person reviews
+#   draft_pr   a PR a person reviews and merges: opened ready for review, a draft only for sensitive
+#              changes or work that waits on something (house rules §2)
 #   ready_pr   a PR opened ready for review
 #   auto_merge (later) merged without a person; needs `ceiling: auto_merge` here first
 #

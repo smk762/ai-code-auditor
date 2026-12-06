@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Code Auditor — nightly pack loop: one headless Claude Code session per resolvable pack, under a dollar cap
+Documentation=file://%h/ai-code-auditor/auditor/pack_loop.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# claude lives in ~/.local/bin, which the user manager's PATH leaves out.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Started by ai-audit-batch-review.service (OnSuccess=), on fresh packs. Nothing is spent until .env sets
+# AI_AUDIT_PACK_LOOP_BUDGET_USD: without it the run is skipped, not failed.
+ExecCondition=/bin/sh -c 'test -n "$AI_AUDIT_PACK_LOOP_BUDGET_USD"'
+# A session's cap is 1.5x the dearest session of the 2026-12-05 cost test ($1.98); --until stops starting new ones.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --budget-usd ${AI_AUDIT_PACK_LOOP_BUDGET_USD} --per-pack-usd 3 --limit 20 --until 08:00
+TimeoutStartSec=8h

@@ -34,8 +34,9 @@ from auditor.textio import LENIENT_TEXT
 # The pack loop's last step. Every surface that hands an agent the loop (AGENTS.md, the awareness block, the MCP
 # instructions, the work hand-off) says it in these words: test_pack_flow_ends_in_a_pr pins them together.
 PR_STEP = ("Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "
-           "\"Audit packs\" section. Open it as a draft when the change touches auth, secrets, migrations or data "
-           "deletion. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
+           "\"Audit packs\" section. Open it ready for review; open it as a draft only when the change touches auth, "
+           "secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that "
+           "can't run yet, evidence still unverified), and say in its body what it waits for. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
            "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
            "without asking, and merge only where GET /audit/autonomy/decide says auto_merge.")
 

@@ -19,8 +19,10 @@ commits), and never branch from `main`.
 ## 2. Finish with a PR, without asking
 
 If you changed anything, commit it (`TZ=UTC`, with the pack trailers from `pr-summary`), push, and
-open a PR into `dev`. Don't ask first: the PR is the review gate. Open it as a draft when the change
-touches auth, secrets, migrations or data deletion.
+open a PR into `dev`. Don't ask first: the PR is the review gate. Open it ready for review. Open it as
+a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area,
+or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body
+what it waits for.
 
 A session never ends with uncommitted changes, or with commits that aren't in a PR. If you stop before
 the work is done, push anyway and open a draft PR whose body says where you stopped and why. A Claude
