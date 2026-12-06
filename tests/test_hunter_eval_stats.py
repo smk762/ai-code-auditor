@@ -192,3 +192,20 @@ def test_one_failing_job_keeps_every_other_rows_results(tmp_path, monkeypatch):
     err = [r for r in raw if r["status"] == "ERROR"]
     assert len(err) == 1 and err[0]["repo"] == "r1" and err[0]["arm"] == "single"
     assert "api timeout" in err[0]["summary"] and err[0]["findings"] == []
+
+
+def test_the_deltas_cover_only_tasks_both_arms_ran():
+    # pack-ai-code-auditor-de631f8710: a task only the single arm ran (the loop failed) moved the single arm's
+    # rates, so the delta mixed the task sets into the arm effect.
+    f = {"title": "t"}
+    n = stats.MIN_TASKS
+    rows = [r for i in range(n) for r in (_row(f"t{i}", "bughunt", "single", [f]), _row(f"t{i}", "bughunt", "loop", [f]))]
+    judgements = {f"t{i}": _judged({"A": ["single", 0], "B": ["loop", 0]}, {"A": ("real", f"k{i}"), "B": ("real", f"k{i}")})
+                  for i in range(n)}
+    rows += [_row(f"x{i}", "bughunt", "single", [f]) for i in range(n)]  # single-only, all false positives
+    judgements |= {f"x{i}": _judged({"A": ["single", 0]}, {"A": ("false_positive", "fp")}) for i in range(n)}
+    s = stats.summarize(rows, judgements)
+    assert s["arms"]["bughunt"]["single"]["precision"] == 0.5  # the per-arm view still reports every row
+    comp = s["comparisons"]["bughunt"]
+    assert comp["paired_tasks"] == n
+    assert comp["precision_delta"] == 0.0 and comp["real_per_task_delta"] == 0.0 and comp["usd_per_real_ratio"] == 1.0

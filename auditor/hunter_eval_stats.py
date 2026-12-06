@@ -111,20 +111,8 @@ def _ratio(a: float, b: float) -> float | None:
     return round(a / b, 4) if b else None
 
 
-def summarize(rows: list[dict[str, Any]], judgements: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Per mission and arm metrics, and each mission's paired comparison (or ``insufficient``).
-
-    *rows*: one per (task, arm): ``task_id, mission, arm, status, findings, cost_usd`` and, for the loop,
-    ``trace`` counters (``turns_used, tool_calls, budget_hit``). *judgements*: per task, ``labels``
-    (label id -> [arm, finding index]) and ``judgement`` (the judge's JSON, or None when it failed)."""
-    verdict_of: dict[tuple[str, str, int], tuple[str, str]] = {}
-    for task_id, j in judgements.items():
-        by_id = {f.get("id"): f for f in ((j.get("judgement") or {}).get("findings") or [])}
-        for label, (arm, idx) in (j.get("labels") or {}).items():
-            f = by_id.get(label)
-            if f and f.get("verdict") in VERDICTS:
-                verdict_of[(task_id, arm, int(idx))] = (f["verdict"], str(f.get("issue_key") or ""))
-
+def _accumulate(rows: list[dict[str, Any]], verdict_of: dict[tuple[str, str, int], tuple[str, str]]):
+    """Per (mission, arm) counters over *rows*, the real issue keys per (task, arm), and the tasks each ran."""
     cells: dict[tuple[str, str], dict[str, Any]] = defaultdict(lambda: {
         "tasks": 0, "findings": 0, "real": 0, "false_positive": 0, "unclear": 0, "unjudged": 0, "cost_usd": 0.0,
         "turns": 0, "tool_calls": 0, "budget_hits": 0, "statuses": defaultdict(int)})
@@ -150,23 +138,45 @@ def summarize(rows: list[dict[str, Any]], judgements: dict[str, dict[str, Any]])
             c[v[0]] += 1
             if v[0] == "real" and v[1] and v[1] != "fp":
                 real_keys[(tid, arm)].add(v[1])
+    return cells, real_keys, ran
 
+
+def _metrics(c: dict[str, Any]) -> dict[str, Any]:
+    """One arm's rates from its :func:`_accumulate` counters."""
+    judged = c["real"] + c["false_positive"]
+    n = c["tasks"] or 1
+    return {
+        **{k: c[k] for k in ("tasks", "findings", "real", "false_positive", "unclear", "unjudged", "budget_hits")},
+        "statuses": dict(c["statuses"]),
+        "cost_usd": round(c["cost_usd"], 4),
+        "precision": round(c["real"] / judged, 4) if judged else None,
+        "real_per_task": round(c["real"] / n, 4),
+        "findings_per_usd": _ratio(c["findings"], c["cost_usd"]),
+        "real_per_usd": _ratio(c["real"], c["cost_usd"]),
+        "usd_per_real": _ratio(c["cost_usd"], c["real"]),
+        "turns_per_task": round(c["turns"] / n, 2),
+        "tool_calls_per_task": round(c["tool_calls"] / n, 2),
+    }
+
+
+def summarize(rows: list[dict[str, Any]], judgements: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Per mission and arm metrics, and each mission's paired comparison (or ``insufficient``).
+
+    *rows*: one per (task, arm): ``task_id, mission, arm, status, findings, cost_usd`` and, for the loop,
+    ``trace`` counters (``turns_used, tool_calls, budget_hit``). *judgements*: per task, ``labels``
+    (label id -> [arm, finding index]) and ``judgement`` (the judge's JSON, or None when it failed)."""
+    verdict_of: dict[tuple[str, str, int], tuple[str, str]] = {}
+    for task_id, j in judgements.items():
+        by_id = {f.get("id"): f for f in ((j.get("judgement") or {}).get("findings") or [])}
+        for label, (arm, idx) in (j.get("labels") or {}).items():
+            f = by_id.get(label)
+            if f and f.get("verdict") in VERDICTS:
+                verdict_of[(task_id, arm, int(idx))] = (f["verdict"], str(f.get("issue_key") or ""))
+
+    cells, real_keys, ran = _accumulate(rows, verdict_of)
     arms: dict[str, dict[str, Any]] = {}
     for (mission, arm), c in sorted(cells.items()):
-        judged = c["real"] + c["false_positive"]
-        n = c["tasks"] or 1
-        arms.setdefault(mission, {})[arm] = {
-            **{k: c[k] for k in ("tasks", "findings", "real", "false_positive", "unclear", "unjudged", "budget_hits")},
-            "statuses": dict(c["statuses"]),
-            "cost_usd": round(c["cost_usd"], 4),
-            "precision": round(c["real"] / judged, 4) if judged else None,
-            "real_per_task": round(c["real"] / n, 4),
-            "findings_per_usd": _ratio(c["findings"], c["cost_usd"]),
-            "real_per_usd": _ratio(c["real"], c["cost_usd"]),
-            "usd_per_real": _ratio(c["cost_usd"], c["real"]),
-            "turns_per_task": round(c["turns"] / n, 2),
-            "tool_calls_per_task": round(c["tool_calls"] / n, 2),
-        }
+        arms.setdefault(mission, {})[arm] = _metrics(c)
 
     comparisons: dict[str, dict[str, Any]] = {}
     for mission in sorted({m for m, _ in cells}):
@@ -178,7 +188,11 @@ def summarize(rows: list[dict[str, Any]], judgements: dict[str, dict[str, Any]])
         if len(paired) < MIN_TASKS:
             comp["verdict"] = "insufficient"
         else:
-            s, lp = arms[mission].get("single", {}), arms[mission].get("loop", {})
+            # The deltas are over the paired tasks only: a task one arm lacks (a failed run, a budget
+            # error) would otherwise move that arm's rates and mix the task sets into the arm effect.
+            both, _, _ = _accumulate([r for r in rows if r["mission"] == mission and r["task_id"] in paired],
+                                     verdict_of)
+            s, lp = _metrics(both[(mission, "single")]), _metrics(both[(mission, "loop")])
             comp["verdict"] = "measured"
             comp["precision_delta"] = (round(lp["precision"] - s["precision"], 4)
                                        if lp.get("precision") is not None and s.get("precision") is not None
