@@ -77,6 +77,8 @@ def _logical_lines(text: str) -> list[tuple[int, str]]:
     for n, line in enumerate(text.splitlines(), 1):
         if not buf:
             start = n
+        elif not line.strip() or line.lstrip().startswith("#"):
+            continue  # as Docker does: a comment or blank line inside a continuation doesn't end the instruction
         if line.rstrip().endswith("\\"):
             buf += line.rstrip()[:-1] + " "
             continue
@@ -148,7 +150,9 @@ def _files(root: Path) -> list[Path]:
     try:
         out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                              capture_output=True, check=True, timeout=60).stdout
-        return sorted({Path(os.fsdecode(p)) for p in out.split(b"\0") if p})  # a non-UTF-8 name survives
+        names = {Path(os.fsdecode(p)) for p in out.split(b"\0") if p}  # a non-UTF-8 name survives
+        # the index also lists unstaged deletions and submodule links: read only what is a file on disk
+        return sorted(p for p in names if (root / p).is_file())
     except (OSError, subprocess.SubprocessError):
         pass  # not a git checkout (or no git): walk the tree instead
     found = []

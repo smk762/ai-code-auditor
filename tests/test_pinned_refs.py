@@ -113,5 +113,24 @@ def test_main_exits_1_and_lists_problems(tmp_path: Path, capsys) -> None:
     assert cpr.main(["x", str(tmp_path)]) == 0
 
 
+def test_a_comment_inside_a_continuation_does_not_end_the_instruction(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-33bcda7e11: Docker skips comment and blank lines inside a `\` continuation; the
+    # check closed the instruction there, so the `--from=` after the comment escaped it
+    _write(tmp_path, "Dockerfile", "COPY \\\n  # from upstream\n\n  --from=node:22 /a /b\n")
+    assert cpr.check(tmp_path) == ["Dockerfile:1: image 'node:22' is not pinned to @sha256:<digest>"]
+
+
+def test_a_tracked_file_deleted_from_the_tree_is_not_read(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-ee9fbcfdcc, -8e72c9eec5: the index lists an unstaged deletion, and reading it raised
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _write(tmp_path, "Dockerfile", "FROM python\n")
+    _write(tmp_path, "app/Dockerfile", f"FROM python@{DIGEST}\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    (tmp_path / "app" / "Dockerfile").unlink()
+    assert cpr.check(tmp_path) == ["Dockerfile:1: image 'python' is not pinned to @sha256:<digest>"]
+
+
 def test_this_repo_is_pinned() -> None:
     assert cpr.check(ROOT) == []
