@@ -191,10 +191,15 @@ class ClaudeCodeFixer:
 
 
 def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict:
-    # The verdict line carries a per-call tag sent on stdin: the candidate's code runs in this process and may
-    # print anything, a verdict-looking line included, so only the last line with the tag counts.
+    # The verdict line carries a per-call tag sent on stdin, and only the last line with the tag counts. The
+    # candidate's code runs in child processes (its tests, under auditor/netns.py's user namespace and
+    # Landlock, with their output captured), never in this interpreter; it may print anything, a
+    # verdict-looking line included. The bootstrap makes itself non-dumpable before it reads the tag, so no
+    # child of the same uid can read it from /proc/<pid>/mem or reach its stdout through /proc/<pid>/fd: the
+    # container drops CAP_SYS_PTRACE, and the host's ptrace_scope may be 0.
     tag = f"@@{secrets.token_hex(16)}:"
-    code = ("import sys,json;sys.path.insert(0,'/src');from pathlib import Path;from auditor.fixer_eval import *;"
+    code = ("import ctypes;assert ctypes.CDLL(None,use_errno=True).prctl(4,0,0,0,0)==0,'PR_SET_DUMPABLE';"
+            "import sys,json;sys.path.insert(0,'/src');from pathlib import Path;from auditor.fixer_eval import *;"
             "d=json.loads(sys.stdin.read());t=Task(**d['task']);w=Path('/tmp/w');w.mkdir();"
             "r=judge(t,Path('/cand'),Path('/mirror'),w,Path('/out/venvs'));print(d['tag']+json.dumps(r),flush=True)")
     venvs = venv_copy(args, task, cand.parent.parent / "judge-venvs")
