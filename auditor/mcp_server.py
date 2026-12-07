@@ -35,7 +35,7 @@ from mcp.types import ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from auditor import trailers, untrusted
+from auditor import agent_tokens, trailers, untrusted
 from auditor.pack_feedback import Category as FeedbackCategory
 
 logger = logging.getLogger(__name__)
@@ -125,8 +125,10 @@ def _explain(resp: httpx.Response) -> str:
     code, detail = resp.status_code, _detail(resp)
     if code == 401:
         return ("This tool changes state and needs your own agent token: configure this MCP server with the "
-                "header 'X-API-Token: <value of AI_AUDIT_AGENT_TOKEN>'. If you don't have one, ask the user to "
-                f"issue it (ai-audit agent-token add --agent <tool>:<model> --scope work). The API said: {detail}")
+                "header 'X-API-Token: <value of AI_AUDIT_AGENT_TOKEN>'. Each Claude model's token is in "
+                f"{agent_tokens.SUITE_FILE} ({', '.join(agent_tokens.SUITE_TOKEN_VARS)}); for another agent, or if "
+                "it has none for you, ask the user to issue one (ai-audit agent-token add --agent <tool>:<model> "
+                f"--scope work). The API said: {detail}")
     if code == 429:
         wait = resp.headers.get("retry-after", "a few")
         return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."

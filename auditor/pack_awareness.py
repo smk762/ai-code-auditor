@@ -76,8 +76,11 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
    (send `X-API-Token: $AI_AUDIT_AGENT_TOKEN`, your own agent token, from your environment; the shared
-   people-and-CLI token is not for agents. If it is empty or you get a 401, ask the user for an agent token
-   (`ai-audit agent-token add --agent <tool>:<model> --scope work`); don't open settings or env files to find it.
+   people-and-CLI token is not for agents. If it is empty, read only your model's line from the Argus suite
+   file: `export AI_AUDIT_AGENT_TOKEN="$(sed -n 's/^AUDIT_WORK_OPUS=//p' /etc/argus/suite.env)"` (`AUDIT_WORK_SONNET`
+   or `AUDIT_WORK_HAIKU` on those models); never print it or source the whole file. If it has none for you or you get
+   a 401, ask the user for an agent token (`ai-audit agent-token add --agent <tool>:<model> --scope work`);
+   don't open settings or env files to find it.
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),

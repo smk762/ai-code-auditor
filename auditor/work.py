@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import pack_feedback, trailers, untrusted
+from auditor import agent_tokens, pack_feedback, trailers, untrusted
 from auditor.fsutil import atomic_write_text
 from auditor.textio import read_text_lenient
 
@@ -280,9 +280,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"Audit API: {base}. Status changes, feedback and validate_patch need {auth}: your own agent token, "
         "AI_AUDIT_AGENT_TOKEN, from your environment (the pack loop sets it for its sessions; Claude Code sets it "
         "from ~/.claude/settings.json). Never send AI_AUDIT_API_TOKEN: that shared token is for people and the CLI. "
-        "If AI_AUDIT_AGENT_TOKEN is empty or you get a 401, ask the user for an agent token (they issue one with "
-        "`ai-audit agent-token add --agent <tool>:<model> --scope work`). Don't search .env or settings files for "
-        "it. If this API is connected as the ai-audit MCP server, its "
+        + agent_tokens.SUITE_TOKEN_STEP + " If this API is connected as the ai-audit MCP server, its "
         "tools (pack_brief, pack_set_status, validate_patch, pack_feedback, pr_summary) do the same as the curl "
         "commands below.",
         f"Work on a branch cut from origin/dev of {repo}.",

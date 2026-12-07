@@ -134,6 +134,36 @@ def test_the_handoff_sends_the_agents_own_token_never_the_shared_one(tmp_path: P
     assert "ai-audit agent-token add --agent <tool>:<model> --scope work" in text  # how the user issues one
 
 
+@pytest.mark.parametrize("loop", [False, True])
+def test_the_handoff_points_at_the_suite_file_for_the_agent_token(tmp_path: Path, loop: bool) -> None:
+    """Agents in other repos load their own token from /etc/argus/suite.env, one line only: sourcing the whole
+    file would put the shared token and the provider keys in their shell."""
+    from auditor import agent_tokens
+
+    write_index(tmp_path, [entry("f1")])
+    text = work.handoff(tmp_path, "r", ["f1"], base_url="http://h", loop=loop)["prompt"]
+    assert agent_tokens.SUITE_TOKEN_STEP in text
+    assert "/etc/argus/suite.env" in text and "sed -n 's/^AUDIT_WORK_OPUS=//p'" in text
+    assert all(v in text for v in agent_tokens.SUITE_TOKEN_VARS)
+    for reach in (". /etc/argus/suite.env", "source /etc/argus", "cat /etc/argus", "set -a"):
+        assert reach not in text, reach
+
+
+def test_every_agent_surface_names_the_suite_file_token() -> None:
+    """The hand-off, the awareness block other repos get, AGENTS.md and the MCP 401 all say where the token is."""
+    from auditor import mcp_server, pack_awareness
+
+    root = Path(__file__).resolve().parents[1]
+    surfaces = {
+        "awareness": pack_awareness.render_agents_section("r", "http://h"),
+        "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
+        "mcp": Path(mcp_server.__file__).read_text(encoding="utf-8"),
+    }
+    for name, text in surfaces.items():
+        assert "/etc/argus/suite.env" in text or "agent_tokens.SUITE_FILE" in text, name
+        assert "AUDIT_WORK_SONNET" in text or "SUITE_TOKEN_VARS" in text, name
+
+
 def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not(tmp_path: Path) -> None:
     write_index(tmp_path, [entry("f1"), entry("u1", status="unverified", severity="CRITICAL"),
                            entry("c1", status="claimed"), entry("o1", repo="other"), entry("wm", kind="world_model"),

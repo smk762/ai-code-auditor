@@ -48,6 +48,20 @@ ENV_VAR = "AI_AUDIT_AGENT_TOKEN"  # where an agent reads its own token; never th
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
 
+# Where an agent finds its own work token when AI_AUDIT_AGENT_TOKEN is empty: the Argus suite file holds one per model
+# (AUDIT_WORK_OPUS, _SONNET, _HAIKU). Only that one line is read: sourcing the whole file would put the shared
+# AI_AUDIT_API_TOKEN and the provider keys in the agent's shell. Every surface that hands agents the loop says this.
+SUITE_FILE = "/etc/argus/suite.env"
+SUITE_TOKEN_VARS = ("AUDIT_WORK_OPUS", "AUDIT_WORK_SONNET", "AUDIT_WORK_HAIKU")
+SUITE_TOKEN_STEP = (
+    "If AI_AUDIT_AGENT_TOKEN is empty, load your model's work token from the Argus suite file " + SUITE_FILE
+    + ", reading only that one line and never printing it: "
+    "`export AI_AUDIT_AGENT_TOKEN=\"$(sed -n 's/^AUDIT_WORK_OPUS=//p' " + SUITE_FILE + ")\"` "
+    "(AUDIT_WORK_SONNET or AUDIT_WORK_HAIKU on those models). Don't source the whole file: it also holds the shared "
+    "token and provider keys. If the file has no token for your model, or you still get a 401, ask the user for one "
+    "(`ai-audit agent-token add --agent <tool>:<model> --scope work`); don't search .env or settings files for it."
+)
+
 # What a ``work`` token may call. Every other write route needs ``admin``.
 WORK_ROUTES = frozenset({
     ("POST", "/audit/packs/{pack_id}/status"),
