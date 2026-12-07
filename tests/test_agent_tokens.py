@@ -116,6 +116,42 @@ def test_the_shared_token_stays_admin_and_an_unknown_token_is_refused(api: TestC
     assert api.post("/audit/packs/pack-a/status", headers=_h("aat_unknown"), json={"status": "open"}).status_code == 401
 
 
+def test_the_audit_log_tells_the_shared_token_from_an_agents(api: TestClient) -> None:
+    tok = agent_tokens.add("cursor", "work")
+    assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "claimed"}).status_code == 200
+    assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "open"}).status_code == 200
+    assert [r["caller"] for r in action_log.read()[-2:]] == ["token", "agent:cursor"]
+
+
+def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(api: TestClient, monkeypatch) -> None:
+    tok = agent_tokens.add("cursor", "work")
+    assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "claimed"}).status_code == 200
+    monkeypatch.setenv(audit_api.REFUSE_SHARED_ON_WORK_ROUTES, "1")
+    r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"})
+    assert r.status_code == 403 and "AI_AUDIT_AGENT_TOKEN" in r.json()["detail"]
+    assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "open"}).status_code == 200
+
+
+def test_a_session_token_is_work_scoped_kept_0600_reused_and_replaced_once_dead() -> None:
+    now = datetime.now(UTC)
+    tok = agent_tokens.session_token("claude-code:claude-haiku-5.5", now=now)
+    assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-haiku-5.5", "work")
+    store = agent_tokens.session_store_path()
+    assert oct(store.stat().st_mode & 0o777) == "0o600" and oct(store.parent.stat().st_mode & 0o777) == "0o700"
+    assert store.parent != agent_tokens.path().parent  # never in the directory the API container mounts
+    assert tok not in agent_tokens.path().read_text()  # the API's file keeps its hash only
+    assert agent_tokens.session_token("claude-code:claude-haiku-5.5", now=now) == tok
+    agent_tokens.revoke(sha_prefix=agent_tokens.digest(tok))
+    fresh = agent_tokens.session_token("claude-code:claude-haiku-5.5", now=now)
+    assert fresh != tok and agent_tokens.resolve(fresh).scope == "work"
+    # one expiring within a day is replaced, and the old one revoked
+    later = now + timedelta(days=agent_tokens.SESSION_EXPIRES_DAYS) - timedelta(hours=12)
+    newer = agent_tokens.session_token("claude-code:claude-haiku-5.5", now=later)
+    assert newer != fresh
+    with pytest.raises(agent_tokens.TokenRefused):
+        agent_tokens.resolve(fresh)
+
+
 def test_agent_tokens_alone_turn_auth_on(tmp_path: Path, monkeypatch) -> None:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))

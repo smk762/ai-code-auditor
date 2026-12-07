@@ -68,6 +68,8 @@ def _isolated_action_log(tmp_path_factory: pytest.TempPathFactory, monkeypatch: 
     monkeypatch.setenv("AI_AUDIT_ACTION_LOG", str(tmp_path_factory.mktemp("actions") / "api_actions.jsonl"))
     # nor read the host's per-agent tokens (#270): any token there would turn on auth for every write route
     monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path_factory.mktemp("agents") / "tokens.yaml"))
+    # nor the pack loop's session tokens, kept in clear
+    monkeypatch.setenv("AI_AUDIT_AGENT_SESSION_TOKENS", str(tmp_path_factory.mktemp("sessions") / "tokens.yaml"))
 
 
 @pytest.fixture(autouse=True)

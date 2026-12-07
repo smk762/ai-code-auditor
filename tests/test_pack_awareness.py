@@ -123,6 +123,26 @@ def test_paths_install_into_named_checkouts_and_skip_non_checkouts(tmp_path):
     assert (work / "AGENTS.md").exists() and not (plain / "AGENTS.md").exists()
 
 
+def test_the_install_never_writes_the_shared_token_into_a_checkout(tmp_path, monkeypatch):
+    """#270: agents use their own AI_AUDIT_AGENT_TOKEN. The install rewrites .claude/settings.local.json, so a
+    shared token already in its env is taken out, not carried along, and no file it writes names or holds one."""
+    shared = "shared-secret-" + "s" * 20
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", shared)
+    cfg, _, home = _configs(tmp_path)
+    root = home / "repo-a"
+    settings = root / pa.CLAUDE_SETTINGS_RELPATH
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"env": {"AI_AUDIT_API_TOKEN": shared, "KEEP": "1"}, "model": "x"}))
+    [res] = pa.install_all(home=home, repo="repo-a", **cfg)
+    assert any("removed AI_AUDIT_API_TOKEN from env" in a for a in res.actions)
+    written = {p: p.read_text(encoding="utf-8") for p in root.rglob("*") if p.is_file()}
+    assert settings in written and root / "AGENTS.md" in written and root / pa.RULE_RELPATH in written
+    for p, text in written.items():
+        assert shared not in text and "AI_AUDIT_API_TOKEN" not in text, p
+    assert json.loads(written[settings])["env"] == {"KEEP": "1"}
+    assert "X-API-Token: $AI_AUDIT_AGENT_TOKEN" in written[root / "AGENTS.md"]
+
+
 def test_hook_only_writes_only_the_hook(tmp_path):
     cfg, _, home = _configs(tmp_path)
     res = pa.install_all(home=home, repo="repo-a", hook_only=True, **cfg)

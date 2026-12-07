@@ -17,7 +17,9 @@ Local files only: nothing here runs git. Installs are idempotent via marker comm
   (``auditor.stranded``), and the write-time guard hook (``auditor.guard_hook``): a Claude Code
   ``PostToolUse`` entry merged into the file, never replacing the user's settings. The command holds
   this host's interpreter path, so the file must stay out of git: the install adds it to
-  ``.git/info/exclude`` unless an ignore file already names it, and refuses the hook when it can't.
+  ``.git/info/exclude`` unless an ignore file already names it, and refuses the hook when it can't. The
+  audit API's shared token is never written into a checkout: one already in the file's ``env`` is taken out,
+  since agents use their own ``AI_AUDIT_AGENT_TOKEN`` (#270).
 
 CLI entry point: ``scripts/install_agent_pack_awareness.py`` (wrapped by the ``.sh`` script). Installed
 copies don't follow changes: re-run it after changing the API base or the flow text.
@@ -63,7 +65,7 @@ def _body(repo: str, api_base: str) -> str:
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
 
 The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it,
-beside the token) or else the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings`
+beside your agent token) or else the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings`
 says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`. In
 neither place? Ask the user; don't guess, and don't open settings or env files to find it.
 
@@ -73,8 +75,9 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
    CLI equivalent: `ai-audit packs --bundle --repo {repo}`.
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
-   (send `X-API-Token: $AI_AUDIT_API_TOKEN`; the token is in your environment. If it is empty or you
-   get a 401, ask the user; don't open settings or env files to find it.
+   (send `X-API-Token: $AI_AUDIT_AGENT_TOKEN`, your own agent token, from your environment; the shared
+   people-and-CLI token is not for agents. If it is empty or you get a 401, ask the user for an agent token
+   (`ai-audit agent-token add --agent <tool>:<model> --scope work`); don't open settings or env files to find it.
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
@@ -380,6 +383,21 @@ def _ignored(root: Path, rel: str) -> bool | None:
     return ignored
 
 
+SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE")  # people and the CLI only (#270)
+
+
+def without_shared_secrets(settings: dict) -> tuple[dict, list[str]]:
+    """*settings* without the audit API's shared secrets in its ``env`` block, and the names taken out. The
+    install rewrites the checkout's settings file, so it must not carry the shared token along into it."""
+    env = settings.get("env")
+    if not isinstance(env, dict):
+        return settings, []
+    dropped = [v for v in SHARED_SECRET_VARS if v in env]
+    if not dropped:
+        return settings, []
+    return {**settings, "env": {k: v for k, v in env.items() if k not in SHARED_SECRET_VARS}}, dropped
+
+
 def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> list[str]:
     label = str(CLAUDE_SETTINGS_RELPATH)
     rel = CLAUDE_SETTINGS_RELPATH.as_posix()
@@ -409,6 +427,10 @@ def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> lis
     if not isinstance(current, dict):
         return [*actions, f"{label}: skipped (not a JSON object)"]
     merged = merge_stop_hook(merge_guard_hook(current, hook_command(python)), stop_hook_command(python))
+    merged, dropped = without_shared_secrets(merged)
+    if dropped:
+        actions.append(f"{label}: {'would remove' if dry_run else 'removed'} {', '.join(dropped)} from env "
+                       "(agents use their own AI_AUDIT_AGENT_TOKEN)")
     new = json.dumps(merged, indent=2) + "\n"
     if old.strip() and json.loads(old) == json.loads(new):
         return [*actions, f"{label}: unchanged"]

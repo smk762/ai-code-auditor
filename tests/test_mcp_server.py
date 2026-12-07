@@ -58,6 +58,7 @@ def test_a_write_tool_is_refused_without_the_token_and_works_with_it(mcp, monkey
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
     err, text = _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")
     assert err and "X-API-Token" in text
+    assert "AI_AUDIT_AGENT_TOKEN" in text and "AI_AUDIT_API_TOKEN" not in text  # an agent's own token (#270)
     assert load_pack(tmp_path, "pack-one")["status"] == "open"
     err, text = _call(mcp, "pack_set_status", token="tok", pack_id="pack-one", status="claimed", note="agent X")
     assert not err, text

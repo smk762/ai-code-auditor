@@ -71,6 +71,9 @@ docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then e
   route answers 401; `AI_AUDIT_AUTH_OPEN=1` lets a local dev API take writes unauthenticated, never a served one.
   Read-only pages need no authentication, so keep the port on loopback (`AUDIT_API_BIND_IP=127.0.0.1`) or a trusted
   network.
+- That shared token is for people and the CLI. Coding agents each get their own work-scoped token
+  (`ai-audit agent-token add --agent <tool>:<model> --scope work`, kept as `AI_AUDIT_AGENT_TOKEN`); the pack loop
+  mints its sessions' tokens itself, 0600 under `~/.config/ai-code-auditor/agent-sessions/` (#270).
 
 ## Nightly timers
 
