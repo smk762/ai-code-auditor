@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pinned deterministic scanners for night conductor.
-# Versions: semgrep 1.180.0 (the .[rules] pin), gitleaks 8.30.1, osv-scanner 2.6.0 (bump in own PR).
+# Versions: semgrep 1.180.0 (the Dockerfile's SEMGREP_VERSION), gitleaks 8.30.1, osv-scanner 2.6.0 (bump in own PR).
 #
 # Exit contract (conductor/scanners.py): findings are reported in the SARIF files and each tool's own exit code
 # in exit-codes.txt, not in this script's status. The script exits 1 when a scanner isn't installed, or ran but

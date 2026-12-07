@@ -8,7 +8,7 @@ fix → `validate_patch`) is in [AGENTS.md](AGENTS.md).
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e .[dev]            # ai-audit CLI; .[semantic] adds faiss-cpu; .[rules] the pinned semgrep
+pip install -e .[dev]            # ai-audit CLI; .[semantic] adds faiss-cpu; semgrep: `uv tool install semgrep==` the Dockerfile's `SEMGREP_VERSION`
 alembic upgrade head             # audit DB (Postgres or SQLite)
 python -m pytest tests/ -q -n auto
 docker compose up -d --build audit-api        # API on :8765
