@@ -41,6 +41,9 @@ x-auditor-base: &auditor-base
     # so the atomic rename shows up on both sides. Create it first (`ai-audit agent-token list` does), or docker
     # makes it owned by root.
     - ${HOME}/.config/ai-code-auditor/agents:${HOME}/.config/ai-code-auditor/agents
+  # Only values compose computes go here. `environment:` beats env_file, and `${KEY}` is interpolated from the
+  # shell and this directory's .env alone, never from /etc/argus/suite.env: a `KEY=${KEY}` pass-through for a key
+  # only the suite file holds would override it with an empty value. The env_files above supply the rest.
   environment:
     # Match the host clock so ledger/dashboard hours line up with the systemd timers.
     - TZ=${TZ:-Australia/Perth}
@@ -48,21 +51,6 @@ x-auditor-base: &auditor-base
     - AI_AUDIT_HOST_HOME=${HOME}
     - AI_AUDIT_EVAL_DIR=${HOME}/.config/ai-code-auditor/eval
     - AI_AUDIT_AGENT_TOKENS=${HOME}/.config/ai-code-auditor/agents/tokens.yaml
-    - DATABASE_URL=${DATABASE_URL}
-    - DB_POOL_SIZE=${DB_POOL_SIZE}
-    - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}
-    - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT}
-    - REDIS_URL=${REDIS_URL}
-    - S3_ENDPOINT_URL=${S3_ENDPOINT_URL}
-    - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID}
-    - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY}
-    - S3_BUCKET=${S3_BUCKET}
-    - S3_REGION=${S3_REGION}
-    - JWT_ISSUER=${JWT_ISSUER}
-    - JWT_AUDIENCE=${JWT_AUDIENCE}
-    - JWT_SECRET=${JWT_SECRET}
-    - JWT_ALGORITHM=${JWT_ALGORITHM}
-    - AI_AUDIT_LLM_ENDPOINT=${AI_AUDIT_LLM_ENDPOINT}
   deploy:
     resources:
       reservations:
