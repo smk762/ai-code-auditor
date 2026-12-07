@@ -30,3 +30,11 @@ def test_every_key_is_set_once() -> None:
 def test_the_audit_api_binds_loopback_by_default() -> None:
     values = [v for k, v in _assignments() if k == "AUDIT_API_BIND_IP"]
     assert values and values[-1] == "127.0.0.1"
+
+
+def test_no_well_known_default_credential_is_shipped_as_a_value() -> None:
+    # pack-ai-code-auditor-c532072143, pack-ai-code-auditor-e5fa86761b: testpass, minioadmin and change-me
+    # worked as copied, so an unedited .env pointed every service at a guessable password.
+    known = ("testpass", "testuser", "minioadmin", "change-me", "changeme")
+    hits = [(k, v) for k, v in _assignments() if any(s in v.lower() for s in known)]
+    assert hits == []
