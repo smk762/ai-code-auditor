@@ -185,3 +185,22 @@ def test_the_poller_never_saves_over_a_state_it_could_not_read(tmp_path: Path, m
     state.write_text("[1, 2]")
     with pytest.raises(StateUnreadable, match="not an object"):
         load_state(state, strict=True)
+
+
+def test_an_accepted_change_without_a_repo_key_does_not_redispatch_the_pending_merge(tmp_path: Path,
+                                                                                   monkeypatch) -> None:
+    # pack-ai-code-auditor-9c22994da6: an accepting dispatch result with no "repo" key wasn't seen as this repo's
+    # change, so the pending merge was dispatched again in the same poll and its attempts spent for nothing.
+    from auditor import merge_state
+
+    state = tmp_path / "state.json"
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors:\n  - name: r\n    url: https://github.com/o/r.git\n", encoding="utf-8")
+    tips = iter(["a" * 40, "c" * 40])
+    monkeypatch.setattr("auditor.merge_poll.fetch_branch_tip", lambda *a, **k: next(tips))
+    poll_dev_tips(mirrors_path=mirrors, state_path=state, dispatch=lambda ev: {"accepted": True})  # baseline
+    merge_state.record_outcome(state, "r", audited=False, before="0" * 39 + "1", after="a" * 40, covered=None,
+                               error="x")
+    sent: list = []
+    poll_dev_tips(mirrors_path=mirrors, state_path=state, dispatch=lambda ev: sent.append(ev) or {"accepted": True})
+    assert [ev.source for ev in sent] == ["poll"]

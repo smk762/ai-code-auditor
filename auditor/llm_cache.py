@@ -172,14 +172,16 @@ class ReviewCache:
                 if new_ttl is not None and old_ttl is not None:
                     created += old_ttl - new_ttl
                 # An expired row under ``key`` is replaced (else the copy never lands and every
-                # read repeats the legacy lookup); a newer row written meanwhile by put() is kept.
+                # read repeats the legacy lookup); a fresh row written meanwhile by put() is kept.
+                # Judged on the row's real age: the shifted ``created`` can lie after put()'s stamp.
+                expired_before = time.time() - new_ttl if new_ttl is not None else -1e308
                 with self._lock:
                     self._conn.execute(
                         "INSERT INTO reviews (key, model, response, created_at) VALUES (?, ?, ?, ?) "
                         "ON CONFLICT(key) DO UPDATE SET model = excluded.model, "
                         "response = excluded.response, created_at = excluded.created_at "
-                        "WHERE reviews.created_at < excluded.created_at",
-                        (key, hit[1], hit[0], created),
+                        "WHERE reviews.created_at < ?",
+                        (key, hit[1], hit[0], created, expired_before),
                     )
                     self._conn.commit()
                 return hit[0]

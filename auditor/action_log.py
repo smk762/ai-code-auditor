@@ -128,13 +128,17 @@ def read(output_dir: str | Path | None = None, *, tail_bytes: int = READ_TAIL_BY
     try:
         with path.open("rb") as fh:
             size = fh.seek(0, 2)
-            fh.seek(max(0, size - tail_bytes))
+            start = max(0, size - tail_bytes - 1)  # one byte early, to see whether the window opens a line
+            fh.seek(start)
             raw = fh.read()
     except OSError:
         return []
+    if start > 0:
+        # the window's first line is whole only when the byte before it ends a line; otherwise the seek cut it
+        lead, raw = raw[:1], raw[1:]
+        if lead != b"\n":
+            raw = raw.split(b"\n", 1)[1] if b"\n" in raw else b""
     lines = raw.decode("utf-8", errors="replace").splitlines()
-    if size > tail_bytes and lines:
-        lines = lines[1:]  # the first line was cut by the seek
     out = []
     for line in lines:
         try:
@@ -169,7 +173,11 @@ def summary(output_dir: str | Path | None = None, *, days: int = 14, now: dateti
         route = f"{row.get('method')} {row.get('route')}"
         total[route] += 1
         by_caller[str(row.get("caller"))] += 1
-        if 400 <= int(row.get("status") or 0) < 500:
+        try:
+            status = int(row.get("status") or 0)
+        except (TypeError, ValueError):  # a hand-written status such as "403 Forbidden" isn't counted as a refusal
+            status = 0
+        if 400 <= status < 500:
             refused[(at.date().isoformat(), route)] += 1
     return {
         "days": days, "requests": n, "by_route": dict(sorted(total.items())), "by_caller": dict(sorted(by_caller.items())),

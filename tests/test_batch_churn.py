@@ -140,3 +140,39 @@ def test_deferral_state_of_repos_not_scanned_tonight_is_kept(
     br.prefetch_reviews(repos, poll_s=0)
     # r was scanned: its entry for a file no longer deferred (here, gone) drops out.
     assert json.loads(state_path.read_text()) == {k: v for k, v in prior.items() if not k.startswith("r::")}
+
+
+def test_an_overdue_file_the_budget_cuts_keeps_its_first_date(
+        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    # pack-ai-code-auditor-ec25139a80: a churning file past MAX_DEFER_DAYS left the state before the budget fit, so
+    # when the budget cut its units it went unreviewed and its next night restarted the MAX_DEFER_DAYS clock.
+    monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("AI_AUDIT_LLM_MODEL", "claude-haiku-5-5")
+    f = repo / "noisy.py"
+    unit = CodeUnit(id="n", repo="r", file_path=str(f), symbol="n", kind="module", language="python",
+                    start_line=1, end_line=1, raw_text=f.read_text())
+    monkeypatch.setattr(br, "resolve_scan_root", lambda r: repo)
+    monkeypatch.setattr(br, "scan_repo", lambda r: [str(f)])
+    monkeypatch.setattr(br, "extract_code_units", lambda name, p: [unit])
+    monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: "")
+    fake = _FakeBatches("[]")
+    import anthropic
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=fake)))
+    state_path = cache_env.with_name(br.DEFER_STATE)
+    key = f"r::{f.resolve()}"
+    first = time.time() - br.MAX_DEFER_DAYS * 86400 - 60
+    state_path.write_text(json.dumps({key: first}))
+    repos = [RepoConfig(name="r", path=str(repo))]
+
+    real_ledger = br.get_ledger()
+    monkeypatch.setattr(br, "get_ledger", lambda: SimpleNamespace(remaining=lambda lane: 0.0,
+                                                                  mean_output_tokens=real_ledger.mean_output_tokens))
+    stats = br.prefetch_reviews(repos, poll_s=0)
+    assert stats.deferred_churn == 0 and stats.deferred_for_budget == 1 and stats.submitted == 0
+    assert json.loads(state_path.read_text()) == {key: first}
+
+    monkeypatch.setattr(br, "get_ledger", lambda: real_ledger)  # with budget it is sent, and only then leaves
+    stats = br.prefetch_reviews(repos, poll_s=0)
+    assert stats.submitted == 1
+    assert json.loads(state_path.read_text()) == {}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -134,3 +135,27 @@ def test_summary_counts_a_row_without_a_utc_offset_and_takes_a_naive_now(tmp_pat
         s = action_log.summary(tmp_path, now=now)
         assert s["requests"] == 2
         assert s["refused"] == [{"day": "2026-12-03", "route": "POST /x", "count": 1}]
+
+
+def test_a_tail_window_that_opens_on_a_line_boundary_keeps_its_first_line(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-c991be9147: the first line of a tail window was always dropped as a seek fragment,
+    # even when the window began exactly after a newline and that line was whole.
+    log = action_log.log_path(tmp_path)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    first, second, third = (json.dumps({"n": i}) + "\n" for i in range(3))
+    log.write_text(first + second + third, encoding="utf-8")
+    assert action_log.read(tmp_path, tail_bytes=len(second + third)) == [{"n": 1}, {"n": 2}]
+    assert action_log.read(tmp_path, tail_bytes=len(second + third) - 1) == [{"n": 2}]  # a cut line is dropped
+    assert action_log.read(tmp_path, tail_bytes=len(second + third) + 1) == [{"n": 1}, {"n": 2}]
+
+
+def test_a_non_numeric_status_skips_the_row_not_the_summary(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-f169145739: int("403 Forbidden") raised out of summary(), failing /ui/trust.
+    log = action_log.log_path(tmp_path)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text('{"at": "2026-12-03T10:00:00+00:00", "method": "POST", "route": "/x", "status": "403 Forbidden"}\n'
+                   '{"at": "2026-12-03T11:00:00+00:00", "method": "POST", "route": "/x", "status": 401}\n',
+                   encoding="utf-8")
+    s = action_log.summary(tmp_path, now=datetime(2026, 12, 3, 12, tzinfo=UTC))
+    assert s["requests"] == 2
+    assert s["refused"] == [{"day": "2026-12-03", "route": "POST /x", "count": 1}]

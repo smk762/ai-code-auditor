@@ -225,3 +225,25 @@ def test_reviews_under_the_old_key_are_reused_without_a_rescan(
         written + c.cache.ttl_for(old))
     # The batch prefetch sees it as cached too.
     assert c.cache.has(c.cache_key(u), *c.legacy_cache_keys(u))
+
+
+def test_a_legacy_copy_never_overwrites_a_fresh_put(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-a22b323a30: the copy kept the row with the later created_at, but the copy's is shifted by
+    # old_ttl - new_ttl and can lie in the future, so a review put() stored meanwhile was replaced by the old one.
+    c = ReviewCache(tmp_path / "c.db", ttl_days=60, ttl_jitter=0.5)
+    key, old = next((f"k{i}", f"o{i}") for i in range(1000)
+                    if c.ttl_for(f"o{i}") - c.ttl_for(f"k{i}") > 86400)  # the copy is shifted a day ahead
+    c.put(old, "m", "legacy review")
+    c._conn.execute("UPDATE reviews SET created_at = ? WHERE key = ?", (time.time() - 60, old))
+    real_fresh = c._fresh
+
+    def fresh(k: str):
+        hit = real_fresh(k)
+        if k == key and hit is None:
+            c.put(key, "m", "new review")  # put() lands between the miss on key and the copy
+        return hit
+
+    monkeypatch.setattr(c, "_fresh", fresh)
+    assert c.get(key, old) == "legacy review"
+    monkeypatch.setattr(c, "_fresh", real_fresh)
+    assert c.get(key) == "new review"
