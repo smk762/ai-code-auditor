@@ -166,9 +166,13 @@ def _test_file_of(test_id: str, changed_tests: list[str], tree: Path) -> str | N
     f = test_id.split("::", 1)[0].strip()
     if not f or Path(f).is_absolute() or ".." in Path(f).parts:
         return None
-    if f in changed_tests or (tree / f).is_file():
+    if f in changed_tests:
         return f
-    return next((c for c in changed_tests if c.endswith("/" + f)), None)
+    # A changed project file beats a same-named file at the root; two projects' matches are ambiguous.
+    matches = [c for c in changed_tests if c.endswith("/" + f)]
+    if matches:
+        return matches[0] if len(matches) == 1 else None
+    return f if (tree / f).is_file() else None
 
 
 def repro_test_sources(tree: Path, repro_ids: list[str], changed_tests: list[str]) -> list[dict[str, Any]]:
@@ -325,7 +329,7 @@ def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str)
                 continue
             try:
                 tree = ast.parse(src)
-            except (SyntaxError, ValueError):
+            except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
                 continue
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == owner:
@@ -346,13 +350,15 @@ def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str)
             if i not in trees:
                 try:
                     trees[i] = ast.parse(src)
-                except (SyntaxError, ValueError):
+                except (SyntaxError, ValueError, RecursionError, MemoryError):
                     trees[i] = None
             if (tree := trees[i]) is not None:
                 out += [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == cls]
         return out
 
-    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    # A comprehension is its own scope too: its target (``[i for i in ...]``) is no class attribute.
+    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+              ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
     def class_level(node: ast.ClassDef):
         """The class body's own nodes: a nested def or class is yielded, its body is not entered."""
@@ -372,7 +378,7 @@ def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str)
             if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, ast.Store):
                 return True
             if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if sub.name == "__getattr__":
+                if sub.name in ("__getattr__", "__getattribute__"):
                     return True  # anything can be there
                 params = [*sub.args.posonlyargs, *sub.args.args]
                 if not params:

@@ -989,6 +989,18 @@ def test_owner_has_ignores_method_locals_and_nested_defs() -> None:
     assert (has("v"), has("u")) == (True, True)  # self.<name> (in a closure too) and cls.<name>
 
 
+def test_owner_has_skips_comprehension_targets_and_unparsable_files() -> None:
+    """A comprehension's variable is no class attribute, and a file too deep to parse is skipped, not fatal
+    (#42479bbdbb, #1b17e071c6)."""
+    deep = "x = " + "-" * 200000 + "1\n"  # ast.parse raises MemoryError ("parser stack overflowed")
+    src = [("deep.py", "class C:\n    pass\n" + deep), ("m.py", "class C:\n    xs = [i for i in range(3)]\n"),
+           ("g.py", "class G:\n    def __getattribute__(self, n):\n        return 1\n")]
+    assert evidence._owner_has(src, "attr", "C", "i") is False
+    assert evidence._owner_has(src, "attr", "C", "xs") is True
+    assert evidence._owner_has(src, "attr", "G", "anything") is True
+    assert evidence._owner_has([("deep.py", "def f(a):\n    pass\n" + deep)], "kw", "f", "a") is None
+
+
 CODE_PACK = {**BUG, "location": {"file_path": "svc/app/calc.py"}}
 TEST_PACK = {**BUG, "location": {"file_path": "svc/tests/test_calc.py"}}
 CONFIG_PACK = {**BUG, "location": {"file_path": "deploy/compose.yaml"}}

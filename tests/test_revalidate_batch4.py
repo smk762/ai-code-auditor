@@ -90,3 +90,17 @@ def test_since_with_an_offset_is_compared_in_utc() -> None:
 def test_since_with_a_space_separator() -> None:
     c = rv.Candidate("p", "r", "app/calc.py", "unverified", "", since="2026-11-17 10:00:00+00:00")
     assert [pr["url"] for _, pr in rv.prs_for(c, {}, _prs())] == ["late"]
+
+
+# --- eb8f1ff150: a file name is a literal path, never a glob over others -------------------------
+
+def test_a_glob_character_in_a_file_name_matches_only_that_file(tmp_path) -> None:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/x1.py": "A = 1\n"}, "init")
+    merge = _commit(repo, {"app/x1.py": "A = 2\n", "app/x[12].py": "B = 1\n"}, "fix")
+    pr = {"merge_sha": merge, "commit_shas": [], "number": 3, "url": "u", "pack_ids": ["pack-a"]}
+    _, patch, files = rv.fix_patch(repo / ".git", pr, "app/x[12].py")
+    assert files == ["app/x[12].py"]
+    assert "B = 1" in patch and "A = 2" not in patch  # x1.py isn't in the fix: the glob didn't reach it

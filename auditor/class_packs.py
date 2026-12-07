@@ -522,6 +522,9 @@ def judge_child(child: Any, proof: dict[str, Any], scans: list[Any], mirror: Any
     if mirror is None or not mirror.ok or mirror.path is None:
         return "wait", "no mirror to read the code before the guard"
     runner = runner or rule_hits
+    # The mirror may not have fetched the guard yet (or is shallow): that's no proof the file was absent.
+    if _git(mirror.path, "cat-file", "-e", f"{rec['commit']}^1^{{commit}}").returncode != 0:
+        return "wait", "the mirror doesn't have the commit before the guard"
     before = _git(mirror.path, "show", f"{rec['commit']}^1:{child.path}")
     if before.returncode != 0:
         return "unattributed", "the file wasn't there before the guard"
