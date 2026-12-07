@@ -69,6 +69,32 @@ def _tracked() -> list[Path]:
     return [ROOT / p for p in out.decode().split("\0") if p]
 
 
+def _text(f: Path) -> str:
+    """A tracked file's text in whatever encoding it was saved: a UTF-16 or Latin-1 copy is still a copy."""
+    raw = f.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def _copied_lines(text: str, private: dict[str, str]) -> set[str]:
+    """The distinct private lines *text* holds: one line repeated is one line, not a copy."""
+    return {ln.strip() for ln in text.splitlines() if ln.strip() in private}
+
+
+def test_a_copy_is_counted_by_distinct_lines_in_any_encoding(tmp_path: Path) -> None:
+    private = {f"a distinctive private line number {i}": "gold.jsonl" for i in range(3)}
+    repeated = "\n".join(["a distinctive private line number 0"] * 5)
+    assert len(_copied_lines(repeated, private)) == 1
+    copy = "\n".join(private) + "\nnaïve\n"
+    for enc in ("utf-16", "latin-1"):
+        (tmp_path / enc).write_bytes(copy.encode(enc))
+        assert len(_copied_lines(_text(tmp_path / enc), private)) == SHARED_TO_FAIL, enc
+
+
 def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
     public = _public_by_gate()
     private = {ln: src for ln, src in _private_lines().items() if ln not in public}
@@ -77,19 +103,18 @@ def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
         if not f.is_file() or f.stat().st_size > 5_000_000:
             continue
         try:
-            text = f.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+            text = _text(f)
+        except OSError:
             continue
-        shared = {private[ln.strip()] for ln in text.splitlines() if ln.strip() in private}
-        hits = sum(1 for ln in text.splitlines() if ln.strip() in private)
-        if hits >= SHARED_TO_FAIL:
-            copies[str(f.relative_to(ROOT))] = sorted(shared)
+        matched = _copied_lines(text, private)
+        if len(matched) >= SHARED_TO_FAIL:
+            copies[str(f.relative_to(ROOT))] = sorted({private[ln] for ln in matched})
     for f, terms in _short_lists().items():  # the deny-list: a few short terms, a copy holds them all
         for t in _tracked():
             if t.is_file() and t.stat().st_size < 5_000_000:
                 try:
-                    have = {ln.strip() for ln in t.read_text(encoding="utf-8").splitlines()}
-                except (UnicodeDecodeError, OSError):
+                    have = {ln.strip() for ln in _text(t).splitlines()}
+                except OSError:
                     continue
                 if terms <= have:
                     copies.setdefault(str(t.relative_to(ROOT)), []).append(f)

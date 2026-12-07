@@ -427,15 +427,34 @@ def test_a_check_copied_with_its_kind_word_is_accepted(tmp_path: Path, no_networ
 
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(pr.__file__).resolve().parent
-    for f in [*root.glob("*.py"), *(root.parent / "conductor").rglob("*.py"), *(root.parent / "pipelines").rglob("*.py")]:
-        if f.name in ("prose_rules.py", "audit_api.py"):
+    allowed = {root / "prose_rules.py", root / "audit_api.py"}
+    for f in [*root.rglob("*.py"), *(root.parent / "conductor").rglob("*.py"), *(root.parent / "pipelines").rglob("*.py")]:
+        if f in allowed:
             continue
         src = f.read_text(encoding="utf-8")
         assert not re.search(r"auditor\.prose_rules|import prose_rules|prose_rules\.json", src), \
-            f"{f.name} reads the prose-rules report"
-    api = (root / "audit_api.py").read_text(encoding="utf-8").splitlines()
-    uses = [i for i, line in enumerate(api) if "auditor.prose_rules" in line]
-    assert uses and all('@app.get("/audit/prose-rules.json")' in "\n".join(api[i - 8:i]) for i in uses)
+            f"{f} reads the prose-rules report"
+    api = (root / "audit_api.py").read_text(encoding="utf-8")
+    assert _prose_rules_readers(api) == ["/audit/prose-rules.json"] and api.count("auditor.prose_rules") == 1
+
+
+def _prose_rules_readers(src: str) -> list[str]:
+    """The route of each function in *src* that mentions ``auditor.prose_rules`` ("" for one with no route)."""
+    import ast
+
+    out = []
+    for fn in ast.walk(ast.parse(src)):
+        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) and "auditor.prose_rules" in ast.unparse(fn):
+            routes = [d.args[0].value for d in fn.decorator_list if isinstance(d, ast.Call) and d.args
+                      and isinstance(d.args[0], ast.Constant)]
+            out.append(routes[0] if routes else "")
+    return out
+
+
+def test_a_reader_just_below_the_route_is_still_caught() -> None:
+    src = ('@app.get("/audit/prose-rules.json")\ndef a():\n    from auditor.prose_rules import load_report\n\n'
+           'def b():\n    from auditor.prose_rules import load_report\n')
+    assert _prose_rules_readers(src) == ["/audit/prose-rules.json", ""]
 
 
 def test_the_api_serves_the_report(client, tmp_path: Path) -> None:
