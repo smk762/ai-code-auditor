@@ -1,0 +1,165 @@
+"""A pack's brief lists who uses the code it's about (auditor/callers.py)."""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from auditor import callers
+from auditor.agent_pack import build_pack_from_finding
+from auditor.contracts import Finding
+
+PY_LIB = '''\
+import os
+
+
+class Store:
+    def save_item(self, item):
+        path = os.path.join("x", item)
+        return path
+
+
+def resolve_target(name):
+    if not name:
+        raise ValueError(name)
+    return name.strip()
+'''
+
+PY_APP = '''\
+from lib import Store, resolve_target
+
+
+class FancyStore(Store):
+    pass
+
+
+def main():
+    # resolve_target is mentioned in a comment only here
+    return resolve_target(" a ")
+'''
+
+PY_TEST = '''\
+from lib import resolve_target
+
+
+def test_resolve():
+    assert resolve_target(" a ") == "a"
+'''
+
+TS_LIB = '''\
+export function formatPrice(cents: number): string {
+  const whole = Math.floor(cents / 100);
+  return `$${whole}`;
+}
+
+export const parseQty = (raw: string) => {
+  return Number(raw);
+};
+'''
+
+TS_USE = '''\
+import { formatPrice } from "./price";
+
+export function label(c: number) {
+  return "Price: " + formatPrice(c);
+}
+'''
+
+
+def _git_repo(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    return root
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    return _git_repo(tmp_path, {"lib.py": PY_LIB, "app.py": PY_APP, "tests/test_lib.py": PY_TEST,
+                                "web/price.ts": TS_LIB, "web/label.ts": TS_USE,
+                                "node_modules/dep/index.js": "formatPrice(1)\n"})
+
+
+def test_enclosing_symbol_python_innermost(repo: Path) -> None:
+    assert callers.enclosing_symbol(repo, "lib.py", 6) == "save_item"
+    assert callers.enclosing_symbol(repo, "lib.py", 12) == "resolve_target"
+    assert callers.enclosing_symbol(repo, "lib.py", 1) == ""
+
+
+def test_enclosing_symbol_accepts_an_absolute_path(repo: Path) -> None:
+    assert callers.enclosing_symbol(repo, str(repo / "lib.py"), 12) == "resolve_target"
+
+
+def test_enclosing_symbol_ts(repo: Path) -> None:
+    assert callers.enclosing_symbol(repo, "web/price.ts", 2) == "formatPrice"
+    assert callers.enclosing_symbol(repo, "web/price.ts", 7) == "parseQty"
+    # A blank line between the two: formatPrice's braces are closed, parseQty hasn't started.
+    assert callers.enclosing_symbol(repo, "web/price.ts", 5) == ""
+
+
+def test_references_skip_definition_comments_imports_and_vendored(repo: Path) -> None:
+    refs = callers.find_references(repo, "resolve_target")
+    assert refs["callers"] == ['app.py:10: return resolve_target(" a ")']
+    assert refs["tests"] == ["tests/test_lib.py"]
+
+
+def test_a_subclass_counts_as_a_use(repo: Path) -> None:
+    assert [c.split(":")[0] for c in callers.find_references(repo, "Store")["callers"]] == ["app.py"]
+
+
+def test_ts_references_ignore_node_modules(repo: Path) -> None:
+    refs = callers.find_references(repo, "formatPrice")
+    assert [c.split(":")[0] for c in refs["callers"]] == ["web/label.ts"]
+
+
+@pytest.mark.parametrize("name", ["run", "__init__", "ab", "a-b", "-e", "x; rm"])
+def test_generic_or_unsafe_names_are_skipped(repo: Path, name: str) -> None:
+    assert callers.find_references(repo, name) == {}
+
+
+def test_too_many_hits_lists_nothing(tmp_path: Path) -> None:
+    body = "".join(f"popular_fn({i})\n" for i in range(callers.MAX_RAW_HITS + 5))
+    root = _git_repo(tmp_path, {"m.py": "def popular_fn(x):\n    return x\n", "use.py": body})
+    assert callers.find_references(root, "popular_fn") == {}
+
+
+def test_a_tree_without_git_is_searched_on_disk(tmp_path: Path) -> None:
+    (tmp_path / "lib.py").write_text(PY_LIB)
+    (tmp_path / "app.py").write_text(PY_APP)
+    assert callers.find_references(tmp_path, "resolve_target")["callers_total"] == 1
+
+
+def test_finding_in_a_test_file_gets_no_callers(repo: Path) -> None:
+    assert callers.pack_callers(repo, "tests/test_lib.py", 5) == {}
+
+
+def _finding(file_path: str, line: int) -> Finding:
+    return Finding(id="f1", type="bug", severity="HIGH", repo="demo", file_path=file_path, line=line,
+                   title="empty name crashes", description="d", evidence="e", recommendation="r", source="test")
+
+
+def test_pack_brief_has_callers_section_in_an_untrusted_block(repo: Path) -> None:
+    pack = build_pack_from_finding(_finding("lib.py", 12), repo_path=repo)
+    assert pack.impact["callers"]["symbol"] == "resolve_target"
+    brief = pack.to_brief_md()
+    section = brief.split("## Callers", 1)[1]
+    fence = section.split("```", 2)
+    assert fence[0].strip() == "" and "untrusted" in fence[1]  # the section opens with the fence
+    assert 'app.py:10: return resolve_target(" a ")' in fence[1]
+    assert "tests/test_lib.py" in fence[1]
+    assert "Callers of resolve_target: 1 (app.py); test files naming it: 1" in pack.to_compact_md()
+
+
+def test_a_named_symbol_wins_over_the_enclosing_one(repo: Path) -> None:
+    pack = build_pack_from_finding(_finding("lib.py", 12), repo_path=repo, symbol="Store")
+    assert pack.location["symbol"] == "Store"
+    assert pack.impact["callers"]["symbol"] == "Store"
+
+
+def test_no_callers_no_section(repo: Path) -> None:
+    pack = build_pack_from_finding(_finding("lib.py", 1), repo_path=repo)
+    assert "callers" not in pack.impact
+    assert "## Callers" not in pack.to_brief_md()

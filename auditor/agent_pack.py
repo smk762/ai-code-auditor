@@ -30,6 +30,7 @@ except ImportError:  # pragma: no cover — PyYAML built without libyaml
     from yaml import SafeLoader as _YamlLoader
 
 from auditor import action_log, rule_fixes, untrusted, workaround
+from auditor.callers import brief_lines as callers_brief_lines, compact_line as callers_compact_line, pack_callers
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
 from auditor.finding_match import reworded_score
@@ -265,6 +266,8 @@ class AgentCodingPack:
         call_path = impact.get("call_path") or []
         if call_path:
             lines.extend(["", "## Call path", untrusted.block("\n".join(f"- {_one_line(p)}" for p in call_path))])
+        if callers := impact.get("callers"):
+            lines.extend(["", "## Callers", untrusted.block("\n".join(callers_brief_lines(callers)))])
         verify = self.verification or {}
         if cmds:
             lines.extend(["", "## Verify", untrusted.block("\n".join(f"- {_one_line(c)}" for c in cmds))])
@@ -324,6 +327,8 @@ class AgentCodingPack:
                 recommendation or (self.narrative or {}).get("description") or title]
         if criteria:
             data.extend(["", "Acceptance:", *[f"- {c}" for c in criteria[:4]]])
+        if callers := (self.impact or {}).get("callers"):
+            data.extend(["", callers_compact_line(callers)])
         if cmds:
             data.extend(["", "Verify: " + "; ".join(_one_line(c) for c in cmds[:2])])
         if attempts := self.attempts():
@@ -478,9 +483,12 @@ def build_pack_from_finding(
     public_base_url: str = "",
     missing_evidence: str = "",
     code_root: str | Path = "",
+    symbol: str = "",
 ) -> AgentCodingPack:
     """*code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
-    refresh audits an export of the merge commit, which the mirror may not have checked out yet)."""
+    refresh audits an export of the merge commit, which the mirror may not have checked out yet).
+    *symbol* is the function the finding names, if any; without one the callers listed are those of the
+    function around the finding's line (:mod:`auditor.callers`)."""
     # No repo_path means no checkout to read: never fall back to the auditor's own cwd.
     root = Path(repo_path) if repo_path else None
     sev = _normalize_severity(finding.severity)
@@ -509,10 +517,12 @@ def build_pack_from_finding(
             # scripts are read from the exported tree too.
             tool, cmds = suggest_test_commands(Path(code_root), code_file)
             snippet = read_code_snippet(Path(code_root), code_file, finding.line)
+            callers = pack_callers(code_root, code_file, finding.line, symbol)
         else:
-            snippet = ""
+            snippet, callers = "", {}
     else:
         snippet = read_code_snippet(root, finding.file_path, finding.line) if have_root else ""
+        callers = pack_callers(root, finding.file_path, finding.line, symbol) if have_root else {}
     pack_url = f"{public_base_url.rstrip('/')}/audit/packs/{pack_id}" if public_base_url else ""
     return AgentCodingPack(
         work_item_id=pack_id,
@@ -526,7 +536,7 @@ def build_pack_from_finding(
         location={
             "file_path": finding.file_path,
             "line": finding.line,
-            "symbol": "",
+            "symbol": symbol,
             "code_snippet": snippet,
             "evidence": finding.evidence,
         },
@@ -545,6 +555,7 @@ def build_pack_from_finding(
             "transitively_affected": list(transitively_affected or []),
             "call_path": list(call_path or []),
             "impacted_repos": [finding.repo] if finding.repo else [],
+            **({"callers": callers} if callers else {}),
         },
         governance={"architecture_rules_hit": list(architecture_rules_hit or []), "related_findings": []},
         verification={
@@ -626,8 +637,8 @@ def build_pack_from_worker_finding(
         handoff_path=handoff_path,
         public_base_url=public_base_url,
         missing_evidence=str(finding.get("missing_evidence") or ""),
+        symbol=str(finding.get("symbol") or ""),
     )
-    pack.location["symbol"] = str(finding.get("symbol") or "")
     pack.repair["intent_markdown"] = pack.to_brief_md()
     return pack
 
