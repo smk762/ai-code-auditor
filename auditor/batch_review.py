@@ -154,14 +154,14 @@ def churning_files(root: str | Path, *, now: float | None = None, window_h: floa
         top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True,
                              timeout=30, check=True, **LENIENT_TEXT).stdout.strip()
         log = subprocess.run(["git", "-C", top, "log", "--first-parent", "--diff-merges=first-parent",
-                              f"--since={int(window_h) + 1}.hours.ago", "--format=@%ct", "--name-only", "HEAD"],
+                              f"--since={int(window_h) + 1}.hours.ago", "--format=%x00%ct", "--name-only", "HEAD"],
                              capture_output=True, timeout=60, check=True, **LENIENT_TEXT).stdout
     except (OSError, subprocess.SubprocessError):
         return set()
     times: dict[str, list[float]] = {}
     ts = 0.0
     for line in log.splitlines():
-        if line.startswith("@"):
+        if line.startswith("\0"):  # a commit's time: NUL can't start a path line (git quotes control characters)
             ts = float(line[1:])
         elif line.strip() and now - ts <= window_h * 3600:
             times.setdefault(line.strip(), []).append(ts)
@@ -216,6 +216,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     state_path = _defer_state_path(cache)
     prior = _load_defer_state(state_path) if defer_churn else {}
     still_deferred: dict[str, float] = {}
+    scanned: set[str] = set()  # repos whose files were all looked at tonight
     now = time.time()
     for repo in repos:
         if not repo.enabled:
@@ -229,6 +230,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         llm = LLMClient(provider_config=probe.provider_config,
                         repo_briefing=build_repo_briefing(repo.name, root))
         churn = churning_files(root, now=now) if defer_churn else set()
+        scanned.add(repo.name)
         for f in files:
             resolved = Path(f).resolve()
             state_key = f"{repo.name}::{resolved}"
@@ -264,9 +266,12 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                 candidates.append((bool(RISKY.search(unit.raw_text)), estimate_usd(model, prompt, out_per_review),
                                    key, params, unit))
     stats.candidates = len(candidates)
-    if defer_churn and not dry_run:  # files reviewed (or settled) tonight drop out; the rest keep their first date
+    if defer_churn and not dry_run:
+        # A scanned repo's files reviewed (or settled, or gone) tonight drop out; the rest keep their first date.
+        # Repos not scanned tonight (not in *repos*, disabled, unreadable) keep their entries as they were.
+        kept = {k: v for k, v in prior.items() if k.partition("::")[0] not in scanned}
         try:
-            state_path.write_text(json.dumps(still_deferred, indent=1, sort_keys=True), encoding="utf-8")
+            state_path.write_text(json.dumps(kept | still_deferred, indent=1, sort_keys=True), encoding="utf-8")
         except OSError as exc:
             logger.warning("could not write %s: %s", state_path, exc)
 

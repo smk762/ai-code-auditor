@@ -58,10 +58,17 @@ def _worst(a: str, b: str) -> str:
     return a if WEIGHTS.get(a, 0) >= WEIGHTS.get(b, 0) else b
 
 
+def _issue_severity(sev: Any) -> str:
+    """A real issue's severity as the gate weighs it: an unknown grade or ``NONE`` counts as ``LOW``."""
+    sev = str(sev or "").upper()
+    return sev if sev in WEIGHTS and sev != "NONE" else "LOW"
+
+
 def item_outcomes(judgements: dict[str, dict[str, Any]], labels: dict[str, dict[str, str]],
                   arms: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """From each unit's judgement: every real issue with its severity and the arms that found it, and each
-    arm's false positives per unit. A unit the judge couldn't label contributes nothing."""
+    arm's false positives per unit. A unit the judge couldn't label contributes nothing, nor does an issue
+    entry without an ``issue_key``."""
     issues: list[dict[str, Any]] = []
     fps: list[dict[str, Any]] = []
     for uid in sorted(judgements):
@@ -76,14 +83,15 @@ def item_outcomes(judgements: dict[str, dict[str, Any]], labels: dict[str, dict[
                 continue
             if f.get("verdict") == "false_positive":
                 wrong[arm] += 1
-            elif f.get("verdict") == "real":
-                sev = f.get("true_severity") if f.get("true_severity") in WEIGHTS else "LOW"
+            elif f.get("verdict") == "real" and f.get("issue_key"):
                 row = found.setdefault(f["issue_key"], {"severity": "NONE", "found_by": set()})
-                row["severity"] = _worst(row["severity"], "LOW" if sev == "NONE" else sev)
+                row["severity"] = _worst(row["severity"], _issue_severity(f.get("true_severity")))
                 row["found_by"].add(arm)
         for m in j.get("missed_issues") or []:
+            if not m.get("issue_key"):
+                continue
             row = found.setdefault(m["issue_key"], {"severity": "NONE", "found_by": set()})
-            row["severity"] = _worst(row["severity"], m.get("severity") or "LOW")
+            row["severity"] = _worst(row["severity"], _issue_severity(m.get("severity")))
         issues += [{"unit": uid, "issue_key": k, "severity": v["severity"], "found_by": sorted(v["found_by"])}
                    for k, v in sorted(found.items())]
         fps += [{"unit": uid, "arm": a, "false_positives": n} for a, n in wrong.items()]

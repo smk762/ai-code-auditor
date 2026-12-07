@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from auditor import http_open
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -290,7 +291,7 @@ class GitHubHub:
                                      headers={"Authorization": f"Bearer {self.token}", "Accept": accept,
                                               "Content-Type": "application/json",
                                               "User-Agent": "ai-code-auditor-awaiting-evidence"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with http_open.urlopen(req, timeout=60) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
         return raw if "diff" in accept else (json.loads(raw) if raw.strip() else {})
 

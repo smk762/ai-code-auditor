@@ -256,3 +256,22 @@ def test_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert not (root / pa.CLAUDE_SETTINGS_RELPATH).exists()
     assert not (root / ".git" / "info" / "exclude").exists()
     assert any("would" in a and "settings.local.json" in a for a in r.actions)
+
+
+@pytest.mark.parametrize("attrs", ["*.py -diff\n", "*.py binary\n"])
+def test_a_gitattributes_binary_marking_does_not_hide_the_edit(repo: Path, tmp_path: Path, attrs: str) -> None:
+    """pack 387b9706f5: a repo's .gitattributes must not make every edit look unchanged."""
+    (repo / ".gitattributes").write_text(attrs)
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "attrs")
+    assert gh.changed_lines(repo, "m.py") == {6, 7, 8, 9}
+    hits, _ = gh.check(str(repo / "m.py"), str(repo), out=tmp_path / "out", suite=_suite_at(5, 9), rules=[])
+    assert [h.line for h in hits] == [9]
+
+
+def test_a_textconv_driver_does_not_remap_the_changed_lines(repo: Path) -> None:
+    (repo / ".gitattributes").write_text("*.py diff=shift\n")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "attrs")
+    _git(repo, "config", "diff.shift.textconv", "sed 1i\\\\pad")  # prepends a line: hunks move by one
+    assert gh.changed_lines(repo, "m.py") == {6, 7, 8, 9}

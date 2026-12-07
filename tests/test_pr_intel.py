@@ -145,6 +145,18 @@ def test_plan_puts_prerequisites_first_even_across_repos():
     assert plan[order.index("argus-mint#30")]["unblocks"] == ["argus-assay#10"]
 
 
+def test_cycle_break_picks_a_pr_on_the_cycle_not_one_waiting_on_it():
+    # A (90) waits on B; B (50) and C (40) wait on each other. Breaking at A would put it before B.
+    def waiting(n: int, score: float, on: int) -> PrIntel:
+        return _pr("r", n, score=score, next_action=f"Wait for r#{on}; then merge",
+                   blockers=[pr_intel.Blocker(kind="depends_on", detail="", ref=f"r#{on}")])
+
+    a, b, c = waiting(1, 90, 2), waiting(2, 50, 3), waiting(3, 40, 2)
+    plan = resolution_plan([a, b, c])
+    assert [s["ref"] for s in plan] == ["r#2", "r#1", "r#3"]  # once B is in, A and C are both ready
+    assert [s["action"].startswith("Break cycle") for s in plan] == [True, False, False]
+
+
 # ── fetching ──────────────────────────────────────────────────────────────────
 
 

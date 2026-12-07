@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from auditor import linchpin
+from auditor import http_open, linchpin
 from auditor.pr_model import (
     WAITING,
     Blocker,
@@ -121,7 +121,7 @@ def github_graphql(token: str, *, timeout_s: float = 30.0) -> GraphQL:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with http_open.urlopen(req, timeout=timeout_s) as resp:
             payload = json.loads(resp.read().decode())
         if payload.get("errors") and not payload.get("data"):
             raise RuntimeError(str(payload["errors"])[:400])
@@ -374,6 +374,18 @@ def _score(p: PrIntel, now: datetime) -> float:
 # ── resolution plan ───────────────────────────────────────────────────────────
 
 
+def _on_cycle(remaining: list[PrIntel], prereq: dict[str, set[str]], done: set[str]) -> PrIntel:
+    """The highest-scored PR on a dependency cycle, when every PR in *remaining* (best first) still waits on another:
+    the top PR may only wait on a cycle, and breaking it there would put it before what it waits on."""
+    rank = {p.ref: i for i, p in enumerate(remaining)}
+    path: list[str] = []
+    ref = remaining[0].ref
+    while ref not in path:  # each remaining PR has an undone prereq, so the walk must come back round
+        path.append(ref)
+        ref = min(prereq[ref] - done, key=rank.__getitem__)
+    return remaining[min(rank[r] for r in path[path.index(ref):])]
+
+
 def resolution_plan(prs: list[PrIntel]) -> list[dict[str, Any]]:
     """Ordered steps that clear the backlog: prerequisites before dependants, and within
     that, highest score first. Drafts are left out (they are parked, not stuck)."""
@@ -392,8 +404,8 @@ def resolution_plan(prs: list[PrIntel]) -> list[dict[str, Any]]:
     while remaining:
         ready = [p for p in remaining if prereq[p.ref] <= done]
         cycle_break = not ready
-        if cycle_break:  # dependency cycle: break it at the highest score
-            ready = remaining[:1]
+        if cycle_break:  # dependency cycle: break it at the highest score on the cycle itself
+            ready = [_on_cycle(remaining, prereq, done)]
         p = ready[0]
         remaining.remove(p)
         done.add(p.ref)

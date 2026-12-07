@@ -387,3 +387,37 @@ def test_the_table_is_a_hypertable_where_timescaledb_is_loaded(pg_env) -> None:
         if not fe._timescale_loadable(conn):
             pytest.skip("TimescaleDB is not loaded on this Postgres")
     assert fe.status(engine)["hypertable"] is True
+
+
+class _NoSettingsConn:
+    """A Postgres connection whose role may not read ``shared_preload_libraries`` (no pg_read_all_settings)."""
+
+    class dialect:  # mimics Connection.dialect
+        name = "postgresql"
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+        self.savepoints = 0
+
+    @contextlib.contextmanager
+    def begin_nested(self):
+        self.savepoints += 1
+        yield
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        self.sql.append(sql)
+        if sql.startswith("SHOW shared_preload_libraries"):
+            raise sa.exc.ProgrammingError(sql, {}, Exception('permission denied to examine "shared_preload_libraries"'))
+        result = type("R", (), {"scalar": lambda self: 1})
+        return result()
+
+
+def test_ensure_schema_without_permission_to_read_preload_libraries_skips_timescale() -> None:
+    """``SHOW shared_preload_libraries`` is refused to a non-superuser: the capability probe used to raise
+    (and leave the transaction aborted) instead of answering "not loadable"."""
+    conn = _NoSettingsConn()
+    out = fe.ensure_schema(conn)
+    assert out == {"available": True, "timescale": False}
+    assert conn.savepoints == 1
+    assert not any("timescaledb" in s and "CREATE EXTENSION" in s for s in conn.sql)

@@ -440,6 +440,23 @@ def test_rag_sends_only_to_the_profiles_own_collection(tmp_path: Path, monkeypat
     assert not blocked["ingested"] and len(s.calls) == 2
 
 
+def test_a_suite_ingest_url_set_after_activation_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack 2e72f499b7: the ingest URL is checked against the profile's own variable, not only for being set."""
+    from auditor import rag_client
+
+    monkeypatch.setenv("ACME_RAG_URL", "http://rag.example.invalid:9050/ingest")
+    activate(monkeypatch, make_profile(tmp_path, profile_yaml={
+        "rag": {"collection": "acme_docs", "ingest_url_env": "ACME_RAG_URL"}}))
+    assert rag_client.profile_block() == ""
+    monkeypatch.setenv("AI_AUDIT_RAG_INGEST_URL", "http://rag.example.invalid:9050/ingest/")  # same URL
+    assert rag_client.profile_block() == ""
+    monkeypatch.setenv("AI_AUDIT_RAG_INGEST_URL", "http://suite.example.invalid:9050/ingest")
+    assert "not the profile's own" in rag_client.profile_block()
+    monkeypatch.setenv("AI_AUDIT_RAG_INGEST_URL", "http://rag.example.invalid:9050/ingest")
+    monkeypatch.delenv("ACME_RAG_URL")
+    assert "ACME_RAG_URL" in rag_client.profile_block()
+
+
 def test_no_suite_rules_or_suite_overview_in_a_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from auditor import suite_rules
     from auditor.ecosystem_briefing import build_ecosystem_overview
