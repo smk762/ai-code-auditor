@@ -37,6 +37,7 @@ def test_bad_taxonomy_is_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize("title,cls", [
     ("Client-controlled callback URL enables SSRF", "ssrf"),
     ("Upload name reaches the filesystem outside the root via path traversal", "path_traversal"),
+    ("A ../ segment in the upload name is never validated", "path_traversal"),  # pack-...-85a6a1c7ad
     ("Admin routes fail open when the token env var is empty", "fail_open"),
     ("Service binds to all interfaces by default", "fail_open"),
     ("API key sent over plaintext HTTP to a configured host", "secret_exposure"),

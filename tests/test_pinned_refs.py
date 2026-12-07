@@ -78,6 +78,18 @@ def test_an_unpinned_compose_image_is_flagged(tmp_path: Path) -> None:
         "docker-compose.yml:3: image 'postgres:16' is not pinned to @sha256:<digest>"]
 
 
+def test_flow_style_uses_and_image_are_checked(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-caf023cf6f: a key inside a flow mapping evaded the line-start regexes
+    _write(tmp_path, ".github/workflows/ci.yml",
+           f"jobs:\n  a:\n    steps: [{{uses: actions/checkout@v4}}, {{ uses: 'actions/cache@{SHA}' }}]\n"
+           f"    container: {{image: python:3.12, options: --cpus 1}}\n")
+    _write(tmp_path, "compose.yaml", f"services: {{db: {{image: postgres:16}}, ok: {{image: 'redis@{DIGEST}'}}}}\n")
+    assert sorted(cpr.check(tmp_path)) == [
+        ".github/workflows/ci.yml:3: action 'actions/checkout@v4' is not pinned to a 40-hex commit sha",
+        ".github/workflows/ci.yml:4: image 'python:3.12' is not pinned to @sha256:<digest>",
+        "compose.yaml:1: image 'postgres:16' is not pinned to @sha256:<digest>"]
+
+
 def test_pin_exempt_allows_a_locally_built_image(tmp_path: Path) -> None:
     _write(tmp_path, "compose.dev.yaml",
            "services:\n  app:\n    # pin-exempt: built by the app service above\n\n    image: local/app:dev\n")

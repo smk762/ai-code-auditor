@@ -28,6 +28,8 @@ SHA_ACTION = re.compile(r"^[\w.-]+/[\w.-]+(/[^@\s]+)?@[0-9a-f]{40}$")
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^\s'\"#]+)")
 IMAGE = re.compile(r"^\s*(?:-\s+)?image:\s*['\"]?([^\s'\"#]+)")
+# the same keys inside a flow mapping (``steps: [{uses: actions/checkout@v4}]``, ``{ image: python:3.12 }``)
+FLOW = re.compile(r"[{,]\s*(uses|image):\s*['\"]?([^\s'\"#,}\]]+)")
 EXEMPT = re.compile(r"^\s*#\s*pin-exempt:\s*\S")
 VAR = re.compile(r"\$\{(\w+)(?::?[-+][^}]*)?\}|\$(\w+)")
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__"}
@@ -50,18 +52,23 @@ def check_yaml(path: Path, *, actions: bool) -> list[tuple[int, str]]:
     out = []
     lines = path.read_text(encoding="utf-8").splitlines()
     for i, line in enumerate(lines):
-        if actions and (m := USES.match(line)):
-            ref = m.group(1)
-            if ref.startswith("./"):
-                continue
-            if ref.startswith("docker://"):
-                if not DIGEST.search(ref):
-                    out.append((i + 1, f"action {ref!r} is not pinned to @sha256:<digest>"))
-            elif not SHA_ACTION.match(ref):
-                out.append((i + 1, f"action {ref!r} is not pinned to a 40-hex commit sha"))
-        elif (m := IMAGE.match(line)) and not _exempt(lines, i) and (problem := _image_problem(m.group(1))):
-            out.append((i + 1, problem))
+        refs = [(k, m.group(1)) for k, rx in (("uses", USES), ("image", IMAGE)) if (m := rx.match(line))]
+        refs += [(m.group(1), m.group(2)) for m in FLOW.finditer(line)]
+        for key, ref in refs:
+            if key == "uses" and actions:
+                if (problem := _action_problem(ref)):
+                    out.append((i + 1, problem))
+            elif key == "image" and not _exempt(lines, i) and (problem := _image_problem(ref)):
+                out.append((i + 1, problem))
     return out
+
+
+def _action_problem(ref: str) -> str | None:
+    if ref.startswith("./"):
+        return None
+    if ref.startswith("docker://"):
+        return None if DIGEST.search(ref) else f"action {ref!r} is not pinned to @sha256:<digest>"
+    return None if SHA_ACTION.match(ref) else f"action {ref!r} is not pinned to a 40-hex commit sha"
 
 
 def _logical_lines(text: str) -> list[tuple[int, str]]:
