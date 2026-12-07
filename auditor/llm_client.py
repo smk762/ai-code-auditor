@@ -6,6 +6,14 @@ prompt gate (``auditor/prompt_gate.py``), and the switch is a human commit.
 
 A provider other than Anthropic or a local model is refused for a repo that hasn't opted in with
 ``allow_outside_models`` (``auditor/model_scope.py``, checked in ``generate``).
+
+Spend: every Anthropic call and every outside call (OpenAI, xAI, an OpenAI-compatible server off the local network)
+is recorded in the spend ledger in the client's lane; an outside one under ``ledger_model``, so the row counts toward
+its provider even when the bare model name doesn't say which. Before an outside call the ledger is checked against the lane and the provider's own
+cap, and the call's worst case (the whole ``max_tokens``) is held while it runs, as ``auditor/outside_models.py`` does;
+over the cap the call is refused before the request is sent. A reply's ``id`` keys its row, so a replay of the same
+reply is not charged twice. A provider in ``AI_AUDIT_FREE_TIER_PROVIDERS`` is recorded at $0 and not capped. Local
+models are free and not recorded here.
 """
 from __future__ import annotations
 
@@ -31,13 +39,15 @@ from auditor.contracts import CodeUnit, Finding
 from auditor.ecosystem_briefing import build_ecosystem_overview, build_file_briefing
 from auditor.gpu_lease import KIND_CALL, KIND_REPO, GpuLeaseUnavailable, LeaseGrant, ollama_lease
 from auditor.llm_cache import ReviewCache, legacy_review_key, review_key
+from auditor.providers import BY_ID, billed_tokens, free_tier, provider_of
 from auditor.retry import breaker_for, with_retries
-from auditor.spend_ledger import get_ledger
+from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
 
 logger = logging.getLogger(__name__)
 
 # Providers whose endpoint speaks POST /v1/chat/completions (OpenAI, DeepSeek, Qwen, vLLM, …).
 OPENAI_CHAT_PROVIDERS = {"openai", "openai-compatible", "xai"}
+CHAT_MAX_TOKENS = 4096
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n(.*?)```", re.DOTALL)
 
@@ -302,7 +312,7 @@ class LLMClient:
                     "model": self.model,
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": self.provider_config.temperature,
-                    "max_tokens": 4096,
+                    "max_tokens": CHAT_MAX_TOKENS,
                 }
             else:  # ollama
                 payload = {
@@ -321,17 +331,19 @@ class LLMClient:
             if not self.breaker.allow():
                 self.breaker_skips += 1
                 return ""
-            text = with_retries(
-                lambda: self._do_generate(payload=payload, headers=headers),
-                retries=3,
-                base_delay_s=1.0,
-                retry_if=_transient,
-            )
+            with self._outside_hold(prompt):
+                text = with_retries(
+                    lambda: self._do_generate(payload=payload, headers=headers),
+                    retries=3,
+                    base_delay_s=1.0,
+                    retry_if=_transient,
+                )
             self.breaker.success()
             return text
         except Exception as exc:  # noqa: BLE001 — never let one unit kill the audit run
             self._failures += 1
-            if self.provider != "anthropic" and self.breaker.failure():
+            # a refused budget says nothing about the backend: it doesn't count toward the breaker
+            if self.provider != "anthropic" and not isinstance(exc, BudgetExceeded) and self.breaker.failure():
                 logger.warning(
                     "LLM backend %s failed %d times in a row: skipping it (heuristics only) for %.0fs",
                     self.endpoint, self.breaker.consecutive, self.breaker.cooldown_s,
@@ -348,7 +360,7 @@ class LLMClient:
         # the API as they are and the cache usage lands in the ledger. Claude 5.x models reject
         # `temperature`, so it is not sent; effort=low keeps thinking spend small for this
         # per-unit classification-style task.
-        lane = self.lane or os.getenv("AI_AUDIT_SPEND_LANE", "audit")
+        lane = self._lane()
         ledger = get_ledger()
         ledger.check(lane)
         if self._anthropic is None:
@@ -375,10 +387,54 @@ class LLMClient:
             raise RuntimeError(f"Anthropic refusal: {getattr(msg, 'stop_details', None)}")
         return "".join(b.text for b in msg.content if b.type == "text")
 
+    def _lane(self) -> str:
+        return self.lane or os.getenv("AI_AUDIT_SPEND_LANE", "audit")
+
+    @property
+    def metered(self) -> bool:
+        """Whether this client's non-Anthropic calls cost money: an outside provider, not a local model."""
+        return model_scope.provider_class(self.provider, self.endpoint) == "outside"
+
+    @property
+    def ledger_model(self) -> str:
+        """The model as the ledger and the caps should see it: ``<provider>/<model>`` for a named outside provider
+        (xai, openai), so its spend counts toward that provider even when the bare name doesn't say so. The price is
+        looked up on the bare name (``spend_ledger.PRICES``); an unpriced one is charged as the ledger charges it."""
+        if self.provider in BY_ID and provider_of(self.model) != self.provider:
+            return f"{self.provider}/{self.model.split('/', 1)[-1]}"
+        return self.model
+
+    @contextlib.contextmanager
+    def _outside_hold(self, prompt: str) -> Iterator[None]:
+        """Check an outside call against its lane and provider caps (BudgetExceeded, before anything is sent), and
+        hold its worst case while it runs so a parallel process can't spend the same money. No-op otherwise."""
+        if not self.metered or free_tier(provider_of(self.ledger_model)):
+            yield
+            return
+        ledger = get_ledger()
+        lane, model = self._lane(), self.ledger_model
+        ledger.check(lane, model)
+        worst = cost_usd(model, int(len(prompt) / 3.5), CHAT_MAX_TOKENS)
+        with ledger.hold(lane, worst, model=model):
+            yield
+
+    def _record_outside(self, body: dict[str, Any]) -> None:
+        """Record an outside reply's tokens and cost; its ``id`` keys the row (a replay charges nothing)."""
+        usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        tin, tout = billed_tokens(usage)
+        rid = body.get("id")
+        try:
+            get_ledger().record(self._lane(), self.ledger_model, tin, tout, note=self._note,
+                                key=f"{self.provider}:{rid}" if isinstance(rid, str) and rid else None)
+        except Exception:  # never fail a paid call over bookkeeping
+            logger.exception("spend ledger record failed")
+
     def _do_generate(self, payload: dict[str, Any], headers: dict[str, str]) -> str:
         resp = requests.post(self.endpoint, json=payload, headers=headers, timeout=self.timeout_s)
         resp.raise_for_status()
         body: dict[str, Any] = resp.json()
+        if self.metered and isinstance(body, dict):
+            self._record_outside(body)
         if self.provider in OPENAI_CHAT_PROVIDERS and "choices" in body:
             choices = body.get("choices", [])
             if choices and isinstance(choices[0], dict):

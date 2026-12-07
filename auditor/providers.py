@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -72,3 +73,13 @@ def free_tier(provider: str) -> bool:
 def api_key(provider: str) -> str:
     p = BY_ID.get(provider)
     return os.getenv(p.key_env, "").strip() if p else ""
+
+
+def billed_tokens(usage: dict[str, Any]) -> tuple[int, int]:
+    """(input, output) tokens to charge from an OpenAI-style ``usage`` (OpenAI, xAI, Gemini's compatible endpoint).
+    Reasoning tokens bill as output, and providers disagree on whether ``completion_tokens`` includes them, so
+    output is whichever is larger: the completion count, or the total less the prompt."""
+    tin = int(usage.get("prompt_tokens") or 0)
+    tout = int(usage.get("completion_tokens") or 0)
+    total = int(usage.get("total_tokens") or 0)
+    return tin, max(tout, total - tin)
