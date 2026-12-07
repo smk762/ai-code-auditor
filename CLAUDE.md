@@ -10,7 +10,7 @@ fix → `validate_patch`) is in [AGENTS.md](AGENTS.md).
 python -m venv .venv && source .venv/bin/activate
 pip install -e .[dev]            # ai-audit CLI; .[semantic] adds faiss-cpu; .[rules] the pinned semgrep
 alembic upgrade head             # audit DB (Postgres or SQLite)
-python -m pytest tests/ -q
+python -m pytest tests/ -q -n auto
 docker compose up -d --build audit-api        # API on :8765
 ```
 

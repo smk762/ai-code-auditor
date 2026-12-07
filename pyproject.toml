@@ -59,6 +59,8 @@ dev = [
   "types-requests==2.33.0.20261030",
   # Pinned: a new release can change what counts as unused (tests/test_dead_code.py).
   "vulture==2.16",
+  # CI runs the suite in parallel workers (tests/test_lockfile.py::test_ci_runs_the_suite_in_parallel_workers).
+  "pytest-xdist==3.8.0",
 ]
 
 [project.scripts]

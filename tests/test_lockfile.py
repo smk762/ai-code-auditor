@@ -76,3 +76,12 @@ def test_the_installer_and_the_image_pin_one_uv() -> None:
     script = re.findall(r"uv==([\d.]+)", (ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
     image = re.findall(r"uv==([\d.]+)", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
     assert script and len(set(script + image)) == 1, (script, image)
+
+
+def test_ci_runs_the_suite_in_parallel_workers() -> None:
+    """Workers split the suite between processes, so a test that leans on another's leftovers, on run order or
+    on a shared path fails here instead of hiding behind a lucky order."""
+    workflow = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
+    assert re.search(r"^\s*run: pytest\b.*\s-n auto\b", workflow, re.M), "tests.yml must run `pytest -n auto`"
+    dev = PYPROJECT["project"]["optional-dependencies"]["dev"]
+    assert any(canonicalize_name(Requirement(r).name) == "pytest-xdist" for r in dev)

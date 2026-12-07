@@ -31,4 +31,4 @@ jobs:
           scripts/install_locked.sh --editable dev
 
       - name: Run tests
-        run: pytest -q
+        run: pytest -q -n auto
