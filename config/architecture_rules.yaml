@@ -29,7 +29,7 @@ rules:
     severity: HIGH
     forbid:
       - from_roles: [library]
-        to_roles: [worker, ui, tooling]
+        to_roles: [worker, ui, tooling, gateway]
 
 # Service roles for the Argus suite + shared dependencies.
 service_roles:
@@ -277,7 +277,7 @@ domain_ownership:
     severity: HIGH
     # every repo that consumes cortex, not just the UIs (#346). Inert until the duplicate scan infers
     # this domain from a cluster's symbols (patterns/extraction_candidate_builder.py _DOMAIN_RULES).
-    forbidden_in_roles: [ui, worker, tooling]
+    forbidden_in_roles: [ui, worker, tooling, gateway]
 
   - domain: comfyui_runtime
     description: "ComfyUI process and GPU sidecar control — owned by voluptas"
