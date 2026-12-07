@@ -34,6 +34,7 @@ LOG_NAME = "autonomy_suspensions.jsonl"
 ANY = "*"
 MIN_REASON = 20
 MAX_GATES_AGE = timedelta(hours=1)  # `autonomy resume` evaluates the gates just before it asks
+GATE_STATUSES = frozenset({"pass", "fail", "insufficient", "pending"})  # trust_eval.Gate.status
 
 
 class ResumeRefused(Exception):
@@ -120,6 +121,12 @@ def _check_fresh(gates_report: dict[str, Any], sus: dict[str, Any], now: datetim
     gates = gates_report.get("gates") if isinstance(gates_report, dict) else None
     if not isinstance(gates, list) or not any(isinstance(g, dict) for g in gates):
         raise ResumeRefused("the gate report lists no gates: run a fresh gate evaluation")
+    # Every entry must be a judged gate (``trust_eval.Gate``): a ``{}`` or an entry with no verdict is a
+    # placeholder, and a report where no exit gate passed (all insufficient or pending) measured nothing.
+    if any(not isinstance(g, dict) or not g.get("id") or g.get("status") not in GATE_STATUSES for g in gates):
+        raise ResumeRefused("the gate report has an entry with no gate id or verdict: run a fresh gate evaluation")
+    if not any(g["status"] == "pass" and not g.get("informational") for g in gates):
+        raise ResumeRefused("no exit gate passed in the gate report: nothing shows the scope is safe again")
     at = _parse_at(gates_report.get("at"))
     if at is None:
         raise ResumeRefused("the gate report has no evaluation time: run a fresh gate evaluation")

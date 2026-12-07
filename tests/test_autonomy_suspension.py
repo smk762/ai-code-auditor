@@ -111,7 +111,7 @@ def test_resume_is_refused_while_the_gates_are_red(tmp_path: Path) -> None:
     still_red = _report(_gate("evidence.seeded_false_proof", "pass"), _gate("evidence.lint_only", "fail", "<=", 0.05))
     with pytest.raises(suspension.ResumeRefused, match="still failing"):
         suspension.resume(row["id"], reason=REASON, gates_report=still_red, output_dir=tmp_path)
-    unproven = _report(_gate("evidence.seeded_false_proof", "insufficient"))
+    unproven = _report(_gate("evidence.seeded_false_proof", "insufficient"), _gate("evidence.lint_only", "pass", "<=", 0.05))
     with pytest.raises(suspension.ResumeRefused, match="haven't passed"):
         suspension.resume(row["id"], reason=REASON, gates_report=unproven, output_dir=tmp_path)
     assert suspension.active(tmp_path)
@@ -131,7 +131,7 @@ def test_the_record_is_append_only(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("case", ["no_report", "empty_gates", "no_at", "unparseable_at", "stale",
-                                  "before_the_suspension"])
+                                  "before_the_suspension", "placeholder_gate", "no_verdict", "nothing_passed"])
 def test_resume_is_refused_on_a_vacuous_or_stale_gate_report(tmp_path: Path, case: str) -> None:
     # An empty or old gate report proves nothing: it must not lift a suspension.
     now = datetime.now(UTC)
@@ -144,6 +144,11 @@ def test_resume_is_refused_on_a_vacuous_or_stale_gate_report(tmp_path: Path, cas
         "unparseable_at": {"at": "now", "gates": green},
         "stale": {"at": (now - timedelta(days=2)).isoformat(), "gates": green},
         "before_the_suspension": {"at": (now - timedelta(minutes=20)).isoformat(), "gates": green},
+        # pack-ai-code-auditor-d97faa7fd8: a placeholder entry, or gates that judged nothing, proved nothing.
+        "placeholder_gate": {"at": now.isoformat(), "gates": [{}]},
+        "no_verdict": {"at": now.isoformat(), "gates": [*green, {"id": "trust.reverted"}]},
+        "nothing_passed": {"at": now.isoformat(), "gates": [_gate("trust.reverted", "insufficient"),
+                                                             _gate("scan.persistence", "pass", informational=True)]},
     }[case]
     with pytest.raises(suspension.ResumeRefused):
         suspension.resume(s["id"], reason=REASON, gates_report=gates_report, output_dir=tmp_path, now=now)
