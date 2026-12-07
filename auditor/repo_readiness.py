@@ -647,11 +647,37 @@ _REQ_RE = re.compile(r"(^|/)requirements[\w.-]*\.txt$")
 _DIRECT_REF = re.compile(r"[A-Za-z0-9][\w.-]*(\[[^\]]*\])?\s*@\s*\S")  # PEP 508: name[extras] @ url
 
 
-def _requirements_pinned(text: str) -> bool:
-    """Every requirement is ``==`` a version or ``@`` a URL (options such as ``-r`` and ``--hash`` aside)."""
+_INCLUDE = re.compile(r"^(?:-r|--requirement)(?:\s*=\s*|\s*)(\S+)")  # -r f, -rf, --requirement=f
+
+
+def _requirements_pinned(text: str, include: Callable[[str], bool] | None = None) -> bool:
+    """Every requirement is ``==`` a version or ``@`` a URL (options such as ``--hash`` aside). A ``-r`` include
+    pulls requirements in: it counts only when *include* says that file is pinned, so without one it is not."""
     reqs = [ln.split(" #")[0].strip() for ln in text.splitlines() if not ln.lstrip().startswith("#")]
-    reqs = [r.split(";", 1)[0].strip() for r in reqs if r and not r.startswith("-")]  # an environment marker aside
-    return bool(reqs) and all("==" in r or _DIRECT_REF.match(r) for r in reqs)
+    reqs = [r.split(";", 1)[0].strip() for r in reqs if r]  # an environment marker aside
+    included = [m.group(1) for r in reqs if (m := _INCLUDE.match(r))]
+    reqs = [r for r in reqs if not r.startswith("-")]
+    if not all(include is not None and include(f) for f in included):
+        return False
+    return bool(reqs or included) and all("==" in r or _DIRECT_REF.match(r) for r in reqs)
+
+
+def _requirements_file_pinned(tree: Tree, path: str, seen: set[str] | None = None) -> bool:
+    """:func:`_requirements_pinned` for *path*, its ``-r`` includes read relative to it from *tree*. An include
+    that is missing or outside the repo is not pinned; one already being read (a cycle) adds nothing."""
+    seen = set() if seen is None else seen
+    seen.add(path)
+
+    def include(ref: str) -> bool:
+        try:
+            target = normalize_rel(PurePosixPath(path).parent / ref)
+        except ValueError:
+            return False
+        if target in seen:
+            return True
+        return tree.has(target) and _requirements_file_pinned(tree, target, seen)
+
+    return _requirements_pinned(tree.text(path), include)
 
 
 def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
@@ -673,7 +699,7 @@ def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
             continue
         reqs = [f for f in files if _REQ_RE.search(f) and str(PurePosixPath(f).parent) == d]
         try:
-            pinned = bool(reqs) and all(_requirements_pinned(tree.text(r)) for r in reqs)
+            pinned = bool(reqs) and all(_requirements_file_pinned(tree, r) for r in reqs)
         except Unreadable as exc:
             unread.append(str(exc))
             continue
