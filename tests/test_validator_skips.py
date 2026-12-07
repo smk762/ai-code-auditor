@@ -75,11 +75,29 @@ def test_a_docs_or_config_patch_is_not_failed_by_a_whole_repo_lint(tmp_path, mon
     assert evidence.classify_changes(changed)["non_code"] == changed  # the evidence bar's docs/config rule takes it
 
 
-def test_a_code_patch_still_gets_the_whole_repo_lint(tmp_path, monkeypatch):
-    _write(tmp_path, {**CULL_REPO, "deploy.sh": "echo hi\n"})
+# #484: a docs patch that also changed a caption in auditor/static/pack.html (code, to classify_changes) failed
+# on 640 ruff findings in untouched .py files
+@pytest.mark.parametrize("changed", [["deploy.sh", "README.md"], ["auditor/static/pack.html", "docs/x.md"]])
+def test_a_non_python_code_patch_is_not_failed_by_a_whole_repo_lint(tmp_path, monkeypatch, changed):
+    _write(tmp_path, {**CULL_REPO, "deploy.sh": "echo hi\n", "auditor/static/pack.html": "<p>x</p>\n"})
     monkeypatch.setattr(validator, "_find_python_runner", lambda path: None)
     monkeypatch.setattr(validator, "_run_lint_only_python", lambda path, timeout: OLD_FINDINGS)
-    assert validator.validate_patch_tree(_Repo(), tmp_path, ["deploy.sh", "README.md"]) is OLD_FINDINGS
+    r = validator.validate_patch_tree(_Repo(), tmp_path, changed)
+    assert (r.passed, r.tool, r.skipped_reason) == (True, validator.NOTHING_TO_RUN, ""), r
+    # nothing ran on its code, so the evidence bar still wants a test or a waiver
+    d = evidence.decide({"kind": "diff_audit"}, tool=r.tool, changed=changed, repro=None)
+    assert d.status == "unverified", d
+    waived = evidence.decide({"kind": "diff_audit"}, tool=r.tool, changed=changed, repro=None,
+                             waiver="UI caption wording only; no behaviour to test")
+    assert (waived.status, waived.kind) == ("resolved", "waiver")
+
+
+@pytest.mark.parametrize("changed", [["stubs/rec.pyi"], ["notebooks/a.ipynb", "README.md"]])
+def test_a_patch_to_a_file_the_linter_reads_still_gets_the_whole_repo_lint(tmp_path, monkeypatch, changed):
+    _write(tmp_path, {**CULL_REPO, "stubs/rec.pyi": "x: int\n", "notebooks/a.ipynb": "{}\n"})
+    monkeypatch.setattr(validator, "_find_python_runner", lambda path: None)
+    monkeypatch.setattr(validator, "_run_lint_only_python", lambda path, timeout: OLD_FINDINGS)
+    assert validator.validate_patch_tree(_Repo(), tmp_path, changed) is OLD_FINDINGS
 
 
 # ── the endpoint ─────────────────────────────────────────────────────────────
