@@ -24,6 +24,27 @@
 
   <section class="grid" id="kpis" aria-label="Headline numbers"></section>
 
+  <section class="grid" aria-label="Budget and credit left per provider">
+    <div class="card span-12">
+      <h2>Budget and credit left, per provider</h2>
+      <p class="hint">Budget left: this budget month's cap (config/limits.yaml) minus spend. Credit left: the account's
+        prepaid balance as a person last read it, minus the spend this ledger recorded after the reading. Other use of
+        the same account isn't seen, so record a fresh reading now and then. Run-out: at the recurring 7-day burn.</p>
+      <table id="accounts"><thead><tr><th>Provider</th><th class="num">Budget left</th><th class="num">Credit left</th>
+        <th>Reading</th><th class="num">Burn/day</th><th>Runs out</th></tr></thead><tbody></tbody></table>
+      <form id="credit-form" class="filters" aria-label="Record a credit reading">
+        <label>Provider <select name="provider" required>
+          <option value="anthropic">Anthropic</option><option value="xai">xAI</option>
+          <option value="gemini">Gemini</option><option value="openai">OpenAI</option></select></label>
+        <label>Balance (USD) <input name="usd" type="number" min="0" step="0.01" required></label>
+        <label>Note <input name="note" maxlength="200" placeholder="console, after top-up"></label>
+        <button type="submit">Record reading</button>
+        <span class="hint" id="credit-msg">Needs the API token (admin). Same as <code id="credit-cli">ai-audit credit set &lt;provider&gt; &lt;usd&gt;</code>
+          or <code>POST /audit/usage/credit</code>.</span>
+      </form>
+    </div>
+  </section>
+
   <section class="grid providers" id="providers" aria-label="Providers with an API key set" hidden></section>
 
   <section class="grid">
@@ -148,6 +169,36 @@ function kpis() {
   document.getElementById("sub").textContent =
     `${int(data.range_totals.calls)} calls · ${int(data.range_totals.input_tokens)} in / ${int(data.range_totals.output_tokens)} out tokens in range · updated ${data.generated_at.slice(11, 16)}`;
 }
+
+// Per provider account: budget left, credit left from the latest reading (null = no reading: "unknown", never $0).
+function accounts() {
+  const rows = (data.accounts || []).map((a) => {
+    const b = a.budget;
+    const budget = b.cap == null ? `no cap <span class="note">(${money(b.spent)} spent)</span>` : `${money(b.left)} <span class="note">of ${money(b.cap)}</span>`;
+    const c = a.credit;
+    const credit = a.credit_left == null ? `<span class="status warn">unknown</span>` : money(a.credit_left);
+    const reading = c ? `${money(c.reading)} · ${esc(c.read_at.replace("T", " ").slice(0, 16))} UTC · ${c.age_days} d ago${c.note ? " · " + esc(c.note) : ""}` : "no reading";
+    const ro = a.run_out;
+    const out = !ro ? "—" : ro.warn ? `<span class="status critical">⚠ ~${esc(ro.date)}, before the ${esc(a.resets)} reset</span>` : `~${esc(ro.date)}`;
+    return `<tr><td>${esc(a.label)}</td><td class="num">${budget}</td><td class="num">${credit}</td><td>${reading}</td>
+      <td class="num">${money(a.burn_per_day)}</td><td>${out}</td></tr>`;
+  });
+  document.querySelector("#accounts tbody").innerHTML = rows.join("") || `<tr><td colspan="6" class="empty">No providers.</td></tr>`;
+}
+
+document.getElementById("credit-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const msg = document.getElementById("credit-msg");
+  try {
+    const a = await UI.send("POST", "usage/credit", { provider: f.get("provider"), usd: Number(f.get("usd")), note: f.get("note") || "" });
+    msg.textContent = `Recorded: ${a.label} credit ${money(a.credit_left)} left.`;
+    e.target.reset();
+    load();
+  } catch (err) {
+    msg.textContent = `Not recorded: ${err.message}`;
+  }
+});
 
 function daily() {
   const lanes = [...new Set(data.days.flatMap((d) => Object.keys(data.daily[d] || {})))]
@@ -312,7 +363,7 @@ function draw(id, type, chartData, options, plugins = []) {
 
 function render() {
   if (!data) return;
-  kpis(); providerPanels(); daily(); laneBars(); heatmap(); burn(); processes(); hours();
+  kpis(); accounts(); providerPanels(); daily(); laneBars(); heatmap(); burn(); processes(); hours();
   const lanes = data.lanes.filter((l) => l.cost > 0);
   donut("by-lane", "lane-legend", lanes, (e) => laneColor(e.lane), (e) => laneLabel(e.lane));
   donut("by-model", "model-legend", data.models.filter((m) => m.cost > 0), (e) => modelColor(e.model), (e) => e.model === "manual" ? "manual entries" : e.model.replace("claude-", ""));

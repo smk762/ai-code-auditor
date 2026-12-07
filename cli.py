@@ -61,12 +61,23 @@ def _build_parser() -> argparse.ArgumentParser:
                                                   "lease windows; exit 1 on a conflict")
     psched.add_argument("--at", required=True, metavar="HH:MM")
 
-    budget = sub.add_parser("budget", help="Show this budget month's Claude API spend by lane and model")
+    budget = sub.add_parser("budget", help="Show this budget month's API spend by lane and model, and budget and "
+                                          "credit left per provider")
     budget.add_argument("--json", action="store_true", help="Machine-readable output")
     budget.add_argument("--record", type=float, default=None, metavar="USD",
                         help="Record spend made outside the auditor (e.g. evals) against --lane")
     budget.add_argument("--lane", default="eval", help="Lane for --record (default: eval)")
     budget.add_argument("--note", default="", help="Note for --record")
+
+    credit = sub.add_parser("credit", help="Provider account credit: record a reading of the prepaid balance, or show "
+                                           "credit left (the reading minus spend recorded since)")
+    credit_sub = credit.add_subparsers(dest="credit_command", required=True)
+    cset = credit_sub.add_parser("set", help="Record a reading of a provider account's prepaid balance, taken now")
+    cset.add_argument("provider", choices=["anthropic", "xai", "gemini", "openai"])
+    cset.add_argument("usd", type=float, help="The balance the provider's console shows, in USD")
+    cset.add_argument("--note", default="", help="Where the reading came from (e.g. 'console, after top-up')")
+    cset.add_argument("--auth-token", default="", help="JWT token with admin role (needed when auth_mode is on)")
+    credit_sub.add_parser("show", help="Budget left, credit left (or unknown) and run-out per provider")
 
     eco = sub.add_parser("ecosystem-run", help="Run ecosystem audit pipeline")
     eco.add_argument("--auth-code", default="", help="Auth code when auth mode is enabled")
@@ -2187,9 +2198,12 @@ def _budget(args: argparse.Namespace) -> None:
     ledger = get_ledger()
     if args.record is not None:
         ledger.record_manual(args.lane, args.record, args.note)
+    from auditor import provider_credit
+
     summary = ledger.summary()
+    accounts = provider_credit.accounts(ledger)
     if args.json:
-        print(json.dumps(summary, indent=2))
+        print(json.dumps({**summary, "accounts": accounts}, indent=2))
         return
     from auditor import limits
 
@@ -2208,6 +2222,9 @@ def _budget(args: argparse.Namespace) -> None:
     others = {k: v for k, v in summary.get("by_profile", {}).items() if k != "default"}
     if others:
         print("By profile: " + ", ".join(f"{k} ${v:.2f}" for k, v in sorted(summary["by_profile"].items())))
+    print("Providers (credit = the latest reading, ai-audit credit set, minus spend recorded since):")
+    for a in accounts:
+        print(provider_credit.line(a))
     if summary["by_model"]:
         print("By lane/model:")
         for r in summary["by_model"]:
@@ -2215,6 +2232,20 @@ def _budget(args: argparse.Namespace) -> None:
                   f"{r['input_tokens'] or 0:>11,} in  {r['output_tokens'] or 0:>10,} out  "
                   f"{r['cache_write'] or 0:>11,} cache-w  {r['cache_read'] or 0:>12,} cache-r  "
                   f"hit {_pct(r['cache_hit_rate'])}  ${r['cost']:.2f}")
+
+
+def _credit(args: argparse.Namespace) -> None:
+    from auditor import provider_credit
+
+    if args.credit_command == "set":
+        try:
+            a = provider_credit.record(args.provider, args.usd, args.note)
+        except ValueError as exc:
+            raise SystemExit(f"credit set: {exc}") from exc
+        print(provider_credit.line(a).strip())
+        return
+    for a in provider_credit.accounts():
+        print(provider_credit.line(a))
 
 
 def _pct(rate: float | None) -> str:
@@ -2269,6 +2300,11 @@ def main() -> None:
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
         _budget(args)
+        return
+    if args.command == "credit":
+        if args.credit_command == "set":
+            _enforce_cli_role(cfg, token, "admin", "cli:credit")  # money: the API route needs admin too
+        _credit(args)
         return
     if args.command == "repo-run":
         if args.model:
