@@ -75,11 +75,33 @@ def test_a_docs_or_config_patch_is_not_failed_by_a_whole_repo_lint(tmp_path, mon
     assert evidence.classify_changes(changed)["non_code"] == changed  # the evidence bar's docs/config rule takes it
 
 
-def test_a_code_patch_still_gets_the_whole_repo_lint(tmp_path, monkeypatch):
-    _write(tmp_path, {**CULL_REPO, "deploy.sh": "echo hi\n"})
+@pytest.mark.parametrize("changed", [["deploy.sh", "README.md"], ["auditor/static/pack.html", "docs/x.md"]])
+def test_a_non_python_code_patch_is_not_failed_by_a_whole_repo_lint(tmp_path, monkeypatch, changed):
+    # #484: an HTML copy change failed on 642 old ruff findings in .py files it never touched
+    _write(tmp_path, {**CULL_REPO, **{p: "x\n" for p in changed}})
     monkeypatch.setattr(validator, "_find_python_runner", lambda path: None)
     monkeypatch.setattr(validator, "_run_lint_only_python", lambda path, timeout: OLD_FINDINGS)
-    assert validator.validate_patch_tree(_Repo(), tmp_path, ["deploy.sh", "README.md"]) is OLD_FINDINGS
+    r = validator.validate_patch_tree(_Repo(), tmp_path, changed)
+    assert (r.passed, r.tool, r.skipped_reason) == (True, validator.NOTHING_TO_RUN, ""), r
+
+
+def test_a_non_python_code_patch_with_no_test_still_needs_evidence():
+    # passing the validator is not resolving the pack: with code changed and no test run, the bar wants a repro or a
+    # waiver, so the skipped lint lets nothing through on its own
+    pack = {"id": "pack-x", "kind": "finding", "severity": "MEDIUM", "location": {"file": "auditor/static/pack.html"}}
+    d = evidence.decide(pack, changed=["auditor/static/pack.html"], tool=validator.NOTHING_TO_RUN, tests={}, repro=None)
+    assert d.status == "unverified", d
+    waived = evidence.decide(pack, changed=["auditor/static/pack.html"], tool=validator.NOTHING_TO_RUN, tests={}, repro=None,
+                             waiver="copy-only change to a display string; nothing a test could exercise")
+    assert (waived.status, waived.kind) == ("resolved", "waiver"), waived
+
+
+def test_a_python_patch_still_gets_its_lint(tmp_path, monkeypatch):
+    _write(tmp_path, {**CULL_REPO, "scripts/new.py": "import os\n"})
+    monkeypatch.setattr(validator, "_find_python_runner", lambda path: None)
+    lint = ValidationResult(False, "lint_only", 5, ["scripts/new.py:1:8: F401 `os` imported but unused"], "F401")
+    monkeypatch.setattr(validator, "_lint_files", lambda tree, files, timeout: lint)
+    assert validator.validate_patch_tree(_Repo(), tmp_path, ["scripts/new.py"]) is lint
 
 
 # ── the endpoint ─────────────────────────────────────────────────────────────

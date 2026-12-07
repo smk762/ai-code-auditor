@@ -1142,12 +1142,15 @@ def validate_patch_tree(
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
                                     raw_output="no project at the repo root and the patch changes only docs or "
                                                "config: nothing to run")
-        if whole.tool == "lint_only" and _docs_or_config_only(changed):
-            # No test runner, so validate_repo linted the whole tree: every file it read is one this docs/config
-            # patch leaves alone, and old findings there would fail it whatever it changed (#399).
+        if whole.tool == "lint_only":
+            # No test runner, so validate_repo linted the whole tree's .py files, and this patch changes no .py
+            # (nor JS) file: every file the lint read is one the patch leaves alone, and old findings there
+            # would fail it whatever it changed (#399; an HTML-only patch in #484). A docs/config patch is then
+            # judged by the evidence bar's non_code rule; one with code still needs a repro or a waiver there,
+            # because no test ran.
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
-                                    raw_output="no tests to run and the patch changes only docs or config: a lint "
-                                               "of the repo's untouched code says nothing about it")
+                                    raw_output="no tests to run and the patch changes no Python or JS file: a "
+                                               "lint of the repo's untouched code says nothing about it")
         return whole
     cache = cache_dir or Path(".validate_venvs")
     notes: list[str] = []
