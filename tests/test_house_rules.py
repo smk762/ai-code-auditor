@@ -118,3 +118,21 @@ def test_the_decide_command_lets_curl_encode_its_query(doc: str) -> None:
     # the server derives class, paths and agent from the PR and validate_patch's record (auditor/merge_trust.py)
     for sent in ("paths=", "class=", "agent=<"):
         assert f'--data-urlencode "{sent}' not in text, f"{doc}: decide ignores {sent}; don't tell agents to send it"
+
+
+# These two run on dev too (no new module imported): there, the caller's agent, class and paths alone earned auto_merge.
+def test_a_self_declared_agent_never_earns_auto_merge(client, tmp_path: Path, merge_ceiling) -> None:
+    # pack-ai-code-auditor-c37fa2ac16: the agent comes from the token that ran validate_patch, never from the caller
+    agent = "claude-code:claude-opus-5.5"
+    _state(tmp_path, autonomy.scope_key("demo", "", agent), "auto_merge")
+    body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent}).json()
+    assert body["may_merge"] is False and body["level"] != "auto_merge", body
+
+
+def test_caller_supplied_class_and_paths_never_earn_auto_merge(client, tmp_path: Path, merge_ceiling) -> None:
+    # pack-ai-code-auditor-29591d0eb7: class and paths come from the PR's diff and validate_patch's record
+    agent = "claude-code:claude-opus-5.5"
+    _state(tmp_path, autonomy.scope_key("demo", "style", agent), "auto_merge")
+    body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent, "class": "style",
+                                                         "paths": "app/x.py", "title": "Tidy"}).json()
+    assert body["may_merge"] is False and body["level"] != "auto_merge", body
