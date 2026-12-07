@@ -25,8 +25,10 @@ RUN MAMBA_ROOT_PREFIX=/opt/mamba micromamba create -y -q -p /opt/geo -f /tmp/geo
     && cp /tmp/proj-grids.sha256 /opt/geo/share/proj/argus-survey-grids.sha256 \
     && bash /tmp/wrap.sh /opt/geo /opt/geo-bin
 
-# Pinned to python:3.11-slim's digest (scripts/check_pinned_refs.py): change the digest with ARG PYTHON_VERSION.
-FROM python:${PYTHON_VERSION}-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+# The digest decides the image and Docker ignores the tag beside it, so the tag is written out, not
+# ${PYTHON_VERSION}, and tests/test_test_env_interpreter.py holds it to ARG PYTHON_VERSION: change the ARG, this
+# tag and the digest together (scripts/check_pinned_refs.py wants the digest).
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 ARG PYTHON_VERSION
 ENV AI_AUDIT_VALIDATOR_PYTHON=${PYTHON_VERSION}
 

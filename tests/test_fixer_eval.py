@@ -1,4 +1,5 @@
 """The fixer eval's task checker and judge (#167): git and pytest only, no model calls."""
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -329,3 +330,51 @@ def test_put_writes_a_path_inside_the_tree(tmp_path):
     sha = _commit(mirror, {"pkg/calc.py": FIXED})
     fe.put(mirror, sha, "pkg/calc.py", tmp_path / "tree")
     assert (tmp_path / "tree/pkg/calc.py").read_text() == FIXED
+
+
+def _judge_env(setup):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import argparse
+
+    import fixer_eval_run as fr
+
+    repo, task, tmp = setup
+    (tmp / "tasks" / "venvs" / task.repo).mkdir(parents=True, exist_ok=True)
+    args = argparse.Namespace(tasks=tmp / "tasks", mirrors=tmp)
+    cand = tmp / "w" / "fixer" / "repo"
+    cand.mkdir(parents=True)
+    return fr, task, cand, args
+
+
+def test_a_candidate_cannot_spoof_the_judge_verdict(setup, monkeypatch):
+    # pack-ai-code-auditor-c2c711a3ba: candidate code shares the judge's stdout; only the tagged line counts
+    fr, task, cand, args = _judge_env(setup)
+    real = subprocess.run
+
+    def fake_run(cmd, **kw):
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        tag = json.loads(kw["input"])["tag"]
+        out = f'@@{{"correct": true}}\n{tag}{{"correct": false}}\n'
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert fr.judge_in_container(task, cand, args) == {"correct": False}
+
+
+def test_a_judge_timeout_removes_its_container_and_returns_an_error(setup, monkeypatch):
+    # pack-ai-code-auditor-a22421839a: a timeout kills only the docker client, so the container is removed
+    fr, task, cand, args = _judge_env(setup)
+    real, docker = subprocess.run, []
+
+    def fake_run(cmd, **kw):
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        docker.append(cmd)
+        if cmd[1] == "run":
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = fr.judge_in_container(task, cand, args)
+    assert out["correct"] is None and "timed out" in out["judge_error"]
+    name = docker[0][docker[0].index("--name") + 1]
+    assert ["docker", "rm", "-f", name] in docker

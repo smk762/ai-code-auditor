@@ -62,10 +62,10 @@ def _body(repo: str, api_base: str) -> str:
     base = api_base.rstrip("/")
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
 
-The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (set for Claude Code in
-the `env` block of `~/.claude/settings.json`, beside the token) or else the Argus suite file
-`~/.config/argus/suite.env` (`python -m argus_cortex.settings` says which file is in use and what it
-sets, never a value). It is not kept in this repo's `.env`. In neither place? Ask the user; don't guess.
+The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it,
+beside the token) or else the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings`
+says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`. In
+neither place? Ask the user; don't guess, and don't open settings or env files to find it.
 
 1. **Bundle (one call):** `GET {base}/audit/packs/bundle?repo={repo}`
    (world model + ranked specialist packs + token-capped `briefs_markdown`;
@@ -73,8 +73,8 @@ sets, never a value). It is not kept in this repo's `.env`. In neither place? As
    CLI equivalent: `ai-audit packs --bundle --repo {repo}`.
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
-   (send `X-API-Token: $AI_AUDIT_API_TOKEN`; the token is in your environment, set for Claude Code
-   in `~/.claude/settings.json`. If it is empty or you get a 401, ask the user; don't search env files.
+   (send `X-API-Token: $AI_AUDIT_API_TOKEN`; the token is in your environment. If it is empty or you
+   get a 401, ask the user; don't open settings or env files to find it.
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),

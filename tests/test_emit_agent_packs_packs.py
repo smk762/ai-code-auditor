@@ -169,3 +169,15 @@ def test_a_failed_repo_scan_keeps_that_repos_call_graph_and_role_packs(env, monk
     mod.main()
     assert yaml.safe_load((packs / "pack-r1.yaml").read_text())["status"] == "claimed"  # unscanned: kept
     assert not (packs / "pack-r2.yaml").exists()  # scanned, no longer reported: goes as before
+
+
+def test_a_no_world_run_keeps_the_world_model_packs(env, monkeypatch) -> None:
+    mod, packs, _ = env
+    monkeypatch.setattr(mod, "ArchitectureEngine", lambda **kw: SimpleNamespace(evaluate=lambda: []))
+    monkeypatch.setattr(mod, "list_packs", lambda out, kind=None, **kw:
+                        [{"id": "pack-w", "kind": "world_model"}] if kind == "world_model" else [])
+    monkeypatch.setattr(mod, "emit_world_model_packs", lambda **kw: pytest.fail("--no-world regenerated"))
+    monkeypatch.setattr(sys, "argv", ["emit_agent_packs.py", "--quick", "--no-rag", "--no-world"])
+    mod.main()
+    assert (packs / "pack-w.yaml").exists()  # not regenerated, so not judged stale
+    assert not (packs / "pack-stale.yaml").exists()

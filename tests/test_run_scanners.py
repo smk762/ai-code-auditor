@@ -46,3 +46,61 @@ def test_a_relative_out_dir_keeps_semgreps_results(tmp_path: Path) -> None:
         sarif = (out / f"{tool}.sarif").read_text()
         assert '"results"' in sarif, (tool, sarif)  # the scanner's own output, not the empty stub
     assert not (repo / "security-out").exists()
+
+
+# A fake whose exit code is set per tool by FAKE_RC_<tool>, writing no output; it logs its arguments.
+SILENT = """#!/usr/bin/env bash
+[ "$1" = "--version" ] || [ "$1" = "version" ] && { echo "fake 0"; exit 0; }
+echo "$(basename "$0") $*" >> "$FAKE_LOG"
+exit "${FAKE_RC_%s:-0}"
+"""
+
+
+def _run(tmp_path: Path, rcs: dict[str, int], *, git: bool = False, stale: bool = False):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("semgrep", "gitleaks", "osv-scanner"):
+        exe = bin_dir / tool
+        exe.write_text(SILENT % tool.replace("-", "_"))
+        exe.chmod(0o755)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    if git:
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    out = tmp_path / "out"
+    out.mkdir()
+    if stale:
+        for tool in ("semgrep", "gitleaks", "osv"):
+            (out / f"{tool}.sarif").write_text('{"runs":[{"results":[{"ruleId":"old"}]}]}')
+    env = {k: v for k, v in os.environ.items() if k != "GITHUB_SHA"}
+    env.update(PATH=f"{bin_dir}:{env.get('PATH', '')}", SECURITY_OUT=str(out), FAKE_LOG=str(tmp_path / "log"))
+    env.update({f"FAKE_RC_{t.replace('-', '_')}": str(rc) for t, rc in rcs.items()})
+    r = subprocess.run(["bash", str(SCRIPT), str(repo)], env=env, check=False, capture_output=True, timeout=60)
+    return r, out, (tmp_path / "log").read_text()
+
+
+def test_a_scanner_that_fails_without_output_leaves_no_clean_sarif(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-3043bfed1d, -17780f1157, -dd10d1c07f: a crash is neither a clean nor a stale result
+    r, out, _ = _run(tmp_path, {"semgrep": 2, "gitleaks": 0, "osv-scanner": 128}, stale=True)
+    assert r.returncode == 1
+    assert not (out / "semgrep.sarif").exists()
+    assert "semgrep=2" in (out / "exit-codes.txt").read_text()
+    for tool in ("gitleaks", "osv"):  # ran clean (osv 128: nothing to scan): the empty SARIF, not the stale one
+        assert (out / f"{tool}.sarif").read_text().strip() == '{"version":"2.1.0","runs":[]}'
+
+
+def test_clean_scanners_exit_zero(tmp_path: Path) -> None:
+    r, out, _ = _run(tmp_path, {"semgrep": 0, "gitleaks": 0, "osv-scanner": 0})
+    assert r.returncode == 0, r.stderr
+    assert all((out / f"{t}.sarif").exists() for t in ("semgrep", "gitleaks", "osv"))
+
+
+def test_gitleaks_scans_files_when_root_is_not_a_git_repo(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-7dd9677189: git mode on a plain directory fails and read as clean
+    _, _, log = _run(tmp_path, {})
+    assert any(line.startswith("gitleaks dir ") for line in log.splitlines()), log
+
+
+def test_gitleaks_reads_history_in_a_git_repo(tmp_path: Path) -> None:
+    _, _, log = _run(tmp_path, {}, git=True)
+    assert any(line.startswith("gitleaks git ") for line in log.splitlines()), log

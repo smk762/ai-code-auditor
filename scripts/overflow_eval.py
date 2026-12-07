@@ -251,51 +251,78 @@ def step_judge(args: argparse.Namespace) -> int:
     ledger = get_ledger()
     lock = threading.Lock()
 
-    def charged(arm: me.Arm, r: dict) -> dict:
-        if "input_tokens" in r:
-            ledger.check(LANE)
-            ledger.record(LANE, arm.model, r["input_tokens"], r["output_tokens"], note=f"overflow-eval:{out.name}")
-        return r
+    # me.call checks the eval lane and records each call's spend itself: a second record here counted every
+    # call twice, and a check after the call raised with the money spent and the result thrown away
+    me.RUN_NOTE = f"overflow-eval:{out.name}"
 
     def baseline(uid: str) -> None:
         if (BASELINE.name, uid) in results:
             return
+        try:
+            _baseline(uid)
+        except Exception as exc:  # noqa: BLE001 - left out of raw.jsonl, so the next run retries this unit only
+            print(f"baseline {uid}: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+    def _baseline(uid: str) -> None:
         ledger.check(LANE)
-        r = charged(BASELINE, me.call(client, BASELINE, prompts[uid]["prompt"], max_tokens=8192))
+        r = me.call(client, BASELINE, prompts[uid]["prompt"], max_tokens=8192)
         parsed = _parse_findings_json(r.get("text", ""), _unit(prompts[uid]["unit"])) if "text" in r else None
         r.pop("text", None)
         with lock:
             results[(BASELINE.name, uid)] = {**r, "parse_ok": parsed is not None,
                                              "findings": [asdict(f) for f in (parsed or [])]}
 
-    with ThreadPoolExecutor(6) as pool:
-        list(pool.map(baseline, list(prompts)))
-    write_raw(out, results)
+    try:
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(baseline, list(prompts)))
+    finally:  # every baseline already paid for is kept
+        write_raw(out, results)
     arms = sorted({a for a, _ in results}, key=lambda a: (a != BASELINE.name, a))
 
     judgements: dict[str, dict] = {}
     labels: dict[str, dict[str, str]] = {}
+    # judgements an earlier run paid for, reused when the findings shown to the judge are unchanged
+    done: dict[str, dict] = {}
+    if (out / "judgements.jsonl").exists():
+        for line in (out / "judgements.jsonl").read_text().splitlines():
+            if line.strip() and (d := json.loads(line)).get("judgement"):
+                done[d.pop("unit")] = d
 
     def judge(uid: str) -> None:
         pooled = [{**f, "arm": a} for a in arms for f in results.get((a, uid), {}).get("findings", [])]
         random.Random(uid).shuffle(pooled)
         labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+        unit_labels = {f["id"]: f["arm"] for f in labelled}
+        if uid in done and done[uid].get("labels") == unit_labels:
+            prior = {k: v for k, v in done[uid].items() if k != "labels"}
+            with lock:
+                labels[uid], judgements[uid] = unit_labels, prior
+            return
+        try:
+            r = _judge(uid, labelled)
+        except Exception as exc:  # noqa: BLE001 - one failed call must not discard the judgements already paid for
+            r = {"judgement": None, "error": f"{type(exc).__name__}: {exc}"}
+        with lock:
+            labels[uid] = unit_labels
+            judgements[uid] = r
+
+    def _judge(uid: str, labelled: list[dict]) -> dict:
         ledger.check(LANE)
-        r = charged(me.JUDGE, me.call(client, me.JUDGE, me.judge_prompt(prompts[uid]["prompt"], labelled),
-                                      max_tokens=16000, schema=me.JUDGE_SCHEMA))
+        r = me.call(client, me.JUDGE, me.judge_prompt(prompts[uid]["prompt"], labelled), max_tokens=16000,
+                    schema=me.JUDGE_SCHEMA)
         try:
             r["judgement"] = json.loads(r.pop("text", ""))
         except json.JSONDecodeError:
             r["judgement"] = None
-        with lock:
-            labels[uid] = {f["id"]: f["arm"] for f in labelled}
-            judgements[uid] = r
+        return r
 
-    with ThreadPoolExecutor(6) as pool:
-        list(pool.map(judge, list(prompts)))
-    with (out / "judgements.jsonl").open("w") as fh:
-        for uid, r in judgements.items():
-            fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **r}) + "\n")
+    try:
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(judge, list(prompts)))
+    finally:
+        with (out / "judgements.jsonl").open("w") as fh:
+            for uid, r in judgements.items():
+                fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **r}) + "\n")
 
     verdicts: dict[str, Counter] = {a: Counter() for a in arms}
     found: dict[str, set] = defaultdict(set)

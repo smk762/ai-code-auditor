@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -122,6 +123,10 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
             include_repos=True,
         )
         print(f"  world_model packs: {len(world)}")
+    else:
+        # skipping regeneration is no evidence the world model changed: keep the packs already there
+        world = [SimpleNamespace(work_item_id=str(e.get("id")))
+                 for e in list_packs(out, kind="world_model", limit=1_000_000)]
 
     print("=== 2. Specialist packs (architecture) ===")
     rules = load_architecture_rules()

@@ -550,3 +550,23 @@ def test_a_rule_sentence_that_opens_a_line_gets_that_line_not_the_one_above() ->
     rules = pr._prose_rules("CLAUDE.md", "S", [(10, "Intro text here."), (11, "Never push to main."),
                                               (12, "Also, a note. Always run tests.")])
     assert [(r.line, r.text) for r in rules] == [(11, "Never push to main."), (12, "Always run tests.")]
+
+
+def test_an_api_error_on_one_repo_is_recorded_and_the_pass_still_returns(tmp_path: Path, no_network) -> None:
+    import anthropic
+    import httpx
+
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": "- Never hand-edit a version.\n", **TESTS})
+
+    class _Down(_Client):
+        def _create(self, **kw: Any) -> Any:
+            self.calls.append(kw)
+            raise anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.invalid/v1/messages"))
+
+    down = _Down("{}")
+    rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=down, ledger=_Ledger())
+    assert len(down.calls) == 1 and "APIConnectionError" in rep["model_pass"]["errors"][0]
+    assert rep["repos"]["demo"]["counts"][pr.NO_CHECK] == 1
+    good = _Client(json.dumps({"answers": []}))
+    again = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=good, ledger=_Ledger())
+    assert len(good.calls) == 1 and again["model_pass"]["cached"] == 0  # the failure was never cached

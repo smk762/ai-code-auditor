@@ -133,6 +133,15 @@ def test_linked_node_modules_are_readable_not_writable(tmp_path):
     assert str(cache.resolve()) in ro and str(cache.resolve()) not in rw
 
 
+@pytest.mark.parametrize("target", [lambda: Path.home(), lambda: Path.home() / ".ssh",
+                                    lambda: Path(netns._SELF).parents[1], lambda: Path("/")])
+def test_a_committed_node_modules_link_to_home_checkout_or_root_is_not_readable(tmp_path, target):
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree/node_modules").symlink_to(target())
+    ro, _ = netns.fs_paths(tmp_path / "tree", [sys.executable])
+    assert str(target().resolve()) not in ro
+
+
 def test_a_project_allowed_the_network_still_runs_confined(tmp_path, monkeypatch):
     monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
     monkeypatch.setattr(netns, "probe_fs", lambda: "")

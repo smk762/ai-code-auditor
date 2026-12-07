@@ -158,10 +158,18 @@ def test_this_repos_own_agents_md_is_never_touched(tmp_path):
 def test_the_block_reads_the_api_base_from_the_environment_or_suite_file_never_the_repos_env():
     """#277: the block sent agents to each repo's .env, so ~19 repos kept a variable no service reads."""
     text = pa.render_agents_section("argus-x", pa.DEFAULT_API_BASE)
-    assert "~/.claude/settings.json" in text and "~/.config/argus/suite.env" in text
+    assert "~/.config/argus/suite.env" in text
     assert "python -m argus_cortex.settings" in text
     assert "local `.env`" not in text and "read it there" not in text
     assert "It is not kept in this repo's `.env`" in text
+
+
+def test_the_block_never_points_agents_at_a_credentials_file():
+    """The token and base URL come from the environment; naming the file that holds them makes it a target for a
+    prompt-injected read (pack-argus-safelight-c8944c09ee)."""
+    text = pa.render_agents_section("argus-x", pa.DEFAULT_API_BASE)
+    assert "settings.json" not in text
+    assert text.count("don't open settings or env files to find it") == 2
 
 
 def _home(tmp_path, settings_env=None):

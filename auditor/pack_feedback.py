@@ -12,11 +12,13 @@ pack's own file, so reading one pack's feedback costs the same however many pack
 from __future__ import annotations
 
 import json
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, get_args
 
+from auditor import untrusted
 from auditor.agent_pack import pack_file_path
 
 Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
@@ -38,6 +40,8 @@ MAX_AGENT = 100
 BRIEF_LIMIT = 5
 
 _LOCK = threading.Lock()
+# What an agent id may show outside a block: `<tool>:<model>` characters, never a sentence to read as advice.
+_AGENT_UNSAFE = re.compile(r"[^\w.:@/+-]")
 
 
 def _path(output_dir: str | Path, pack_id: str) -> Path:
@@ -86,16 +90,23 @@ def for_pack(output_dir: str | Path, pack_id: str) -> list[dict[str, Any]]:
 
 
 def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> str:
-    """Markdown appended to a pack's brief: the latest *limit* entries, newest first."""
+    """Markdown appended to a pack's brief: the latest *limit* entries, newest first.
+
+    A message is free text an agent wrote, often quoting the scanned repo, so each goes in an untrusted-data block
+    like the brief's other quoted fields (#272). Only the category, a sanitised agent id and the date sit outside.
+    """
     if not entries:
         return ""
     lines = ["", "## Agent feedback", "",
              f"{len(entries)} report(s) from agents that worked on this pack (newest first). "
              "Feedback doesn't change the pack's status; read it before you start.", ""]
     for e in reversed(entries[-limit:]):
-        who = f" ({e['agent']})" if e.get("agent") else ""
+        agent = _AGENT_UNSAFE.sub("", str(e.get("agent") or ""))[:MAX_AGENT]
+        who = f" ({agent})" if agent else ""
+        category = e.get("category") if e.get("category") in CATEGORIES else "other"
+        at = re.sub(r"[^0-9-]", "", str(e.get("at", ""))[:10])
         text = " ".join(str(e.get("message", "")).split())
-        lines.append(f"- **{e.get('category', 'other')}**{who}, {str(e.get('at', ''))[:10]}: {text}")
+        lines += [f"- **{category}**{who}, {at}:", "", untrusted.block(text), ""]
     return "\n".join(lines) + "\n"
 
 

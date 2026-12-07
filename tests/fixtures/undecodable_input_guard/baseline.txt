@@ -46,7 +46,6 @@ conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True,
 conductor/rotation.py: res = subprocess.run(
 conductor/weekly_hunt.py: data = json.loads((output_dir / "INDEX.json").read_text(encoding="utf-8"))
 conductor/weekly_hunt.py: res = subprocess.run(
-scripts/fixer_eval_run.py: r = subprocess.run(["docker", "run", "-i", *CHECK, "-v", f"{SRC}:/src:ro", "-v", f"{cand}:/cand:ro", "-v",
 scripts/mount_ecosystem_sshfs.py: r = subprocess.run(
 scripts/mount_ecosystem_sshfs.py: r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=err, text=True, timeout=120)
 scripts/mount_ecosystem_sshfs.py: r2 = subprocess.run(
