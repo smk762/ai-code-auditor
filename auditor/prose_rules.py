@@ -494,7 +494,7 @@ def resolve(text: str, idx: Index, *, code_counts: bool) -> tuple[list[dict[str,
 
 def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: list[str],
                  code_counts: bool) -> None:
-    tok = re.sub(r"(?<=\.[a-z]{2})(?::\d[\d,-]*)$|(?<=\.[a-z]{3})(?::\d[\d,-]*)$", "", tok)  # path:43,79-84
+    tok = re.sub(r"(\.[a-z]{2,4}):\d[\d,-]*$", r"\1", tok)  # path:43,79-84, ci.yaml:12 included
     if "::" in tok:
         file_part, *names = tok.split("::")
         if not re.fullmatch(r"[\w./-]*", file_part) or not all(re.fullmatch(r"[A-Za-z_*][\w*]*(?:\[.*\])?", n)
@@ -521,7 +521,7 @@ def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: 
             add("test", files[0], files[0])
             return
         if "/" not in tok and (paths := idx.test_names.get(tok.removesuffix(".py"))):
-            add("test", f"{paths[0]}::{tok}", paths[0])
+            add("test", f"{paths[0]}::{tok.removesuffix('.py')}", paths[0])
             return
         missing.append(tok)
         return
@@ -544,7 +544,9 @@ def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: 
             elif PurePosixPath(p).name in _LINT_CONFIGS:
                 add("lint", p, p)
             elif p in idx.scripts or p.startswith(("scripts/", "bin/", "tools/", "ci/")):
-                ran = any(PurePosixPath(p).name in c for c in idx.ci_commands)
+                # the script as a whole word of the command: lint.sh is not run by run_lint.sh
+                word = re.compile(rf"(?:^|[\s/'\"]){re.escape(PurePosixPath(p).name)}(?=$|[\s;&|)'\"])")
+                ran = any(word.search(c) for c in idx.ci_commands)
                 add("script", p, p + (" (run in CI)" if ran else ""))
             elif code_counts:
                 add("code", p, p)

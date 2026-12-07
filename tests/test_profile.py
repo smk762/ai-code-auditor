@@ -668,3 +668,27 @@ def test_every_overnight_timer_and_gpu_window_is_read(tmp_path: Path) -> None:
                                                                                  "ai-audit-merge-poll",
                                                                                  "ai-audit-watchdog"}
     assert timers <= {b.name for b in profile.busy_windows()}  # hourly merge-poll and watchdog are minutes long
+
+
+@pytest.mark.parametrize("budget", [".nan", ".inf", "-.inf"])
+def test_a_non_finite_budget_is_refused(tmp_path: Path, budget: str) -> None:
+    # pack-ai-code-auditor-5f1bd2ff87: .nan and .inf are YAML floats and neither is < 0, so they passed, and no
+    # spend is ever >= either: the profile ran with no spend cap at all.
+    d = make_profile(tmp_path)
+    (d / "profile.yaml").write_text(f"budget_usd: {budget}\n", encoding="utf-8")
+    with pytest.raises(ProfileError, match="budget_usd"):
+        profile.load(d)
+
+
+def test_a_gpu_window_in_minutes_is_read(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-42fcdef14a: float("90m".rstrip("h")) raised, losing every busy window, not just this one.
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/gpu_lease.yaml").write_text(yaml.safe_dump({"windows": [
+        {"name": "a", "start": "14:00", "duration": "90m"}, {"name": "b", "start": "01:00", "duration": "1h30m"},
+        {"name": "c", "start": "03:00", "duration": "1.5h"}, {"name": "d", "start": "05:00", "duration": "2h"}]}))
+    assert [(b.name, b.end - b.start) for b in profile.busy_windows(tmp_path)] == [
+        ("GPU lease window a", 90), ("GPU lease window b", 90), ("GPU lease window c", 90), ("GPU lease window d", 120)]
+    (tmp_path / "config/gpu_lease.yaml").write_text(yaml.safe_dump({"windows": [
+        {"name": "x", "start": "14:00", "duration": "soon"}]}))
+    with pytest.raises(ProfileError, match="duration"):
+        profile.busy_windows(tmp_path)

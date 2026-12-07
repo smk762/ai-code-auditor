@@ -142,7 +142,9 @@ def targets(root: Path, test: Path) -> list[tuple[Path, str]]:
             continue
         rel = node.module.replace(".", "/")
         mod = next((p for p in (root / "src" / f"{rel}.py", root / f"{rel}.py") if p.is_file()), None)
-        if mod is None:
+        if mod is None or not mod.resolve().is_relative_to(root.resolve()):
+            # a symlink out of the tree: the mutant would be written through it, onto the clean tree or anything
+            # else on disk the repo chose to point at
             continue
         try:
             defined = {n.name for n in ast.parse(mod.read_text(encoding="utf-8")).body
