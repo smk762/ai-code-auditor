@@ -2170,8 +2170,10 @@ def _run_diff_audit(
         diff_text = get_diff_from_branch(repo_path, compare_branch)
     elif diff_file:
         diff_text = Path(diff_file).read_text(encoding="utf-8")
-    else:
+    elif use_stdin:
         diff_text = sys.stdin.read()
+    else:
+        raise SystemExit("Provide one of --diff, --stdin or --compare-branch.")
 
     if not diff_text.strip():
         print("No diff content — nothing to audit.")

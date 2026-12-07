@@ -20,13 +20,9 @@ Environment variables:
 from __future__ import annotations
 
 import argparse
-import hashlib
-import hmac
-import json
 import os
 import re
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -34,7 +30,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auditor.env_loader import load_env_file
 load_env_file()
 
-import requests
 
 from auditor.ecosystem_briefing import _ENDPOINT_SKIP_DIRS, build_ecosystem_overview, build_repo_briefing, _get_repo_roles
 from auditor.config import load_ecosystem_config

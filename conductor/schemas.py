@@ -15,7 +15,6 @@ SOURCE = "ai-code-auditor"
 
 EndedReason = Literal["completed", "time_budget", "escalation"]
 DraftPrAction = Literal["review", "merge_ready", "blocked"]
-ReviewIntensity = Literal["off", "standard", "high", "max"]
 StatusSeverity = Literal["info", "notice", "warning", "critical"]
 
 _SEV_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}

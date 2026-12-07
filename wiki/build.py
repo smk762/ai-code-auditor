@@ -85,13 +85,6 @@ def _stage(report: BuildReport, name: str, st: StageStats) -> None:
     report.cost_usd += st.cost_usd
 
 
-def load_index(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
-    try:
-        return json.loads((wiki_dir(output_dir) / repo / "INDEX.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 def _write_top_index(output_dir: str | Path) -> None:
     root = wiki_dir(output_dir)
     repos = {}

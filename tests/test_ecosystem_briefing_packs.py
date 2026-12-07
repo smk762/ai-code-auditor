@@ -1,7 +1,6 @@
 """Regression tests for auditor/ecosystem_briefing.py budget, discovery and parsing."""
 from __future__ import annotations
 
-from pathlib import Path
 
 from auditor import ecosystem_briefing as eb
 

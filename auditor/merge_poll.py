@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import time
 import urllib.error
@@ -73,14 +72,6 @@ def parse_github_slug(url: str) -> str | None:
     if not all(_SLUG_PART.match(x) and x not in (".", "..") for x in (owner, repo)):
         return None
     return f"{owner}/{repo}"
-
-
-@dataclass
-class RepoTip:
-    name: str
-    slug: str
-    sha: str = ""
-    error: str = ""
 
 
 @dataclass
