@@ -12,8 +12,14 @@ from wiki.batch import Runner
 
 
 def _refused() -> type[Exception]:
-    # looked up at run time, so on a tree without it the test fails rather than the file not collecting
-    return getattr(batch, "StateUnreadable", LookupError)
+    # looked up at run time, so on a tree without it the test fails (AttributeError) rather than the file not
+    # collecting; no broad fallback class, which an unrelated KeyError/IndexError could satisfy
+    return batch.StateUnreadable
+
+
+def test_refused_is_the_state_error_only() -> None:
+    assert _refused() is batch.StateUnreadable
+    assert not issubclass(KeyError, _refused()) and not issubclass(IndexError, _refused())
 
 
 STATE = {"batches": {"msgbatch_1": {"notes": {"n-1": "wiki", "n-2": "wiki"}}}}

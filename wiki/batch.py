@@ -20,6 +20,7 @@ import logging
 import os
 import tempfile
 import time
+import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -33,6 +34,11 @@ logger = logging.getLogger(__name__)
 LANE = "wiki"
 CHARS_PER_TOKEN = 3.5
 MAX_REQUESTS_PER_BATCH = 2000
+# A batch is recorded in _batches.json under an intent key before it is submitted, then re-keyed by its id.
+# An intent key left behind (a crash, or a failure whose outcome is unknown) is reconciled against the API's
+# batch list once it is older than INTENT_GRACE_S, so a runner still between the two writes is never raced.
+INTENT_PREFIX = "intent-"
+INTENT_GRACE_S = 15 * 60
 
 
 def request_id(prefix: str, params: dict[str, Any]) -> str:
@@ -348,6 +354,10 @@ class Runner:
         """Harvest batches submitted by an earlier, interrupted run. Returns how many."""
         done = 0
         for batch_id, info in list(self._load_state()["batches"].items()):
+            if batch_id.startswith(INTENT_PREFIX):
+                batch_id = self._reconcile_intent(batch_id, info)
+                if batch_id is None:
+                    continue
             try:
                 harvested = self._harvest(batch_id, info.get("notes", {}), StageStats())
             except Exception as exc:  # noqa: BLE001 — only a batch that is gone for good is dropped
@@ -361,6 +371,40 @@ class Runner:
             if harvested:
                 done += 1
         return done
+
+    def _reconcile_intent(self, key: str, info: dict[str, Any]) -> str | None:
+        """Find the batch an intent entry was submitted as. Returns its id once it is re-keyed by it; None while
+        that can't be told yet (the entry stays in flight) or when no batch holds it (the entry is dropped and
+        its requests can be sent again)."""
+        submitted_at = float(info.get("submitted_at") or 0)
+        if time.time() - submitted_at < INTENT_GRACE_S:
+            return None  # its runner may still be between submitting and recording the id
+        notes = info.get("notes") or {}
+        recorded = set(self._load_state()["batches"])
+        for b in self.client.messages.batches.list(limit=100):  # newest first
+            created = getattr(b, "created_at", None)
+            created = created.timestamp() if hasattr(created, "timestamp") else float(created or 0)
+            if created < submitted_at - 60:
+                break
+            counts = b.request_counts
+            total = sum(int(getattr(counts, k, 0) or 0)
+                        for k in ("processing", "succeeded", "errored", "canceled", "expired"))
+            if b.id in recorded or total != len(notes):
+                continue
+            if b.processing_status != "ended":
+                return None  # its results (and so its custom_ids) can't be read until it ends
+            if {e.custom_id for e in self.client.messages.batches.results(b.id)} == set(notes):
+                def rekey(batches, bid=b.id):
+                    batches.pop(key, None)
+                    batches[bid] = dict(info)
+
+                self._update_state(rekey)
+                logger.warning("batch %s was submitted but never recorded; harvesting it", b.id)
+                return b.id
+        logger.warning("no batch holds %s from %s; dropping it", key, self.state_path.name)
+        self._update_state(lambda batches: batches.pop(key, None))
+        self._release(list(notes))
+        return None
 
     # ── the one entry point ──────────────────────────────────────────────────
     def run(self, stage: str, requests: list[Request]) -> tuple[dict[str, Result], StageStats]:
@@ -413,19 +457,33 @@ class Runner:
         notes = {r.custom_id: r.note for r in todo}
         for i in range(0, len(todo), MAX_REQUESTS_PER_BATCH):
             chunk = todo[i:i + MAX_REQUESTS_PER_BATCH]
+            # Intent first: a crash after submitting leaves these requests in flight (reconciled by a later
+            # harvest_pending) rather than unrecorded, released, and paid for again by the next run.
+            key = f"{INTENT_PREFIX}{uuid.uuid4().hex}"
+            entry = {"stage": stage, "submitted_at": time.time(), "notes": {r.custom_id: r.note for r in chunk}}
+            self._update_state(lambda batches, key=key, entry=entry: batches.__setitem__(key, entry))
             try:
                 batch = self.client.messages.batches.create(
                     requests=[{"custom_id": r.custom_id, "params": r.params} for r in chunk])
             except Exception as exc:
+                if 400 <= (getattr(exc, "status_code", None) or 0) < 500:  # refused: nothing was submitted
+                    try:
+                        self._update_state(lambda batches, key=key: batches.pop(key, None))
+                    except Exception:  # noqa: BLE001 — the API error is the one to raise; the intent is dropped later
+                        logger.exception("could not drop intent %s from %s", key, self.state_path.name)
                 if _usage_limited(exc):  # chunks already submitted are in _batches.json: a rerun harvests them
                     raise _usage_limit_stop(stage, exc) from exc
-                raise
-            entry = {"stage": stage, "submitted_at": time.time(), "notes": {r.custom_id: r.note for r in chunk}}
+                raise  # otherwise it may have been submitted: the intent stays, for harvest_pending to settle
+
+            def rekey(batches, bid=batch.id, key=key, entry=entry):
+                batches.pop(key, None)
+                batches[bid] = entry
+
             try:
-                self._update_state(lambda batches, bid=batch.id, entry=entry: batches.__setitem__(bid, entry))
+                self._update_state(rekey)
             except BaseException:
-                # Submitted but not in _batches.json: no rerun would harvest it, and every one would submit
-                # (and pay for) these requests again. Cancel it so it stops billing, and keep the chunk's
+                # Submitted but its id is not in _batches.json: only the intent entry holds it, until a later
+                # harvest_pending reconciles it. Cancel it so it stops billing, and keep the chunk's
                 # reservations held (they lapse on their own) for what it ran before the cancel.
                 self._unrecorded.update(r.custom_id for r in chunk)
                 logger.error("batch %s was submitted but could not be recorded in %s; cancelling it",
