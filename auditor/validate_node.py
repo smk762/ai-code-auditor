@@ -443,18 +443,20 @@ def _run_on_base(args: list[str], root: Path, tree: Path, base_tree: Callable[[]
     return base_root, _run(["npm", *args], base_root, timeout_s)
 
 
-def _gap_from_patch(script: str, args: list[str], root: Path, tree: Path, base_tree: Callable[[], Path | None],
-                    cache_dir: Path, timeout_s: int) -> bool:
+def _gap_from_patch(script: str, args: list[str], root: Path, tree: Path,
+                    base_tree: Callable[[], Path | None] | None, cache_dir: Path, timeout_s: int) -> bool | None:
     """Whether a check that couldn't start on the patched tree ran on the base tree: then the patch made it
-    unrunnable (dropped the tool from the lockfile, renamed the script's command), and that is a failure."""
-    ran = _run_on_base(args, root, tree, base_tree, cache_dir, timeout_s)
+    unrunnable (dropped the tool from the lockfile, renamed the script's command), and that is a failure.
+    False when the base can't start it either; None when there is no base run to tell (no base tree, no
+    such project there, its install failed, or the check didn't run there)."""
+    ran = None if base_tree is None else _run_on_base(args, root, tree, base_tree, cache_dir, timeout_s)
     if ran is None:
-        return False
+        return None
     base_root, base_res = ran
-    if base_res.skipped_reason and base_res.skipped_reason != netns.NEEDS_NETWORK:  # the base never ran either
-        return False
+    if base_res.skipped_reason and base_res.skipped_reason != netns.NEEDS_NETWORK:  # the base never ran
+        return None
     if validate_cache.ENV_GONE in base_res.errors:
-        return False
+        return None
     return base_res.passed or not _env_gap_is_the_cause(base_root, script, base_res.raw_output)
 
 
@@ -571,12 +573,17 @@ def validate_node_projects(
             if not res.passed and _env_gap_is_the_cause(root, script, res.raw_output):
                 line = next((ln for ln in res.raw_output.splitlines() if _ENV_GAP_RE.search(ln)), "")
                 # Skipped only when the base can't run it either: a check the base runs and the patch
-                # can't start (its tool dropped, its command renamed) is the patch's failure.
-                if base_tree is not None and _gap_from_patch(script, args, root, tree, base_tree, cache_dir,
-                                                             timeout_s):
+                # can't start (its tool dropped, its command renamed) is the patch's failure, and one with
+                # no base run to compare is unvalidated, never discounted.
+                gap = _gap_from_patch(script, args, root, tree, base_tree, cache_dir, timeout_s)
+                if gap:
                     res.raw_output = (f"{script} runs on the base branch but can't start with this patch: "
                                       f"{line.strip()[:200]}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
                     results.append((script, res))
+                    continue
+                if gap is None:
+                    out.unvalidated.append(f"{label}: {script} can't start here, and with no base run to "
+                                           f"compare it may be the patch's doing: {line.strip()[:200]}")
                     continue
                 out.notes.append(f"{label}: {script} can't run here, skipped: {line.strip()[:200]}")
                 continue

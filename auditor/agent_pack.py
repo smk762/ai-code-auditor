@@ -1650,6 +1650,10 @@ def finding_from_violation(violation: RuleViolation) -> Finding:
         m_line = re.match(r"^(.*\.[A-Za-z0-9]+):(\d+)\s*$", file_path)
         if m_line:
             file_path, line = m_line.group(1), int(m_line.group(2))
+    if file_path.startswith("/") or ".." in file_path.split("/"):
+        # Only a repo-relative path names a file in the repo: joined onto its root, "/etc/x.py" would replace
+        # the root and "../x.py" leave it.
+        file_path, line = "", 0
 
     title = vp if len(vp) <= 120 else f"{violation.rule_name}: {vp[:100]}"
     return Finding(

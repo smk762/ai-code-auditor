@@ -142,3 +142,17 @@ def test_slash_form_violation_path_splits_the_line(entities: list[str]) -> None:
     f = finding_from_violation(RuleViolation(rule_name="r", violating_path="repo/pkg/file.py:123",
                                              entities=entities, evidence=""))
     assert (f.repo, f.file_path, f.line) == ("repo", "pkg/file.py", 123)
+
+
+# --- 02dd6c9db7: an absolute or ".." path never becomes a pack's file_path ---------------------
+
+@pytest.mark.parametrize(("vp", "entities", "evidence"), [
+    ("/etc/x.py", ["repo"], ""),
+    ("../../outside/x.py", ["repo"], ""),
+    ("repo/../../x.py:3", ["repo"], ""),
+    ("repo: ../x.py:3", [], ""),
+    ("a -> b", ["a", "b"], "a imports b: /etc/x.py:3"),
+])
+def test_a_path_outside_the_repo_is_never_the_file_path(vp: str, entities: list[str], evidence: str) -> None:
+    f = finding_from_violation(RuleViolation(rule_name="r", violating_path=vp, entities=entities, evidence=evidence))
+    assert (f.file_path, f.line) == ("", 0), f.file_path

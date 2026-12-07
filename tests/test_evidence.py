@@ -97,6 +97,31 @@ def test_decide(pack, tool, changed, repro, waiver, status, kind) -> None:
         assert d.evidence["repro"]["repro"] == repro.repro and "output_sha256" in d.evidence["repro"]
 
 
+def test_a_test_alone_never_fixes_a_bug_pack_that_cites_code() -> None:  # 7559154a60
+    tests = {"passed": 3, "failed": 0}
+    d = decide(_pack_at("/m/svc/app/calc.py"), tool="pytest", changed=["svc/tests/test_calc.py"], repro=None,
+               tests=tests)
+    assert (d.status, d.kind) == ("unverified", "none") and "calc.py" in d.reason and "base_ref" in d.reason
+    security = {**_pack_at("/m/svc/app/calc.py"), "narrative": {"finding_type": "security"}}
+    assert decide(security, tool="pytest", changed=["svc/tests/test_calc.py"], repro=None, tests=tests).status \
+        == "unverified"
+    # a pack that needs no repro, or a bug pack citing no file, still has the test-only bar
+    contract = {**_pack_at("/m/svc/app/calc.py"), "narrative": {"finding_type": "contract"}}
+    assert decide(contract, tool="pytest", changed=["svc/tests/test_calc.py"], repro=None, tests=tests).kind \
+        == "test_only"
+    assert decide(BUG, tool="pytest", changed=["svc/tests/test_calc.py"], repro=None, tests=tests).kind == "test_only"
+    # a waiver still stands in, as for any code pack
+    assert decide(_pack_at("/m/svc/app/calc.py"), tool="pytest", changed=["svc/tests/test_calc.py"], repro=None,
+                  waiver="the fix landed in 1234abc; this pins it with a test").kind == "waiver"
+
+
+@pytest.mark.parametrize("tool", ["pytest+lint_only", "lint_only+npm_checks"])
+def test_a_project_that_got_lint_alone_is_not_covered_by_another_ones_tests(tool: str) -> None:  # 9780232f5b
+    assert not evidence.tests_ran(tool)
+    d = decide(CONTRACT, tool=tool, changed=["svc/app/calc.py", "web/src/a.ts"], repro=None)
+    assert (d.status, d.kind) == ("unverified", "none")
+
+
 def test_unverified_reasons_say_what_to_do() -> None:
     no_test = decide(BUG, tool="pytest", changed=["svc/app/calc.py"], repro=None)
     assert "add one that fails on dev" in no_test.reason
