@@ -526,9 +526,14 @@ def record_spend(res: dict[str, Any], model: str, note: str) -> None:
 
     One row per model from the JSON's ``modelUsage`` (tokens, cache included, priced by the ledger like every
     other lane), else the session's own ``total_cost_usd`` as one manual row. On a subscription that figure is
-    Claude Code's estimate, not an invoice. A ledger failure is logged, never fatal: the session's work stands."""
+    Claude Code's estimate, not an invoice. Every row names the agent the session ran as (:func:`agent_for`
+    *model*, the agent whose work token it was given), never one a trailer or the session's output claims, and
+    carries the session id as its idempotency key, so recording the same session twice charges once (#501). A
+    ledger failure is logged, never fatal: the session's work stands."""
     from auditor.spend_ledger import get_ledger
 
+    agent = agent_for(model)
+    sid = str(res.get("session_id") or "").strip()
     try:
         led = get_ledger()
         usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
@@ -537,9 +542,11 @@ def record_spend(res: dict[str, Any], model: str, note: str) -> None:
             for m, u in rows:
                 led.record(LANE, m, int(u.get("inputTokens") or 0), int(u.get("outputTokens") or 0),
                            cache_write=int(u.get("cacheCreationInputTokens") or 0),
-                           cache_read=int(u.get("cacheReadInputTokens") or 0), note=note)
+                           cache_read=int(u.get("cacheReadInputTokens") or 0), note=note,
+                           key=f"{LANE}:{sid}:{m}" if sid else None, agent=agent)
         elif res.get("total_cost_usd"):
-            led.record_manual(LANE, float(res["total_cost_usd"]), note=f"{note} ({model})")
+            led.record_manual(LANE, float(res["total_cost_usd"]), note=f"{note} ({model})",
+                              key=f"{LANE}:{sid}" if sid else None, agent=agent)
     except Exception:  # the ledger is accounting: losing a row must not lose the session's result
         logger.exception("could not record pack-loop spend for %s", note)
 
@@ -624,7 +631,7 @@ def _unpriced(result: str, *, ran: bool, budget_usd: float, model: str, note: st
     try:
         from auditor.spend_ledger import get_ledger
 
-        get_ledger().record_manual(LANE, usd, note=f"{note} ({model}; cost unknown, {why})")
+        get_ledger().record_manual(LANE, usd, note=f"{note} ({model}; cost unknown, {why})", agent=agent_for(model))
     except Exception:  # accounting only, as in record_spend
         logger.exception("could not record pack-loop spend for %s", note)
     return {"is_error": True, "result": result, "total_cost_usd": usd}

@@ -529,6 +529,13 @@ def _build_parser() -> argparse.ArgumentParser:
     atr.add_argument("--sha", default="", help="Revoke the token whose sha256 starts with this (from list)")
     at_sub.add_parser("list", help="Every token: agent, scope, dates and a hash prefix")
 
+    ag = sub.add_parser("agents", help="Per-agent reports (#501)")
+    ag_sub = ag.add_subparsers(dest="agents_command", required=True)
+    agu = ag_sub.add_parser("usage", help="Per agent token (and the shared token): API calls, claims, validate_patch "
+                            "runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and "
+                            "the last 7 days")
+    agu.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -2717,6 +2724,11 @@ def main() -> None:
         _run_embeddings(args)
     elif args.command == "agent-token":
         _run_agent_token(args)
+    elif args.command == "agents":
+        from auditor import agent_usage
+
+        report = agent_usage.usage(load_ecosystem_config().output_dir)
+        print(json.dumps(report, indent=2) if args.json else agent_usage.render(report))
     elif args.command == "pack-savings":
         _run_pack_savings(as_json=args.json, cached=args.cached, history=args.history)
     elif args.command == "test-env":

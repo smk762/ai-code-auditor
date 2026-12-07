@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Usage per agent</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-agent-usage">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Usage per agent</h1>
+    <div class="sub" id="sub">Loading…</div>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12">
+      <h2>This budget month</h2>
+      <p class="hint" id="span-month"></p>
+      <div class="table-wrap"><table id="t-month"><thead></thead><tbody><tr><td class="empty">Loading…</td></tr></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card span-12">
+      <h2>Last 7 days</h2>
+      <p class="hint" id="span-7d"></p>
+      <div class="table-wrap"><table id="t-7d"><thead></thead><tbody><tr><td class="empty">Loading…</td></tr></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card span-12">
+      <h2>Where each column comes from</h2>
+      <p class="hint">One row per agent token (every agent in the token store, idle ones too) and one for the shared token, which people and the CLI use: a shared-token call is never counted under an agent. Spend is the spend ledger's agent column, which only the pack loop sets, from the session it ran; an agent the ledger has never charged shows <b>not recorded</b>, never $0. Same data: <span class="mono">ai-audit agents usage --json</span>.</p>
+      <div class="table-wrap"><table id="sources"><thead><tr><th>Column</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <ul id="caveats"></ul>
+    </div>
+  </section>
+</main>
+
+<script>
+const { esc, int, money } = UI;
+const HEAD = {
+  api_calls: "API calls", api_refused: "Refused", claims: "Claims", validate_runs: "validate_patch",
+  validate_passed: "Passed", validate_failed: "Failed", resolved: "Resolved", unverified: "Unverified",
+  wontfix: "Won't fix", prs_opened: "PRs opened", prs_merged: "PRs merged (trailer)", spend_usd: "Spend",
+};
+
+function cell(col, v) {
+  if (col === "spend_usd") return v == null ? "not recorded" : money(v);
+  return int(v);
+}
+
+function table(id, report, w) {
+  const cols = report.columns;
+  const el = document.getElementById(id);
+  el.querySelector("thead").innerHTML =
+    `<tr><th>Who</th>${cols.map((c) => `<th class="num">${esc(HEAD[c] || c)}</th>`).join("")}</tr>`;
+  el.querySelector("tbody").innerHTML = report.rows.map((r) =>
+    `<tr><td>${r.kind === "agent" ? `<span class="mono">${esc(r.label)}</span>` : esc(r.label)}</td>` +
+    cols.map((c) => `<td class="num">${esc(cell(c, r.windows[w][c]))}</td>`).join("") + "</tr>").join("") ||
+    `<tr><td colspan="${cols.length + 1}" class="empty">No agents</td></tr>`;
+  const span = report.windows[w];
+  const un = (report.unattributed_pack_loop_usd || {})[w];
+  document.getElementById(`span-${w}`).innerHTML =
+    `${esc(span.since.slice(0, 16).replace("T", " "))} to ${esc(span.until.slice(0, 16).replace("T", " "))} UTC` +
+    (un ? ` · ${esc(money(un))} of pack-loop spend names no agent (recorded before sessions were attributed)` : "") +
+    (report.ledger_readable ? "" : ` · <span class="err">spend ledger unreadable: spend unknown</span>`);
+}
+
+function render(report) {
+  document.getElementById("sub").innerHTML =
+    `Generated ${esc(UI.ago(report.generated_at))} · <a href="/audit/agents/usage.json">JSON</a> · <a href="/audit/usage">Spend by lane and model</a>`;
+  table("t-month", report, "month");
+  table("t-7d", report, "7d");
+  document.querySelector("#sources tbody").innerHTML = Object.entries(report.sources).map(([k, v]) =>
+    `<tr><td class="mono">${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
+  document.getElementById("caveats").innerHTML = report.caveats.map((c) => `<li>${esc(c)}</li>`).join("");
+}
+
+UI.load("/audit/agents/usage.json", render, document.getElementById("sub"));
+</script>
+</body>
+</html>

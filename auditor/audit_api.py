@@ -1645,6 +1645,21 @@ def get_usage_json(range: str = "month") -> JSONResponse:
     return JSONResponse(usage_data(range))
 
 
+@app.get("/audit/agents/usage", response_class=HTMLResponse)
+def get_agent_usage_page() -> HTMLResponse:
+    """Usage per agent (#501): calls, claims, validate_patch runs, pack outcomes, PRs and pack-loop spend."""
+    return HTMLResponse(render_page("agent_usage.html", "/audit/agents/usage"))
+
+
+@app.get("/audit/agents/usage.json")
+def get_agent_usage_json() -> JSONResponse:
+    """The per-agent table (``auditor/agent_usage.py``) for this budget month and the last 7 days, with each
+    column's source and caveats. Same as ``ai-audit agents usage --json``."""
+    from auditor import agent_usage
+
+    return JSONResponse(agent_usage.usage(_output_dir()))
+
+
 class _CreditReading(BaseModel):
     provider: str = Field(min_length=1, max_length=40)
     usd: float = Field(ge=0, allow_inf_nan=False)
