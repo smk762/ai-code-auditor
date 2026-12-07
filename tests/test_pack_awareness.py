@@ -192,6 +192,12 @@ def test_the_block_never_points_agents_at_a_credentials_file():
     assert text.count("don't open settings or env files to find it") == 2
 
 
+@pytest.fixture(autouse=True)
+def _no_host_suite_file(tmp_path, monkeypatch):
+    """The lookup ends at /etc/argus/suite.env, which a host may have: point it at a file that doesn't exist."""
+    monkeypatch.setattr("auditor.env_loader.ETC_SUITE_FILE", tmp_path / "no-etc-suite.env")
+
+
 def _home(tmp_path, settings_env=None):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)

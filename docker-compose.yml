@@ -9,7 +9,11 @@ x-auditor-base: &auditor-base
   security_opt:
     - seccomp=./docker/seccomp-userns.json
   user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  # .env, then the Argus suite file (auditor/env_loader.py): compose lets a later file win, so the suite file
+  # is listed first and a checkout's .env overrides it, as on the host.
   env_file:
+    - path: /etc/argus/suite.env
+      required: false
     - .env
   volumes:
     - ./reports:/app/reports
