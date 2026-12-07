@@ -18,6 +18,13 @@ Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, fe
 cycle proposal), never ``force`` or an ``override_reason``; ``admin`` is everything, decisions and overrides
 included. The shared token keeps working as ``admin`` until the agents have moved, then is retired by
 unsetting it. The file is re-read when it changes, so a revocation takes effect on the next request.
+
+Agents use their own tokens, read from ``AI_AUDIT_AGENT_TOKEN``; the shared token is for people and the CLI.
+The agent sessions this host launches (the pack loop) get theirs from :func:`session_token`: one ``work`` token
+per agent id, minted with :func:`add` and kept in clear only in the session store (``AI_AUDIT_AGENT_SESSION_TOKENS``,
+default ``~/.config/ai-code-auditor/agent-sessions/tokens.yaml``: 0600 in a 0700 directory, outside the
+directory the API container mounts). A stored token that is revoked, expired, expiring within a day or no
+longer ``work`` is replaced, and the old one revoked.
 """
 from __future__ import annotations
 
@@ -37,6 +44,9 @@ from auditor.fsutil import atomic_write_text, host_path
 SCOPES = ("read", "work", "admin")
 DEFAULT_PATH = "~/.config/ai-code-auditor/agents/tokens.yaml"
 TOKEN_PREFIX = "aat_"
+ENV_VAR = "AI_AUDIT_AGENT_TOKEN"  # where an agent reads its own token; never the shared AI_AUDIT_API_TOKEN
+SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
+SESSION_EXPIRES_DAYS = 30
 
 # What a ``work`` token may call. Every other write route needs ``admin``.
 WORK_ROUTES = frozenset({
@@ -199,3 +209,46 @@ def listing() -> list[dict[str, Any]]:
     path().parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     return [{"sha256": str(r.get("sha256", ""))[:12], **{k: r.get(k) for k in
              ("agent", "scope", "created", "expires", "revoked", "note") if r.get(k)}} for r in _rows_for_edit()]
+
+
+# ── tokens for the agent sessions this host launches (the pack loop) ────────
+
+def session_store_path() -> Path:
+    return Path(host_path(os.getenv("AI_AUDIT_AGENT_SESSION_TOKENS", "").strip() or SESSION_STORE_PATH))
+
+
+def _session_store() -> dict[str, str]:
+    p = session_store_path()
+    if not p.exists():
+        return {}
+    data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return {str(k): str(v) for k, v in (data.get("sessions") or {}).items() if v}
+
+
+def session_token(agent: str, *, now: datetime | None = None) -> str:
+    """A ``work`` token for the sessions this host launches as *agent*: the stored one while it stays live for a
+    day more, else a fresh one (the old one revoked), kept 0600 in the session store. Raises ValueError for a
+    bad agent id, OSError or yaml.YAMLError when a store can't be read or written."""
+    from auditor.trailers import parse_agent
+
+    aid = parse_agent(agent)
+    if not aid:
+        raise ValueError(f"not an agent id: {agent!r}")
+    now = now or datetime.now(UTC)
+    store = _session_store()
+    old = store.get(aid, "")
+    if old:
+        try:
+            grant = resolve(old, now=now + timedelta(days=1))
+        except TokenRefused:
+            grant = None
+        if grant is not None and grant.agent == aid and grant.scope == "work":
+            return old
+        revoke(sha_prefix=digest(old), now=now)  # a no-op when it is already revoked or gone
+    token = add(aid, "work", expires_days=SESSION_EXPIRES_DAYS, now=now,
+                note="minted for the agent sessions this host launches (pack loop)")
+    store[aid] = token
+    p = session_store_path()
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write_text(p, yaml.safe_dump({"sessions": store}, sort_keys=True), mode=0o600)
+    return token

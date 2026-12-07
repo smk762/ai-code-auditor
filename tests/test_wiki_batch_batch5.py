@@ -120,7 +120,13 @@ def test_a_batch_that_could_not_be_recorded_is_cancelled_and_stays_reserved(tmp_
     fake.messages.batches.cancel = lambda bid: cancelled.append(bid)
     runner = Runner(tmp_path, client=fake, poll_s=0)
 
+    real_update = runner._update_state
+    writes: list[int] = []
+
     def disk_full(change):
+        writes.append(1)
+        if len(writes) == 1:
+            return real_update(change)  # the intent entry; the write recording the batch id fails
         raise OSError("No space left on device")
 
     monkeypatch.setattr(runner, "_update_state", disk_full)

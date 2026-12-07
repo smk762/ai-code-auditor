@@ -6,7 +6,9 @@ Do **not** wait for a pasted brief.
 
 ### Quick start: mission bundle (one call)
 
-`$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`http://<AUDIT_HOST>:8765`). Read it from your environment (for Claude Code, the `env` block of `~/.claude/settings.json`, beside `AI_AUDIT_API_TOKEN`) or the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings` shows which file is in use, never a value). Other repos don't keep it in their `.env`; only this repo's own `.env` does, for running the API.
+`$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`http://<AUDIT_HOST>:8765`). Read it from your environment (for Claude Code, the `env` block of `~/.claude/settings.json`, beside `AI_AUDIT_AGENT_TOKEN`) or the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings` shows which file is in use, never a value). Other repos don't keep it in their `.env`; only this repo's own `.env` does, for running the API.
+
+Writes take **your own agent token**, `X-API-Token: $AI_AUDIT_AGENT_TOKEN`: a work-scoped per-agent token (`auditor/agent_tokens.py`), so the API knows which agent made a change and can cut off one agent alone. The shared `AI_AUDIT_API_TOKEN` is for people and the CLI, never for agents. The pack loop gives its sessions their token; anywhere else, if it is empty or you get a 401, ask the user for one (`ai-audit agent-token add --agent <tool>:<model> --scope work`) rather than searching settings or env files.
 
 ```bash
 ai-audit packs --bundle --repo argus-cortex            # markdown briefs
@@ -76,10 +78,10 @@ connect a client.
 B=$AI_AUDIT_PUBLIC_BASE_URL   # from your environment or the suite file
 curl -s "$B/audit/packs/bundle?repo=argus-cortex&token_budget=2500"                      # 1
 curl -X POST "$B/audit/packs/<id>/status" -H 'Content-Type: application/json' \
-  -H "X-API-Token: $AI_AUDIT_API_TOKEN" -d '{"status":"claimed","note":"agent X"}'       # 2
+  -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d '{"status":"claimed","note":"agent X"}'       # 2
 ai-audit repair --repo argus-cortex --pack-id <id> --mode review                        # 3
 curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
-  -H "X-API-Token: $AI_AUDIT_API_TOKEN" \
+  -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
   -d '{"repo":"argus-cortex","patch":"<unified diff>","pack_id":"<id>"}'                 # 4
 ```
 
@@ -92,7 +94,7 @@ repo, which you name, and later hand-offs leave the pack out), a `"message"` of 
 separately.
 
 ```bash
-curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_API_TOKEN" \
+curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
   -d '{"category":"cant_reproduce","message":"no input reaches the cited branch: the caller validates it first","agent":"claude-code:claude-opus-5.5"}'
 ```
 
@@ -125,7 +127,7 @@ Statuses: `open` (default) · `claimed` · `in_progress` · `unverified` (passed
 
 ```bash
 curl -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/packs/<id>/status" \
-  -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_API_TOKEN" \
+  -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
   -d '{"status":"claimed","note":"agent X working"}'
 ai-audit packs --set-status claimed --id <id> --note "…"   # local, no HTTP
 ai-audit packs --status open --layer specialist --json       # filter

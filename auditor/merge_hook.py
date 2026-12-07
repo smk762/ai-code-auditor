@@ -505,6 +505,7 @@ def run_merge_refresh(
     findings_count = 0
     unreviewed: list[str] = []
     static_failed: list[str] = []
+    static_warned: list[dict[str, str]] = []
     packs_ids: list[str] = []
     files_changed = 0
     message = ""
@@ -535,6 +536,7 @@ def run_merge_refresh(
                 findings_count = len(result.findings)
                 unreviewed = sorted(result.unreviewed_files)
                 static_failed = list(getattr(result, "static_failures", None) or [])
+                static_warned = list(getattr(result, "static_warnings", None) or [])
                 # A blind audit's other findings wait for a full audit rather than stand in for one.
                 if blind := blind_reason(result, mirror):
                     not_audited = f"{blind}; no packs emitted"
@@ -561,6 +563,9 @@ def run_merge_refresh(
             if static_failed and not not_audited:
                 # The model reviewed the change, but a scanner's silence is not a clean result: say so.
                 message = "; ".join(x for x in (message or "audited", "static scan incomplete (static_failures)") if x)
+            if static_warned and not not_audited:
+                message = "; ".join((message or "audited",
+                                     f"{len(static_warned)} scanner warning(s) to triage (static_warnings)"))
             if not_audited:
                 findings_count = 0  # none were emitted
                 message = "merge not audited; world pack left as the last audited run built it"
@@ -597,6 +602,8 @@ def run_merge_refresh(
         "findings": findings_count,
         "unreviewed_files": unreviewed,
         "static_failures": static_failed,
+        # Files a scanner couldn't analyse: listed for triage; they don't make the audit incomplete.
+        "static_warnings": static_warned,
         "agent_packs": packs_ids,
         "ingest_rag": do_rag,
         "message": message,

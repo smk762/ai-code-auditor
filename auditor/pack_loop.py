@@ -23,8 +23,10 @@ autonomy measures each model separately, and a PR's CI fixes run on the model th
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
 step stops at the open PR instead of watching CI), with a 1-hour prompt cache (:func:`session_env`), under
-``--max-budget-usd``. The loop stops at ``limit`` packs, the night's ``budget_usd`` (it never starts a session
-whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended
+``--max-budget-usd``. A session authenticates as its own agent, with a work-scoped token
+(``AI_AUDIT_AGENT_TOKEN``, :func:`session_settings`); the shared ``AI_AUDIT_API_TOKEN`` is the loop's own, for
+the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs, the
+night's ``budget_usd`` (it never starts a session whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended
 without a decision (an error, the session's cap, no RESULT line): that is the environment failing, where a pack
 the agent judged wrong or blocked is a result. A session that leaves its pack claimed without a PR has the claim
 released, and a worktree it left with no commits is removed. A run killed mid-session (a host restart) leaves both:
@@ -65,7 +67,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import http_open, pack_feedback, untrusted, work
+import yaml
+
+from auditor import agent_tokens, http_open, pack_feedback, untrusted, work
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
@@ -82,6 +86,8 @@ BILLING_VAR = "AI_AUDIT_PACK_LOOP_BILLING"
 BILLING_UNTIL_VAR = "AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL"
 BILLING_TRIAL_SALT = "billing-1"
 API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# The audit API's people-and-CLI secrets: a session never gets them, only its own agent token (#270).
+SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE")
 # A plan session refused for usage: every later plan session that night would be refused too.
 USAGE_LIMIT = re.compile(r"(?i)usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage")
 LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai-audit budget` and its cap see it
@@ -496,14 +502,19 @@ def usage_limited(res: dict[str, Any]) -> bool:
     return bool(res.get("is_error")) and bool(USAGE_LIMIT.search(str(res.get("result") or "")))
 
 
-def session_env(base: dict[str, str] | None = None, *, billing: str = "api") -> dict[str, str]:
-    """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one.
+def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
+    """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
+    without the shared API secrets (people and the CLI only), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
+    for var in SHARED_SECRET_VARS:
+        env.pop(var, None)
+    if agent_token:
+        env[agent_tokens.ENV_VAR] = agent_token
     if billing == "plan":  # with a key in its env, a headless session bills the key, not the login's plan
         for var in API_KEY_VARS:
             env.pop(var, None)
@@ -557,16 +568,37 @@ def _run_group(cmd: list[str], *, cwd: Path, timeout_s: float, env: dict[str, st
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
+def session_settings(agent: str) -> tuple[str, Path]:
+    """*agent*'s work-scoped session token (:func:`agent_tokens.session_token`) and a 0600 Claude Code settings
+    file beside the store that sets it as ``AI_AUDIT_AGENT_TOKEN`` and blanks the shared secrets. The session
+    gets it with ``--settings``, which outranks ``~/.claude/settings.json``, so a shared token (or another agent's
+    token) set there never reaches it."""
+    token = agent_tokens.session_token(agent)
+    path = agent_tokens.session_store_path().parent / f"{re.sub(r'[^A-Za-z0-9._-]', '_', agent)}.settings.json"
+    env = {agent_tokens.ENV_VAR: token, **dict.fromkeys(SHARED_SECRET_VARS, "")}
+    atomic_write_text(path, json.dumps({"env": env}, indent=1) + "\n", mode=0o600)
+    return token, path
+
+
 def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model: str = MODEL,
                 timeout_s: int = 5400, note: str = "", billing: str = "api") -> dict[str, Any]:
     """One headless Claude Code session; its JSON result (``total_cost_usd``, ``num_turns``, ``result`` …).
     On *billing* "api" its cost goes in the ledger's ``pack_loop`` lane under *note*; a "plan" session's
-    ``total_cost_usd`` is Claude Code's estimate of plan usage, not money, so it stays in the run log only."""
-    cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
-           "--max-budget-usd", f"{budget_usd:.2f}"]
+    ``total_cost_usd`` is Claude Code's estimate of plan usage, not money, so it stays in the run log only.
+
+    The session signs as :func:`agent_for` *model* and authenticates with that agent's own work-scoped token,
+    never the shared one (:func:`session_settings`); with no token to give it, it doesn't start."""
     note = note or f"session:{cwd.name}"
+    agent = agent_for(model)
     try:
-        proc = _run_group(cmd, cwd=cwd, timeout_s=timeout_s, env=session_env(billing=billing))
+        token, settings = session_settings(agent)
+    except (OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
+        return _unpriced(f"no agent token for {agent}: {type(exc).__name__}: {exc}"[:500], ran=False,
+                         budget_usd=budget_usd, model=model, note=note, billing=billing)
+    cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
+           "--max-budget-usd", f"{budget_usd:.2f}", "--settings", str(settings)]
+    try:
+        proc = _run_group(cmd, cwd=cwd, timeout_s=timeout_s, env=session_env(billing=billing, agent_token=token))
     except subprocess.TimeoutExpired:
         return _unpriced(f"session timed out after {timeout_s}s", ran=True, budget_usd=budget_usd, model=model,
                          note=note, billing=billing)

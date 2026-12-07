@@ -580,6 +580,54 @@ def test_a_plan_session_runs_without_the_api_key_and_spends_nothing_in_the_ledge
     assert seen["env"]["ANTHROPIC_API_KEY"] == "sk-x" and get_ledger().spent("pack_loop") == pytest.approx(0.4)
 
 
+def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path, monkeypatch):
+    """#270: the shared AI_AUDIT_API_TOKEN is for people and the CLI. A session gets its own agent's work-scoped
+    token, in its env and in a 0600 --settings file that outranks ~/.claude/settings.json and blanks the shared
+    one there."""
+    from auditor import agent_tokens
+
+    shared = "shared-" + "t" * 25
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", shared)
+    monkeypatch.setenv("AI_AUDIT_AUTH_CODE", "code-" + "c" * 20)
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append((cmd, kw["env"]))
+        return pack_loop.subprocess.CompletedProcess(cmd, 0, stdout='{"total_cost_usd": 0}', stderr="")
+
+    monkeypatch.setattr(pack_loop, "_run_group", run)
+
+    def session(model):
+        pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, model=model, billing="plan")
+        cmd, env = seen[-1]
+        return cmd, env, env[agent_tokens.ENV_VAR]
+
+    cmd, env, tok = session(pack_loop.SONNET)
+    assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.5", "work")
+    assert "AI_AUDIT_API_TOKEN" not in env and "AI_AUDIT_AUTH_CODE" not in env
+    assert shared not in " ".join(cmd) and tok not in " ".join(cmd)  # never on the command line either
+    settings = Path(cmd[cmd.index("--settings") + 1])
+    assert json.loads(settings.read_text())["env"] == {agent_tokens.ENV_VAR: tok, "AI_AUDIT_API_TOKEN": "",
+                                                       "AI_AUDIT_AUTH_CODE": ""}
+    assert oct(settings.stat().st_mode & 0o777) == "0o600"
+    assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
+    opus = session(pack_loop.MODEL)[2]
+    assert opus != tok and agent_tokens.resolve(opus).agent == "claude-code:claude-opus-5.5"
+    agent_tokens.revoke(sha_prefix=agent_tokens.digest(tok))  # a person cut it off: the next session gets a new one
+    fresh = session(pack_loop.SONNET)[2]
+    assert fresh != tok and agent_tokens.resolve(fresh).scope == "work"
+
+
+def test_with_no_agent_token_to_give_a_session_does_not_start(tmp_path, monkeypatch):
+    from auditor import agent_tokens
+
+    agent_tokens.path().parent.mkdir(parents=True, exist_ok=True)
+    agent_tokens.path().write_text("tokens: [unclosed")  # can't mint into a file it can't read
+    monkeypatch.setattr(pack_loop, "_run_group", lambda *a, **kw: pytest.fail("a session started without a token"))
+    res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="plan")
+    assert res["is_error"] and res["result"].startswith("no agent token for claude-code:claude-opus-5.5")
+
+
 def test_after_a_plan_usage_refusal_the_night_skips_plan_packs_but_not_api_ones(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING", "trial")
     monkeypatch.delenv("AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL", raising=False)

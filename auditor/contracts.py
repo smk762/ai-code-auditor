@@ -164,3 +164,5 @@ class DiffAuditResult:
     unreviewed_files: list[str] = field(default_factory=list)
     # static scanners that failed on the changed files ("<tool>: <why>"): their silence is not a clean result
     static_failures: list[str] = field(default_factory=list)
+    # files a scanner couldn't analyse ({"tool", "file", "message"}): reported, but the scan still counts
+    static_warnings: list[dict[str, str]] = field(default_factory=list)

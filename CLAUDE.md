@@ -57,6 +57,9 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - Merge trust: `/audit/autonomy/decide` is derived on the server (`auditor/merge_trust.py`), but the nightly
   trust metrics still attribute merged PRs by their `Agent:`/`Pack:` trailers, and the merge is the agent's own
   `gh pr merge`: nothing on the forge refuses one `decide` didn't allow.
+- Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
+  and the CLI. The pack loop is checked, but an interactive agent's env and MCP header come from the user's own
+  config, and a new agent launcher must pass `pack_loop.session_settings` (or `agent_tokens.session_token`) itself.
 
 ## Branches
 

@@ -222,6 +222,16 @@ def slow_requests() -> dict[str, dict[str, Any]]:
         return {k: dict(v) for k, v in sorted(_slow_requests.items())}
 
 
+# Off by default. On, the shared token is refused on the agent work routes (claim/status, feedback,
+# validate_patch, a cycle proposal), so only agent tokens use them. The work page's and the pack loop's own calls
+# there still send the shared token, so it stays off until they have moved too (#270).
+REFUSE_SHARED_ON_WORK_ROUTES = "AI_AUDIT_REFUSE_SHARED_TOKEN_ON_WORK_ROUTES"
+
+
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes")
+
+
 def _secret_equal(given: str, expected: str) -> bool:
     """Constant-time compare, so response time doesn't leak how much of a secret matched."""
     return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
@@ -291,7 +301,12 @@ def _check_mutating_auth(
                                                     "AI_AUDIT_API_TOKEN (or AI_AUDIT_AUTH_OPEN=1 for a local dev API).")
 
     if api_token and _secret_equal((x_api_token or "").strip(), api_token):
-        action_log.set_caller("token")  # the shared token: admin until it is retired (#270)
+        # the shared token: people and the CLI, admin until it is retired (#270). Logged as caller "token", apart
+        # from every agent token's "agent:<id>".
+        action_log.set_caller("token")
+        if (method, route) in agent_tokens.WORK_ROUTES and _env_flag(REFUSE_SHARED_ON_WORK_ROUTES):
+            raise HTTPException(status_code=403, detail=f"{method} {route} takes an agent's own token "
+                                                        f"(AI_AUDIT_AGENT_TOKEN), not the shared one")
         return
 
     # A per-agent token (#270): the server decides who the agent is and what it may call.
