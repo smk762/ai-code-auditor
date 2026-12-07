@@ -230,8 +230,13 @@ ai-audit embeddings area             # the gate, then every flagged pack with th
   `same_area_other_issue`. The bar is #334's: ≥ 90% precision over ≥ 10 labelled pairs. On 2026-12-05 it
   read 14/14 at 0.14 (95% CI 0.78–1.0), and the loosest passing threshold was 0.20 (31/34). The labelled
   pairs are ones the same-file matcher didn't link, so this is the precision of what the rule adds.
+- **In-sample, not held out.** The 0.14 cutoff was chosen by reading these same labels, and the recheck
+  round was picked where labels and models disagreed, so the labelled pairs are not a random sample of
+  what the rule flags. 14/14 is a development figure, the same way a prompt tuned on its errors makes them
+  development data. Precision on newly flagged packs is unknown until a fresh, blind set of flagged pairs is
+  labelled and scored at the fixed 0.14, without moving it.
 - **Where it shows.** `GET /audit/packs/{id}/similar` marks each match with `area_recurrence`, and the pack
-  page tags it "area came back" with the measured precision. The flag is never set while the gate fails.
+  page tags it "area came back" with that in-sample precision. The flag is never set while the gate fails.
   `GET /audit/area-recurrence.json` gives the scan and the gate.
 - **First scan (2026-12-05):** 79 of 1180 active packs flagged (7%). The current matcher already links 49
   of them as recurrences, so 30 are new.

@@ -94,7 +94,7 @@ async function loadSimilar() {
   if (area && area.any) {
     document.getElementById("area-note").textContent =
       `Area came back: this file had a close finding resolved before this one was found. The fix may have needed a sweep, not a patch. ` +
-      `Same file within distance ${area.threshold}: ${area.precision === null ? "?" : Math.round(area.precision * 100)}% of ${area.n} labelled pairs were the same issue or the same area (#336). Evidence only.`;
+      `Same file within distance ${area.threshold}: ${area.precision === null ? "?" : Math.round(area.precision * 100)}% of ${area.n} labelled pairs were the same issue or the same area (#336), on the labels this threshold was chosen from, not a held-out set. Evidence only.`;
   }
   document.getElementById("similar").innerHTML = ms.map((m) =>
     `<li>${UI.sevBadge(m.severity)} ${m.area_recurrence ? '<span class="tag">area came back</span> ' : ""}<a href="/ui/packs/${encodeURIComponent(m.pack_id)}">${esc(m.title || m.pack_id)}</a>
