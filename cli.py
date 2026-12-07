@@ -517,18 +517,31 @@ def _build_parser() -> argparse.ArgumentParser:
     hcl = hc_sub.add_parser("list", help="Every change with its latest verdict")
     hcl.add_argument("--json", action="store_true", help="Print the report as JSON")
 
-    at = sub.add_parser("agent-token", help="Per-agent API tokens (#270): add, revoke, list (the file keeps hashes only)")
+    at = sub.add_parser("agent-token", help="Per-agent API tokens (#270, #512): add, revoke, rotate, list (the file "
+                        "keeps hashes only; same as /audit/agents/tokens)")
     at_sub = at.add_subparsers(dest="at_command", required=True)
     ata = at_sub.add_parser("add", help="Make a token for one agent; it is printed once and never stored")
     ata.add_argument("--agent", required=True, help="<tool>[:<model>], e.g. claude-code:claude-opus-5.5")
     ata.add_argument("--scope", choices=["read", "work", "admin"], default="work",
                      help="work: claim, status, feedback, validate_patch; admin: decisions and overrides too")
     ata.add_argument("--expires-days", type=int, default=None, help="Refuse the token after this many days")
+    ata.add_argument("--label", default="", help="The machine it is for (a host name), shown in list and usage")
     ata.add_argument("--note", default="", help="Why it exists")
-    atr = at_sub.add_parser("revoke", help="Refuse a token from the next request on")
-    atr.add_argument("--agent", default="", help="Revoke every live token of this agent")
-    atr.add_argument("--sha", default="", help="Revoke the token whose sha256 starts with this (from list)")
-    at_sub.add_parser("list", help="Every token: agent, scope, dates and a hash prefix")
+    ata.add_argument("--confirm-admin", action="store_true", help="Required with --scope admin")
+    ata.add_argument("--suite-line", action="store_true",
+                     help="Print the Argus suite file line (AUDIT_WORK_<MODEL>=...) instead of the bare token")
+    atr = at_sub.add_parser("revoke", help="Refuse tokens from the next request on (every filter given must match)")
+    atr.add_argument("--agent", default="", help="Every live token of this agent")
+    atr.add_argument("--label", default="", help="Every live token labelled for this machine")
+    atr.add_argument("--sha", default="", help="The token whose sha256 starts with this (from list)")
+    atro = at_sub.add_parser("rotate", help="Issue a replacement (same agent, scope, label, expiry length) and "
+                             "revoke the old one after tokens.rotate_grace_hours")
+    atro.add_argument("--sha", required=True, help="The token to replace: its sha256 prefix (from list)")
+    atro.add_argument("--grace-hours", type=float, default=None,
+                      help="Hours the old token keeps working (default tokens.rotate_grace_hours in limits.yaml)")
+    atro.add_argument("--suite-line", action="store_true", help="Print the suite file line instead of the bare token")
+    atl = at_sub.add_parser("list", help="Every token: agent, scope, label, dates and a hash prefix")
+    atl.add_argument("--json", action="store_true", help="Print the rows as JSON")
 
     ag = sub.add_parser("agents", help="Per-agent reports (#501)")
     ag_sub = ag.add_subparsers(dest="agents_command", required=True)
@@ -1447,22 +1460,36 @@ def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
 
 
 def _run_agent_token(args: argparse.Namespace) -> None:
-    from auditor import agent_tokens
+    from auditor import agent_tokens, trailers
 
     try:
         if args.at_command == "add":
-            token = agent_tokens.add(args.agent, args.scope, expires_days=args.expires_days, note=args.note)
-            print(token)
-            print(f"token for {args.agent} ({args.scope}) saved as a hash in {agent_tokens.path()}; this is the "
-                  "only time it is shown", file=sys.stderr)
+            if args.scope == "admin" and not args.confirm_admin:
+                raise ValueError("an admin token can decide, override and manage tokens: pass --confirm-admin")
+            token = agent_tokens.add(args.agent, args.scope, expires_days=args.expires_days, note=args.note,
+                                     label=args.label)
+            agent = trailers.parse_agent(args.agent)
+            print(f"{agent_tokens.suite_var(agent, args.scope)}={token}" if args.suite_line else token)
+            print(f"token for {agent} ({args.scope}{', ' + args.label if args.label else ''}) saved as a hash in "
+                  f"{agent_tokens.path()}; this is the only time it is shown", file=sys.stderr)
             return
         if args.at_command == "revoke":
-            n = agent_tokens.revoke(agent=args.agent, sha_prefix=args.sha)
-            print(f"revoked {n} token(s)")
+            shas = agent_tokens.revoke_matching(agent=args.agent, sha_prefix=args.sha, label=args.label)
+            print(f"revoked {len(shas)} token(s)" + (f": {', '.join(shas)}" if shas else ""))
+            return
+        if args.at_command == "rotate":
+            token, new = agent_tokens.rotate(args.sha, grace_hours=args.grace_hours)
+            print(f"{agent_tokens.suite_var(new['agent'], new['scope'])}={token}" if args.suite_line else token)
+            print(f"replacement {new['sha256']} for {new['agent']} saved as a hash; {new['old_sha256']} stops "
+                  f"working at {new['old_revoked_at']}. This is the only time the new token is shown", file=sys.stderr)
             return
     except ValueError as exc:
         raise SystemExit(f"agent-token: {exc}") from exc
-    for row in agent_tokens.listing():
+    rows = agent_tokens.listing()
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return
+    for row in rows:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
 
 

@@ -21,12 +21,14 @@ each only logged a warning. So these checks look for a signal that should be the
   config/generator.yaml, the conductor's lanes, the hunter loop, ``AI_AUDIT_OUTSIDE_MODELS``, the pack-loop tiers),
   with no rate in ``spend_ledger.PRICES`` (it is charged the dearest rate), and each ``PRICE_CHANGES`` date
   within ``watchdog.price_change_notice_days``. Both are warnings sent once (a notice), not daily failures.
+- ``tokens`` (#512): a live agent token expiring within ``tokens.expiry_notice_days``, and one with no write
+  request for ``tokens.unused_days`` (a candidate to revoke). Notices, once per token; never the token itself.
 
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
 with its own env and its own semgrep), so a container whose env drifted from ``.env`` is caught too. A failure is sent
 to the status webhooks once per reason (``alert_key`` when set, so a figure that moves every hour doesn't re-page)
 and again after a day; a recovery is sent once; a warning with an ``alert_key`` is a notice, sent once per key.
-Every threshold is in config/limits.yaml under ``watchdog``. Nothing here calls a paid model.
+Every threshold is in config/limits.yaml under ``watchdog`` (``tokens`` for the token check). Nothing here calls a paid model.
 """
 from __future__ import annotations
 
@@ -52,7 +54,7 @@ logger = logging.getLogger(__name__)
 REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
-CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices")
+CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 
@@ -508,6 +510,61 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
     return out
 
 
+# ── agent tokens (#512) ─────────────────────────────────────────────────────
+
+def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict[str, Any]] | None = None,
+                 now: float | None = None) -> list[Check]:
+    """A live agent token expiring within ``tokens.expiry_notice_days``, and one with no write request in the
+    action log (or since it was issued) for ``tokens.unused_days``: a candidate to revoke. Each is a notice, sent
+    once per token (and per expiry date). Names the token by its sha256 prefix, agent and label, never the token."""
+    from auditor import action_log, agent_tokens
+
+    now = time.time() if now is None else now
+    at = datetime.fromtimestamp(now, timezone.utc)
+    rows = agent_tokens.listing(now=at) if rows is None else rows
+    actions = action_log.read(tail_bytes=128 << 20) if actions is None else actions
+    used = agent_tokens.last_used(rows, actions)
+    notice = limits.number("tokens.expiry_notice_days")
+    idle = limits.number("tokens.unused_days")
+
+    def when(v: Any) -> datetime | None:
+        if not v:
+            return None
+        try:
+            t = datetime.fromisoformat(str(v))
+        except ValueError:
+            return None
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+    out: list[Check] = []
+    live = 0
+    for r in rows:
+        due, exp = when(r.get("revoke_at")), when(r.get("expires"))
+        if r.get("revoked") or (due and due <= at) or (exp and exp <= at) or r.get("revoke_pending"):
+            continue  # gone, or rotated and on its way out
+        live += 1
+        sha, who = str(r.get("sha256") or ""), f"{r.get('agent')} ({r.get('scope')}" + (
+            f", {r['label']})" if r.get("label") else ")")
+        if exp and (exp - at).total_seconds() <= notice * DAY:
+            days = (exp - at).total_seconds() / DAY
+            out.append(Check(f"tokens:expiring:{sha}", "warn",
+                             f"agent token {sha} for {who} expires {exp.date()}, in {days:.0f} day(s)",
+                             f"Rotate it (/audit/agents/tokens, or ai-audit agent-token rotate --sha {sha}) and put "
+                             "the new line in that machine's suite file", alert_key=f"expires:{exp.date()}"))
+        since = when(used.get(sha)) or when(r.get("created"))
+        if since and (at - since).total_seconds() >= idle * DAY:
+            last = f"last used {since.date()}" if used.get(sha) else f"never used since it was issued {since.date()}"
+            out.append(Check(f"tokens:unused:{sha}", "warn",
+                             f"agent token {sha} for {who}: {last} (no write request for {idle:g}+ days)",
+                             f"Revoke it if that machine no longer runs this agent (ai-audit agent-token revoke "
+                             f"--sha {sha}); a read token makes no write requests, so it is never seen in use",
+                             alert_key="unused"))
+    if not out:
+        out.append(Check("tokens", "ok", f"{live} live agent token(s): none expiring within {notice:g} days or "
+                         f"unused for {idle:g}"))
+    return out
+
+
 # ── merge retries and the poll ─────────────────────────────────────────────
 
 def _age_s(stamp: str, now: float) -> float | None:
@@ -656,6 +713,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "canary": check_canary,
     "spend": check_spend,
     "prices": check_prices,
+    "tokens": check_tokens,
 }
 
 

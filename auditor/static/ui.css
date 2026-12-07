@@ -611,3 +611,8 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-timers) tr.job:focus-visible { outline: 2px solid var(--ok); outline-offset: -2px; }
 :where(.page-timers) tr.detail > td { background: var(--grid); }
 :where(.page-timers) .sub-runs { margin-top: 6px; max-width: 640px; }
+:where(.page-agent-tokens) .token-form { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 10px; }
+:where(.page-agent-tokens) .token-form label { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+:where(.page-agent-tokens) .token-form input[type="text"], :where(.page-agent-tokens) .token-form input[type="number"] { flex: 1; min-width: 0; }
+:where(.page-agent-tokens) #shown-line { width: 100%; box-sizing: border-box; font: 12px/1.45 var(--font-mono, ui-monospace, monospace); }
+:where(.page-agent-tokens) .mono { word-break: break-all; }

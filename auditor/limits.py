@@ -15,6 +15,9 @@ these settings from the environment any more.
 - **Profiles** (``auditor/profile.py``): a profile's own ``limits.yaml`` is laid over the shared file, key by key.
   It may not set ``spend.total_usd``, ``spend.reset_day`` or ``spend.providers``: those bound the one shared bill,
   and a profile's own cap is ``budget_usd`` in its ``profile.yaml``.
+- **Scope policy** (``tokens.max_scope_by_model``, #512): the one mapping of names to words, not numbers. Each key is
+  a model (``claude-haiku-5.5``), each value the highest agent-token scope it may hold (``read``, ``work`` or
+  ``admin``); a model not listed may hold any. :func:`max_scope_by_model` reads it.
 - **Retired variables** (``RETIRED_ENV``): if one is still set (a host ``.env`` from before), the first load logs
   one warning naming it, never its value, and the key that replaces it. The value is ignored.
 
@@ -105,7 +108,13 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "dedupe.lsh_rows": (COUNT, 8),
     "dedupe.min_statements": (COUNT0, 2),
     "dedupe.fallback_max": (COUNT0, 200),
+    "tokens.rotate_grace_hours": (Kind(False, 0.0), 24.0),
+    "tokens.expiry_notice_days": (DAYS, 14.0),
+    "tokens.unused_days": (DAYS, 30.0),
 }
+# Mappings whose keys are names (a model) and whose values are one of a set of words, not a number.
+SCOPE_POLICY = "tokens.max_scope_by_model."
+TOKEN_SCOPES = ("read", "work", "admin")
 SHARED_ONLY = ("spend.total_usd", "spend.reset_day", "spend.providers.")
 
 # The environment variables these keys replaced. Set, each is ignored with a warning naming it.
@@ -163,6 +172,10 @@ def _flatten(raw: Any, where: Path, prefix: str = "") -> dict[str, Any]:
 
 
 def _check(key: str, value: Any, where: Path) -> Any:
+    if key.startswith(SCOPE_POLICY):
+        if value not in TOKEN_SCOPES:
+            raise LimitsError(f"{where}: {key} must be one of {', '.join(TOKEN_SCOPES)}, got {value!r}")
+        return value
     if key not in SPEC:
         raise LimitsError(f"{where}: unknown key {key!r} (the keys are in auditor/limits.py SPEC)")
     kind, _ = SPEC[key]
@@ -275,6 +288,11 @@ def usd(key: str) -> float | None:
     if SPEC[key][0] is not USD:
         raise TypeError(f"{key} is not a dollar cap")
     return get(key)
+
+
+def max_scope_by_model() -> dict[str, str]:
+    """``tokens.max_scope_by_model``: each listed model's highest agent-token scope."""
+    return {k.removeprefix(SCOPE_POLICY): v for k, v in load().items() if k.startswith(SCOPE_POLICY)}
 
 
 def lane_caps() -> dict[str, float | None]:

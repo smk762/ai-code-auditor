@@ -11,7 +11,9 @@ agent can hold its own token. The file (``AI_AUDIT_AGENT_TOKENS``, default
         scope: work                          # read | work | admin
         created: 2026-12-03T00:00:00+00:00
         expires: 2027-03-03T00:00:00+00:00   # optional
-        revoked: 2026-12-04T00:00:00+00:00   # set by `ai-audit agent-token revoke`; refused at once
+        revoked: 2026-12-04T00:00:00+00:00   # set by a revoke; refused at once
+        revoke_at: 2026-12-05T00:00:00+00:00 # set by a rotation: refused from then on (the grace period)
+        label: build-host-2                  # the machine it is for (#512); optional
         note: why it exists
 
 Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, feedback, validate_patch, a
@@ -25,14 +27,33 @@ per agent id, minted with :func:`add` and kept in clear only in the session stor
 default ``~/.config/ai-code-auditor/agent-sessions/tokens.yaml``: 0600 in a 0700 directory, outside the
 directory the API container mounts). A stored token that is revoked, expired, expiring within a day or no
 longer ``work`` is replaced, and the old one revoked.
+
+Managing tokens (#512). Two writers share the file: the host CLI (``ai-audit agent-token``) and the API's admin
+routes (``/audit/agents/tokens``; the container mounts the agents directory read-write for this). Every
+read-modify-write holds an exclusive ``fcntl`` lock on ``tokens.yaml.lock`` beside the file, then replaces the file
+atomically at 0600, so two writers never lose a row.
+
+- **label**: the machine a token is for (``--label <host>``). A token from before the field whose note holds
+  ``host=<x>`` is read as labelled ``<x>`` (:func:`label_of`); nothing rewrites the file for it.
+- **rotate**: a replacement with the same agent, scope, label, note and expiry length; the old token gets
+  ``revoke_at``, ``tokens.rotate_grace_hours`` (config/limits.yaml) ahead, and :func:`resolve` accepts it until then.
+  A revoke during the grace period cuts it off at once.
+- **scope policy**: ``tokens.max_scope_by_model`` in config/limits.yaml caps the scope a model may hold, checked by
+  :func:`add`, so the CLI and the API both refuse a token above it.
+- Every issue, revoke and rotate goes to the action log (``action_log.record_change``) with the token's sha256
+  prefix and who did it: the API request's line names its caller, the CLI writes its own line. Never the token.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
+import re
 import secrets
 import threading
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -41,7 +62,10 @@ import yaml
 
 from auditor.fsutil import atomic_write_text, host_path
 
-SCOPES = ("read", "work", "admin")
+SCOPES = ("read", "work", "admin")  # in rising order
+SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
+LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_LEGACY_HOST_RE = re.compile(r"(?:^|[\s,;(])host=([A-Za-z0-9][A-Za-z0-9._-]{0,63})")
 DEFAULT_PATH = "~/.config/ai-code-auditor/agents/tokens.yaml"
 TOKEN_PREFIX = "aat_"
 ENV_VAR = "AI_AUDIT_AGENT_TOKEN"  # where an agent reads its own token; never the shared AI_AUDIT_API_TOKEN
@@ -79,6 +103,7 @@ class TokenRefused(Exception):
 class Grant:
     agent: str
     scope: str
+    sha: str = field(default="", compare=False)  # the first SHA_SHOWN hex of the token's sha256, for the action log
 
 
 def path() -> Path:
@@ -144,13 +169,16 @@ def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
             continue
         if _when(row.get("revoked")):
             raise TokenRefused(f"agent token for {row.get('agent')} was revoked")
+        due = _when(row.get("revoke_at"))
+        if due and due <= now:  # rotated: its grace period is over
+            raise TokenRefused(f"agent token for {row.get('agent')} was rotated out")
         exp = _when(row.get("expires"))
         if exp and exp <= now:
             raise TokenRefused(f"agent token for {row.get('agent')} expired")
         scope = str(row.get("scope") or "")
         if scope not in SCOPES:
             raise TokenRefused(f"agent token for {row.get('agent')} has no valid scope")
-        return Grant(agent=str(row.get("agent") or ""), scope=scope)
+        return Grant(agent=str(row.get("agent") or ""), scope=scope, sha=h[:SHA_SHOWN])
     return None
 
 
@@ -162,7 +190,21 @@ def allows(grant: Grant, method: str, route: str) -> bool:
     return False
 
 
-# ── the CLI's side: the only writer ─────────────────────────────────────────
+# ── writing the file: the host CLI and the API's admin routes (#512) ─────────
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    """Hold the store's exclusive lock (``tokens.yaml.lock`` beside it) for one read-modify-write. ``flock`` is
+    per open file, so it orders threads of one process as well as the CLI against the API."""
+    p = path()
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(p.with_name(p.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
+
 
 def _save(rows: list[dict[str, Any]]) -> None:
     p = path()
@@ -178,9 +220,73 @@ def _rows_for_edit() -> list[dict[str, Any]]:
             if isinstance(r, dict)]
 
 
-def add(agent: str, scope: str, *, expires_days: int | None = None, note: str = "",
-        now: datetime | None = None) -> str:
-    """Make a token for *agent* and return it: the only time it is ever shown. The file keeps its hash."""
+def _record(action: str, row: dict[str, Any], by: str, **extra: Any) -> None:
+    """One token change for the action log: its sha256 prefix and metadata, never the token."""
+    from auditor import action_log
+
+    change = {"action": action, "sha": str(row.get("sha256", ""))[:SHA_SHOWN], "agent": row.get("agent"),
+              "scope": row.get("scope"), "label": label_of(row) or None, **extra}
+    action_log.record_change({k: v for k, v in change.items() if v not in (None, "")}, by=by)
+
+
+def label_of(row: dict[str, Any]) -> str:
+    """The machine a token is for: its ``label``, else ``host=<x>`` in a note written before the field."""
+    if lab := str(row.get("label") or "").strip():
+        return lab
+    m = _LEGACY_HOST_RE.search(str(row.get("note") or ""))
+    return m.group(1) if m else ""
+
+
+def model_of(agent: str) -> str:
+    return agent.partition(":")[2]
+
+
+def _model_key(model: str) -> str:
+    """``claude-haiku-5.5`` and ``claude-haiku-5-5`` (the API's form) name one model in the scope policy."""
+    return model.strip().lower().replace(".", "-")
+
+
+def max_scope(agent: str) -> str:
+    """The highest scope ``tokens.max_scope_by_model`` (config/limits.yaml) lets *agent*'s model hold."""
+    from auditor import limits
+
+    policy = {_model_key(m): s for m, s in limits.max_scope_by_model().items()}
+    return policy.get(_model_key(model_of(agent)), SCOPES[-1])
+
+
+def check_scope(agent: str, scope: str) -> None:
+    """ValueError when *scope* is above what the policy lets *agent*'s model hold."""
+    cap = max_scope(agent)
+    if SCOPES.index(scope) > SCOPES.index(cap):
+        raise ValueError(f"{agent} may hold at most {cap!r} (tokens.max_scope_by_model in config/limits.yaml), "
+                         f"not {scope!r}")
+
+
+def _new_row(aid: str, scope: str, *, expires_days: float | None, label: str, note: str,
+             now: datetime) -> tuple[str, dict[str, Any]]:
+    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    row: dict[str, Any] = {"sha256": digest(token), "agent": aid, "scope": scope,
+                           "created": now.isoformat(timespec="seconds")}
+    if expires_days:
+        row["expires"] = (now + timedelta(days=expires_days)).isoformat(timespec="seconds")
+    if label:
+        row["label"] = label
+    if note:
+        row["note"] = note
+    return token, row
+
+
+def _check_label(label: str) -> str:
+    label = (label or "").strip()
+    if label and not LABEL_RE.match(label):
+        raise ValueError(f"label {label!r}: want a host name (letters, digits, . _ -, up to 64)")
+    return label
+
+
+def add(agent: str, scope: str, *, expires_days: float | None = None, note: str = "", label: str = "",
+        now: datetime | None = None, by: str = "cli") -> str:
+    """Make a token for *agent* and return it: the only time it is ever shown. The file keeps its hash.
+    Refuses (ValueError) a bad agent id, scope or label, or a scope above the model's policy."""
     from auditor.trailers import parse_agent
 
     aid = parse_agent(agent)
@@ -188,41 +294,141 @@ def add(agent: str, scope: str, *, expires_days: int | None = None, note: str = 
         raise ValueError(f"not an agent id: {agent!r}; want <tool>[:<model>], e.g. claude-code:claude-opus-5.5")
     if scope not in SCOPES:
         raise ValueError(f"scope must be one of {', '.join(SCOPES)}")
-    now = now or datetime.now(UTC)
-    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-    row: dict[str, Any] = {"sha256": digest(token), "agent": aid, "scope": scope,
-                           "created": now.isoformat(timespec="seconds")}
-    if expires_days:
-        row["expires"] = (now + timedelta(days=expires_days)).isoformat(timespec="seconds")
-    if note:
-        row["note"] = note
-    _save([*_rows_for_edit(), row])
+    if expires_days is not None and expires_days <= 0:
+        raise ValueError("expires_days must be more than 0")
+    check_scope(aid, scope)
+    token, row = _new_row(aid, scope, expires_days=expires_days, label=_check_label(label), note=note,
+                          now=now or datetime.now(UTC))
+    with _locked():
+        _save([*_rows_for_edit(), row])
+    _record("issue", row, by)
     return token
 
 
-def revoke(*, agent: str = "", sha_prefix: str = "", now: datetime | None = None) -> int:
-    """Revoke every live token of *agent*, or the one whose hash starts with *sha_prefix*. Returns how many."""
-    if not agent and len(sha_prefix) < 8:
-        raise ValueError("name an agent, or at least 8 characters of a token's sha256 (from `list`)")
-    stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
-    rows, n = _rows_for_edit(), 0
-    for r in rows:
-        if r.get("revoked"):
-            continue
-        if (agent and r.get("agent") == agent) or (sha_prefix and str(r.get("sha256", "")).startswith(sha_prefix)):
+def _live(row: dict[str, Any], now: datetime) -> bool:
+    """Not revoked, and not rotated out (a rotated token in its grace period is live)."""
+    due = _when(row.get("revoke_at"))
+    return not _when(row.get("revoked")) and not (due and due <= now)
+
+
+def revoke_matching(*, agent: str = "", sha_prefix: str = "", label: str = "", now: datetime | None = None,
+                    by: str = "cli") -> list[str]:
+    """Revoke every live token matching all the filters given (an agent, a label, a sha256 prefix of at least 8),
+    a rotated one still in its grace period included. Returns the revoked tokens' sha256 prefixes."""
+    sha_prefix = sha_prefix.strip().lower()
+    if not (agent or label or sha_prefix):
+        raise ValueError("name an agent, a label, or at least 8 characters of a token's sha256 (from `list`)")
+    if sha_prefix and len(sha_prefix) < 8:
+        raise ValueError("a sha256 prefix needs at least 8 characters (from `list`)")
+    now = now or datetime.now(UTC)
+    stamp = now.isoformat(timespec="seconds")
+    done: list[dict[str, Any]] = []
+    with _locked():
+        rows = _rows_for_edit()
+        for r in rows:
+            if not _live(r, now):
+                continue
+            if agent and r.get("agent") != agent:
+                continue
+            if label and label_of(r) != label:
+                continue
+            if sha_prefix and not str(r.get("sha256", "")).startswith(sha_prefix):
+                continue
             r["revoked"] = stamp
-            n += 1
-    if n:
-        _save(rows)
-    return n
+            done.append(r)
+        if done:
+            _save(rows)
+    for r in done:
+        _record("revoke", r, by)
+    return [str(r.get("sha256", ""))[:SHA_SHOWN] for r in done]
 
 
-def listing() -> list[dict[str, Any]]:
-    """Every token without anything that could be used: agent, scope, dates and a hash prefix. Creates the
+def revoke(*, agent: str = "", sha_prefix: str = "", label: str = "", now: datetime | None = None,
+           by: str = "cli") -> int:
+    """Revoke every live token matching the filters given (:func:`revoke_matching`). Returns how many."""
+    return len(revoke_matching(agent=agent, sha_prefix=sha_prefix, label=label, now=now, by=by))
+
+
+def rotate(sha_prefix: str, *, grace_hours: float | None = None, now: datetime | None = None,
+           by: str = "cli") -> tuple[str, dict[str, Any]]:
+    """Issue a replacement for the one live token whose sha256 starts with *sha_prefix*: the same agent, scope,
+    label and note, expiring after as many days as the old one ran for. The old token is revoked *grace_hours*
+    from now (default ``tokens.rotate_grace_hours``), so the machine has time to take the new one. Returns the new
+    token (shown once) and a summary without it."""
+    from auditor import limits
+
+    sha_prefix = sha_prefix.strip().lower()
+    if len(sha_prefix) < 8:
+        raise ValueError("a sha256 prefix needs at least 8 characters (from `list`)")
+    grace = limits.number("tokens.rotate_grace_hours") if grace_hours is None else float(grace_hours)
+    if grace < 0:
+        raise ValueError("grace_hours can't be negative")
+    now = now or datetime.now(UTC)
+    with _locked():
+        rows = _rows_for_edit()
+        hits = [r for r in rows if _live(r, now) and str(r.get("sha256", "")).startswith(sha_prefix)]
+        if len(hits) != 1:
+            raise ValueError(f"{len(hits)} live tokens start with {sha_prefix}: name exactly one")
+        old = hits[0]
+        check_scope(str(old.get("agent") or ""), str(old.get("scope") or ""))
+        days = None
+        created, expires = _when(old.get("created")), _when(old.get("expires"))
+        if expires:
+            days = max(1.0, round((expires - created).total_seconds() / 86400, 3)) if created else 30.0
+        token, row = _new_row(str(old.get("agent") or ""), str(old.get("scope") or ""), expires_days=days,
+                              label=label_of(old), note=str(old.get("note") or ""), now=now)
+        row["rotated_from"] = str(old.get("sha256", ""))[:SHA_SHOWN]
+        old["revoke_at"] = (now + timedelta(hours=grace)).isoformat(timespec="seconds")
+        old["rotated_to"] = row["sha256"][:SHA_SHOWN]
+        _save([*rows, row])
+    summary = {"sha256": row["sha256"][:SHA_SHOWN], "agent": row["agent"], "scope": row["scope"],
+               "label": label_of(row), "expires": row.get("expires"),
+               "old_sha256": row["rotated_from"], "old_revoked_at": old["revoke_at"]}
+    _record("rotate", row, by, **{"from": row["rotated_from"], "old_revoked_at": old["revoke_at"]})
+    return token, summary
+
+
+def listing(*, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Every token without anything that could be used: agent, scope, label, dates and a hash prefix. Creates the
     file's directory, so compose's bind mount of it isn't made by docker as root."""
     path().parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return [{"sha256": str(r.get("sha256", ""))[:12], **{k: r.get(k) for k in
-             ("agent", "scope", "created", "expires", "revoked", "note") if r.get(k)}} for r in _rows_for_edit()]
+    now = now or datetime.now(UTC)
+    out = []
+    for r in _rows_for_edit():
+        row = {"sha256": str(r.get("sha256", ""))[:SHA_SHOWN], **{k: r.get(k) for k in
+               ("agent", "scope", "created", "expires", "revoked", "revoke_at", "note", "rotated_from", "rotated_to")
+               if r.get(k)}}
+        if lab := label_of(r):
+            row["label"] = lab
+        due = _when(r.get("revoke_at"))
+        if due and due > now and not r.get("revoked"):
+            row["revoke_pending"] = True  # rotated: still accepted until revoke_at
+        out.append(row)
+    return out
+
+
+def suite_var(agent: str, scope: str) -> str:
+    """The Argus suite file variable a machine keeps this token in: ``AUDIT_WORK_<MODEL>`` (OPUS, SONNET, HAIKU)
+    for a Claude Code work token, which is what agents read (SUITE_TOKEN_STEP); a suggested name otherwise."""
+    tool, _, model = agent.partition(":")
+    if tool == "claude-code" and scope == "work":
+        for var in SUITE_TOKEN_VARS:
+            if var.rsplit("_", 1)[1].lower() in model:
+                return var
+    words = [scope, tool, model] if model else [scope, tool]
+    return "AUDIT_" + re.sub(r"[^A-Z0-9]+", "_", "_".join(words).upper()).strip("_")
+
+
+def model_choices() -> list[str]:
+    """Models to offer when issuing: the priced models (the pack-loop tiers among them), as agent ids name them
+    (``claude-opus-5-5`` → ``claude-opus-5.5``), and every model the store already holds."""
+    from auditor.spend_ledger import PRICES
+
+    def as_id(m: str) -> str:
+        return re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", m)
+
+    held = {model_of(str(r.get("agent") or "")) for r in _rows_for_edit()}
+    return sorted({as_id(m) for m in PRICES} | {m for m in held if m})
 
 
 # ── tokens for the agent sessions this host launches (the pack loop) ────────
@@ -258,11 +464,72 @@ def session_token(agent: str, *, now: datetime | None = None) -> str:
             grant = None
         if grant is not None and grant.agent == aid and grant.scope == "work":
             return old
-        revoke(sha_prefix=digest(old), now=now)  # a no-op when it is already revoked or gone
-    token = add(aid, "work", expires_days=SESSION_EXPIRES_DAYS, now=now,
+        revoke(sha_prefix=digest(old), now=now, by="pack-loop")  # a no-op when it is already revoked or gone
+    token = add(aid, "work", expires_days=SESSION_EXPIRES_DAYS, now=now, by="pack-loop",
                 note="minted for the agent sessions this host launches (pack loop)")
     store[aid] = token
     p = session_store_path()
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     atomic_write_text(p, yaml.safe_dump({"sessions": store}, sort_keys=True), mode=0o600)
     return token
+
+
+# ── the token page's report (#512) ──────────────────────────────────────────
+
+def last_used(rows: list[dict[str, Any]], actions: list[dict[str, Any]]) -> dict[str, str]:
+    """``{sha256 prefix: when it last made a write request}`` from the action log's ``token_sha`` (#512). A line
+    logged before that field names only the agent; it counts for each token the agent held then (issued before
+    it), so a token in use before the field isn't reported as never used. Such lines stop with the upgrade."""
+    by_sha: dict[str, str] = {}
+    legacy: dict[str, list[str]] = {}
+    for a in actions:
+        if a.get("method") == "CLI":
+            continue
+        at = str(a.get("at") or "")
+        if sha := str(a.get("token_sha") or ""):
+            by_sha[sha] = max(by_sha.get(sha, ""), at)
+        elif str(a.get("caller") or "").startswith("agent:"):
+            legacy.setdefault(str(a["caller"]).removeprefix("agent:"), []).append(at)
+    out = {}
+    for r in rows:
+        sha, agent = str(r.get("sha256") or "")[:SHA_SHOWN], str(r.get("agent") or "")
+        when = by_sha.get(sha, "")
+        created = _when(r.get("created"))
+        for at in legacy.get(agent, ()):
+            t = _when(at)
+            if t and (created is None or t >= created):
+                when = max(when, at)
+        if when:
+            out[sha] = when
+    return out
+
+
+def report(output_dir: str | Path | None = None, *, model: str = "", scope: str = "", label: str = "",
+           agent: str = "", now: datetime | None = None) -> dict[str, Any]:
+    """Every token (:func:`listing`) with its tool, model, last use and state, filtered by model, scope, label
+    and agent; and what the issue form offers. Never a token."""
+    from auditor import action_log, limits
+
+    now = now or datetime.now(UTC)
+    rows = listing(now=now)
+    used = last_used(rows, action_log.read(output_dir, tail_bytes=128 << 20))
+    out = []
+    for r in rows:
+        tool, _, mdl = str(r.get("agent") or "").partition(":")
+        exp, due = _when(r.get("expires")), _when(r.get("revoke_at"))
+        state = ("revoked" if r.get("revoked") or (due and due <= now) else "expired" if exp and exp <= now
+                 else "rotating" if r.get("revoke_pending") else "live")
+        out.append({**r, "tool": tool, "model": mdl, "last_used": used.get(r["sha256"]), "state": state})
+    want = [(k, v) for k, v in (("model", model), ("scope", scope), ("label", label), ("agent", agent)) if v]
+    shown = [r for r in out if all(str(r.get(k) or "") == v for k, v in want)]
+    return {
+        "generated_at": now.isoformat(timespec="seconds"),
+        "tokens": shown,
+        "total": len(out),
+        "facets": {k: sorted({str(r.get(k)) for r in out if r.get(k)}) for k in ("model", "scope", "label", "agent")},
+        "issue": {"tools": sorted({"claude-code", "cursor", "codex", *(r["tool"] for r in out if r["tool"])}),
+                  "models": model_choices(), "scopes": list(SCOPES),
+                  "max_scope_by_model": limits.max_scope_by_model(),
+                  "rotate_grace_hours": limits.number("tokens.rotate_grace_hours")},
+        "store": str(path()),
+    }

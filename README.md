@@ -305,10 +305,11 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit harness-change spend` | Add a cost paid for a change outside the spend ledger (a new line; the change's own line is never rewritten) |
 | `ai-audit harness-change observe` | Record the metric's value now (a gate metric is read from the gate) |
 | `ai-audit harness-change list` | Every change with its latest verdict |
-| `ai-audit agent-token` | Per-agent API tokens (#270): add, revoke, list (the file keeps hashes only) |
+| `ai-audit agent-token` | Per-agent API tokens (#270, #512): add, revoke, rotate, list (the file keeps hashes only; same as /audit/agents/tokens) |
 | `ai-audit agent-token add` | Make a token for one agent; it is printed once and never stored |
-| `ai-audit agent-token revoke` | Refuse a token from the next request on |
-| `ai-audit agent-token list` | Every token: agent, scope, dates and a hash prefix |
+| `ai-audit agent-token revoke` | Refuse tokens from the next request on (every filter given must match) |
+| `ai-audit agent-token rotate` | Issue a replacement (same agent, scope, label, expiry length) and revoke the old one after tokens.rotate_grace_hours |
+| `ai-audit agent-token list` | Every token: agent, scope, label, dates and a hash prefix |
 | `ai-audit agents` | Per-agent reports (#501) |
 | `ai-audit agents usage` | Per agent token (and the shared token): API calls, claims, validate_patch runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and the last 7 days |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
