@@ -120,7 +120,7 @@ def load_config(path: str | Path | None = None) -> Config:
     for k, v in th.items():
         if k not in THRESHOLDS:
             errors.append(f"thresholds: unknown {k!r} (known: {THRESHOLDS})")
-        elif not isinstance(v, (int, float)) or not 0 <= v <= 1:
+        elif isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
             errors.append(f"thresholds.{k}: must be a rate between 0 and 1")
     irr = raw.get("irreversible") or {}
     if not isinstance(irr, dict):
@@ -155,7 +155,7 @@ def load_config(path: str | Path | None = None) -> Config:
         overrides.append({"repo": str(o["repo"]), "class": str(o.get("class") or "*"), "agent": agent,
                           "level": str(o["level"]), "reason": str(o["reason"])})
     for key in ("window_prs", "min_days_at_level"):
-        if not isinstance(raw.get(key, 1), int) or raw.get(key, 1) < 0:
+        if isinstance(raw.get(key), bool) or not isinstance(raw.get(key, 1), int) or raw.get(key, 1) < 0:
             errors.append(f"{key}: must be a non-negative integer")
     if errors:
         raise ValueError(f"{path}: " + "; ".join(errors))

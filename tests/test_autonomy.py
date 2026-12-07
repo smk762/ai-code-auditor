@@ -146,7 +146,11 @@ def test_a_reversible_change_gets_the_scope_level(tmp_path: Path) -> None:
                                  {"floor": "ready_pr"}, {"thresholds": {"revert_rate": 2}},
                                  {"thresholds": {"speed": 0.1}}, {"overrides": [{"repo": "a", "level": "report"}]},
                                  {"irreversible": {"title_patterns": ["("]}},
-                                 {"overrides": [{"repo": "a", "agent": "Cursor Agent", "level": "report", "reason": "r"}]}])
+                                 {"overrides": [{"repo": "a", "agent": "Cursor Agent", "level": "report", "reason": "r"}]},
+                                 # pack-ai-code-auditor-93a037a1cc: a YAML boolean is an int to isinstance, so
+                                 # `revert_rate: true` loaded as 1.0 and `window_prs: false` as no window at all
+                                 {"thresholds": {"revert_rate": True}}, {"window_prs": False},
+                                 {"min_days_at_level": True}])
 def test_a_bad_config_is_refused(raw: dict) -> None:
     with pytest.raises(ValueError):
         _load(raw)
