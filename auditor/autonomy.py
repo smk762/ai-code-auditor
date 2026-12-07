@@ -42,6 +42,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -243,13 +244,19 @@ def _pct(x: float) -> str:
     return f"{x * 100:.1f}%".replace(".0%", "%")
 
 
+def _measured(v: Any) -> bool:
+    """A threshold metric counts only as a finite real number: ``None``, a string, a bool, NaN (a 0/0 rate)
+    or infinity was never shown to be met or breached."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def step(level: str, since: datetime, metrics: dict[str, Any] | None, cfg: Config,
          now: datetime, *, agent: str = "") -> tuple[str, str]:
     """One night's move for a scope: (new level, why). The ``unknown`` agent is never promoted:
     unattributed PRs are any agent's, so they can't earn a named one autonomy."""
     m = metrics or {}
     breaches = [f"{k.replace('_rate', '').replace('_', ' ')} {_pct(m[k])} > {_pct(t)}"
-                for k, t in cfg.thresholds.items() if isinstance(m.get(k), (int, float)) and m[k] > t]
+                for k, t in cfg.thresholds.items() if _measured(m.get(k)) and m[k] > t]
     if breaches:
         if _rank(level) <= _rank(cfg.floor):
             return level, f"held at {level} (the floor): " + "; ".join(breaches)
@@ -264,7 +271,7 @@ def step(level: str, since: datetime, metrics: dict[str, Any] | None, cfg: Confi
         missing.append(f"{prs} of {cfg.window_prs} mature agent PRs")
     # A threshold with no number (no outcomes observed yet, a renamed key, a partial computation) was never
     # shown to be met: it blocks promotion, though it isn't a breach to demote on.
-    unmeasured = [k for k in cfg.thresholds if not isinstance(m.get(k), (int, float)) or isinstance(m.get(k), bool)]
+    unmeasured = [k for k in cfg.thresholds if not _measured(m.get(k))]
     if unmeasured:
         missing.append("no data for " + ", ".join(unmeasured))
     if m.get("unproven"):

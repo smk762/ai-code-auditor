@@ -17,7 +17,8 @@ CLEAN = {"prs": 20, "packs": 30, "reverted": 0, "revert_rate": 0.0, "observed": 
 
 
 @pytest.mark.parametrize("key", au.THRESHOLDS)
-@pytest.mark.parametrize("value", [None, "absent", "0.0"], ids=["none", "absent", "string"])
+@pytest.mark.parametrize("value", [None, "absent", "0.0", float("nan"), float("inf"), True],
+                         ids=["none", "absent", "string", "nan", "inf", "bool"])
 def test_a_threshold_metric_with_no_number_blocks_promotion(key: str, value: object) -> None:
     m = dict(CLEAN)
     if value == "absent":
@@ -29,8 +30,9 @@ def test_a_threshold_metric_with_no_number_blocks_promotion(key: str, value: obj
     assert why.startswith("not yet") and key in why
 
 
-def test_a_threshold_metric_with_no_number_is_not_a_breach() -> None:
-    m = {**CLEAN, "recurrence_rate": None}
+@pytest.mark.parametrize("value", [None, float("nan"), float("inf")], ids=["none", "nan", "inf"])
+def test_a_threshold_metric_with_no_number_is_not_a_breach(value: object) -> None:
+    m = {**CLEAN, "recurrence_rate": value}
     level, why = au.step("ready_pr", NOW - timedelta(days=90), m, au.Config(ceiling="auto_merge"), NOW, agent=CC)
     assert level == "ready_pr" and not why.startswith("demoted")
 
