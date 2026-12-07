@@ -44,3 +44,13 @@ def test_one_failing_repo_leaves_the_others_and_the_summary(tmp_path, monkeypatc
     assert first["repo"] == "bad" and "mirror unreadable" in first["error"]
     assert second == {"repo": "good", "verdicts": {}}
     assert out.rstrip().endswith("{}")  # the summary still printed
+
+
+def test_repos_are_stripped_and_each_runs_once(tmp_path, monkeypatch, capsys) -> None:
+    # pack-ai-code-auditor-c4294f6a17: "--repos 'a, b,'" ran ' b' (no such mirror) and an empty name
+    ran = []
+    monkeypatch.setattr(fa, "one", lambda repo, args: ran.append(repo) or {"repo": repo, "verdicts": {}})
+    monkeypatch.setattr(sys, "argv", ["fixer_eval_admit.py", "--out", str(tmp_path), "--repos", "a, b,,a ,",
+                                      "--jobs", "1"])
+    fa.main()
+    assert ran == ["a", "b"]

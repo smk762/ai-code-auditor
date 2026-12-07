@@ -97,12 +97,17 @@ def summary(out: Path) -> dict:
     return rows
 
 
+def repo_list(s: str) -> list[str]:
+    """``--repos a, b,,a``: the names stripped, blanks and repeats dropped (``' b'`` names no mirror)."""
+    return list(dict.fromkeys(x.strip() for x in s.split(",") if x.strip()))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=lambda s: Path(s).expanduser().resolve(), required=True)
     ap.add_argument("--packs", type=lambda s: Path(s).expanduser().resolve(), default=PACKS)
     ap.add_argument("--mirrors", type=lambda s: Path(s).expanduser().resolve(), default=Path.home() / "mirrors")
-    ap.add_argument("--repos", type=lambda s: s.split(","), help="default: every repo with a repro pack")
+    ap.add_argument("--repos", type=repo_list, help="default: every repo with a repro pack")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--hours", type=float, default=6, help="timeout per repo and phase")
     ap.add_argument("--summary", action="store_true", help="print the per-repo summary of an earlier run")

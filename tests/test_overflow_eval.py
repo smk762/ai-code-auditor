@@ -126,3 +126,28 @@ def test_a_failed_call_keeps_every_paid_result_and_is_recorded_once(tmp_path: Pa
     calls.clear()  # a rerun pays only for what is missing: u2's judgement is reused
     oe.step_judge(SimpleNamespace(judge=str(out)))
     assert [arm for arm, c in calls if "review u2" in c] == [], calls  # neither re-reviewed nor re-judged
+
+
+def test_a_call_that_fails_early_does_not_report_the_previous_calls_metadata(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-a834896948: one client serves every prompt, and a call that raised before it set
+    # `last` (no key, the budget check) carried the previous prompt's tokens and cost into its error record
+    oe = _load(monkeypatch)
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            self.last = {}
+            self.n = 0
+
+        def complete(self, system, user, **kw):
+            self.n += 1
+            if self.n == 1:  # sent and billed, then the reply failed
+                self.last = {"cached": False, "input_tokens": 900, "output_tokens": 50, "cost": 0.5}
+                raise RuntimeError("bad gateway")
+            raise RuntimeError("lane budget reached")  # refused before anything was sent
+
+    monkeypatch.setattr(oe, "OutsideClient", FakeClient)
+    prompts = {"u1": {"prompt": "p1", "unit": {}}, "u2": {"prompt": "p2", "unit": {}}}
+    res = oe.run_outside(tmp_path, prompts, ["m"], pace_s=0)
+    assert res[("m", "u1")]["cost"] == 0.5
+    second = res[("m", "u2")]
+    assert "budget" in second["error"] and "cost" not in second and "input_tokens" not in second

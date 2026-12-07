@@ -341,6 +341,27 @@ def test_publish_pushes_a_bundle_committed_locally_before_the_remote_branch_exis
     assert remote_head == first["commit"]
 
 
+def test_publish_ignores_a_branch_that_only_ends_in_the_branch_name(wiki: Path, tmp_path: Path) -> None:
+    # pack-ai-code-auditor-c266015110: `ls-remote --heads origin main` also matched refs/heads/docs/main, so
+    # publish took origin/main to exist and its checkout failed
+    import subprocess
+
+    from wiki import publish as pub
+
+    remote = _bare(tmp_path)
+    seed = tmp_path / "seed"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(seed)]
+    subprocess.run(["git", "init", "-q", "-b", "docs/main", str(seed)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "lookalike"], check=True)
+    subprocess.run([*git, "push", "-q", remote, "docs/main"], check=True)
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    res = pub.publish(wiki / "wiki_public", repo=remote, checkout=tmp_path / "co", push=False, denylist_path=deny,
+                      visibility=VIS.get)
+    assert res["changed"] and not res["pushed"]
+
+
 def _rehash(b: Path) -> None:
     m = json.loads((b / "manifest.json").read_text())
     m["bundle_sha256"] = public.bundle_hash_of(b)

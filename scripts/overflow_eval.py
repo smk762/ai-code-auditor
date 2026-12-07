@@ -151,6 +151,7 @@ def run_outside(out: Path, prompts: dict[str, dict], models: list[str], pace_s: 
         client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
         for i, (uid, p) in enumerate(prompts.items(), 1):
             r: dict[str, Any]
+            client.last = {}  # a call that fails before it sets last must not report the previous call's
             try:
                 text = client.complete("", p["prompt"], note=f"overflow-eval:{out.name}", max_tokens=8192)
                 parsed = _parse_findings_json(text, _unit(p["unit"]))
