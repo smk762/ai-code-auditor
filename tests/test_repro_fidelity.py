@@ -231,3 +231,9 @@ def test_the_queue_endpoint_never_reads_packs(client, tmp_path: Path, monkeypatc
 
     monkeypatch.setattr(tm, "load_packs", boom)
     assert client.get("/audit/repro-labels.json").status_code == 200
+
+
+def test_a_redefined_test_resolves_to_the_definition_pytest_runs() -> None:
+    """pack-ai-code-auditor-054fff8a17: the first, shadowed definition was returned."""
+    text = "def test_a():\n    assert 'old'\n\n\ndef test_a():\n    assert 'new'\n"
+    assert rf.source_of_test(text, "t.py::test_a") == "def test_a():\n    assert 'new'"

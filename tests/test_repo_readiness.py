@@ -284,3 +284,15 @@ def test_the_api_serves_it_and_the_repos_page_shows_it(client, tmp_path: Path) -
     assert shown["comparison"] == rep["comparison"]
     page = (Path(rr.__file__).resolve().parent / "static" / "repos.html").read_text(encoding="utf-8")
     assert "<dt>Readiness</dt>" in page and "renderReadiness(d.readiness)" in page
+
+
+@pytest.mark.parametrize("text,pinned", [
+    ("pkg@ https://example.com/pkg-1.0.tar.gz\n", True),  # pack-ai-code-auditor-472626ae0a: PEP 508 needs no spaces
+    ("pkg[extra] @https://example.com/pkg.whl\n", True),
+    ("ruff==0.15 ; python_version >= '3.11'\n", True),
+    ('requests>=2.0; python_version == "3.11"\n', False),  # pack-ai-code-auditor-a4e56300bb: '==' in the marker
+    ('numpy; sys_platform == "linux"\n', False),
+    ("git+https://git@example.com/x.git\n", False),
+])
+def test_requirements_pins_read_the_requirement_not_its_marker(text: str, pinned: bool) -> None:
+    assert rr._requirements_pinned(text) is pinned

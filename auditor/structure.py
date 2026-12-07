@@ -559,7 +559,10 @@ def scan_tree(root: Path) -> dict[str, Any]:
     """Scan a directory's files. Symlinks are never followed, and only regular files are read."""
     sources: dict[str, str] = {}
     skipped: list[str] = []
-    for d, dirs, files in os.walk(root):
+    def unlistable(exc: OSError) -> None:  # a directory that can't be listed is unread code, not an empty one
+        skipped.append(Path(os.path.relpath(exc.filename, root)).as_posix() + "/" if exc.filename else str(exc))
+
+    for d, dirs, files in os.walk(root, onerror=unlistable):
         dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]
         for f in files:
             p = Path(d) / f

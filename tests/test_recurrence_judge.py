@@ -208,3 +208,11 @@ def test_no_status_metric_or_autonomy_path_reads_the_judge() -> None:
     root = Path(__file__).resolve().parents[1] / "auditor"
     for mod in ("agent_pack", "finding_match", "trust_metrics", "autonomy", "pack_gc", "evidence", "suspension"):
         assert "recurrence_judge" not in (root / f"{mod}.py").read_text(encoding="utf-8"), mod
+
+
+def test_an_off_vocabulary_answer_counts_as_no_answer_not_a_crash() -> None:
+    """pack-ai-code-auditor-5669b8f52b: a stored pred outside rl.LABELS raised KeyError in the confusion matrix."""
+    labels = {"p1": {"label": "same_issue", "at": ""}, "p2": {"label": "unrelated", "at": ""}}
+    r = rj.report({"p1": "Same_Issue", "p2": "unsure"}, labels)
+    assert r["confusion"]["same_issue"][""] == 1 and r["confusion"]["unrelated"][""] == 1
+    assert (r["tp"], r["fn"], r["tn"]) == (0, 1, 1)

@@ -227,3 +227,14 @@ def test_the_checked_in_lightbox_bake_exemption_still_leaves_the_rule_firing() -
     assert arch_contracts.evaluate_rule(rule, roles, {("argus-lightbox", "argus-lens"): bake}) == []
     web = ImportSite("web/server.py", 1, "argus_lens")
     assert len(arch_contracts.evaluate_rule(rule, roles, {("argus-lightbox", "argus-lens"): [web]})) == 1
+
+
+@pytest.mark.parametrize("data", [
+    {"rules": [_rule(required_imports=["x"], applies_to=[{"name": "argus-lens"}])], "service_roles": ROLES},
+    {"rules": [], "service_roles": ROLES,
+     "domain_ownership": [{"domain": "d", "owner": ["argus-cortex"], "forbidden_in": ["argus-lens"]}]},
+])
+def test_a_non_string_repo_is_reported_not_a_type_error(tmp_path: Path, data: dict) -> None:
+    """pack-ai-code-auditor-e0299e2bc5: a mapping or list where a repo name goes raised TypeError (unhashable)."""
+    with pytest.raises(ValueError, match="unknown repo"):
+        _load(tmp_path, data)

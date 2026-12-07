@@ -226,3 +226,12 @@ def test_retina_detector_urls_map_to_retina_in_the_shipped_rules(tmp_path: Path)
     edges = analyze_call_graph(files, rules["call_graph_rules"], service_roles=rules.get("service_roles"))
     assert {(e.from_repo, e.to_service) for e in edges} == {(r, "argus-retina") for r in cases}
     assert all(e.allowed for e in edges)
+
+
+def test_the_owner_is_never_forbidden_even_when_its_rule_lists_it() -> None:
+    """pack-ai-code-auditor-875d022f49: `-` binds tighter than `|`, so the owner stayed in an explicit forbidden_in."""
+    from patterns.boundary_violation_detector import detect_boundary_violations
+
+    rule = [{"domain": "schema", "owner": "lib", "forbidden_in": ["lib", "w"]}]
+    cluster = [{"domain": "schema", "symbol": "s", "repos": ["lib", "w"], "units": []}]
+    assert sorted(v.entities[0] for v in detect_boundary_violations(cluster, rule)) == ["w"]

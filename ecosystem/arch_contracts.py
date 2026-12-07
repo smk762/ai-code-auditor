@@ -225,7 +225,7 @@ def validate(data: dict[str, Any], repos: set[str] | None) -> None:
         return value
 
     def repo_ok(name: Any, where: str) -> None:
-        if repos is not None and name not in repos:
+        if repos is not None and (not isinstance(name, str) or name not in repos):  # a mapping can't be a member
             errors.append(f"{where}: unknown repo {name!r} (not in config/ecosystem.yaml or config/repo_mirrors.yaml)")
 
     roles = data.get("service_roles") or []
