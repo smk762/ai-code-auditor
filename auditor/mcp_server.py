@@ -64,7 +64,9 @@ If a pack is wrong or you are blocked, call pack_feedback before moving on, then
 """ + trailers.PR_STEP + "\n\n" + untrusted.NOTE + """
 
 Tools that change state need your own agent token (AI_AUDIT_AGENT_TOKEN) as an X-API-Token header on this MCP
-server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI."""
+server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. pack_set_status and
+validate_patch answer with `attribution`, the agent the server credits: a `warning` there means this connection
+carries no agent token, and nothing you validate through it will count toward merge trust. Stop and say so."""
 
 # A localhost-only Host allow-list would refuse every LAN client; the API this serves has none either, and the
 # write tools need the token, which a DNS-rebinding page can't supply.

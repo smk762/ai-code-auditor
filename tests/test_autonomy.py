@@ -216,7 +216,7 @@ def test_one_agents_record_never_moves_another_agents_level(tmp_path: Path) -> N
 
 def test_prs_that_name_no_agent_earn_no_autonomy(tmp_path: Path) -> None:
     level, why = au.step("draft_pr", NOW - timedelta(days=90), CLEAN, cfg(), NOW, agent="")
-    assert level == "draft_pr" and "name no agent" in why
+    assert level == "draft_pr" and "credited to no agent" in why
     st = au.refresh(tmp_path, trust_report={"by_scope": {"a/ssrf/unknown": CLEAN}}, cfg=cfg(),
                     now=NOW + timedelta(days=90))
     st = au.refresh(tmp_path, trust_report={"by_scope": {"a/ssrf/unknown": CLEAN}}, cfg=cfg(),

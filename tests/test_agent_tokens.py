@@ -204,3 +204,15 @@ def test_a_work_token_cant_send_a_reland_review(api: TestClient) -> None:
 def test_a_short_reland_review_is_refused_not_held(api: TestClient) -> None:
     r = api.post("/audit/validate_patch", headers=_h(SHARED), json={**NO_REPO, "reland_reviewed": "ok, reviewed"})
     assert r.status_code == 422 and "reland_reviewed" in r.text, r.text
+
+
+def test_a_status_change_says_which_agent_the_server_credits(api: TestClient) -> None:
+    # #503: an MCP connection carried the shared token, every claim succeeded, and nothing said no agent was
+    # credited until autonomy/decide answered "unknown" on the PR.
+    tok = agent_tokens.add("cursor", "work")
+    r = api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "claimed"})
+    assert r.status_code == 200 and r.json()["attribution"] == {"agent": "cursor"}, r.text
+    r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"})
+    assert r.status_code == 200, r.text
+    got = r.json()["attribution"]
+    assert got["agent"] == "" and got["caller"] == "token" and "merge trust" in got["warning"]

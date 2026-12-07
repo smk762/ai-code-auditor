@@ -12,8 +12,9 @@ irreversible path out, or sign as an agent with a better record. Now the answer 
   them. A ``Pack:`` trailer no such run backs counts for nothing.
 - **agent**: the agent of the per-agent token (``auditor/agent_tokens.py``) that called validate_patch, as the
   server resolved it (``action_log.agent()``), never the request's ``agent`` or an ``Agent:`` trailer. A run
-  made with the shared token, or matching runs made by different agents, count as ``unknown``, which is never
-  promoted.
+  made with the shared token names no agent and is passed over when an agent's run matches too (#503); with
+  only such runs, or matching runs made by different agents, the agent is ``unknown`` (never promoted) and
+  ``problem`` says which.
 
 Trailers stay display-only. Anything that can't be derived (no GitHub token, GitHub unreachable, a repo with no
 GitHub mirror, a diff that can't be read, no resolving run with this fingerprint) is a :class:`Derived` with a
@@ -232,6 +233,15 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
                 classes.setdefault(str(p["id"]), str(p.get("class") or ""))
     d.packs = list(classes)
     d.classes = sorted(set(classes.values()))
-    agents = {str(r.get("agent") or "") for r in runs}
+    # A run with no agent (the shared token) vouches for nobody, so it can't cancel a run an agent's token made on
+    # the same diff (#503): re-validating with an agent token must be enough. Two different agents still cancel.
+    agents = {str(r.get("agent") or "") for r in runs} - {""}
     d.agent = agents.pop() if len(agents) == 1 else ""
+    if not d.agent:
+        d.problem = (f"the validate_patch runs on this diff were made by {len(agents)} different agents"
+                     if agents else SHARED_TOKEN_ONLY)
     return d
+
+
+SHARED_TOKEN_ONLY = ("validated only without an agent token (the shared token), so no agent is credited: "
+                     "re-run validate_patch on this exact diff with your own AI_AUDIT_AGENT_TOKEN")
