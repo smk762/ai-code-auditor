@@ -132,9 +132,11 @@ def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[s
             cache.put(result.custom_id, answered_by, text)
             stats.cached_new += 1
         # Billed only once the result is stored, and marked right after, so a retry after a
-        # failure here neither loses the review nor records its usage twice.
+        # failure here neither loses the review nor records its usage twice: a crash between the
+        # two re-records under the same key, which the ledger ignores.
         stats.cost_usd += ledger.record_usage(LANE, answered_by, msg.usage, batch=True,
-                                              note=os.getenv("AI_AUDIT_SPEND_NOTE_PREFIX", "") + unit.repo)
+                                              note=os.getenv("AI_AUDIT_SPEND_NOTE_PREFIX", "") + unit.repo,
+                                              key=f"batch:{batch_id}:{result.custom_id}")
         cache.mark_result_harvested(batch_id, result.custom_id)
     cache.mark_harvested(batch_id)
     return True
