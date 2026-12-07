@@ -8,16 +8,17 @@ mithrandir's ``LATEST.json`` envelope: ``summary`` (one line, at most 200 chars)
 (TTS-safe, like ``prs.json``'s) and ``severity`` (info | notice | warning | critical). Severity
 uses the dashboard's thresholds: ``notice`` at 85% of a cap (projected total, or a lane spent),
 ``warning`` when the total is projected over its cap or a lane has hit its cap (that lane's calls
-are refused), ``critical`` when the total cap is reached (every capped call is refused).
+are refused) or a provider's recorded credit runs out before the month resets, ``critical`` when the total cap is
+reached (every capped call is refused).
 """
 from __future__ import annotations
 
-import calendar
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor.provider_credit import accounts, next_reset
 from auditor.providers import PROVIDERS, free_tier, key_set, provider_of
 from auditor.spend_ledger import OUTSIDE_PROVIDERS, budget_month_start, get_ledger
 
@@ -28,11 +29,7 @@ NEAR_CAP = 0.85  # same threshold as the dashboard's "Close to cap"
 SUMMARY_MAX = 200
 
 
-def _next_reset(start: date) -> date:
-    month = start.month % 12 + 1
-    year = start.year + (1 if start.month == 12 else 0)
-    # Clamp to the target month's length (Jan 31 -> Feb 28/29).
-    return date(year, month, min(start.day, calendar.monthrange(year, month)[1]))
+_next_reset = next_reset
 
 
 def _recurring(row: tuple) -> bool:
@@ -141,6 +138,8 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
                     "projected": round(running, 4) if dd == today else None})
 
     out = {
+        # per provider account: budget left, credit left from a person's reading, run-out (auditor/provider_credit.py)
+        "accounts": accounts(ledger, now=now),
         "providers": providers(all_rows, m_start, r_start, today, ledger.provider_caps(), caps.get("total")),
         "generated_at": now.isoformat(timespec="seconds"),
         "range": range_key,
@@ -253,9 +252,12 @@ def usage_status(data: dict[str, Any]) -> dict[str, str]:
     near = [ln["lane"] for ln in capped_lanes
             if NEAR_CAP * ln["cap"] <= ln["month_spent"] < ln["cap"]]
 
+    # a provider account whose recorded credit runs out before the budget month resets (auditor/provider_credit.py)
+    short = [a for a in data.get("accounts") or [] if (a.get("run_out") or {}).get("warn")]
+
     if cap and spent >= cap:
         severity = "critical"
-    elif (cap and projected >= cap) or at_cap:
+    elif (cap and projected >= cap) or at_cap or short:
         severity = "warning"
     elif (cap and projected >= NEAR_CAP * cap) or near:
         severity = "notice"
@@ -271,7 +273,8 @@ def usage_status(data: dict[str, Any]) -> dict[str, str]:
         lanes = f"; at lane cap: {', '.join(at_cap)}"
     elif near:
         lanes = f"; near lane cap: {', '.join(near)}"
-    summary = f"{head}, projected ${projected:.2f}; resets in {_days(days_left)}{lanes}"
+    credit = "".join(f"; {a['label']} credit runs out ~{a['run_out']['date']}" for a in short)
+    summary = f"{head}, projected ${projected:.2f}; resets in {_days(days_left)}{lanes}{credit}"
     if len(summary) > SUMMARY_MAX:
         summary = summary[:SUMMARY_MAX - 3].rstrip() + "..."
 
@@ -291,5 +294,9 @@ def usage_status(data: dict[str, Any]) -> dict[str, str]:
         parts.append(f"The {spoken_lanes[0]} lane has hit its cap.")
     elif spoken_lanes:
         parts.append(f"The {', '.join(spoken_lanes[:-1])} and {spoken_lanes[-1]} lanes have hit their caps.")
+    for a in short:
+        days = a["run_out"]["days"]
+        parts.append(f"{a['label']} credit is spent." if days <= 0 else
+                     f"{a['label']} credit runs out before the reset, in about {_days(days)}.")
     parts.append(f"The budget resets in {_days(days_left)}.")
     return {"summary": summary, "spoken": " ".join(parts), "severity": severity}

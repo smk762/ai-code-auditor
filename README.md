@@ -196,6 +196,10 @@ With Ollama on localhost, scan review sends no code off the machine.
   comment per entry; the code defaults are in `auditor/limits.py` (the total $190, `audit` 15, `audit_batch` 100,
   `conductor` 80, `wiki` 30, `classes` 5, each provider 10; the lane caps add up to more than the total, which
   wins). `null` means no cap. No environment variable sets a limit.
+- **Credit left.** No provider has a balance API we trust, so you record a reading of an account's prepaid balance
+  (`ai-audit credit set xai 42.50`, or the form on the usage page). Credit left is that reading minus the spend
+  recorded after it; a provider with no reading shows "unknown". `ai-audit budget` and the usage page show it per
+  provider with the budget left and a warning when the 7-day burn would use it up before the month resets.
 - **Caching.** A unit is reviewed again only when its code, the prompt, the model or the effort changes, or its entry
   expires. Batches run at half price, and Anthropic prompt caching covers the shared context.
 - **Pricing first.** `ai-audit repo-run --batch --estimate` and `ai-audit wiki build --dry-run` price a run without calling
@@ -263,7 +267,10 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit profile` | Audit profiles: show the active one, or check a timer's start time |
 | `ai-audit profile show` | Validate the active profile (--profile) and print its repos, state dir, cap and autonomy |
 | `ai-audit profile schedule` | Check a daily start time (HH:MM, the timer host's local time) against the rest window, the other overnight timers and GPU lease windows; exit 1 on a conflict |
-| `ai-audit budget` | Show this budget month's Claude API spend by lane and model |
+| `ai-audit budget` | Show this budget month's API spend by lane and model, and budget and credit left per provider |
+| `ai-audit credit` | Provider account credit: record a reading of the prepaid balance, or show credit left (the reading minus spend recorded since) |
+| `ai-audit credit set` | Record a reading of a provider account's prepaid balance, taken now |
+| `ai-audit credit show` | Budget left, credit left (or unknown) and run-out per provider |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → packs → status report) |
 | `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |

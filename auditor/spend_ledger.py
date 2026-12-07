@@ -23,6 +23,9 @@ Replays: a row may carry a ``request_key``, the provider's stable id for the cal
 request's custom_id, or a message id). It is unique where set, and a write with a key already recorded is a no-op,
 so a process that crashes between the ledger write and saving its own state can write again without charging twice.
 Rows without a key (most callers) are recorded every time, as before. Never use a value that is new per attempt.
+Credit readings: ``credit_reading`` holds a person's reading of a provider account's prepaid balance (no provider
+has a reliable balance API), with the UTC epoch it was recorded at. auditor/provider_credit.py subtracts the spend
+recorded after it to show the credit left; a provider with no reading has no credit figure at all, never $0.
 """
 from __future__ import annotations
 
@@ -176,6 +179,13 @@ class SpendLedger:
                    expires_at REAL NOT NULL, profile TEXT NOT NULL DEFAULT ''
                )"""
         )
+        # A person's reading of a provider account's prepaid balance (auditor/provider_credit.py). Additive: an older
+        # ledger gains the empty table on open and keeps every spend row.
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS credit_reading (
+                   ts REAL NOT NULL, provider TEXT NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL DEFAULT ''
+               )"""
+        )
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(spend)")}
         if "profile" not in cols:  # ledgers from before audit profiles: every row was the default's
             self._add_column("profile TEXT NOT NULL DEFAULT ''")
@@ -316,6 +326,36 @@ class SpendLedger:
             return float(self._conn.execute(
                 f"SELECT COALESCE(SUM(usd),0) FROM reservation WHERE expires_at > ? "
                 f"AND key IN ({','.join('?' * len(keys))})", [time.time(), *keys]).fetchone()[0])
+
+    # ── credit readings ──────────────────────────────────────────────────────
+    def record_credit(self, provider: str, usd: float, note: str = "", *, ts: float | None = None) -> float:
+        """Record a reading of *provider*'s prepaid balance (USD) taken now (or at epoch *ts*); returns its ts."""
+        from auditor.providers import BY_ID
+
+        if provider not in BY_ID:
+            raise ValueError(f"unknown provider {provider!r}; one of {', '.join(BY_ID)}")
+        usd = float(usd)
+        if not math.isfinite(usd) or usd < 0:
+            raise ValueError("a credit reading is a finite amount of at least $0")
+        at = time.time() if ts is None else float(ts)
+        with self._lock:
+            self._conn.execute("INSERT INTO credit_reading (ts, provider, usd, note) VALUES (?,?,?,?)",
+                               (at, provider, usd, note.strip()[:200]))
+            self._conn.commit()
+        return at
+
+    def latest_credit(self, provider: str) -> tuple[float, float, str] | None:
+        """(ts, usd, note) of *provider*'s latest credit reading, or None when there is none."""
+        with self._lock:
+            row = self._conn.execute("SELECT ts, usd, note FROM credit_reading WHERE provider = ? "
+                                     "ORDER BY ts DESC, rowid DESC LIMIT 1", (provider,)).fetchone()
+        return (float(row[0]), float(row[1]), str(row[2] or "")) if row else None
+
+    def all_rows_since(self, ts: float) -> list[tuple[float, str, str, float]]:
+        """(ts, model, note, cost_usd) of every profile's rows recorded after *ts*: one account pays for them all."""
+        with self._lock:
+            return [(float(t), m, n, float(c)) for t, m, n, c in self._conn.execute(
+                "SELECT ts, model, COALESCE(note,''), cost_usd FROM spend WHERE ts > ? ORDER BY ts", (ts,))]
 
     # ── querying ─────────────────────────────────────────────────────────────
     def _since(self) -> float:

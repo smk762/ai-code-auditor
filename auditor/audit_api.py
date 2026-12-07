@@ -17,6 +17,7 @@ GET  /audit/topology.json             Return the latest service topology JSON si
 GET  /                               Web UI landing page (also /ui); shared nav + /audit/static assets
 GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend)
 GET  /audit/usage                    Claude API usage dashboard (+ /audit/usage.json)
+POST /audit/usage/credit             Record a provider account's prepaid-credit reading (auth, admin scope)
 GET  /ui/runs, /ui/runs/{run_id}      Runs list and run summary pages (live via the SSE stream)
 GET  /ui/findings                     Findings page: trend, severity × repo matrix with +/-, filters, new/fixed
 GET  /audit/dropped-findings.json    Candidates the newest scan dropped, per repo, stage and reason (#166)
@@ -1642,6 +1643,25 @@ def get_usage_json(range: str = "month") -> JSONResponse:
     if range not in {"month", "7d", "14d", "30d", "90d"}:
         raise HTTPException(status_code=400, detail="range must be month, 7d, 14d, 30d or 90d")
     return JSONResponse(usage_data(range))
+
+
+class _CreditReading(BaseModel):
+    provider: str = Field(min_length=1, max_length=40)
+    usd: float = Field(ge=0, allow_inf_nan=False)
+    note: str = Field(default="", max_length=200)
+
+
+@app.post("/audit/usage/credit", dependencies=[Depends(_require_mutating_auth)])
+def post_usage_credit(body: _CreditReading) -> JSONResponse:
+    """Record a person's reading of a provider account's prepaid balance (no provider has a balance API we trust).
+    Money, so not a work route: an agent's token needs admin scope. Same as ``ai-audit credit set``. Returns the
+    provider's account entry: budget left, credit left (the reading minus spend recorded after it), run-out."""
+    from auditor import provider_credit
+
+    try:
+        return JSONResponse(provider_credit.record(body.provider, body.usd, body.note))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/audit/prs")
