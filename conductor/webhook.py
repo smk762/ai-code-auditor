@@ -106,10 +106,14 @@ def build_payload(status: dict[str, Any] | None, artifact_url: str | None = None
 def redact_url(url: str) -> str:
     """*url* safe to log or return: scheme and host only. Slack, Discord, Teams and ntfy webhooks carry their
     credential in the path or query, and a ``user:pass@`` part is dropped too."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # ValueError for a non-numeric or out-of-range port, e.g. an unexpanded ${PORT}
+    except ValueError:
+        return "<webhook url>"
     host = parts.hostname or ""
-    if parts.port:
-        host = f"{host}:{parts.port}"
+    if port:
+        host = f"{host}:{port}"
     if not parts.scheme or not host:
         return "<webhook url>"
     tail = "/…" if (parts.path not in ("", "/") or parts.query or parts.fragment) else ""
@@ -119,7 +123,10 @@ def redact_url(url: str) -> str:
 def _redact_text(text: str, url: str) -> str:
     """*text* (an exception message) with *url*, and its path and query, masked: requests and urllib3
     quote either the whole URL or ``url: /path?query``."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # e.g. an unclosed "[" IPv6 host: no parts to mask, so mask the whole URL
+        return text.replace(url, "<webhook url>")
     path_query = parts.path + (f"?{parts.query}" if parts.query else "")
     text = text.replace(url, redact_url(url))
     for secret, mask in ((path_query, "/…"), (parts.path, "/…"), (parts.query, "…")):
