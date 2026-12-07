@@ -479,7 +479,7 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
             if not m:
                 continue
             kind = "kw" if m.re is _KW_OWNER_RE else "attr"
-            if dev_src is None:
+            if dev_src is None or patched_src is None:
                 dev_src, patched_src = _py_sources(dev_root), _py_sources(patched_root)
             on_dev, patched_has = _owner_has(dev_src, kind, m.group(1), name), _owner_has(patched_src, kind, m.group(1), name)
             if on_dev is None or patched_has is None:
@@ -565,7 +565,9 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             groups += [(root, fs, True) for _, fs in sorted(per_dir.items())]
     base = None
     for root, files, loose in groups:
-        label = root_label = _inside(root, tree_r) if root != tree_r else "."
+        root_label = _inside(root, tree_r) if root != tree_r else "."
+        assert root_label is not None, root  # by_root holds only roots inside the tree
+        label = root_label
         runnable = []
         for f in files:
             if f.endswith("conftest.py") or not re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", f):
@@ -701,6 +703,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
     base = None
     for root, files in sorted(by_root.items()):
         label = _inside(root, tree_r) if root != tree_r else "."
+        assert label is not None, root  # by_root holds only roots inside the tree
         try:
             script = str((json.loads((root / "package.json").read_text()).get("scripts") or {}).get("test") or "")
         except (OSError, ValueError):

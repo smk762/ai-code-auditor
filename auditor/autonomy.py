@@ -49,7 +49,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NotRequired, TypedDict, TypeGuard, get_args
 
 import yaml
 
@@ -57,7 +57,8 @@ from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
-LEVELS = ("report", "draft_pr", "ready_pr", "auto_merge")
+Level = Literal["report", "draft_pr", "ready_pr", "auto_merge"]
+LEVELS: tuple[Level, ...] = get_args(Level)
 THRESHOLDS = ("revert_rate", "recurrence_rate", "false_resolve_rate")
 CONFIG_PATH = "config/autonomy.yaml"  # the default profile's; a profile reads only its own (auditor/profile.py)
 STATE_NAME = "autonomy.json"
@@ -66,11 +67,20 @@ UNCLASSIFIED = "unclassified"
 UNKNOWN_AGENT = "unknown"  # trailers.UNKNOWN_AGENT
 
 
+def is_level(v: object) -> TypeGuard[Level]:
+    return v in LEVELS
+
+
+# An ``overrides`` entry of the config, validated by load_config.
+Override = TypedDict("Override", {"repo": str, "class": str, "agent": NotRequired[str], "level": Level,
+                                  "reason": str})
+
+
 @dataclass(frozen=True)
 class Config:
-    default: str = "draft_pr"
-    floor: str = "draft_pr"
-    ceiling: str = "ready_pr"
+    default: Level = "draft_pr"
+    floor: Level = "draft_pr"
+    ceiling: Level = "ready_pr"
     window_prs: int = 20
     min_days_at_level: int = 30
     thresholds: dict[str, float] = field(default_factory=lambda: {
@@ -78,10 +88,10 @@ class Config:
     irreversible_classes: frozenset[str] = frozenset()
     irreversible_paths: tuple[str, ...] = ()
     irreversible_titles: tuple[re.Pattern[str], ...] = ()
-    overrides: tuple[dict[str, str], ...] = ()
+    overrides: tuple[Override, ...] = ()
 
 
-def _rank(level: str) -> int:
+def _rank(level: Level) -> int:
     return LEVELS.index(level)
 
 
@@ -109,9 +119,9 @@ def load_config(path: str | Path | None = None) -> Config:
         raise ValueError(f"{path}: expected a mapping")  # noqa: TRY004 — bad config data, not a bad call
     errors: list[str] = []
 
-    def level(key: str, fallback: str) -> str:
+    def level(key: str, fallback: Level) -> Level:
         v = str(raw.get(key, fallback))
-        if v not in LEVELS:
+        if not is_level(v):
             errors.append(f"{key}: {v!r} is not one of {LEVELS}")
             return fallback
         return v
@@ -148,12 +158,12 @@ def load_config(path: str | Path | None = None) -> Config:
             titles.append(re.compile(str(pat), re.IGNORECASE))
         except re.error as exc:
             errors.append(f"irreversible.title_patterns: {pat!r}: {exc}")
-    overrides = []
+    overrides: list[Override] = []
     for i, o in enumerate(raw.get("overrides") or []):
-        if not isinstance(o, dict) or not o.get("repo") or o.get("level") not in LEVELS or not o.get("reason"):
+        if not isinstance(o, dict) or not o.get("repo") or not is_level(lvl := o.get("level")) or not o.get("reason"):
             errors.append(f"overrides[{i}]: needs repo, level (one of {LEVELS}) and a reason")
             continue
-        if _rank(o["level"]) > _rank(ceiling):  # below the floor is allowed: that is how a scope gets `report`
+        if _rank(lvl) > _rank(ceiling):  # below the floor is allowed: that is how a scope gets `report`
             errors.append(f"overrides[{i}]: level {o['level']!r} is above the ceiling {ceiling!r}")
             continue
         agent = str(o.get("agent") or "*")
@@ -161,7 +171,7 @@ def load_config(path: str | Path | None = None) -> Config:
             errors.append(f"overrides[{i}]: agent {agent!r} is not a canonical agent id (<tool>[:<model>])")
             continue
         overrides.append({"repo": str(o["repo"]), "class": str(o.get("class") or "*"), "agent": agent,
-                          "level": str(o["level"]), "reason": str(o["reason"])})
+                          "level": lvl, "reason": str(o["reason"])})
     for key in ("window_prs", "min_days_at_level"):
         if isinstance(raw.get(key), bool) or not isinstance(raw.get(key, 1), int) or raw.get(key, 1) < 0:
             errors.append(f"{key}: must be a non-negative integer")
@@ -230,7 +240,7 @@ def split_scope(key: str) -> tuple[str, str, str] | None:
     return (parts[0], parts[1], parts[2]) if len(parts) == 3 and all(parts) else None
 
 
-def _override(cfg: Config, repo: str, finding_class: str, agent: str = "") -> dict[str, str] | None:
+def _override(cfg: Config, repo: str, finding_class: str, agent: str = "") -> Override | None:
     """The most specific override for the scope: an exact class beats ``*``, then an exact agent."""
     cls, ag = finding_class or UNCLASSIFIED, _agent(agent)
     hits = [o for o in cfg.overrides if o["repo"] == repo and o["class"] in (cls, "*")
@@ -250,8 +260,8 @@ def _measured(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-def step(level: str, since: datetime, metrics: dict[str, Any] | None, cfg: Config,
-         now: datetime, *, agent: str = "") -> tuple[str, str]:
+def step(level: Level, since: datetime, metrics: dict[str, Any] | None, cfg: Config,
+         now: datetime, *, agent: str = "") -> tuple[Level, str]:
     """One night's move for a scope: (new level, why). The ``unknown`` agent is never promoted:
     unattributed PRs are any agent's, so they can't earn a named one autonomy."""
     m = metrics or {}
@@ -321,7 +331,7 @@ def refresh(output_dir: str | Path, *, trust_report: dict[str, Any] | None = Non
             continue
         repo, cls, agent = parts
         old = prev.get(key) or {}
-        level = old.get("level") if old.get("level") in LEVELS else cfg.default
+        level = lvl if is_level(lvl := old.get("level")) else cfg.default
         since = _parse(old.get("since")) or now
         pin = _override(cfg, repo, cls, agent)
         if pin:
@@ -358,7 +368,7 @@ def refresh_quietly(output_dir: str | Path) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Decision:
-    level: str
+    level: Level
     reason: str
     scope: str
     irreversible: bool = False
@@ -421,7 +431,7 @@ def decide(repo: str, finding_class: str = "", *, agent: str = "", paths: list[s
         level, why = pin["level"], f"pinned: {pin['reason']}"
     else:
         cur = load_state(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")["scopes"].get(key) or {}
-        level = cur.get("level") if cur.get("level") in LEVELS else cfg.default
+        level = lvl if is_level(lvl := cur.get("level")) else cfg.default
         why = str(cur.get("reason") or f"{cfg.default} (default: no measured history yet)")
         if _rank(level) > _rank(cfg.ceiling):
             level, why = cfg.ceiling, f"capped at the ceiling ({cfg.ceiling})"
@@ -434,7 +444,7 @@ def decide(repo: str, finding_class: str = "", *, agent: str = "", paths: list[s
 
 
 
-def _capped(d: Decision, level: str, why: str) -> Decision:
+def _capped(d: Decision, level: Level, why: str) -> Decision:
     """*d*, held to at most *level*, with *why* in front of its reason."""
     if _rank(d.level) <= _rank(level):
         return Decision(d.level, f"{why}; {d.reason}", d.scope, d.irreversible)
