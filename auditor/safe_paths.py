@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 
 def _member_filter(drop_escaping_links: bool):
     def keep(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+        if (member.issym() or member.islnk()) and member.name.endswith("/"):
+            # A link named "a/" is created at "a", but some CPython releases (3.13.5, Debian trixie's) judge its
+            # target from inside "a/": "a/" -> ".." passed the data filter and linked out of dest (#527).
+            member = member.replace(name=member.name.rstrip("/"), deep=False)
         try:
             return tarfile.data_filter(member, path)
         except tarfile.FilterError:
@@ -36,8 +40,16 @@ def _member_filter(drop_escaping_links: bool):
 
 
 def extract_tar(tar: tarfile.TarFile, dest: str | Path, *, drop_escaping_links: bool = False) -> None:
-    """Unpack every member of *tar* under *dest* through the ``data`` filter (see the module doc)."""
-    tar.extractall(dest, filter=_member_filter(drop_escaping_links))  # noqa: S202 data_filter on every member
+    """Unpack every member of *tar* under *dest* through the ``data`` filter (see the module doc). Every refusal
+    is a ``tarfile.TarError``. tarfile itself raises ``KeyError`` for a link to a member the archive doesn't hold
+    and ``RecursionError`` for a link to itself (a member ``.`` linking to ``.``): both become ``ExtractError``
+    (found by ``tests/test_parser_properties.py``)."""
+    try:
+        tar.extractall(dest, filter=_member_filter(drop_escaping_links))  # noqa: S202 data_filter on every member
+    except KeyError as exc:
+        raise tarfile.ExtractError(f"a link to a member the archive doesn't hold: {exc}") from exc
+    except RecursionError as exc:
+        raise tarfile.ExtractError("a link that leads back to itself") from exc
 
 
 def normalize_rel(path: str | PurePosixPath) -> str:

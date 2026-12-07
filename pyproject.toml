@@ -47,6 +47,8 @@ dev = [
   "pytest>=8.0.0",
   "httpx>=0.27.0",
   "ruff>=0.6.0",
+  # Property and model-based tests (tests/test_parser_properties.py, tests/test_pack_lifecycle_model.py)
+  "hypothesis==6.170.33",
   # Pinned: a new release can change what counts as unused (tests/test_dead_code.py).
   "vulture==2.16",
 ]
