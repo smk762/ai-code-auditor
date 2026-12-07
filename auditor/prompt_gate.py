@@ -172,7 +172,8 @@ def decide(issues: list[dict[str, Any]], fps: list[dict[str, Any]], incumbent: s
     medium = [i for i in issues if i["severity"] in MEDIUM_PLUS]
     blocking = [item_id(i) for i in lost if i["severity"] in MEDIUM_PLUS and item_id(i) not in waivers]
     if ret:
-        blocking += [k for k in ret["lost"] if k not in waivers]
+        # a retained issue the random sample also saw is lost once, not twice
+        blocking += [k for k in ret["lost"] if k not in waivers and k not in blocking]
     sample_n = ret["n"] if ret else len(medium)
 
     def recall(arm: str) -> float | None:
@@ -225,8 +226,13 @@ def write(eval_dir: str | Path, issues: list[dict[str, Any]], fps: list[dict[str
 
 def read_outcomes(eval_dir: str | Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     issues, fps = [], []
-    for ln in (Path(eval_dir) / OUTCOMES_NAME).read_text(encoding="utf-8").splitlines():
+    path = Path(eval_dir) / OUTCOMES_NAME
+    for n, ln in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not ln.strip():
+            continue  # a blank line (a hand edit, two files joined) holds no outcome; a torn one still fails
         row = json.loads(ln)
+        if not isinstance(row, dict):
+            raise PromptGateError(f"{path}:{n}: not a JSON object")
         kind = row.pop("type", "")
         (issues if kind == "issue" else fps if kind == "false_positives" else []).append(row)
     return issues, fps

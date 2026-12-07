@@ -245,3 +245,27 @@ def test_a_failed_rerun_keeps_the_verdict_insufficient_when_decided_again(tmp_pa
     pg.write(tmp_path, issues, _fps(0, 0), result)
     assert pg.main([str(tmp_path)]) == 1
     assert json.loads((tmp_path / pg.GATE_NAME).read_text())["rerun_failures"] == ["b::v2"]
+
+
+def test_an_issue_lost_in_both_the_sample_and_the_retention_set_blocks_once() -> None:
+    # pack-ai-code-auditor-122227c1d0: blocking took the sample's MEDIUM+ losses, then every retention loss, so an
+    # issue in both was listed twice and the reason said "loses 2" for one issue.
+    issues = [_issue("u", "k", "HIGH", "v2")]
+    retention = [{"unit": f"r{i}", "issue_key": "p", "severity": "MEDIUM", "found_by": ["v2", "v3"], "judged": True}
+                 for i in range(20)] + [{"unit": "u", "issue_key": "k", "severity": "HIGH", "found_by": ["v2"],
+                                        "judged": True}]
+    r = pg.decide(issues, _fps(0, 0), "v2", "v3", retention=retention)
+    assert r["status"] == "fail" and r["blocking"] == ["u::k"] and r["reason"].startswith("loses 1 ")
+
+
+def test_outcomes_skip_a_blank_line_and_refuse_a_row_that_is_not_an_object(tmp_path: Path, capsys) -> None:
+    # pack-ai-code-auditor-f64e602b22: a blank line raised JSONDecodeError and nothing was read.
+    # pack-ai-code-auditor-9a9da8ca78: a JSON list row raised AttributeError on row.pop, a traceback past exit 2.
+    issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "HIGH", "v2")]
+    pg.write(tmp_path, issues, _fps(0, 0), pg.decide(issues, _fps(0, 0), "v2", "v3"))
+    out = tmp_path / pg.OUTCOMES_NAME
+    out.write_text("\n" + out.read_text() + "\n\n")
+    assert pg.read_outcomes(tmp_path) == (issues, _fps(0, 0))
+    out.write_text(out.read_text() + "[1, 2]\n")
+    assert pg.main([str(tmp_path)]) == 2
+    assert "not a JSON object" in capsys.readouterr().err

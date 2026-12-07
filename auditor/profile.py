@@ -28,6 +28,7 @@ This module must import nothing from ``auditor`` that loads the environment: ``e
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -215,7 +216,8 @@ def load(directory: str | Path, *, suite_env: dict[str, str] | None = None) -> P
     if unknown:
         errors.append(f"profile.yaml: unknown keys {unknown} (known: {sorted(PROFILE_KEYS)})")
     budget = raw.get("budget_usd")
-    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
+    # .nan and .inf are YAML floats: neither is < 0, and no spend ever reaches either, so the cap would be off
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not math.isfinite(budget) or budget < 0:
         errors.append("profile.yaml: budget_usd (this profile's monthly spend cap, USD) is required, a number >= 0")
         budget = 0.0
 
@@ -401,6 +403,14 @@ class Busy:
     days: tuple[str, ...] = _DAYS
 
 
+def _minutes(duration: Any) -> int:
+    """A lease window's length in minutes: ``5h``, ``90m``, ``1h30m`` or ``1.5h``, as argus-iris writes them."""
+    m = re.fullmatch(r"\s*(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+)m)?\s*", str(duration))
+    if not m or not (m.group(1) or m.group(2)):
+        raise ProfileError(f"config/gpu_lease.yaml: duration {duration!r} is not like 5h, 90m or 1h30m")
+    return int(float(m.group(1) or 0) * 60) + int(m.group(2) or 0)
+
+
 def _hhmm(s: str) -> int:
     t = dtime.fromisoformat(str(s).strip())
     return t.hour * 60 + t.minute
@@ -418,8 +428,7 @@ def busy_windows(root: Path = REPO_ROOT) -> list[Busy]:
     gpu = _yaml(root / "config" / "gpu_lease.yaml") if (root / "config" / "gpu_lease.yaml").exists() else {}
     for w in gpu.get("windows") or []:
         s = _hhmm(w["start"])
-        hours = float(str(w.get("duration", "1h")).rstrip("h"))
-        out.append(Busy(f"GPU lease window {w.get('name', '')}".strip(), s, s + int(hours * 60),
+        out.append(Busy(f"GPU lease window {w.get('name', '')}".strip(), s, s + _minutes(w.get("duration", "1h")),
                         tuple(w.get("days") or _DAYS)))
     for timer in sorted((root / "contrib" / "systemd" / "user").glob("*.timer")):
         if timer.name.startswith("ai-audit-profile@"):

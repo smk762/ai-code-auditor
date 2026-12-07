@@ -14,6 +14,12 @@ _NON_CODE_RE = re.compile(
     r"|(^|/)(LICENSE|NOTICE|CODEOWNERS|Dockerfile|\.gitignore|\.dockerignore|\.editorconfig)[^/]*$)",
     re.IGNORECASE,
 )
+# The basename rule above takes any suffix (LICENSE.md, Dockerfile.dev), so a source file named for one of
+# those (license_check.py, notice.ts, dockerfile_lint.py) is still code.
+_CODE_EXT_RE = re.compile(
+    r"\.(py|pyi|js|jsx|mjs|cjs|ts|tsx|go|rs|java|kt|kts|rb|php|c|h|cc|cpp|hpp|cs|swift|scala|sh|bash|sql)$",
+    re.IGNORECASE,
+)
 _TEST_DIR_RE = re.compile(r"(^|/)(tests?|__tests__)/")
 
 
@@ -31,7 +37,7 @@ def classify_changes(changed: list[str]) -> dict[str, list[str]]:
     for p in changed:
         if is_test_file(p):
             out["tests"].append(p)
-        elif _NON_CODE_RE.search(p):
+        elif _NON_CODE_RE.search(p) and not _CODE_EXT_RE.search(p):
             out["non_code"].append(p)
         else:
             out["code"].append(p)

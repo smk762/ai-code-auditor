@@ -589,3 +589,24 @@ def test_an_api_error_on_one_repo_is_recorded_and_the_pass_still_returns(tmp_pat
     good = _Client(json.dumps({"answers": []}))
     again = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=good, ledger=_Ledger())
     assert len(good.calls) == 1 and again["model_pass"]["cached"] == 0  # the failure was never cached
+
+
+def test_a_line_suffix_a_bare_test_file_name_and_a_ci_script_resolve_as_cited() -> None:
+    # pack-ai-code-auditor-112ae75c2a: ":12" was stripped after a 2- or 3-letter extension only, so ci.yaml:12
+    # read as a missing file. pack-ai-code-auditor-1f31b2c7d9: a bare test_foo.py naming a test function gave
+    # the id path::test_foo.py. pack-ai-code-auditor-b1f4468a70: lint.sh read as run in CI when CI ran run_lint.sh.
+    doc = ("| Must never happen | Enforced by |\n|---|---|\n"
+           "| A schema drifts | `.github/workflows/ci.yaml:12` |\n"
+           "| A clock skews | `test_clock_is_utc.py` |\n"
+           "| A lint is skipped | `scripts/lint.sh` |\n"
+           "| A format drifts | `scripts/fmt.sh` |\n")
+    files = {"CLAUDE.md": doc,
+             ".github/workflows/ci.yaml": "name: CI\njobs:\n  b:\n    steps:\n      - run: scripts/run_lint.sh\n"
+                                          "      - run: bash scripts/fmt.sh --check\n",
+             "tests/test_time.py": "def test_clock_is_utc():\n    pass\n",
+             "scripts/lint.sh": "#!/bin/sh\n", "scripts/run_lint.sh": "#!/bin/sh\n", "scripts/fmt.sh": "#!/bin/sh\n"}
+    r = {x["text"]: x for x in pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"]}
+    assert not r["A schema drifts"]["missing"] and r["A schema drifts"]["checks"][0]["kind"] == "workflow"
+    assert [c["ref"] for c in r["A clock skews"]["checks"]] == ["tests/test_time.py::test_clock_is_utc"]
+    assert [c["where"] for c in r["A lint is skipped"]["checks"]] == ["scripts/lint.sh"]
+    assert [c["where"] for c in r["A format drifts"]["checks"]] == ["scripts/fmt.sh (run in CI)"]
