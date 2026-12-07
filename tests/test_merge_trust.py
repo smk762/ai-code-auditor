@@ -2,15 +2,28 @@
 validate_patch's record, never the caller's class, paths or agent, nor the commit trailers."""
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
 import pytest
 
-from auditor import action_log, audit_api, autonomy, merge_trust
+from auditor import action_log, audit_api, autonomy
 from auditor.agent_pack import AgentCodingPack, write_pack
 
 CC = "claude-code:claude-opus-5.5"
+
+
+class _MergeTrust:
+    """``auditor.merge_trust``, imported on first use, so this file still collects on a tree without it and
+    validate_patch's run on dev (all the patch's tests together) isn't stopped by a collection error. Patch it by
+    its dotted path (``monkeypatch.setattr("auditor.merge_trust.x", ...)``), never through this object."""
+
+    def __getattr__(self, name: str):
+        return getattr(importlib.import_module("auditor.merge_trust"), name)
+
+
+merge_trust = _MergeTrust()
 
 
 def _diff(*files: str, line: str = "b") -> str:
@@ -36,7 +49,7 @@ def _state(tmp_path: Path, agent: str, level: str = "auto_merge", cls: str = "")
 
 def _pr(monkeypatch: pytest.MonkeyPatch, diff: str = FIX, *, title: str = "Fix x", draft: bool = False,
         messages: tuple[str, ...] = (TRAILERS,)) -> None:
-    monkeypatch.setattr(merge_trust, "fetch_pr", lambda repo, n: {
+    monkeypatch.setattr("auditor.merge_trust.fetch_pr", lambda repo, n: {
         "title": title, "draft": draft, "head": "abc123", "messages": list(messages), "diff": diff})
 
 
@@ -128,7 +141,7 @@ def test_a_github_failure_fails_closed(client, tmp_path: Path, merge_ceiling, mo
     def down(repo: str, n: int) -> dict:
         raise merge_trust.PrUnavailable("GitHub: URLError: timed out")
 
-    monkeypatch.setattr(merge_trust, "fetch_pr", down)
+    monkeypatch.setattr("auditor.merge_trust.fetch_pr", down)
     body = _ask(client)
     assert body["level"] == "draft_pr" and body["may_merge"] is False and "fail closed" in body["reason"], body
     assert body["derived"]["paths"] is None
@@ -139,7 +152,7 @@ def test_a_github_failure_fails_closed(client, tmp_path: Path, merge_ceiling, mo
 
 
 def test_a_github_error_inside_the_client_fails_closed(monkeypatch) -> None:
-    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "o/demo")
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "o/demo")
     monkeypatch.setenv("GITHUB_TOKEN", "t")
 
     def boom(self, slug, number):
@@ -148,7 +161,7 @@ def test_a_github_error_inside_the_client_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub.pull", boom)
     with pytest.raises(merge_trust.PrUnavailable):
         merge_trust.fetch_pr("demo", 7)
-    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "")
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "")
     with pytest.raises(merge_trust.PrUnavailable):
         merge_trust.fetch_pr("demo", 7)
 
