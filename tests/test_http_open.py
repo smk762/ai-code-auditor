@@ -73,3 +73,13 @@ def test_awaiting_evidence_hub_refuses_a_file_api_base(opened: list[str]) -> Non
     with pytest.raises(ValueError, match="only http"):
         GitHubHub(token="t", api="file:///etc")._call("GET", "/passwd")
     assert opened == []
+
+
+def test_cli_merge_refresh_refuses_a_file_base(opened: list[str]) -> None:
+    import cli
+
+    with pytest.raises(ValueError, match="only http"):
+        cli._post_merge_refresh("file:///etc", {"repo": "x"})
+    assert opened == []
+    assert cli._post_merge_refresh("http://127.0.0.1:8765", {"repo": "x"}) == {}
+    assert opened == ["http://127.0.0.1:8765/audit/merge"]
