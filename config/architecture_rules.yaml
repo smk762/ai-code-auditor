@@ -93,7 +93,10 @@ service_roles:
   - name: argus-pkg-template
     role: tooling
   - name: agent-composer
-    role: worker
+    # The suite's chat/RAG gateway: rag-chat serves its own pages (chat, history, API keys,
+    # generate, Pipeline Lab, guard, voice) next to the APIs, so it is not a headless worker
+    # (ui_in_worker applies to worker/orchestrator roles only).
+    role: gateway
   - name: voluptas
     role: worker
   - name: dragonhound-site
