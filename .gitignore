@@ -33,3 +33,4 @@ tmp-chat.txt
 rules/*
 !rules/.gitkeep
 demo/out/
+.hypothesis/

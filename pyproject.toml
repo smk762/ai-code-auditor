@@ -47,6 +47,8 @@ dev = [
   "pytest>=8.0.0",
   "httpx>=0.27.0",
   "ruff>=0.6.0",
+  # Property and model-based tests (tests/test_parser_properties.py, tests/test_pack_lifecycle_model.py)
+  "hypothesis==6.170.33",
   # Pinned with their stubs: a new release can find new errors with no change here (tests/test_typecheck.py).
   "mypy==1.19.1",
   "types-PyYAML==6.0.12.20261206",
