@@ -11,6 +11,7 @@ repos:
     path: ~/mirrors/argus-assay
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -18,6 +19,7 @@ repos:
     path: ~/mirrors/argus-atlas
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -25,6 +27,7 @@ repos:
     path: ~/mirrors/argus-ci
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
     # The suite rules' test samples: each positive must trigger its rule, so no scan pass reads them as product
@@ -36,6 +39,7 @@ repos:
     path: ~/mirrors/argus-cortex
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -43,6 +47,7 @@ repos:
     path: ~/mirrors/argus-cull
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -50,6 +55,7 @@ repos:
     path: ~/mirrors/argus-curator
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -57,6 +63,7 @@ repos:
     path: ~/mirrors/argus-darkroom
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -64,6 +71,7 @@ repos:
     path: ~/mirrors/argus-echo
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -71,6 +79,7 @@ repos:
     path: ~/mirrors/argus-forge
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -78,6 +87,7 @@ repos:
     path: ~/mirrors/argus-halo
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -85,6 +95,7 @@ repos:
     path: ~/mirrors/argus-handbook
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -92,6 +103,7 @@ repos:
     path: ~/mirrors/argus-herald
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -99,6 +111,7 @@ repos:
     path: ~/mirrors/argus-iris
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -106,6 +119,7 @@ repos:
     path: ~/mirrors/argus-lens
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -113,6 +127,7 @@ repos:
     path: ~/mirrors/argus-lightbox
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -120,6 +135,7 @@ repos:
     path: ~/mirrors/argus-mask
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -127,6 +143,7 @@ repos:
     path: ~/mirrors/argus-mint
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -134,6 +151,7 @@ repos:
     path: ~/mirrors/argus-pkg-template
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -141,6 +159,7 @@ repos:
     path: ~/mirrors/argus-proof
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -148,6 +167,7 @@ repos:
     path: ~/mirrors/argus-puppet
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -155,6 +175,7 @@ repos:
     path: ~/mirrors/argus-quarry
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -162,6 +183,7 @@ repos:
     path: ~/mirrors/argus-realms
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -169,6 +191,7 @@ repos:
     path: ~/mirrors/argus-retina
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -176,6 +199,7 @@ repos:
     path: ~/mirrors/argus-safelight
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -183,6 +207,7 @@ repos:
     path: ~/mirrors/argus-scout
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -190,6 +215,7 @@ repos:
     path: ~/mirrors/argus-sightline
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -197,6 +223,7 @@ repos:
     path: ~/mirrors/argus-studio
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -204,6 +231,7 @@ repos:
     path: ~/mirrors/argus-survey
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -212,6 +240,7 @@ repos:
     path: ~/mirrors/agent-composer
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
@@ -235,6 +264,7 @@ repos:
     path: ~/mirrors/ai-code-auditor
     branch: dev
     enabled: true
+    allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
 
