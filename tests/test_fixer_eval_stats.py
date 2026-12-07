@@ -36,6 +36,16 @@ def test_at_the_minimum_a_paired_interval_and_a_verdict():
     assert same["comparisons"][0]["verdict"] == "no difference shown"
 
 
+def test_no_paired_tasks_is_insufficient_even_with_no_floor():
+    assert st.paired({}, {"t": 1.0}, label_a="a", label_b="b", min_tasks=0)["verdict"] == "insufficient"
+
+
+def test_a_torn_last_line_is_skipped_and_the_other_runs_still_load(tmp_path):
+    log = tmp_path / "results.jsonl"
+    log.write_text(json.dumps({"run": "r1"}) + "\n" + json.dumps({"run": "r2"}) + "\n" + '{"run": "r3", "corr')
+    assert [r["run"] for r in st.load(log)] == ["r1", "r2"]
+
+
 def test_two_runs_of_one_fixer_give_the_noise_floor():
     res = st.analyze(rows(st.MIN_TASKS, a1=lambda i, r: r == 0 or i % 2 == 0))
     a1 = next(n for n in res["noise_floor"] if n["a"] == "f:m/A1/rep1")

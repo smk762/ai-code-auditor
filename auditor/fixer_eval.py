@@ -179,9 +179,10 @@ def export(mirror: Path, sha: str, dest: Path) -> None:
 def put(mirror: Path, sha: str, rel: str, tree: Path) -> None:
     """Write *rel* as of *sha* into *tree*. *rel* comes from a pack (model output and patch paths), so a
     path that is absolute or leads out of *tree*, through ``..`` or a symlink, raises ``ValueError``
-    before anything is created."""
+    before anything is created. ``cat-file blob`` reads a file only: a directory at *rel* fails instead of
+    being written out as its tree listing, and it takes no diff options such as ``--output``."""
     target = contained(tree, rel)
-    data = _git(mirror, "show", f"{sha}:{rel}")
+    data = _git(mirror, "cat-file", "blob", f"{sha}:{rel}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
 

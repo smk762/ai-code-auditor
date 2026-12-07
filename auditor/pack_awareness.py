@@ -32,6 +32,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from auditor import trailers, untrusted
@@ -317,19 +318,55 @@ def merge_stop_hook(settings: dict, command: str) -> dict:
     return out
 
 
+def _rule_matches(pattern: str, parts: list[str], *, is_dir: bool) -> bool:
+    """One gitignore *pattern* (no ``!``) against the path *parts*, relative to the ignore file's directory.
+    A slash at the start or in the middle anchors it there; otherwise it matches a name at any depth.
+    A trailing slash matches directories only (*is_dir*: *parts* names a directory)."""
+    dir_only = pattern.endswith("/")
+    pattern = pattern.rstrip("/")
+    if not pattern or (dir_only and not is_dir):
+        return False
+    if "/" not in pattern:
+        return fnmatchcase(parts[-1], pattern)
+    if "**" in pattern:  # rare in these files: whole-path glob, close enough
+        return fnmatchcase("/".join(parts), pattern.lstrip("/"))
+    want = pattern.lstrip("/").split("/")
+    return len(want) == len(parts) and all(fnmatchcase(p, w) for p, w in zip(parts, want, strict=True))
+
+
 def _ignored(root: Path, rel: str) -> bool | None:
-    """Whether an ignore file names *rel* (textually; nothing here runs git). None when the repo has
-    no ``.git`` directory to hold a local exclude (a worktree or submodule's ``.git`` is a file)."""
-    for f in (root / ".gitignore", root / ".claude" / ".gitignore", root / ".git" / "info" / "exclude"):
+    """Whether the ignore files ignore *rel*, by gitignore's rules (textually; nothing here runs git):
+    patterns anchor to their file's directory, the last matching line wins, ``!`` re-includes, and
+    nothing re-includes a file whose directory is ignored. None when the repo has no ``.git`` directory
+    to hold a local exclude (a worktree or submodule's ``.git`` is a file)."""
+    rules: list[tuple[list[str], str]] = []  # (base parts, pattern), in git's precedence: lowest first
+    for base, f in (([], root / ".git" / "info" / "exclude"), ([], root / ".gitignore"),
+                    ([".claude"], root / ".claude" / ".gitignore")):
         try:
             text = read_text_lenient(f)
         except OSError:
             continue
-        names = {ln.strip().lstrip("/") for ln in text.splitlines()}
-        under_claude = rel == ".claude" or rel.startswith(".claude/")
-        if rel in names or Path(rel).name in names or (under_claude and names & {".claude", ".claude/"}):
-            return True
-    return False if (root / ".git").is_dir() else None
+        for ln in text.splitlines():
+            ln = ln.rstrip()
+            if ln and not ln.startswith("#"):
+                rules.append((base, ln))
+    parts = Path(rel).parts
+
+    def state(n: int) -> bool:
+        """Whether ``parts[:n]`` is ignored by the rules alone (the last matching rule wins)."""
+        out = False
+        for base, ln in rules:
+            if list(parts[:len(base)]) != base or n <= len(base):
+                continue
+            neg = ln.startswith("!")
+            if _rule_matches(ln[1:] if neg else ln, list(parts[len(base):n]), is_dir=n < len(parts)):
+                out = not neg
+        return out
+
+    ignored = any(state(n) for n in range(1, len(parts) + 1))
+    if not ignored and not (root / ".git").is_dir():
+        return None
+    return ignored
 
 
 def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> list[str]:

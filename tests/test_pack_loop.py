@@ -271,7 +271,7 @@ def test_sessions_get_a_one_hour_prompt_cache_unless_the_host_set_one(tmp_path, 
 
     monkeypatch.delenv("CLAUDE_CODE_PROMPT_CACHE_TTL", raising=False)
     monkeypatch.setenv("SOME_HOST_VAR", "kept")
-    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    monkeypatch.setattr(pack_loop, "_run_group", run)
     assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=1)["total_cost_usd"] == 0.1
     assert seen["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h" and seen["env"]["SOME_HOST_VAR"] == "kept"
 
@@ -511,7 +511,7 @@ def test_a_session_is_recorded_in_the_pack_loop_lane_per_model(tmp_path, monkeyp
     out = {"total_cost_usd": 0.9, "modelUsage": {"claude-sonnet-5-5": {
         "inputTokens": 1_000, "outputTokens": 2_000, "cacheCreationInputTokens": 30_000,
         "cacheReadInputTokens": 400_000}}}
-    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
+    monkeypatch.setattr(pack_loop, "_run_group", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
         cmd, 0, stdout=json.dumps(out), stderr=""))
     pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, model="claude-sonnet-5-5", note="pack:p1")
     (row,) = get_ledger().rows_since(0)
@@ -524,7 +524,7 @@ def test_a_session_is_recorded_in_the_pack_loop_lane_per_model(tmp_path, monkeyp
 def test_a_session_without_model_usage_records_its_reported_total(tmp_path, monkeypatch):
     from auditor.spend_ledger import get_ledger
 
-    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
+    monkeypatch.setattr(pack_loop, "_run_group", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
         cmd, 0, stdout='{"total_cost_usd": 0.52}', stderr=""))
     pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, note="ci-fix:p2")
     assert get_ledger().spent("pack_loop") == pytest.approx(0.52)
@@ -573,7 +573,7 @@ def test_a_plan_session_runs_without_the_api_key_and_spends_nothing_in_the_ledge
         return pack_loop.subprocess.CompletedProcess(cmd, 0, stdout='{"total_cost_usd": 0.4}', stderr="")
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
-    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    monkeypatch.setattr(pack_loop, "_run_group", run)
     assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="plan")["total_cost_usd"] == 0.4
     assert "ANTHROPIC_API_KEY" not in seen["env"] and get_ledger().spent("pack_loop") == 0
     pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="api")
@@ -706,7 +706,7 @@ def test_a_timed_out_api_session_is_charged_at_its_cap(tmp_path, monkeypatch):
     def run(cmd, **kw):
         raise pack_loop.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
 
-    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    monkeypatch.setattr(pack_loop, "_run_group", run)
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=3, note="pack:p1")
     assert res["is_error"] and res["total_cost_usd"] == 3
     assert get_ledger().spent("pack_loop") == pytest.approx(3)
@@ -719,10 +719,60 @@ def test_unparseable_api_output_is_charged_and_an_empty_one_noted(tmp_path, monk
     from auditor.spend_ledger import get_ledger
 
     outs = iter(["partial output, then a crash", ""])
-    monkeypatch.setattr(pack_loop.subprocess, "run", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
+    monkeypatch.setattr(pack_loop, "_run_group", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
         cmd, 1, stdout=next(outs), stderr="boom"))
     assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=2, note="ci-fix:p2")["total_cost_usd"] == 2
     assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=2, note="ci-fix:p3")["total_cost_usd"] == 0
     rows = get_ledger().rows_since(0)
     assert len(rows) == 2 and get_ledger().spent("pack_loop") == pytest.approx(2)
     assert all("cost unknown" in r[3] for r in rows)
+
+
+def test_a_failed_worktree_add_leaves_no_branch_to_block_the_next_attempt(tmp_path):
+    import subprocess
+
+    def git(cwd, *a):
+        return subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True).stdout
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    blocker = tmp_path / "r-pl-r-x"
+    blocker.mkdir()
+    (blocker / "left.txt").write_text("from a dead run\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        pack_loop.make_worktree(co, "pack-r-x")
+    assert not git(co, "branch", "--list", "fix/pack-loop-r-x").strip()
+    (blocker / "left.txt").unlink()
+    blocker.rmdir()
+    wt, branch = pack_loop.make_worktree(co, "pack-r-x")  # the retry isn't blocked by a leftover branch
+    assert wt == blocker and branch == "fix/pack-loop-r-x" and (wt / ".git").exists()
+
+
+def test_a_timed_out_session_takes_its_tool_processes_with_it(tmp_path):
+    import os
+    import sys
+
+    pidfile = tmp_path / "child.pid"
+    fake = tmp_path / "claude"  # a session that starts a tool process, then hangs past its timeout
+    fake.write_text(f"#!{sys.executable}\nimport subprocess, sys, time\n"
+                    "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],\n"
+                    "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                    f"open({str(pidfile)!r}, 'w').write(str(p.pid))\ntime.sleep(30)\n")
+    fake.chmod(0o755)
+    res = pack_loop.run_session(str(fake), "p", tmp_path, budget_usd=1, timeout_s=2, billing="plan")
+    assert res["is_error"] and "timed out" in res["result"]
+    pid = int(pidfile.read_text())
+    for _ in range(50):  # the tool process is gone once the group is killed (a zombie at most, reaped by init)
+        try:
+            os.kill(pid, 0)
+            if Path(f"/proc/{pid}/stat").read_bytes().split(b") ")[1].startswith(b"Z"):
+                break
+        except (ProcessLookupError, FileNotFoundError):
+            break
+        pack_loop.time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        pytest.fail("the session's tool process outlived the timeout")
