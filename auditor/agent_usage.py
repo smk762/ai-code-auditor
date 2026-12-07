@@ -166,7 +166,8 @@ def load_loop_runs(output_dir: str | Path) -> list[dict[str, Any]]:
     for path in sorted((Path(output_dir) / "pack_loop").glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].jsonl")):
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
-        except OSError:
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.info("agent usage: skip unreadable run log %s: %s", path.name, exc)
             continue
         for line in lines:
             try:
