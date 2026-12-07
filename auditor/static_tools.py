@@ -1,3 +1,10 @@
+"""The static scanners (bandit, semgrep, the suite rules, workaround comments) a scan runs beside the model.
+
+A scanner that fails (not installed, timed out, a bad exit, output that isn't JSON) returns no findings, like a
+clean run, so every failure is also recorded where a caller can see it: wrap the call in
+:func:`recording_failures` and the list it yields names each failed tool and why. The nightly scan stores them
+per repo (``static_failures``) and a scan with any is incomplete, so its silence closes no pack.
+"""
 from __future__ import annotations
 
 import json
@@ -6,6 +13,9 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from auditor import rule_fixes
@@ -14,6 +24,46 @@ from auditor.contracts import Finding
 logger = logging.getLogger(__name__)
 # Upper bound per tool run, so a pathological file or huge repo can't stall the audit.
 STATIC_TOOL_TIMEOUT_S = 900
+
+_FAILURES: ContextVar[list[str] | None] = ContextVar("static_tool_failures", default=None)
+
+
+@contextmanager
+def recording_failures() -> Iterator[list[str]]:
+    """Collect ``"<tool>: <why>"`` for every scanner that fails inside the block."""
+    sink: list[str] = []
+    token = _FAILURES.set(sink)
+    try:
+        yield sink
+    finally:
+        _FAILURES.reset(token)
+
+
+def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Finding]:
+    """Log and record a failed scanner run. Returns the empty findings list its caller returns."""
+    logger.warning("%s failed (%s) for %s; its findings are missing from this scan: %s", tool, why, repo_name,
+                   detail)
+    _record(tool, why, detail)
+    return []
+
+
+def _record(tool: str, why: str, detail: str = "") -> None:
+    sink = _FAILURES.get()
+    if sink is not None:
+        sink.append(f"{tool}: {why}{': ' + detail if detail else ''}"[:500])
+
+
+def _line(value: object) -> int:
+    """A tool's reported line as an int: 0 when it is missing, null or not a number, so one odd result
+    can't throw away the rest of the run's findings."""
+    try:
+        return int(value or 0)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
@@ -110,20 +160,26 @@ def _is_test_path(path: str) -> bool:
 def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
     exe = tool_path("bandit")
     if exe is None:
-        return []
+        return _failed("bandit", repo_name, "not installed")
     cmd = [exe, *target_args, "-t", bandit_tests(), "-x", _BANDIT_SKIP_DIRS, "-f", "json", "-q"]
     result = _run_tool(cmd)
-    if result is None or result.returncode not in (0, 1):
-        logger.warning("bandit failed (exit %s) for %s; its findings are missing from this scan: %s",
-                       getattr(result, "returncode", "none"), repo_name,
-                       (getattr(result, "stderr", "") or "").strip()[-500:])
-        return []
+    if result is None:
+        return _failed("bandit", repo_name, f"timed out after {STATIC_TOOL_TIMEOUT_S}s")
+    if result.returncode not in (0, 1):
+        return _failed("bandit", repo_name, f"exit {result.returncode}", (result.stderr or "").strip()[-400:])
     try:
         payload = json.loads(result.stdout or "{}")
     except json.JSONDecodeError as exc:
-        logger.warning("bandit output for %s is not JSON (%s); its findings are missing from this scan",
-                       repo_name, exc)
-        return []
+        return _failed("bandit", repo_name, "output is not JSON", str(exc))
+    errors = payload.get("errors") or []
+    if errors:
+        # Files bandit couldn't parse (a syntax or decode error) went unscanned; the rest did not. Logged, not
+        # recorded as a failed run: one unparseable file would otherwise leave every scan of the repo incomplete,
+        # and an incomplete scan closes no pack anywhere in it (as semgrep's per-file warnings).
+        first = _dict(errors[0])
+        logger.warning("bandit could not analyse %d file(s) in %s, so their findings are missing; first: %s %s",
+                       len(errors), repo_name, str(first.get("filename") or "")[:200],
+                       str(first.get("reason") or errors[0])[:200])
     return _unique_ids([
         Finding(
             id=f"bandit:{issue.get('test_id') or 'unknown'}:{issue.get('filename')}:{issue.get('line_number')}",
@@ -131,7 +187,7 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
             severity=_bandit_to_severity(issue.get("issue_severity", "LOW")),
             repo=repo_name,
             file_path=issue.get("filename", ""),
-            line=int(issue.get("line_number", 0)),
+            line=_line(issue.get("line_number")),
             title=issue.get("test_name", "Bandit issue"),
             description=issue.get("issue_text", ""),
             evidence=issue.get("code", ""),
@@ -157,43 +213,47 @@ def semgrep_config() -> str:
 def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
     exe = tool_path("semgrep")
     if exe is None:
-        return []
+        return _failed("semgrep", repo_name, "not installed")
     cmd = [exe, f"--config={semgrep_config()}", "--json", *target_args]
     result = _run_tool(cmd)
     if result is None:
-        return []
+        return _failed("semgrep", repo_name, f"timed out after {STATIC_TOOL_TIMEOUT_S}s")
     # 0 clean, 1 findings; anything else (registry unreachable, rate-limited, a config or parse
-    # error) is a failed run, not a clean one, so it is never passed off silently as "nothing".
+    # error) is a failed run, not a clean one: recorded (recording_failures), never passed off as "nothing".
     if result.returncode not in (0, 1):
-        logger.warning("semgrep failed (exit %d) for %s; its findings are missing from this scan: %s",
-                       result.returncode, repo_name, (result.stderr or "").strip()[-500:])
-        return []
+        return _failed("semgrep", repo_name, f"exit {result.returncode}", (result.stderr or "").strip()[-400:])
     try:
         payload = json.loads(result.stdout or "{}")
     except json.JSONDecodeError as exc:
-        logger.warning("semgrep output for %s is not JSON (%s); its findings are missing from this scan",
-                       repo_name, exc)
-        return []
+        return _failed("semgrep", repo_name, "output is not JSON", str(exc))
     errors = payload.get("errors") or []
     if errors:
         first = errors[0] if isinstance(errors[0], dict) else {"message": str(errors[0])}
         logger.warning("semgrep reported %d error(s) for %s, so its findings may be incomplete; first: %s",
                        len(errors), repo_name, str(first.get("message") or first.get("type") or first)[:300])
+        # Level "error" is a rule or config error, which stops rules running on every file: the run is recorded
+        # as incomplete. A per-file parse or timeout problem is level "warn" and only logged (one odd file would
+        # else leave every scan of the repo incomplete). The findings that came back are kept either way.
+        fatal = [e for e in errors if isinstance(e, dict) and str(e.get("level") or "").lower() == "error"]
+        if fatal:
+            _record("semgrep", f"{len(fatal)} error(s), findings incomplete",
+                    str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
     return _unique_ids([
         Finding(
-            id=f"semgrep:{issue.get('check_id') or 'unknown'}:{issue.get('path')}:{issue.get('start', {}).get('line')}",
+            id=f"semgrep:{issue.get('check_id') or 'unknown'}:{issue.get('path')}:{_dict(issue.get('start')).get('line')}",
             type="code_quality",
-            severity=_semgrep_to_severity(issue.get("extra", {}).get("severity", "WARNING")),
+            severity=_semgrep_to_severity(_dict(issue.get("extra")).get("severity") or "WARNING"),
             repo=repo_name,
-            file_path=issue.get("path", ""),
-            line=int(issue.get("start", {}).get("line", 0)),
-            title=issue.get("check_id", "Semgrep finding"),
-            description=issue.get("extra", {}).get("message", ""),
-            evidence=issue.get("extra", {}).get("lines", ""),
+            file_path=issue.get("path") or "",
+            line=_line(_dict(issue.get("start")).get("line")),
+            title=issue.get("check_id") or "Semgrep finding",
+            description=_dict(issue.get("extra")).get("message") or "",
+            evidence=_dict(issue.get("extra")).get("lines") or "",
             recommendation="Apply the Semgrep recommendation and re-run checks.",
             source="semgrep",
         )
-        for issue in payload.get("results", [])
+        for issue in payload.get("results") or []
+        if isinstance(issue, dict)
     ])
 
 

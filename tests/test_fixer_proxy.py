@@ -87,6 +87,32 @@ def test_a_bad_content_length_is_refused_before_the_body_is_read(meter, length, 
         srv.server_close()
 
 
+def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter):
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    import httpx
+
+    class _Down:
+        def stream(self, *a, **kw):
+            raise httpx.ConnectError("connection refused")
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Down()))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"model": MODEL, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    try:
+        with socket.create_connection(srv.server_address, timeout=5) as s:
+            s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n"
+                      f"{body}".encode())
+            got = s.recv(4096)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
+    meter.reserve("r1", 0.6)  # the refused request's reservation was released, not charged
+
+
 def _served_on(monkeypatch, tmp_path, **env) -> tuple:
     bound = []
 
@@ -98,7 +124,8 @@ def _served_on(monkeypatch, tmp_path, **env) -> tuple:
             pass
 
     monkeypatch.setattr(fp, "ThreadingHTTPServer", _Server)
-    monkeypatch.delenv("FIXER_PROXY_BIND", raising=False)
+    for k in ("FIXER_PROXY_BIND", "FIXER_PROXY_KEY"):
+        monkeypatch.delenv(k, raising=False)
     for k, v in {"FIXER_MODEL": MODEL, "AI_AUDIT_SPEND_DB": str(tmp_path / "s.db"), "FIXER_TOTAL_USD": "1",
                  "FIXER_RUN_USD": "1", "ANTHROPIC_API_KEY": "sk-test", **env}.items():
         monkeypatch.setenv(k, v)
@@ -108,4 +135,29 @@ def _served_on(monkeypatch, tmp_path, **env) -> tuple:
 
 def test_the_proxy_holding_the_key_listens_on_loopback_unless_told_otherwise(monkeypatch, tmp_path):
     assert _served_on(monkeypatch, tmp_path) == ("127.0.0.1", 8123)
-    assert _served_on(monkeypatch, tmp_path, FIXER_PROXY_BIND="0.0.0.0") == ("0.0.0.0", 8123)
+    assert _served_on(monkeypatch, tmp_path, FIXER_PROXY_BIND="0.0.0.0", FIXER_PROXY_KEY="k" * 32) == ("0.0.0.0", 8123)
+
+
+def test_beyond_loopback_the_proxy_needs_an_access_key(monkeypatch, tmp_path):
+    # pack-ai-code-auditor-99b5902cc7 / 166923e394: on 0.0.0.0 anyone on the default bridge could spend the key.
+    with pytest.raises(SystemExit, match="FIXER_PROXY_KEY"):
+        _served_on(monkeypatch, tmp_path, FIXER_PROXY_BIND="0.0.0.0")
+
+
+def test_a_request_without_the_access_key_is_refused_unread(meter):
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "sk-real", None, "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for key in (None, "", "wrong", "sk-real"):
+            conn = http.client.HTTPConnection(*srv.server_address, timeout=5)
+            conn.request("POST", "/run/r1/v1/messages", body=b"{}", headers={"x-api-key": key} if key is not None else {})
+            assert conn.getresponse().status == 401, key
+            conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert meter._open == {}

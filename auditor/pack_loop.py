@@ -529,24 +529,54 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     ``total_cost_usd`` is Claude Code's estimate of plan usage, not money, so it stays in the run log only."""
     cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
            "--max-budget-usd", f"{budget_usd:.2f}"]
+    note = note or f"session:{cwd.name}"
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=timeout_s, check=False,
                               env=session_env(billing=billing))
     except subprocess.TimeoutExpired:
-        return {"is_error": True, "result": f"session timed out after {timeout_s}s", "total_cost_usd": None}
+        return _unpriced(f"session timed out after {timeout_s}s", ran=True, budget_usd=budget_usd, model=model,
+                         note=note, billing=billing)
     try:
         res = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        return {"is_error": True, "result": (proc.stderr or proc.stdout)[-500:], "total_cost_usd": None}
+        return _unpriced((proc.stderr or proc.stdout)[-500:], ran=bool((proc.stdout or "").strip()),
+                         budget_usd=budget_usd, model=model, note=note, billing=billing)
     if billing == "api":
-        record_spend(res, model, note or f"session:{cwd.name}")
+        record_spend(res, model, note)
     return res
+
+
+def _unpriced(result: str, *, ran: bool, budget_usd: float, model: str, note: str, billing: str) -> dict[str, Any]:
+    """The result of a session whose JSON never came back (a timeout, output that doesn't parse), so its cost is
+    unknown. On *billing* "api" it still gets a ledger row: a session that *ran* (it timed out, or printed
+    something) is charged at its ``--max-budget-usd`` cap, the most it could have spent, because the ledger is the
+    budget guard and must err high; one that printed nothing gets a $0 row saying so."""
+    if billing != "api":
+        return {"is_error": True, "result": result, "total_cost_usd": None}
+    usd = budget_usd if ran else 0.0
+    why = "charged at the session cap" if ran else "nothing ran"
+    try:
+        from auditor.spend_ledger import get_ledger
+
+        get_ledger().record_manual(LANE, usd, note=f"{note} ({model}; cost unknown, {why})")
+    except Exception:  # accounting only, as in record_spend
+        logger.exception("could not record pack-loop spend for %s", note)
+    return {"is_error": True, "result": result, "total_cost_usd": usd}
+
+
+def _is_empty(worktree: Path) -> bool:
+    """A clean tree with no commits past origin/dev; False when git can't tell."""
+    try:
+        return not _git(worktree, "status", "--porcelain").strip() and \
+            _git(worktree, "rev-list", "--count", "origin/dev..HEAD").strip() == "0"
+    except (subprocess.SubprocessError, OSError):
+        return False
 
 
 def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
     """Remove *worktree* and *branch* when the session left nothing: a clean tree with no commits past origin/dev."""
     try:
-        if _git(worktree, "status", "--porcelain").strip() or _git(worktree, "rev-list", "--count", "origin/dev..HEAD").strip() != "0":
+        if not _is_empty(worktree):
             return False
         _git(checkout, "worktree", "remove", str(worktree))
         _git(checkout, "branch", "-D", branch)
@@ -572,15 +602,23 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
             if not branch.startswith(BRANCH_PREFIX) or pr_for(Path(wt.path), branch):
                 continue
             pack_id = "pack-" + branch.removeprefix(BRANCH_PREFIX)
-            if not remove_if_empty(checkout, Path(wt.path), branch):
+            if not _is_empty(Path(wt.path)):
                 continue  # work in it: the stranded sweep reports it, a person decides
-            status = str((load_pack(output_dir, pack_id) or {}).get("status") or "")
-            if status in CLAIMED:
-                try:
+            # release first, remove after: the worktree is what brings this pack back to the next pass, so it
+            # goes only once the claim is freed (a failed release keeps it for a retry)
+            try:
+                status = str((load_pack(output_dir, pack_id) or {}).get("status") or "")
+                if status in CLAIMED:
                     api.release(pack_id, status, "pack-loop: the run holding this claim died mid-session; released")
-                except (urllib.error.URLError, OSError, ValueError) as exc:
-                    logger.warning("pack-loop: couldn't release %s: %s", pack_id, exc)
-            done.append(f"{repo}: {branch}")
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (404, 409):  # moved on or gone: no claim of ours left to free
+                    logger.warning("pack-loop: couldn't release %s, keeping its worktree for a retry: %s", pack_id, exc)
+                    continue
+            except Exception as exc:  # noqa: BLE001 — one bad pack must not stop the others' recovery
+                logger.warning("pack-loop: couldn't release %s, keeping its worktree for a retry: %s", pack_id, exc)
+                continue
+            if remove_if_empty(checkout, Path(wt.path), branch):
+                done.append(f"{repo}: {branch}")
     return done
 
 
@@ -674,6 +712,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model, tier=r.tier,
                 route_why=r.why, billing=billing_for(pick.id))
     t0 = time.monotonic()
+    handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     try:
         if pick.stale_claim:
             api.release_stale(pick, stale_days)
@@ -682,12 +721,14 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         if pick.id not in (hand.get("ids") or []):
             o.error = "hand-off skipped it: " + "; ".join(s.get("why", "") for s in hand.get("skipped") or [])[:300]
             return o
+        handed = True
         wt, branch = make_worktree(pick.checkout, pick.id)
         o.worktree, o.branch = str(wt), branch
         prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=agent_for(o.model),
                                  max_validates=MAX_VALIDATES) + str(hand.get("prompt") or "")
         res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
                           billing=o.billing)
+        o.pr_url = pr_for(wt, branch)
         o.limited = o.billing == "plan" and usage_limited(res)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
@@ -698,15 +739,22 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
             o.error = str(res.get("result") or "")[:500]
-        o.pr_url = pr_for(wt, branch)
-        now_status = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
-        if now_status in CLAIMED and not o.pr_url:
-            # the session stopped (its cap, an error) holding the claim: free it for the next agent
-            api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({o.subtype or 'no result'}); claim released")
     except (urllib.error.URLError, subprocess.SubprocessError, OSError, ValueError) as exc:
         o.error = f"{type(exc).__name__}: {exc}"[:500]
     finally:
-        if o.worktree and not o.pr_url:
+        freed = True
+        if handed and not o.pr_url:
+            # the session stopped (its cap, an error, a crash here) holding the claim: free it for the next agent.
+            # Guarded, so a failed release never masks the error that brought us here.
+            try:
+                now_status = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
+                if now_status in CLAIMED:
+                    why = o.subtype or (o.error and "error") or "no result"
+                    api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
+            except Exception as exc:  # noqa: BLE001 — the worktree stays, so recover() retries it on the next run
+                logger.warning("pack-loop: couldn't release %s: %s", pick.id, exc)
+                freed = False
+        if o.worktree and not o.pr_url and freed:
             remove_if_empty(pick.checkout, Path(o.worktree), o.branch)
         o.status_after = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
         o.duration_s = round(time.monotonic() - t0, 1)
@@ -851,8 +899,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             else:
                 p["fixes"] = int(p.get("fixes") or 0) + 1
                 r.model = model or str(p.get("model") or "") or MODEL
-                r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=per_pack_usd, model=r.model,
-                                      max_fixes=max_fixes)
+                _save_prs(out, {**prs, **live})  # the attempt counts before it's paid for, so a crash can't repeat it
+                try:
+                    r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=per_pack_usd, model=r.model,
+                                          max_fixes=max_fixes)
+                except Exception as exc:  # one PR's crash must not end the pass for the others
+                    logger.exception("pack-loop: CI fix session for %s failed", url)
+                    r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
                 if r.result_line.startswith("RESULT: cant_fix"):
                     needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
                     p["needs_human"] = True

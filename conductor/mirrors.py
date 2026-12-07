@@ -179,7 +179,8 @@ def checkout_scan_branch(repo: Path, preferred: str = "dev", report: dict[str, s
     return (cur.stdout or "HEAD").strip()
 
 
-_SCP_URL = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._~/-]+$")
+# user and host start with a letter or digit: git hands "user@host" to ssh, where a leading "-" is an option
+_SCP_URL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9._~/-]+")
 # Clone only over https/ssh, whatever transport a URL names (no ext::, file://, local paths).
 _CLONE_PROTOCOLS = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
                     "-c", "protocol.ssh.allow=always"]
@@ -190,8 +191,12 @@ def _clone_url_error(url: str) -> str:
     if url.startswith("-"):
         return "url starts with '-'"
     if url.startswith(("https://", "ssh://")) and not any(c.isspace() for c in url):
+        # ssh://-oProxyCommand=… or ssh://user@-oProxyCommand=…: the user or host would be an ssh option
+        authority = url.split("://", 1)[1].split("/", 1)[0]
+        if authority.startswith("-") or authority.rpartition("@")[2].startswith("-"):
+            return "url's user or host starts with '-'"
         return ""
-    if _SCP_URL.match(url):
+    if _SCP_URL.fullmatch(url):
         return ""
     return "only https:// and ssh remotes may be cloned"
 

@@ -128,3 +128,56 @@ def test_remove_owned_packs_skips_non_mapping_files(env, raw: bytes) -> None:
     assert mod.remove_owned_packs(packs.parent, keep={"pack-w"}) == 1  # only pack-stale
     assert (packs / "pack-foreign.yaml").exists()
     assert not (packs / "pack-stale.yaml").exists()
+
+
+def _arch(packs: Path, pid: str, rule: str, repo: str, status: str = "open") -> None:
+    (packs / f"{pid}.yaml").write_text(yaml.safe_dump({
+        "work_item_id": pid, "kind": "architecture", "status": status, "repo": {"name": repo},
+        "narrative": {"finding_type": rule}, "impact": {"impacted_repos": [repo]}}))
+
+
+def test_a_quick_run_keeps_the_call_graph_and_role_packs_it_never_checked(env, monkeypatch) -> None:
+    mod, packs, _ = env
+    _arch(packs, "pack-cg", "call_graph_violation", "r1", status="claimed")
+    _arch(packs, "pack-role", "ui_in_worker", "r2")
+    _arch(packs, "pack-graph", "no_cycles", "r1")  # a graph rule: --quick did check it
+    monkeypatch.setattr(mod, "ArchitectureEngine", lambda **kw: SimpleNamespace(evaluate=lambda: []))
+    mod.main()
+    left = {p.stem for p in packs.glob("*.yaml")}
+    assert {"pack-cg", "pack-role"} <= left and not {"pack-graph", "pack-stale"} & left
+
+
+def test_a_failed_repo_scan_keeps_that_repos_call_graph_and_role_packs(env, monkeypatch) -> None:
+    mod, packs, _ = env
+    mod.load_ecosystem_config().repos = [SimpleNamespace(name=n, enabled=True) for n in ("r1", "r2")]
+    _arch(packs, "pack-r1", "competing_providers", "r1", status="claimed")
+    _arch(packs, "pack-r2", "competing_providers", "r2")
+
+    def scan(repo):
+        if repo.name == "r1":
+            raise OSError("mirror unreadable")
+        return [Path("app.py")]
+
+    monkeypatch.setattr(mod, "scan_repo", scan)
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda r: Path("/nowhere") / r.name)
+    monkeypatch.setattr(mod, "analyze_call_graph", lambda **kw: [])
+    monkeypatch.setattr(mod, "violations_from_edges", lambda observed: [])
+    monkeypatch.setattr(mod, "detect_ui_in_worker", lambda **kw: [])
+    monkeypatch.setattr(mod, "detect_competing_providers", lambda **kw: [])
+    monkeypatch.setattr(mod, "ArchitectureEngine", lambda **kw: SimpleNamespace(evaluate=lambda: []))
+    monkeypatch.setattr(sys, "argv", ["emit_agent_packs.py", "--no-rag"])
+    mod.main()
+    assert yaml.safe_load((packs / "pack-r1.yaml").read_text())["status"] == "claimed"  # unscanned: kept
+    assert not (packs / "pack-r2.yaml").exists()  # scanned, no longer reported: goes as before
+
+
+def test_a_no_world_run_keeps_the_world_model_packs(env, monkeypatch) -> None:
+    mod, packs, _ = env
+    monkeypatch.setattr(mod, "ArchitectureEngine", lambda **kw: SimpleNamespace(evaluate=lambda: []))
+    monkeypatch.setattr(mod, "list_packs", lambda out, kind=None, **kw:
+                        [{"id": "pack-w", "kind": "world_model"}] if kind == "world_model" else [])
+    monkeypatch.setattr(mod, "emit_world_model_packs", lambda **kw: pytest.fail("--no-world regenerated"))
+    monkeypatch.setattr(sys, "argv", ["emit_agent_packs.py", "--quick", "--no-rag", "--no-world"])
+    mod.main()
+    assert (packs / "pack-w.yaml").exists()  # not regenerated, so not judged stale
+    assert not (packs / "pack-stale.yaml").exists()

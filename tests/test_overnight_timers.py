@@ -1,7 +1,9 @@
 """Every timer shipped in contrib/systemd/user is installed and enabled by install_overnight_timers.sh."""
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,11 +22,34 @@ def test_every_shipped_timer_is_copied_rewritten_and_enabled() -> None:
     enable = re.search(r"systemctl --user enable --now \\\n((?:\s+\S+ \\\n)*\s+\S+\n)", SCRIPT)
     assert enable, "no enable block in the install script"
     enabled = set(re.findall(r"(ai-audit-[\w-]+\.timer)", enable.group(1)))
+    # every unit passed to a rewrite_home call (continuation lines joined), as whole arguments
+    calls = re.findall(r"^\s*rewrite_home ((?:[^\n]*\\\n)*[^\n]*)$", SCRIPT, re.M)
+    rewritten = {a.strip("\"'") for c in calls for a in c.replace("\\\n", " ").split()}
     for timer in timers:
         service = timer.replace(".timer", ".service")
         assert (UNITS / service).is_file(), service
         assert f'contrib/systemd/user/{timer}"' in SCRIPT, f"{timer} is never copied"
         assert f'contrib/systemd/user/{service}"' in SCRIPT, f"{service} is never copied"
         assert timer in enabled, f"{timer} is never enabled"
-        rewrite = re.search(r"^rewrite_home (.+?)\n(?!\s)", SCRIPT, re.M | re.S)
-        assert rewrite and service in rewrite.group(1), f"{service}'s home path is never rewritten"
+        assert service in rewritten, f"{service}'s home path is never rewritten"
+
+
+def _rewrite_home(tmp_path: Path, root: str) -> str:
+    fn = re.search(r"^rewrite_home\(\) \{.*?^\}\n", SCRIPT, re.M | re.S)
+    assert fn, "no rewrite_home function"
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "a.service").write_text("WorkingDirectory=%h/ai-code-auditor\nExecStart=%h/ai-code-auditor/x\n")
+    env = {"PATH": os.environ["PATH"], "HOME": "/home/u", "ROOT": root, "UNIT_DIR": str(units)}
+    subprocess.run(["bash", "-euc", fn.group(0) + "rewrite_home a.service"], env=env, check=True)
+    return (units / "a.service").read_text()
+
+
+def test_units_point_at_a_clone_under_home(tmp_path: Path) -> None:
+    assert _rewrite_home(tmp_path, "/home/u/src/aca") == ("WorkingDirectory=%h/src/aca\n"
+                                                          "ExecStart=%h/src/aca/x\n")
+
+
+def test_units_point_at_a_clone_outside_home(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-3b93f796b5: a clone outside $HOME kept %h/ai-code-auditor, which isn't it
+    assert _rewrite_home(tmp_path, "/opt/aca") == "WorkingDirectory=/opt/aca\nExecStart=/opt/aca/x\n"

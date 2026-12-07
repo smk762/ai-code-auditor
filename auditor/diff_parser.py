@@ -136,7 +136,13 @@ def parse_diff(diff_text: str) -> list[FileDiff]:
     files: list[FileDiff] = []
     state: _FileState | None = None
 
-    for line in diff_text.splitlines():
+    # Split on \n (and \r\n) only: str.splitlines() also breaks on form feed, \x1c-\x1e, \x85, U+2028
+    # and U+2029, which are content characters inside a hunk line, and would desync the hunk counts.
+    lines = diff_text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for line in lines:
+        line = line.removesuffix("\r")
         # Inside a hunk body (per the header's line counts) every +/-/space line
         # belongs to the hunk, even one that looks like a "--- "/"+++ " header.
         if state is not None and state.in_hunk_body() and (line == "" or line.startswith(_BODY_PREFIXES)):

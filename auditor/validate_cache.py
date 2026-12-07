@@ -44,6 +44,15 @@ def _env_float(name: str, default: float) -> float:
 ENV_GONE = "the cached test env was evicted while this run was using it, so its tests did not run; validate again"
 
 
+def is_cache_modules(path: Path) -> bool:
+    """Whether *path* is the ``node_modules`` of a finished ``validate_node.ensure_node_modules`` cache entry (its
+    ``.ready`` marker written, its lock file beside it): the only ``node_modules`` link a confined run
+    may read through (``netns.fs_paths``)."""
+    entry = path.parent
+    return (path.name == "node_modules" and path.is_dir() and (entry / ".ready").is_file()
+            and (entry.parent / f".{entry.name}.lock").is_file())
+
+
 def touch(entry: Path) -> bool:
     """Record a use of *entry* (its ``.ready`` mtime is the last-used time). False when *entry* is a cache
     entry that eviction has taken: its ``.ready`` is gone but its lock file, never deleted, is there. A run
@@ -120,7 +129,18 @@ def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
             # The marker goes first. A removal that stops part way (a daemon thread killed when its CLI
             # exits, a file it can't delete) then leaves an unfinished build, which the next use
             # rebuilds, rather than a ready-marked env missing half its packages, which it would reuse.
-            (entry / ".ready").unlink(missing_ok=True)
+            # It is renamed, not unlinked, and its mtime read once more: a run's touch() lands either
+            # before the rename (seen here, so the entry is kept) or after it (touch() finds no
+            # .ready and the run doesn't use the entry), never in a gap between check and delete.
+            ready, gone = entry / ".ready", entry / ".ready.evicting"
+            try:
+                os.rename(ready, gone)
+            except FileNotFoundError:
+                pass  # no marker: an unfinished build, which nothing uses
+            else:
+                if gone.stat().st_mtime > idle_before:
+                    os.rename(gone, ready)
+                    return False
             shutil.rmtree(entry, ignore_errors=True)
             (cache_dir / f".{entry.name}.txt").unlink(missing_ok=True)
         # The lock file stays: another process may already have it open, waiting to lock it. Unlinked,

@@ -77,3 +77,54 @@ def test_a_runner_never_drops_a_batch_another_runner_just_added(tmp_path: Path, 
     monkeypatch.setattr(a, "_load_state", real_load)
     # was {_req(1)}: b's batch was overwritten, dropped from in_flight, and would be paid for again
     assert a.in_flight() == {_req(1).custom_id, _req(2).custom_id}
+
+
+def test_two_runners_harvesting_one_batch_charge_each_reply_once(tmp_path: Path, monkeypatch) -> None:
+    """Both runners start with harvest_pending on the same _batches.json: the reply was stored and charged
+    outside the lock, so both charged it (or one stored it unpaid and the other's _settle charged it too)."""
+    ledger = _Ledger()
+    real_record = ledger.record_usage
+    both_in = threading.Barrier(2, timeout=0.5)
+
+    def slow_record(*a, **k):
+        try:
+            both_in.wait()  # without the lock, the second runner gets here before the first one finishes
+        except threading.BrokenBarrierError:
+            pass
+        return real_record(*a, **k)
+
+    ledger.record_usage = slow_record
+    monkeypatch.setattr("wiki.batch.get_ledger", lambda: ledger)
+    fake = FakeClient(reply=lambda p: "answer")
+    a = Runner(tmp_path, client=fake, poll_s=0)
+    a._harvest = lambda *args, **kw: False  # submitted, harvested later
+    a._run_batch("t", [_req(1)], StageStats())
+    runners = [Runner(tmp_path, client=fake, poll_s=0) for _ in range(2)]
+    threads = [threading.Thread(target=r.harvest_pending) for r in runners]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert len(ledger.charges) == 1  # was 2
+
+
+def test_a_batch_that_could_not_be_recorded_is_cancelled_and_stays_reserved(tmp_path: Path, monkeypatch) -> None:
+    """Submitted, then _batches.json couldn't be written: no rerun would harvest it, so every one would pay for
+    the same requests again. It is cancelled, and its reservation isn't released as unsent."""
+    released: list[str] = []
+    ledger = _Ledger()
+    ledger.release = lambda keys: released.extend(keys)
+    monkeypatch.setattr("wiki.batch.get_ledger", lambda: ledger)
+    fake = FakeClient(reply=lambda p: "answer")
+    cancelled: list[str] = []
+    fake.messages.batches.cancel = lambda bid: cancelled.append(bid)
+    runner = Runner(tmp_path, client=fake, poll_s=0)
+
+    def disk_full(change):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(runner, "_update_state", disk_full)
+    with pytest.raises(OSError):
+        runner.run("t", [_req(1)])
+    assert len(fake.batches_created) == 1 and cancelled == ["msgbatch_0"]  # was []: billed on, never harvested
+    assert _req(1).custom_id not in released  # was released, as if never sent

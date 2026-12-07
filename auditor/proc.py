@@ -3,7 +3,8 @@
 ``subprocess.run(..., timeout=...)`` kills only the direct child: pytest's workers, a test's own
 servers or pip's build backends keep running, holding CPU, ports and temp dirs. ``run`` starts the
 child in a new session (its own process group) and, on timeout, kills the whole group before
-re-raising ``TimeoutExpired``, so callers keep their existing ``except`` clauses."""
+re-raising ``TimeoutExpired``, so callers keep their existing ``except`` clauses. On a normal exit
+the group is killed too, so nothing the child left behind outlives the call."""
 from __future__ import annotations
 
 import os
@@ -43,6 +44,9 @@ def run(cmd: list[str], *, input: str | bytes | None = None, timeout: float | No
         except BaseException:
             kill_group(proc)
             raise
+        # A clean exit can still leave descendants in the group (a test's server, a build backend that
+        # detached its output): they would hold ports and temp dirs into the next run.
+        kill_group(proc)
     # under validate_patch: a decoy or host secret in the output is recorded and blanked (auditor/tripwire.py)
     result = subprocess.CompletedProcess(cmd, proc.returncode, tripwire.screen(out), tripwire.screen(err))
     if check:

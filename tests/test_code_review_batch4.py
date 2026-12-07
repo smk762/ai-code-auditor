@@ -78,7 +78,19 @@ def test_needs_fix_without_findings_escalates(run: Any) -> None:
     assert missions == ["pr_review"]
 
 
-def test_completed_without_verdict_or_findings_stays_clean(run: Any) -> None:
-    raw = json.dumps({"status": "COMPLETED", "findings": []})
+@pytest.mark.parametrize("raw", [
+    json.dumps({"status": "COMPLETED", "findings": []}),
+    json.dumps({"status": "COMPLETED", "verdict": "approved", "findings": []}),
+    "Looks good to me, nothing to flag.",
+], ids=["no_verdict_field", "verdict_outside_set", "prose"])
+def test_completed_without_a_clean_verdict_goes_to_a_person(run: Any, raw: str) -> None:
+    # Only an explicit "clean" is merge-ready: a missing or unparseable verdict fails closed.
+    draft, _ = run(WorkerResult(task_id="t", status="COMPLETED", summary="", raw=raw))
+    assert draft.code_review and draft.code_review.status == "escalate"
+    assert draft.action != "merge_ready"
+
+
+def test_completed_with_a_clean_verdict_and_no_findings_is_clean(run: Any) -> None:
+    raw = json.dumps({"status": "COMPLETED", "verdict": "clean", "findings": []})
     draft, _ = run(WorkerResult(task_id="t", status="COMPLETED", summary="", raw=raw))
     assert draft.code_review and draft.code_review.status == "clean"

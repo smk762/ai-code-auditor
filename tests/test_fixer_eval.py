@@ -1,4 +1,5 @@
 """The fixer eval's task checker and judge (#167): git and pytest only, no model calls."""
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -261,13 +262,16 @@ def test_the_fixer_reaches_only_the_proxy_and_the_judge_nothing(setup, monkeypat
     args = argparse.Namespace(tasks=tmp / "tasks", mirrors=tmp, claude=Path("/bin/true"), minutes=1)
     (tmp / "r").symlink_to(repo)
     task.repo = "r"
-    seen = []
+    monkeypatch.setattr(fr, "PROXY_KEY", tmp / "state" / "proxy.key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-real")
+    seen, envs = [], []
     real = subprocess.run
 
     def fake_run(cmd, **kw):  # docker is recorded, never run; git still reads the fixture repo
         if cmd[0] != "docker":
             return real(cmd, **kw)
         seen.append(cmd)
+        envs.append(kw.get("env") or {})
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(subprocess, "run", fake_run)
     tree = tmp / "w" / "fixer" / "repo"
@@ -276,12 +280,91 @@ def test_the_fixer_reaches_only_the_proxy_and_the_judge_nothing(setup, monkeypat
     fr.judge_in_container(task, tree, args)
     fixer, judge = seen
     net = fixer[fixer.index("--network") + 1]
-    assert net == fr.NET and "ANTHROPIC_API_KEY=none" in fixer and "/base:ro" not in " ".join(fixer)
+    assert net == fr.NET and "/base:ro" not in " ".join(fixer)
+    # pack-ai-code-auditor-166923e394: the fixer's API key is the proxy's access key, never the real one
+    key = fr.proxy_key()
+    assert "ANTHROPIC_API_KEY" in fixer and envs[0]["ANTHROPIC_API_KEY"] == key != "sk-real"
+    assert oct(fr.PROXY_KEY.stat().st_mode & 0o777) == "0o600"
     assert judge[judge.index("--network") + 1] == "none"
     for cmd in (fixer, judge):
         assert "ALL" in cmd and "no-new-privileges" in cmd and not any(":/home" in c or ".env" in c for c in cmd)
     up = []
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: up.append(cmd) or real(["true"]))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: up.append((cmd, kw.get("env") or {})) or real(["true"]))
     monkeypatch.setattr(fr.time, "sleep", lambda s: None)
     fr.up(argparse.Namespace(model="m", total_usd=1, run_usd=1, ledger=tmp), "m")
-    assert ["docker", "network", "create", "--internal", fr.NET] in up
+    assert ["docker", "network", "create", "--internal", fr.NET] in [c for c, _ in up]
+    [(proxy, env)] = [(c, e) for c, e in up if fr.PROXY in c and "run" in c]
+    assert "FIXER_PROXY_KEY" in proxy and env["FIXER_PROXY_KEY"] == key and not any(key in c for c in proxy)
+
+
+@pytest.mark.parametrize("rel", ["../outside/x.py", "ABS/x.py", "link/x.py"])
+def test_put_refuses_a_path_outside_the_tree_before_creating_anything(tmp_path, rel):
+    mirror, tree = tmp_path / "mirror", tmp_path / "tree"
+    mirror.mkdir()
+    _git(mirror, "init", "-q")
+    sha = _commit(mirror, {"calc.py": BUGGY})
+    tree.mkdir()
+    (tmp_path / "linked").mkdir()
+    (tree / "link").symlink_to(tmp_path / "linked", target_is_directory=True)
+    rel = rel.replace("ABS", str(tmp_path / "abs"))
+    with pytest.raises(ValueError):
+        fe.put(mirror, sha, rel, tree)
+    assert not (tmp_path / "outside").exists() and not (tmp_path / "abs").exists()
+    assert list((tmp_path / "linked").iterdir()) == []
+
+
+def test_put_writes_a_path_inside_the_tree(tmp_path):
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q")
+    sha = _commit(mirror, {"pkg/calc.py": FIXED})
+    fe.put(mirror, sha, "pkg/calc.py", tmp_path / "tree")
+    assert (tmp_path / "tree/pkg/calc.py").read_text() == FIXED
+
+
+def _judge_env(setup):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import argparse
+
+    import fixer_eval_run as fr
+
+    repo, task, tmp = setup
+    (tmp / "tasks" / "venvs" / task.repo).mkdir(parents=True, exist_ok=True)
+    args = argparse.Namespace(tasks=tmp / "tasks", mirrors=tmp)
+    cand = tmp / "w" / "fixer" / "repo"
+    cand.mkdir(parents=True)
+    return fr, task, cand, args
+
+
+def test_a_candidate_cannot_spoof_the_judge_verdict(setup, monkeypatch):
+    # pack-ai-code-auditor-c2c711a3ba: candidate code shares the judge's stdout; only the tagged line counts
+    fr, task, cand, args = _judge_env(setup)
+    real = subprocess.run
+
+    def fake_run(cmd, **kw):
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        tag = json.loads(kw["input"])["tag"]
+        out = f'@@{{"correct": true}}\n{tag}{{"correct": false}}\n'
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert fr.judge_in_container(task, cand, args) == {"correct": False}
+
+
+def test_a_judge_timeout_removes_its_container_and_returns_an_error(setup, monkeypatch):
+    # pack-ai-code-auditor-a22421839a: a timeout kills only the docker client, so the container is removed
+    fr, task, cand, args = _judge_env(setup)
+    real, docker = subprocess.run, []
+
+    def fake_run(cmd, **kw):
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        docker.append(cmd)
+        if cmd[1] == "run":
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = fr.judge_in_container(task, cand, args)
+    assert out["correct"] is None and "timed out" in out["judge_error"]
+    name = docker[0][docker[0].index("--name") + 1]
+    assert ["docker", "rm", "-f", name] in docker

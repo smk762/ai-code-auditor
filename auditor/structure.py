@@ -40,6 +40,7 @@ import ast
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -542,8 +543,20 @@ def judge(pack: dict[str, Any], base: dict[str, Any], patched: dict[str, Any]) -
     return no(f"not a structural pack: {pack.get('kind')}")
 
 
+def _read_regular(p: Path) -> bytes | None:
+    """*p*'s bytes, checked on the open file itself: a path swapped for a symlink, FIFO or a larger file after
+    the ``lstat`` is refused (``O_NOFOLLOW`` raises, ``O_NONBLOCK`` keeps a FIFO from blocking). None if it isn't
+    a regular file within ``MAX_FILE_BYTES``."""
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+            return None
+        return fh.read(MAX_FILE_BYTES + 1)[:MAX_FILE_BYTES]
+
+
 def scan_tree(root: Path) -> dict[str, Any]:
-    """Scan a directory's files. Symlinks are never followed."""
+    """Scan a directory's files. Symlinks are never followed, and only regular files are read."""
     sources: dict[str, str] = {}
     skipped: list[str] = []
     for d, dirs, files in os.walk(root):
@@ -551,13 +564,17 @@ def scan_tree(root: Path) -> dict[str, Any]:
         for f in files:
             p = Path(d) / f
             rel = p.relative_to(root).as_posix()
-            if p.is_symlink() or not in_scope(rel):
+            if not in_scope(rel):
                 continue
             try:
-                if p.stat().st_size > MAX_FILE_BYTES:
+                st = p.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                # a FIFO, socket or device: opening one with no writer blocks the scan
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES or (data := _read_regular(p)) is None:
                     skipped.append(rel)
                 else:
-                    sources[rel] = p.read_bytes().decode("utf-8-sig", errors="replace")
+                    sources[rel] = data.decode("utf-8-sig", errors="replace")
             except OSError:
                 skipped.append(rel)
     return _with_skipped(scan_sources(sources), skipped)

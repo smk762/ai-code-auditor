@@ -36,6 +36,7 @@ from pathlib import Path
 
 from auditor import trailers, untrusted
 from auditor.config import load_ecosystem_config
+from auditor.safe_paths import contained
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
 # Committed files must not carry a real LAN address: agents read the base URL from the env
@@ -60,10 +61,10 @@ def _body(repo: str, api_base: str) -> str:
     base = api_base.rstrip("/")
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
 
-The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (set for Claude Code in
-the `env` block of `~/.claude/settings.json`, beside the token) or else the Argus suite file
-`~/.config/argus/suite.env` (`python -m argus_cortex.settings` says which file is in use and what it
-sets, never a value). It is not kept in this repo's `.env`. In neither place? Ask the user; don't guess.
+The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it,
+beside the token) or else the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings`
+says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`. In
+neither place? Ask the user; don't guess, and don't open settings or env files to find it.
 
 1. **Bundle (one call):** `GET {base}/audit/packs/bundle?repo={repo}`
    (world model + ranked specialist packs + token-capped `briefs_markdown`;
@@ -71,8 +72,8 @@ sets, never a value). It is not kept in this repo's `.env`. In neither place? As
    CLI equivalent: `ai-audit packs --bundle --repo {repo}`.
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
-   (send `X-API-Token: $AI_AUDIT_API_TOKEN`; the token is in your environment, set for Claude Code
-   in `~/.claude/settings.json`. If it is empty or you get a 401, ask the user; don't search env files.
+   (send `X-API-Token: $AI_AUDIT_API_TOKEN`; the token is in your environment. If it is empty or you
+   get a 401, ask the user; don't open settings or env files to find it.
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
@@ -247,6 +248,21 @@ def _splice_section(existing: str, section: str) -> str:
     return existing + ("\n" if existing.endswith("\n") else "\n\n") + section
 
 
+def _escapes(root: Path, rel: str | Path) -> bool:
+    """Whether ``root / rel`` (or a directory on the way to it) is a symlink leading outside *root*.
+    A checkout's files are untrusted: a committed ``.github/pull_request_template.md -> ~/.ssh/...``
+    must never be read or overwritten through."""
+    try:
+        contained(root, rel)
+    except (ValueError, OSError, RuntimeError):
+        return True
+    return False
+
+
+def _outside(label: str | Path) -> str:
+    return f"{label}: skipped (a symlink leads outside the repo)"
+
+
 def _write_if_changed(path: Path, new: str, existed: bool, old: str, *, dry_run: bool, label: str) -> str:
     if existed and old == new:
         return f"{label}: unchanged"
@@ -310,7 +326,8 @@ def _ignored(root: Path, rel: str) -> bool | None:
         except OSError:
             continue
         names = {ln.strip().lstrip("/") for ln in text.splitlines()}
-        if rel in names or Path(rel).name in names or ".claude/" in names or ".claude" in names:
+        under_claude = rel == ".claude" or rel.startswith(".claude/")
+        if rel in names or Path(rel).name in names or (under_claude and names & {".claude", ".claude/"}):
             return True
     return False if (root / ".git").is_dir() else None
 
@@ -322,7 +339,11 @@ def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> lis
     if ignored is None:
         return [f"{label}: skipped (no .git directory to exclude it from; add {rel} to .gitignore first)"]
     actions = []
+    if _escapes(root, rel):
+        return [_outside(label)]
     if not ignored:
+        if _escapes(root, ".git/info/exclude"):
+            return [_outside(".git/info/exclude")]
         exclude = root / ".git" / "info" / "exclude"
         if not dry_run:
             exclude.parent.mkdir(parents=True, exist_ok=True)
@@ -428,6 +449,8 @@ def install_into_repo(
     agents = root / AGENTS_RELPATH
     if is_flow_source(root):
         result.actions.append(f"{AGENTS_RELPATH}: skipped (source of the flow)")
+    elif _escapes(root, AGENTS_RELPATH):
+        result.actions.append(_outside(AGENTS_RELPATH))
     else:
         old = agents.read_text(encoding="utf-8") if agents.exists() else ""
         new = _splice_section(old, render_agents_section(repo, api_base))
@@ -438,7 +461,9 @@ def install_into_repo(
     # .cursor/rules/agent-coding-packs.mdc — managed file.
     rule = root / RULE_RELPATH
     new_rule = render_rule(repo, api_base)
-    if rule.exists():
+    if _escapes(root, RULE_RELPATH):
+        result.actions.append(_outside(RULE_RELPATH))
+    elif rule.exists():
         old_rule = rule.read_text(encoding="utf-8")
         if MARKER_START not in old_rule and not force:
             result.actions.append(f"{RULE_RELPATH}: skipped (user-authored, no marker; use --force)")
@@ -450,14 +475,20 @@ def install_into_repo(
 
     # .github/pull_request_template.md — marked section (#73).
     tpl = root / PR_TEMPLATE_RELPATH
-    old_tpl = tpl.read_text(encoding="utf-8") if tpl.exists() else ""
-    result.actions.append(_write_if_changed(tpl, _splice_pr(old_tpl, render_pr_section()), tpl.exists(), old_tpl,
-                                            dry_run=dry_run, label=str(PR_TEMPLATE_RELPATH)))
+    if _escapes(root, PR_TEMPLATE_RELPATH):
+        result.actions.append(_outside(PR_TEMPLATE_RELPATH))
+    else:
+        old_tpl = tpl.read_text(encoding="utf-8") if tpl.exists() else ""
+        result.actions.append(_write_if_changed(tpl, _splice_pr(old_tpl, render_pr_section()), tpl.exists(),
+                                                old_tpl, dry_run=dry_run, label=str(PR_TEMPLATE_RELPATH)))
 
     # .github/ISSUE_TEMPLATE/audit-finding.yml — managed file (#73).
     form = root / ISSUE_FORM_RELPATH
-    old_form = form.read_text(encoding="utf-8") if form.exists() else ""
-    if form.exists() and FORM_MARKER not in old_form and not force:
+    form_escapes = _escapes(root, ISSUE_FORM_RELPATH)
+    old_form = form.read_text(encoding="utf-8") if form.exists() and not form_escapes else ""
+    if form_escapes:
+        result.actions.append(_outside(ISSUE_FORM_RELPATH))
+    elif form.exists() and FORM_MARKER not in old_form and not force:
         result.actions.append(f"{ISSUE_FORM_RELPATH}: skipped (user-authored, no marker; use --force)")
     else:
         result.actions.append(_write_if_changed(form, render_issue_form(), form.exists(), old_form,

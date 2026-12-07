@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor import dropped_findings
+from auditor.static_tools import recording_failures
 from auditor.aggregator import dedupe_findings
 from auditor.archive import archive_reports
 from auditor.auth import enforce_role
@@ -68,13 +69,19 @@ def run() -> None:
                     attempt: list[dropped_findings.Record] = []
                     try:
                         unreviewed: set[str] = set()
+                        static_failed: list[str] = []
 
-                        def audit(repo=repo, unreviewed=unreviewed, tries=tries, leases=leases, attempt=attempt):
+                        def audit(repo=repo, unreviewed=unreviewed, tries=tries, leases=leases, attempt=attempt,
+                                  static_failed=static_failed):
                             tries[0] += 1
                             unreviewed.clear()  # a retry starts over
+                            static_failed.clear()
                             attempt[:] = [dropped_findings.Record(run_id=meta.run_id)]  # and so do its drops
-                            with dropped_findings.recording(attempt[0]):
-                                return run_repo_audit(repo, llm=llm, unreviewed=unreviewed, lease_events=leases)
+                            with dropped_findings.recording(attempt[0]), recording_failures() as failed:
+                                try:
+                                    return run_repo_audit(repo, llm=llm, unreviewed=unreviewed, lease_events=leases)
+                                finally:
+                                    static_failed.extend(failed)
                         units, findings = with_retries(audit, retries=3, base_delay_s=1.0)
                         # Everything that can still fail runs before the repo counts as scanned:
                         # a repo in scanned_repos whose findings never reach store_findings would
@@ -94,6 +101,11 @@ def run() -> None:
                         meta.scanned_repos.append(repo.name)
                         if unreviewed_rel:
                             meta.extra.setdefault("unreviewed_files", {})[repo.name] = unreviewed_rel
+                        if static_failed:
+                            # A failed scanner's silence is not a clean repo: the run is partial, and
+                            # trust metrics and pack GC read this scan as proving nothing.
+                            meta.extra.setdefault("static_failures", {})[repo.name] = list(static_failed)
+                            meta.add_error(f"{repo.name}: static scan incomplete: {'; '.join(static_failed)[:400]}")
                         if code:
                             meta.extra.setdefault("scanned_code", {})[repo.name] = code
                         meta.scanned_files += n_files

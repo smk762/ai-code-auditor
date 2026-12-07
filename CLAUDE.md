@@ -49,7 +49,7 @@ No check catches these. Rely on review here, and close a gap with a check rather
   isn't recorded in the ledger.
 - `validate_patch` dependency installs have the network, and patches with neither `.py` nor TS/JS files
   (`go test`/`cargo test`) run unisolated.
-- Agent feedback shown in a brief, `pr-summary` titles and search results aren't wrapped as untrusted data.
+- `pr-summary` titles and search results aren't wrapped as untrusted data.
 - A profile's name or repo in a commit message or PR text.
 - dragonhound-site (another repo): no deploy hooks and no docs committed there. Docs go live only by a
   `docs.lock.json` pin bump on its `dev`.

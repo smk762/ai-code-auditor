@@ -220,7 +220,8 @@ def _attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str],
 
 
 def _touched_since(wt: Worktree, since: float) -> bool:
-    """A dirty file or a HEAD move in *wt* newer than *since*."""
+    """A dirty file or a HEAD move in *wt* newer than *since*. A probe that fails (a locked index, git missing,
+    an I/O error) answers True: a worktree we can't read may hold work, so it is never taken for idle and pruned."""
     try:
         for rel in _dirty(wt.path, untracked=True):
             p = wt.path / rel.split(" -> ")[-1].strip('"')
@@ -229,8 +230,9 @@ def _touched_since(wt: Worktree, since: float) -> bool:
         git_dir = Path(_git(wt.path, "rev-parse", "--absolute-git-dir").strip())
         log = git_dir / "logs" / "HEAD"
         return log.exists() and log.stat().st_mtime >= since
-    except (subprocess.SubprocessError, OSError):
-        return False
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("can't tell whether %s was touched (%s); keeping it", wt.path, exc)
+        return True
 
 
 def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, Any] | None:

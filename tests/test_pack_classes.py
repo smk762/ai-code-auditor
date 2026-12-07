@@ -32,6 +32,14 @@ def test_frozen_prompt_is_written_from_gold_and_read_without_it(tmp_path: Path) 
     assert "Dev ssrf example" in s and llm.frozen_system(tmp_path) == s
 
 
+def test_a_dry_run_does_not_replace_the_frozen_prompt(tmp_path: Path) -> None:
+    measured = llm.frozen_system(tmp_path, [{"id": "d", "title": "Dev ssrf example", "label": "ssrf", "set": "dev"}])
+    other = [{"id": "e", "title": "Another injection example", "label": "injection", "set": "dev"}]
+    priced = llm.frozen_system(tmp_path, other, freeze=False)  # what `eval classes --llm --dry-run` prices
+    assert "Another injection example" in priced
+    assert llm.frozen_system(tmp_path) == measured  # the classifier still reads the measured prompt
+
+
 def test_gate_scores_consensus_from_stored_answers(tmp_path: Path, monkeypatch) -> None:
     gold = [{"id": str(i), "title": f"T{i}", "label": "ssrf", "set": "test"} for i in range(4)]
     ed = tmp_path / "eval"

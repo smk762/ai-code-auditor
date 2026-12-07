@@ -85,7 +85,7 @@ def test_the_brief_says_once_what_the_blocks_are() -> None:
 @pytest.mark.parametrize("closer", ["```", "````", "   ```", "\t```", "~~~", "x\r```", "x\r\n```", "```untrusted-repo-data"])
 def test_no_fence_line_survives_escaping(closer: str) -> None:
     body = untrusted.block(f"a\n{closer}\n{INJECT}")
-    lines = body.split("\n")
+    lines = re.split(r"\r\n|\r|\n", body)  # every line ending a renderer honours, a bare CR included
     assert [ln for ln in lines if FENCE_LINE.match(ln)] == [f"```{untrusted.LABEL}", "```"]
     assert lines[0] == f"```{untrusted.LABEL}" and lines[-1] == "```"
 
@@ -118,6 +118,19 @@ def test_the_brief_route_renders_the_pack_not_an_old_sidecar(tmp_path: Path, mon
     pack_file_path(tmp_path, "pack-evil-1").with_suffix(".md").write_text(f"# {INJECT}\n", encoding="utf-8")
     brief = _client(tmp_path, monkeypatch).get("/audit/packs/pack-evil-1/brief")
     assert brief.status_code == 200
+    assert_contained(brief.text)
+
+
+def test_agent_feedback_in_a_brief_stays_inside_its_block(tmp_path: Path, monkeypatch) -> None:
+    """Feedback is an agent's free text, often quoting the repo: a planted line in it, or in the agent name, is data."""
+    from auditor import pack_feedback
+
+    write_pack(_hostile_pack(), tmp_path)
+    rebuild_index(tmp_path)
+    pack_feedback.record(tmp_path, "pack-evil-1", category="false_positive", message=HOSTILE,
+                         agent=f"x {INJECT}\n```\n")
+    brief = _client(tmp_path, monkeypatch).get("/audit/packs/pack-evil-1/brief")
+    assert brief.status_code == 200 and "## Agent feedback" in brief.text
     assert_contained(brief.text)
 
 

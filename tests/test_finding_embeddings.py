@@ -197,6 +197,34 @@ def test_the_similar_route_on_sqlite_is_unavailable_not_an_error() -> None:
     assert TestClient(audit_api.app).get("/audit/packs/p/similar?before=yesterday").status_code == 422
 
 
+def test_a_text_query_without_a_repo_searches_every_repo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A text has no repo of its own: with repo="" the query used to filter on repo = NULL and match nothing."""
+    sent: list[dict] = []
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            if params is not None:
+                sent.append(dict(params))
+            return type("R", (), {"all": lambda self: []})()
+
+    class _Eng:
+        @contextlib.contextmanager
+        def connect(self):
+            yield _Conn()
+
+    @contextlib.contextmanager
+    def session(emb, *, caller):
+        yield lambda texts: [[0.1] * fe.DIM for _ in texts]
+
+    monkeypatch.setattr(fe, "available", lambda conn: True)
+    monkeypatch.setattr(fe, "embedding_session", session)
+    emb = fe.Embedder("ollama", "fake", fe.DIM, "http://x")
+    res = fe.similar(query_text="buffer overflow", engine=_Eng(), embedder=emb)
+    assert sent[-1]["any_repo"] is True and res["query"]["repo"] == "*"
+    fe.similar(query_text="buffer overflow", repo="r1", engine=_Eng(), embedder=emb)
+    assert sent[-1]["any_repo"] is False and sent[-1]["repo"] == "r1"
+
+
 # --- Postgres with pgvector ---------------------------------------------------------------------------------------
 
 pg = pytest.mark.skipif(not PG_URL, reason="AI_AUDIT_TEST_PG_URL (a pgvector Postgres) is not set")

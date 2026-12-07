@@ -39,6 +39,14 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     "ext::sh -c touch% /tmp/pwned",
     "file:///etc",
     "/home/someone/private-repo",
+    # pack-ai-code-auditor-4f5e43c68c: a host or user git hands to ssh as an option
+    "ssh://-oProxyCommand=touch%20/tmp/pwned/repo",
+    "ssh://-oProxyCommand=x@github.com/o/repo",
+    "git@-oProxyCommand=x:o/repo",
+    "-oProxyCommand=x@github.com:o/repo",
+    # pack-ai-code-auditor-dc64e52dda: the host after a user
+    "ssh://git@-oProxyCommand=touch%20/tmp/pwned/repo",
+    "https://user@-oProxyCommand=x/o/repo",
 ])
 def test_unsafe_clone_urls_are_refused(url: str, tmp_path: Path, git_calls: list[list[str]]) -> None:
     res = cm._sync_mirror_item({"name": "m", "path": str(tmp_path / "m"), "url": url}, preferred="dev")

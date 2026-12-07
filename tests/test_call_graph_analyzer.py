@@ -205,3 +205,24 @@ def test_a_domain_rule_forbids_by_role_and_never_its_owner() -> None:
     hit = detect_boundary_violations(cluster, rule, service_roles=roles)
     assert sorted(v.entities[0] for v in hit) == ["t", "w"]  # by role, and never the owner
     assert detect_boundary_violations(cluster, rule) == []  # no roles to resolve: nothing forbidden
+
+
+def test_retina_detector_urls_map_to_retina_in_the_shipped_rules(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-2a0e26cd10: substring matching gave LENS_OCR_URL to argus-lens and the
+    # curator/darkroom NudeNet URLs to the callers themselves, so their allowed retina calls read as violations
+    import yaml
+
+    shipped = Path(__file__).resolve().parents[1] / "config" / "architecture_rules.yaml"
+    rules = yaml.safe_load(shipped.read_text(encoding="utf-8"))
+    cases = {"argus-lens": "LENS_OCR_URL", "argus-curator": "ARGUS_CURATOR_NUDENET_URL",
+             "argus-darkroom": "ARGUS_DARKROOM_NUDENET_URL", "argus-proof": "PROOF_NUDENET_URL"}
+    files = {}
+    for repo, var in cases.items():
+        d = tmp_path / repo
+        d.mkdir()
+        files[repo] = [_write(d / "c.py", f'import os, httpx\nU = os.getenv("{var}")\nhttpx.post(U)\n')]
+    files["argus-curator"].append(_write(tmp_path / "argus-curator" / "e.py",
+                                         'import os, httpx\nhttpx.post(os.environ["ARGUS_CURATOR_ERAX_URL"])\n'))
+    edges = analyze_call_graph(files, rules["call_graph_rules"], service_roles=rules.get("service_roles"))
+    assert {(e.from_repo, e.to_service) for e in edges} == {(r, "argus-retina") for r in cases}
+    assert all(e.allowed for e in edges)

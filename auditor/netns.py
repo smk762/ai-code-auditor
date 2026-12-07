@@ -342,11 +342,12 @@ def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
     ro = [*SYSTEM_RO, *(str(p) for p in _tool_prefixes(cmd[0]) if allowed(p))]
     modules = root / "node_modules"
     if modules.is_symlink():  # validate_node links the cache's node_modules in: readable, never writable
-        # The tree is untrusted and may commit its own link (to HOME, ~/.ssh, the checkout, /): only a target
-        # shaped like a cache entry (``<name>-<hash>/node_modules``, validate_node) that passes allowed().
+        # The tree is the patch's: a committed node_modules -> ~/.ssh must not open HOME up, so only
+        # a link into validate_node's install cache counts.
+        from auditor.validate_cache import is_cache_modules
+
         target = modules.resolve()
-        if (target.name == "node_modules" and re.search(r"-[0-9a-f]{16}$", target.parent.name)
-                and allowed(target)):
+        if allowed(target) and is_cache_modules(target):
             ro.append(str(target))
     tree = root
     if (scope := _scope.get()) is not None:
@@ -355,7 +356,10 @@ def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
         except (ValueError, IndexError):
             pass
     wire = tripwire.active()
-    rw = [*SYSTEM_RW, str(tree), *((str(wire.home), str(wire.tmp)) if wire else (tempfile.gettempdir(),))]
+    # The same filter as the readable prefixes: a tree or temp dir that is or holds HOME or the checkout is
+    # left out, so the run fails closed (it can't even read its tree) rather than writing there.
+    rw = [*SYSTEM_RW, *(str(p) for p in (tree, *((wire.home, wire.tmp) if wire else (Path(tempfile.gettempdir()),)))
+                        if allowed(p))]
     return list(dict.fromkeys(ro)), list(dict.fromkeys(rw))
 
 def _mode(env: str) -> str:

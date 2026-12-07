@@ -942,7 +942,7 @@ def _run_eval_classes(args) -> None:
     for model in [m.strip() for m in args.llm.split(",") if m.strip()]:
         from auditor import finding_class_llm as llm
 
-        system = llm.frozen_system(_output_dir_default(), review.load_gold(reviewed=False))
+        system = llm.frozen_system(_output_dir_default(), review.load_gold(reviewed=False), freeze=not args.dry_run)
         out = llm.classify_rows(rows, model, _output_dir_default(), system=system,
                                 mode="sync" if args.sync else "batch", dry_run=args.dry_run)
         priced.append(out)
@@ -1909,27 +1909,34 @@ def _run_repair(
         from auditor.agent_pack import load_pack
 
         pk = load_pack(cfg.output_dir, pack_id) or {}
+        if not pk and push:
+            # rag-chat can fetch a pack this host doesn't hold (--audit-api-base), but the autonomy gate below
+            # judges the pack's own class, file and title: on a missing pack it would judge blanks
+            raise SystemExit(f"Pack {pack_id} not found in {cfg.output_dir}: the autonomy gate can't judge "
+                             "a --push without it.")
         pack_repo = str((pk.get("repo") or {}).get("name") or "")
         if repo_name and pack_repo and repo_name != pack_repo:
             # the autonomy gate and the repair run must judge the pack's own repo
             raise SystemExit(f"--repo {repo_name} does not match {pack_id}'s repo ({pack_repo}).")
         repo_name = repo_name or pack_repo
 
-    if push and pack_id:
-        # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR.
+    if push:
+        # Trust-gated autonomy (#61): a pushed repair branch is a step towards a PR, with a pack or without
+        # one (then the repo's scope with no class: pack-ai-code-auditor-cb2e33c6af).
         from auditor.autonomy import decide
 
         cls = ((pk.get("governance") or {}).get("finding_class") or {})
+        path = str((pk.get("location") or {}).get("file_path") or "")
         gate = decide(repo_name,
                       str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
-                      paths=[str((pk.get("location") or {}).get("file_path") or "")],
+                      paths=[path] if path else [],
                       title=str((pk.get("narrative") or {}).get("title") or ""), output_dir=cfg.output_dir)
         if not gate.may_open_pr:
             if not override_autonomy.strip():
                 raise SystemExit(f"{gate.scope} is at `report` ({gate.reason}): not pushing. "
                                  "Pass --override-autonomy REASON to push anyway.")
-            print(f"autonomy override for {pack_id} ({gate.scope}, {gate.reason}): {override_autonomy.strip()}",
-                  file=sys.stderr)
+            print(f"autonomy override for {pack_id or repo_name} ({gate.scope}, {gate.reason}): "
+                  f"{override_autonomy.strip()}", file=sys.stderr)
 
     # Acquire diff text
     if repair_compare_branch:

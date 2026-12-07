@@ -317,10 +317,13 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
     judgements: dict[str, dict[str, Any]] = {}
 
     def judge(tid: str) -> None:
-        if run_spent(db, since, run_id) >= args.max_usd:
-            judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
-            return
-        judgements[tid] = judge_task(client, task_of[tid], by_task[tid], args.seed)
+        try:  # the budget read too: a ledger error must not end the pass and lose the paid judgements
+            if run_spent(db, since, run_id) >= args.max_usd:
+                judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
+                return
+            judgements[tid] = judge_task(client, task_of[tid], by_task[tid], args.seed)
+        except Exception as exc:  # noqa: BLE001 - one task's failure must not discard every other judgement
+            judgements[tid] = {"labels": {}, "judgement": None, "error": f"{type(exc).__name__}: {exc}"}
 
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
         list(ex.map(judge, list(by_task)))

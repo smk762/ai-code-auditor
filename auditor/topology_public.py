@@ -3,7 +3,8 @@
 The internal topology (``auditor/ui_topology.py``) names private repos, ops hosts and policy violations,
 so it is never copied. This builds the public topology from the same scan, with a tighter rule at each step:
 
-* Nodes are only repos GitHub reports public (a failed lookup counts as private) and known external
+* Nodes are only repos GitHub reports public (a 404 counts as private; any other failed lookup, a rate
+  limit, a 5xx or a timeout, stops the export rather than drop a public repo) and known external
   services. A repo's text is its GitHub description, which is already public, or our ecosystem doc's role when it has none (the gate still reads it).
 * A service a private repo provides (ComfyUI) is drawn as that software; ``mithrandir`` is left out.
 * No violations, facets, findings or pack ids.
@@ -42,8 +43,13 @@ CATALOGUE = {"ai-code-auditor": frozenset({"auditor/ui_topology.py", "auditor/to
 Info = Callable[[str], "dict[str, Any] | None"]
 
 
+class LookupFailed(RuntimeError):
+    """GitHub couldn't say whether a repo is public (rate limit, 5xx, timeout, a bad answer)."""
+
+
 def github_info(repo: str, token: str = "") -> dict[str, Any] | None:
-    """{visibility, description} from the GitHub API; None if the lookup fails (treated as private)."""
+    """{visibility, description} from the GitHub API; None for a 404 (no such public repo: treated as private).
+    Any other failure raises :class:`LookupFailed`: a public repo that hit a rate limit is not private."""
     req = urllib.request.Request(f"https://api.github.com/repos/{OWNER}/{repo}",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "ai-code-auditor",
                                           **({"Authorization": f"Bearer {token}"} if token else {})})
@@ -51,8 +57,12 @@ def github_info(repo: str, token: str = "") -> dict[str, Any] | None:
         with urllib.request.urlopen(req, timeout=15) as resp:
             d = json.loads(resp.read().decode("utf-8"))
         return {"visibility": d.get("visibility"), "description": d.get("description") or ""}
-    except (urllib.error.URLError, OSError, ValueError, AttributeError):
-        return None
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise LookupFailed(f"GitHub lookup of {repo} failed: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, OSError, ValueError, AttributeError) as exc:
+        raise LookupFailed(f"GitHub lookup of {repo} failed: {exc}") from exc
 
 
 def _git(path: str, *args: str) -> tuple[int, str]:
@@ -140,7 +150,10 @@ def export(out: str | Path, *, denylist_path: str | Path | None = None, info: In
     token = github_token()
     lookup = info or (lambda r: github_info(r, token))
     repos = load_ecosystem_config().repos
-    found = {r.name: lookup(r.name) for r in repos}
+    try:
+        found = {r.name: lookup(r.name) for r in repos}
+    except LookupFailed as exc:
+        raise RuntimeError(f"not exporting: {exc}; nothing written (try again later)") from exc
     private = private_repo_names({n: (d or {}).get("visibility") for n, d in found.items()}) + sorted(PRIVATE_SERVICES)
     doc = ut.ECOSYSTEM_DOC.read_text(encoding="utf-8") if ut.ECOSYSTEM_DOC.is_file() else ""
     data = build(repos, found, doc, lambda text: gate(text, denylist, private) is None)

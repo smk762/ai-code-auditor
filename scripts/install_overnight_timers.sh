@@ -30,11 +30,11 @@ if [[ -z "$PROFILE" && ( "$AT" != "06:30" || "$ENABLE" == 0 ) ]]; then
 fi
 mkdir -p "$UNIT_DIR"
 
-rewrite_home() {  # units ship with %h/ai-code-auditor; rewrite it if this clone lives elsewhere under $HOME
-  if [[ "$ROOT" == "$HOME"/* ]]; then
-    local rel="%h/${ROOT#"$HOME"/}"
-    for f in "$@"; do sed -i "s|%h/ai-code-auditor|$rel|g" "$UNIT_DIR/$f"; done
-  fi
+rewrite_home() {  # units ship with %h/ai-code-auditor; point them at this clone wherever it lives
+  local dest="$ROOT"
+  [[ "$ROOT" == "$HOME"/* ]] && dest="%h/${ROOT#"$HOME"/}"
+  [[ "$dest" == *[[:space:]\|\&\\]* ]] && { echo "can't write unit paths for a clone at: $ROOT" >&2; exit 2; }
+  for f in "$@"; do sed -i "s|%h/ai-code-auditor|$dest|g" "$UNIT_DIR/$f"; done
 }
 
 if [[ -n "$PROFILE" ]]; then

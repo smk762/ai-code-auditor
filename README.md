@@ -167,7 +167,7 @@ publishes nothing, opens no PRs until its own config allows them, and shares not
 |---|---|---|
 | Ollama (local) | yes | with LiteLLM (`.[conductor]`) |
 | Anthropic | yes, and half-price batches | yes (default) |
-| OpenAI, xAI | yes | yes, also as fallbacks |
+| OpenAI, xAI | yes | yes, as the main model only (never a fallback) |
 | Any OpenAI-compatible endpoint | yes | no |
 
 The wiki builder and the finding classifier use Anthropic only. `AI_AUDIT_LLM_PROVIDER` picks the scan provider; the
@@ -176,13 +176,13 @@ conductor's models and fallbacks are in `config/generator.yaml`.
 | Feature | What is sent, and where |
 |---|---|
 | Scan review | Each uncached code unit's source, its path, and a short description of the repo and its neighbours, to the scan provider |
-| Night conductor, PR review | Findings, code and diffs, to the conductor provider. **With LiteLLM installed, a failed call is retried on the configured fallbacks, so code can reach a second provider.** Empty `fallbacks` to prevent that |
+| Night conductor, PR review | Findings, code and diffs, to the conductor provider. With LiteLLM installed, a failed call is retried on the configured `fallbacks`, which may only be Anthropic or local models: any other entry is skipped with a warning. The shipped list is one local Ollama model. Empty `fallbacks` to keep code on the conductor provider |
 | Wiki builder | Source files and notes about them, to Anthropic |
 | Finding classifier | Finding text, to Anthropic, only once a classifier prompt has been measured and frozen |
 | "Ask" questions | The question and retrieved context (the wiki's pages and notes), to the scan provider |
 | Draft PRs, PR intel, merge polling | Branches, PR text and API queries, to GitHub |
 | Semgrep, if installed | Runs with `--config=auto`, which fetches rules from and reports metrics to semgrep.dev |
-| Patch validation | Runs the patch's code and installs its dependencies, with network access. API keys and service URLs are removed from its environment, but it is not a sandbox |
+| Patch validation | Runs the patch's Python and npm tests and checks with no network route out and with file access confined to system directories, the tools it runs and the tree under test (a network namespace plus Landlock); where the host can't isolate, those tests don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` / `AI_AUDIT_VALIDATE_FS=allow` opts out. Installing the patch's declared dependencies happens before that, on the host with network access: `pip install` (which can run a package's build code) and `npm ci --ignore-scripts` from allow-listed registries. `go test` and `cargo test` run unisolated. API keys and service URLs are removed from every step's environment |
 | RAG ingest, webhooks | Packs, wiki text and status reports, to the URLs you configure. Pack ingest is on unless `AI_AUDIT_PACK_RAG_INGEST=0` |
 
 With Ollama on localhost, scan review sends no code off the machine.
@@ -332,7 +332,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 - Model review misses bugs and reports false ones, and repeated scans don't agree exactly.
 - Patch validation covers Python and TypeScript/JavaScript. Where a project's tests can't run, Python falls back to lint and
   TypeScript is skipped; neither resolves a bug pack.
-- Validation executes the patch. Run it only on code you would run yourself, or isolate the host.
+- Validation executes the patch. Its tests run isolated, but its dependency installs (and Go and Rust tests) run on the
+  host with network access, so run it only on code you would run yourself, or isolate the host.
 - The structure scan is Python only, and the wiki builder reads only Python, JavaScript and TypeScript.
 - Read-only API pages have no authentication. Don't expose the port.
 - The metrics above come from one set of repos, with one person judging. Nobody has reproduced them.

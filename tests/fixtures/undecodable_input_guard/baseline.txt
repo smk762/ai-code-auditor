@@ -2,7 +2,6 @@
 # fix one with auditor.textio, or by catching UnicodeDecodeError/ValueError, then remove its row.
 auditor/agent_tokens.py: data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
 auditor/autonomy.py: raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-auditor/autonomy.py: suite = (yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}).get("irreversible") or {}
 auditor/decisions.py: text = p.read_text(encoding="utf-8")
 auditor/extraction.py: data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 auditor/git_ops.py: data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
@@ -47,8 +46,6 @@ conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True,
 conductor/rotation.py: res = subprocess.run(
 conductor/weekly_hunt.py: data = json.loads((output_dir / "INDEX.json").read_text(encoding="utf-8"))
 conductor/weekly_hunt.py: res = subprocess.run(
-scripts/fixer_eval_run.py: r = subprocess.run(["docker", "run", "-i", *CHECK, "-v", f"{SRC}:/src:ro", "-v", f"{cand}:/cand:ro", "-v",
-scripts/fixer_eval_run.py: r = subprocess.run(cmd, text=True, capture_output=True, timeout=self.args.minutes * 60, check=False)
 scripts/mount_ecosystem_sshfs.py: r = subprocess.run(
 scripts/mount_ecosystem_sshfs.py: r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=err, text=True, timeout=120)
 scripts/mount_ecosystem_sshfs.py: r2 = subprocess.run(

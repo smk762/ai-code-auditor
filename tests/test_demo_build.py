@@ -1,0 +1,45 @@
+"""demo/build.py: a deny-list named by AI_AUDIT_OPSEC_DENYLIST that can't be loaded stops the build; it never
+builds with no deny-list screening."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+TAPE = ROOT / "demo" / "tape" / "tape.json"
+
+
+def _build_module():
+    spec = importlib.util.spec_from_file_location("demo_build", ROOT / "demo" / "build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    return build
+
+
+@pytest.mark.parametrize("deny", ["missing", "empty"])
+def test_a_named_deny_list_that_cant_load_stops_the_build(tmp_path: Path, monkeypatch, deny: str) -> None:
+    path = tmp_path / "deny.txt"
+    if deny == "empty":
+        path.write_text("# nothing yet\n")
+    monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(path))
+    with pytest.raises((FileNotFoundError, ValueError)):
+        _build_module().build(tmp_path / "out", json.loads(TAPE.read_text()))
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_named_deny_list_is_applied(tmp_path: Path, monkeypatch) -> None:
+    tape = json.loads(TAPE.read_text())
+    term = tape["packs"][0]["title"].split()[0]
+    (tmp_path / "deny.txt").write_text(term + "\n")
+    monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(tmp_path / "deny.txt"))
+    from auditor.demo_tape import TapeError
+
+    # the opsec gate's own refusal, naming the term: not any failure whose message happens to quote the title
+    with pytest.raises(TapeError, match=rf"^opsec gate refused the tape \(.*{re.escape(repr(term))}"):
+        _build_module().build(tmp_path / "out", tape)
+    assert not (tmp_path / "out").exists()

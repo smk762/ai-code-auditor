@@ -435,3 +435,9 @@ def test_bounds_never_change_a_gates_status():
 def test_nan_value_is_insufficient_not_fail():
     g = trust_eval.Gate("x", "c", 1, "d", ">=", 0.9, 5).judge(float("nan"), 10)
     assert g.status == "insufficient"
+
+
+@pytest.mark.parametrize("op", ["<", "=>", " <=", "=="])
+def test_an_unknown_gate_operator_is_refused_not_read_as_at_least(op: str) -> None:
+    with pytest.raises(ValueError, match="op must be"):
+        trust_eval.Gate("x", "c", 1, "d", op, 0.05, 5)

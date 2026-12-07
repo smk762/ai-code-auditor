@@ -1355,7 +1355,10 @@ def _against_base(
         duration += rerun.duration_ms
         if r_outcome == "ran" and rerun.passed:
             flaky, new = new, []
-        elif r_outcome == "ran" and (still := _failed_ids(rerun.raw_output)):
+        elif (r_outcome == "ran" and (still := _failed_ids(rerun.raw_output))
+              and _reported_failures(rerun.raw_output) <= len(_failure_lines(rerun.raw_output))):
+            # only a complete list splits them: from a cut-off tail, a test missing from it may still
+            # have failed, so every new failure stands
             flaky, new = sorted(set(new) - still), sorted(set(new) & still)
     if new:
         res.raw_output = (f"new failures from this patch: {', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]

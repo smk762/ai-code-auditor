@@ -242,3 +242,43 @@ def test_a_package_that_re_exports_is_run_too() -> None:
            "app/user.py": "def u():\n    from app.one import x\n    return x\n"}
     [c] = structure.scan_sources(src)["cycles"]
     assert "app/one/__init__.py" in c["members"] and "app/core.py" not in c["members"]
+
+
+def test_scan_tree_never_opens_a_fifo(tmp_path: Path) -> None:
+    """Opening a FIFO with no writer blocks: the scan must skip it, not hang on it."""
+    import os
+    import threading
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/ok.py").write_text("x = 1\n")
+    os.mkfifo(tmp_path / "pkg/pipe.py")
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(structure.scan_tree(tmp_path)), daemon=True)
+    t.start()
+    t.join(10)
+    if t.is_alive():  # unblock the reader so the thread ends, then fail
+        with open(tmp_path / "pkg/pipe.py", "w"):
+            pass
+        t.join(5)
+        pytest.fail("scan_tree blocked opening a FIFO")
+    assert "pkg/pipe.py" in out["unparsed"] and not out["complete"]
+
+
+def test_scan_tree_never_reads_through_a_path_swapped_for_a_symlink_after_its_lstat(tmp_path: Path,
+                                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """The checks run on the open file, not only on an earlier lstat: a swap between the two can't escape the root."""
+    root = tmp_path / "root"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg/ok.py").write_text("x = 1\n")
+    secret = tmp_path / "secret.py"
+    secret.write_text("TOKEN = 'outside the root'\n")
+    (root / "pkg/swapped.py").symlink_to(secret)
+    real_lstat = Path.lstat
+    regular = real_lstat(root / "pkg/ok.py")
+
+    def lstat_before_the_swap(self: Path) -> object:  # what lstat saw while the path was still a regular file
+        return regular if self.name == "swapped.py" else real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat_before_the_swap)
+    out = structure.scan_tree(root)
+    assert "pkg/swapped.py" in out["unparsed"] and not out["complete"]
