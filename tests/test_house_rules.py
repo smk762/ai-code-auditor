@@ -95,3 +95,12 @@ def test_the_house_rules_keep_agents_out_of_merge_policy_conflicts() -> None:
     text = (Path(__file__).resolve().parents[1] / "auditor" / "house_rules.md").read_text(encoding="utf-8")
     section4 = text.split("## 4.", 1)[1].split("## 5.", 1)[0]
     assert "Don't resolve a conflict in" in section4 and "`autonomy.yaml`" in section4 and "needs-human" in section4
+
+
+@pytest.mark.parametrize("doc", ["auditor/house_rules.md", "AGENTS.md"])
+def test_the_decide_command_lets_curl_encode_its_query(doc: str) -> None:
+    # pack-ai-code-auditor-29591d0eb7: a hand-built ?title=<pr title> cut a title at its first "&", so the words
+    # the irreversible check reads never arrived, and an "=" in it could add parameters.
+    text = (Path(__file__).resolve().parent.parent / doc).read_text(encoding="utf-8")
+    assert "/audit/autonomy/decide?" not in text, f"{doc}: build the decide query with curl -G --data-urlencode"
+    assert '--data-urlencode "paths=$(git diff --name-only' in text, f"{doc}: take the paths from the diff"
