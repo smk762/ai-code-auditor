@@ -100,6 +100,14 @@ def test_a_patch_to_a_file_the_linter_reads_still_gets_the_whole_repo_lint(tmp_p
     assert validator.validate_patch_tree(_Repo(), tmp_path, changed) is OLD_FINDINGS
 
 
+
+def test_a_python_patch_still_gets_its_lint(tmp_path, monkeypatch):
+    _write(tmp_path, {**CULL_REPO, "scripts/new.py": "import os\n"})
+    monkeypatch.setattr(validator, "_find_python_runner", lambda path: None)
+    lint = ValidationResult(False, "lint_only", 5, ["scripts/new.py:1:8: F401 `os` imported but unused"], "F401")
+    monkeypatch.setattr(validator, "_lint_files", lambda tree, files, timeout: lint)
+    assert validator.validate_patch_tree(_Repo(), tmp_path, ["scripts/new.py"]) is lint
+
 # ── the endpoint ─────────────────────────────────────────────────────────────
 
 def _git(repo: Path, *args: str) -> None:
