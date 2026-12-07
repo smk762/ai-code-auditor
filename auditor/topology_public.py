@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from auditor import http_open
 from auditor import ui_topology as ut
 from auditor.brand import STAGES, stage_of
 from wiki.public import OWNER, gate, load_denylist, private_repo_names
@@ -54,7 +55,7 @@ def github_info(repo: str, token: str = "") -> dict[str, Any] | None:
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "ai-code-auditor",
                                           **({"Authorization": f"Bearer {token}"} if token else {})})
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with http_open.urlopen(req, timeout=15) as resp:
             d = json.loads(resp.read().decode("utf-8"))
         return {"visibility": d.get("visibility"), "description": d.get("description") or ""}
     except urllib.error.HTTPError as exc:
