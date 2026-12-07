@@ -27,7 +27,8 @@ The parts that handle untrusted input are the most useful places to look:
 These are documented and not treated as new reports. The [README](README.md) has the details.
 
 - Tests a patch brings run with no network route out and with file access confined. Installing the patch's declared
-  dependencies happens before that, on the host with network access, and Go and Rust tests aren't isolated. Run
+  dependencies happens before that with network access, confined to its own environment and caches, so a package's
+  build code can still reach the network. Go and Rust tests don't run unless isolation is switched off. Run
   validation only on code you would run yourself, or run it on an isolated host.
 - Read-only API pages have no authentication. Don't expose the API port to an untrusted network.
 - Model review misses bugs and reports false ones.
@@ -37,4 +38,5 @@ These are documented and not treated as new reports. The [README](README.md) has
 Semgrep and bandit run beside every scan, and the nightly run adds gitleaks and osv-scanner. A nightly scanner finding
 is hidden only by an entry in `security/dispositions.yaml` (or an audit profile's own copy), keyed by the finding's
 fingerprint, with a decision of `rejected` or `risk-accepted`. That file is in version control, so every suppression
-arrives as a reviewed change with its reason in the history. A scanner that fails to run is reported as a failure. It is never read as a clean result.
+arrives as a reviewed change with its reason in the history. A scanner that fails to run is reported as a failure.
+It is never read as a clean result.
