@@ -54,6 +54,9 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - dragonhound-site (another repo): no deploy hooks and no docs committed there. Docs go live only by a
   `docs.lock.json` pin bump on its `dev`.
 - A direct push to `main` is caught after the fact (`scripts/check_branch_rules.py`), not refused.
+- Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
+  and the CLI. The pack loop is checked, but an interactive agent's env and MCP header come from the user's own
+  config, and a new agent launcher must pass `pack_loop.session_settings` (or `agent_tokens.session_token`) itself.
 
 ## Branches
 

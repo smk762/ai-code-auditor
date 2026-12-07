@@ -11,10 +11,15 @@ your local `.env`.
 
 ```bash
 claude mcp add --transport http --scope user ai-audit "$AI_AUDIT_PUBLIC_BASE_URL/mcp" \
-  --header "X-API-Token: $AI_AUDIT_API_TOKEN"
+  --header "X-API-Token: $AI_AUDIT_AGENT_TOKEN"
 ```
 
 Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp` and send the token header.
+
+- **Whose token.** An agent's own work-scoped token (`ai-audit agent-token add --agent <tool>:<model> --scope work`,
+  kept as `AI_AUDIT_AGENT_TOKEN`), never the shared `AI_AUDIT_API_TOKEN`: that one is for people and the CLI (#270).
+  The API then knows which agent made each change and can revoke one agent alone. The pack loop's sessions get
+  their own agent's token in their environment (`auditor/pack_loop.py`), for the curl hand-off.
 
 - **Auth.** Read-only tools need no token, like the GET routes they wrap. Tools that change state forward the
   connection's `X-API-Token` (or `X-Auth-Code`, or `Authorization: Bearer`) to the route's own check, so without it

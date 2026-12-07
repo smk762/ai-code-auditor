@@ -124,6 +124,16 @@ def test_the_work_page_shows_open_work_by_default_and_resets_the_saved_choice() 
 
 # ── the hand-off ─────────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("loop", [False, True])
+def test_the_handoff_sends_the_agents_own_token_never_the_shared_one(tmp_path: Path, loop: bool) -> None:
+    """#270: agents authenticate with their own work-scoped token; the shared token is for people and the CLI."""
+    write_index(tmp_path, [entry("f1")])
+    text = work.handoff(tmp_path, "r", ["f1"], base_url="http://h", loop=loop)["prompt"]
+    assert '-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN"' in text
+    assert "$AI_AUDIT_API_TOKEN" not in text  # named only as the token not to send, never as one to use
+    assert "ai-audit agent-token add --agent <tool>:<model> --scope work" in text  # how the user issues one
+
+
 def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not(tmp_path: Path) -> None:
     write_index(tmp_path, [entry("f1"), entry("u1", status="unverified", severity="CRITICAL"),
                            entry("c1", status="claimed"), entry("o1", repo="other"), entry("wm", kind="world_model"),

@@ -63,7 +63,8 @@ If a pack is wrong or you are blocked, call pack_feedback before moving on, then
 
 """ + trailers.PR_STEP + "\n\n" + untrusted.NOTE + """
 
-Tools that change state need the API token as an X-API-Token header on this MCP server's connection."""
+Tools that change state need your own agent token (AI_AUDIT_AGENT_TOKEN) as an X-API-Token header on this MCP
+server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI."""
 
 # A localhost-only Host allow-list would refuse every LAN client; the API this serves has none either, and the
 # write tools need the token, which a DNS-rebinding page can't supply.
@@ -121,8 +122,9 @@ def _detail(resp: httpx.Response) -> str:
 def _explain(resp: httpx.Response) -> str:
     code, detail = resp.status_code, _detail(resp)
     if code == 401:
-        return ("This tool changes state and needs the API token: configure this MCP server with the header "
-                "'X-API-Token: <value of AI_AUDIT_API_TOKEN>'. If you don't have it, ask the user.")
+        return ("This tool changes state and needs your own agent token: configure this MCP server with the "
+                "header 'X-API-Token: <value of AI_AUDIT_AGENT_TOKEN>'. If you don't have one, ask the user to "
+                f"issue it (ai-audit agent-token add --agent <tool>:<model> --scope work). The API said: {detail}")
     if code == 429:
         wait = resp.headers.get("retry-after", "a few")
         return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."
