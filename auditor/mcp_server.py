@@ -18,6 +18,7 @@ The app is handed in by ``mount`` rather than imported, so this module never imp
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import logging
@@ -140,8 +141,14 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
         headers = {h: v for h in FORWARDED_HEADERS if (v := request.headers.get(h))}
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     transport = httpx.ASGITransport(app=_State.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://audit-api", timeout=timeout_s) as client:
-        resp = await client.request(method, path, params=params, json=body, headers=headers)
+    # ASGITransport calls the app in-process and enforces none of httpx's timeouts, so the deadline is ours
+    async with httpx.AsyncClient(transport=transport, base_url="http://audit-api") as client:
+        try:
+            resp = await asyncio.wait_for(client.request(method, path, params=params, json=body, headers=headers),
+                                          timeout=timeout_s)
+        except TimeoutError as exc:
+            raise ModelFacingError(f"{method} {path} gave no answer within {timeout_s:.0f}s. The server may still "
+                                   "be working on it: check the pack's status before calling again.") from exc
     if 400 <= resp.status_code < 500:
         raise ModelFacingError(_explain(resp))
     if resp.status_code >= 500:

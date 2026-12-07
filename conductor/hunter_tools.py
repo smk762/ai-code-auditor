@@ -168,6 +168,8 @@ class RepoReader:
         hi = min(total, hi, lo + MAX_READ_LINES - 1)
         if total and lo > total:
             raise ToolError(f"{path} has {total} lines; start {lo} is past the end")
+        if total and hi < lo:
+            raise ToolError(f"end {hi} is before start {lo}: name a range with end >= start")
         body = "\n".join(f"{n}: {lines[n - 1]}" for n in range(lo, hi + 1))
         return self._wrap(body, f"lines {lo}-{hi} of {total}")
 

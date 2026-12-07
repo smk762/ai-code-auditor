@@ -2708,7 +2708,7 @@ def main() -> None:
                      note=args.note, repo_paths={r.name: resolve_repo_path(r) for r in cfg.repos},
                      public_base_url=public_base_url())
         if out is None:
-            raise ValueError(f"Candidate id not found: {args.candidate_id}")
+            raise SystemExit(f"Candidate id not found: {args.candidate_id}")
         print(json.dumps(out, indent=2))
     else:
         parser.print_help()
