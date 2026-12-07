@@ -17,6 +17,7 @@ out of the repo (a reasoned ``# noqa: S202 <why>`` waives one), and CI runs ruff
 from __future__ import annotations
 
 import logging
+import os
 import tarfile
 from pathlib import Path, PurePosixPath
 
@@ -25,6 +26,10 @@ logger = logging.getLogger(__name__)
 
 def _member_filter(drop_escaping_links: bool):
     def keep(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+        if (member.issym() or member.islnk()) and member.name.endswith("/"):
+            # A link named "a/" is created at "a", but some CPython releases (3.13.5, Debian trixie's) judge its
+            # target from inside "a/": "a/" -> ".." passed the data filter and linked out of dest (#527).
+            member = member.replace(name=member.name.rstrip("/"), deep=False)
         try:
             return tarfile.data_filter(member, path)
         except tarfile.FilterError:
@@ -36,8 +41,49 @@ def _member_filter(drop_escaping_links: bool):
 
 
 def extract_tar(tar: tarfile.TarFile, dest: str | Path, *, drop_escaping_links: bool = False) -> None:
-    """Unpack every member of *tar* under *dest* through the ``data`` filter (see the module doc)."""
-    tar.extractall(dest, filter=_member_filter(drop_escaping_links))  # noqa: S202 data_filter on every member
+    """Unpack every member of *tar* under *dest* through the ``data`` filter (see the module doc). Every refusal
+    is a ``tarfile.TarError``. tarfile itself raises ``KeyError`` for a link to a member the archive doesn't hold
+    and ``RecursionError`` for a link to itself (a member ``.`` linking to ``.``): both become ``ExtractError``.
+
+    The filter is only as good as the interpreter's tarfile: CPython 3.13.5 (Debian trixie's) let a hard link to
+    an escaping symlink through as a copy of that symlink. So every link left in *dest* is checked afterwards, and
+    one that leads out is removed: left out with ``drop_escaping_links``, else an ``ExtractError``. All three
+    were found by ``tests/test_parser_properties.py`` (#527)."""
+    try:
+        try:
+            tar.extractall(dest, filter=_member_filter(drop_escaping_links))  # noqa: S202 data_filter on every member
+        except KeyError as exc:
+            raise tarfile.ExtractError(f"a link to a member the archive doesn't hold: {exc}") from exc
+        except RecursionError as exc:
+            raise tarfile.ExtractError("a link that leads back to itself") from exc
+    finally:
+        escaped = _remove_escaping_links(Path(dest))
+    if escaped and not drop_escaping_links:
+        raise tarfile.ExtractError(f"links that lead out of the tree: {', '.join(escaped[:5])}")
+
+
+def _remove_escaping_links(dest: Path) -> list[str]:
+    """Remove every symlink under *dest* that resolves outside it; their paths, relative to *dest*. A directory it
+    can't list raises ``ExtractError`` rather than being passed over (the data filter gives directories default
+    modes, so an archive can't make one; a change there would fail closed here)."""
+    if not dest.is_dir():  # extraction failed before making it: nothing to check, and its error stands
+        return []
+    root = Path(os.path.realpath(dest))
+    out = []
+
+    def unreadable(exc: OSError) -> None:
+        raise tarfile.ExtractError(f"can't check {exc.filename} for links out of the tree: {exc.strerror}") from exc
+
+    for dirpath, dirnames, filenames in os.walk(dest, onerror=unreadable):
+        for name in dirnames + filenames:
+            p = Path(dirpath) / name
+            if p.is_symlink():  # a link to a directory is listed here, never descended
+                # realpath, not resolve(): it returns a looping link instead of raising (3.12)
+                if not Path(os.path.realpath(p)).is_relative_to(root):
+                    p.unlink()
+                    out.append(str(p.relative_to(dest)))
+                    logger.info("extract_tar: link %s leads out of the tree; removed", out[-1])
+    return out
 
 
 def normalize_rel(path: str | PurePosixPath) -> str:

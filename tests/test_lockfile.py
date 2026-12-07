@@ -1,0 +1,78 @@
+"""Reproducible installs (#527): CI and the image install from ``uv.lock`` (``scripts/install_locked.sh``), so
+what runs moves only when a PR moves the lock. These keep the lock in step with ``pyproject.toml`` and every
+install path on it, without the network."""
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def _declared() -> set[tuple[str, str, str]]:
+    """(name, extras, specifier) for every dependency pyproject declares, extras included."""
+    out = set()
+    reqs = [*PYPROJECT["project"]["dependencies"],
+            *(r for deps in PYPROJECT["project"].get("optional-dependencies", {}).values() for r in deps)]
+    for raw in reqs:
+        r = Requirement(raw)
+        out.add((canonicalize_name(r.name), ",".join(sorted(r.extras)), str(r.specifier)))
+    return out
+
+
+def _locked_for_project() -> set[tuple[str, str, str]]:
+    meta = next(p for p in LOCK["package"] if p["name"] == PYPROJECT["project"]["name"])["metadata"]
+    return {(canonicalize_name(d["name"]), ",".join(sorted(d.get("extras", []))),
+             str(Requirement(f"x{d.get('specifier', '')}").specifier)) for d in meta["requires-dist"]}
+
+
+def test_the_lock_was_made_from_this_pyproject() -> None:
+    """A dependency added, dropped or re-ranged in pyproject.toml without `uv lock` would install the old set."""
+    declared, locked = _declared(), _locked_for_project()
+    assert declared == locked, (f"run `uv lock`: in pyproject only {sorted(declared - locked)}, "
+                                f"in uv.lock only {sorted(locked - declared)}")
+
+
+def test_every_locked_version_satisfies_pyproject() -> None:
+    versions = {canonicalize_name(p["name"]): Version(p["version"]) for p in LOCK["package"] if "version" in p}
+    bad = []
+    for name, _extras, spec in _declared():
+        if name in versions and not Requirement(f"x{spec}").specifier.contains(versions[name], prereleases=True):
+            bad.append(f"{name} {versions[name]} outside {spec}")
+    assert not bad, bad
+
+
+def test_ruff_is_one_version_everywhere() -> None:
+    """The lint workflow, the dev extra and the image's validate_patch lint read the same rules."""
+    lint = re.findall(r'"ruff==([\d.]+)"', (ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))
+    extras = PYPROJECT["project"]["optional-dependencies"]
+    pins = {str(Requirement(r).specifier) for k in ("dev", "image") for r in extras[k] if r.startswith("ruff")}
+    assert len(set(lint)) == 1 and pins == {f"=={lint[0]}"}, (lint, pins)
+
+
+# Allowed: the locked install itself, the installer's pinned uv, pip's own upgrade, and semgrep in its own venv at
+# the rules extra's pin (test_image_tools keeps them in step; its own dependencies aren't locked, a known gap).
+_UNLOCKED = re.compile(r"pip install\b(?![^\n]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
+
+
+def test_ci_and_the_image_install_only_from_the_lock() -> None:
+    """A bare `pip install -e .[dev]` resolves afresh: whatever was released last night runs."""
+    files = [ROOT / "Dockerfile", *sorted((ROOT / ".github/workflows").glob("*.yml"))]
+    bad = [f"{f.relative_to(ROOT)}:{n}: {line.strip()}" for f in files
+           for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
+           if _UNLOCKED.search(line) and not line.lstrip().startswith("#")]
+    assert not bad, "install through scripts/install_locked.sh:\n" + "\n".join(bad)
+    assert "scripts/install_locked.sh image" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_the_installer_and_the_image_pin_one_uv() -> None:
+    script = re.findall(r"uv==([\d.]+)", (ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
+    image = re.findall(r"uv==([\d.]+)", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    assert script and len(set(script + image)) == 1, (script, image)
