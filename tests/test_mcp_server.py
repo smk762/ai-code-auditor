@@ -143,3 +143,23 @@ def test_validate_patch_does_not_offer_the_reland_review(mcp) -> None:
     # pack-ai-code-auditor-341edcc4c2: the tool forwarded reland_reviewed, a person's note, for any agent to send.
     tools = {t["name"]: t for t in _rpc(mcp, "tools/list")["tools"]}
     assert "reland_reviewed" not in tools["validate_patch"]["inputSchema"].get("properties", {})
+
+
+def test_a_call_past_its_deadline_fails_instead_of_hanging(monkeypatch) -> None:
+    """pack-ai-code-auditor-0e804731da: httpx's ASGITransport enforces none of the client's timeouts, so a
+    slow route held the tool call for as long as it ran, whatever timeout_s said."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    async def slow_app(scope, receive, send):
+        await asyncio.sleep(3)
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"late"})
+
+    monkeypatch.setattr(mcp_server._State, "app", slow_app)
+    ctx = SimpleNamespace(request_context=SimpleNamespace(request=None))
+    began = time.monotonic()
+    with pytest.raises(mcp_server.ModelFacingError, match="no answer within"):
+        asyncio.run(mcp_server._call(ctx, "GET", "/audit/slow", timeout_s=0.2))
+    assert time.monotonic() - began < 2

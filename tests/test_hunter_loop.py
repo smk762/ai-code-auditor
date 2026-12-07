@@ -351,3 +351,15 @@ def test_the_env_overrides_the_loops_model_and_effort(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_AUDIT_TOOL_LOOP_MODEL", "b")
     monkeypatch.setenv("AI_AUDIT_TOOL_LOOP_EFFORT", "high")
     assert hunter_loop.loop_model(cfg) == ("b", "high")
+
+
+def test_read_file_refuses_an_end_before_its_start(tmp_path):
+    """pack-ai-code-auditor-d716d1fb60: start=3, end=1 came back as an empty block labelled 'lines 3-1', which
+    reads as an empty stretch of file rather than a bad request."""
+    repo = make_repo(tmp_path, {"m.py": "a = 1\nb = 2\nc = 3\n"})
+    r = RepoReader(repo)
+    with pytest.raises(ToolError, match="before start"):
+        r.read_file("m.py", 3, 1)
+    with pytest.raises(ToolError, match="before start"):
+        r.read_file("m.py", 2, -5)
+    assert "2: b = 2" in r.read_file("m.py", 2, 2).text
