@@ -10,7 +10,7 @@ How: :func:`arm` makes a throwaway HOME holding decoy credential files (``~/.env
 for the run), ``proc.child_env`` points every child's HOME at it, and every captured output
 (``proc.run`` and ``validate_node``'s runner) goes through :func:`screen`, which records a hit when
 it finds a decoy token or the value of one of this process's own secrets (an env var named like a
-token, key, secret or password), and blanks it. The endpoint then fails the run with ``tool:
+token, key, secret or password, or the password in any env var's URL, such as ``DATABASE_URL``), and blanks it. The endpoint then fails the run with ``tool:
 "tripwire"``, never skipped and never excused by a base-tree comparison, and no pack moves.
 
 The decoys are files no library reads on its own (not ``~/.netrc`` or ``~/.aws/credentials``, which
@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -71,11 +72,28 @@ def host_secrets(environ: dict[str, str] | None = None) -> dict[str, str]:
     out: dict[str, str] = {}
     for name, value in env.items():
         value = value.strip()
-        if (not _SECRET_NAME_RE.search(name) or name.endswith("_ENV") or len(value) < _MIN_SECRET_LEN
-                or any(c.isspace() for c in value) or _IDENTIFIER_RE.fullmatch(value)):
+        if pw := _url_password(value):  # DATABASE_URL, REDIS_URL: the name says nothing, the userinfo is the secret
+            out.setdefault(pw, f"{name} (its password)")
+        if (not _SECRET_NAME_RE.search(name) or name.endswith("_ENV") or not _secret_shaped(value)):
             continue
         out.setdefault(value, name)
     return out
+
+
+def _secret_shaped(value: str) -> bool:
+    return (len(value) >= _MIN_SECRET_LEN and not any(c.isspace() for c in value)
+            and not _IDENTIFIER_RE.fullmatch(value))
+
+
+def _url_password(value: str) -> str:
+    """The password in a URL's userinfo (``scheme://user:password@host``), when it looks like a secret."""
+    if "://" not in value or "@" not in value:
+        return ""
+    try:
+        pw = urlsplit(value).password or ""
+    except ValueError:
+        return ""
+    return pw if _secret_shaped(pw) else ""
 
 
 @dataclass
