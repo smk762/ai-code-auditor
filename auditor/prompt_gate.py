@@ -232,6 +232,12 @@ def read_retention(eval_dir: str | Path) -> list[dict[str, Any]] | None:
     return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 
+def _at(rep: dict[str, Any]) -> str:
+    """*rep*'s ISO time, or "" so a report without one sorts oldest (``str(None)`` sorted after every date)."""
+    at = rep.get("at")
+    return at if isinstance(at, str) else ""
+
+
 def latest(output_dir: str | Path | None = None) -> dict[str, Any] | None:
     """The newest ``prompt_gate.json`` under ``reports/model_eval/``, or None."""
     root = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports") / EVAL_DIR
@@ -241,7 +247,7 @@ def latest(output_dir: str | Path | None = None) -> dict[str, Any] | None:
             rep = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(rep, dict) and (best is None or str(rep.get("at")) > str(best.get("at"))):
+        if isinstance(rep, dict) and (best is None or _at(rep) > _at(best)):
             best = rep
     return best
 

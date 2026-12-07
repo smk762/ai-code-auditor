@@ -112,6 +112,16 @@ def test_the_trust_gate_is_informational_and_insufficient_without_a_run(tmp_path
     assert pg.latest(tmp_path)["at"] == "2026-12-02"
 
 
+def test_a_gate_report_without_a_time_never_outranks_a_dated_one(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-7c4a88c968: str(None) == "None" sorted after every ISO date, so an undated
+    # report hid every dated one.
+    for name, body in (("a", {"status": "fail"}), ("b", {"at": "2026-12-02", "status": "pass"})):
+        d = tmp_path / "model_eval" / name
+        d.mkdir(parents=True)
+        (d / pg.GATE_NAME).write_text(json.dumps(body))
+    assert pg.latest(tmp_path)["at"] == "2026-12-02"
+
+
 # ── model_eval.py --compare, end to end with a fake model ─────────────────────────────────────────
 
 def _load_eval(monkeypatch):

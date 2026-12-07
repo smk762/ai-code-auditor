@@ -32,6 +32,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from auditor.fsutil import _fsync_dir
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_RETRY_MAX = 3
@@ -99,7 +101,12 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(state, indent=2, sort_keys=True) + "\n")
+            # Durable before the rename: after a power loss the name must hold the old state or the new,
+            # never an empty file that drops every pending merge.
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
+        _fsync_dir(path.parent)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)

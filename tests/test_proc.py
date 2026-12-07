@@ -31,3 +31,21 @@ def test_behaves_like_subprocess_run() -> None:
     assert (r.returncode, r.stdout, r.stderr) == (3, "out\n", "err\n")
     with pytest.raises(subprocess.CalledProcessError):
         run(["false"], check=True)
+
+
+def test_a_clean_exit_kills_what_the_child_left_in_its_group() -> None:
+    # pack-ai-code-auditor-2df262ba02: the group was killed only on timeout or error, so a background
+    # child that let go of the pipes outlived every normal run.
+    r = run(["sh", "-c", "sleep 31.4159 >/dev/null 2>&1 & echo $!"], timeout=10, capture_output=True, text=True)
+    grandchild = int(r.stdout.strip())
+
+    def still_ours() -> bool:  # the same sleep, not a process that reused its pid on a busy host
+        try:
+            return _alive(grandchild) and b"31.4159" in Path(f"/proc/{grandchild}/cmdline").read_bytes()
+        except OSError:
+            return False
+
+    deadline = time.monotonic() + 10
+    while still_ours() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not still_ours()
