@@ -104,3 +104,37 @@ def test_files_bandit_could_not_analyse_are_named_in_the_log(monkeypatch: pytest
     with caplog.at_level("WARNING", logger="auditor.static_tools"):
         assert static_tools._run_bandit("r", ["/x"]) == []
     assert "broken.py" in caplog.text and "could not analyse 1 file" in caplog.text
+
+
+def test_files_a_scanner_could_not_analyse_are_reported_but_the_scan_is_complete(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A per-file problem (bandit's errors, semgrep's level "warn") leaves the run complete (no failure) but is
+    reported with its tool, file and message, so a person can triage it."""
+    _tools(monkeypatch, 0, json.dumps({"results": [], "errors": [
+        {"filename": "/x/broken.py", "reason": "syntax error while parsing AST from file"}]}))
+    with static_tools.recording_failures() as failed, static_tools.recording_warnings() as warned:
+        assert static_tools._run_bandit("r", ["/x"]) == []
+    assert failed == []
+    assert warned == [{"tool": "bandit", "file": "/x/broken.py",
+                       "message": "syntax error while parsing AST from file"}]
+
+    hit = {"check_id": "r1", "path": "a.py", "start": {"line": 3}, "extra": {"severity": "ERROR"}}
+    _tools(monkeypatch, 1, json.dumps({"results": [hit], "errors": [
+        {"level": "warn", "type": ["PartialParsing", []], "message": "could not parse", "path": "/x/b.js"},
+        {"level": "warn", "type": "Timeout", "message": "rule timed out", "spans": [{"file": "/x/big.py"}]},
+        {"level": "error", "type": "InvalidRuleSchemaError", "message": "bad rule r2"}]}))
+    with static_tools.recording_failures() as failed, static_tools.recording_warnings() as warned:
+        assert len(static_tools._run_semgrep("r", ["/x"])) == 1
+    assert len(failed) == 1 and "bad rule r2" in failed[0]  # a rule error still makes the run incomplete
+    assert warned == [{"tool": "semgrep", "file": "/x/b.js", "message": "PartialParsing: could not parse"},
+                      {"tool": "semgrep", "file": "/x/big.py", "message": "Timeout: rule timed out"}]
+
+
+def test_a_flood_of_per_file_warnings_is_capped_and_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    errors = [{"filename": f"/x/f{i}.py", "reason": "syntax error"}
+              for i in range(static_tools.MAX_WARNINGS_PER_RUN + 7)]
+    _tools(monkeypatch, 0, json.dumps({"results": [], "errors": errors}))
+    with static_tools.recording_warnings() as warned:
+        static_tools._run_bandit("r", ["/x"])
+    assert len(warned) == static_tools.MAX_WARNINGS_PER_RUN + 1
+    assert warned[-1] == {"tool": "bandit", "file": "", "message": "7 more file(s) not listed"}

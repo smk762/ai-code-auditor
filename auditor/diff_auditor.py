@@ -17,7 +17,7 @@ from auditor.impact_analyzer import analyze_impact
 from auditor.llm_client import LLMClient
 from auditor.repo_paths import excluded
 from auditor.repo_scanner import IGNORE_DIRS
-from auditor.static_tools import recording_failures, run_static_checks_on_files
+from auditor.static_tools import recording_failures, recording_warnings, run_static_checks_on_files
 
 logger = logging.getLogger(__name__)
 
@@ -215,10 +215,11 @@ def run_diff_audit(
         for p in _contained_paths(repo_path, sorted(impact.directly_changed))
         if (repo_path / p).is_file()
     ]
-    with recording_failures() as static_failed:
+    with recording_failures() as static_failed, recording_warnings() as static_warned:
         static = run_static_checks_on_files(repo.name, changed_abs, root=str(repo_path), exclude=exclude)
     if path_root is not None:
         static = [_renamed_finding(f, repo_path, named_root) for f in static]
+        static_warned = [{**w, "file": _moved(w.get("file", ""), repo_path, named_root)} for w in static_warned]
     findings.extend(static)
 
     return DiffAuditResult(
@@ -229,6 +230,7 @@ def run_diff_audit(
         findings=findings,
         unreviewed_files=sorted(getattr(audit_llm, "unreviewed_files", None) or []),
         static_failures=list(static_failed),
+        static_warnings=list(static_warned),
     )
 
 
