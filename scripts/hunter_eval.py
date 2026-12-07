@@ -207,7 +207,8 @@ def main(argv: list[str] | None = None) -> int:
 
     pool = eligible_repos()
     if args.repos:
-        want = [x.strip() for x in args.repos.split(",") if x.strip()]
+        # once each: a repeated name would pay for, and count, the same paired tasks twice
+        want = list(dict.fromkeys(x.strip() for x in args.repos.split(",") if x.strip()))
         by_name = dict(pool)
         missing = [w for w in want if w not in by_name]
         if missing:

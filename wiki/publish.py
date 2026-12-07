@@ -105,7 +105,8 @@ def publish(bundle_dir: str | Path, *, repo: str = DEFAULT_REPO, checkout: str |
             raise RuntimeError(f"checkout {co} tracks {origin or 'no origin'}, not {_remote_url(repo)}: "
                                "refusing to publish to the wrong repo (pass another checkout or remove this one)")
         _git(co, "fetch", "-q", "origin")
-    has_remote_branch = bool(_git(co, "ls-remote", "--heads", "origin", BRANCH, check=False))
+    # the full ref: a bare name matches any ref ending in it (refs/heads/x/main), which checkout then can't find
+    has_remote_branch = bool(_git(co, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}", check=False))
     _git(co, "checkout", "-q", "-B", BRANCH, *([f"origin/{BRANCH}"] if has_remote_branch else []))
     if has_remote_branch:
         _git(co, "reset", "-q", "--hard", f"origin/{BRANCH}")

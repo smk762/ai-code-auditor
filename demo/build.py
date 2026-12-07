@@ -28,6 +28,7 @@ from auditor.demo_tape import OUTCOME_LABELS, OUTCOMES, check_public
 TAPE = HERE / "tape" / "tape.json"
 DH_FILES = ("dh-tokens.css", "dh-strip.css", "dh-badge.css", "dh-theme.js")
 SITE = "Auditor"
+PACK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 REPO_URL = "https://github.com/smk762/ai-code-auditor"
 DOCS_URL = "https://docs.dragonhound.dev/packages/auditor/"
 POST_URL = "https://dragonhound.dev/updates/2026-11-28-auditor-one-night/"
@@ -160,10 +161,11 @@ def timeline(tape: dict) -> str:
     steps = [
         (run["started_at"], f"Nightly scan: {len(packs)} work packs",
          f"{run['repo']} at {run['scanned_sha'][:7]}, one of 31 repos that night. One pack per finding: the code, what to change, how it will be judged"),
-        (min(claims), "An agent claims them", "Each claim is exclusive: a second agent would get a 409"),
-        (max(closes), "Last pack validated", f"{tape['counts']['resolved']} resolved, {tape['counts']['wontfix']} marked wontfix with a note"),
+        (min(claims, default=""), "An agent claims them", "Each claim is exclusive: a second agent would get a 409"),
+        (max(closes, default=""), "Last pack validated", f"{tape['counts']['resolved']} resolved, {tape['counts']['wontfix']} marked wontfix with a note"),
         (run["pr"]["merged_at"], f"PR #{run['pr']['number']} merged", "Reviewed and merged by a person, one commit per fix"),
     ]
+    steps = [s for s in steps if s[0]]  # a tape with no claim (or no close) in its history leaves that step out
     items = "".join(f'<li><time datetime="{e(at)}">{e(when(at))}</time><strong>{e(what)}</strong><span>{e(sub)}</span></li>'
                     for at, what, sub in steps)
     return f'<ol class="timeline">{items}</ol>'
@@ -367,6 +369,9 @@ def build(out: Path, tape: dict) -> None:
         from wiki.public import load_denylist
         denylist = load_denylist(denylist_path)  # raises when missing, unreadable or empty
     check_public(tape, denylist, [])
+    # each pack id becomes a directory under out/packs: one with a separator or a dot-name would write elsewhere
+    if bad := [p["id"] for p in tape["packs"] if not PACK_ID.fullmatch(str(p["id"]))]:
+        raise SystemExit(f"pack ids that can't be a page path: {bad}")
 
     if out.exists():
         shutil.rmtree(out)

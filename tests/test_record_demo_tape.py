@@ -1,0 +1,51 @@
+"""scripts/record_demo_tape.py: a commit id YAML read as a number is refused, and a tape written outside the repo
+is reported, not a traceback after the write."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load(monkeypatch, tmp_path: Path, run_yaml: str):
+    spec = importlib.util.spec_from_file_location("record_demo_tape", ROOT / "scripts" / "record_demo_tape.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    (tmp_path / "run.yaml").write_text(run_yaml)
+    monkeypatch.setattr(mod, "RUN", tmp_path / "run.yaml")
+    monkeypatch.setattr(mod, "github_visibility", lambda repo, token="": "public")
+    monkeypatch.setattr(mod, "github_token", lambda: "")
+    monkeypatch.setattr(mod, "mirror_of", lambda repo: tmp_path / "mirror")
+    monkeypatch.setattr(mod, "load_ecosystem_config", lambda: SimpleNamespace(repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr(mod, "load_denylist", lambda *a, **k: [])
+    return mod
+
+
+def test_an_unquoted_numeric_sha_is_refused_not_resolved(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-25f41bea38: YAML reads 0123456 as octal 42798, and str() of it named another commit
+    mod = _load(monkeypatch, tmp_path, "repo: r\npacks:\n  pack-r-1: 0123456\n")
+    ran = []
+    monkeypatch.setattr(mod, "git", lambda mirror, *args: ran.append(args) or "")
+    monkeypatch.setattr(sys, "argv", ["record_demo_tape.py", "--reports", str(tmp_path)])
+    with pytest.raises(SystemExit, match=r"quote .*pack-r-1: 42798"):
+        mod.main()
+    assert ran == []  # nothing looked up under the mangled id
+
+
+def test_a_tape_written_outside_the_repo_is_reported(tmp_path: Path, monkeypatch, capsys) -> None:
+    # pack-ai-code-auditor-20b4e776f9: --out outside the repo raised ValueError after the tape was written
+    mod = _load(monkeypatch, tmp_path, "repo: r\npacks: {}\n")
+    counts = {k: 0 for k in ("findings", "resolved", "repro", "test_only", "waiver", "wontfix", "commits")}
+    monkeypatch.setattr(mod.demo_tape, "build_tape", lambda *a, **k: {"counts": counts})
+    monkeypatch.setattr(mod.demo_tape, "check_public", lambda *a, **k: None)
+    out = tmp_path / "tape.json"
+    monkeypatch.setattr(sys, "argv", ["record_demo_tape.py", "--reports", str(tmp_path), "--out", str(out)])
+    assert mod.main() == 0
+    assert json.loads(out.read_text()) == {"counts": counts}
+    assert f"wrote {out}: 0 packs" in capsys.readouterr().out

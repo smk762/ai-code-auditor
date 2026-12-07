@@ -43,3 +43,24 @@ def test_a_named_deny_list_is_applied(tmp_path: Path, monkeypatch) -> None:
     with pytest.raises(TapeError, match=rf"^opsec gate refused the tape \(.*{re.escape(repr(term))}"):
         _build_module().build(tmp_path / "out", tape)
     assert not (tmp_path / "out").exists()
+
+
+def test_a_tape_with_no_claim_in_its_history_still_builds(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-21dd4abd63: min() of no claims raised ValueError and the whole build aborted
+    monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
+    tape = json.loads(TAPE.read_text())
+    for p in tape["packs"]:
+        p["history"] = [h for h in p["history"] if h["status"] != "claimed"]
+    _build_module().build(tmp_path / "out", tape)
+    index = (tmp_path / "out" / "index.html").read_text()
+    assert "Last pack validated" in index and "An agent claims them" not in index
+
+
+def test_a_pack_id_that_leaves_the_output_dir_is_refused(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-89fd8d49ca: out / "packs" / id wrote wherever a tape's id pointed
+    monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
+    tape = json.loads(TAPE.read_text())
+    tape["packs"][0]["id"] = "../../escaped"
+    with pytest.raises(SystemExit, match="escaped"):
+        _build_module().build(tmp_path / "site" / "out", tape)
+    assert not (tmp_path / "site" / "escaped").exists() and not (tmp_path / "site" / "out").exists()

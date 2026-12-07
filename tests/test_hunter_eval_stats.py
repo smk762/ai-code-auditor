@@ -87,6 +87,23 @@ def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
             assert name not in src, f"{p.name} reads the hunter eval"
 
 
+def test_a_repo_named_twice_is_one_set_of_tasks(tmp_path, monkeypatch, capsys):
+    # pack-ai-code-auditor-17e232b971: "--repos r1,r1" priced, ran and counted r1's paired tasks twice
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    d = tmp_path / "r1"
+    d.mkdir()
+    monkeypatch.setattr(he, "eligible_repos", lambda: [("r1", d)])
+    monkeypatch.setattr(he, "scanner_hits", lambda repo, out: [])
+
+    def no(*a, **k):
+        raise AssertionError("a dry run calls nothing")
+    monkeypatch.setattr(he, "run", no)
+    assert he.main(["--dry-run", "--repos", "r1, r1", "--ledger", str(tmp_path / "spend.db")]) == 0
+    assert "2 tasks (1 repos x bughunt, security)" in capsys.readouterr().out
+
+
 def test_dry_run_prints_the_price_and_calls_nothing(tmp_path, monkeypatch, capsys):
     sys.path.insert(0, str(SRC / "scripts"))
     import anthropic
