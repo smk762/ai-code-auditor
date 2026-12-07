@@ -146,3 +146,34 @@ def test_a_stored_ts_test_is_shown_whole(tmp_path: Path) -> None:
     [item] = repro_fidelity.queue_items([tm.pack_view(data)], mirrors={}, commits={})
     assert item["source"] == "evidence"
     assert item["tests"] == [{"id": "src/sum.test.ts::adds", "source": "it('adds', () => {})\n"}]  # the file once
+
+
+def test_a_test_path_from_the_patch_never_reads_outside_the_tree(tmp_path: Path) -> None:
+    """The paths come from an untrusted patch (#261): a symlink out of the tree, a `..` path, an absolute path or
+    a file that isn't there is skipped, and its bytes never reach the stored evidence. Added for the surviving
+    mutants of #527's mutmut run."""
+    tree, secret = tmp_path / "tree", tmp_path / "suite.env"
+    (tree / "tests").mkdir(parents=True)
+    secret.write_text("ANTHROPIC_API_KEY=sk-secret\n")
+    (tree / "tests" / "test_link.py").symlink_to(secret)
+    (tree / "tests" / "test_ok.py").write_text("def test_ok():\n    pass\n")
+    changed = ["tests/test_link.py", "../suite.env", str(secret), "tests/test_gone.py", "tests/test_ok.py"]
+    ids = ["tests/test_link.py::test_x", "../suite.env::t", f"{secret}::t", "tests/test_gone.py::t"]
+    got = evidence.repro_test_sources(tree, ids, changed)
+    assert [s["path"] for s in got] == ["tests/test_ok.py"]
+    assert "sk-secret" not in repr(got)
+
+
+def test_test_ids_name_a_file_only_inside_the_tree() -> None:
+    tree = Path(__file__).resolve().parents[1]
+    assert evidence._test_file_of("/etc/passwd::t", [], tree) is None
+    assert evidence._test_file_of("../x/test_a.py::t", ["../x/test_a.py"], tree) is None
+    assert evidence._test_file_of("tests/test_not_there.py::t", [], tree) is None
+    assert evidence._test_file_of("tests/test_repro_test_source.py::t", [], tree) == "tests/test_repro_test_source.py"
+
+
+def test_a_source_exactly_at_the_limit_is_not_truncated(tmp_path: Path) -> None:
+    (tmp_path / "test_a.py").write_bytes(b"#" * evidence.SOURCE_FILE_BYTES)
+    (tmp_path / "test_b.py").write_bytes(b"#" * (evidence.SOURCE_FILE_BYTES + 1))
+    got = {s["path"]: s["truncated"] for s in evidence.repro_test_sources(tmp_path, [], ["test_a.py", "test_b.py"])}
+    assert got == {"test_a.py": False, "test_b.py": True}

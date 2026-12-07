@@ -81,6 +81,64 @@ def test_diff_paths_name_every_file_and_a_nameless_one_is_refused() -> None:
         merge_trust.diff_paths("diff --git garbled\n+x\n")
 
 
+# Shapes a patch or a GitHub diff can take, each with the paths it changes. diff_paths decides which paths decide
+# checks against the irreversible list and the merge policy, and fingerprint ties a PR to a validate_patch run: a
+# path dropped or misread here is a change decide doesn't see. Added for the surviving mutants of #527's mutmut run.
+@pytest.mark.parametrize("diff, paths", [
+    # a bare `diff -u`: no git header, no a/ b/ prefix, a tab-separated timestamp
+    ("--- app/x.py\t2026-12-01 10:00:00\n+++ app/x.py\t2026-12-02 10:00:00\n@@ -1 +1 @@\n-a\n+b\n", ["app/x.py"]),
+    # a new file and a deleted one: /dev/null is no path
+    ("diff --git a/new.py b/new.py\nnew file mode 100644\n--- /dev/null\n+++ b/new.py\n@@ -0,0 +1 @@\n+x\n", ["new.py"]),
+    ("diff --git a/old.py b/old.py\ndeleted file mode 100644\n--- a/old.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
+     ["old.py"]),
+    # git quotes a path with a space or a tab in it
+    ('diff --git "a/sp ace.py" "b/sp ace.py"\n--- "a/sp ace.py"\n+++ "b/sp ace.py"\n@@ -1 +1 @@\n-a\n+b\n',
+     ["sp ace.py"]),
+    ('diff --git "a/x y.py" "b/z w.py"\nsimilarity index 90%\nrename from "x y.py"\nrename to "z w.py"\n', ["x y.py", "z w.py"]),
+    # a copy names both files
+    ("diff --git a/a.py b/b.py\nsimilarity index 100%\ncopy from a.py\ncopy to b.py\n", ["a.py", "b.py"]),
+    # only the header names the file: a mode change, or a rename with nothing else in the section
+    ("diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n", ["run.sh"]),
+    ("diff --git a/auditor/merge_trust.py b/elsewhere.py\nsimilarity index 100%\n", ["auditor/merge_trust.py", "elsewhere.py"]),
+])
+def test_diff_paths_name_the_files_of_every_diff_shape(diff: str, paths: list[str]) -> None:
+    assert merge_trust.diff_paths(diff) == paths
+    assert merge_trust.fingerprint(diff)
+
+
+def test_a_mode_change_on_another_file_is_another_change() -> None:
+    mode = "diff --git a/{0} b/{0}\nold mode 100644\nnew mode 100755\n"
+    assert merge_trust.fingerprint(mode.format("run.sh")) != merge_trust.fingerprint(mode.format("deploy.sh"))
+
+
+def test_the_same_change_as_a_bare_diff_or_a_git_diff_has_one_fingerprint() -> None:
+    """An agent's patch and GitHub's diff of the PR can differ in form, not in the change."""
+    bare = "--- app/x.py\t2026-12-01\n+++ app/x.py\t2026-12-02\n@@ -1,2 +1,2 @@\n ctx\n-a\n+b\n"
+    assert merge_trust.fingerprint(bare) == merge_trust.fingerprint(FIX)
+
+
+def test_an_empty_diff_has_no_fingerprint_and_an_undecodable_one_still_has_one() -> None:
+    assert merge_trust.fingerprint("") == "" and merge_trust.fingerprint("\n\n") == ""
+    raw = FIX.replace("+b", "+caf\udce9")  # a patch read from bytes with surrogateescape
+    assert merge_trust.fingerprint(raw) not in ("", merge_trust.fingerprint(FIX))
+
+
+def test_a_malformed_record_entry_is_skipped_not_fatal(tmp_path: Path) -> None:
+    fp = merge_trust.fingerprint(FIX)
+    (tmp_path / merge_trust.RECORD_NAME).write_text(json.dumps({
+        "repo": "demo", "fingerprint": fp, "agent": CC, "packs": ["junk", {"class": "x"}, {"id": "pack-demo-1"}]}) + "\n")
+    got = merge_trust.derive("demo", 7, tmp_path, fetch=lambda r, n: {"diff": FIX, "title": "t", "head": "abc123"})
+    assert got.packs == ["pack-demo-1"] and got.agent == CC and not got.problem
+    assert got.head == "abc123"  # returned so the agent can merge with --match-head-commit
+
+
+def test_a_corrupt_record_line_hides_no_later_run(tmp_path: Path) -> None:
+    _validated(tmp_path)
+    good = (tmp_path / merge_trust.RECORD_NAME).read_text()
+    (tmp_path / merge_trust.RECORD_NAME).write_text("{not json\n" + good)
+    assert [r["agent"] for r in merge_trust.matching(tmp_path, "demo", merge_trust.fingerprint(FIX))] == [CC]
+
+
 # ── decide ───────────────────────────────────────────────────────────────────
 
 def test_a_validated_pr_by_a_token_agent_at_auto_merge_may_merge(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
