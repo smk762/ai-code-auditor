@@ -116,3 +116,10 @@ def test_the_route_serves_the_snapshot_and_the_page_is_in_the_nav(tmp_path: Path
     assert client.get("/audit/timers.json").json()["units"] == []
     page = client.get("/ui/timers")
     assert page.status_code == 200 and 'href="/ui/timers"' in page.text and "/audit/timers.json" in page.text
+
+
+def test_a_run_whose_end_the_journal_lost_is_not_still_running() -> None:
+    """pack-ai-code-auditor-0e33febfcd: a start with no end before the next start stayed "running"."""
+    journal = "\n".join([_j(timers.MSG_STARTING, 0, "Starting x..."), _j(timers.MSG_STARTING, 500, "Starting x...")])
+    rs = timers.runs("ai-audit-x", lambda _cmd: journal)
+    assert [r["result"] for r in rs] == ["running", "unknown"]  # newest first: only the last one may still run

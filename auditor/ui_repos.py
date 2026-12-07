@@ -169,13 +169,17 @@ def _github_slugs() -> dict[str, str]:
         cfg = yaml.safe_load(config_path("repo_mirrors.yaml").read_text(encoding="utf-8")) or {}
     except (OSError, ValueError, yaml.YAMLError):
         return {}
-    out = {}
-    for m in cfg.get("mirrors") or []:
-        # https://github.com/owner/name(.git) and scp-style git@github.com:owner/name.git
-        parts = re.split(r"github\.com[:/]", str(m.get("url") or ""), maxsplit=1)
-        if len(parts) == 2:
-            out[str(m.get("name"))] = parts[1].strip("/").removesuffix(".git")
+    out: dict[str, str] = {}
+    for m in (cfg.get("mirrors") if isinstance(cfg, dict) else None) or []:
+        if not isinstance(m, dict):
+            continue
+        # https://github.com/owner/name(.git), ssh://git@github.com/owner/name and scp-style git@github.com:owner/name
+        if got := _GITHUB_URL.fullmatch(str(m.get("url") or "").strip()):
+            out[str(m.get("name"))] = got.group(1).removesuffix(".git")
     return out
+
+
+_GITHUB_URL = re.compile(r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)/?")
 
 
 def _test_env_by_repo(out_dir: Path) -> dict[str, dict[str, Any]] | None:

@@ -118,6 +118,8 @@ def runs(unit: str, runner: Runner = _run, *, days: int = RUN_DAYS) -> list[dict
         at = datetime.fromtimestamp(int(d.get("__REALTIME_TIMESTAMP") or 0) / 1e6, UTC).isoformat(timespec="seconds")
         if mid == MSG_STARTING:
             if cur:  # a start with no end before it: the journal lost the end, or systemd restarted
+                if cur["result"] == "running":
+                    cur["result"] = "unknown"  # it ended, but how isn't known
                 done.append(cur)
             cur = {"started_at": at, "ended_at": "", "result": "running", "cpu": ""}
         elif cur is None:

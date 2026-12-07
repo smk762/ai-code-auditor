@@ -148,3 +148,9 @@ def test_resume_is_refused_on_a_vacuous_or_stale_gate_report(tmp_path: Path, cas
     with pytest.raises(suspension.ResumeRefused):
         suspension.resume(s["id"], reason=REASON, gates_report=gates_report, output_dir=tmp_path, now=now)
     assert suspension.active(tmp_path)
+
+
+def test_an_automatic_suspension_without_a_reason_still_records(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-817c1c1f25: auto: skips the length check, so a None reason crashed on .strip()."""
+    row = suspension.suspend(reason=None, by="auto:gate", output_dir=tmp_path)  # type: ignore[arg-type]
+    assert row["reason"] == "" and row["by"] == "auto:gate"

@@ -281,3 +281,21 @@ def test_commit_time_never_passes_an_option_to_git(tmp_path) -> None:
     head = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
                           capture_output=True, text=True, check=True).stdout.strip()
     assert _commit_time(tmp_path, head)
+
+
+def test_github_slugs_need_a_github_host_and_skip_bad_entries(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-bbcc0d8b06 (github.com only as the host) and pack-ai-code-auditor-890023e220 (a
+    non-mapping entry or file is skipped, not an AttributeError)."""
+    from auditor import profile, ui_repos
+
+    cfg = tmp_path / "repo_mirrors.yaml"
+    monkeypatch.setattr(profile, "config_path", lambda name, default=None: cfg)
+    cfg.write_text("mirrors:\n"
+                   "  - {name: a, url: 'https://github.com/o/a.git'}\n"
+                   "  - {name: b, url: 'git@github.com:o/b.git'}\n"
+                   "  - {name: c, url: 'https://gitlab.example/github.com/o/c'}\n"
+                   "  - {name: d, url: 'https://notgithub.com/o/d'}\n"
+                   "  - just-a-string\n")
+    assert ui_repos._github_slugs() == {"a": "o/a", "b": "o/b"}
+    cfg.write_text("- a list, not a mapping\n")
+    assert ui_repos._github_slugs() == {}

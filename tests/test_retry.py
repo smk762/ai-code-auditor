@@ -53,3 +53,11 @@ def test_a_success_resets_the_run_of_failures() -> None:
 def test_breakers_are_shared_per_key() -> None:
     assert breaker_for("ollama:a") is breaker_for("ollama:a")
     assert breaker_for("ollama:a") is not breaker_for("ollama:b")
+
+
+@pytest.mark.parametrize("retries", [0, -1])
+def test_no_retries_still_makes_the_call_once(retries: int) -> None:
+    """pack-ai-code-auditor-483896881c: retries <= 0 never called func and raised a RuntimeError."""
+    calls = []
+    assert with_retries(lambda: calls.append(1) or "ok", retries=retries) == "ok"
+    assert calls == [1]

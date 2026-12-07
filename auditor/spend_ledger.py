@@ -194,10 +194,18 @@ class SpendLedger:
         )
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(spend)")}
         if "profile" not in cols:  # ledgers from before audit profiles: every row was the default's
-            self._conn.execute("ALTER TABLE spend ADD COLUMN profile TEXT NOT NULL DEFAULT ''")
+            self._add_column("profile TEXT NOT NULL DEFAULT ''")
         if "cache_write_1h" not in cols:  # the 1-hour part of cache_write, priced at 2x: a row's cost rebuilds from it
-            self._conn.execute("ALTER TABLE spend ADD COLUMN cache_write_1h INTEGER NOT NULL DEFAULT 0")
+            self._add_column("cache_write_1h INTEGER NOT NULL DEFAULT 0")
         self._conn.commit()
+
+    def _add_column(self, ddl: str) -> None:
+        """Add a column to ``spend``; another process opening the same old ledger may have added it first."""
+        try:
+            self._conn.execute(f"ALTER TABLE spend ADD COLUMN {ddl}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
 
     @staticmethod
     def scope() -> str:
