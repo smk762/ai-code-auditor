@@ -204,3 +204,31 @@ def test_a_venv_that_is_no_cache_entry_still_runs(tmp_path: Path) -> None:
     """No .ready and no lock beside it: not a cache entry (a system interpreter), so nothing is refused."""
     assert validate_cache.touch_venv(tmp_path / "usr" / "bin" / "python") is True
     assert validate_cache.touch_linked(tmp_path) is True  # no node_modules link at all
+
+
+def test_a_reuse_between_the_last_check_and_the_removal_keeps_the_entry(tmp_path: Path, monkeypatch) -> None:
+    """The narrower window: a run's touch() lands after the evictor's re-check under the lock but before
+    the marker goes. The run then tests from the env, so it must not be removed."""
+    now = time.time()
+    e = _entry(tmp_path, "raced", used_days_ago=30, now=now)
+    real_last_used = validate_cache._last_used
+
+    def check_then_reuse(entry: Path) -> float:
+        used = real_last_used(entry)
+        validate_cache.touch(entry)  # a run stamps it right after the evictor read the old time
+        return used
+
+    monkeypatch.setattr(validate_cache, "_last_used", check_then_reuse)
+    assert not validate_cache._remove(tmp_path, e, idle_before=now - 3600)
+    assert (e / ".ready").exists() and (e / "lib" / "blob").exists()
+    assert validate_cache.touch(e)
+
+
+def test_a_touch_after_the_marker_is_taken_refuses_the_env(tmp_path: Path, monkeypatch) -> None:
+    now = time.time()
+    e = _entry(tmp_path, "taken", used_days_ago=30, now=now)
+    seen = []
+    monkeypatch.setattr(validate_cache.shutil, "rmtree", lambda p, ignore_errors=False: seen.append(
+        validate_cache.touch(Path(p))))
+    validate_cache._remove(tmp_path, e, idle_before=now - 3600)
+    assert seen == [False]  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env

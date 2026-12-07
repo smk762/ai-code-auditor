@@ -36,3 +36,20 @@ def test_the_cache_node_modules_link_stays_readable(tmp_path, monkeypatch):
     (tmp_path / "tree/node_modules").symlink_to(cache, target_is_directory=True)
     ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
     assert str(cache.resolve()) in ro and str(cache.resolve()) not in rw
+
+
+@pytest.mark.parametrize("holder", ["home", "."])
+def test_a_tree_that_is_or_holds_home_is_not_made_writable(tmp_path, monkeypatch, holder):
+    home = tmp_path / "home"
+    (home / "proj").mkdir(parents=True)
+    monkeypatch.setattr(netns, "_never_readable", lambda: [home.resolve()])
+    ro, rw = netns.fs_paths(tmp_path / holder, [sys.executable])
+    assert str((tmp_path / holder).resolve()) not in ro + rw
+
+
+def test_a_temp_dir_holding_home_is_not_made_writable(tmp_path, monkeypatch):
+    monkeypatch.setattr(netns, "_never_readable", lambda: [(tmp_path / "home").resolve()])
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    (tmp_path / "tree").mkdir()
+    _ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
+    assert str((tmp_path / "tree").resolve()) in rw and str(tmp_path.resolve()) not in rw

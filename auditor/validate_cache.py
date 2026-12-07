@@ -129,7 +129,18 @@ def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
             # The marker goes first. A removal that stops part way (a daemon thread killed when its CLI
             # exits, a file it can't delete) then leaves an unfinished build, which the next use
             # rebuilds, rather than a ready-marked env missing half its packages, which it would reuse.
-            (entry / ".ready").unlink(missing_ok=True)
+            # It is renamed, not unlinked, and its mtime read once more: a run's touch() lands either
+            # before the rename (seen here, so the entry is kept) or after it (touch() finds no
+            # .ready and the run doesn't use the entry), never in a gap between check and delete.
+            ready, gone = entry / ".ready", entry / ".ready.evicting"
+            try:
+                os.rename(ready, gone)
+            except FileNotFoundError:
+                pass  # no marker: an unfinished build, which nothing uses
+            else:
+                if gone.stat().st_mtime > idle_before:
+                    os.rename(gone, ready)
+                    return False
             shutil.rmtree(entry, ignore_errors=True)
             (cache_dir / f".{entry.name}.txt").unlink(missing_ok=True)
         # The lock file stays: another process may already have it open, waiting to lock it. Unlinked,
