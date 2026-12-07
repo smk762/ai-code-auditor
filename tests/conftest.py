@@ -113,6 +113,16 @@ def _fresh_llm_breakers() -> None:
     retry._BREAKERS.clear()
 
 
+@pytest.fixture
+def outside_models_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every repo opted in to outside models (allow_outside_models), for a test of what an OpenAI/xAI call
+    sends rather than whether it may (that is tests/test_model_scope.py)."""
+    from auditor import model_scope
+
+    monkeypatch.setattr(model_scope, "check", lambda *a, **kw: None)
+    monkeypatch.setattr(model_scope, "opted_in", lambda repo, **kw: True)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """auditor.env_loader pulls the developer's real .env into os.environ; tests must

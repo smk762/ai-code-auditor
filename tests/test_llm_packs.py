@@ -12,6 +12,9 @@ import pytest
 import conductor.llm as cl
 from auditor.spend_ledger import BudgetExceeded, get_ledger
 
+# What an OpenAI/xAI call sends, not whether it may (tests/test_model_scope.py).
+pytestmark = pytest.mark.usefixtures("outside_models_allowed")
+
 
 @pytest.fixture
 def ledger_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

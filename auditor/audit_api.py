@@ -2788,7 +2788,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
         refuted: list[dict[str, Any]] = []
         if passed and equivalence.enabled(request.semantic_check):
-            semantic = equivalence.classify_patch(request.patch)
+            semantic = equivalence.classify_patch(request.patch, repo=request.repo)
             response["semantic"] = semantic
             refuted = semantic.get("refuted") or []
         from auditor.evidence import reland_hold

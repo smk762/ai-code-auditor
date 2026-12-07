@@ -8,6 +8,7 @@ from pathlib import Path
 
 import requests
 
+from auditor import model_scope
 from auditor.config import EmbedderProviderConfig, get_secret_from_env, load_embedder_provider_config
 from auditor.contracts import CodeUnit
 from auditor.retry import with_retries
@@ -85,6 +86,10 @@ class EmbeddingIndex:
         self.api_key = get_secret_from_env(self.provider_config.api_key_env)
 
     def rebuild(self, units: list[CodeUnit]) -> None:
+        if self._uses_remote() and units:
+            # A remote embedder reads each unit's code: refused for a repo that hasn't opted in, unless it is local.
+            model_scope.check({u.repo for u in units}, self.provider_config.provider,
+                              endpoint=self.provider_config.endpoint)
         self.records = []
         vectors: list[list[float]] = []
         for unit in units:

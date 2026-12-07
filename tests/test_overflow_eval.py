@@ -47,7 +47,7 @@ def test_the_returned_unit_is_scrubbed_and_gated_like_the_prompt(tmp_path: Path,
 
     monkeypatch.setattr(oe, "LLMClient", FakeLLM)
     scope = PublicScope(visibility=lambda r: "public" if r == "svc" else "private", denylist=["secret-host"],
-                        repos=["svc", "hidden-repo"])
+                        repos=["svc", "hidden-repo"], opted_in=lambda r: True)
     picked, skipped, pool = oe.public_prompts(1, seed=1, risky_share=0.0, scope=scope)
     assert pool == 1 and list(picked) == ["u1"], skipped
     written = json.dumps(picked)
@@ -79,7 +79,7 @@ def test_a_unit_whose_own_text_fails_the_gate_is_skipped(tmp_path: Path, monkeyp
             return f"review {u.file_path}\n{u.raw_text}"
 
     monkeypatch.setattr(oe, "LLMClient", FakeLLM)
-    scope = PublicScope(visibility=lambda r: "public", denylist=["secret-host"], repos=["svc"])
+    scope = PublicScope(visibility=lambda r: "public", denylist=["secret-host"], repos=["svc"], opted_in=lambda r: True)
     picked, skipped, _ = oe.public_prompts(1, seed=1, risky_share=0.0, scope=scope)
     assert picked == {} and sum(n for why, n in skipped.items() if why.startswith("opsec gate")) >= 1
 

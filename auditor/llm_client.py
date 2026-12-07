@@ -3,6 +3,9 @@
 The prompt is ``AUDIT_INSTRUCTIONS_V2`` unless ``AI_AUDIT_LLM_PROMPT`` names another; ``repo_review`` in
 ``config/prompts.yaml`` is not what the scan sends. A candidate prompt replaces the default only through the
 prompt gate (``auditor/prompt_gate.py``), and the switch is a human commit.
+
+A provider other than Anthropic or a local model is refused for a repo that hasn't opted in with
+``allow_outside_models`` (``auditor/model_scope.py``, checked in ``generate``).
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ from typing import Any
 
 import requests
 
-from auditor import dropped_findings
+from auditor import dropped_findings, model_scope
 from auditor.chunker import source_line
 from auditor.config import (
     ModelProviderConfig,
@@ -262,12 +265,15 @@ class LLMClient:
                 event["detail"] = detail[:500]
             self.lease_events.append(event)
 
-    def generate(self, prompt: str | list[dict[str, Any]]) -> str:
+    def generate(self, prompt: str | list[dict[str, Any]], *, repo: str | None = None) -> str:
         """Return the model's text, or "" on failure (logged — callers fall back to heuristics).
 
         *prompt* may be Anthropic text blocks (build_prompt_blocks); other providers get the
         blocks joined into one string. Local Ollama calls run under a GPU lease (gpu_lease).
+        *repo* is whose code the prompt carries. An outside provider raises OutsideModelRefused unless
+        it opted in, and with no repo, unless every repo did (``auditor/model_scope.py``).
         """
+        model_scope.check(repo, self.provider, endpoint=self.endpoint)
         if not self._local_ollama:
             return self._generate(prompt)
         if self._lease_scope is not None:
@@ -489,7 +495,7 @@ class LLMClient:
             self.unreviewed_files.add(unit.file_path)
             return []
         self._note = unit.repo
-        response = self.generate(self.build_prompt_blocks(unit, repo_path))
+        response = self.generate(self.build_prompt_blocks(unit, repo_path), repo=unit.repo)
         parsed_ok = bool(response) and _parse_findings_json(response, unit) is not None
         if self.cache and parsed_ok:
             self.cache.put(key, self.model, response)

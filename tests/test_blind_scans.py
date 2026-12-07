@@ -64,9 +64,9 @@ def test_client_records_files_it_could_not_review(tmp_path: Path, monkeypatch: p
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE_PATH", str(tmp_path / "c.db"))
     cfg = ModelProviderConfig(provider="anthropic", model="claude-haiku-5-5", endpoint="")
     live = LLMClient(provider_config=cfg)
-    monkeypatch.setattr(live, "generate", lambda p: '[]')
+    monkeypatch.setattr(live, "generate", lambda p, **kw: '[]')
     live.analyze_code(_unit("/m/r/reviewed.py"))
-    monkeypatch.setattr(live, "generate", lambda p: "")  # over budget / backend down
+    monkeypatch.setattr(live, "generate", lambda p, **kw: "")  # over budget / backend down
     live.analyze_code(_unit("/m/r/no_answer.py"))
     assert live.unreviewed_files == {"/m/r/no_answer.py"}
 

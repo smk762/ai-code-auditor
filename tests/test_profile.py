@@ -188,7 +188,7 @@ def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypat
         raise AssertionError("profile nightly run must not call finding_class_llm.classify_rows")
 
     monkeypatch.setattr(llm_mod.LLMClient, "health_check", lambda self: (True, "ok"))
-    monkeypatch.setattr(llm_mod.LLMClient, "generate", lambda self, prompt: prompts.append(str(prompt)) or "[]")
+    monkeypatch.setattr(llm_mod.LLMClient, "generate", lambda self, prompt, **kw: prompts.append(str(prompt)) or "[]")
     # Same seam as the pipeline smoke test: a frozen class prompt would otherwise
     # poll the Anthropic batch API from pack_classes.run_quietly.
     monkeypatch.setattr(pack_classes, "run_quietly", classify)

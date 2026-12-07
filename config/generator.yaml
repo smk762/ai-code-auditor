@@ -40,7 +40,11 @@ keys_env:
   openai: OPENAI_API_KEY
   xai: XAI_API_KEY
 
-# Legacy single-provider map (used by older llm_client path).
+# The scan provider map (auditor/config.load_model_provider_config, AI_AUDIT_LLM_PROVIDER picks one).
+# openai, xai, and openai-compatible on a non-local endpoint (as below: api.openai.com) are outside models:
+# LLMClient.generate refuses them for any repo without allow_outside_models: true in config/ecosystem.yaml,
+# and a suite-level call unless every repo has it (auditor/model_scope.py). The same holds for conductor and
+# workers models above.
 providers:
   anthropic:
     model: claude-opus-4-5

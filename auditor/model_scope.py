@@ -1,0 +1,109 @@
+"""Which repos' code or findings a non-Anthropic model may see.
+
+Anthropic and local models always may: an Anthropic call is the deployment's trusted provider, and a local
+model (Ollama, the local-hash embedder, or an OpenAI-compatible server on a loopback or private-network
+address) doesn't leave the operator's network. Any other model (OpenAI, xAI, Gemini, or a name this module
+doesn't recognise) is an outside model. It is refused unless every repo the call involves sets
+``allow_outside_models: true`` in ``config/ecosystem.yaml`` (or the active profile's copy).
+
+- A repo that isn't an enabled entry in that file counts as not opted in, and so does an empty repo name.
+- A call that names no repo (a suite-level call, such as a conductor completion or an equivalence check
+  with no repo given) counts as involving every enabled repo. It is allowed only when all of them opted in.
+  A suite call can carry any repo's text, so this is the smallest rule that never lets a non-opted repo's
+  code through.
+
+``check`` raises ``OutsideModelRefused``, and every place that sends a repo's code or findings to a model
+calls it: the scan client (``LLMClient.generate``), the conductor (``conductor.llm.completion``), the
+outside-model judge (``outside_models.PublicScope.refusal``, on top of its public-repo and opsec checks) and
+the remote code embedder (``semantic.embedding_index.EmbeddingIndex.rebuild``).
+"""
+from __future__ import annotations
+
+import ipaddress
+import logging
+from collections.abc import Iterable
+from pathlib import Path
+from urllib.parse import urlparse
+
+from auditor.providers import LOCAL, provider_of
+
+logger = logging.getLogger(__name__)
+
+ANTHROPIC = "anthropic"
+OUTSIDE = "outside"
+OPT_IN_KEY = "allow_outside_models"
+
+
+class OutsideModelRefused(PermissionError):
+    """A non-Anthropic, non-local model was asked to see a repo that hasn't opted in."""
+
+
+def _local_endpoint(endpoint: str) -> bool:
+    """Whether *endpoint* is on this host or a private network: loopback, RFC 1918, link-local."""
+    host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # a hostname could resolve anywhere: fail closed
+    return ip.is_loopback or ip.is_private or ip.is_link_local
+
+
+def provider_class(provider_or_model: str, endpoint: str = "") -> str:
+    """``anthropic``, ``local`` or ``outside`` for a scan provider name (``anthropic``, ``ollama``,
+    ``openai-compatible``, ``xai``…) or a model id (``anthropic/claude-…``, ``ollama/…``, ``xai/grok-…``).
+    An unrecognised name is ``outside``."""
+    name = (provider_or_model or "").strip().lower()
+    if name == ANTHROPIC or provider_of(name) == ANTHROPIC:
+        return ANTHROPIC
+    if name in (LOCAL, "local-hash") or name.startswith("ollama") or provider_of(name) == LOCAL:
+        return LOCAL
+    if name == "openai-compatible" and endpoint and _local_endpoint(endpoint):
+        return LOCAL
+    return OUTSIDE
+
+
+def _enabled_repos(config: str | Path | None) -> dict[str, bool]:
+    """``{repo: allow_outside_models}`` for every enabled repo; empty when the config can't be read."""
+    from auditor.config import load_ecosystem_config
+
+    try:
+        return {r.name: r.allow_outside_models for r in load_ecosystem_config(config).repos}
+    except (OSError, ValueError, KeyError) as exc:  # no config: nobody has opted in
+        logger.warning("repo config unreadable, so no repo counts as opted in to outside models: %s", exc)
+        return {}
+
+
+def opted_in(repo: str, *, config: str | Path | None = None) -> bool:
+    """Whether *repo* set ``allow_outside_models: true``. An unknown or empty name hasn't."""
+    return bool(repo) and _enabled_repos(config).get(repo, False)
+
+
+def refusal(repos: Iterable[str] | str | None, provider_or_model: str, *, endpoint: str = "",
+            config: str | Path | None = None) -> str | None:
+    """Why *provider_or_model* may not see *repos*, or None. ``repos`` None (or empty) is a suite call."""
+    if provider_class(provider_or_model, endpoint) != OUTSIDE:
+        return None
+    flags = _enabled_repos(config)
+    names = [repos] if isinstance(repos, str) else list(repos or ())
+    suite = not names
+    if suite:
+        names = list(flags)
+        if not names:
+            return f"{provider_or_model} is an outside model and no repo config could be read"
+    blocked = sorted({n or "(unnamed repo)" for n in names if not flags.get(n, False)})
+    if not blocked:
+        return None
+    shown = ", ".join(blocked[:5]) + (f" and {len(blocked) - 5} more" if len(blocked) > 5 else "")
+    scope = "a suite call with no single repo involves every repo, and " if suite else ""
+    return (f"{provider_or_model} is not an Anthropic or local model; {scope}{shown} "
+            f"{'has' if len(blocked) == 1 else 'have'} not opted in ({OPT_IN_KEY}: true in config/ecosystem.yaml)")
+
+
+def check(repos: Iterable[str] | str | None, provider_or_model: str, *, endpoint: str = "",
+          config: str | Path | None = None) -> None:
+    """Raise ``OutsideModelRefused`` when ``refusal`` gives a reason."""
+    why = refusal(repos, provider_or_model, endpoint=endpoint, config=config)
+    if why:
+        raise OutsideModelRefused(why)

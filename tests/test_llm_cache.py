@@ -43,7 +43,7 @@ def test_cache_roundtrip_and_ttl(tmp_path: Path) -> None:
 def test_unchanged_unit_is_not_re_reviewed(cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     c = _client()
     calls: list[str] = []
-    monkeypatch.setattr(c, "generate", lambda p: calls.append(p) or '[{"title": "t"}]')
+    monkeypatch.setattr(c, "generate", lambda p, **kw: calls.append(p) or '[{"title": "t"}]')
     first = c.analyze_code(_unit())
     second = c.analyze_code(_unit())
     assert len(calls) == 1 and c.cache_hits == 1
@@ -56,7 +56,7 @@ def test_unchanged_unit_is_not_re_reviewed(cache_env: Path, monkeypatch: pytest.
 def test_unparseable_response_is_not_cached(cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     c = _client()
     calls: list[str] = []
-    monkeypatch.setattr(c, "generate", lambda p: calls.append(p) or "sorry, no json")
+    monkeypatch.setattr(c, "generate", lambda p, **kw: calls.append(p) or "sorry, no json")
     c.analyze_code(_unit())
     c.analyze_code(_unit())
     assert len(calls) == 2
@@ -119,7 +119,7 @@ def test_batch_prefetch_fills_cache_then_skips(cache_env: Path, monkeypatch: pyt
     stats2 = br.prefetch_reviews(repos, poll_s=0)
     assert stats2.submitted == 0 and stats2.already_cached == 2
     c = _client()
-    monkeypatch.setattr(c, "generate", lambda p: pytest.fail("should be a cache hit"))
+    monkeypatch.setattr(c, "generate", lambda p, **kw: pytest.fail("should be a cache hit"))
     assert [f.title for f in c.analyze_code(units[0])] == ["batched"]
 
 
@@ -215,7 +215,7 @@ def test_reviews_under_the_old_key_are_reused_without_a_rescan(
     written = time.time() - 10 * 86400
     c.cache.put(old, c.model, '[{"title": "old"}]')
     c.cache._conn.execute("UPDATE reviews SET created_at = ?", (written,))
-    monkeypatch.setattr(c, "generate", lambda p: pytest.fail("should reuse the legacy review"))
+    monkeypatch.setattr(c, "generate", lambda p, **kw: pytest.fail("should reuse the legacy review"))
     assert [f.title for f in c.analyze_code(u)] == ["old"]
     # Copied under the new key so it still expires when the legacy entry would have (each
     # key's TTL is jittered differently, so created_at is shifted by the difference).

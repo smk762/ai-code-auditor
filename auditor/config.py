@@ -29,6 +29,10 @@ class RepoConfig:
     # Globs, relative to the repo root, of files that are not product code: test samples a scanner must not
     # report (argus-ci's suite-rules fixtures). No scan pass, model or static, reads or reports them.
     exclude: tuple[str, ...] = ()
+    # Whether a non-Anthropic, non-local model (OpenAI, xAI, Gemini) may see this repo's code or findings.
+    # Off unless the repo's owner sets it. auditor/model_scope.py refuses an outside model for every repo
+    # that hasn't, and for a suite-level call unless every enabled repo has.
+    allow_outside_models: bool = False
 
 
 @dataclass(slots=True)
@@ -130,6 +134,8 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
             local_cache_path=_opt(item, "local_cache_path", ""),
             subpath=str(item.get("subpath", "") or ""),
             exclude=_str_list(item.get("exclude"), f"repos[{item.get('name')}].exclude"),
+            allow_outside_models=_yaml_bool(item.get("allow_outside_models"),
+                                            f"repos[{item.get('name')}].allow_outside_models", False),
         )
         for item in raw.get("repos") or []  # a bare `repos:` is None
     ]

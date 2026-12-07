@@ -6,7 +6,8 @@ measured, but it decides nothing.
 
 What it may see is decided here and nowhere else:
 
-- only findings in repos GitHub reports ``public`` (a failed lookup counts as private), and
+- only findings in repos GitHub reports ``public`` (a failed lookup counts as private) whose entry in
+  ``config/ecosystem.yaml`` sets ``allow_outside_models: true`` (``auditor/model_scope.py``), and
 - only text the public-wiki opsec gate passes (``wiki.public.gate``: no private repo names,
   deny-listed terms, private IPs, home paths or emails). The gate fails closed: no deny-list, no
   calls. An item that fails is skipped whole, never redacted.
@@ -34,6 +35,7 @@ from typing import Any
 
 import requests
 
+from auditor import model_scope
 from auditor.fsutil import atomic_write_text
 from auditor.providers import BY_ID, api_key, free_tier, provider_of
 from auditor.retry import with_retries
@@ -70,9 +72,13 @@ class PublicScope:
     """Whether a piece of text from a repo may be sent to an outside model."""
 
     def __init__(self, *, visibility: Callable[[str], str | None] | None = None,
-                 denylist: list[str] | None = None, repos: list[str] | None = None):
+                 denylist: list[str] | None = None, repos: list[str] | None = None,
+                 opted_in: Callable[[str], bool] | None = None):
         from wiki import public
 
+        # allow_outside_models in config/ecosystem.yaml (auditor/model_scope.py): off for every repo by default.
+        self._opted_in = opted_in or model_scope.opted_in
+        self._opt: dict[str, bool] = {}
         if visibility is None:
             from auditor.merge_poll import github_token
 
@@ -101,6 +107,10 @@ class PublicScope:
 
         if not repo or self.visibility(repo) != PUBLIC:
             return "repo not public"
+        if repo not in self._opt:
+            self._opt[repo] = bool(self._opted_in(repo))
+        if not self._opt[repo]:
+            return "repo not opted in"
         hit = gate(text, self.denylist, self.private_names)
         return f"opsec gate: {hit[0]}" if hit else None
 

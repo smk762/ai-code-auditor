@@ -30,7 +30,7 @@ def _stub_llm_client(monkeypatch) -> dict[str, int]:
         raise AssertionError("pipeline smoke must not call finding_class_llm.classify_rows")
 
     monkeypatch.setattr(llm_mod.LLMClient, "health_check", lambda self: (True, "ok"))
-    monkeypatch.setattr(llm_mod.LLMClient, "generate", lambda self, prompt: "[]")
+    monkeypatch.setattr(llm_mod.LLMClient, "generate", lambda self, prompt, **kw: "[]")
     # The nightly seam. classify_rows stays fail-closed so a missed stub errors
     # instead of submitting a batch and sleeping in the poll loop.
     monkeypatch.setattr(pack_classes, "run_quietly", classify)
