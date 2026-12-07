@@ -296,9 +296,9 @@ async function load() {
   const repo = state.repo;
   let got;
   try {
-    got = await (await fetch(`/audit/work.json?repo=${encodeURIComponent(repo)}`)).json();
+    got = await UI.getJSON(`/audit/work.json?repo=${encodeURIComponent(repo)}`);  // throws on a non-OK answer
   } catch (e) {
-    if (repo === state.repo) $("sub").textContent = `Couldn't load: ${e}`;
+    if (repo === state.repo) { $("sub").textContent = `Couldn't load: ${e.message || e}`; $("body").hidden = true; }
     return;
   }
   // the repo changed while this was in flight: a later load() owns the page, so this answer is dropped

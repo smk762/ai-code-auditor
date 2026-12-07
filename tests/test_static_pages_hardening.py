@@ -49,3 +49,39 @@ def test_class_relabel_saves_one_label_at_a_time() -> None:
     body = html.split("async function pick(id) {", 1)[1].split("\n}\n", 1)[0]
     assert body.lstrip().startswith("if (saving) return;")
     assert "saving = true;" in body and "finally {\n    saving = false;" in body
+
+
+def _page(name: str) -> str:
+    return (ui.STATIC_DIR / name).read_text(encoding="utf-8")
+
+
+def test_pack_page_links_a_draft_pr_only_when_it_is_https() -> None:
+    """pack-ai-code-auditor-ed2f976282: draft_pr_url (stored, or from the status answer) went into href
+    escaped but unchecked, so a javascript: URL was a working link."""
+    html = _page("pack.html")
+    assert "esc(pack.draft_pr_url)" not in html
+    assert "esc(safeUrl(pack.draft_pr_url))" in html
+    assert html.index("const safeUrl") < html.index("function render()")
+
+
+def test_trust_page_links_a_pr_only_when_it_is_https() -> None:
+    """pack-ai-code-auditor-b568bd8d9b: the cached PR list's url went into href escaped but unchecked."""
+    html = _page("trust.html")
+    assert "esc(p.url)" not in html
+    assert "esc(safeUrl(p.url))" in html
+    assert html.index("const safeUrl") < html.index("function render")
+
+
+def test_trust_report_renders_when_its_history_fails() -> None:
+    """pack-ai-code-auditor-852a031e67: the report and its history shared one Promise.all, so a failed history
+    request threw away a report that had loaded."""
+    body = _page("trust.html").split("async function load() {", 1)[1].split("\n}\n", 1)[0]
+    history = body.split('UI.getJSON("/audit/trust.json?history=1")', 1)[1]
+    assert history.lstrip().startswith(".catch(")
+
+
+def test_work_page_treats_an_error_answer_as_an_error() -> None:
+    """pack-ai-code-auditor-705fe7a879: load() parsed an error body as data, hid the page with no message and
+    kept the previous repo's data."""
+    body = _work().split("async function load() {", 1)[1].split("\n}\n", 1)[0]
+    assert ".json()" not in body and "got = await UI.getJSON(" in body

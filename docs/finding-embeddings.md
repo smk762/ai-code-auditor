@@ -33,7 +33,8 @@ pack YAML ──finding_text()──▶ "title\nfinding_type · class\nsummary w
 
 The query (`auditor/finding_embeddings.py::similar`) is a single statement. For a pack, `:embedder` is read first
 from the same row the query vector comes from (the pack's latest), so the two can't be from different embedders; a
-`local-hash` anchor returns no matches.
+`local-hash` anchor returns no matches. Shown for one repo: the code's repo line is `(:any_repo OR f.repo = :repo)`,
+and `--repo '*'` sets `:any_repo` rather than binding `*` as a repo name.
 
 ```sql
 WITH q AS (SELECT embedding AS v FROM finding_embeddings
@@ -316,8 +317,10 @@ change: record it with `ai-audit harness-change add`, judged on `classes.precisi
   - Cross-file dedupe would close real defects. Among active packs, close cross-file pairs are the same bug
     class at different sites, not duplicates. Up to distance 0.10, every such pair where both sides are classed
     shares a `finding_class` (33/33). Class packs already handle these. That count used vectors whose text
-    names the class, so it overstated the agreement. With class-free vectors the neighbour vote is 39/39 at
-    0.10, so the conclusion holds.
+    names the class, so it overstated the agreement, and it hasn't been re-counted on class-free vectors. The
+    nearest related figure is the class review's leave-one-out neighbour vote on class-free vectors, 39/39 at
+    0.10: a different population (classed active packs, not cross-file pairs), so it supports the conclusion
+    without re-measuring it.
   - Suggesting classes from neighbours was built as the class review (#360, above).
 - **#338: not now.** The code-unit index runs on `local-hash`, so moving it to pgvector has no payoff unless
   semantic code search is turned on with a real embedder.
