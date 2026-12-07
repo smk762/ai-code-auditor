@@ -5,22 +5,15 @@ callers ask `check(lane)`; once a lane's cap or the overall cap for the current 
 reached it raises BudgetExceeded, and the caller degrades (audit → heuristics/skip, batch → submit
 only what fits, conductor → task fails with the reason).
 
-Budget month starts on AI_AUDIT_BUDGET_RESET_DAY (default 1) — set it to the day your API
-credit renews. Caps (USD, per budget month):
-  AI_AUDIT_BUDGET_TOTAL_USD        overall, default 190
-  AI_AUDIT_BUDGET_<LANE>_USD       per lane: AUDIT (merge/sync audits, default 15),
-                                   AUDIT_BATCH (nightly Opus batch, default 100),
-                                   CONDUCTOR (default 80), WIKI (generated wiki, default 30),
-                                   CLASSES (default 5), PROSE_RULES (ai-audit prose-rules --llm, default 2),
-                                   FIXER_EVAL (scripts/fixer_eval_run.py, #167, default 50),
-                                   HUNTER_LOOP (the conductor's tool-loop hunters and scripts/hunter_eval.py's
-                                   arms while the loop is evaluated, #210, default 15),
-                                   RECURRENCE (the #336 pairwise recurrence judge, default 2);
-                                   unset/empty = no lane cap
+Caps live in config/limits.yaml under ``spend`` (auditor/limits.py reads it; no environment variable sets
+one). The budget month starts on ``spend.reset_day``, the day your API credit renews. Caps (USD, per budget
+month): ``spend.total_usd`` overall, ``spend.lanes.<lane>_usd`` per lane (audit, audit_batch, conductor, wiki,
+classes, prose_rules, fixer_eval, hunter_loop, hunter_weekly, recurrence, pack_loop; the file says what each
+lane is), ``spend.providers.<provider>_usd`` per outside provider. ``null`` = no cap; ``0`` refuses every call.
 Providers: the total cap counts Anthropic spend only (it mirrors the Console workspace limit), so a
-spent Claude budget doesn't stop an outside model. Each outside provider (auditor/providers.py:
-gemini, xai, openai) has its own monthly cap, AI_AUDIT_BUDGET_<PROVIDER>_USD (default 10; empty =
-none), and a call names its model to be checked against it. Lane caps count every provider.
+spent Claude budget doesn't stop an outside model; Anthropic has no provider entry of its own. Each outside
+provider (auditor/providers.py: gemini, xai, openai) has its own monthly cap, and a call names its model to be
+checked against it. Lane caps count every provider.
 Profiles: one ledger for every audit profile (auditor/profile.py), since it is one bill. Each row
 records the profile that spent it ('' for the default). Lane caps count the current profile's rows
 only, so a profile never eats the suite's lanes; the total and provider caps count everyone's; and a
@@ -47,7 +40,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor.providers import PROVIDERS, free_tier, provider_of
+from auditor import limits
+from auditor.providers import free_tier, provider_of
 
 # $ per 1M tokens: (input, output). Cache writes bill at 1.25x input (5-minute TTL) or 2x
 # (1-hour TTL); reads at 0.1x, except the models in CACHE_READ_MULT.
@@ -85,16 +79,10 @@ CACHE_READ_MULT: dict[str, float] = {
     "claude-fable-5-2": 0.025,
 }
 # Providers with their own monthly cap; spend on anything else (Anthropic, manual entries) counts
-# toward the total cap.
-OUTSIDE_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != "anthropic")
-DEFAULT_PROVIDER_CAP = 10.0
-DEFAULT_LANE_CAPS = {"pack_loop": 60.0,  # the nightly pack loop (#412): AI_AUDIT_PACK_LOOP_BUDGET_USD bounds a night
-                     "audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0,
-                     "prose_rules": 2.0, "fixer_eval": 50.0, "hunter_loop": 15.0,
-                     "hunter_weekly": 15.0,
-                     # retired (#415): same file plus distance needs no model (area_recurrence.py); set
-                     # AI_AUDIT_BUDGET_RECURRENCE_USD to run the judge again
-                     "recurrence": 0.0}
+# toward the total cap. The caps' defaults are in auditor/limits.py, their values in config/limits.yaml.
+OUTSIDE_PROVIDERS = limits.OUTSIDE_PROVIDERS
+DEFAULT_PROVIDER_CAP = limits.PROVIDER_DEFAULT
+DEFAULT_LANE_CAPS = limits.LANE_DEFAULTS
 DEFAULT_PATH = "index/llm_spend.db"
 # A reservation outlives the longest batch wait (24 h) plus a margin, then lapses so a dead process frees its money.
 RESERVATION_TTL_S = 26 * 3600
@@ -155,21 +143,13 @@ def cost_usd(model: str, input_tokens: int, output_tokens: int, *, cache_write: 
 
 def budget_month_start(today: date | None = None, reset_day: int | None = None) -> date:
     today = today or date.today()
-    day = reset_day or int(os.getenv("AI_AUDIT_BUDGET_RESET_DAY", "1"))
+    day = reset_day or limits.count("spend.reset_day")
     day = max(1, min(day, 28))
     if today.day >= day:
         return today.replace(day=day)
     prev_month = today.month - 1 or 12
     prev_year = today.year if today.month > 1 else today.year - 1
     return date(prev_year, prev_month, day)
-
-
-def _cap(name: str, default: float | None) -> float | None:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    raw = raw.strip()
-    return float(raw) if raw else None
 
 
 class SpendLedger:
@@ -382,13 +362,10 @@ class SpendLedger:
         return self.spent_by_provider()["total"]
 
     def provider_caps(self) -> dict[str, float | None]:
-        return {p: _cap(f"AI_AUDIT_BUDGET_{p.upper()}_USD", DEFAULT_PROVIDER_CAP) for p in OUTSIDE_PROVIDERS}
+        return limits.provider_caps()
 
     def caps(self) -> dict[str, float | None]:
-        caps = {"total": _cap("AI_AUDIT_BUDGET_TOTAL_USD", 190.0)}
-        for lane, default in DEFAULT_LANE_CAPS.items():
-            caps[lane] = _cap(f"AI_AUDIT_BUDGET_{lane.upper()}_USD", default)
-        return caps
+        return {"total": limits.usd("spend.total_usd"), **limits.lane_caps()}
 
     def profile_cap(self) -> float | None:
         """The active audit profile's monthly cap (profile.yaml ``budget_usd``); None for the default profile."""

@@ -36,6 +36,7 @@ from typing import Any, Callable
 
 import yaml
 
+from auditor import limits
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths, rel_path
 
@@ -372,13 +373,13 @@ def enabled() -> bool:
 
 
 def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
-    """Pipeline tail: a bounded nightly pass (``AI_AUDIT_REVALIDATE_LIMIT`` packs, default 20; a
+    """Pipeline tail: a bounded nightly pass (``nightly.revalidate_packs`` in config/limits.yaml; a
     pack is re-sent at most every ``AI_AUDIT_REVALIDATE_RETRY_DAYS``, default 7). Never raises."""
     if not enabled():
         return {"skipped": "AI_AUDIT_REVALIDATE=0"}
     try:
         r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", refresh_prs=True,
-                limit=int(os.getenv("AI_AUDIT_REVALIDATE_LIMIT", "20")),
+                limit=limits.count("nightly.revalidate_packs"),
                 retry_days=float(os.getenv("AI_AUDIT_REVALIDATE_RETRY_DAYS", "7")))
         return {k: r[k] for k in ("candidates", "skipped_recent", "counts")}
     except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result

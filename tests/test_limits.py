@@ -1,0 +1,179 @@
+"""config/limits.yaml (#501): one file holds every cap, limit and threshold, and no code reads them from the
+environment again (auditor/limits.py)."""
+from __future__ import annotations
+
+import argparse
+import logging
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+from auditor import limits
+from auditor.spend_ledger import BudgetExceeded, SpendLedger
+
+ROOT = Path(__file__).resolve().parents[1]
+REAL = ROOT / "config" / "limits.yaml"
+
+
+@pytest.fixture
+def real_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(limits, "SHARED", REAL)
+    limits._cache = None
+
+
+def _write(tmp_path: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Path:
+    p = tmp_path / "limits.yaml"
+    p.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(limits, "SHARED", p)
+    limits._cache = None
+    return p
+
+
+# ── the checked-in file ──────────────────────────────────────────────────────
+
+def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) -> None:
+    v = limits.load()
+    assert v["spend.total_usd"] == 305 and v["spend.reset_day"] == 1
+    assert v["spend.lanes.audit_batch_usd"] == 200 and v["spend.lanes.wiki_usd"] == 150
+    assert v["spend.lanes.prose_rules_usd"] == 9 and v["spend.pack_loop_night_usd"] == 10
+    assert v["validate.max_concurrent"] == 8
+    assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
+    assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
+    assert limits.provider_caps() == {p: 10.0 for p in limits.OUTSIDE_PROVIDERS}
+
+
+def test_the_checked_in_file_names_every_key_with_a_comment() -> None:
+    lines = REAL.read_text(encoding="utf-8").splitlines()
+    flat = limits._flatten(yaml.safe_load("\n".join(lines)), REAL)
+    assert set(flat) == set(limits.SPEC), "config/limits.yaml must list every key, so it documents them all"
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*(\w+):\s*\S", line)
+        if not m or line.lstrip().startswith("#"):
+            continue
+        prev = next((x for x in reversed(lines[:i]) if x.strip()), "")
+        assert "#" in line or prev.lstrip().startswith("#"), f"no comment says what {m.group(1)} bounds"
+
+
+# ── loading ──────────────────────────────────────────────────────────────────
+
+def test_a_missing_file_gives_the_code_defaults_never_uncapped(tmp_path: Path, monkeypatch, caplog) -> None:
+    monkeypatch.setattr(limits, "SHARED", tmp_path / "absent.yaml")
+    limits._cache = None
+    with caplog.at_level(logging.WARNING, logger="auditor.limits"):
+        caps = SpendLedger(tmp_path / "spend.db").caps()
+    assert caps["total"] == 190.0 and caps["audit"] == 15.0 and caps["recurrence"] == 0.0
+    assert all(c is not None for c in caps.values())
+    assert all(c == limits.PROVIDER_DEFAULT for c in SpendLedger(tmp_path / "spend.db").provider_caps().values())
+    assert limits.get("spend.pack_loop_night_usd") is None  # no night budget: the pack loop doesn't run
+    assert "absent.yaml" in caplog.text
+
+
+def test_a_missing_key_takes_its_default_and_null_means_uncapped(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path, "spend:\n  total_usd: null\n  lanes:\n    audit_usd: 2.5\n", monkeypatch)
+    caps = SpendLedger(tmp_path / "spend.db").caps()
+    assert caps["total"] is None and caps["audit"] == 2.5 and caps["conductor"] == 80.0
+
+
+@pytest.mark.parametrize("text, says", [
+    ("spend:\n  total_usd: lots\n", "must be a number"),
+    ("spend:\n  total_usd: -1\n", "at least 0"),
+    ("spend:\n  totl_usd: 5\n", "unknown key 'spend.totl_usd'"),
+    ("spend:\n  lanes:\n    nightly_usd: 5\n", "unknown key"),
+    ("spend:\n  providers:\n    anthropic_usd: 5\n", "unknown key"),  # spend.total_usd is Anthropic's cap
+    ("validate:\n  max_concurrent: 0\n", "at least 1"),
+    ("validate:\n  max_concurrent: 2.5\n", "whole number"),
+    ("validate:\n  max_concurrent: null\n", "can't be null"),
+    ("validate:\n  cache_max_gb: 0\n", "more than 0"),
+    ("dedupe:\n  ast_min: 1.5\n", "at most 1"),
+    ("dedupe:\n  ast_min: true\n", "must be a number"),
+    ("spend:\n  reset_day: 31\n", "at most 28"),
+    ("- 5\n", "must be a mapping"),
+    ("spend: 5\n", "unknown key 'spend'"),
+    ("spend: [\n", "not valid YAML"),
+])
+def test_a_bad_value_is_a_config_error_at_load(tmp_path: Path, monkeypatch, text: str, says: str) -> None:
+    _write(tmp_path, text, monkeypatch)
+    with pytest.raises(limits.LimitsError, match=re.escape(says)):
+        limits.load()
+
+
+def test_an_edit_applies_without_a_restart(tmp_path: Path, monkeypatch) -> None:
+    p = _write(tmp_path, "validate:\n  max_concurrent: 2\n", monkeypatch)
+    assert limits.count("validate.max_concurrent") == 2
+    p.write_text("validate:\n  max_concurrent: 12\n", encoding="utf-8")
+    assert limits.count("validate.max_concurrent") == 12
+
+
+def test_per_provider_caps_reach_the_ledger(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path, "spend:\n  providers:\n    xai_usd: 0.5\n    gemini_usd: null\n", monkeypatch)
+    ledger = SpendLedger(tmp_path / "spend.db")
+    assert ledger.provider_caps() == {"gemini": None, "xai": 0.5, "openai": 10.0}
+    ledger.record("classes", "grok-4.7", 0, 100_000)  # $0.60
+    with pytest.raises(BudgetExceeded):
+        ledger.check("classes", "grok-4.7")
+    ledger.check("classes", "gemini-3.8-flash")  # uncapped provider, lane still has room
+
+
+def test_a_profiles_file_overrides_key_by_key_but_not_the_shared_bill(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path, "spend:\n  total_usd: 100\n  lanes:\n    audit_usd: 7\n", monkeypatch)
+    own = tmp_path / "profile" / "limits.yaml"
+    own.parent.mkdir()
+    own.write_text("spend:\n  lanes:\n    audit_usd: 1\n", encoding="utf-8")
+    monkeypatch.setattr(limits, "config_path", lambda name, default: own)
+    limits._cache = None
+    assert limits.usd("spend.lanes.audit_usd") == 1 and limits.usd("spend.total_usd") == 100
+    own.write_text("spend:\n  total_usd: 1000\n", encoding="utf-8")
+    with pytest.raises(limits.LimitsError, match="a profile can't set spend.total_usd"):
+        limits.load()
+
+
+def test_a_retired_variable_is_ignored_with_a_warning_naming_it_not_its_value(monkeypatch, caplog) -> None:
+    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "424242")
+    monkeypatch.setenv("AI_AUDIT_BUDGET_SOMELANE_USD", "17")
+    monkeypatch.setattr(limits, "_warned", set())
+    with caplog.at_level(logging.WARNING, logger="auditor.limits"):
+        assert limits.usd("spend.total_usd") == 190.0
+        limits.load()
+    assert caplog.text.count("AI_AUDIT_BUDGET_TOTAL_USD is set but ignored") == 1
+    assert "spend.total_usd in config/limits.yaml" in caplog.text
+    assert "AI_AUDIT_BUDGET_SOMELANE_USD is set but ignored" in caplog.text
+    assert "424242" not in caplog.text
+
+
+def test_the_nightly_pack_loop_without_a_night_budget_is_skipped(monkeypatch, capsys) -> None:
+    import cli
+    from auditor import pack_loop
+
+    monkeypatch.setattr(pack_loop, "run", lambda *a, **k: pytest.fail("a run without a night budget"))
+    args = argparse.Namespace(nightly=True, budget_usd=None, per_pack_usd=None, limit=None, dry_run=False,
+                              until="", claude="")
+    cli._run_pack_loop(args, "reports")
+    assert "skipped" in capsys.readouterr().out
+
+
+# ── nothing reads the retired variables ──────────────────────────────────────
+
+CODE = ("auditor", "conductor", "wiki", "scripts", "patterns", "pipelines", "semantic", "copilot", "qa", "ecosystem")
+
+
+def _code_files() -> list[Path]:
+    files = [p for d in CODE for p in (ROOT / d).rglob("*") if p.suffix in {".py", ".sh"}]
+    files += [ROOT / "cli.py", ROOT / "docker-compose.yml", *(ROOT / "contrib" / "systemd").rglob("*.service")]
+    return [p for p in files if p.is_file() and p != ROOT / "auditor" / "limits.py"]
+
+
+def test_no_code_reads_a_retired_limit_variable() -> None:
+    names = sorted(limits.RETIRED_ENV, key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, [*names, limits.RETIRED_PREFIX])))
+    hits = [f"{p.relative_to(ROOT)}:{n}: {m.group(0)}" for p in _code_files()
+            for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1)
+            if (m := pattern.search(line))]
+    assert hits == [], "a limit lives in config/limits.yaml (auditor/limits.py), not an env var"
+
+
+def test_env_example_sets_no_retired_limit_variable() -> None:
+    keys = [line.split("=", 1)[0].lstrip("# ").removeprefix("export ").strip()
+            for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines() if "=" in line]
+    assert [k for k in keys if k in limits.RETIRED_ENV or k.startswith(limits.RETIRED_PREFIX)] == []

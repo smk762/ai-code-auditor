@@ -61,8 +61,8 @@ def test_children_without_a_repo_are_not_a_phantom_repo(tmp_path: Path) -> None:
     assert cp.emit(tmp_path)["class_packs"] == []
 
 
-def test_explicit_zero_thresholds_are_honoured(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_CLASS_PACK_MIN", "50")
+def test_explicit_zero_thresholds_are_honoured(tmp_path: Path, monkeypatch, set_limits) -> None:
+    set_limits({"class_packs.min_instances": 50})
     child(tmp_path, "a", repo="r1")
     assert cp.emit(tmp_path)["class_packs"] == []
     assert cp.emit(tmp_path, min_instances=0)["class_packs"] == ["pack-class-ssrf"]

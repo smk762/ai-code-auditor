@@ -8,6 +8,8 @@ A profile is a directory outside git, ``~/.config/ai-code-auditor/profiles/<name
   repo_mirrors.yaml       its mirror set, the schema of ``config/repo_mirrors.yaml`` (required)
   architecture_rules.yaml, autonomy.yaml, ecosystem.md
                           optional: absent means no rules, report-only (no PRs), no roles. Never the suite's
+  limits.yaml             optional: laid over config/limits.yaml key by key, never the shared bill's keys
+                          (auditor/limits.py)
   any other config/*.yaml optional override of a shared file (generator.yaml, prompts.yaml, guard_seeds.yaml, ...)
 
 It is selected by ``AI_AUDIT_PROFILE_DIR`` or ``ai-audit --profile <name|dir>``, which sets that variable before

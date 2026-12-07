@@ -8,8 +8,8 @@ from auditor.spend_ledger import get_ledger
 from auditor.usage_dashboard import usage_data
 
 
-def test_usage_data_aggregates_by_lane_process_and_hour(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "100")
+def test_usage_data_aggregates_by_lane_process_and_hour(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"spend.total_usd": 100})
     led = get_ledger()
     led.record("conductor", "claude-opus-5-5", 100_000, 10_000, note="security:t1")  # $0.60
     led.record("audit", "claude-haiku-5-5", 1_000_000, 0, note="argus-cortex")  # $0.10
@@ -85,8 +85,8 @@ def _status_input(spent, cap, projected, days_left=9, lanes=()):
             "lanes": [{"lane": n, "month_spent": s, "cap": c} for n, s, c in lanes]}
 
 
-def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "100")
+def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"spend.total_usd": 100})
     get_ledger().record("audit", "claude-haiku-5-5", 7_000_000, 0, note="argus-mask")  # $0.70
     d = usage_data("7d")
     assert d["summary"].startswith("Claude API spend this month: $0.70 of $100 cap (1%), projected $")

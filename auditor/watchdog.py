@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from auditor import limits
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
     """A lane that spent on at least ``AI_AUDIT_WATCHDOG_ACTIVE_DAYS`` (3) days of the week up to its last spend,
     and nothing in the last ``AI_AUDIT_WATCHDOG_QUIET_H`` (24) hours, has stopped: a model or endpoint failure stops
     spend before anything else shows it. It stays flagged until it spends again, for up to
-    ``AI_AUDIT_WATCHDOG_QUIET_MAX_D`` (30) days; then it is reported once as no longer watched. Activity is measured
+    ``watchdog.quiet_max_days`` (config/limits.yaml); then it is reported once as no longer watched. Activity is measured
     before the last spend, not before now, so a stopped lane doesn't read as recovered when its busy days age out.
     Campaign lanes (``AI_AUDIT_WATCHDOG_QUIET_IGNORE``) are skipped."""
     from auditor.spend_ledger import DEFAULT_PATH, SpendLedger
@@ -140,7 +141,7 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
     now = time.time() if now is None else now
     quiet_s = _int_env("AI_AUDIT_WATCHDOG_QUIET_H", 24) * 3600
     active_days = _int_env("AI_AUDIT_WATCHDOG_ACTIVE_DAYS", 3)
-    max_s = _int_env("AI_AUDIT_WATCHDOG_QUIET_MAX_D", 30) * DAY
+    max_s = limits.number("watchdog.quiet_max_days") * DAY
     ignore = {s.strip() for s in os.getenv("AI_AUDIT_WATCHDOG_QUIET_IGNORE", DEFAULT_QUIET_IGNORE).split(",")
               if s.strip()}
     db = Path(ledger_path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))

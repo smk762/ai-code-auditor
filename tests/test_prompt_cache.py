@@ -28,8 +28,6 @@ def _client(briefing: str = "## Repo Context\n**r** — svc") -> LLMClient:
 def ledger_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "spend.db"
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(path))
-    for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_AUDIT_USD", "AI_AUDIT_BUDGET_AUDIT_BATCH_USD"):
-        monkeypatch.delenv(k, raising=False)
     return path
 
 

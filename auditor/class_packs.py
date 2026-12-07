@@ -56,6 +56,7 @@ from pathlib import Path
 from tokenize import NAME, TokenError, generate_tokens
 from typing import Any
 
+from auditor import limits
 from auditor.finding_class import taxonomy
 from auditor.safe_paths import extract_tar
 
@@ -80,13 +81,6 @@ GUARD_PLANS = {
 
 def enabled() -> bool:
     return os.getenv("AI_AUDIT_CLASS_PACKS", "1").strip().lower() not in {"0", "false", "no", "off"}
-
-
-def _int_env(name: str, default: int) -> int:
-    try:
-        return max(1, int(os.getenv(name, str(default))))
-    except ValueError:
-        return default
 
 
 def class_pack_id(cls: str) -> str:
@@ -198,8 +192,8 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
     )
 
     out = Path(output_dir)
-    min_instances = min_instances if min_instances is not None else _int_env("AI_AUDIT_CLASS_PACK_MIN", 5)
-    min_repos = min_repos if min_repos is not None else _int_env("AI_AUDIT_CLASS_PACK_MIN_REPOS", 2)
+    min_instances = min_instances if min_instances is not None else limits.count("class_packs.min_instances")
+    min_repos = min_repos if min_repos is not None else limits.count("class_packs.min_repos")
     tax = taxonomy()
     packs = [d for p in sorted(packs_dir(out).glob("*.yaml")) if (d := _read_pack_yaml(p)) and d.get("work_item_id")]
     by_id = {d["work_item_id"]: d for d in packs}

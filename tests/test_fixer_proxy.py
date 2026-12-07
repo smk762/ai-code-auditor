@@ -62,8 +62,8 @@ def test_each_listed_model_is_allowed_and_no_other():
         fp.check({"model": "claude-haiku", "max_tokens": 1}, f"claude-haiku-5-5,{MODEL}")
 
 
-def test_the_ledgers_monthly_lane_cap_holds_too(tmp_path, monkeypatch):
-    monkeypatch.setenv("AI_AUDIT_BUDGET_FIXER_EVAL_USD", "0.3")
+def test_the_ledgers_monthly_lane_cap_holds_too(tmp_path, monkeypatch, set_limits):
+    set_limits({"spend.lanes.fixer_eval_usd": 0.3})
     m = fp.Meter(SpendLedger(tmp_path / "s.db"), total_usd=100.0, run_usd=100.0)
     m.reserve("a", 0.2)
     with pytest.raises(fp.Refused, match="monthly"):

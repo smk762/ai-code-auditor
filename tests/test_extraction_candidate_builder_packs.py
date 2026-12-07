@@ -17,23 +17,23 @@ def test_indented_method_gets_a_fingerprint() -> None:
     assert ecb._extract_signature(method, "python") == {"kind": "function", "args": 2, "raises": 0}
 
 
-def test_lsh_miss_on_a_large_corpus_skips_the_all_pairs_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lsh_miss_on_a_large_corpus_skips_the_all_pairs_fallback(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
     units = [
         _unit("a", "r1", "def alpha(x):\n    return x + 1\n"),
         _unit("b", "r2", "def beta(items, key):\n    return sorted(items, key=key)\n"),
         _unit("c", "r3", "def gamma():\n    raise RuntimeError('nope')\n"),
     ]
     monkeypatch.setattr(ecb, "_candidate_pairs_from_buckets", lambda buckets: set())
-    monkeypatch.setenv("AI_AUDIT_DUP_MIN_STATEMENTS", "1")  # these one-line fixtures aren't about wrappers
+    set_limits({"dedupe.min_statements": 1})  # these one-line fixtures aren't about wrappers
     calls: list[int] = []
     real = ecb._all_cross_repo_pairs
     monkeypatch.setattr(ecb, "_all_cross_repo_pairs", lambda us: calls.append(len(us)) or real(us))
 
-    monkeypatch.setenv("AI_AUDIT_DUP_FALLBACK_MAX", "2")
+    set_limits({"dedupe.fallback_max": 2})
     assert ecb.detect_duplicate_clusters(units) == []
     assert calls == []
 
-    monkeypatch.setenv("AI_AUDIT_DUP_FALLBACK_MAX", "50")  # small corpus: exhaustive check is cheap
+    set_limits({"dedupe.fallback_max": 50})  # small corpus: exhaustive check is cheap
     ecb.detect_duplicate_clusters(units)
     assert calls == [3]
 

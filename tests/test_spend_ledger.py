@@ -20,8 +20,6 @@ from auditor.spend_ledger import (
 def ledger_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "spend.db"
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(path))
-    for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_AUDIT_USD", "AI_AUDIT_BUDGET_RESET_DAY"):
-        monkeypatch.delenv(k, raising=False)
     return path
 
 
@@ -38,9 +36,9 @@ def test_budget_month_start_respects_reset_day() -> None:
     assert budget_month_start(date(2026, 11, 13), reset_day=1) == date(2026, 11, 1)
 
 
-def test_lane_and_total_caps(ledger_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_AUDIT_USD", "1.00")
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "5.00")
+def test_lane_and_total_caps(ledger_env: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"spend.lanes.audit_usd": 1.00})
+    set_limits({"spend.total_usd": 5.00})
     led = SpendLedger(ledger_env)
     led.record("audit", "claude-haiku-5-5", 0, 2_000_000)  # $1.00
     with pytest.raises(BudgetExceeded):
@@ -54,14 +52,15 @@ def test_lane_and_total_caps(ledger_env: Path, monkeypatch: pytest.MonkeyPatch) 
     assert s["lanes"]["audit"]["remaining"] < 0
 
 
-def test_conductor_records_usage_and_enforces_budget(ledger_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_conductor_records_usage_and_enforces_budget(ledger_env: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     set_limits) -> None:
     import sys
 
     import conductor.llm as cl
 
     monkeypatch.setitem(sys.modules, "litellm", None)  # requests path
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CONDUCTOR_USD", "0.05")
+    set_limits({"spend.lanes.conductor_usd": 0.05})
 
     class Resp:
         ok = True
@@ -80,7 +79,8 @@ def test_conductor_records_usage_and_enforces_budget(ledger_env: Path, monkeypat
         cl.completion([{"role": "user", "content": "hi"}], model="anthropic/claude-opus-5-5")
 
 
-def test_batch_prefetch_trims_to_budget(ledger_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_batch_prefetch_trims_to_budget(ledger_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                        set_limits) -> None:
     import auditor.batch_review as br
     from auditor.config import RepoConfig
     from auditor.contracts import CodeUnit
@@ -100,7 +100,7 @@ def test_batch_prefetch_trims_to_budget(ledger_env: Path, tmp_path: Path, monkey
     monkeypatch.setattr(br, "extract_code_units", lambda name, f: units)
     monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: "")
     one = br.estimate_usd("claude-opus-5-5", "x" * 4000)
-    monkeypatch.setenv("AI_AUDIT_BUDGET_AUDIT_BATCH_USD", f"{one * 2.5:.6f}")
+    set_limits({"spend.lanes.audit_batch_usd": one * 2.5})
 
     stats = br.prefetch_reviews([RepoConfig(name="r", path="/tmp")], dry_run=True)
     assert stats.candidates == 5
@@ -133,23 +133,23 @@ def test_unpriced_model_is_charged_the_dearest_rate_not_zero() -> None:
     assert cost_usd("ollama/qwen2.5-coder:32b", 1_000_000, 1_000_000) == 0.0
 
 
-def test_summary_is_strict_json_with_caps_disabled(ledger_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_summary_is_strict_json_with_caps_disabled(ledger_env: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   set_limits) -> None:
     import json
 
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "")
-    monkeypatch.setenv("AI_AUDIT_BUDGET_AUDIT_USD", "")
+    set_limits({"spend.total_usd": None})
+    set_limits({"spend.lanes.audit_usd": None})
     s = SpendLedger(ledger_env).summary()
     assert s["lanes"]["audit"]["remaining"] is None
     json.dumps(s, allow_nan=False)
 
 
-def test_a_spent_claude_budget_leaves_outside_providers_their_own_caps(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_spent_claude_budget_leaves_outside_providers_their_own_caps(monkeypatch: pytest.MonkeyPatch,
+                                                                       set_limits) -> None:
     from auditor.spend_ledger import BudgetExceeded
 
-    for p in ("GEMINI", "XAI", "OPENAI"):
-        monkeypatch.delenv(f"AI_AUDIT_BUDGET_{p}_USD", raising=False)
     monkeypatch.delenv("AI_AUDIT_FREE_TIER_PROVIDERS", raising=False)
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "1")
+    set_limits({"spend.total_usd": 1})
     led = get_ledger()
     led.record("audit", "claude-opus-5-5", 0, 100_000)                  # $2: total cap spent
     with pytest.raises(BudgetExceeded):
@@ -164,8 +164,8 @@ def test_a_spent_claude_budget_leaves_outside_providers_their_own_caps(monkeypat
     assert led.spent_toward_total() == pytest.approx(2.0)                 # outside spend isn't total
     assert led.spent_by_provider()["gemini"] == pytest.approx(11.25)
 
-    monkeypatch.setenv("AI_AUDIT_BUDGET_XAI_USD", "")                     # empty = no provider cap
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CLASSES_USD", "1")
+    set_limits({"spend.providers.xai_usd": None})                     # null = no provider cap
+    set_limits({"spend.lanes.classes_usd": 1})
     led.record("classes", "gemini-3.8-flash", 0, 300_000)                # $1.125 in the classes lane
     with pytest.raises(BudgetExceeded):                                   # a lane cap counts every provider
         led.check("classes", "xai/grok-4.7")
@@ -199,10 +199,10 @@ def test_the_fallback_estimate_is_within_a_quarter_of_what_a_review_costs() -> N
 
 
 def test_reserved_money_is_spent_for_every_process_until_released(ledger_env: Path,
-                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+                                                                 monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
     """#411: a batch is charged only at harvest; its reservation keeps a second process from spending the same
     money meanwhile, and a re-reservation of the same key is not counted twice."""
-    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "2.00")
+    set_limits({"spend.lanes.wiki_usd": 2.00})
     a, b = SpendLedger(ledger_env), SpendLedger(ledger_env)  # two processes on one ledger
     a.reserve("wiki", {"req-1": 1.5})
     assert b.remaining("wiki") == pytest.approx(0.5)
@@ -219,8 +219,8 @@ def test_reserved_money_is_spent_for_every_process_until_released(ledger_env: Pa
 
 
 def test_a_reservation_also_holds_the_total_cap_and_lapses(ledger_env: Path,
-                                                          monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "3.00")
+                                                          monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"spend.total_usd": 3.00})
     led = SpendLedger(ledger_env)
     led.reserve("wiki", {"k": 2.5})
     assert led.remaining("conductor") == pytest.approx(0.5)  # another lane, same total

@@ -231,9 +231,9 @@ def test_select_within_budget_prefers_what_reaches_the_site() -> None:
     assert ("argus-b", "internal") not in [(i.repo, i.variant) for i in chosen] and len(chosen) == 3
 
 
-def test_refresh_defers_instead_of_failing_when_over_budget(eco, monkeypatch) -> None:
+def test_refresh_defers_instead_of_failing_when_over_budget(eco, monkeypatch, set_limits) -> None:
     out, _repo = eco
-    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "0.0001")
+    set_limits({"spend.lanes.wiki_usd": 0.0001})
     fake = FakeClient(reply=reply)
     rec = rf.refresh(out, runner=Runner(out, client=fake, poll_s=0), publish=False)
     assert [d["repo"] for d in rec["deferred"]] == ["svc"] and rec["builds"] == {}

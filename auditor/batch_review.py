@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from auditor import limits
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit
@@ -198,8 +199,8 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     model = probe.model
     if model not in PRICES:
         raise ValueError(f"no price for {model}; add it to auditor/spend_ledger.PRICES")
-    max_wait_s = max_wait_s or int(os.getenv("AI_AUDIT_LLM_BATCH_MAX_WAIT_S", str(6 * 3600)))
-    max_chars = int(os.getenv("AI_AUDIT_LLM_MAX_UNIT_CHARS", "60000"))
+    max_wait_s = max_wait_s or limits.count("scan.batch_max_wait_s")
+    max_chars = limits.count("scan.max_unit_chars")
 
     client = None
     if not dry_run:

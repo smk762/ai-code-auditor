@@ -15,8 +15,6 @@ def test_effort_reaches_every_anthropic_model(tmp_path: Path, monkeypatch: pytes
     import conductor.llm as cl
 
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
-    for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_CONDUCTOR_USD", "AI_AUDIT_BUDGET_RESET_DAY"):
-        monkeypatch.delenv(k, raising=False)
     sent: dict[str, Any] = {}
 
     def completion(**kw: Any) -> Any:

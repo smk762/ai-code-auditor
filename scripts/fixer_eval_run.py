@@ -115,9 +115,8 @@ def proxy_key(path: Path | None = None) -> str:
 def up(args: argparse.Namespace, models: str) -> None:
     subprocess.run(["docker", "network", "create", "--internal", NET], capture_output=True, check=False)
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False)
-    budgets = [x for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_FIXER_EVAL_USD") if k in os.environ
-               for x in ("-e", k)]
-    subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", *budgets, "-e",
+    # The proxy's spend caps come from config/limits.yaml in the mounted checkout (/src), like the host's.
+    subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",
                     f"FIXER_MODEL={models}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
                     f"FIXER_RUN_USD={args.run_usd}", "-e", "AI_AUDIT_SPEND_DB=/ledger/llm_spend.db",
                     # every interface of the container: no port is published to the host, and the fixers on

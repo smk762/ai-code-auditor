@@ -1935,10 +1935,10 @@ _validate_slots: threading.BoundedSemaphore | None = None
 
 
 def validate_max_concurrent() -> int:
-    try:
-        return max(1, int(os.getenv("AI_AUDIT_VALIDATE_MAX_CONCURRENT", "3")))
-    except ValueError:
-        return 3
+    """validate_patch runs taken at once (``validate.max_concurrent`` in config/limits.yaml)."""
+    from auditor import limits
+
+    return limits.count("validate.max_concurrent")
 
 
 def _slots() -> threading.BoundedSemaphore:

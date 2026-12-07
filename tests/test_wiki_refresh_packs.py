@@ -37,7 +37,7 @@ def test_a_status_probe_never_refuses_a_starting_refresh(tmp_path) -> None:
     assert not rf.is_running(out)
 
 
-def test_internal_pages_off_the_site_wait_the_internal_interval(eco, monkeypatch) -> None:  # noqa: F811
+def test_internal_pages_off_the_site_wait_the_internal_interval(eco, monkeypatch, set_limits) -> None:  # noqa: F811
     out, repo = eco
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
     (repo / "README.md").write_text("# svc\n")
@@ -46,8 +46,8 @@ def test_internal_pages_off_the_site_wait_the_internal_interval(eco, monkeypatch
     idx = json.loads(p.read_text())
     idx["built_at"] = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     p.write_text(json.dumps(idx))
-    monkeypatch.setenv("AI_AUDIT_WIKI_MIN_INTERVAL_DAYS", "28")
-    monkeypatch.setenv("AI_AUDIT_WIKI_INTERNAL_MIN_INTERVAL_DAYS", "56")
+    set_limits({"wiki.min_interval_days": 28})
+    set_limits({"wiki.internal_min_interval_days": 56})
     # not published: its internal pages are private, so they wait the internal interval
     assert rf.plan(out).skipped["svc/internal"] == "built 30d ago (every 56d at most)"
     # published with no public variant: its internal pages are the public docs, so the shared interval

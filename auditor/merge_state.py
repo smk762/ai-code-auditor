@@ -32,22 +32,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from auditor import limits
 from auditor.fsutil import _fsync_dir
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RETRY_MAX = 3
-
-
 def merge_retry_max() -> int:
-    """Refresh attempts per unaudited merge, the first included (``AI_AUDIT_MERGE_RETRY_MAX``, default 3):
-    the poll retries a pending merge while its ``attempts`` is below this, so it gets this many minus one
-    retries."""
-    raw = (os.getenv("AI_AUDIT_MERGE_RETRY_MAX") or "").strip()
-    try:
-        return max(1, int(raw)) if raw else DEFAULT_RETRY_MAX
-    except ValueError:
-        return DEFAULT_RETRY_MAX
+    """Refresh attempts per unaudited merge, the first included (``nightly.merge_retry_max`` in
+    config/limits.yaml): the poll retries a pending merge while its ``attempts`` is below this, so it gets this
+    many minus one retries."""
+    return limits.count("nightly.merge_retry_max")
 
 
 def merge_poll_state_path(output_dir: str | Path | None = None) -> Path:

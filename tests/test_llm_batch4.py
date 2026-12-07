@@ -17,11 +17,9 @@ pytestmark = pytest.mark.usefixtures("outside_models_allowed")
 
 
 @pytest.fixture
-def spent_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def spent_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
-    monkeypatch.delenv("AI_AUDIT_BUDGET_TOTAL_USD", raising=False)
-    monkeypatch.delenv("AI_AUDIT_BUDGET_RESET_DAY", raising=False)
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CONDUCTOR_USD", "0.01")
+    set_limits({"spend.lanes.conductor_usd": 0.01})
     get_ledger().record("conductor", "claude-opus-5-5", 0, 1_000_000)  # $20, lane spent
 
 
@@ -50,8 +48,6 @@ OLLAMA = "ollama/qwen"
 @pytest.fixture
 def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
-    for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_CONDUCTOR_USD", "AI_AUDIT_BUDGET_RESET_DAY"):
-        monkeypatch.delenv(k, raising=False)
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-x", "xai/grok-x", "anthropic/claude-opus-5-5"])

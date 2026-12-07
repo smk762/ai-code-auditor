@@ -197,11 +197,11 @@ def test_a_last_audited_merge_git_cannot_place_falls_back_to_the_mirror_tip(worl
 
 @pytest.mark.parametrize("limit", [1, 3])
 def test_a_pending_merge_gets_max_minus_one_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                    limit: int) -> None:
+                                                    limit: int, set_limits) -> None:
     """``attempts < MAX`` after the first failure: MAX - 1 retries, as documented, however many polls run."""
     from auditor.merge_poll import poll_dev_tips
 
-    monkeypatch.setenv("AI_AUDIT_MERGE_RETRY_MAX", str(limit))
+    set_limits({"nightly.merge_retry_max": limit})
     state = tmp_path / "state.json"
     mirrors = tmp_path / "mirrors.yaml"
     mirrors.write_text("mirrors:\n  - name: r\n    url: https://github.com/o/r.git\n", encoding="utf-8")
