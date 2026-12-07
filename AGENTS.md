@@ -50,8 +50,10 @@ connect a client.
    `"evidence_waiver": "<why no test can exercise it>"` resolves it anyway, recorded on the pack.
    The "fails on `dev`" run uses your patched test files whole (anything under `tests/` too), so a helper defined
    inside a test file runs its fixed version on `dev` as well and can't show the failure. A patch that changes only
-   test files resolves as `test_only` without that run; if it also changes code and the proof needs the old helper,
-   move the helper out of the test file into code, or send a waiver that says so.
+   test files resolves as `test_only` without that run, except for a bug or security pack that cites code: a test
+   alone doesn't fix that (it stays `unverified`; an earlier fix is proven with its own commit, below). If the patch
+   also changes code and the proof needs the old helper, move the helper out of the test file into code, or send a
+   waiver that says so.
    One patch that fixes several packs: add `"pack_ids": ["<id>", ...]` (up to 25). The suite runs once, each pack
    is judged on its own evidence, and `packs` in the response lists every result. A pack's evidence is only the
    tests whose file names its cited module, whether it is validated alone or with others: another pack's test

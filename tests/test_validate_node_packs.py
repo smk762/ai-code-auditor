@@ -192,3 +192,17 @@ def test_a_check_the_patch_makes_unrunnable_is_a_failure(tmp_path: Path) -> None
                                                base_tree=lambda: base, timeout_s=60)
     (_, res), = out.ran
     assert res.passed and any("can't run here, skipped" in n for n in out.notes), out.notes
+
+
+@needs_npm
+@pytest.mark.parametrize("base", ["none", "no_project"])
+def test_a_check_that_cannot_start_with_no_base_to_compare_is_unvalidated(tmp_path: Path, base: str) -> None:
+    # a62b342984: with nothing to compare, the gap may be the patch's own (a renamed command), so it isn't skipped
+    patched = tmp_path / "patched"
+    _gap_project(patched / "web", "ai-audit-no-such-tool run")
+    (tmp_path / "base").mkdir()
+    base_tree = None if base == "none" else (lambda: tmp_path / "base")
+    out = validate_node.validate_node_projects(patched, ["web/src/a.ts"], cache_dir=tmp_path / "node",
+                                               base_tree=base_tree, timeout_s=60)
+    assert any("test can't start here" in u for u in out.unvalidated), (out.unvalidated, out.notes)
+    assert not any("can't run here, skipped" in n for n in out.notes), out.notes

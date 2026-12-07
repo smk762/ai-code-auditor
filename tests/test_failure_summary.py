@@ -47,7 +47,7 @@ def test_a_timed_out_project_through_validate_patch_tree(tmp_path, monkeypatch):
     timed_out = ValidationResult(False, "pytest", 300_000, ["Validation timed out after 300s"], "")
     monkeypatch.setattr(validator, "_lint_files", lambda tree, files, t: ValidationResult(True, "lint_only", 1, [], ""))
     monkeypatch.setattr(validator, "_test_python_projects",
-                        lambda tree, projects, cache, base, t, notes, skips: [(".", timed_out)])
+                        lambda tree, projects, cache, base, t, notes, skips, **kw: [(".", timed_out)])
     r = validator.validate_patch_tree(_Repo(), tmp_path, ["app.py"], cache_dir=tmp_path / "c")
     assert not r.passed and r.raw_output.startswith("== .")
     summary = validator.extract_failure_summary(r.raw_output, r.tool, r.errors)

@@ -20,11 +20,13 @@ Evidence kind      Resolves when
                    The files are copied whole, so a helper defined inside a test file runs patched
                    on dev too and can't show the bug. Taking dev's helpers into the patched test file
                    would let a test-side change manufacture the dev failure, so that case needs a
-                   waiver (a test-only patch resolves as ``test_only`` without this run).
+                   waiver (a test-only patch resolves as ``test_only`` without this run, unless the pack
+                   cites code).
 ``tests``          Other packs that change code: the project's tests (or npm checks) ran and
                    passed. Lint alone is not enough, and neither is a run where every
                    test was skipped (the same goes for ``test_only`` and ``structure``).
-``test_only``      The patch changes only tests (the fix *is* the test): those tests ran.
+``test_only``      The patch changes only tests (the fix *is* the test): those tests ran. Not for a bug or
+                   security pack that cites code: a test alone doesn't fix it (that stays unverified).
 ``non_code``       The patch changes only docs or config (no code, no tests).
 ``structure``      Structural packs (``module_cycle``, ``private_import``, #154): the scan finds the
                    violation on the dev tree and not on the patched one (``structure.judge``), **and**
@@ -772,6 +774,8 @@ class Decision:
 def tests_ran(tool: str, tests: dict[str, Any] | None = None) -> bool:
     """Something that can fail ran. A pytest run whose known counts (*tests*) show nothing passed is not
     that: every test was skipped or expected to fail. Unknown or partial counts don't say so."""
+    if "lint_only" in tool.split("+"):  # a project the patch touches got lint alone: its tests never ran
+        return False
     parts = set(tool.split("+")) & {"pytest", "npm_checks", "npm_test", "go_test", "cargo_test"}
     if tests and not tests.get("partial") and not tests.get("passed") and not tests.get("xpassed"):
         parts.discard("pytest")
@@ -954,6 +958,12 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("unverified", "none", "the cited test is changed, but " + (_nothing_passed(tests) or
                                                                                  "no tests ran (lint only)"))
     if not ch["code"]:
+        if ev["needs_repro"] and (cited := cited_path(pack)) and classify_changes([cited])["code"]:
+            # A bug or security pack citing code isn't fixed by a new test alone: a passing test shows the code
+            # is right now, not that it was wrong on dev. Already fixed there? Prove it with the fixing commit.
+            return done("unverified", "none", f"the pack cites {cited.rsplit('/', 1)[-1]}, code, but the "
+                        "patch changes only tests: fix the code with a test that fails on dev, prove an earlier "
+                        "fix with its commit's diff and base_ref, or pass evidence_waiver")
         if tests_ran(tool, tests):
             return done("resolved", "test_only", "test-only change; the tests ran and passed")
         return done("unverified", "none", "test-only change, but " + (_nothing_passed(tests) or "no tests ran (lint only)"))

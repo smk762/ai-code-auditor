@@ -1149,6 +1149,8 @@ def validate_patch_tree(
     Python: lint the changed .py files, then test each touched project. Passes when lint passes
     and every project whose tests ran passed; when no tests could run (none exist, the env failed
     to build, or a module was missing), the lint result stands (``lint_only``) with a note saying why.
+    When one touched project's tests ran and another's didn't, the tool is ``pytest+lint_only``: the
+    evidence bar (``evidence.tests_ran``) doesn't take the one run as covering the other project.
 
     TypeScript/JavaScript (:mod:`auditor.validate_node`): each touched npm project runs its
     typecheck, lint, ``*:check`` and test scripts. A changed TS/JS file that got no check at all
@@ -1198,12 +1200,16 @@ def validate_patch_tree(
                 return lint
             duration += lint.duration_ms
         py_skips: list[str] = []
-        py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips)
+        lint_only: list[str] = []
+        py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
+                                       lint_only=lint_only)
         ran += py_ran
         if py_skips:
             skip_reasons.append("Python tests not run: " + "; ".join(py_skips))
         if py_ran:
             tools.append("pytest")
+            if lint_only:  # another touched project got lint alone: its tests passing isn't shown by these
+                tools.append("lint_only")
         elif py_skips:  # lint alone never stands in for tests that couldn't be isolated
             pass
         elif py:
@@ -1271,11 +1277,15 @@ def validate_patch_tree(
 
 def _test_python_projects(
     tree: Path, py: list[str], cache: Path, base_tree: "Callable[[], Path | None] | None", timeout_s: int,
-    notes: list[str], skips: list[str],
+    notes: list[str], skips: list[str], *, lint_only: list[str] | None = None,
 ) -> list[tuple[str, ValidationResult]]:
     """Run the tests of each Python project *py* touches; returns (label, result) for those that ran.
     A project whose tests couldn't be cut off from the network goes on *skips*, never on *notes*: lint
-    alone must not pass a patch whose tests were never run (#274)."""
+    alone must not pass a patch whose tests were never run (#274). One that falls back to lint (no tests,
+    its env didn't build, a module missing) is noted and its label goes on *lint_only*: the result then
+    names ``lint_only`` beside ``pytest``, and the evidence bar doesn't read the other projects' run as
+    covering it."""
+    lint_only = [] if lint_only is None else lint_only
     ran: list[tuple[str, ValidationResult]] = []
     for root in sorted({project_root(tree, f) for f in py}):
         label = str(root.relative_to(tree.resolve())) if root != tree.resolve() else "."
@@ -1285,8 +1295,9 @@ def _test_python_projects(
             if not groups:
                 notes.append(f"{label}: no project (pyproject, setup.py, requirements or tests/) and no "
                              f"test_*.py beside {', '.join(mine)}; lint only")
+                lint_only.append(label)
                 continue
-            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips)
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only)
             continue
         if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
             skips.append(f"{label}: {skip}")
@@ -1294,6 +1305,7 @@ def _test_python_projects(
         python, err = ensure_test_venv(root, cache)
         if python is None:
             notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
+            lint_only.append(label)
             continue
         stubbed = stub_version_files(root)
         if stubbed:
@@ -1303,8 +1315,10 @@ def _test_python_projects(
             skips.append(f"{label}: {res.skipped_reason}")
         elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected, lint only")
+            lint_only.append(label)
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
+            lint_only.append(label)
         elif not res.passed and base_tree is not None:
             res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes)
             ran.append((label, res))
@@ -1318,6 +1332,7 @@ def _test_python_projects(
 def _test_loose(
     root: Path, tree: Path, groups: dict[str, list[str]], cache: Path,
     base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str], skips: list[str],
+    lint_only: list[str],
 ) -> list[tuple[str, ValidationResult]]:
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
     fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them."""
@@ -1328,6 +1343,7 @@ def _test_loose(
     python, err = ensure_test_venv(root, cache, loose_test_deps(root, [t for ts in groups.values() for t in ts]))
     if python is None:
         notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")
+        lint_only += list(groups) if root == tree.resolve() else [f"{_label(root, tree)}/{d}" for d in groups]
         return ran
     for d, tests in groups.items():
         label = d if root == tree.resolve() else f"{_label(root, tree)}/{d}"
@@ -1336,8 +1352,10 @@ def _test_loose(
             skips.append(f"{label}: {res.skipped_reason}")
         elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected from {', '.join(tests)}, lint only")
+            lint_only.append(label)
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
+            lint_only.append(label)
         else:
             if not res.passed and base_tree is not None:
                 res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests)
