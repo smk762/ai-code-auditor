@@ -84,6 +84,7 @@ def test_the_trust_refresh_writes_the_work_trend_and_a_failure_there_never_stops
     def boom(*a, **k):
         raise RuntimeError("chart broke")
     monkeypatch.setattr(work, "refresh", boom)
+    (tmp_path / tm.REPORT_NAME).unlink()  # the first refresh wrote one: only this refresh may make it exist
     tm.refresh(tmp_path)  # still writes the trust report
     assert (tmp_path / tm.REPORT_NAME).exists()
 

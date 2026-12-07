@@ -126,3 +126,4 @@ def test_a_diff_audit_never_scans_an_excluded_file(tmp_path: Path, monkeypatch) 
     assert ran == [[str(root / PRODUCT)]]
     assert static_tools.run_static_checks_on_files("argus-ci", [str(root / FIXTURE)], root=str(root),
                                                    exclude=_argus_ci().exclude) == []
+    assert all(str(root / FIXTURE) not in files for files in ran), ran  # every scanner stub returns []: check the calls

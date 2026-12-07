@@ -4,6 +4,8 @@ malformed ``findings`` field never crashes the parser or turns into characters o
 from __future__ import annotations
 
 import json
+import re
+from typing import get_args
 
 import pytest
 
@@ -64,13 +66,18 @@ def test_extract_prefers_the_object_with_the_key() -> None:
 def test_every_findings_worker_is_given_the_schema_it_must_return():
     # Each system prompt is sent alone: one that points at another worker's schema gets
     # replies with no status or summary.
-    from conductor.missions import parse_worker_json, system_for
+    from conductor.missions import MissionType, extract_json_object, parse_worker_json, system_for
 
-    for mission in ("security", "bughunt"):
+    for mission in get_args(MissionType):
         prompt = system_for(mission)
-        assert "same schema" not in prompt
-        for key in ('"status"', '"summary"', '"findings"', '"file"', '"line"', '"severity"'):
-            assert key in prompt, (mission, key)
+        assert not re.search(r"\b(same|another|other)\b[^.\n]*\b(schema|format|shape)\b", prompt), mission
+        # the schema itself, parsed out of the prompt: not words that happen to appear in its prose
+        schema = extract_json_object(prompt, "status")
+        assert schema is not None and {"status", "summary", "findings"} <= schema.keys(), (mission, schema)
+        for item in schema["findings"]:  # a worker that returns findings is told each one's fields
+            assert {"file", "title", "severity"} <= item.keys(), (mission, item)
+            if mission in ("security", "bughunt"):
+                assert "line" in item, mission
     reply = '{"status":"COMPLETED","summary":"one bug","findings":[],"escalate_reason":""}'
     res = parse_worker_json(reply, "t1")
     assert res.status == "COMPLETED" and res.summary == "one bug"
