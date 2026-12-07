@@ -1,5 +1,6 @@
 """The fixer eval's task checker and judge (#167): git and pytest only, no model calls."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -381,6 +382,32 @@ def test_a_candidate_cannot_spoof_the_judge_verdict(setup, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, out, "")
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert fr.judge_in_container(task, cand, args) == {"correct": False}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="prctl is Linux's")
+def test_the_judge_holding_the_tag_is_not_dumpable_by_the_candidates_processes(setup, monkeypatch, tmp_path):
+    # pack-ai-code-auditor-3627a5e8bd: a process of the candidate's (same uid, ptrace_scope may be 0) could
+    # read the tag from the judge's /proc/<pid>/mem and forge the last verdict line. The bootstrap runs here
+    # against a stand-in auditor.fixer_eval whose judge reports the judge process's own dumpable flag.
+    fr, task, cand, args = _judge_env(setup)
+    fake = tmp_path / "fake"
+    (fake / "auditor").mkdir(parents=True)
+    (fake / "auditor" / "__init__.py").write_text("")
+    (fake / "auditor" / "fixer_eval.py").write_text(
+        "import ctypes\n__all__ = ['Task', 'judge']\n"
+        "class Task:\n    def __init__(self, **kw): pass\n"
+        "def judge(*a):\n    return {'correct': False, 'dumpable': ctypes.CDLL(None).prctl(3, 0, 0, 0, 0)}\n")
+    real = subprocess.run
+
+    def fake_run(cmd, **kw):
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        code = cmd[cmd.index("-c") + 1].replace("/tmp/w", str(tmp_path / "judge-w"))
+        return real([sys.executable, "-c", code], input=kw["input"], cwd=fake, capture_output=True, text=True,
+                    env={**os.environ, "PYTHONPATH": str(fake)}, check=False)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = fr.judge_in_container(task, cand, args)
+    assert out == {"correct": False, "dumpable": 0}, out
 
 
 def test_a_judge_timeout_removes_its_container_and_returns_an_error(setup, monkeypatch):
