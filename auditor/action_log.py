@@ -8,7 +8,13 @@ address class (loopback, private or public, never the address), the status code,
 id. The request id is returned as ``X-Request-Id`` and stamped on the pack history entry and validation
 attempt the request wrote, so a status change traces back to its request.
 
-Never written: the token or any header, the request body (a patch), the query string. The file is only ever
+A request made with a per-agent token also carries ``token_sha``, the first 12 hex of the token's sha256 (#512), so
+a token's last use and the machine it is labelled for can be told apart from others of the same agent. A change to
+the agent token store carries ``changes``: what was done to which token (its sha256 prefix, agent, scope, label).
+A change made outside a request (the host CLI, the pack loop minting its session token) is a line of its own,
+method ``CLI`` and caller ``cli`` or ``pack-loop``.
+
+Never written: the token or any header, the request body (a patch, an issued token), the query string. The file is only ever
 opened for append.
 """
 from __future__ import annotations
@@ -56,11 +62,24 @@ def request_id() -> str:
     return cur["id"] if cur else ""
 
 
-def set_caller(caller: str, *, agent: str = "", scope: str = "") -> None:
-    """How the request authenticated; for a per-agent token (#270) also the agent and its scope."""
+def set_caller(caller: str, *, agent: str = "", scope: str = "", token_sha: str = "") -> None:
+    """How the request authenticated; for a per-agent token (#270) also the agent, its scope and its sha256
+    prefix (#512, never the token)."""
     cur = _request.get()
     if cur is not None:
-        cur.update(caller=caller, agent=agent, scope=scope)
+        cur.update(caller=caller, agent=agent, scope=scope, token_sha=token_sha)
+
+
+def record_change(change: dict[str, Any], *, by: str = "cli") -> None:
+    """A change to the agent token store (#512): onto the current request's line, or outside a request a line of
+    its own whose caller is *by*. *change* holds a sha256 prefix and metadata, never a token."""
+    cur = _request.get()
+    if cur is not None:
+        cur.setdefault("changes", []).append(change)  # type: ignore[arg-type]
+        return
+    row = entry(method="CLI", route="ai-audit agent-token", path_params={}, caller=by, client_host=None, status=0,
+                ms=0, rid=uuid.uuid4().hex[:16], changes=[change])
+    append({**row, "client": "local"})
 
 
 def agent() -> str:
@@ -106,8 +125,9 @@ def append(entry: dict[str, Any], output_dir: str | Path | None = None) -> None:
 
 
 def entry(*, method: str, route: str, path_params: dict[str, Any], caller: str, client_host: str | None,
-          status: int, ms: float, rid: str, at: datetime | None = None) -> dict[str, Any]:
-    return {
+          status: int, ms: float, rid: str, at: datetime | None = None, token_sha: str = "",
+          changes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    out = {
         "at": (at or datetime.now(UTC)).isoformat(timespec="seconds"),
         "id": rid,
         "method": method,
@@ -118,6 +138,11 @@ def entry(*, method: str, route: str, path_params: dict[str, Any], caller: str, 
         "status": int(status),
         "ms": round(ms),
     }
+    if token_sha:
+        out["token_sha"] = token_sha
+    if changes:
+        out["changes"] = changes
+    return out
 
 
 READ_TAIL_BYTES = 8 << 20  # the page reads the newest 8 MiB, so its cost doesn't grow with the log

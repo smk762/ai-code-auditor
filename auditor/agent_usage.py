@@ -36,6 +36,12 @@ spend_usd          The spend ledger's ``agent`` column (``auditor/spend_ledger.p
                    ``unattributed_pack_loop_usd``; plan-billed sessions are no money and aren't in the ledger.
 =================  ===========================================================================================
 
+**By machine** (#512): each agent row has ``by_label`` sub-rows, one per token label (the machine a token is for,
+``agent_tokens.label_of``), from the action log's ``token_sha`` on each request: API calls, refusals, validate runs
+and pack outcomes, which are tied to a request. PRs and spend aren't (``None``). A token without a label is
+``no label``; a request logged before ``token_sha`` was recorded is ``not recorded``. Trust and autonomy stay keyed
+by the agent id: the split is display only.
+
 Windows are half-open, ``[since, until)``: the budget month starts at 00:00 UTC on ``spend.reset_day``
 (``spend_ledger.budget_month_start``), and the 7-day window is the 7 × 24 hours before now.
 
@@ -65,6 +71,10 @@ COUNTED_STATUSES = ("claimed", "resolved", "unverified", "wontfix")
 PASSED_OUTCOMES = frozenset({"passed", "resolved", "unverified", "in_progress"})
 FAILED_OUTCOMES = frozenset({"failed", "not_applied"})
 ACTION_LOG_TAIL_BYTES = 128 << 20  # a month of write requests is a few MiB; read well past that
+NO_LABEL = "no label"  # a token with no label
+NOT_RECORDED = "not recorded"  # a request logged before the action log recorded the token's sha256 prefix
+LABEL_COLUMNS = ("api_calls", "api_refused", "claims", "validate_runs", "validate_passed", "validate_failed",
+                 "resolved", "unverified", "wontfix")  # what a request ties to a machine; PRs and spend aren't
 COLUMNS = ("api_calls", "api_refused", "claims", "validate_runs", "validate_passed", "validate_failed",
            "resolved", "unverified", "wontfix", "prs_opened", "prs_merged", "spend_usd")
 SOURCES = {
@@ -123,6 +133,17 @@ def _in(at: datetime | None, win: tuple[datetime, datetime]) -> bool:
 def _caller_key(caller: str) -> str:
     """A row key from the action log's caller: ``agent:<id>`` for an agent's token, the auth mode otherwise."""
     return caller or "none"
+
+
+def token_labels() -> dict[str, str]:
+    """``{sha256 prefix: label}`` of every token in the store ("" for one without a label). {} when unreadable."""
+    from auditor import agent_tokens
+
+    try:
+        return {str(r["sha256"]): str(r.get("label") or "") for r in agent_tokens.listing() if r.get("sha256")}
+    except Exception as exc:  # noqa: BLE001 — the report without the machine split is still a report
+        logger.info("agent usage: token store unreadable: %s", exc)
+        return {}
 
 
 def known_agents() -> list[str]:
@@ -188,24 +209,40 @@ def _empty() -> dict[str, Any]:
 def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]], loop_runs: Iterable[dict[str, Any]],
             merged_prs: Iterable[dict[str, Any]] | None, spend: dict[str, dict[str, dict[str, Any]]] | None,
             spend_ever: set[str] | None, unattributed_spend: dict[str, float] | None,
-            wins: dict[str, tuple[datetime, datetime]], agents: Iterable[str] = ()) -> dict[str, Any]:
+            wins: dict[str, tuple[datetime, datetime]], agents: Iterable[str] = (),
+            labels: dict[str, str] | None = None) -> dict[str, Any]:
     """The per-caller table from already-loaded records (see the module docstring for each column).
 
     *spend* is ``{window: ledger.spent_by_agent(...)}`` and *spend_ever* the agents the ledger has ever charged;
-    None for either means the ledger couldn't be read, and every spend cell stays None."""
+    None for either means the ledger couldn't be read, and every spend cell stays None. *labels* is
+    :func:`token_labels`, for each agent's split by machine."""
     from auditor.pack_loop import agent_for
 
     rows: dict[str, dict[str, dict[str, Any]]] = defaultdict(lambda: {w: _empty() for w in wins})
     for a in [*agents, *(spend_ever or ())]:  # the token store's agents, and any the ledger has charged
         _ = rows[f"agent:{a}"]
     _ = rows[SHARED]
+    labels = labels or {}
+    by_label: dict[str, dict[str, dict[str, dict[str, Any]]]] = defaultdict(
+        lambda: defaultdict(lambda: {w: {c: 0 for c in LABEL_COLUMNS} for w in wins}))
 
-    # the action log: calls, refusals, validate runs, and who made each request
+    def count(key: str, label: str, w: str, col: str, n: int = 1) -> None:
+        rows[key][w][col] += n
+        if key.startswith("agent:") and n:
+            by_label[key][label][w][col] += n
+
+    # the action log: calls, refusals, validate runs, and who made each request (and with which token)
     caller_of: dict[str, str] = {}
+    label_of: dict[str, str] = {}
     for r in actions:
+        if r.get("method") == "CLI":
+            continue  # a token change made on the host, not a request
         key = _caller_key(str(r.get("caller") or ""))
+        sha = str(r.get("token_sha") or "")
+        lab = (labels.get(sha) or NO_LABEL) if sha else NOT_RECORDED
         if rid := str(r.get("id") or ""):
             caller_of[rid] = key
+            label_of[rid] = lab
         if str(r.get("route") or "") in SKIP_ROUTES:
             continue
         at = _ts(r.get("at"))
@@ -216,16 +253,18 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
         for w, win in wins.items():
             if not _in(at, win):
                 continue
-            cell = rows[key][w]
-            cell["api_calls"] += 1
-            cell["api_refused"] += 400 <= status < 500
-            cell["validate_runs"] += r.get("route") == VALIDATE_ROUTE and 0 < status < 400
+            count(key, lab, w, "api_calls")
+            count(key, lab, w, "api_refused", int(400 <= status < 500))
+            count(key, lab, w, "validate_runs", int(r.get("route") == VALIDATE_ROUTE and 0 < status < 400))
 
     def who(entry: dict[str, Any]) -> str:
         if agent := str(entry.get("agent") or ""):  # stamped by the server from the token (#270)
             return f"agent:{agent}"
         rid = str(entry.get("request") or "")
         return caller_of.get(rid, UNKNOWN) if rid else LOCAL
+
+    def machine(entry: dict[str, Any]) -> str:
+        return label_of.get(str(entry.get("request") or ""), NOT_RECORDED)
 
     # pack status history, and validate_patch attempts (one run per request, its caller from the action log)
     runs: dict[str, dict[str, Any]] = {}
@@ -239,7 +278,7 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
             for w, win in wins.items():
                 if _in(at, win) and (w, status, key) not in seen:
                     seen.add((w, status, key))
-                    rows[key][w]["claims" if status == "claimed" else status] += 1
+                    count(key, machine(h), w, "claims" if status == "claimed" else status)
         for a in p.get("attempts") or []:
             rid = str(a.get("request") or "")
             if not rid:
@@ -252,7 +291,7 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
                else "validate_failed" if run["outcomes"] & FAILED_OUTCOMES else "")
         for w, win in wins.items():
             if col and _in(run["at"], win):
-                rows[key][w][col] += 1
+                count(key, label_of.get(rid, NOT_RECORDED), w, col)
 
     # PRs: opened by a pack-loop session (its agent), merged by trailer (display only)
     opened: dict[str, tuple[str, datetime | None]] = {}
@@ -291,12 +330,23 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
         return {SHARED: "shared token (people, CLI)", LOCAL: "no API request (CLI, nightly jobs)",
                 UNKNOWN: "request not in the action log", UNATTRIBUTED: "no Agent: trailer"}.get(key, key)
 
+    def split(key: str) -> list[dict[str, Any]]:
+        """The agent's sub-rows by machine; the columns a request can't tie to one are None."""
+        out = []
+        for lab in sorted(by_label.get(key, {}), key=lambda x: (x in (NO_LABEL, NOT_RECORDED), x)):
+            cells = {w: {c: by_label[key][lab][w].get(c) if c in LABEL_COLUMNS else None for c in COLUMNS}
+                     for w in wins}
+            out.append({"label": lab, "windows": cells})
+        return out
+
     return {
         "windows": {w: {"since": s.isoformat(timespec="seconds"), "until": u.isoformat(timespec="seconds")}
                     for w, (s, u) in wins.items()},
         "columns": list(COLUMNS),
         "rows": [{"key": k, "kind": "agent" if k.startswith("agent:") else "caller", "label": label(k),
-                  "windows": rows[k]} for k in sorted(rows, key=order) if shown(k)],
+                  "windows": rows[k], **({"by_label": split(k)} if k.startswith("agent:") else {})}
+                 for k in sorted(rows, key=order) if shown(k)],
+        "label_columns": list(LABEL_COLUMNS),
         "unattributed_pack_loop_usd": ({w: round(v, 4) for w, v in unattributed_spend.items()}
                                        if unattributed_spend is not None else None),
         "ledger_readable": spend is not None,
@@ -333,7 +383,8 @@ def usage(output_dir: str | Path | None = None, *, now: datetime | None = None, 
         packs=load_pack_records(out, earliest),
         loop_runs=load_loop_runs(out),
         merged_prs=trust_metrics.load_prs_cache(out),
-        spend=spend, spend_ever=ever, unattributed_spend=unattributed, wins=wins, agents=known_agents())
+        spend=spend, spend_ever=ever, unattributed_spend=unattributed, wins=wins, agents=known_agents(),
+        labels=token_labels())
     return {"generated_at": (now or datetime.now(UTC)).isoformat(timespec="seconds"), **report}
 
 
@@ -348,7 +399,7 @@ _SHORT = {"api_calls": "calls", "api_refused": "refused", "claims": "claims", "v
 def _cell(col: str, v: Any) -> str:
     if col == "spend_usd":
         return "not recorded" if v is None else f"${v:,.2f}"
-    return str(v)
+    return "-" if v is None else str(v)
 
 
 def render(report: dict[str, Any]) -> str:
@@ -358,7 +409,11 @@ def render(report: dict[str, Any]) -> str:
         title = "This budget month" if w == "month" else "Last 7 days"
         lines.append(f"{title} ({span['since'][:16]} to {span['until'][:16]} UTC)")
         head = ["who", *(_SHORT[c] for c in report["columns"])]
-        body = [[r["label"], *(_cell(c, r["windows"][w][c]) for c in report["columns"])] for r in report["rows"]]
+        body = []
+        for r in report["rows"]:
+            body.append([r["label"], *(_cell(c, r["windows"][w][c]) for c in report["columns"])])
+            body += [[f"  on {s['label']}", *("-" if c == "spend_usd" else _cell(c, s["windows"][w][c])
+                                               for c in report["columns"])] for s in r.get("by_label") or []]
         widths = [max(len(str(x)) for x in col) for col in zip(head, *body, strict=True)]
         for row in (head, *body):
             lines.append("  ".join(str(x).ljust(n) if i == 0 else str(x).rjust(n)

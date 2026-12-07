@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent tokens</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-agent-tokens">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Agent tokens</h1>
+    <div class="sub" id="sub">Admin only: the list loads once you give the API token, an auth code or an admin agent token.</div>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12">
+      <h2>Tokens</h2>
+      <p class="hint">Every agent token in the store, by its sha256 prefix: the token itself is shown once, when it is issued, and never again. Last used is the token's last write request in the action log (the log keeps no reads). <a href="/audit/agents/usage">Usage per agent and machine</a>.</p>
+      <div class="toolbar" role="group" aria-label="Filters">
+        <label>Model <select id="f-model"><option value="">all</option></select></label>
+        <label>Scope <select id="f-scope"><option value="">all</option></select></label>
+        <label>Machine <select id="f-label"><option value="">all</option></select></label>
+        <label><input type="checkbox" id="f-dead"> show revoked and expired</label>
+        <button class="secondary" id="reload" type="button">Load</button>
+      </div>
+      <div class="table-wrap"><table id="tokens"><thead><tr><th>Agent</th><th>Model</th><th>Scope</th><th>Machine</th><th>Created</th><th>Expires</th><th>Last used</th><th>State</th><th>sha256</th><th></th></tr></thead>
+        <tbody><tr><td colspan="10" class="empty">Not loaded</td></tr></tbody></table></div>
+      <p class="hint">Same list: <span class="mono" id="cmd-list"></span></p>
+      <span class="flash" id="flash" role="status"></span>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card span-6">
+      <h2>Issue a token</h2>
+      <form id="issue" class="token-form">
+        <label>Tool <input type="text" name="tool" list="tools" value="claude-code" required></label>
+        <label>Model <input type="text" name="model" list="models" placeholder="claude-opus-5.5"></label>
+        <label>Scope <select name="scope"><option>work</option><option>read</option><option>admin</option></select></label>
+        <label>Expires in (days) <input type="number" name="expires_days" min="1" max="3650" value="90"></label>
+        <label>Machine label <input type="text" name="label" placeholder="host name" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"></label>
+        <label>Note <input type="text" name="note" maxlength="200"></label>
+        <label id="confirm-row" hidden><input type="checkbox" name="confirm_admin"> I mean to issue an admin token: it can decide, override and manage tokens</label>
+        <datalist id="tools"></datalist><datalist id="models"></datalist>
+        <div><button class="primary" type="submit">Issue</button> <span class="hint" id="policy"></span></div>
+      </form>
+      <p class="hint">Same request: <span class="mono" id="cmd-issue"></span></p>
+      <p class="hint">On the host: <span class="mono" id="cli-issue"></span></p>
+    </div>
+
+    <div class="card span-6">
+      <h2>Revoke many</h2>
+      <p class="hint">Every live token of an agent, or of a machine (both given: tokens matching both). Refused from the next request on. One token: its Revoke button in the list.</p>
+      <form id="bulk" class="token-form">
+        <label>Agent <input type="text" name="agent" placeholder="claude-code:claude-haiku-5.5"></label>
+        <label>Machine label <input type="text" name="label"></label>
+        <div><button class="secondary" type="submit">Revoke</button></div>
+      </form>
+      <p class="hint">Same request: <span class="mono" id="cmd-revoke"></span></p>
+    </div>
+  </section>
+
+  <section class="grid" id="shown-box" hidden>
+    <div class="card span-12">
+      <h2>New token: copy it now</h2>
+      <p class="err" id="shown-why"></p>
+      <p class="hint">Put this line in <span class="mono" id="shown-file"></span> on <b id="shown-host"></b> (replacing the variable's old line), readable by its owner only. It is never shown again; close this box once it is copied.</p>
+      <textarea id="shown-line" readonly rows="2" aria-label="Suite file line with the new token"></textarea>
+      <div><button class="secondary" id="shown-copy" type="button">Copy</button> <button class="secondary" id="shown-close" type="button">Close</button></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const { esc } = UI;
+const BASE = location.origin;
+let report = null;
+
+// A value in single quotes for a shell line.
+const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const HDR = `-H "X-API-Token: $AI_AUDIT_API_TOKEN"`;
+
+function flash(msg, err) {
+  const el = document.getElementById("flash");
+  el.className = err ? "flash err" : "flash";
+  el.textContent = msg;
+}
+
+function filters() {
+  return { model: document.getElementById("f-model").value, scope: document.getElementById("f-scope").value,
+           label: document.getElementById("f-label").value };
+}
+
+function fillSelect(id, values, keep) {
+  const el = document.getElementById(id);
+  el.innerHTML = `<option value="">all</option>` + values.map((v) => `<option${v === keep ? " selected" : ""}>${esc(v)}</option>`).join("");
+}
+
+function day(iso) { return iso ? esc(String(iso).slice(0, 16).replace("T", " ")) : "—"; }
+
+function render() {
+  const f = filters();
+  const dead = document.getElementById("f-dead").checked;
+  fillSelect("f-model", report.facets.model, f.model);
+  fillSelect("f-scope", report.facets.scope, f.scope);
+  fillSelect("f-label", report.facets.label, f.label);
+  const rows = report.tokens.filter((t) => dead || t.state === "live" || t.state === "rotating");
+  document.querySelector("#tokens tbody").innerHTML = rows.map((t) => {
+    const live = t.state === "live" || t.state === "rotating";
+    const state = t.state === "rotating" ? `rotating, stops ${day(t.revoke_at)}` : esc(t.state);
+    const cls = { live: "ok", rotating: "warn", revoked: "critical", expired: "critical" }[t.state] || "";
+    return `<tr><td class="mono">${esc(t.agent)}</td><td class="mono">${esc(t.model || "—")}</td><td>${esc(t.scope)}</td>` +
+      `<td>${esc(t.label || "—")}</td><td>${day(t.created)}</td><td>${day(t.expires)}</td>` +
+      `<td>${t.last_used ? esc(UI.ago(t.last_used)) : "never recorded"}</td><td><span class="status ${cls}">${state}</span></td>` +
+      `<td class="mono">${esc(t.sha256)}</td><td>${live ? `<button class="secondary" data-rotate="${esc(t.sha256)}" type="button">Rotate</button> <button class="secondary" data-revoke="${esc(t.sha256)}" type="button">Revoke</button>` : ""}</td></tr>`;
+  }).join("") || `<tr><td colspan="10" class="empty">No tokens match</td></tr>`;
+  document.getElementById("sub").textContent =
+    `${report.tokens.length} of ${report.total} token(s) match the filters · store ${report.store} · loaded ${UI.ago(report.generated_at)}`;
+  document.getElementById("tools").innerHTML = report.issue.tools.map((t) => `<option value="${esc(t)}">`).join("");
+  document.getElementById("models").innerHTML = report.issue.models.map((m) => `<option value="${esc(m)}">`).join("");
+  const pol = Object.entries(report.issue.max_scope_by_model || {});
+  document.getElementById("policy").textContent = pol.length
+    ? "Scope policy: " + pol.map(([m, s]) => `${m} at most ${s}`).join("; ") : "";
+  document.getElementById("cmd-list").textContent = listCmd();
+}
+
+function listCmd() {
+  const qs = new URLSearchParams(Object.entries(filters()).filter(([, v]) => v)).toString();
+  return `curl -s ${HDR} "${BASE}/audit/agents/tokens.json${qs ? "?" + qs : ""}"`;
+}
+
+async function load() {
+  try {
+    const qs = new URLSearchParams(Object.entries(filters()).filter(([, v]) => v)).toString();
+    report = await UI.send("GET", `/audit/agents/tokens.json${qs ? "?" + qs : ""}`);
+    render();
+  } catch (e) {
+    flash(`Could not load the tokens: ${e.message}`, true);
+  }
+}
+
+function issueBody() {
+  const fd = new FormData(document.getElementById("issue"));
+  const body = { tool: fd.get("tool").trim(), model: fd.get("model").trim(), scope: fd.get("scope"),
+                 expires_days: fd.get("expires_days") ? Number(fd.get("expires_days")) : null,
+                 label: fd.get("label").trim(), note: fd.get("note").trim() };
+  if (body.scope === "admin") body.confirm_admin = fd.get("confirm_admin") === "on";
+  return body;
+}
+
+function updateCmds() {
+  const b = issueBody();
+  document.getElementById("confirm-row").hidden = b.scope !== "admin";
+  document.getElementById("cmd-issue").textContent =
+    `curl -s -X POST ${HDR} -H 'Content-Type: application/json' -d ${sq(JSON.stringify(b))} "${BASE}/audit/agents/tokens"`;
+  const agent = b.model ? `${b.tool}:${b.model}` : b.tool;
+  document.getElementById("cli-issue").textContent = `ai-audit agent-token add --agent ${sq(agent)} --scope ${b.scope}` +
+    (b.expires_days ? ` --expires-days ${b.expires_days}` : "") + (b.label ? ` --label ${sq(b.label)}` : "") +
+    (b.note ? ` --note ${sq(b.note)}` : "") + (b.scope === "admin" ? " --confirm-admin" : "") + " --suite-line";
+  const fd = new FormData(document.getElementById("bulk"));
+  const rv = { agent: fd.get("agent").trim(), label: fd.get("label").trim() };
+  document.getElementById("cmd-revoke").textContent =
+    `curl -s -X POST ${HDR} -H 'Content-Type: application/json' -d ${sq(JSON.stringify(rv))} "${BASE}/audit/agents/tokens/revoke"` +
+    ` · ai-audit agent-token revoke` + (rv.agent ? ` --agent ${sq(rv.agent)}` : "") + (rv.label ? ` --label ${sq(rv.label)}` : "");
+}
+
+function showToken(res, why) {
+  document.getElementById("shown-why").textContent = why;
+  document.getElementById("shown-file").textContent = res.suite_file;
+  document.getElementById("shown-host").textContent = res.label || "the machine that runs it";
+  document.getElementById("shown-line").value = res.suite_line;
+  document.getElementById("shown-box").hidden = false;
+  document.getElementById("shown-box").scrollIntoView();
+}
+
+function hideToken() {
+  document.getElementById("shown-line").value = "";
+  document.getElementById("shown-box").hidden = true;
+}
+
+document.getElementById("issue").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = issueBody();
+  try {
+    const res = await UI.send("POST", "/audit/agents/tokens", body);
+    showToken(res, `Issued ${res.agent} (${res.scope}), sha256 ${res.sha256}. ${res.shown_once}`);
+    document.getElementById("issue").reset();
+    updateCmds();
+    await load();
+  } catch (err) {
+    flash(`Not issued: ${err.message}`, true);
+  }
+});
+
+document.getElementById("bulk").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const body = { agent: fd.get("agent").trim(), label: fd.get("label").trim() };
+  if (!body.agent && !body.label) { flash("Name an agent or a machine label", true); return; }
+  if (!confirm(`Revoke every live token${body.agent ? ` of ${body.agent}` : ""}${body.label ? ` on ${body.label}` : ""}?`)) return;
+  try {
+    const res = await UI.send("POST", "/audit/agents/tokens/revoke", body);
+    flash(`Revoked ${res.count} token(s)${res.count ? ": " + res.revoked.join(", ") : ""}`);
+    await load();
+  } catch (err) {
+    flash(`Not revoked: ${err.message}`, true);
+  }
+});
+
+document.querySelector("#tokens tbody").addEventListener("click", async (e) => {
+  const rot = e.target.dataset.rotate, rev = e.target.dataset.revoke;
+  try {
+    if (rev) {
+      if (!confirm(`Revoke ${rev} now?\n\nSame: curl -s -X POST -H "X-API-Token: $AI_AUDIT_API_TOKEN" -H 'Content-Type: application/json' -d '{"sha_prefix":"${rev}"}' ${BASE}/audit/agents/tokens/revoke`)) return;
+      const res = await UI.send("POST", "/audit/agents/tokens/revoke", { sha_prefix: rev });
+      flash(`Revoked ${res.revoked.join(", ") || "nothing"}`);
+      await load();
+    } else if (rot) {
+      const hours = report.issue.rotate_grace_hours;
+      if (!confirm(`Issue a replacement for ${rot}? The old token keeps working for ${hours} h.\n\nSame: curl -s -X POST -H "X-API-Token: $AI_AUDIT_API_TOKEN" ${BASE}/audit/agents/tokens/${rot}/rotate · ai-audit agent-token rotate --sha ${rot} --suite-line`)) return;
+      const res = await UI.send("POST", `/audit/agents/tokens/${encodeURIComponent(rot)}/rotate`, {});
+      showToken(res, `Replacement ${res.sha256} for ${res.agent} (${res.scope}); ${res.old_sha256} stops at ${res.old_revoked_at}. ${res.shown_once}`);
+      await load();
+    }
+  } catch (err) {
+    flash(`Failed: ${err.message}`, true);
+  }
+});
+
+document.getElementById("shown-copy").addEventListener("click", async () => {
+  flash(await UI.copyText(document.getElementById("shown-line")) ? "Copied" : "Select the line and copy it", false);
+});
+document.getElementById("shown-close").addEventListener("click", hideToken);
+document.getElementById("reload").addEventListener("click", load);
+for (const id of ["f-model", "f-scope", "f-label"]) document.getElementById(id).addEventListener("change", load);
+document.getElementById("f-dead").addEventListener("change", () => report && render());
+for (const id of ["issue", "bulk"]) document.getElementById(id).addEventListener("input", updateCmds);
+document.getElementById("issue").addEventListener("change", updateCmds);
+updateCmds();
+document.getElementById("cmd-list").textContent = listCmd();
+load();
+</script>
+</body>
+</html>

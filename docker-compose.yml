@@ -34,10 +34,13 @@ x-auditor-base: &auditor-base
     # below to the same host path). Writable for /ui/outcome-labels; a directory, because a bind-mounted
     # file can't be replaced by the atomic rename every writer uses.
     - ${HOME}/.config/ai-code-auditor/eval:${HOME}/.config/ai-code-auditor/eval
-    # Per-agent API token hashes (#270), written only by `ai-audit agent-token` on the host; read-only here.
-    # A directory, so the CLI's atomic rename shows up in the container. Create it first
-    # (`ai-audit agent-token list` does), or docker makes it owned by root.
-    - ${HOME}/.config/ai-code-auditor/agents:${HOME}/.config/ai-code-auditor/agents:ro
+    # Per-agent API token hashes (#270). Read-write (#512): the admin-only /audit/agents/tokens routes issue,
+    # rotate and revoke here, and the host's `ai-audit agent-token` writes the same file; both take the store's
+    # fcntl lock (tokens.yaml.lock) and replace the file atomically at 0600. Only this directory is writable:
+    # the session store (agent-sessions/, the pack loop's tokens in clear) is not mounted at all. A directory,
+    # so the atomic rename shows up on both sides. Create it first (`ai-audit agent-token list` does), or docker
+    # makes it owned by root.
+    - ${HOME}/.config/ai-code-auditor/agents:${HOME}/.config/ai-code-auditor/agents
   environment:
     # Match the host clock so ledger/dashboard hours line up with the systemd timers.
     - TZ=${TZ:-Australia/Perth}

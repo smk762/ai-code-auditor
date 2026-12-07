@@ -47,7 +47,8 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
 def test_the_checked_in_file_names_every_key_with_a_comment() -> None:
     lines = REAL.read_text(encoding="utf-8").splitlines()
     flat = limits._flatten(yaml.safe_load("\n".join(lines)), REAL)
-    assert set(flat) == set(limits.SPEC), "config/limits.yaml must list every key, so it documents them all"
+    numeric = {k for k in flat if not k.startswith(limits.SCOPE_POLICY)}
+    assert numeric == set(limits.SPEC), "config/limits.yaml must list every key, so it documents them all"
     for i, line in enumerate(lines):
         m = re.match(r"\s*(\w+):\s*\S", line)
         if not m or line.lstrip().startswith("#"):

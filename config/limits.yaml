@@ -109,3 +109,15 @@ dedupe:
   min_statements: 2
   # Units at most for the exhaustive all-pairs check when LSH finds nothing.
   fallback_max: 200
+
+tokens:
+  # Hours a rotated agent token keeps working after its replacement is issued, so the machine can take the new one.
+  rotate_grace_hours: 24
+  # Days before an agent token expires that the watchdog sends a notice (once per token and expiry).
+  expiry_notice_days: 14
+  # Days without a write request (the action log keeps no reads) before a token is noticed as a candidate to revoke.
+  unused_days: 30
+  # The highest scope (read, work or admin) each model's agent tokens may hold, checked when one is issued or
+  # rotated, by the CLI and the API. A model not listed may hold any scope.
+  max_scope_by_model:
+    claude-haiku-5.5: work   # the low-tier trial model never decides or overrides
