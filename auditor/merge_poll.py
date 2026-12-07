@@ -116,8 +116,9 @@ def _github_headers(token: str = "") -> dict[str, str]:
 def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: float = 20.0) -> str:
     """Return the commit SHA at ``heads/<branch>`` via the GitHub REST API.
 
-    If *branch* is missing (404), tries ``main`` then ``master``. A 404 with no
-    token usually means a private repo — set ``GITHUB_TOKEN``.
+    If *branch* is missing (404), ``main`` then ``master`` are probed only to say why: another branch's
+    tip is never returned for *branch*. A 404 with no token usually means a private repo — set
+    ``GITHUB_TOKEN``.
     """
     # Without a token, do not probe main/master after a 404 — private repos
     # always 404 anonymously and would burn the 60 req/hr IP budget.
@@ -147,6 +148,10 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
 
         obj = payload.get("object") if isinstance(payload, dict) else None
         sha = str((obj or {}).get("sha") or "").strip() if isinstance(obj, dict) else ""
+        if sha and cand != branch:
+            # The repo is visible but has no *branch*: another branch's tip would describe different code.
+            raise RuntimeError(f"GitHub 404 for {slug}@{branch}: the repo has {cand} but no {branch} branch; "
+                               f"not substituting {cand}'s tip")
         if sha:
             return sha
         last_err = f"No SHA in GitHub ref response for {slug}@{cand}"

@@ -104,7 +104,9 @@ def test_dry_run_fetches_nothing_and_calls_nothing(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(cr, "fetch_pr_diff", lambda *a: pytest.fail("fetched a diff on a dry run"))
     monkeypatch.setattr(cr, "run_worker", lambda *a, **k: pytest.fail("called a worker on a dry run"))
     draft = cr.review_draft_pr(_draft(), mission="security", repo_path="/nonexistent", dry_run=True)
-    assert draft.code_review is not None and draft.code_review.status == "clean"
+    # nothing was reviewed: not a merge-ready verdict
+    assert draft.code_review is not None and draft.code_review.status == "dry_run"
+    assert draft.action != "merge_ready"
 
 
 def test_fetch_pr_diff_is_empty_when_gh_fails(monkeypatch: pytest.MonkeyPatch) -> None:

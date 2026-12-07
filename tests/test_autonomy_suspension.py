@@ -154,3 +154,12 @@ def test_an_automatic_suspension_without_a_reason_still_records(tmp_path: Path) 
     """pack-ai-code-auditor-817c1c1f25: auto: skips the length check, so a None reason crashed on .strip()."""
     row = suspension.suspend(reason=None, by="auto:gate", output_dir=tmp_path)  # type: ignore[arg-type]
     assert row["reason"] == "" and row["by"] == "auto:gate"
+
+
+@pytest.mark.parametrize("sus_at", [None, "", "yesterday"])
+def test_a_suspension_with_no_readable_time_refuses_resume(sus_at: str | None) -> None:
+    """pack-ai-code-auditor-1a04556415: a missing or bad suspension time skipped the 'after the suspension'
+    check, so a report from before it could lift it."""
+    sus = {"id": "x"} if sus_at is None else {"id": "x", "at": sus_at}
+    with pytest.raises(suspension.ResumeRefused, match="no readable time"):
+        suspension._check_fresh(_green(), sus, datetime.now(UTC))

@@ -49,3 +49,9 @@ def test_a_clean_exit_kills_what_the_child_left_in_its_group() -> None:
     while still_ours() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not still_ours()
+
+
+def test_str_input_without_text_mode_reaches_the_child() -> None:
+    """pack-ai-code-auditor-26045403c2: a str to a binary stdin pipe raised TypeError after the spawn."""
+    r = run(["cat"], input="héllo", capture_output=True)
+    assert r.returncode == 0 and r.stdout == "héllo".encode()
