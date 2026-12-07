@@ -6,7 +6,7 @@ import urllib.request
 
 import pytest
 
-from auditor import http_open
+# auditor.http_open is imported inside each test, so this file still collects on a tree without it
 
 
 class _Resp:
@@ -39,6 +39,8 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "FILE:///etc/passwd", "ftp://example.com/x",
                                  "data:text/plain,hi"])
 def test_refuses_non_http_urls(url: str, opened: list[str]) -> None:
+    from auditor import http_open
+
     with pytest.raises(ValueError, match="only http"):
         http_open.urlopen(url, timeout=1)
     with pytest.raises(ValueError, match="only http"):
@@ -48,6 +50,8 @@ def test_refuses_non_http_urls(url: str, opened: list[str]) -> None:
 
 @pytest.mark.parametrize("url", ["https://api.github.com/x", "http://127.0.0.1:8765/audit/x", "HTTPS://example.com"])
 def test_opens_http_urls(url: str, opened: list[str]) -> None:
+    from auditor import http_open
+
     with http_open.urlopen(urllib.request.Request(url), timeout=1) as resp:
         assert resp.read() == b"{}"
     assert opened == [url]
