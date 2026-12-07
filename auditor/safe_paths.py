@@ -63,17 +63,26 @@ def extract_tar(tar: tarfile.TarFile, dest: str | Path, *, drop_escaping_links: 
 
 
 def _remove_escaping_links(dest: Path) -> list[str]:
-    """Remove every symlink under *dest* that resolves outside it; their paths, relative to *dest*."""
+    """Remove every symlink under *dest* that resolves outside it; their paths, relative to *dest*. A directory it
+    can't list raises ``ExtractError`` rather than being passed over (the data filter gives directories default
+    modes, so an archive can't make one; a change there would fail closed here)."""
+    if not dest.is_dir():  # extraction failed before making it: nothing to check, and its error stands
+        return []
     root = Path(os.path.realpath(dest))
     out = []
-    for dirpath, dirnames, filenames in os.walk(dest):  # a link to a directory is listed, never descended
+
+    def unreadable(exc: OSError) -> None:
+        raise tarfile.ExtractError(f"can't check {exc.filename} for links out of the tree: {exc.strerror}") from exc
+
+    for dirpath, dirnames, filenames in os.walk(dest, onerror=unreadable):
         for name in dirnames + filenames:
             p = Path(dirpath) / name
-            # realpath, not resolve(): it returns a looping link instead of raising (3.12)
-            if p.is_symlink() and not Path(os.path.realpath(p)).is_relative_to(root):
-                p.unlink()
-                out.append(str(p.relative_to(dest)))
-                logger.info("extract_tar: link %s leads out of the tree; removed", out[-1])
+            if p.is_symlink():  # a link to a directory is listed here, never descended
+                # realpath, not resolve(): it returns a looping link instead of raising (3.12)
+                if not Path(os.path.realpath(p)).is_relative_to(root):
+                    p.unlink()
+                    out.append(str(p.relative_to(dest)))
+                    logger.info("extract_tar: link %s leads out of the tree; removed", out[-1])
     return out
 
 

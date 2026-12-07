@@ -107,6 +107,7 @@ def test_extract_tar_writes_nothing_outside_its_destination(tmp_path: Path, memb
                 continue
             info.type = {"dir": tarfile.DIRTYPE, "symlink": tarfile.SYMTYPE, "hardlink": tarfile.LNKTYPE}[kind]
             info.linkname = target
+            info.mode = 0o755  # TarInfo's default 0o644 makes a directory nobody can enter, so pytest can't clean up
             tar.addfile(info)
     buf.seek(0)
     with tarfile.open(fileobj=buf) as tar:
