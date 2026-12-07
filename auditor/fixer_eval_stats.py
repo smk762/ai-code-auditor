@@ -56,10 +56,21 @@ def load(path: Path) -> list[dict[str, Any]]:
         if not line.strip():
             continue
         try:
-            rows.append(json.loads(line))
+            row = json.loads(line)
         except json.JSONDecodeError:
             logger.warning("%s:%d: skipped a line that isn't JSON: %r", path, n, line[:80])
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+        else:
+            logger.warning("%s:%d: skipped a line that isn't a JSON object: %r", path, n, line[:80])
     return rows
+
+
+def _repo_of(pack_id: str) -> str:
+    """The repo in a ``pack-<repo>-<hash>`` id (a repo name may hold hyphens); "" when it isn't one."""
+    head, _, tail = pack_id.removeprefix("pack-").rpartition("-")
+    return head if pack_id.startswith("pack-") and head and tail else ""
 
 
 def outcomes(rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str, str], dict[int, bool]]:
@@ -126,7 +137,7 @@ def analyze(rows: list[dict[str, Any]], *, min_tasks: int = MIN_TASKS, baseline_
     tasks: dict[str, dict[str, Any]] = defaultdict(lambda: {"outcomes": {}})
     for (f, a, p), v in sorted(got.items()):
         tasks[p]["outcomes"].setdefault(f, {})[a] = [v[k] for k in sorted(v)]
-    repo = {r["pack_id"]: r.get("repo") or r["pack_id"].split("-")[1] for r in rows}
+    repo = {r["pack_id"]: r.get("repo") or _repo_of(r["pack_id"]) for r in rows}
     return {"runs": len(rows), "unjudged": sum(r.get("correct") is None for r in rows), "min_tasks": min_tasks,
             "tasks": [{"pack_id": p, "repo": repo.get(p), **t} for p, t in sorted(tasks.items())],
             "comparisons": comparisons, "noise_floor": noise}
@@ -148,5 +159,5 @@ def price(n_tasks: int, *, fixers: dict[str, float], arms: int = 2, repeats: int
     """One row per fixer: runs, the expected cost (*fixers*: USD per run), a high case and the cap bound."""
     runs = n_tasks * arms * repeats
     return [{"fixer": f, "tasks": n_tasks, "runs": runs, "usd_per_run": round(per, 3),
-             "expected_usd": round(runs * per, 2), "high_usd": round(runs * (high or fixers)[f], 2),
+             "expected_usd": round(runs * per, 2), "high_usd": round(runs * (high or {}).get(f, per), 2),
              "cap_bound_usd": round(runs * run_cap, 2)} for f, per in fixers.items()]

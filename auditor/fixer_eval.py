@@ -132,7 +132,8 @@ def candidates(packs_dir: Path, repo: str, cited_root: Path | None = None) -> tu
             out["a hidden test isn't a pytest test"] += 1
             continue
         n = pack.get("narrative") or {}
-        tasks.append(Task(pack["work_item_id"], repo, sha, rel, (pack.get("priority") or {}).get("severity", ""), tests,
+        # a pack file is named for its id: one missing the field (hand-edited, torn) still has a name
+        tasks.append(Task(str(pack.get("work_item_id") or f.stem), repo, sha, rel, (pack.get("priority") or {}).get("severity", ""), tests,
                           n.get("title", ""), n.get("description", ""), n.get("recommendation", "")))
     kept = [t for t in tasks if all(owners[x] == 1 for x in t.tests)]
     out["shares a test with another pack"] = len(tasks) - len(kept)
@@ -302,10 +303,17 @@ def diff_trees(base: Path, tree: Path) -> str:
             raise RuntimeError(f"git diff failed on {rel}: {r.stderr[:200]!r}")
         # bytes, no newline translation: CRLF and non-UTF-8 lines round-trip through apply_patch
         text = r.stdout.decode("utf-8", "surrogateescape")
-        for side in ("a", "b"):  # name the file by its repo path, not where it sat on disk
-            for path in (a, b):
-                text = text.replace(f"{side}{path}", f"{side}/{rel}")
-        out.append(text)
+        # Name the file by its repo path, not where it sat on disk: in the header only (everything
+        # before the first hunk or binary patch), so file content that quotes those paths is kept.
+        lines = text.splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            if line.startswith(("@@", "GIT binary patch")):
+                break
+            for side in ("a", "b"):
+                for path in (a, b):
+                    line = line.replace(f"{side}{path}", f"{side}/{rel}")
+            lines[i] = line
+        out.append("".join(lines))
     return "".join(out)
 
 
