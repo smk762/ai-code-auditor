@@ -572,8 +572,10 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
-                        "unreadable repos and a scanner canary, here and in the API container; alerts once (no LLM)")
-    wd.add_argument("--only", default="", help="Comma-separated checks to run (model,lanes,retries,poll,canary)")
+                        "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
+                        "unpriced models or price changes (#501), here and in the API container; alerts once (no LLM)")
+    wd.add_argument("--only", default="",
+                    help="Comma-separated checks to run (model,lanes,retries,poll,canary,spend,prices)")
     wd.add_argument("--json", action="store_true", help="Print the checks as JSON")
     wd.add_argument("--no-alert", action="store_true", help="Report only; send no webhook")
     wd.add_argument("--no-container", action="store_true", help="Skip the checks inside the API container")

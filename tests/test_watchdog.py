@@ -297,7 +297,7 @@ def test_the_report_route_serves_the_last_run(tmp_path: Path, monkeypatch) -> No
     assert client.get("/audit/watchdog.json").status_code == 404
     watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path)
     body = client.get("/audit/watchdog.json").json()
-    assert body["checks"] == [{"name": "poll", "status": "ok", "detail": "fine", "next_step": ""}]
+    assert body["checks"] == [{"name": "poll", "status": "ok", "detail": "fine", "next_step": "", "alert_key": ""}]
 
 
 def test_the_timer_runs_hourly_and_the_installer_enables_it() -> None:
@@ -319,3 +319,168 @@ def test_a_missing_branch_is_never_answered_with_another_branchs_tip() -> None:
             pytest.raises(RuntimeError) as err:
         fetch_branch_tip("smk762/x", "dev", token="t")
     assert "no dev branch" in str(err.value)
+
+
+# ── spend per provider and prices (#501) ───────────────────────────────────
+
+def _at(day: int, hour: float = 12.0) -> float:
+    """A UTC timestamp in November 2026: the budget month Nov 1 – Dec 1."""
+    return datetime(2026, 11, day, tzinfo=timezone.utc).timestamp() + hour * 3600
+
+
+NOW = _at(24)
+
+
+@pytest.fixture
+def lim(tmp_path: Path, monkeypatch):
+    """A limits file of the test's own, so a threshold comes from limits.yaml and not from this host's values."""
+    from auditor import limits
+
+    def write(gemini_usd: float = 30, **watch: float) -> None:
+        body = {"spend": {"total_usd": 1000, "providers": {"gemini_usd": gemini_usd, "xai_usd": 30, "openai_usd": 10}},
+                "watchdog": {"provider_quiet_hours": 24, "provider_active_days": 3, "jump_factor": 3,
+                             "jump_floor_usd": 10, "cap_margin_pct": 10, "price_change_notice_days": 14, **watch}}
+        p = tmp_path / "limits.yaml"
+        p.write_text(json.dumps(body), encoding="utf-8")  # JSON is YAML
+        monkeypatch.setattr(limits, "SHARED", p)
+        limits._cache = None
+
+    write()
+    monkeypatch.delenv("AI_AUDIT_WATCHDOG_QUIET_IGNORE", raising=False)
+    yield write
+    limits._cache = None
+
+
+def _spend(tmp_path: Path, rows: list[tuple[float, str, str, float]], name: str = "spend.db") -> Path:
+    """A ledger with the real schema and (ts, lane, model, usd) rows, in another profile than the default too:
+    one account pays for every profile."""
+    path = tmp_path / name
+    SpendLedger(path)
+    conn = sqlite3.connect(path)
+    conn.executemany("INSERT INTO spend (ts, lane, model, input_tokens, output_tokens, cost_usd, profile) "
+                     "VALUES (?, ?, ?, 1, 1, ?, 'client')", rows)
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _fails(checks: list[watchdog.Check]) -> dict[str, watchdog.Check]:
+    return {c.name: c for c in checks if c.status == "fail"}
+
+
+def test_a_provider_that_stops_spending_is_flagged_but_a_campaign_or_no_history_is_not(tmp_path: Path, lim) -> None:
+    # Grok in the council every 6h for a week, then nothing: a revoked key.
+    rows = [(_at(10) + h * 3600, "council", "xai/grok-4.7", 0.05) for h in range(0, 7 * 24, 6)]
+    stop = rows[-1][0]
+    db = _spend(tmp_path, rows)
+    assert _fails(watchdog.check_spend(ledger_path=db, now=stop + 12 * 3600)) == {}
+    gone = _fails(watchdog.check_spend(ledger_path=db, now=stop + 1.5 * DAY))
+    assert list(gone) == ["spend:xai:stopped"] and "XAI_API_KEY" in gone["spend:xai:stopped"].next_step
+    # The same spend in a campaign lane (an eval) is expected to stop.
+    evals = _spend(tmp_path, [(t, "eval", m, c) for t, _lane, m, c in rows], "eval.db")
+    assert _fails(watchdog.check_spend(ledger_path=evals, now=stop + 1.5 * DAY)) == {}
+    # No history at all: nothing expected, nothing flagged.
+    empty = _spend(tmp_path, [], "empty.db")
+    assert [(c.name, c.status) for c in watchdog.check_spend(ledger_path=empty, now=NOW)] == [("spend", "ok")]
+
+
+def test_a_jump_over_the_factor_and_the_floor_fails_once_a_day_not_per_figure(tmp_path: Path, lim) -> None:
+    week = [(_at(d), "council", "gemini/gemini-3.8-flash", 1.0) for d in range(16, 23)]  # $1/day
+    db = _spend(tmp_path, [*week, (NOW - 3600, "council", "gemini/gemini-3.8-flash", 20.0)])
+    jump = _fails(watchdog.check_spend(ledger_path=db, now=NOW))["spend:gemini:jump"]
+    assert "$20.00 in the last 24h" in jump.detail and "20.0x" in jump.detail and jump.alert_key == "jump"
+    # The figure grows by the next hour; the alert isn't sent again for it.
+    sent: list[dict] = []
+    assert watchdog.alert([jump], tmp_path, notify=sent.append, now=NOW)["sent"] == ["spend:gemini:jump"]
+    later = watchdog.Check(jump.name, "fail", jump.detail.replace("$20.00", "$23.00"), alert_key="jump")
+    assert watchdog.alert([later], tmp_path, notify=sent.append, now=NOW + 3600)["sent"] == []
+    assert len(sent) == 1
+
+
+def test_a_jump_below_the_floor_or_with_no_history_stays_quiet(tmp_path: Path, lim) -> None:
+    week = [(_at(d), "council", "gemini/gemini-3.8-flash", 1.0) for d in range(16, 23)]
+    small = _spend(tmp_path, [*week, (NOW - 3600, "council", "gemini/gemini-3.8-flash", 8.0)])  # 8x, under $10
+    assert "spend:gemini:jump" not in _fails(watchdog.check_spend(ledger_path=small, now=NOW))
+    first = _spend(tmp_path, [(NOW - 3600, "council", "xai/grok-4.7", 25.0)], "first.db")  # no week before it
+    assert "spend:xai:jump" not in _fails(watchdog.check_spend(ledger_path=first, now=NOW))
+
+
+def test_the_jump_thresholds_come_from_limits_yaml(tmp_path: Path, lim) -> None:
+    week = [(_at(d), "council", "gemini/gemini-3.8-flash", 1.0) for d in range(16, 23)]
+    db = _spend(tmp_path, [*week, (NOW - 3600, "council", "gemini/gemini-3.8-flash", 8.0)])
+    lim(jump_floor_usd=5)
+    assert "spend:gemini:jump" in _fails(watchdog.check_spend(ledger_path=db, now=NOW))
+    lim(jump_floor_usd=5, jump_factor=10)
+    assert "spend:gemini:jump" not in _fails(watchdog.check_spend(ledger_path=db, now=NOW))
+
+
+def test_a_provider_heading_for_its_cap_fails_and_one_well_under_it_does_not(tmp_path: Path, lim) -> None:
+    # $1/day all month: $23 spent by the 24th, ~$29 by the Dec 1 reset at the 7-day burn: within 10% of $30.
+    db = _spend(tmp_path, [(_at(d), "council", "gemini/gemini-3.8-flash", 1.0) for d in range(1, 24)])
+    cap = _fails(watchdog.check_spend(ledger_path=db, now=NOW))["spend:gemini:cap"]
+    assert "$23.00 of its $30.00 cap (spend.providers.gemini_usd)" in cap.detail and cap.alert_key == "near"
+    assert "within 10% of the cap" in cap.detail
+    lim(cap_margin_pct=0)  # the margin comes from limits.yaml: at 0% only reaching the cap counts
+    assert "spend:gemini:cap" not in _fails(watchdog.check_spend(ledger_path=db, now=NOW))
+    lim(gemini_usd=100)
+    assert "spend:gemini:cap" not in _fails(watchdog.check_spend(ledger_path=db, now=NOW))
+    over = _spend(tmp_path, [(_at(20), "council", "gemini/gemini-3.8-flash", 120.0)], "over.db")
+    assert _fails(watchdog.check_spend(ledger_path=over, now=NOW))["spend:gemini:cap"].alert_key == "over"
+
+
+def test_recorded_credit_that_runs_out_before_the_reset_fails(tmp_path: Path, lim) -> None:
+    db = _spend(tmp_path, [(_at(d), "council", "xai/grok-4.7", 1.0) for d in range(10, 24)])
+    SpendLedger(db).record_credit("xai", 5.0, ts=_at(20, 0))
+    credit = _fails(watchdog.check_spend(ledger_path=db, now=NOW))["spend:xai:credit"]
+    assert "credit ~$1.00 left ($5.00 read 2026-11-20, $4.00 spent since)" in credit.detail
+    SpendLedger(db).record_credit("xai", 500.0, ts=_at(23, 18))
+    assert "spend:xai:credit" not in _fails(watchdog.check_spend(ledger_path=db, now=NOW))
+
+
+def test_an_unpriced_model_used_or_configured_is_a_notice_naming_it(tmp_path: Path, lim) -> None:
+    db = _spend(tmp_path, [(NOW - DAY, "council", "xai/grok-9-mystery", 0.5),
+                           (NOW - DAY, "audit", "claude-opus-5-5-20261201", 0.5),  # a dated alias is priced
+                           (NOW - DAY, "audit", "anthropic/claude-haiku-5-5", 0.1)])
+    checks = watchdog.check_prices(ledger_path=db, now=NOW, configured=lambda: [
+        ("scan (openai)", "gpt-9", True), ("pack loop opus", "claude-opus-5-5", True)])
+    by = {c.name: c for c in checks}
+    assert sorted(by) == ["prices:gpt-9", "prices:xai/grok-9-mystery"]
+    assert all(c.status == "warn" and c.alert_key == "unpriced" for c in checks)
+    assert "1 ledger row(s)" in by["prices:xai/grok-9-mystery"].detail
+    assert "configured in scan (openai)" in by["prices:gpt-9"].detail
+    # A notice is sent once, not daily, and forgotten without a "cleared" message once priced.
+    sent: list[dict] = []
+    assert watchdog.alert(checks, tmp_path, notify=sent.append, now=NOW)["notices"] == sorted(by)
+    assert watchdog.alert(checks, tmp_path, notify=sent.append, now=NOW + 2 * DAY)["notices"] == []
+    ok = [watchdog.Check("prices", "ok", "all priced")]
+    assert watchdog.alert(ok, tmp_path, notify=sent.append, now=NOW + 3 * DAY) == {
+        "sent": [], "recovered": [], "notices": []}
+    assert len(sent) == 1 and "NOTE prices:gpt-9" in sent[0]["summary"]
+    assert [c.status for c in watchdog.check_prices(ledger_path=db, now=NOW, configured=lambda: [])] == ["warn"]
+
+
+def test_a_price_change_is_reminded_only_within_its_notice_window(tmp_path: Path, lim) -> None:
+    def changes(day: datetime) -> list[watchdog.Check]:
+        return [c for c in watchdog.check_prices(ledger_path=tmp_path / "none.db", now=day.timestamp(),
+                                                 configured=lambda: []) if c.name.startswith("prices:change")]
+
+    assert changes(datetime(2026, 12, 17, 12)) == []  # 15 days before
+    [note] = changes(datetime(2026, 12, 18, 12))
+    assert note.name == "prices:change:gemini-3.8-flash:2027-01-01" and note.status == "warn"
+    assert "from $0.75/$3.75 to $1.50/$7.50 per 1M tokens (input/output) on 2027-01-01, in 14 day(s)" in note.detail
+    assert changes(datetime(2027, 1, 2, 12)) == []  # past
+    lim(price_change_notice_days=30)
+    assert len(changes(datetime(2026, 12, 7, 12))) == 1
+
+
+def test_every_configured_default_model_is_priced(monkeypatch) -> None:
+    from auditor.spend_ledger import is_priced
+
+    for var in ("AI_AUDIT_LLM_PROVIDER", "AI_AUDIT_LLM_MODEL", "AI_AUDIT_CONDUCTOR_MODEL", "AI_AUDIT_WORKER_MODEL",
+                "AI_AUDIT_PR_REVIEW_MODEL", "AI_AUDIT_TOOL_LOOP_MODEL", "AI_AUDIT_OUTSIDE_MODELS"):
+        monkeypatch.delenv(var, raising=False)
+    configured = watchdog.configured_models()
+    wheres = {w for w, _m, _u in configured}
+    assert {"conductor", "workers", "pr_review", "hunter loop", "outside models", "pack loop haiku"} <= wheres
+    unpriced = sorted({f"{m} ({w})" for w, m, in_use in configured if in_use and not is_priced(m)})
+    assert unpriced == [], "a model the defaults run is missing from auditor/spend_ledger.PRICES"
