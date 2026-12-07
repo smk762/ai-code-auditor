@@ -82,7 +82,7 @@ GET|POST /mcp                         MCP server (streamable HTTP): the agent pa
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
-GET  /audit/autonomy/decide           The level an agent may act at for a change (repo, agent, class, paths, title)
+GET  /audit/autonomy/decide           The level an agent may act at for its PR (repo, pr; the rest is derived)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
@@ -2311,7 +2311,7 @@ class _ValidatePatchRequest(BaseModel):
     revalidate: bool = False
     # who made the patch, as ``<tool>[:<model>]`` (the ``Agent:`` trailer's form): kept on each pack's
     # attempt so the next agent can tell its own tries from another's (#231). Self-reported, so it is
-    # display only: autonomy rests on commit trailers and never reads it. None: ``unknown``.
+    # display only: merge trust takes the token's agent (auditor/merge_trust.py), never this. None: ``unknown``.
     agent: str | None = None
 
     @field_validator("agent")
@@ -2532,6 +2532,31 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
             })
         except Exception as exc:  # noqa: BLE001 — history is best-effort; the validation result stands
             logger.warning("could not record a validate_patch attempt on pack %s: %s", pid, exc)
+
+
+def _record_validated_change(request: _ValidatePatchRequest, response: dict[str, Any],
+                             results: list[dict[str, Any]]) -> None:
+    """Keep a passing run that resolved packs for merge trust (``auditor/merge_trust.py``): the patch's
+    fingerprint, the packs it resolved with their classes, and the token's agent (#270), never the request's own
+    ``agent``. ``/audit/autonomy/decide`` matches a PR's diff against it. Never raises."""
+    from auditor import merge_trust
+
+    if request.revalidate or not response.get("passed"):
+        return
+    try:
+        packs = []
+        for res in results:
+            pk = res.get("pack") or {}
+            if not (pk.get("updated") and pk.get("status") == "resolved" and pk.get("id")):
+                continue
+            data = _load_pack_for_repo(str(pk["id"]), request.repo)[0] or {}
+            cls = ((data.get("governance") or {}).get("finding_class") or {})
+            packs.append({"id": str(pk["id"]), "class": str(cls.get("id") or "") if isinstance(cls, dict) else ""})
+        merge_trust.record(_output_dir(), repo=request.repo, patch=request.patch, agent=action_log.agent(),
+                           base_sha=str(response.get("base_sha") or ""), packs=packs,
+                           request=action_log.request_id())
+    except Exception as exc:  # noqa: BLE001 — the validation result stands; decide then fails closed for it
+        logger.warning("could not record the validated change for merge trust: %s", exc)
 
 
 def _failed_attempt_reason(response: dict) -> str:
@@ -2847,6 +2872,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                             failure_summary=[reason], raw_output=reason, tripwire=list(wire.hits))
             response.pop("semantic", None)
         _record_attempts(request, response, results)
+        _record_validated_change(request, response, results)
         return JSONResponse(response)
     except HTTPException:
         raise
@@ -3371,19 +3397,35 @@ def get_pack_loop() -> JSONResponse:
 @app.get("/audit/autonomy/decide")
 def get_autonomy_decide(
     repo: str = Query(..., min_length=1, max_length=100),
-    agent: str = Query(default="", max_length=100, description="<tool>:<model>, as in the Agent: trailer"),
-    finding_class: str = Query(default="", alias="class", max_length=100),
-    paths: str = Query(default="", max_length=8000, description="comma-separated repo-relative paths the PR changes"),
-    title: str = Query(default="", max_length=500),
+    pr: int | None = Query(default=None, ge=1, description="the PR's number: everything else is derived from it"),
+    agent: str = Query(default="", max_length=100, description="ignored: the agent is the validate_patch token's"),
+    finding_class: str = Query(default="", alias="class", max_length=100, description="ignored: derived"),
+    paths: str = Query(default="", max_length=8000, description="ignored: the PR's diff on GitHub is used"),
+    title: str = Query(default="", max_length=500, description="ignored: the PR's title on GitHub is used"),
 ) -> JSONResponse:
-    """The level *agent* may act at for this change (#61), so an agent knows whether it may merge its own green PR
-    (only at ``auto_merge``). Read-only, no auth: the answer grants nothing the merge itself doesn't still need."""
+    """The level the agent behind PR *pr* may act at (#61), so it knows whether it may merge its own green PR
+    (only at ``auto_merge``). Derived on the server (``auditor/merge_trust.py``): the paths, title and draft state
+    from GitHub, the packs, class and agent from the validate_patch run that resolved packs on that exact diff and
+    the token that called it. ``agent``, ``class``, ``paths`` and ``title`` are accepted from older callers and
+    ignored (listed in ``ignored``); without ``pr`` nothing can be derived and the answer fails closed. Read-only,
+    no auth: the answer grants nothing the merge itself doesn't still need."""
     from auditor import autonomy
 
-    d = autonomy.decide(repo, finding_class, agent=agent, title=title, output_dir=_output_dir(),
-                        paths=[p.strip() for p in paths.split(",") if p.strip()][:500])
-    return JSONResponse({"level": d.level, "reason": d.reason, "scope": d.scope, "irreversible": d.irreversible,
-                         "may_merge": d.level == "auto_merge"})
+    sent = {"agent": agent, "class": finding_class, "paths": paths, "title": title}
+    ignored = sorted(k for k, v in sent.items() if v)
+    if pr is None:
+        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir()), "draft_pr",
+                             "fail closed (no pr= given: the server derives the change from the PR)")
+        derived: dict[str, Any] | None = None
+    else:
+        d, got = autonomy.decide_pr(repo, pr, output_dir=_output_dir())
+        derived = got.as_dict()
+    body: dict[str, Any] = {"level": d.level, "reason": d.reason, "scope": d.scope, "irreversible": d.irreversible,
+                            "may_merge": d.level == "auto_merge", "derived": derived}
+    if ignored:
+        body["ignored"] = {"params": ignored, "why": "class, paths, title and agent are derived on the server from "
+                           "the PR and validate_patch's record; the values sent were not used"}
+    return JSONResponse(body)
 
 
 @app.get("/audit/pr-summary")

@@ -52,19 +52,21 @@ gh pr checks <pr> --watch
 
 ```bash
 curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" \
-  --data-urlencode "repo=<repo>" --data-urlencode "agent=<tool>:<model>" --data-urlencode "class=<class>" \
-  --data-urlencode "paths=$(git diff --name-only origin/dev...HEAD | paste -sd, -)" \
-  --data-urlencode "title=$(gh pr view <pr> --json title -q .title)"
+  --data-urlencode "repo=<repo>" --data-urlencode "pr=<pr>"
 ```
 
-Let curl encode each value (`-G --data-urlencode`): a title with `&` or `=` in a hand-built query string
-cuts the title short, so the words the irreversible check reads in it never arrive, and can add parameters.
-Take the paths from the diff, not from memory.
+Let curl encode each value (`-G --data-urlencode`), never a hand-built query string. You send only the repo and
+the PR number: the server reads the PR's changed paths, title and draft state from GitHub, and takes the packs,
+their class and who you are from the `validate_patch` run that resolved packs on that exact diff and the token
+that made the call. Trailers don't count, and `agent`, `class`, `paths` or `title` sent along are ignored (the
+answer lists them under `ignored`). A PR whose diff no resolving `validate_patch` run matches (you changed it
+after validating, or validated with the shared token) never gets `auto_merge`; nor does one the server can't
+read from GitHub.
 
 Merge (`gh pr merge <pr> --merge --delete-branch`) only if it answers `"level": "auto_merge"` and the
-PR isn't a draft. Otherwise leave the PR open and ready for review, and you're done. Pass every path the
-PR changes, conflict resolutions included: a PR that touches the merge policy itself (`autonomy.yaml`,
-guard seeds, the evidence and reland rules, the kill switch, these rules) never gets `auto_merge`.
+PR isn't a draft. Otherwise leave the PR open and ready for review, and you're done. A PR that touches the
+merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill switch, these rules),
+conflict resolutions included, never gets `auto_merge`.
 
 **Red.** Read the failure (`gh run view <run> --log-failed`).
 

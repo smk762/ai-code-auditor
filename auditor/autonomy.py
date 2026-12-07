@@ -26,6 +26,13 @@ this file and its config, the evidence and reland rules, the kill switch, guard 
 never reaches ``auto_merge``: an agent must not merge under rules its own PR (or its conflict
 resolution) just changed. The list lives here, not in the config, so editing the config can't drop it.
 
+``decide_pr`` is what an agent asks before merging its own PR (``GET /audit/autonomy/decide?repo=&pr=``). It
+takes nothing from the caller but the repo and the PR number: the paths, title and draft state come from GitHub,
+the packs, class and agent from what validate_patch resolved on that exact diff and the token that called it
+(``auditor/merge_trust.py``). Whatever it can't derive fails closed: ``draft_pr`` when the real paths are
+unknown (GitHub unreachable), never above ``ready_pr`` when no validate_patch run backs the diff or the PR is a
+draft. Commit trailers never reach it.
+
 State is ``reports/autonomy.json`` (levels, since when, why, the metrics). Each refresh appends one
 line to ``reports/autonomy_history.jsonl``, which is never overwritten: it is the record of a month
 on ``draft_pr`` that any promotion needs.
@@ -362,7 +369,7 @@ class Decision:
 POLICY_PATHS: tuple[str, ...] = (
     "autonomy.yaml", "*/autonomy.yaml", "guard_seeds.yaml", "*/guard_seeds.yaml",
     "auditor/autonomy.py", "auditor/evidence.py", "auditor/reland.py", "auditor/suspension.py",
-    "auditor/house_rules.md",
+    "auditor/house_rules.md", "auditor/merge_trust.py",
 )
 
 
@@ -418,3 +425,31 @@ def decide(repo: str, finding_class: str = "", *, agent: str = "", paths: list[s
         return Decision("ready_pr", f"merge policy ({pol}): a person merges it", key, bool(irr))
     return Decision(level, why, key, bool(irr))
 
+
+
+def _capped(d: Decision, level: str, why: str) -> Decision:
+    """*d*, held to at most *level*, with *why* in front of its reason."""
+    if _rank(d.level) <= _rank(level):
+        return Decision(d.level, f"{why}; {d.reason}", d.scope, d.irreversible)
+    return Decision(level, f"{why}: never above {level}", d.scope, d.irreversible)
+
+
+def decide_pr(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: Config | None = None,
+              fetch: Any = None) -> tuple[Decision, Any]:
+    """The level the agent behind PR *pr* may act at, from server-side records only (``merge_trust.derive``),
+    and what was derived. With several finding classes the lowest level wins."""
+    from auditor import merge_trust
+
+    cfg = cfg or load_config()
+    got = merge_trust.derive(repo, pr, output_dir, fetch=fetch)
+    if got.paths is None:  # nothing is known about the change, not even whether it is irreversible
+        return _capped(decide(repo, output_dir=output_dir, cfg=cfg), "draft_pr",
+                       f"fail closed (the PR couldn't be read: {got.problem})"), got
+    picks = [decide(repo, cls, agent=got.agent, paths=got.paths, title=got.title, output_dir=output_dir, cfg=cfg)
+             for cls in (got.classes or [""])]
+    d = min(picks, key=lambda x: _rank(x.level))
+    if got.problem:
+        d = _capped(d, "ready_pr", f"human review ({got.problem})")
+    if got.draft:
+        d = _capped(d, "ready_pr", "the PR is a draft")
+    return d, got
