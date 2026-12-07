@@ -31,7 +31,6 @@ LANE = "fixer_eval"
 UPSTREAM = "https://api.anthropic.com"
 MAX_OUTPUT = 16000
 MAX_BODY = 32 * 1024 * 1024  # a request body larger than this is refused unread
-LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 _RUN = re.compile(r"/run/([A-Za-z0-9._-]{1,120})(/v1/messages)(?:\?.*)?")
 _SKIP_HEADERS = {"host", "content-length", "authorization", "x-api-key", "connection", "accept-encoding"}
 
@@ -123,8 +122,11 @@ def read_usage(payload: bytes) -> dict[str, Any] | None:
 
 
 def handler(meter: Meter, models: str, key: str, client: httpx.Client,
-            access_key: str = "") -> type[BaseHTTPRequestHandler]:
-    """*access_key*: when set, a request's ``x-api-key`` must equal it (the fixers get it as their API key)."""
+            access_key: str) -> type[BaseHTTPRequestHandler]:
+    """A request's ``x-api-key`` must equal *access_key* (the fixers get it as their API key). An empty one is
+    refused here: it would forward anyone's request with the real *key*."""
+    if not access_key:
+        raise ValueError("fixer proxy: an empty access key would spend the real key for any caller")
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: object) -> None:
             logger.debug(fmt, *args)
@@ -141,7 +143,7 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
             m = _RUN.fullmatch(self.path)
             if not m:
                 return self._fail(404, "not proxied")
-            if access_key and not hmac.compare_digest(
+            if not hmac.compare_digest(
                     (self.headers.get("x-api-key") or "").encode(), access_key.encode()):
                 return self._fail(401, "not a fixer of this eval")
             try:
@@ -200,14 +202,14 @@ def serve(port: int = 8080, host: str | None = None) -> None:
     """Serve on *host* (``FIXER_PROXY_BIND``, default loopback): the proxy spends the real key, so it is
     reachable from another machine only when the caller opts in. The eval's container sets ``0.0.0.0``: it
     publishes no port to the host, but the container also sits on Docker's default bridge for its route out,
-    where the host and other containers reach it: so beyond loopback it serves only with ``FIXER_PROXY_KEY``,
-    which each request must carry as its ``x-api-key``."""
+    where the host and other containers reach it. On any bind (loopback is every local user's) it serves only
+    with ``FIXER_PROXY_KEY``, which each request must carry as its ``x-api-key``."""
     logging.basicConfig(level=logging.WARNING)
     host = host if host is not None else (os.environ.get("FIXER_PROXY_BIND") or "127.0.0.1")
     access_key = os.environ.get("FIXER_PROXY_KEY", "").strip()
-    if host not in LOOPBACK and not access_key:
-        raise SystemExit(f"fixer proxy: binding {host!r} spends the real key for anyone who reaches it; "
-                         "set FIXER_PROXY_KEY")
+    if not access_key:
+        raise SystemExit(f"fixer proxy: binding {host!r} without FIXER_PROXY_KEY spends the real key for anyone "
+                         "who reaches it; set FIXER_PROXY_KEY")
     models = os.environ["FIXER_MODEL"]
     meter = Meter(SpendLedger(os.environ["AI_AUDIT_SPEND_DB"]), total_usd=float(os.environ["FIXER_TOTAL_USD"]),
                   run_usd=float(os.environ["FIXER_RUN_USD"]))

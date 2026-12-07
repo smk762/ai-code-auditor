@@ -10,7 +10,7 @@ How: :func:`arm` makes a throwaway HOME holding decoy credential files (``~/.env
 for the run), ``proc.child_env`` points every child's HOME at it, and every captured output
 (``proc.run`` and ``validate_node``'s runner) goes through :func:`screen`, which records a hit when
 it finds a decoy token or the value of one of this process's own secrets (an env var named like a
-token, key, secret or password, or the password in any env var's URL, such as ``DATABASE_URL``), and blanks it. The endpoint then fails the run with ``tool:
+token, key, secret, password, credential, cookie or auth code, or the password in any env var's URL, such as ``DATABASE_URL``), and blanks it. The endpoint then fails the run with ``tool:
 "tripwire"``, never skipped and never excused by a base-tree comparison, and no pack moves.
 
 The decoys are files no library reads on its own (not ``~/.netrc`` or ``~/.aws/credentials``, which
@@ -39,7 +39,11 @@ REDACTED = "[redacted by ai-audit tripwire]"
 
 # An env var whose value is a credential of this process: never shown to a patch's code, so seeing it
 # in that code's output means the code read it from somewhere it shouldn't (a file on disk).
-_SECRET_NAME_RE = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY", re.IGNORECASE)
+# AUTH and PAT count only as a whole name part or AUTH_CODE (GITHUB_PAT, npm's ``_auth``, AI_AUDIT_AUTH_CODE), never
+# inside PATH, SSH_AUTH_SOCK or XAUTHORITY. Bare SESSION is left out: XDG_SESSION_ID, DBUS_SESSION_BUS_ADDRESS and the like
+# are secret-shaped but no secret, and a value counted here fails any run whose output shows it.
+_SECRET_NAME_RE = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL|COOKIE"
+                             r"|BEARER|AUTH_CODE|(?:^|_)AUTH$|(?:^|_)PAT(?:_|$)", re.IGNORECASE)
 _MIN_SECRET_LEN = 16
 # A value that is just another variable's name (AI_AUDIT_LLM_API_KEY_ENV=ANTHROPIC_API_KEY), not a secret.
 _IDENTIFIER_RE = re.compile(r"[A-Z0-9_]+")

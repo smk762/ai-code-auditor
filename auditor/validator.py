@@ -28,12 +28,13 @@ from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
 from auditor.proc import child_env, run as proc_run
-from auditor import netns, validate_cache
+from auditor import netns, tripwire, validate_cache
 
 logger = logging.getLogger(__name__)
 
 NO_PROJECT = "no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)"
-NOTHING_TO_RUN = "none"  # tool: a docs/config-only patch in a repo with no project at its root (#405)
+NOTHING_TO_RUN = "none"  # tool: nothing could judge the patch (#405, #399); evidence counts it as no tests run
+_LINTED_SUFFIXES = (".py", ".pyi", ".ipynb")  # what the lint_only fallback (ruff/flake8) reads
 _OUTPUT_LIMIT = 8000  # chars — cap raw_output to avoid huge payloads
 _SUMMARY_LINE_LIMIT = 20  # max lines returned by extract_failure_summary
 
@@ -124,9 +125,21 @@ def _table(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+UNISOLATED_TOOLCHAIN = ("{tool} can't run isolated yet: it fetches modules and builds (build.rs, cgo) as it tests, "
+                        "so validate_patch would run the patch's code on the host with network access. Not run; "
+                        f"{netns.MODE_ENV}={netns.ALLOW} or the project in config/{netns.CONFIG_FILE} runs it anyway")
+
+
+def _unisolated_ok(repo_path: Path) -> bool:
+    """Go and Rust tests have no sandbox yet: they run only where the host or the project opted out of one."""
+    return netns.mode() == netns.ALLOW or bool(netns.allowance(repo_path))
+
+
 def _run_go(repo_path: Path, timeout_s: int) -> ValidationResult:
     if shutil.which("go") is None:
         return _skipped("go not installed")
+    if not _unisolated_ok(repo_path):
+        return _skipped(UNISOLATED_TOOLCHAIN.format(tool="go test"))
     cmd = ["go", "test", "./..."]
     return _exec(cmd, cwd=repo_path, tool="go_test", timeout_s=timeout_s)
 
@@ -134,6 +147,8 @@ def _run_go(repo_path: Path, timeout_s: int) -> ValidationResult:
 def _run_rust(repo_path: Path, timeout_s: int) -> ValidationResult:
     if shutil.which("cargo") is None:
         return _skipped("cargo not installed")
+    if not _unisolated_ok(repo_path):
+        return _skipped(UNISOLATED_TOOLCHAIN.format(tool="cargo test"))
     cmd = ["cargo", "test"]
     return _exec(cmd, cwd=repo_path, tool="cargo_test", timeout_s=timeout_s)
 
@@ -850,6 +865,9 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             return python, ""
         shutil.rmtree(venv, ignore_errors=True)
         reqs = cache_dir / f".{venv.name}.txt"
+        scratch = cache_dir / f".{venv.name}.tmp"
+        shutil.rmtree(scratch, ignore_errors=True)
+        scratch.mkdir(mode=0o700)
         reqs.write_text("\n".join(["pytest", *lines]) + "\n", encoding="utf-8")
         try:
             if minor == here:
@@ -863,17 +881,33 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                          env=child_env(UV_PYTHON_INSTALL_DIR=str(cache_dir / ".uv-python"),
                                        UV_CACHE_DIR=str(cache_dir / ".uv-cache"),
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1"))
+            # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
+            # to the venv, the pip cache and temp, it can't read the tree or the host to send them anywhere.
+            # Its config is off: a pip.conf under the (unreadable) HOME would fail the run, and one there
+            # mustn't redirect the index either.
+            pip_cache = cache_dir / ".pip-cache"
+            pip_cache.mkdir(exist_ok=True)
+            # Its own HOME and TMPDIR unless a tripwire gives the run decoy ones: never the system temp dir,
+            # where the trees under test are exported.
+            own = {} if tripwire.active() else {"HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
+                                                "TEMP": str(scratch)}
+            install, why = netns.install_wrap(
+                [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", str(reqs)],
+                rw=[venv, pip_cache, scratch], ro=[reqs, cache_dir / ".uv-python"])
+            if not install:
+                shutil.rmtree(venv, ignore_errors=True)
+                return None, why
             # pip's default cache is under HOME, which is / (unwritable) for the container's uid.
-            proc_run([str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check",
-                            "-r", str(reqs)], check=True, capture_output=True, text=True,
-                           timeout=VENV_BUILD_TIMEOUT_S,
-                           env=child_env(PIP_CACHE_DIR=str(cache_dir / ".pip-cache")))
+            proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
+                     env=child_env(PIP_CACHE_DIR=str(pip_cache), PIP_CONFIG_FILE=os.devnull, **own))
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, ((exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
         except (subprocess.TimeoutExpired, OSError) as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, str(exc)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
         (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
         validate_cache.evict_in_background(cache_dir)
@@ -1142,15 +1176,14 @@ def validate_patch_tree(
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
                                     raw_output="no project at the repo root and the patch changes only docs or "
                                                "config: nothing to run")
-        if whole.tool == "lint_only":
-            # No test runner, so validate_repo linted the whole tree's .py files, and this patch changes no .py
-            # (nor JS) file: every file the lint read is one the patch leaves alone, and old findings there
-            # would fail it whatever it changed (#399; an HTML-only patch in #484). A docs/config patch is then
-            # judged by the evidence bar's non_code rule; one with code still needs a repro or a waiver there,
-            # because no test ran.
+        if whole.tool == "lint_only" and not any(f.endswith(_LINTED_SUFFIXES) for f in changed):
+            # No test runner, so validate_repo linted the whole tree. The linter reads only Python files and the
+            # patch changes none, so every finding is in code it leaves alone and would fail it whatever it
+            # changed (#399: docs/config; #484: a UI caption). Nothing ran on the patch, so the evidence bar
+            # still wants a test or a waiver for any code in it (tests_ran is false for NOTHING_TO_RUN).
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
-                                    raw_output="no tests to run and the patch changes no Python or JS file: a "
-                                               "lint of the repo's untouched code says nothing about it")
+                                    raw_output="no tests to run and the patch changes no Python file: a lint "
+                                               "of the repo's untouched code says nothing about it")
         return whole
     cache = cache_dir or Path(".validate_venvs")
     notes: list[str] = []
@@ -1255,6 +1288,9 @@ def _test_python_projects(
                 continue
             ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips)
             continue
+        if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
+            skips.append(f"{label}: {skip}")
+            continue
         python, err = ensure_test_venv(root, cache)
         if python is None:
             notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
@@ -1286,6 +1322,9 @@ def _test_loose(
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
     fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them."""
     ran: list[tuple[str, ValidationResult]] = []
+    if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
+        skips += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {skip}" for d in groups]
+        return ran
     python, err = ensure_test_venv(root, cache, loose_test_deps(root, [t for ts in groups.values() for t in ts]))
     if python is None:
         notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")
