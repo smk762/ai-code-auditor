@@ -33,7 +33,8 @@ from auditor import netns, validate_cache
 logger = logging.getLogger(__name__)
 
 NO_PROJECT = "no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)"
-NOTHING_TO_RUN = "none"  # tool: a docs/config-only patch in a repo with no project at its root (#405)
+NOTHING_TO_RUN = "none"  # tool: nothing could judge the patch (#405, #399); evidence counts it as no tests run
+_LINTED_SUFFIXES = (".py", ".pyi", ".ipynb")  # what the lint_only fallback (ruff/flake8) reads
 _OUTPUT_LIMIT = 8000  # chars — cap raw_output to avoid huge payloads
 _SUMMARY_LINE_LIMIT = 20  # max lines returned by extract_failure_summary
 
@@ -1142,11 +1143,13 @@ def validate_patch_tree(
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
                                     raw_output="no project at the repo root and the patch changes only docs or "
                                                "config: nothing to run")
-        if whole.tool == "lint_only" and _docs_or_config_only(changed):
-            # No test runner, so validate_repo linted the whole tree: every file it read is one this docs/config
-            # patch leaves alone, and old findings there would fail it whatever it changed (#399).
+        if whole.tool == "lint_only" and not any(f.endswith(_LINTED_SUFFIXES) for f in changed):
+            # No test runner, so validate_repo linted the whole tree. The linter reads only Python files and the
+            # patch changes none, so every finding is in code it leaves alone and would fail it whatever it
+            # changed (#399: docs/config; #484: a UI caption). Nothing ran on the patch, so the evidence bar
+            # still wants a test or a waiver for any code in it (tests_ran is false for NOTHING_TO_RUN).
             return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
-                                    raw_output="no tests to run and the patch changes only docs or config: a lint "
+                                    raw_output="no tests to run and the patch changes no Python file: a lint "
                                                "of the repo's untouched code says nothing about it")
         return whole
     cache = cache_dir or Path(".validate_venvs")
