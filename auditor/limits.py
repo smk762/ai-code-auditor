@@ -223,7 +223,7 @@ _warned: set[str] = set()
 
 
 def _stamp(files: list[Path]) -> tuple:
-    out = []
+    out: list[tuple[str, int | None, int | None]] = []
     for p in files:
         try:
             st = p.stat()
@@ -248,7 +248,8 @@ def load() -> dict[str, Any]:
     global _cache
     _warn_retired()
     files = paths()
-    stamp = (_stamp(files), active().dir if active() else None)
+    prof = active()
+    stamp = (_stamp(files), prof.dir if prof else None)
     with _lock:
         if _cache is not None and _cache[0] == stamp:
             return _cache[1]
