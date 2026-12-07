@@ -38,28 +38,39 @@ def merge_ceiling(monkeypatch: pytest.MonkeyPatch) -> autonomy.Config:
     return cfg
 
 
-def test_an_agent_may_merge_only_at_auto_merge(client, tmp_path: Path, merge_ceiling) -> None:
+def _ask(client, tmp_path: Path, monkeypatch, files: tuple[str, ...], *, title: str = "Fix x",
+         agent: str = "claude-code:claude-opus-5.5") -> dict:
+    """decide for PR 7 of demo, whose diff on GitHub changes *files* and was validated by *agent*'s token."""
+    from tests.test_merge_trust import _diff, _pr, _validated
+
+    diff = _diff(*files)
+    _pr(monkeypatch, diff, title=title)
+    _validated(tmp_path, diff, agent=agent)
+    return client.get("/audit/autonomy/decide", params={"repo": "demo", "pr": 7}).json()
+
+
+def test_an_agent_may_merge_only_at_auto_merge(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
     agent = "claude-code:claude-opus-5.5"
     scope = autonomy.scope_key("demo", "", agent)
-    q = {"repo": "demo", "agent": agent, "paths": "app/x.py"}
 
     _state(tmp_path, scope, "ready_pr")
-    body = client.get("/audit/autonomy/decide", params=q).json()
+    body = _ask(client, tmp_path, monkeypatch, ("app/x.py",))
     assert body["level"] == "ready_pr" and body["may_merge"] is False
 
     _state(tmp_path, scope, "auto_merge")
-    assert client.get("/audit/autonomy/decide", params=q).json()["may_merge"] is True
+    assert _ask(client, tmp_path, monkeypatch, ("app/x.py",))["may_merge"] is True
     # another agent's level is its own: it starts at the default and may not merge
-    assert client.get("/audit/autonomy/decide", params={**q, "agent": "cursor"}).json()["may_merge"] is False
+    assert _ask(client, tmp_path, monkeypatch, ("app/y.py",), agent="cursor")["may_merge"] is False
 
 
-def test_an_irreversible_change_is_never_mergeable_by_an_agent(client, tmp_path: Path, merge_ceiling) -> None:
+def test_an_irreversible_change_is_never_mergeable_by_an_agent(client, tmp_path: Path, merge_ceiling,
+                                                                monkeypatch) -> None:
     agent = "claude-code:claude-opus-5.5"
     _state(tmp_path, autonomy.scope_key("demo", "", agent), "auto_merge")
-    for extra in ({"paths": "alembic/versions/0042_x.py"}, {"paths": "app/auth.py"}, {"title": "Drop old rows"}):
-        body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent, **extra}).json()
-        assert body["level"] == "draft_pr" and body["may_merge"] is False and body["irreversible"], extra
-
+    for files, title in ((("alembic/versions/0042_x.py",), "Fix x"), (("app/auth.py",), "Fix x"),
+                         (("app/x.py",), "Drop old rows")):
+        body = _ask(client, tmp_path, monkeypatch, files, title=title)
+        assert body["level"] == "draft_pr" and body["may_merge"] is False and body["irreversible"], files
 
 
 def test_the_brief_links_the_pack_at_the_apis_current_base(client, tmp_path: Path, monkeypatch) -> None:
@@ -80,14 +91,14 @@ def test_the_brief_links_the_pack_at_the_apis_current_base(client, tmp_path: Pat
 
 @pytest.mark.parametrize("path", ["config/autonomy.yaml", "profiles/acme/autonomy.yaml", "config/guard_seeds.yaml",
                                   "auditor/evidence.py", "auditor/reland.py", "auditor/autonomy.py",
-                                  "auditor/house_rules.md", "./auditor/suspension.py"])
+                                  "auditor/house_rules.md", "./auditor/suspension.py",
+                                  "auditor/merge_trust.py"])
 def test_a_change_to_the_merge_policy_is_never_mergeable_by_an_agent(client, tmp_path: Path, merge_ceiling,
-                                                                     path: str) -> None:
+                                                                     monkeypatch, path: str) -> None:
     # A conflict an agent resolves in autonomy.yaml must not loosen the rules that then let it merge (house rules §4).
     agent = "claude-code:claude-opus-5.5"
     _state(tmp_path, autonomy.scope_key("demo", "", agent), "auto_merge")
-    body = client.get("/audit/autonomy/decide",
-                      params={"repo": "demo", "agent": agent, "paths": f"app/x.py,{path}"}).json()
+    body = _ask(client, tmp_path, monkeypatch, ("app/x.py", path.removeprefix("./")))
     assert body["level"] == "ready_pr" and body["may_merge"] is False and "merge policy" in body["reason"], body
 
 
@@ -103,4 +114,7 @@ def test_the_decide_command_lets_curl_encode_its_query(doc: str) -> None:
     # the irreversible check reads never arrived, and an "=" in it could add parameters.
     text = (Path(__file__).resolve().parent.parent / doc).read_text(encoding="utf-8")
     assert "/audit/autonomy/decide?" not in text, f"{doc}: build the decide query with curl -G --data-urlencode"
-    assert '--data-urlencode "paths=$(git diff --name-only' in text, f"{doc}: take the paths from the diff"
+    assert '--data-urlencode "pr=<pr>"' in text, f"{doc}: decide is asked about the PR, by number"
+    # the server derives class, paths and agent from the PR and validate_patch's record (auditor/merge_trust.py)
+    for sent in ("paths=", "class=", "agent=<"):
+        assert f'--data-urlencode "{sent}' not in text, f"{doc}: decide ignores {sent}; don't tell agents to send it"

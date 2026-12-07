@@ -330,6 +330,19 @@ class GitHubHub:
         diff = self._call("GET", f"/repos/{slug}/compare/{base}...{head}", accept="application/vnd.github.diff")
         return str(((meta or {}).get("merge_base_commit") or {}).get("sha") or ""), diff
 
+    def pull(self, slug: str, number: int) -> dict[str, Any]:
+        """One PR as GitHub has it: title, draft, state, head sha, its commits' messages and its diff (the
+        three-dot diff from its base branch, as the PR page shows it). For ``auditor/merge_trust.py``."""
+        meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
+        commits = self._call("GET", f"/repos/{slug}/pulls/{int(number)}/commits?per_page=100") or []
+        diff = self._call("GET", f"/repos/{slug}/pulls/{int(number)}", accept="application/vnd.github.diff")
+        return {"title": str(meta.get("title") or ""), "draft": bool(meta.get("draft")),
+                "state": str(meta.get("state") or ""), "head": str((meta.get("head") or {}).get("sha") or ""),
+                "body": str(meta.get("body") or ""),
+                "messages": [str((c.get("commit") or {}).get("message") or "") for c in commits
+                             if isinstance(c, dict)],
+                "diff": str(diff or "")}
+
     def comment(self, slug: str, number: int, body: str) -> None:
         self._call("POST", f"/repos/{slug}/issues/{number}/comments", {"body": body})
 
