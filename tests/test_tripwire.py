@@ -123,3 +123,15 @@ def test_a_clean_patch_still_resolves_under_the_decoy_home(mono) -> None:  # noq
     body = _post(patch=FIX + _test_file('assert os.environ["HOME"].endswith("/home")'), pack_id=mono["pack"])
     assert body["passed"] and body["tool"] == "pytest" and "tripwire" not in body, body
     assert body["pack"]["status"] == "resolved"
+
+
+def test_credential_names_beyond_token_key_and_password_are_host_secrets() -> None:
+    val = "Zr8kQ2vN5xW7mT1pL9sB"
+    named = ["AI_AUDIT_AUTH_CODE", "GOOGLE_CREDENTIALS", "SESSION_COOKIE", "BEARER", "GITHUB_PAT", "PAT_FOR_CI",
+             "npm_config__auth", "BASIC_AUTH", "AI_AUDIT_AUTH_CODE_INPUT"]
+    assert set(tripwire.host_secrets({n: val + n for n in named}).values()) == set(named)
+    # secret-shaped values under names that only contain those letters: never a credential, and a false hit
+    # would fail every run whose output shows one
+    benign = ["PATH", "PYTHONPATH", "SSH_AUTH_SOCK", "XAUTHORITY", "AI_AUDIT_AUTH_MODE", "XDG_SESSION_ID",
+              "DBUS_SESSION_BUS_ADDRESS", "LORA_API_AUTH_HEADER"]
+    assert tripwire.host_secrets({n: "/run/user/1000/" + n.lower() for n in benign}) == {}
