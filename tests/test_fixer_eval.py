@@ -313,6 +313,16 @@ def test_put_refuses_a_path_outside_the_tree_before_creating_anything(tmp_path, 
     assert list((tmp_path / "linked").iterdir()) == []
 
 
+def test_put_refuses_a_directory_rather_than_writing_its_tree_listing(tmp_path):
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q")
+    sha = _commit(mirror, {"pkg/calc.py": FIXED})
+    with pytest.raises(subprocess.CalledProcessError):
+        fe.put(mirror, sha, "pkg", tmp_path / "tree")
+    assert not (tmp_path / "tree/pkg").exists()
+
+
 def test_put_writes_a_path_inside_the_tree(tmp_path):
     mirror = tmp_path / "mirror"
     mirror.mkdir()

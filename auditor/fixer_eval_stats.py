@@ -26,12 +26,15 @@ takes more turns costs more than this says, so the per-run cap is printed beside
 from __future__ import annotations
 
 import json
+import logging
 import random
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 MIN_TASKS = 30
 BOOTSTRAP = 10_000
@@ -44,7 +47,19 @@ def fixer_of(row: dict[str, Any]) -> str:
 
 
 def load(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
+    """The JSONL results at *path*. A line that doesn't parse (an append cut off by a kill or a full disk)
+    is logged and skipped, so one torn line neither loses the other runs nor blocks a resume."""
+    if not path.exists():
+        return []
+    rows = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            logger.warning("%s:%d: skipped a line that isn't JSON: %r", path, n, line[:80])
+    return rows
 
 
 def outcomes(rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str, str], dict[int, bool]]:
@@ -73,7 +88,7 @@ def paired(a: dict[str, float], b: dict[str, float], *, label_a: str, label_b: s
                            "a_rate": round(statistics.fmean(a[k] for k in common), 3) if common else None,
                            "b_rate": round(statistics.fmean(b[k] for k in common), 3) if common else None,
                            "a_better_on": sum(d > 0 for d in diffs), "b_better_on": sum(d < 0 for d in diffs)}
-    if len(common) < min_tasks:
+    if len(common) < max(min_tasks, 1):  # no paired task gives no interval, whatever the floor
         return {**res, "verdict": "insufficient"}
     lo, hi = _interval(diffs, f"{SEED}:{label_a}:{label_b}")
     verdict = f"{label_a} better" if lo > 0 else f"{label_b} better" if hi < 0 else "no difference shown"

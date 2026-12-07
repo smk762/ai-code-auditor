@@ -137,6 +137,7 @@ def prs_for(c: Candidate, named: dict[str, list[dict[str, Any]]], prs: list[dict
             if merged is None or merged < since:
                 continue
         out.append(("file", pr))
+        seen.add(pr.get("url"))  # the same PR listed twice (overlapping pages) is tried once
     return out
 
 

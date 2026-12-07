@@ -315,3 +315,27 @@ def test_a_claude_ignore_entry_ignores_only_paths_under_claude(tmp_path):
     assert pa._ignored(tmp_path, ".claude/settings.local.json") is True
     assert pa._ignored(tmp_path, "src/app.py") is False
     assert pa._ignored(tmp_path, ".claude-notes/x") is False
+
+
+@pytest.mark.parametrize("lines, rel, want", [
+    ("/settings.local.json\n", ".claude/settings.local.json", False),   # anchored at the root only
+    ("settings.local.json\n", ".claude/settings.local.json", True),     # unanchored: any depth
+    ("/.claude/settings.local.json\n", ".claude/settings.local.json", True),
+    ("other/settings.local.json\n", ".claude/settings.local.json", False),
+    (".claude/*.json\n!.claude/settings.local.json\n", ".claude/settings.local.json", False),  # last wins
+    ("!.claude/settings.local.json\n.claude/*.json\n", ".claude/settings.local.json", True),
+    (".claude/\n!.claude/settings.local.json\n", ".claude/settings.local.json", True),  # dir stays ignored
+    ("settings.local.json/\n", ".claude/settings.local.json", False),   # directory-only pattern
+])
+def test_ignore_rules_follow_gitignore_anchoring_and_negation(tmp_path, lines, rel, want):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text(lines)
+    assert pa._ignored(tmp_path, rel) is want
+
+
+def test_a_rule_in_the_claude_gitignore_is_relative_to_claude(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/.gitignore").write_text("/settings.local.json\n")
+    assert pa._ignored(tmp_path, ".claude/settings.local.json") is True
+    assert pa._ignored(tmp_path, "settings.local.json") is False

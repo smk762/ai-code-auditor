@@ -53,6 +53,7 @@ import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import time
 import urllib.error
@@ -449,8 +450,25 @@ def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
     branch = f"{BRANCH_PREFIX}{slug}"
     path = checkout.parent / f"{checkout.name}-pl-{slug}"
     _git(checkout, "fetch", "-q", "origin")
-    _git(checkout, "worktree", "add", "-q", str(path), "-b", branch, "origin/dev")
+    # `worktree add -b` makes the branch before it checks the path, so a failed add (the path exists) leaves the
+    # branch behind, and every later attempt on this pack fails on "already exists". A branch with no commits
+    # past origin/dev holds nothing: drop one left like that, and the one a failed add here just made.
+    _drop_empty_branch(checkout, branch)
+    try:
+        _git(checkout, "worktree", "add", "-q", str(path), "-b", branch, "origin/dev")
+    except subprocess.SubprocessError:
+        _drop_empty_branch(checkout, branch)
+        raise
     return path, branch
+
+
+def _drop_empty_branch(checkout: Path, branch: str) -> None:
+    """Delete *branch* if it exists, has no commits past ``origin/dev`` and no worktree has it checked out."""
+    try:
+        if _git(checkout, "rev-list", "--count", f"origin/dev..refs/heads/{branch}").strip() == "0":
+            _git(checkout, "branch", "-D", branch)  # git refuses a branch a worktree has checked out
+    except (subprocess.SubprocessError, OSError):
+        pass  # no such branch, or it's checked out: nothing to drop
 
 
 def billing_mode(today: str | None = None) -> str:
@@ -522,6 +540,23 @@ def lane_left() -> float:
     return get_ledger().remaining(LANE)
 
 
+def _run_group(cmd: list[str], *, cwd: Path, timeout_s: float, env: dict[str, str]) -> subprocess.CompletedProcess:
+    """``subprocess.run`` in a session of its own: on timeout the whole process group is killed, not only the
+    direct child, so a session's tool processes (a test run, a validate_patch curl) don't outlive it."""
+    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **LENIENT_TEXT, env=env,
+                          start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model: str = MODEL,
                 timeout_s: int = 5400, note: str = "", billing: str = "api") -> dict[str, Any]:
     """One headless Claude Code session; its JSON result (``total_cost_usd``, ``num_turns``, ``result`` …).
@@ -531,8 +566,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
            "--max-budget-usd", f"{budget_usd:.2f}"]
     note = note or f"session:{cwd.name}"
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=timeout_s, check=False,
-                              env=session_env(billing=billing))
+        proc = _run_group(cmd, cwd=cwd, timeout_s=timeout_s, env=session_env(billing=billing))
     except subprocess.TimeoutExpired:
         return _unpriced(f"session timed out after {timeout_s}s", ran=True, budget_usd=budget_usd, model=model,
                          note=note, billing=billing)

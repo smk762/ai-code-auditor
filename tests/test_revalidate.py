@@ -196,3 +196,10 @@ def test_api_poster_refuses_without_an_audit_api_base(monkeypatch) -> None:
     monkeypatch.setattr(rv.urllib.request, "urlopen", lambda *a, **k: pytest.fail("no request without a base"))
     with pytest.raises(ValueError, match="AI_AUDIT_PUBLIC_BASE_URL"):
         rv.api_poster(busy_wait_s=0)({})
+
+
+def test_a_pr_listed_twice_is_tried_once() -> None:
+    pr = {"url": "u/pull/9", "repo": "r", "merge_sha": "a" * 40, "merged_at": "2026-11-18T00:00:00+00:00",
+          "pack_ids": []}
+    c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver", since="2026-11-17T08:00:00+00:00")
+    assert rv.prs_for(c, {}, [pr, dict(pr)]) == [("file", pr)]
