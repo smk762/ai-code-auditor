@@ -88,6 +88,7 @@ def test_spend_accrues_at_read_time_and_the_log_stays_append_only(tmp_path: Path
     assert done["spend"]["usd"] == 6.0 and done["spend"]["manual_usd"] == 1.93 and done["spend"]["status"] == "known"
     text = (tmp_path / hc.HISTORY_NAME).read_text()
     assert text.startswith(first) and len(text.splitlines()) == 2  # the change's line is never rewritten
+    _only(tmp_path, T0 + timedelta(days=31))
     assert (tmp_path / hc.HISTORY_NAME).read_text() == text  # reading writes nothing
     with pytest.raises(hc.HarnessChangeError, match="no change"):
         hc.add_spend(tmp_path, "hc-nope", usd=1, note="for nothing at all")

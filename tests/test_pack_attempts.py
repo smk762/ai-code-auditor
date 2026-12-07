@@ -190,9 +190,13 @@ def test_a_requests_agent_never_reaches_what_autonomy_reads(tmp_path: Path, monk
 def test_a_patch_that_does_not_apply_is_kept_and_a_revalidation_is_not(tmp_path: Path, monkeypatch) -> None:
     client, out = _endpoint(tmp_path, monkeypatch)
     junk = "--- a/svc/app/nope.py\n+++ b/svc/app/nope.py\n@@ -1 +1 @@\n-x\n+y\n"
-    client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a"})
-    client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a",
-                                               "revalidate": True})
+    first = client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a"})
+    again = client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a",
+                                                       "revalidate": True})
+    # both were handled (a rejected revalidation would also leave one attempt)
+    for r in (first, again):
+        assert r.status_code == 200, r.text
+        assert r.json()["patch_applied"] is False, r.text
     [a] = load_pack(out, "pack-a")["verification"]["attempts"]
     assert a["outcome"] == "not_applied" and a["reason"]
     assert load_pack(out, "pack-a")["status"] == "claimed"

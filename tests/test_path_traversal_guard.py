@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -153,7 +154,8 @@ def test_extract_tar_can_drop_escaping_links_but_not_escaping_files(tmp_path: Pa
     dest = tmp_path / "out"
     with _tar(tarfile.TarInfo("ok.txt"), _link("up", "../../etc/passwd")) as tar:
         extract_tar(tar, dest, drop_escaping_links=True)
-    assert (dest / "ok.txt").exists() and not (dest / "up").exists()
+    # lexists: the link's target doesn't exist here, so exists() would be False for a link that was made
+    assert (dest / "ok.txt").exists() and not os.path.lexists(dest / "up")
     with _tar(tarfile.TarInfo("../evil.txt")) as tar, pytest.raises(tarfile.FilterError):
         extract_tar(tar, tmp_path / "out2", drop_escaping_links=True)
 

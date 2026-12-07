@@ -23,9 +23,10 @@ def test_unknown_weights_are_none_and_reserve_the_default(monkeypatch, geo) -> N
 
 
 def test_fractional_layer_size_is_multiplied_before_rounding_up(monkeypatch) -> None:
-    _config(monkeypatch, {"num_layers": 10, "layer_size_mb": 1.95, "overhead_mb": 50})
-    assert gpu_lease.model_mb("m") == 20
-    assert gpu_lease.vram_mb("m") == 70
+    # ceil(10 * 1.5) = 15; rounding each layer first would give 10 * ceil(1.5) = 20
+    _config(monkeypatch, {"num_layers": 10, "layer_size_mb": 1.5, "overhead_mb": 50})
+    assert gpu_lease.model_mb("m") == 15
+    assert gpu_lease.vram_mb("m") == 65
 
 
 def test_a_string_layer_size_is_read_as_a_number(monkeypatch) -> None:
