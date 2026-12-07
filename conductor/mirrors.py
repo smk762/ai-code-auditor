@@ -333,34 +333,6 @@ def ensure_checkout_aliases(cfg: dict[str, Any]) -> list[MirrorSyncResult]:
     return results
 
 
-def sync_one_mirror(
-    name: str,
-    config_path: str | Path | None = None,
-    *,
-    branch: str | None = None,
-) -> MirrorSyncResult:
-    """Clone/fetch a single named mirror and check out *branch*.
-
-    An explicit *branch* wins; otherwise the config ``default_branch`` (or ``dev``).
-    """
-    cfg = load_mirrors_config(config_path)
-    root = Path(cfg.get("mirror_root") or host_path("~/mirrors"))
-    root.mkdir(parents=True, exist_ok=True)
-    preferred = str(branch or cfg.get("default_branch") or "dev")
-    needle = name.strip().lower()
-    for item in cfg.get("mirrors") or []:
-        item_name = str(item.get("name") or "")
-        if item_name.lower() == needle:
-            return _sync_mirror_item(item, preferred=preferred)
-    return MirrorSyncResult(
-        name=name,
-        path="",
-        ok=False,
-        action="skip",
-        error=f"mirror {name!r} not found in {config_path or _config_path('repo_mirrors.yaml')}",
-    )
-
-
 def sync_mirrors(
     config_path: str | Path | None = None,
     *,

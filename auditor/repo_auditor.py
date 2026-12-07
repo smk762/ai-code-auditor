@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig

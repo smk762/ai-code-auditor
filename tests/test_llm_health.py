@@ -6,7 +6,6 @@ import json
 import logging
 from pathlib import Path
 
-import pytest
 
 from auditor import config, llm_client
 from auditor import merge_hook

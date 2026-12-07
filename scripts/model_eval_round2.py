@@ -22,7 +22,6 @@ import random
 import sys
 import threading
 import traceback
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime

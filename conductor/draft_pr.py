@@ -407,6 +407,3 @@ def finding_to_pr_body(
     return head + summary + tail
 
 
-def pr_number_from_url(url: str) -> str | None:
-    m = re.search(r"/pull/(\d+)", url or "")
-    return m.group(1) if m else None

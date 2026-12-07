@@ -43,3 +43,8 @@ jobs:
       # (any extractall or unpack_archive outside the helper) and requires a reason on each noqa.
       - name: Run ruff (path-traversal guard)
         run: ruff check . --select S202 --exclude tests/fixtures
+
+      # Dead code: unused imports, locals and redefinitions. tests/test_dead_code.py (vulture) covers
+      # unused functions, classes and methods across the tree.
+      - name: Run ruff (unused code)
+        run: ruff check . --select F401,F841,F811 --exclude tests/fixtures

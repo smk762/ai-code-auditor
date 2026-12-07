@@ -5,7 +5,6 @@ import threading
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from auditor import agent_pack, pack_gc
 from auditor.agent_pack import (

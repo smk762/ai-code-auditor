@@ -224,14 +224,6 @@ def load_architecture_rules(path: str | Path | None = None, *,
     return data
 
 
-def load_prompts(path: str | Path | None = None) -> dict[str, str]:
-    raw = _read_yaml(path or config_path("prompts.yaml"))
-    prompts = raw.get("prompts", {})
-    if not isinstance(prompts, dict):
-        raise ValueError("prompts.yaml must contain prompts map")
-    return {str(k): str(v) for k, v in prompts.items()}
-
-
 def _select_provider(raw: dict[str, Any], provider: str, default_provider: str, kind: str) -> dict[str, Any]:
     """Return the ``providers`` block for ``provider``.
 

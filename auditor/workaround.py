@@ -27,7 +27,6 @@ from pathlib import Path
 from auditor.contracts import Finding
 
 SOURCE = "workaround"
-FINDING_CLASS = "workaround"
 SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".sh", ".bash"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__", ".mypy_cache",
              ".pytest_cache", "vendor", "third_party", ".next", "coverage", "site-packages"}

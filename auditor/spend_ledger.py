@@ -87,7 +87,6 @@ CACHE_READ_MULT: dict[str, float] = {
 # Providers with their own monthly cap; spend on anything else (Anthropic, manual entries) counts
 # toward the total cap. The caps' defaults are in auditor/limits.py, their values in config/limits.yaml.
 OUTSIDE_PROVIDERS = limits.OUTSIDE_PROVIDERS
-DEFAULT_PROVIDER_CAP = limits.PROVIDER_DEFAULT
 DEFAULT_LANE_CAPS = limits.LANE_DEFAULTS
 DEFAULT_PATH = "index/llm_spend.db"
 # A reservation outlives the longest batch wait (24 h) plus a margin, then lapses so a dead process frees its money.

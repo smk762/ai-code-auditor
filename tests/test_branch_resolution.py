@@ -3,10 +3,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import pytest
 
 from auditor.config import RepoConfig
-from auditor.contracts import BranchDiff, ScanContext
 from auditor.repo_resolver import BRANCH_PREFERENCE, detect_checked_out_branch, diff_files, select_branch
 from auditor.repo_scanner import scan_repo_with_context
 

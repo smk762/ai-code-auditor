@@ -7,14 +7,12 @@ Agents discover them via ``GET /audit/packs`` (list/search) and
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import logging
 import os
 import re
 import shlex
 import threading
-import time
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -763,7 +761,6 @@ def _write_index(output_dir: str | Path, entries: list[dict[str, Any]]) -> dict[
     def _sort_key(e: dict[str, Any]) -> tuple:
         layer = e.get("layer") or "specialist"
         layer_rank = 0 if layer == "world_model" else 1
-        kind = e.get("kind") or ""
         # ecosystem overview before per-repo world packs
         kind_rank = 0 if e.get("id") == "pack-world-ecosystem" else 1
         return (layer_rank, kind_rank, -float(e.get("score") or 0), e.get("repo", ""), e.get("id", ""))

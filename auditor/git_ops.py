@@ -5,7 +5,6 @@ Public API
 create_repair_branch(repo_path, slug, base_branch=None)   -> BranchResult
 commit_repair(repo_path, message, patch_text="", paths=None, ...) -> CommitResult
 push_repair_branch(repo_path, branch=None, remote=...)    -> PushResult
-rollback_repair_branch(repo_path, original, repair, ...)  -> None (best-effort)
 apply_to_tempdir(repo_path, patch_text)                   -> (Path, cleanup_fn)
 
 Helpers used by the audit API
@@ -86,13 +85,6 @@ def refuse_scan_source(repo_path: Path) -> None:
 
 class GitConflictError(GitError):
     """Raised when the repo is mid-merge, mid-rebase, or mid-cherry-pick."""
-
-class GitNotCleanError(GitError):
-    """Raised when an operation requires a clean working tree but finds one dirty."""
-
-class GitNoRemoteError(GitError):
-    """Raised when push is requested but no remote is configured."""
-
 
 # ── Result types ──────────────────────────────────────────────────────────────
 
@@ -802,31 +794,6 @@ def push_repair_branch(
 
 
 # ── Rollback ──────────────────────────────────────────────────────────────────
-
-def rollback_repair_branch(
-    repo_path: Path,
-    original_branch: str,
-    repair_branch: str,
-    *,
-    delete_branch: bool = True,
-) -> None:
-    """Best-effort: restore *original_branch* and optionally delete *repair_branch*.
-
-    Errors are logged but never raised — rollback is advisory.
-    """
-    try:
-        _best_effort_checkout(repo_path, original_branch)
-    except Exception as exc:  # noqa: BLE001 — rollback is advisory and never raises
-        log.warning("rollback: could not restore %r: %s", original_branch, exc)
-        return
-
-    if delete_branch and repair_branch:
-        try:
-            _git(["branch", "-D", repair_branch], repo_path, check=False)
-            log.info("rollback: deleted repair branch %r", repair_branch)
-        except Exception as exc:  # noqa: BLE001 — rollback is advisory and never raises
-            log.warning("rollback: could not delete %r: %s", repair_branch, exc)
-
 
 # ── Temp-copy apply (used by /audit/validate_patch) ──────────────────────────
 
