@@ -43,8 +43,11 @@ def test_compose_passes_the_hosts_home_to_every_service() -> None:
     assert all("AI_AUDIT_HOST_HOME=${HOME}" in s["environment"] for s in services.values())
 
 
+SHIPPED_TEXT = {".py", ".yaml", ".yml", ".sh", ".md", ".service", ".timer", ".json", ".toml", ".ini", ".cfg", ".env"}
+
+
 def test_no_home_directory_is_checked_in() -> None:
     shipped = [ROOT / "docker-compose.yml", ROOT / "CLAUDE.md", ROOT / "AGENTS.md",
                *(p for d in ("auditor", "conductor", "config", "contrib", "scripts")
-                 for p in (ROOT / d).rglob("*") if p.suffix in {".py", ".yaml", ".sh", ".md", ".service", ".timer"})]
-    assert not [str(p) for p in shipped if "/home/smk" in p.read_text(encoding="utf-8")]
+                 for p in (ROOT / d).rglob("*") if p.suffix in SHIPPED_TEXT)]
+    assert not [str(p) for p in shipped if "/home/smk" in p.read_text(encoding="utf-8", errors="replace")]

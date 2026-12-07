@@ -29,16 +29,18 @@ def _commit(repo: Path, text: str) -> str:
 
 
 def _snapshot(root: Path) -> str:
-    """Every path, mode and content under *root*: any write to the mirror changes it."""
+    """Every path, mode and content under *root*, directories and symlink targets too: any write to the mirror
+    changes it."""
     h = hashlib.sha256()
     for dirpath, dirnames, filenames in sorted(os.walk(root)):
-        dirnames.sort()
-        for name in sorted(filenames):
+        for name in sorted(dirnames + filenames):
             p = Path(dirpath) / name
-            h.update(str(p.relative_to(root)).encode())
-            h.update(oct(p.lstat().st_mode).encode())
-            if p.is_file() and not p.is_symlink():
+            h.update(str(p.relative_to(root)).encode() + b"\0" + oct(p.lstat().st_mode).encode() + b"\0")
+            if p.is_symlink():
+                h.update(os.readlink(p).encode())
+            elif p.is_file():
                 h.update(p.read_bytes())
+            h.update(b"\0")
     return h.hexdigest()
 
 

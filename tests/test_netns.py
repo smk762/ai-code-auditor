@@ -3,6 +3,7 @@ open up a directory the confinement keeps out (the real HOME, the auditor's chec
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +18,11 @@ def test_a_node_modules_link_out_of_bounds_is_not_made_readable(tmp_path, monkey
     (tmp_path / "tree").mkdir()
     (tmp_path / "tree/node_modules").symlink_to(tmp_path / target, target_is_directory=True)
     ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
-    assert str((tmp_path / target).resolve()) not in ro + rw
+    out_of_bounds = (tmp_path / target).resolve()
+    # the target itself, or a grant that holds it; the system temp dir that holds all of tmp_path is the one exception
+    exposing = [p for p in map(Path, ro + rw) if (p == out_of_bounds or p in out_of_bounds.parents)
+                and p not in tmp_path.resolve().parents]
+    assert exposing == []
 
 
 def cache_entry(cache_dir):

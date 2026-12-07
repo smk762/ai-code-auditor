@@ -113,10 +113,12 @@ def test_a_paid_outside_call_respects_the_lane_budget(monkeypatch, tmp_path) -> 
 
 
 def test_no_key_no_call_and_an_empty_reply_is_not_cached(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)  # a host running outside models exports it
     post = FakePost(text="")
     c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
     with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
         c.complete("S", "U")
+    assert post.calls == []
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     c.complete("S", "U")
     c.complete("S", "U")
