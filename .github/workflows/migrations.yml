@@ -5,6 +5,9 @@ on:
     branches: ["**"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   alembic-upgrade:
     runs-on: ubuntu-latest
@@ -43,8 +46,9 @@ jobs:
       - name: Run Alembic upgrade
         run: alembic upgrade head
 
+      # `alembic current` exits 0 whatever revision it prints: fail unless the database is at the head.
       - name: Verify Alembic head
-        run: alembic current
+        run: alembic current | tee /dev/stderr | grep -q "(head)"
 
   # pgvector + TimescaleDB (#335): finding_embeddings is created as a hypertable, and the Postgres tests run on it.
   # The job above, on stock Postgres as prod runs today, proves the same revision is a clean no-op there.
