@@ -23,6 +23,9 @@ Replays: a row may carry a ``request_key``, the provider's stable id for the cal
 request's custom_id, or a message id). It is unique where set, and a write with a key already recorded is a no-op,
 so a process that crashes between the ledger write and saving its own state can write again without charging twice.
 Rows without a key (most callers) are recorded every time, as before. Never use a value that is new per attempt.
+Agents: a row may name the agent that spent it (``agent``, e.g. ``claude-code:claude-sonnet-5.5``): the pack loop
+sets it from the session it ran, never from a trailer or a request's own claim. '' on every other row and on rows
+from before the column (#501). auditor/agent_usage.py sums it per agent.
 Credit readings: ``credit_reading`` holds a person's reading of a provider account's prepaid balance (no provider
 has a reliable balance API), with the UTC epoch it was recorded at. auditor/provider_credit.py subtracts the spend
 recorded after it to show the credit left; a provider with no reading has no credit figure at all, never $0.
@@ -207,6 +210,8 @@ class SpendLedger:
             self._add_column("cache_write_1h INTEGER NOT NULL DEFAULT 0")
         if "request_key" not in cols:  # the idempotency key: NULL on every older row, so none of them collide
             self._add_column("request_key TEXT")
+        if "agent" not in cols:  # the agent that spent the row (#501): '' on every older row
+            self._add_column("agent TEXT NOT NULL DEFAULT ''")
         # IF NOT EXISTS makes a second process's create a no-op; SQLite serialises the two schema writes
         self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS spend_request_key ON spend(request_key) "
                            "WHERE request_key IS NOT NULL")
@@ -230,18 +235,18 @@ class SpendLedger:
     # ── recording ────────────────────────────────────────────────────────────
     def record(self, lane: str, model: str, input_tokens: int, output_tokens: int, *,
                cache_write: int = 0, cache_read: int = 0, cache_write_1h: int = 0,
-               batch: bool = False, note: str = "", key: str | None = None) -> float:
+               batch: bool = False, note: str = "", key: str | None = None, agent: str = "") -> float:
         """Record one call; returns the USD charged. With *key* (the provider's stable id for this call) a replay of
-        a write already recorded charges nothing and returns 0.0."""
+        a write already recorded charges nothing and returns 0.0. *agent*: the agent whose session spent it, or ""."""
         usd = cost_usd(model, input_tokens, output_tokens, cache_write=cache_write,
                        cache_read=cache_read, cache_write_1h=cache_write_1h, batch=batch)
         with self._lock:
             cur = self._conn.execute(
-                f"INSERT INTO spend ({_COLS}, request_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                f"INSERT INTO spend ({_COLS}, request_key, agent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT DO NOTHING",
                 (time.time(), lane, stored_model(model), input_tokens, output_tokens,
                  cache_write, cache_read, min(cache_write_1h, cache_write), int(batch), usd, note, self.scope(),
-                 key or None),
+                 key or None, agent or ""),
             )
             self._conn.commit()
         if cur.rowcount == 0:
@@ -263,11 +268,14 @@ class SpendLedger:
             cache_write_1h=int(write_1h or 0), batch=batch, note=note, key=key,
         )
 
-    def record_manual(self, lane: str, usd: float, note: str = "") -> None:
+    def record_manual(self, lane: str, usd: float, note: str = "", *, key: str | None = None,
+                      agent: str = "") -> None:
+        """Record a known dollar figure with no token counts; *key* and *agent* as in record()."""
         with self._lock:
             self._conn.execute(
-                f"INSERT INTO spend ({_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (time.time(), lane, "manual", 0, 0, 0, 0, 0, 0, usd, note, self.scope()),
+                f"INSERT INTO spend ({_COLS}, request_key, agent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT DO NOTHING",
+                (time.time(), lane, "manual", 0, 0, 0, 0, 0, 0, usd, note, self.scope(), key or None, agent or ""),
             )
             self._conn.commit()
 
@@ -372,6 +380,32 @@ class SpendLedger:
                 "SELECT ts, model, COALESCE(note,''), cost_usd FROM spend WHERE ts > ? ORDER BY ts", (ts,))]
 
     # ── querying ─────────────────────────────────────────────────────────────
+    def spent_by_agent(self, since: float, until: float | None = None) -> dict[str, dict[str, Any]]:
+        """Every profile's rows that name an agent, ``since`` <= ts < ``until``: ``{agent: {usd, rows, by_model}}``.
+        Rows with no agent (most lanes, and pack-loop rows from before #501) are left out."""
+        q = "SELECT agent, model, COUNT(*), COALESCE(SUM(cost_usd),0) FROM spend WHERE agent != '' AND ts >= ?"
+        args: list[Any] = [float(since)]
+        if until is not None:
+            q += " AND ts < ?"
+            args.append(float(until))
+        out: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            for agent, model, n, usd in self._conn.execute(q + " GROUP BY agent, model", args):
+                a = out.setdefault(agent, {"usd": 0.0, "rows": 0, "by_model": {}})
+                a["usd"] += float(usd)
+                a["rows"] += int(n)
+                a["by_model"][model] = round(a["by_model"].get(model, 0.0) + float(usd), 6)
+        return out
+
+    def unattributed(self, lane: str, since: float, until: float | None = None) -> float:
+        """Every profile's spend in *lane* with no agent named, ``since`` <= ts < ``until``."""
+        q, args = "SELECT COALESCE(SUM(cost_usd),0) FROM spend WHERE agent = '' AND lane = ? AND ts >= ?", [lane, since]
+        if until is not None:
+            q += " AND ts < ?"
+            args.append(float(until))
+        with self._lock:
+            return float(self._conn.execute(q, args).fetchone()[0])
+
     def totals_by_model(self, since: float, until: float | None = None) -> list[tuple[str, int, int, int, float]]:
         """(model, calls, input_tokens, output_tokens, cost_usd) per model of every profile's rows from epoch *since*
         up to *until* (None = now): one account pays for them all (auditor/provider_spend.py)."""

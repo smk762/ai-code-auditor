@@ -309,6 +309,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit agent-token add` | Make a token for one agent; it is printed once and never stored |
 | `ai-audit agent-token revoke` | Refuse a token from the next request on |
 | `ai-audit agent-token list` | Every token: agent, scope, dates and a hash prefix |
+| `ai-audit agents` | Per-agent reports (#501) |
+| `ai-audit agents usage` | Per agent token (and the shared token): API calls, claims, validate_patch runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and the last 7 days |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |
