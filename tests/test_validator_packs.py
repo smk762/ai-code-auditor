@@ -272,3 +272,18 @@ def test_every_base_failure_is_listed_whole(tmp_path: Path, monkeypatch) -> None
 def test_failed_ids_keep_spaces_inside_the_param_id() -> None:
     out = "FAILED tests/t.py::test_x[has space] - boom\nERROR tests/t.py::test_y[a b]\n"
     assert set(validator._failed_ids(out)) == {"tests/t.py::test_x[has space]", "tests/t.py::test_y[a b]"}
+
+
+def test_a_truncated_rerun_never_turns_new_failures_into_flakes(tmp_path: Path, monkeypatch) -> None:  # 51461bfdb4
+    # Two tests fail only with the patch. Their rerun fails both again, but its stored tail shows one:
+    # the other is not a flake, and the patch's failure stands.
+    (tmp_path / "base").mkdir()
+    patched = "FAILED tests/test_a.py::test_x - boom\nFAILED tests/test_a.py::test_y - boom\n2 failed in 1.0s\n"
+    base = "1 passed in 1.0s\n"
+    rerun = "FAILED tests/test_a.py::test_y - boom\n2 failed in 1.0s\n"
+    outs = iter([("ran", ValidationResult(passed=True, tool="pytest", duration_ms=1, errors=[], raw_output=base)),
+                 ("ran", _failing(rerun))])
+    monkeypatch.setattr(validator, "_run_project_tests", lambda *a, **k: next(outs))
+    res = validator._against_base(tmp_path, tmp_path, lambda: tmp_path / "base", Path(sys.executable), 30,
+                                  _failing(patched), ".", [])
+    assert not res.passed and "test_x" in res.raw_output.splitlines()[0]

@@ -356,7 +356,10 @@ def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
         except (ValueError, IndexError):
             pass
     wire = tripwire.active()
-    rw = [*SYSTEM_RW, str(tree), *((str(wire.home), str(wire.tmp)) if wire else (tempfile.gettempdir(),))]
+    # The same filter as the readable prefixes: a tree or temp dir that is or holds HOME or the checkout is
+    # left out, so the run fails closed (it can't even read its tree) rather than writing there.
+    rw = [*SYSTEM_RW, *(str(p) for p in (tree, *((wire.home, wire.tmp) if wire else (Path(tempfile.gettempdir()),)))
+                        if allowed(p))]
     return list(dict.fromkeys(ro)), list(dict.fromkeys(rw))
 
 def _mode(env: str) -> str:
