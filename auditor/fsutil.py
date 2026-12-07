@@ -6,13 +6,23 @@ import threading
 from pathlib import Path
 
 
-def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> None:
+def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8", *, mode: int | None = None) -> None:
     """Replace *path* with *text*, durably: the data is fsynced before the rename and the
-    directory after it, so a crash leaves the old content or the new, never an empty file."""
+    directory after it, so a crash leaves the old content or the new, never an empty file.
+
+    *mode* creates the temp file with those permissions before any data is written, so a secret
+    is never readable at a wider mode, not even between the rename and a later chmod."""
     path = Path(path)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(text, encoding=encoding)
+        if mode is None:
+            tmp.write_text(text, encoding=encoding)
+        else:
+            tmp.unlink(missing_ok=True)  # O_EXCL: a leftover temp file never keeps its old mode
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+            with os.fdopen(fd, "w", encoding=encoding) as fh:
+                fh.write(text)
+            os.chmod(tmp, mode)  # the umask may have narrowed it; a wider mode is never asked for here
         _fsync_path(tmp)
         os.replace(tmp, path)
         _fsync_dir(path.parent)

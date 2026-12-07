@@ -1,6 +1,7 @@
 """Per-agent API tokens (#270): the server decides who an agent is and what it may do, and can cut one off."""
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -38,6 +39,26 @@ def test_the_file_keeps_hashes_only_and_list_shows_none() -> None:
         agent_tokens.add("not an agent/id", "work")
     with pytest.raises(ValueError):
         agent_tokens.add("cursor", "root")
+
+
+def test_the_token_file_is_never_published_wider_than_0600(monkeypatch) -> None:
+    # pack-ai-code-auditor-238858093c: the store was renamed into place at the umask's mode (0644) and only then
+    # chmodded, so the token hashes were world-readable in between, and for good if the process died there.
+    import auditor.fsutil as fsutil
+    modes: list[str] = []
+    real_replace = fsutil.os.replace
+
+    def replace(src, dst):
+        modes.append(oct(os.stat(src).st_mode & 0o777))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(fsutil.os, "replace", replace)
+    old = os.umask(0o022)
+    try:
+        agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
+    finally:
+        os.umask(old)
+    assert modes == ["0o600"]
 
 
 def test_a_revoked_or_expired_token_is_refused_at_once(api: TestClient, tmp_path: Path) -> None:

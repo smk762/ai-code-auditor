@@ -143,8 +143,7 @@ def allows(grant: Grant, method: str, route: str) -> bool:
 def _save(rows: list[dict[str, Any]]) -> None:
     p = path()
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write_text(p, yaml.safe_dump({"tokens": rows}, sort_keys=False))
-    os.chmod(p, 0o600)
+    atomic_write_text(p, yaml.safe_dump({"tokens": rows}, sort_keys=False), mode=0o600)
 
 
 def _rows_for_edit() -> list[dict[str, Any]]:
