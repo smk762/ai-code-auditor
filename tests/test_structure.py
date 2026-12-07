@@ -282,3 +282,23 @@ def test_scan_tree_never_reads_through_a_path_swapped_for_a_symlink_after_its_ls
     monkeypatch.setattr(Path, "lstat", lstat_before_the_swap)
     out = structure.scan_tree(root)
     assert "pkg/swapped.py" in out["unparsed"] and not out["complete"]
+
+
+def test_a_directory_that_cannot_be_listed_makes_the_scan_incomplete(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-19db2fe337: os.walk dropped an unlistable directory without a word."""
+    import os
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/a.py").write_text("x = 1\n")
+    (tmp_path / "locked").mkdir()
+    (tmp_path / "locked/b.py").write_text("y = 1\n")
+    real = os.scandir
+
+    def scandir(path="."):
+        if Path(path).name == "locked":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    out = structure.scan_tree(tmp_path)
+    assert "locked/" in out["unparsed"] and not out["complete"]

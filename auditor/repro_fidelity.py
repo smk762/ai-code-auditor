@@ -146,7 +146,8 @@ def source_of_test(text: str, test_id: str) -> str | None:
         return None
     node: ast.AST | None = None
     for name in names:
-        node = next((n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        # the last definition: a redefined name is bound to it, and that is the one pytest runs
+        node = next((n for n in reversed(body) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                      and n.name == name), None)
         if node is None:
             return None

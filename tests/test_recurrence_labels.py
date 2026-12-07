@@ -192,3 +192,13 @@ def test_saving_a_label_needs_the_token(client, tmp_path: Path, monkeypatch) -> 
     ok = client.post("/audit/recurrence-labels", json={"pair_id": "a>b", "label": "unrelated"},
                      headers={"X-API-Token": "s3cret-token-value"})
     assert ok.status_code == 200
+
+
+def test_labelling_minutes_count_only_this_queues_labels(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-e3074b9094: labels left from another queue inflated labelling_minutes."""
+    _queue(tmp_path, [_item("a0>b0", d=0.1), _item("a1>b1", d=0.1)])
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    labels = {"a0>b0": {"label": "same_issue", "at": t0.isoformat()},
+              "a1>b1": {"label": "unrelated", "at": (t0 + timedelta(minutes=2)).isoformat()},
+              "old>x": {"label": "unrelated", "at": (t0 + timedelta(minutes=4)).isoformat()}}
+    assert rl.report(tmp_path, labels)["labelling_minutes"] == 2.0

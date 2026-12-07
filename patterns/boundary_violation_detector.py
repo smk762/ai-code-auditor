@@ -41,8 +41,8 @@ def detect_boundary_violations(
 
         owner: str = rule.get("owner", "")
         roles = set(rule.get("forbidden_in_roles", []))
-        forbidden_in: set[str] = set(rule.get("forbidden_in", [])) | {
-            str(r.get("name")) for r in service_roles or [] if r.get("role") in roles} - {owner}
+        forbidden_in: set[str] = (set(rule.get("forbidden_in", [])) | {
+            str(r.get("name")) for r in service_roles or [] if r.get("role") in roles}) - {owner}
         severity: str = rule.get("severity", "HIGH")
         repos_in_cluster: list[str] = cluster.get("repos", [])
 

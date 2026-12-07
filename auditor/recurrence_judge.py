@@ -255,7 +255,7 @@ def report(preds: dict[str, str], labels: dict[str, dict[str, str]]) -> dict[str
     confusion: dict[str, dict[str, int]] = {g: {p: 0 for p in (*rl.LABELS, "")} for g in rl.LABELS}
     for pid, g in gold.items():
         p = preds.get(pid, "")
-        confusion[g][p] += 1
+        confusion[g][p if p in rl.LABELS else ""] += 1  # an off-vocabulary answer is no answer
         said, truth = p == POSITIVE, g == POSITIVE
         tp += said and truth
         fp += said and not truth

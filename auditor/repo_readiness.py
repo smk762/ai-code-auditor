@@ -644,13 +644,14 @@ def check_suite_rules_ci(tree: Tree, ctx: Ctx) -> Result:
 _PY_LOCKS = ("uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock", "pylock.toml")
 _NODE_LOCKS = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock")
 _REQ_RE = re.compile(r"(^|/)requirements[\w.-]*\.txt$")
+_DIRECT_REF = re.compile(r"[A-Za-z0-9][\w.-]*(\[[^\]]*\])?\s*@\s*\S")  # PEP 508: name[extras] @ url
 
 
 def _requirements_pinned(text: str) -> bool:
     """Every requirement is ``==`` a version or ``@`` a URL (options such as ``-r`` and ``--hash`` aside)."""
     reqs = [ln.split(" #")[0].strip() for ln in text.splitlines() if not ln.lstrip().startswith("#")]
-    reqs = [r for r in reqs if r and not r.startswith("-")]
-    return bool(reqs) and all("==" in r or " @ " in r for r in reqs)
+    reqs = [r.split(";", 1)[0].strip() for r in reqs if r and not r.startswith("-")]  # an environment marker aside
+    return bool(reqs) and all("==" in r or _DIRECT_REF.match(r) for r in reqs)
 
 
 def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
