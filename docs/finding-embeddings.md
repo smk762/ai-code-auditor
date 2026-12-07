@@ -31,13 +31,16 @@ pack YAML ──finding_text()──▶ "title\nfinding_type · class\nsummary w
 | `text_sha` | the embedded text's hash, so `--recheck` re-embeds only what changed |
 | `embedding` | `vector(768)` |
 
-The query (`auditor/finding_embeddings.py::similar`) is a single statement:
+The query (`auditor/finding_embeddings.py::similar`) is a single statement. For a pack, `:embedder` is read first
+from the same row the query vector comes from (the pack's latest), so the two can't be from different embedders; a
+`local-hash` anchor returns no matches.
 
 ```sql
-WITH q AS (SELECT embedding AS v FROM finding_embeddings WHERE pack_id = :id)
+WITH q AS (SELECT embedding AS v FROM finding_embeddings
+           WHERE pack_id = :id AND profile = :profile ORDER BY detected_at DESC LIMIT 1)
 SELECT f.pack_id, f.title, f.file_path, f.status, f.embedding <=> q.v AS distance
 FROM finding_embeddings f, q
-WHERE f.profile = :profile AND f.embedder = :embedder
+WHERE f.profile = :profile AND f.embedder = :embedder AND f.pack_id <> :id
   AND f.repo = :repo AND f.status = ANY(:statuses)
   AND f.detected_at < :before AND f.detected_at >= :after   -- TimescaleDB skips chunks outside the window
   AND f.embedding <=> q.v <= :max_distance

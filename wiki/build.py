@@ -209,6 +209,9 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
         report.stopped = str(exc)
         return report
     _stage(report, "drafts", st)
+    # an unusable draft (cut short, refused) is stored by the runner like any reply: drop it, as the notes stage
+    # does, or every rerun would be served the same failure from the store instead of asking again
+    runner.forget([cid for cid, d in drafts.items() if not d.ok and not d.unpaid])  # an uncharged one stays owed
 
     # ── 3. check-and-fix ─────────────────────────────────────────────────────
     verify_reqs: list[Request] = []
@@ -230,6 +233,7 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
         report.stopped = str(exc)
         return report
     _stage(report, "verify", st)
+    runner.forget([cid for cid, r in checked.items() if not r.ok and not r.unpaid])  # a failed check: asked again
 
     # ── 4. citation pass + write ─────────────────────────────────────────────
     for name, c in ctx.items():

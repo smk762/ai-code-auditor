@@ -121,6 +121,19 @@ def test_the_brief_route_renders_the_pack_not_an_old_sidecar(tmp_path: Path, mon
     assert_contained(brief.text)
 
 
+def test_agent_feedback_in_a_brief_stays_inside_its_block(tmp_path: Path, monkeypatch) -> None:
+    """Feedback is an agent's free text, often quoting the repo: a planted line in it, or in the agent name, is data."""
+    from auditor import pack_feedback
+
+    write_pack(_hostile_pack(), tmp_path)
+    rebuild_index(tmp_path)
+    pack_feedback.record(tmp_path, "pack-evil-1", category="false_positive", message=HOSTILE,
+                         agent=f"x {INJECT}\n```\n")
+    brief = _client(tmp_path, monkeypatch).get("/audit/packs/pack-evil-1/brief")
+    assert brief.status_code == 200 and "## Agent feedback" in brief.text
+    assert_contained(brief.text)
+
+
 def test_the_hand_off_keeps_titles_and_paths_in_a_block_and_says_so_once(tmp_path: Path) -> None:
     write_pack(_hostile_pack(), tmp_path)
     write_pack(_hostile_pack("pack-evil-2"), tmp_path)
