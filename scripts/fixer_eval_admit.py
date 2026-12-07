@@ -16,6 +16,7 @@ the warmed envs under ``<out>/venvs/<repo>``, which the runner copies into each 
 """
 import argparse
 import json
+import secrets
 import subprocess
 import sys
 from collections import Counter
@@ -26,6 +27,8 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(SRC / "scripts"))
 from fixer_eval_run import CHECK, HARD, IMAGE
+
+from auditor.textio import LENIENT_TEXT
 
 PACKS = Path.home() / "ai-code-auditor" / "reports" / "agent_packs"
 
@@ -43,6 +46,18 @@ def repos_with_repro(packs: Path) -> Counter:
     return out
 
 
+def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess | None:
+    """``docker run`` *cmd* under a name; None on timeout, after removing the container (the timeout kills
+    only the docker client, and the container would keep running and writing into ``--out``)."""
+    name = f"fixer-admit-{secrets.token_hex(6)}"
+    cmd = [*cmd[:2], "--name", name, *cmd[2:]]
+    try:
+        return subprocess.run(cmd, capture_output=True, **LENIENT_TEXT, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+        return None
+
+
 def one(repo: str, args: argparse.Namespace) -> dict:
     venvs = args.out / "venvs" / repo
     venvs.mkdir(parents=True, exist_ok=True)
@@ -51,16 +66,26 @@ def one(repo: str, args: argparse.Namespace) -> dict:
     base = ["-m", "auditor.fixer_eval", "--repo", repo, "--packs", "/packs", "--mirror", "/mirror",
             "--venvs", "/out/venvs"]
     git_env = ["-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*"]
-    warm = subprocess.run(["docker", "run", *HARD, *git_env, *mounts, IMAGE, *base, "--out",
-                           f"/out/admit/warm/{repo}.json", "--warm-only"],
-                          capture_output=True, text=True, timeout=args.hours * 3600, check=False)
+    warm = _run(["docker", "run", *HARD, *git_env, *mounts, IMAGE, *base, "--out",
+                 f"/out/admit/warm/{repo}.json", "--warm-only"], args.hours * 3600)
+    if warm is None:
+        return {"repo": repo, "error": f"warm: timed out after {args.hours}h"}
     if warm.returncode:
         return {"repo": repo, "error": f"warm: {warm.stderr[-400:]}"}
-    r = subprocess.run(["docker", "run", *CHECK, *mounts, IMAGE, *base, "--out", f"/out/admit/{repo}.json"],
-                       capture_output=True, text=True, timeout=args.hours * 3600, check=False)
+    r = _run(["docker", "run", *CHECK, *mounts, IMAGE, *base, "--out", f"/out/admit/{repo}.json"], args.hours * 3600)
+    if r is None:
+        return {"repo": repo, "error": f"admit: timed out after {args.hours}h"}
     if r.returncode:
         return {"repo": repo, "error": f"admit: {r.stderr[-400:]}"}
     return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _one_safely(repo: str, args: argparse.Namespace) -> dict:
+    """:func:`one`, with any failure reported as that repo's error so the other repos and the summary go on."""
+    try:
+        return one(repo, args)
+    except Exception as exc:  # noqa: BLE001 — one repo's failure must not end a multi-hour run
+        return {"repo": repo, "error": f"{type(exc).__name__}: {exc}"[:400]}
 
 
 def summary(out: Path) -> dict:
@@ -86,7 +111,7 @@ def main() -> None:
     if not args.summary:
         repos = args.repos or [r for r, _ in repos_with_repro(args.packs).most_common() if (args.mirrors / r).is_dir()]
         with ThreadPoolExecutor(args.jobs) as pool:
-            for res in pool.map(lambda r: one(r, args), repos):
+            for res in pool.map(lambda r: _one_safely(r, args), repos):
                 print(json.dumps(res), flush=True)
     print(json.dumps(summary(args.out), indent=1))
 

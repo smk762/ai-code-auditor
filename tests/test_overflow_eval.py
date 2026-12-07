@@ -82,3 +82,47 @@ def test_a_unit_whose_own_text_fails_the_gate_is_skipped(tmp_path: Path, monkeyp
     scope = PublicScope(visibility=lambda r: "public", denylist=["secret-host"], repos=["svc"])
     picked, skipped, _ = oe.public_prompts(1, seed=1, risky_share=0.0, scope=scope)
     assert picked == {} and sum(n for why, n in skipped.items() if why.startswith("opsec gate")) >= 1
+
+
+def _judge_dir(tmp_path: Path) -> Path:
+    unit = {"id": "u", "repo": "svc", "file_path": "app.py", "symbol": "f", "kind": "function",
+            "language": "python", "start_line": 1, "end_line": 2, "raw_text": "def f(): pass"}
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / "prompts.json").write_text(json.dumps({u: {"prompt": f"review {u}", "unit": unit} for u in ("u1", "u2")}))
+    (out / "raw.jsonl").write_text("")
+    return out
+
+
+JUDGED = json.dumps({"findings": [], "missed_issues": []})
+
+
+def test_a_failed_call_keeps_every_paid_result_and_is_recorded_once(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-46de83e8e7, -5e22d1ac79: one failing baseline or judge call no longer discards the
+    # rest, and a call me.call already recorded is not recorded (or budget-checked) a second time
+    oe = _load(monkeypatch)
+    from auditor.spend_ledger import get_ledger
+
+    out = _judge_dir(tmp_path)
+    calls = []
+
+    def call(client, arm, content, max_tokens, schema=None):
+        calls.append((arm.name, content))
+        if "u1" in content:
+            raise RuntimeError("API down")
+        get_ledger().record("eval", arm.model, 10, 10, note="me.call")  # what the real me.call records
+        return {"text": JUDGED if schema else "[]", "input_tokens": 10, "output_tokens": 10, "cost": 0.01}
+
+    monkeypatch.setattr(oe.me, "call", call)
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: None))
+    assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+    raw = [json.loads(line) for line in (out / "raw.jsonl").read_text().splitlines()]
+    assert [(r["arm"], r["unit"]) for r in raw] == [(oe.BASELINE.name, "u2")]  # u1 left for the next run
+    judged = {j["unit"]: j for j in map(json.loads, (out / "judgements.jsonl").read_text().splitlines())}
+    assert judged["u2"]["judgement"] == {"findings": [], "missed_issues": []}
+    assert judged["u1"]["judgement"] is None and "API down" in judged["u1"]["error"]
+    assert len(get_ledger().rows_since(0)) == 2  # u2's baseline and judge, once each
+
+    calls.clear()  # a rerun pays only for what is missing: u2's judgement is reused
+    oe.step_judge(SimpleNamespace(judge=str(out)))
+    assert [arm for arm, c in calls if "review u2" in c] == [], calls  # neither re-reviewed nor re-judged
