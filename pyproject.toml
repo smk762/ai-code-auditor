@@ -39,6 +39,10 @@ semantic = [
 conductor = [
   "litellm>=1.55.0",
 ]
+# What the image installs beyond the runtime: ruff lints patched files in validate_patch. Same pin as dev's.
+image = [
+  "ruff==0.17.5",
+]
 # argus-ci suite rules (#55): the semgrep pin matches argus-ci suite-rules/catalogue.toml.
 rules = [
   "semgrep==1.180.0",
@@ -46,7 +50,7 @@ rules = [
 dev = [
   "pytest>=8.0.0",
   "httpx>=0.27.0",
-  "ruff>=0.6.0",
+  "ruff==0.17.5",  # the lint workflow's
   # Pinned: a new release can change what counts as unused (tests/test_dead_code.py).
   "vulture==2.16",
 ]

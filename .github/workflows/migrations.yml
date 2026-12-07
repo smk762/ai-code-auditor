@@ -41,7 +41,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .[dev]
+          scripts/install_locked.sh --editable dev
 
       - name: Run Alembic upgrade
         run: alembic upgrade head
@@ -83,7 +83,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .[dev]
+          scripts/install_locked.sh --editable dev
 
       - name: Upgrade, downgrade, upgrade
         run: |
