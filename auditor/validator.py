@@ -248,7 +248,7 @@ def suggest_test_commands(repo_path: Path, file_path: str = "") -> tuple[str, li
     if rel.endswith(validate_node.CODE_EXTS):
         root = validate_node.node_root(repo_path, rel)
         checks = validate_node.project_checks(root) if root is not None else []
-        if checks:
+        if root is not None and checks:
             sub = root.relative_to(repo_path.resolve()).as_posix()
             prefix = f"cd {shlex.quote(sub)} && " if sub != "." else ""
             return validate_node.TOOL, [prefix + "npm ci", *(prefix + "npm " + " ".join(a) for _, a in checks)]

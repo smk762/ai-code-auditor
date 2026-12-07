@@ -25,7 +25,7 @@ import yaml
 try:  # libyaml's C loader parses packs several times faster than the pure-Python one
     from yaml import CSafeLoader as _YamlLoader
 except ImportError:  # pragma: no cover — PyYAML built without libyaml
-    from yaml import SafeLoader as _YamlLoader
+    from yaml import SafeLoader as _YamlLoader  # type: ignore[assignment]  # same interface
 
 from auditor import action_log, rule_fixes, untrusted, workaround
 from auditor.callers import brief_lines as callers_brief_lines, compact_line as callers_compact_line, pack_callers
@@ -499,7 +499,7 @@ def build_pack_from_finding(
         finding_id=finding.id,
     )
     have_root = root is not None and root.exists()
-    tool, cmds = suggest_test_commands(root, finding.file_path) if have_root else ("skipped", [])
+    tool, cmds = suggest_test_commands(root, finding.file_path) if root and have_root else ("skipped", [])
     if code_root:
         code_file = finding.file_path
         if root is not None and Path(code_file).is_absolute():
@@ -519,8 +519,8 @@ def build_pack_from_finding(
         else:
             snippet, callers = "", {}
     else:
-        snippet = read_code_snippet(root, finding.file_path, finding.line) if have_root else ""
-        callers = pack_callers(root, finding.file_path, finding.line, symbol) if have_root else {}
+        snippet = read_code_snippet(root, finding.file_path, finding.line) if root and have_root else ""
+        callers = pack_callers(root, finding.file_path, finding.line, symbol) if root and have_root else {}
     pack_url = f"{public_base_url.rstrip('/')}/audit/packs/{pack_id}" if public_base_url else ""
     return AgentCodingPack(
         work_item_id=pack_id,
