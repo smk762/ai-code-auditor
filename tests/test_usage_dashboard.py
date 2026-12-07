@@ -50,7 +50,7 @@ def test_usage_endpoints() -> None:
 
     client = TestClient(app)
     page = client.get("/audit/usage")
-    assert page.status_code == 200 and "Claude API usage" in page.text
+    assert page.status_code == 200 and "Model API usage" in page.text
     assert client.get("/audit/usage.json?range=14d").json()["range"] == "14d"
     assert client.get("/audit/usage.json?range=bogus").status_code == 400
 

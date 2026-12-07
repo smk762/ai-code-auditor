@@ -267,7 +267,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit profile` | Audit profiles: show the active one, or check a timer's start time |
 | `ai-audit profile show` | Validate the active profile (--profile) and print its repos, state dir, cap and autonomy |
 | `ai-audit profile schedule` | Check a daily start time (HH:MM, the timer host's local time) against the rest window, the other overnight timers and GPU lease windows; exit 1 on a conflict |
-| `ai-audit budget` | Show this budget month's API spend by lane and model, and budget and credit left per provider |
+| `ai-audit budget` | Show this budget month's API spend by lane and model, spend, tokens and calls per provider and model this month and last, and budget and credit left per provider |
 | `ai-audit credit` | Provider account credit: record a reading of the prepaid balance, or show credit left (the reading minus spend recorded since) |
 | `ai-audit credit set` | Record a reading of a provider account's prepaid balance, taken now |
 | `ai-audit credit show` | Budget left, credit left (or unknown) and run-out per provider |
@@ -315,7 +315,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |
 | `ai-audit pack-loop` | Work the most severe resolvable packs, one headless Claude Code session each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free |
-| `ai-audit watchdog` | Early warning (#364): model checks, quiet spend lanes, stuck merge retries, unreadable repos and a scanner canary, here and in the API container; alerts once (no LLM) |
+| `ai-audit watchdog` | Early warning (#364): model checks, quiet spend lanes, stuck merge retries, unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and unpriced models or price changes (#501), here and in the API container; alerts once (no LLM) |
 | `ai-audit timers` | The host's ai-audit timers and jobs: state, recent runs from the journal and a line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly) |
 | `ai-audit readiness` | Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, Documented, Guarded, beside its waived and unverified rates (report-only, no LLM) |
 | `ai-audit replay` | History replay (#63): re-emit the stored repo-audit runs' findings into a scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and which fixes stuck with what happened (no LLM, no network; never writes the packs or the DB) |

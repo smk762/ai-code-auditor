@@ -12,15 +12,27 @@ each only logged a warning. So these checks look for a signal that should be the
 - ``poll``: a repo whose dev tip the hourly poll couldn't read for a day (a 404 is a token that can't see the repo).
 - ``canary``: a seeded file every installed scanner must flag. A scanner that is installed but flags nothing is
   failing; one that isn't installed is a warning, since its findings never appear.
+- ``spend`` (#501), per provider account (Anthropic, xAI, Gemini, OpenAI), every profile's spend: a provider that
+  was spending and stopped (a dead key, spent credit: the ``lanes`` rule applied to the provider's spend outside
+  campaign lanes), a jump (the last 24h over ``watchdog.jump_factor`` times the 7 days before, and over
+  ``watchdog.jump_floor_usd``), a month heading within ``watchdog.cap_margin_pct`` of its cap at the 7-day burn,
+  and recorded credit running out before the reset (``auditor/provider_credit.py``'s math).
+- ``prices`` (#501): a model used in the last 30 days of the ledger, or configured (the scan providers in
+  config/generator.yaml, the conductor's lanes, the hunter loop, ``AI_AUDIT_OUTSIDE_MODELS``, the pack-loop tiers),
+  with no rate in ``spend_ledger.PRICES`` (it is charged the dearest rate), and each ``PRICE_CHANGES`` date
+  within ``watchdog.price_change_notice_days``. Both are warnings sent once (a notice), not daily failures.
 
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
 with its own env and its own semgrep), so a container whose env drifted from ``.env`` is caught too. A failure is sent
-to the status webhooks once per reason and again after a day; a recovery is sent once. Nothing here calls a paid model.
+to the status webhooks once per reason (``alert_key`` when set, so a figure that moves every hour doesn't re-page)
+and again after a day; a recovery is sent once; a warning with an ``alert_key`` is a notice, sent once per key.
+Every threshold is in config/limits.yaml under ``watchdog``. Nothing here calls a paid model.
 """
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sqlite3
 import subprocess
@@ -28,7 +40,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +52,7 @@ logger = logging.getLogger(__name__)
 REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
-CHECKS = ("model", "lanes", "retries", "poll", "canary")
+CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 
@@ -61,6 +73,9 @@ class Check:
     status: str  # ok | warn | fail
     detail: str
     next_step: str = ""
+    # What a repeat alert is judged on in place of the detail (one whose figures change every run), and on a
+    # warning, what makes it a notice: sent once per key.
+    alert_key: str = ""
 
 
 def _int_env(name: str, default: int) -> int:
@@ -129,6 +144,48 @@ def check_models(*, scan_probe: Callable[[], tuple[bool, str, str]] | None = Non
 DEFAULT_QUIET_IGNORE = "eval,fixer_eval,recurrence,prose_rules,ask"
 
 
+@dataclass(slots=True)
+class _Quiet:
+    key: str
+    last: float
+    days: int      # days of the week up to its last spend it spent on
+    usual: float   # its longest silence that week, seconds
+    expired: bool  # past the watch window: reported once as no longer watched
+
+    @property
+    def since(self) -> str:
+        return datetime.fromtimestamp(self.last, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _gone_quiet(stamps: dict[str, list[float]], now: float, *, quiet_s: float, active_days: int,
+                max_s: float) -> list[_Quiet]:
+    """Keys (lanes, providers) that spent on at least *active_days* days of the week up to their last spend and
+    on nothing since for longer than *quiet_s* or their own longest silence that week, whichever is longer: a
+    nightly key that skips a night isn't stopped, one that spends every few hours is after a day. Activity is
+    measured before the last spend, not before now, so a stopped key doesn't read as recovered when its busy days
+    age out. Quiet for over *max_s*, a key is returned once more with ``expired`` (the day after), then dropped."""
+    out: list[_Quiet] = []
+    for key in sorted(stamps):
+        ts = sorted(stamps[key])
+        last = ts[-1]
+        week = [t for t in ts if t > last - 7 * DAY]
+        days = len({int(t // DAY) for t in week})
+        usual = max((b - a for a, b in zip(week, week[1:], strict=False)), default=0.0)
+        if last >= now - max(quiet_s, usual) or days < active_days:
+            continue
+        if last < now - max_s:
+            if last >= now - max_s - DAY:
+                out.append(_Quiet(key, last, days, usual, True))
+            continue
+        out.append(_Quiet(key, last, days, usual, False))
+    return out
+
+
+def _ignored_lanes() -> set[str]:
+    return {s.strip() for s in os.getenv("AI_AUDIT_WATCHDOG_QUIET_IGNORE", DEFAULT_QUIET_IGNORE).split(",")
+            if s.strip()}
+
+
 def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = None) -> list[Check]:
     """A lane that spent on at least ``AI_AUDIT_WATCHDOG_ACTIVE_DAYS`` (3) days of the week up to its last spend,
     and nothing in the last ``AI_AUDIT_WATCHDOG_QUIET_H`` (24) hours, has stopped: a model or endpoint failure stops
@@ -142,8 +199,7 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
     quiet_s = _int_env("AI_AUDIT_WATCHDOG_QUIET_H", 24) * 3600
     active_days = _int_env("AI_AUDIT_WATCHDOG_ACTIVE_DAYS", 3)
     max_s = limits.number("watchdog.quiet_max_days") * DAY
-    ignore = {s.strip() for s in os.getenv("AI_AUDIT_WATCHDOG_QUIET_IGNORE", DEFAULT_QUIET_IGNORE).split(",")
-              if s.strip()}
+    ignore = _ignored_lanes()
     db = Path(ledger_path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))
     if not db.is_file():
         return [Check("lanes", "warn", f"no spend ledger at {db}", "Nothing to compare against yet")]
@@ -161,39 +217,294 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
             conn.close()
     except sqlite3.Error as exc:
         return [Check("lanes", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount")]
-    last: dict[str, float] = {}
+    stamps: dict[str, list[float]] = {}
     for lane, ts in rows:
-        last[lane] = max(last.get(lane, 0.0), ts)
-    days: dict[str, set[int]] = {}
-    week: dict[str, list[float]] = {}
-    for lane, ts in rows:
-        if ts > last[lane] - 7 * DAY:
-            days.setdefault(lane, set()).add(int(ts // DAY))
-            week.setdefault(lane, []).append(ts)
+        stamps.setdefault(lane, []).append(ts)
+    recent = sum(1 for ts in stamps.values() if max(ts) >= now - 7 * DAY)
     out: list[Check] = []
-    recent = 0
-    for lane in sorted(last):
-        if last[lane] >= now - 7 * DAY:
-            recent += 1
-        # Quiet means longer than the lane's own longest silence in its active week: a nightly lane that skips a
-        # night isn't stopped, a lane that spends every few hours is after a day.
-        stamps = sorted(week[lane])
-        usual = max((b - a for a, b in zip(stamps, stamps[1:], strict=False)), default=0.0)
-        if lane in ignore or last[lane] >= now - max(quiet_s, usual) or len(days[lane]) < active_days:
+    for q in _gone_quiet({k: v for k, v in stamps.items() if k not in ignore}, now, quiet_s=quiet_s,
+                         active_days=active_days, max_s=max_s):
+        if q.expired:
+            out.append(Check(f"lanes:{q.key}", "ok", f"quiet since {q.since}, over the watch window: no longer "
+                             "watched until it spends again"))
             continue
-        since = datetime.fromtimestamp(last[lane], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        if last[lane] < now - max_s:
-            if last[lane] >= now - max_s - DAY:
-                out.append(Check(f"lanes:{lane}", "ok", f"quiet since {since}, over the watch window: no longer "
-                                 "watched until it spends again"))
-            continue
-        out.append(Check(f"lanes:{lane}", "fail",
-                         f"spent on {len(days[lane])} days of the week up to {since}, nothing since (its longest "
-                         f"silence that week was {usual / 3600:.0f}h)",
-                         f"Find what stopped the {lane} lane: its timer or service log, then the model check. "
+        out.append(Check(f"lanes:{q.key}", "fail",
+                         f"spent on {q.days} days of the week up to {q.since}, nothing since (its longest "
+                         f"silence that week was {q.usual / 3600:.0f}h)",
+                         f"Find what stopped the {q.key} lane: its timer or service log, then the model check. "
                          "If the lane is finished, add it to AI_AUDIT_WATCHDOG_QUIET_IGNORE"))
     if not any(c.status == "fail" for c in out):
         out.append(Check("lanes", "ok", f"{recent} lane(s) spent in the last 7 days; none went quiet"))
+    return out
+
+
+# ── spend per provider ─────────────────────────────────────────────────────
+
+def _ro(db: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+
+
+def _usd(v: float) -> str:
+    return f"${v:,.2f}"
+
+
+def check_spend(*, ledger_path: str | Path | None = None, now: float | None = None) -> list[Check]:
+    """Per provider account (``provider_credit.account_of``: an outside provider's own, else Anthropic's), every
+    profile's spend, since one account pays for all:
+
+    - **stopped**: the ``lanes`` rule (:func:`_gone_quiet`) on the provider's spend outside campaign lanes, with
+      ``watchdog.provider_quiet_hours`` and ``watchdog.provider_active_days``: a dead key or spent credit stops
+      spend first. Expected only of a provider that was spending, never by the calendar.
+    - **jump**: its last 24h over ``watchdog.jump_factor`` times its daily average over the 7 days before and over
+      ``watchdog.jump_floor_usd``. No spend in those 7 days: no average to jump from, no alert.
+    - **cap**: this budget month's spend plus the 7-day burn to the reset within ``watchdog.cap_margin_pct`` of the
+      provider's cap (Anthropic's is ``spend.total_usd``), or already at it.
+    - **credit**: a recorded credit reading (``ai-audit credit set``) that runs out before the reset at that burn.
+
+    Manual entries and ``baseline:`` one-offs count toward the month's spend, as the caps count them, but not
+    toward the burn, a jump or activity (``provider_credit``'s rule). Read-only on the ledger."""
+    from auditor import provider_credit
+    from auditor.providers import BY_ID, PROVIDERS
+    from auditor.spend_ledger import DEFAULT_PATH, budget_month_start
+
+    now = time.time() if now is None else now
+    db = Path(ledger_path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))
+    if not db.is_file():
+        return [Check("spend", "warn", f"no spend ledger at {db}", "Nothing to compare against yet")]
+    today = datetime.fromtimestamp(now).date()
+    start = budget_month_start(today)
+    start_ts = datetime(start.year, start.month, start.day).timestamp()
+    reset = provider_credit.next_reset(start)
+    burn_from = today - timedelta(days=provider_credit.BURN_DAYS - 1)
+    burn_ts = datetime(burn_from.year, burn_from.month, burn_from.day).timestamp()
+    max_s = limits.number("watchdog.quiet_max_days") * DAY
+    since = min(start_ts, burn_ts, now - max_s - 8 * DAY)
+    try:
+        conn = _ro(db)
+        try:
+            rows = [(float(t), lane, model, note, float(c)) for t, lane, model, note, c in conn.execute(
+                "SELECT ts, lane, model, COALESCE(note,''), cost_usd FROM spend WHERE ts >= ? AND ts < ?",
+                (since, now))]
+            readings: dict[str, tuple[float, float, float]] = {}  # provider → (at, usd, spent since)
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credit_reading'").fetchone():
+                for p in PROVIDERS:
+                    got = conn.execute("SELECT ts, usd FROM credit_reading WHERE provider = ? AND ts <= ? "
+                                       "ORDER BY ts DESC, rowid DESC LIMIT 1", (p.id, now)).fetchone()
+                    if got:
+                        spent = sum(float(c) for m, c in conn.execute(
+                            "SELECT model, cost_usd FROM spend WHERE ts > ? AND ts < ?", (got[0], now))
+                            if provider_credit.account_of(m) == p.id)
+                        readings[p.id] = (float(got[0]), float(got[1]), spent)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return [Check("spend", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount")]
+
+    ignore = _ignored_lanes()
+    one_off = provider_credit.ONE_OFF_PREFIX
+    month: dict[str, float] = {}
+    burn: dict[str, float] = {}
+    day: dict[str, float] = {}
+    week: dict[str, float] = {}
+    stamps: dict[str, list[float]] = {}
+    for ts, lane, model, note, usd in rows:
+        acc = provider_credit.account_of(model)
+        if ts >= start_ts:
+            month[acc] = month.get(acc, 0.0) + usd
+        if model == "manual" or note.startswith(one_off):
+            continue
+        if ts >= burn_ts:
+            burn[acc] = burn.get(acc, 0.0) + usd
+        if ts >= now - DAY:
+            day[acc] = day.get(acc, 0.0) + usd
+        elif ts >= now - 8 * DAY:
+            week[acc] = week.get(acc, 0.0) + usd
+        if lane not in ignore:
+            stamps.setdefault(acc, []).append(ts)
+
+    out: list[Check] = []
+    quiet_s = limits.number("watchdog.provider_quiet_hours") * 3600
+    for q in _gone_quiet(stamps, now, quiet_s=quiet_s, active_days=limits.count("watchdog.provider_active_days"),
+                         max_s=max_s):
+        p = BY_ID.get(q.key)
+        label = p.label if p else q.key
+        if q.expired:
+            out.append(Check(f"spend:{q.key}:stopped", "ok", f"{label}: no spend since {q.since}, over the watch "
+                             "window: no longer watched until it spends again"))
+            continue
+        out.append(Check(f"spend:{q.key}:stopped", "fail",
+                         f"{label} spent on {q.days} days of the week up to {q.since}, nothing since (its longest "
+                         f"silence that week was {q.usual / 3600:.0f}h)",
+                         f"Check {p.key_env if p else 'its key'} and the provider's console: a revoked key, spent "
+                         "credit or a billing stop looks like this. Then the lanes that call it (ai-audit budget)"))
+
+    factor = limits.number("watchdog.jump_factor")
+    floor = limits.number("watchdog.jump_floor_usd")
+    for acc in sorted(day):
+        avg = week.get(acc, 0.0) / 7
+        if avg > 0 and day[acc] >= floor and day[acc] > factor * avg:
+            out.append(Check(f"spend:{acc}:jump", "fail",
+                             f"{_usd(day[acc])} in the last 24h, {day[acc] / avg:.1f}x its {_usd(avg)}/day "
+                             f"average over the 7 days before (flagged over {factor:g}x and {_usd(floor)})",
+                             "Find the lane and the run behind it (ai-audit budget, /audit/usage): a loop that "
+                             "doesn't stop, or a campaign bigger than planned", alert_key="jump"))
+
+    margin = limits.number("watchdog.cap_margin_pct")
+    caps = {"anthropic": limits.usd("spend.total_usd"), **limits.provider_caps()}
+    days_left = max(0, (reset - today).days)
+    for acc, cap in caps.items():
+        spent, per_day = month.get(acc, 0.0), burn.get(acc, 0.0) / provider_credit.BURN_DAYS
+        key = "spend.total_usd" if acc == "anthropic" else f"spend.providers.{acc}_usd"
+        projected = spent + per_day * days_left
+        if not cap or cap <= 0 or projected < cap * (1 - margin / 100):
+            continue
+        if spent >= cap:
+            out.append(Check(f"spend:{acc}:cap", "fail",
+                             f"{_usd(spent)} spent this budget month, at or over its {_usd(cap)} cap "
+                             f"({key}): its calls are refused until the {reset} reset",
+                             f"Raise {key} in config/limits.yaml if the spend is meant", alert_key="over"))
+            continue
+        hit = (f"reaching the cap ~{today + timedelta(days=math.ceil((cap - spent) / per_day))}"
+               if projected >= cap else f"within {margin:g}% of the cap")
+        out.append(Check(f"spend:{acc}:cap", "fail",
+                         f"{_usd(spent)} of its {_usd(cap)} cap ({key}) spent this budget month; at "
+                         f"{_usd(per_day)}/day (its 7-day burn) it heads for {_usd(projected)} by the {reset} "
+                         f"reset, {hit}",
+                         f"Find the lane that is burning (ai-audit budget), or raise {key} in config/limits.yaml if "
+                         "the use is meant: at the cap every call to it is refused", alert_key="near"))
+
+    for acc, (at, usd, spent) in sorted(readings.items()):
+        per_day = burn.get(acc, 0.0) / provider_credit.BURN_DAYS
+        ro = provider_credit.run_out(usd - spent, per_day, today, reset)
+        if ro and ro["warn"]:
+            read = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d")
+            out.append(Check(f"spend:{acc}:credit", "fail",
+                             f"credit ~{_usd(usd - spent)} left ({_usd(usd)} read {read}, {_usd(spent)} spent "
+                             f"since) runs out ~{ro['date']} at {_usd(per_day)}/day, before the {reset} reset",
+                             f"Top up the account, then record the new balance: ai-audit credit set {acc} <usd>",
+                             alert_key="credit"))
+
+    if not any(c.status == "fail" for c in out):
+        active = sum(1 for v in stamps.values() if max(v) >= now - 7 * DAY)
+        out.append(Check("spend", "ok", f"{active} provider(s) spent in the last 7 days; none stopped, jumped or "
+                         "near a cap"))
+    return out
+
+
+# ── prices ──────────────────────────────────────────────────────────────────
+
+def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
+    """(where, model, in_use) for every paid model the config names: the scan provider map in generator.yaml
+    (``in_use`` only for the selected one), the conductor's lanes, the hunter loop, the outside models
+    (``AI_AUDIT_OUTSIDE_MODELS``, whether or not their key is set) and the pack-loop tiers. Local models
+    (Ollama, a localhost endpoint) are left out: they have no price."""
+    import yaml
+
+    from auditor import outside_models, pack_loop
+    from auditor.config import load_model_provider_config
+    from auditor.profile import REPO_ROOT, config_path
+    from conductor.hunter_loop import loop_model
+    from conductor.llm import load_conductor_models
+
+    gen = config_path("generator.yaml", (root or REPO_ROOT) / "config" / "generator.yaml")
+    raw = (yaml.safe_load(gen.read_text(encoding="utf-8")) if gen.is_file() else None) or {}
+    scan = load_model_provider_config(gen)
+    out: list[tuple[str, str, bool]] = []
+
+    def local(name: str, entry: dict[str, Any]) -> bool:
+        return name == "ollama" or any(h in str(entry.get("endpoint") or "") for h in ("localhost", "127.0.0.1"))
+
+    for name, entry in (raw.get("providers") or {}).items():
+        if isinstance(entry, dict) and entry.get("model") and not local(name, entry):
+            out.append((f"generator.yaml providers.{name}", str(entry["model"]), False))
+    if scan.provider != "ollama" and not local(scan.provider, {"endpoint": scan.endpoint}):
+        out.append((f"scan ({scan.provider})", scan.model, True))
+    models = load_conductor_models(gen)
+    for lane, model in (("conductor", models.conductor), ("workers", models.workers),
+                        ("pr_review", models.pr_review), ("hunter loop", loop_model(gen)[0] or "")):
+        if model:
+            out.append((lane, model, True))
+    for m in os.getenv("AI_AUDIT_OUTSIDE_MODELS", outside_models.DEFAULT_MODELS).split(","):
+        if m.strip():
+            out.append(("outside models", m.strip(), True))
+    for tier, model in (("opus", pack_loop.MODEL), ("sonnet", pack_loop.SONNET), ("haiku", pack_loop.HAIKU)):
+        out.append((f"pack loop {tier}", model, True))
+    from auditor.spend_ledger import LOCAL_PROVIDERS
+
+    return [(w, m, u) for w, m, u in out if not m.startswith(LOCAL_PROVIDERS)]
+
+
+def _rates(name: str, day: date) -> tuple[float, float]:
+    """*name*'s list rate on *day* (PRICES with every PRICE_CHANGES entry up to it), free tier or not."""
+    from auditor.spend_ledger import PRICE_CHANGES, PRICES
+
+    rates = PRICES[name]
+    for since, changed in sorted(PRICE_CHANGES.get(name, [])):
+        if day >= since:
+            rates = changed
+    return rates
+
+
+def check_prices(*, ledger_path: str | Path | None = None, now: float | None = None,
+                 configured: Callable[[], list[tuple[str, str, bool]]] | None = None) -> list[Check]:
+    """A model with no rate in PRICES (charged the dearest known rate, so its spend reads high and can starve a
+    cap) that the ledger recorded in the last 30 days or the config names; and each PRICE_CHANGES date within
+    ``watchdog.price_change_notice_days``. Each is a notice: a warning sent once."""
+    from auditor.spend_ledger import DEFAULT_PATH, PRICE_CHANGES, is_priced
+
+    now = time.time() if now is None else now
+    out: list[Check] = []
+    used: dict[str, tuple[int, float]] = {}
+    db = Path(ledger_path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))
+    if db.is_file():
+        try:
+            conn = _ro(db)
+            try:
+                used = {m: (int(n), float(t)) for m, n, t in conn.execute(
+                    "SELECT model, COUNT(*), MAX(ts) FROM spend WHERE ts >= ? AND ts < ? AND model != 'manual' "
+                    "GROUP BY model", (now - 30 * DAY, now))}
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            out.append(Check("prices:ledger", "warn", f"spend ledger {db} unreadable: {exc}",
+                             "Check the file and its mount"))
+    where: dict[str, list[str]] = {}
+    in_use: dict[str, bool] = {}
+    for w, m, u in (configured or configured_models)():
+        where.setdefault(m, []).append(w)
+        in_use[m] = in_use.get(m, False) or u
+    for model in sorted(set(used) | set(where)):
+        if is_priced(model):
+            continue
+        said = []
+        if model in used:
+            n, last = used[model]
+            said.append(f"{n} ledger row(s) in the last 30 days, the last "
+                        f"{datetime.fromtimestamp(last, timezone.utc).strftime('%Y-%m-%d')}")
+        if model in where:
+            said.append("configured in " + ", ".join(where[model])
+                        + ("" if in_use[model] or model in used else " (not selected)"))
+        out.append(Check(f"prices:{model}", "warn",
+                         f"{model} has no rate in PRICES ({'; '.join(said)}): its calls are charged the dearest "
+                         "known rate, so its spend reads high against the caps",
+                         "Add its list price to PRICES in auditor/spend_ledger.py (from the provider's price page), "
+                         "or change the config to a priced model", alert_key="unpriced"))
+    notice = limits.number("watchdog.price_change_notice_days")
+    today = datetime.fromtimestamp(now).date()
+    for name, changes in sorted(PRICE_CHANGES.items()):
+        for when, new in sorted(changes):
+            days = (when - today).days
+            if not 0 <= days <= notice:
+                continue
+            old = _rates(name, when - timedelta(days=1))
+            out.append(Check(f"prices:change:{name}:{when}", "warn",
+                             f"{name} goes from ${old[0]:.2f}/${old[1]:.2f} to ${new[0]:.2f}/${new[1]:.2f} per 1M tokens "
+                             f"(input/output) on {when}, in {days} day(s)",
+                             "Check the lanes that use it still fit their caps at the new rate (config/limits.yaml), "
+                             "or move them to another model", alert_key=f"{when}"))
+    if not out:
+        out.append(Check("prices", "ok", f"{len(used)} model(s) used in the last 30 days and {len(where)} "
+                         f"configured, all priced; no price change within {notice:g} days"))
     return out
 
 
@@ -343,6 +654,8 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "retries": check_retries,
     "poll": check_poll,
     "canary": check_canary,
+    "spend": check_spend,
+    "prices": check_prices,
 }
 
 
@@ -376,6 +689,10 @@ def _family(name: str) -> str:
     return name.split(":", 1)[0]
 
 
+def _reason(c: Check) -> str:
+    return c.alert_key or c.detail
+
+
 def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict[str, Any]], Any] | None = None,
           now: float | None = None) -> dict[str, list[str]]:
     """Send each failure once per reason and again after a day, and each recovery once. Returns what was sent."""
@@ -386,18 +703,23 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
     except (OSError, ValueError):
         seen = {}
     failing = {c.name: c for c in checks if c.status == "fail"}
+    notices = {c.name: c for c in checks if c.status == "warn" and c.alert_key}
     new = [c for n, c in failing.items()
-           if (seen.get(n) or {}).get("reason") != c.detail or now - float((seen.get(n) or {}).get("at") or 0)
+           if (seen.get(n) or {}).get("reason") != _reason(c) or now - float((seen.get(n) or {}).get("at") or 0)
            >= ALERT_EVERY_S]
+    notes = [c for n, c in notices.items() if (seen.get(n) or {}).get("reason") != _reason(c)]
     # A remembered failure whose family ran this time without it has recovered; a family that didn't run (an
-    # --only run) is left as it was.
+    # --only run) is left as it was. A notice that is gone is forgotten without a message.
     ran = {_family(c.name) for c in checks}
-    recovered = sorted(n for n in seen if n not in failing and _family(n) in ran)
-    if new or recovered:
+    gone = [n for n in seen if n not in failing and n not in notices and _family(n) in ran]
+    recovered = sorted(n for n in gone if not (seen.get(n) or {}).get("notice"))
+    if new or recovered or notes:
         lines = [f"FAIL {c.name}: {c.detail}" + (f" → {c.next_step}" if c.next_step else "") for c in new]
+        lines += [f"NOTE {c.name}: {c.detail}" + (f" → {c.next_step}" if c.next_step else "") for c in notes]
         detail = {c.name: c.detail for c in checks}
         lines += [f"cleared {n}" + (f": {detail[n]}" if n in detail else "") for n in recovered]
-        summary = f"Watchdog: {len(new)} failing, {len(recovered)} cleared"
+        summary = f"Watchdog: {len(new)} failing, {len(recovered)} cleared" + (f", {len(notes)} notice(s)"
+                                                                               if notes else "")
         try:
             if notify is None:
                 from conductor.webhook import notify_extra_targets
@@ -408,13 +730,15 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
                     "summary_one_liner": summary})
         except Exception:  # noqa: BLE001 — the report is still written; the next run sends it again
             logger.exception("watchdog alert failed")
-            return {"sent": [], "recovered": []}
+            return {"sent": [], "recovered": [], "notices": []}
     for c in new:
-        seen[c.name] = {"reason": c.detail, "at": now}
-    for n in recovered:
+        seen[c.name] = {"reason": _reason(c), "at": now}
+    for c in notes:
+        seen[c.name] = {"reason": _reason(c), "at": now, "notice": True}
+    for n in gone:
         seen.pop(n, None)
     atomic_write_text(path, json.dumps(seen, indent=1))
-    return {"sent": [c.name for c in new], "recovered": recovered}
+    return {"sent": [c.name for c in new], "recovered": recovered, "notices": [c.name for c in notes]}
 
 
 def render(checks: list[Check]) -> str:

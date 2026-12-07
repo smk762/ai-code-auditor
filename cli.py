@@ -61,7 +61,8 @@ def _build_parser() -> argparse.ArgumentParser:
                                                   "lease windows; exit 1 on a conflict")
     psched.add_argument("--at", required=True, metavar="HH:MM")
 
-    budget = sub.add_parser("budget", help="Show this budget month's API spend by lane and model, and budget and "
+    budget = sub.add_parser("budget", help="Show this budget month's API spend by lane and model, spend, tokens and "
+                                          "calls per provider and model this month and last, and budget and "
                                           "credit left per provider")
     budget.add_argument("--json", action="store_true", help="Machine-readable output")
     budget.add_argument("--record", type=float, default=None, metavar="USD",
@@ -579,8 +580,10 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
-                        "unreadable repos and a scanner canary, here and in the API container; alerts once (no LLM)")
-    wd.add_argument("--only", default="", help="Comma-separated checks to run (model,lanes,retries,poll,canary)")
+                        "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
+                        "unpriced models or price changes (#501), here and in the API container; alerts once (no LLM)")
+    wd.add_argument("--only", default="",
+                    help="Comma-separated checks to run (model,lanes,retries,poll,canary,spend,prices)")
     wd.add_argument("--json", action="store_true", help="Print the checks as JSON")
     wd.add_argument("--no-alert", action="store_true", help="Report only; send no webhook")
     wd.add_argument("--no-container", action="store_true", help="Skip the checks inside the API container")
@@ -2205,12 +2208,13 @@ def _budget(args: argparse.Namespace) -> None:
     ledger = get_ledger()
     if args.record is not None:
         ledger.record_manual(args.lane, args.record, args.note)
-    from auditor import provider_credit
+    from auditor import provider_credit, provider_spend
 
     summary = ledger.summary()
     accounts = provider_credit.accounts(ledger)
+    by_provider = provider_spend.provider_spend(ledger)
     if args.json:
-        print(json.dumps({**summary, "accounts": accounts}, indent=2))
+        print(json.dumps({**summary, "accounts": accounts, "spend_by_provider": by_provider}, indent=2))
         return
     from auditor import limits
 
@@ -2232,6 +2236,8 @@ def _budget(args: argparse.Namespace) -> None:
     print("Providers (credit = the latest reading, ai-audit credit set, minus spend recorded since):")
     for a in accounts:
         print(provider_credit.line(a))
+    for line in provider_spend.lines(by_provider):
+        print(line)
     if summary["by_model"]:
         print("By lane/model:")
         for r in summary["by_model"]:

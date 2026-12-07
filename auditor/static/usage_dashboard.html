@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Claude API Usage</title>
+<title>Model API Usage</title>
 <link rel="stylesheet" href="/audit/static/ui.css">
 <script src="/audit/static/ui.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha512-CQBWl4fJHWbryGE+Pc7UAxWMUMNMWzWxF4SQo9CgkJIN1kx6djDQZjh3Y8SZ1d+6I+1zze6Z7kHXO7q3UyZAWw==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
@@ -12,7 +12,7 @@
 <!--#nav-->
 <main>
   <header class="page">
-    <h1>Claude API usage</h1>
+    <h1>Model API usage: Anthropic, xAI, Gemini, OpenAI</h1>
     <div class="sub" id="sub">Loading…</div>
     <div class="filters" role="group" aria-label="Time range">
       <button data-range="7d">7 days</button>
@@ -42,6 +42,19 @@
         <span class="hint" id="credit-msg">Needs the API token (admin). Same as <code id="credit-cli">ai-audit credit set &lt;provider&gt; &lt;usd&gt;</code>
           or <code>POST /audit/usage/credit</code>.</span>
       </form>
+    </div>
+  </section>
+
+  <section class="grid" aria-label="Spend per provider and model, this budget month and last">
+    <div class="card span-12">
+      <h2>Spend by provider and model</h2>
+      <p class="hint" id="by-provider-hint">This budget month and the one before, every profile. Anthropic, xAI and
+        Gemini are always listed; OpenAI and other rows (manual entries, local models) only when they have calls.</p>
+      <table id="by-provider"><thead>
+        <tr><th rowspan="2">Provider / model</th><th colspan="4" class="num" id="bp-this">This month</th><th colspan="4" class="num" id="bp-last">Last month</th></tr>
+        <tr><th class="num">Spend</th><th class="num">Calls</th><th class="num">Input tokens</th><th class="num">Output tokens</th>
+          <th class="num">Spend</th><th class="num">Calls</th><th class="num">Input tokens</th><th class="num">Output tokens</th></tr>
+      </thead><tbody></tbody></table>
     </div>
   </section>
 
@@ -159,7 +172,7 @@ function kpis() {
   const projPct = m.cap ? m.projected / m.cap : 0;
   const status = projPct >= 1 ? ["critical", "Over cap at this rate"] : projPct >= 0.85 ? ["warn", "Close to cap"] : ["", ""];
   const tiles = [
-    ["Spent this budget month", money(m.spent), m.cap ? `${(pct * 100).toFixed(0)}% of ${money(m.cap)} cap` : "no total cap"],
+    ["Claude spent this budget month", money(m.spent), m.cap ? `${(pct * 100).toFixed(0)}% of ${money(m.cap)} cap` : "no total cap"],
     ["Left this month", m.cap ? money(m.cap - m.spent) : "—", `resets ${m.resets} · ${m.days_left} days`],
     ["Burn rate", money(m.burn_per_day) + "/day", `recurring, last 7 days · ${money(m.one_off)} one-off excl.`],
     ["Projected at reset", money(m.projected), status[1] ? `<span class="status ${status[0]}">⚠ ${status[1]}</span>` : `${(projPct * 100).toFixed(0)}% of cap`],
@@ -184,6 +197,23 @@ function accounts() {
       <td class="num">${money(a.burn_per_day)}</td><td>${out}</td></tr>`;
   });
   document.querySelector("#accounts tbody").innerHTML = rows.join("") || `<tr><td colspan="6" class="empty">No providers.</td></tr>`;
+}
+
+// Per provider and model, this budget month and last (spend_by_provider; every profile's rows).
+function byProvider() {
+  const sp = data.spend_by_provider;
+  if (!sp) return;
+  const t = sp.months.this, l = sp.months.last;
+  document.getElementById("bp-this").textContent = `This month (from ${t.start})`;
+  document.getElementById("bp-last").textContent = `Last month (${l.start} to ${t.start})`;
+  const cells = (b) => `<td class="num">${money(b.cost)}</td><td class="num">${int(b.calls)}</td>
+    <td class="num">${int(b.input_tokens)}</td><td class="num">${int(b.output_tokens)}</td>`;
+  const rows = sp.providers.flatMap((p) => [
+    `<tr class="provider-row"><td><b>${esc(p.label)}</b></td>${cells(p.this)}${cells(p.last)}</tr>`,
+    ...p.models.map((m) => `<tr><td>&nbsp;&nbsp;${esc(m.model)}</td>${cells(m.this)}${cells(m.last)}</tr>`),
+  ]);
+  rows.push(`<tr class="provider-row"><td><b>All providers</b></td>${cells(sp.totals.this)}${cells(sp.totals.last)}</tr>`);
+  document.querySelector("#by-provider tbody").innerHTML = rows.join("");
 }
 
 document.getElementById("credit-form").addEventListener("submit", async (e) => {
@@ -363,7 +393,7 @@ function draw(id, type, chartData, options, plugins = []) {
 
 function render() {
   if (!data) return;
-  kpis(); accounts(); providerPanels(); daily(); laneBars(); heatmap(); burn(); processes(); hours();
+  kpis(); accounts(); byProvider(); providerPanels(); daily(); laneBars(); heatmap(); burn(); processes(); hours();
   const lanes = data.lanes.filter((l) => l.cost > 0);
   donut("by-lane", "lane-legend", lanes, (e) => laneColor(e.lane), (e) => laneLabel(e.lane));
   donut("by-model", "model-legend", data.models.filter((m) => m.cost > 0), (e) => modelColor(e.model), (e) => e.model === "manual" ? "manual entries" : e.model.replace("claude-", ""));

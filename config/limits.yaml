@@ -68,8 +68,22 @@ wiki:
   internal_min_interval_days: 56
 
 watchdog:
-  # Days a stopped spend lane stays flagged before it is reported once as no longer watched.
+  # Days a stopped spend lane (or provider) stays flagged before it is reported once as no longer watched.
   quiet_max_days: 30
+  # Per provider account (anthropic, xai, gemini, openai; every profile's spend, campaign lanes left out): hours
+  # without spend (or the provider's own longest gap in its active week, if longer) before a provider that was
+  # spending is flagged as stopped, which is how a dead key, spent credit or a stopped billing account shows.
+  provider_quiet_hours: 24
+  # Days of the week up to its last spend a provider must have spent on to be expected to keep spending (1-7).
+  provider_active_days: 3
+  # A provider's spend in the last 24h above this many times its daily average over the 7 days before is a jump,
+  jump_factor: 3
+  # when it is also at least this many USD, so a provider spending cents never pages. No earlier spend: no jump.
+  jump_floor_usd: 10
+  # Flag a provider whose spend by the budget month's reset, at its 7-day burn, comes within this % of its cap.
+  cap_margin_pct: 10
+  # Days before a PRICE_CHANGES date (auditor/spend_ledger.py) the watchdog starts reminding of the new rate.
+  price_change_notice_days: 14
 
 scan:
   # Characters in one code unit at most; a bigger unit is never sent for review.

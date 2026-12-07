@@ -8,9 +8,8 @@ Credit left: the provider account's prepaid balance. No provider has a balance A
 reading (``ai-audit credit set <provider> <usd>``, or ``POST /audit/usage/credit`` from the usage page), kept in the
 spend ledger's ``credit_reading`` table with its UTC time. Credit left = the latest reading minus the ledger's spend
 for that provider recorded *after* the reading (every profile's: one account pays for all). A provider with no
-reading has ``credit_left: null``, shown as "unknown", never $0. The ledger only sees this auditor's calls (and
-not OpenAI/xAI in the scan path, a known gap), so other use of the same account makes the figure high: record a
-fresh reading now and then; its age is shown.
+reading has ``credit_left: null``, shown as "unknown", never $0. The ledger only sees this auditor's calls, so
+other use of the same account makes the figure high: record a fresh reading now and then; its age is shown.
 
 Run-out: the provider's recurring burn over the trailing 7 days (manual entries and ``baseline:`` one-offs left
 out, like the page's projection) divides the credit left into a projected run-out date; ``warn`` is set when that
