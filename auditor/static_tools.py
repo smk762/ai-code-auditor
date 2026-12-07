@@ -262,7 +262,7 @@ def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
     source = path or SEMGREP_EXCLUDE_FILE
     try:
         data = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         logger.warning("can't read %s, so semgrep runs every rule of its config: %s", source, exc)
         data = {}
     data = _dict(data)
