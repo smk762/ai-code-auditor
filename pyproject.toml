@@ -73,6 +73,8 @@ build-backend = "setuptools.build_meta"
 python_version = "3.11"
 files = ["auditor", "conductor", "pipelines", "patterns", "semantic", "wiki", "ecosystem", "copilot", "cli.py"]
 ignore_missing_imports = true
+# `pack.status == "resolvd"` is an error: a Literal status compared with a value it can never be
+strict_equality = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

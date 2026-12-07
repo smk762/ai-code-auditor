@@ -17,7 +17,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypeGuard, get_args
 from urllib.parse import quote
 
 import yaml
@@ -41,18 +41,26 @@ PACK_VERSION = 1
 _SNIPPET_RADIUS = 12
 _SEVERITY_SCORE = {"CRITICAL": 1.0, "HIGH": 0.85, "MEDIUM": 0.55, "LOW": 0.3, "INFO": 0.1}
 
-PACK_STATUSES = ("open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete")
-DEFAULT_PACK_STATUS = "open"
+PackStatus = Literal["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
+PACK_STATUSES: tuple[PackStatus, ...] = get_args(PackStatus)
+DEFAULT_PACK_STATUS: PackStatus = "open"
 # Statuses a consuming agent should still pick up (resolved/wontfix are closed).
 # unverified: validate_patch passed without the evidence the pack needs (#58); still open work.
-ACTIVE_PACK_STATUSES = ("open", "claimed", "in_progress", "unverified")
+ACTIVE_PACK_STATUSES: tuple[PackStatus, ...] = ("open", "claimed", "in_progress", "unverified")
+
+
+def is_pack_status(v: object) -> TypeGuard[PackStatus]:
+    """The one check that turns a status from a file, a request or a CLI argument into a :data:`PackStatus`."""
+    return v in PACK_STATUSES
+
+
 _STATUS_HISTORY_MAX = 20
 # Dedupe: a re-found issue (same repo and file, reworded title, earlier emit) reuses the existing
 # pack. Resolved packs are not merge targets: an issue that comes back after a fix gets a fresh
 # open pack instead of hiding under "resolved". Kinds whose titles don't describe the issue
 # (architecture titles are "repo: path:line") dedupe on exact id only.
 # obsolete (closed by pack GC, #67) is a target so a re-found issue reopens its own pack instead of a twin.
-_MERGE_INTO_STATUSES = ("in_progress", "claimed", "unverified", "wontfix", "open", "obsolete")  # keeper preference order
+_MERGE_INTO_STATUSES: tuple[PackStatus, ...] = ("in_progress", "claimed", "unverified", "wontfix", "open", "obsolete")  # keeper preference order
 _NO_TITLE_MATCH_KINDS = frozenset({"architecture", "extraction", "world_model", "invariants", "class_guard",
     "module_cycle", "private_import"})
 
@@ -105,7 +113,7 @@ class AgentCodingPack:
     repair: dict[str, Any] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)
     pack_version: int = PACK_VERSION
-    status: str = DEFAULT_PACK_STATUS
+    status: PackStatus = DEFAULT_PACK_STATUS
     status_note: str = ""
     status_updated_at: str = ""
     status_history: list[dict[str, Any]] = field(default_factory=list)
@@ -118,9 +126,8 @@ class AgentCodingPack:
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, fallback_id: str = "") -> "AgentCodingPack":
         """Rebuild a pack from its YAML/JSON dict (tolerates legacy packs without status)."""
-        status = str(data.get("status") or DEFAULT_PACK_STATUS)
-        if status not in PACK_STATUSES:
-            status = DEFAULT_PACK_STATUS
+        raw = str(data.get("status") or DEFAULT_PACK_STATUS)
+        status: PackStatus = raw if is_pack_status(raw) else DEFAULT_PACK_STATUS
         history = data.get("status_history")
         return cls(
             work_item_id=str(data.get("work_item_id") or fallback_id),
@@ -145,7 +152,7 @@ class AgentCodingPack:
 
     def apply_status(self, status: str, note: str = "") -> None:
         """Set lifecycle status in place and append a bounded history entry."""
-        if status not in PACK_STATUSES:
+        if not is_pack_status(status):
             raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
         now = utc_now_iso()
         self.status = status
@@ -949,7 +956,7 @@ class PackStatusConflict(Exception):
 
 # A claim succeeds only from these: claiming a claimed or in-progress pack would let two agents
 # fix the same thing, each believing it owns it.
-CLAIMABLE_STATUSES = frozenset({"open", "unverified", "obsolete", "wontfix", "resolved"})
+CLAIMABLE_STATUSES: frozenset[PackStatus] = frozenset({"open", "unverified", "obsolete", "wontfix", "resolved"})
 
 
 # A pack resolves through validate_patch, with evidence (#58). Anything else that sets "resolved" is a person's
