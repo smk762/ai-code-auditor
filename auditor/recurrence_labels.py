@@ -41,7 +41,7 @@ import random
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import text
 
@@ -170,7 +170,8 @@ def build_queue(output_dir: str | Path, *, engine: Any = None, embedder: Any = N
         rows = conn.execute(_CANDIDATES, {"p": fe._profile(), "emb": emb.identity, "ids": picked, "k": TOP_K,
                                           "cap": float(max_distance)}).all()
     first: dict[str, tuple[str, float]] = {}
-    for rid, nid, d in rows:  # nearest first per resolved pack
+    for row in rows:  # nearest first per resolved pack
+        rid, nid, d = str(row[0]), str(row[1]), cast(float, row[2])
         if rid in first or nid not in entries or _matcher_links(entries[nid], entries[rid]):
             continue
         first[rid] = (nid, float(d))
