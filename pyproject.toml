@@ -45,7 +45,7 @@ image = [
 ]
 # argus-ci suite rules (#55): the semgrep pin matches argus-ci suite-rules/catalogue.toml.
 rules = [
-  "semgrep==1.180.0",
+  "semgrep==1.188.0",
 ]
 dev = [
   "pytest>=8.0.0",
