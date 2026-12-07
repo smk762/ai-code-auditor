@@ -104,6 +104,14 @@ def bare_model(model: str) -> str:
     return model.split("/", 1)[-1]
 
 
+def stored_model(model: str) -> str:
+    """The name a row keeps: the bare model, unless that loses an outside provider its ``<provider>/`` prefix names
+    (``xai/some-model`` stays whole, so its spend still counts toward xAI and not the Anthropic total)."""
+    bare = bare_model(model)
+    pid = provider_of(model)
+    return model if pid in OUTSIDE_PROVIDERS and provider_of(bare) != pid else bare
+
+
 def _priced_name(model: str) -> str | None:
     """The PRICES key for *model* (provider prefix and a trailing -YYYYMMDD date dropped), or None."""
     name = bare_model(model)
@@ -231,7 +239,7 @@ class SpendLedger:
             cur = self._conn.execute(
                 f"INSERT INTO spend ({_COLS}, request_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT DO NOTHING",
-                (time.time(), lane, bare_model(model), input_tokens, output_tokens,
+                (time.time(), lane, stored_model(model), input_tokens, output_tokens,
                  cache_write, cache_read, min(cache_write_1h, cache_write), int(batch), usd, note, self.scope(),
                  key or None),
             )
@@ -364,6 +372,18 @@ class SpendLedger:
                 "SELECT ts, model, COALESCE(note,''), cost_usd FROM spend WHERE ts > ? ORDER BY ts", (ts,))]
 
     # ── querying ─────────────────────────────────────────────────────────────
+    def totals_by_model(self, since: float, until: float | None = None) -> list[tuple[str, int, int, int, float]]:
+        """(model, calls, input_tokens, output_tokens, cost_usd) per model of every profile's rows from epoch *since*
+        up to *until* (None = now): one account pays for them all (auditor/provider_spend.py)."""
+        q, args = ("SELECT model, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), "
+                   "COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?"), [float(since)]
+        if until is not None:
+            q += " AND ts < ?"
+            args.append(float(until))
+        with self._lock:
+            return [(str(m), int(n), int(i), int(o), float(c))
+                    for m, n, i, o, c in self._conn.execute(q + " GROUP BY model", args)]
+
     def _since(self) -> float:
         start = budget_month_start()
         return datetime(start.year, start.month, start.day).timestamp()

@@ -16,7 +16,7 @@ GET  /ui/topology                     Ecosystem map (data: /audit/topology/map.j
 GET  /audit/topology.json             Return the latest service topology JSON sidecar
 GET  /                               Web UI landing page (also /ui); shared nav + /audit/static assets
 GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend)
-GET  /audit/usage                    Claude API usage dashboard (+ /audit/usage.json)
+GET  /audit/usage                    Model API usage dashboard, every provider (+ /audit/usage.json)
 POST /audit/usage/credit             Record a provider account's prepaid-credit reading (auth, admin scope)
 GET  /ui/runs, /ui/runs/{run_id}      Runs list and run summary pages (live via the SSE stream)
 GET  /ui/findings                     Findings page: trend, severity × repo matrix with +/-, filters, new/fixed
@@ -908,7 +908,7 @@ def get_topology_map_json() -> JSONResponse:
 
 @app.get("/audit/usage", response_class=HTMLResponse)
 def get_usage_dashboard() -> HTMLResponse:
-    """Claude API usage dashboard (spend by lane, model, process, day and hour)."""
+    """Model API usage dashboard: spend per provider and model, budget and credit left, and by lane, process and hour."""
     from auditor.usage_dashboard import HTML_PATH
 
     return HTMLResponse(render_page(HTML_PATH.name, "/audit/usage"))

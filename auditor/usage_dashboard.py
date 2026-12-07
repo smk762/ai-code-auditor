@@ -1,4 +1,6 @@
-"""Aggregations for the API usage dashboard (GET /audit/usage, /audit/usage.json).
+"""Aggregations for the model API usage dashboard (GET /audit/usage, /audit/usage.json): every provider's spend per
+model this budget month and last (``spend_by_provider``), budget and credit left (``accounts``), and the lane, process
+and hour charts of the active profile's spend.
 
 Everything is computed from the spend ledger in local time, so "hungry periods" line up with
 the timers (00:30 conductor, 01:30 batch review, hourly merge poll).
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor.provider_credit import accounts, next_reset
+from auditor.provider_spend import provider_spend
 from auditor.providers import PROVIDERS, free_tier, key_set, provider_of
 from auditor.spend_ledger import OUTSIDE_PROVIDERS, budget_month_start, get_ledger
 
@@ -140,6 +143,8 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
     out = {
         # per provider account: budget left, credit left from a person's reading, run-out (auditor/provider_credit.py)
         "accounts": accounts(ledger, now=now),
+        # per provider and model, this budget month and last, every profile (auditor/provider_spend.py)
+        "spend_by_provider": provider_spend(ledger, today=today),
         "providers": providers(all_rows, m_start, r_start, today, ledger.provider_caps(), caps.get("total")),
         "generated_at": now.isoformat(timespec="seconds"),
         "range": range_key,

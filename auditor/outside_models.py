@@ -37,7 +37,7 @@ import requests
 
 from auditor import model_scope
 from auditor.fsutil import atomic_write_text
-from auditor.providers import BY_ID, api_key, free_tier, provider_of
+from auditor.providers import BY_ID, api_key, billed_tokens, free_tier, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import cost_usd, get_ledger
 
@@ -121,16 +121,6 @@ def _transient(exc: Exception) -> bool:
     if isinstance(exc, requests.HTTPError) and exc.response is not None:
         return exc.response.status_code >= 500 or exc.response.status_code == 429
     return False
-
-
-def billed_tokens(usage: dict[str, Any]) -> tuple[int, int]:
-    """(input, output) tokens to charge. Reasoning tokens bill as output, and providers disagree on
-    whether ``completion_tokens`` includes them, so output is whichever is larger: the completion
-    count, or the total less the prompt."""
-    tin = int(usage.get("prompt_tokens") or 0)
-    tout = int(usage.get("completion_tokens") or 0)
-    total = int(usage.get("total_tokens") or 0)
-    return tin, max(tout, total - tin)
 
 
 class OutsideClient:

@@ -267,7 +267,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit profile` | Audit profiles: show the active one, or check a timer's start time |
 | `ai-audit profile show` | Validate the active profile (--profile) and print its repos, state dir, cap and autonomy |
 | `ai-audit profile schedule` | Check a daily start time (HH:MM, the timer host's local time) against the rest window, the other overnight timers and GPU lease windows; exit 1 on a conflict |
-| `ai-audit budget` | Show this budget month's API spend by lane and model, and budget and credit left per provider |
+| `ai-audit budget` | Show this budget month's API spend by lane and model, spend, tokens and calls per provider and model this month and last, and budget and credit left per provider |
 | `ai-audit credit` | Provider account credit: record a reading of the prepaid balance, or show credit left (the reading minus spend recorded since) |
 | `ai-audit credit set` | Record a reading of a provider account's prepaid balance, taken now |
 | `ai-audit credit show` | Budget left, credit left (or unknown) and run-out per provider |
