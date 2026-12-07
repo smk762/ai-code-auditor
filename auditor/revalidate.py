@@ -225,7 +225,9 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
     if not files:
         files = {path} | {f for f in changed if any(h in f.lower() for h in _TEST_HINTS)}
     files &= changed  # the PR's net change: a file a later commit reverted has none
-    patch = _git(git_dir, "diff", "--no-renames", "--binary", "--full-index", base, merge, "--", *sorted(files)).stdout
+    # :(literal): a name holding * ? or [ is that file, not a glob that pulls in others
+    patch = _git(git_dir, "diff", "--no-renames", "--binary", "--full-index", base, merge, "--",
+                 *(f":(literal){f}" for f in sorted(files))).stdout
     return base, patch, sorted(files)
 
 

@@ -335,6 +335,16 @@ def test_child_closes_only_when_its_rule_hit_is_gone(tmp_path: Path) -> None:
                           runner=lambda *a: None)[0] == "wait"                       # rule couldn't run
 
 
+def test_a_guard_commit_the_mirror_lacks_waits_instead_of_unattributed(tmp_path: Path) -> None:
+    """An unfetched guard commit is transient, not 'the file wasn't there' (#2e80fda278)."""
+    z = zip_mirror(tmp_path, FIXED)
+    rec = {**z.rec, "commit": "f" * 40}
+    verdict, why = cp.judge_child(view(), PROOF, AFTER, z.mirror, rec, ZIP_TEXT)
+    assert verdict == "wait" and "before the guard" in why
+    # a file genuinely absent before the guard is still unattributed
+    assert cp.judge_child(view(path="tests/bad.py"), PROOF, AFTER, z.mirror, z.rec, ZIP_TEXT)[0] == "unattributed"
+
+
 def test_a_waived_hit_is_not_a_closure(tmp_path: Path) -> None:
     waived = BEFORE_SRC.replace("zip(raw_paths, names):", "zip(raw_paths, names):  # noqa: B905 caller pairs them")
     z = zip_mirror(tmp_path, waived)

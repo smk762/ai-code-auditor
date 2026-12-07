@@ -45,6 +45,17 @@ def test_a_vitest_id_is_matched_to_its_file_and_an_escaping_path_is_skipped(tmp_
     assert [(g["path"], g["repro"]) for g in got] == [("web/src/sum.test.ts", True)]
 
 
+def test_a_vitest_id_prefers_the_changed_project_file_and_refuses_to_guess(tmp_path: Path) -> None:
+    """A root file of the same relative path doesn't win over the changed project file, and two projects'
+    matches name no file rather than the first one (#a5840e0abf)."""
+    _write(tmp_path, {"src/x.test.ts": "root\n", "packages/a/src/x.test.ts": "a\n", "packages/b/src/x.test.ts": "b\n"})
+    got = evidence.repro_test_sources(tmp_path, ["src/x.test.ts::t"], ["packages/a/src/x.test.ts"])
+    assert [(g["path"], g["repro"]) for g in got] == [("packages/a/src/x.test.ts", True)]
+    both = ["packages/a/src/x.test.ts", "packages/b/src/x.test.ts"]
+    got = evidence.repro_test_sources(tmp_path, ["src/x.test.ts::t"], both)
+    assert [(g["path"], g["repro"]) for g in got] == [(p, False) for p in both]
+
+
 def test_decide_keeps_the_changed_paths_classified_and_capped() -> None:
     changed = [f"app/m{i}.py" for i in range(evidence.CHANGED_PATHS + 5)] + ["tests/test_m.py", "README.md"]
     d = evidence.decide({"kind": "nightly", "narrative": {"finding_type": "contract"}}, tool="pytest",

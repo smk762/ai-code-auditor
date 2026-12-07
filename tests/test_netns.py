@@ -53,3 +53,29 @@ def test_a_temp_dir_holding_home_is_not_made_writable(tmp_path, monkeypatch):
     (tmp_path / "tree").mkdir()
     _ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
     assert str((tmp_path / "tree").resolve()) in rw and str(tmp_path.resolve()) not in rw
+
+
+def test_the_fs_probe_never_reads_a_plain_permission_error_as_confinement(monkeypatch) -> None:
+    """The directory the probe tests with must be readable before Landlock: an EACCES it always had
+    (an unreadable /root, a locked-down install dir) isn't proof Landlock confines (#a3c380c32e)."""
+    import os
+
+    here = os.path.realpath(os.path.dirname(os.path.abspath(netns.__file__)))
+    real_listdir = os.listdir
+
+    def listdir(p):
+        if os.path.realpath(p) == here:
+            raise PermissionError(13, "Permission denied", p)  # unreadable whatever Landlock does
+        return real_listdir(p)
+
+    class Failed(Exception):
+        pass
+
+    def fail(msg: str) -> None:
+        raise Failed(msg)
+
+    monkeypatch.setattr(netns, "_landlock", lambda ro, rw: None)  # no real Landlock: nothing is confined
+    monkeypatch.setattr(netns, "_fail", fail)
+    monkeypatch.setattr(netns.os, "listdir", listdir)
+    with pytest.raises(Failed):
+        netns._probe_fs()

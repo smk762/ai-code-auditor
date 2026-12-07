@@ -205,8 +205,16 @@ def _probe_fs() -> None:
     def inside_rules(p: str) -> bool:
         return any(p == r or p.startswith(r + os.sep) for r in map(os.path.realpath, SYSTEM_RO))
 
+    def readable(p: str) -> bool:  # before Landlock: else a plain EACCES (say /root) would pass for confinement
+        try:
+            os.listdir(p)
+        except OSError:
+            return False
+        return True
+
     candidates = [os.path.dirname(os.path.abspath(__file__)), "/var", "/home", "/root", "/srv"]
-    outside = next((p for p in map(os.path.realpath, candidates) if os.path.isdir(p) and not inside_rules(p)), None)
+    outside = next((p for p in map(os.path.realpath, candidates)
+                    if os.path.isdir(p) and not inside_rules(p) and readable(p)), None)
     if outside is None:
         _fail("no directory outside the Landlock rules to test confinement with")
     _landlock(list(SYSTEM_RO), [])
