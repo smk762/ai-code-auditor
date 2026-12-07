@@ -191,9 +191,11 @@ With Ollama on localhost, scan review sends no code off the machine.
 
 - **Ledger.** Each Anthropic call, and each conductor call, is recorded with its token counts and priced from a table in
   `auditor/spend_ledger.py`. A model missing from the table is charged at the dearest known rate. `ai-audit budget` shows it.
-- **Lanes and caps.** Spend is split into lanes, each with a monthly cap set by `AI_AUDIT_BUDGET_<LANE>_USD`, under an
-  overall `AI_AUDIT_BUDGET_TOTAL_USD`. The defaults are $190 in all: `audit` 15, `audit_batch` 100, `conductor` 80,
-  `wiki` 30, `classes` 5 (the lane caps add up to more than the total, which wins). Other lanes have only the total.
+- **Lanes and caps.** Spend is split into lanes, each with a monthly cap, under an overall Anthropic cap and a cap per
+  outside provider (xAI, Gemini, OpenAI). Every cap, limit and threshold is in one file, `config/limits.yaml`, with a
+  comment per entry; the code defaults are in `auditor/limits.py` (the total $190, `audit` 15, `audit_batch` 100,
+  `conductor` 80, `wiki` 30, `classes` 5, each provider 10; the lane caps add up to more than the total, which
+  wins). `null` means no cap. No environment variable sets a limit.
 - **Caching.** A unit is reviewed again only when its code, the prompt, the model or the effort changes, or its entry
   expires. Batches run at half price, and Anthropic prompt caching covers the shared context.
 - **Pricing first.** `ai-audit repo-run --batch --estimate` and `ai-audit wiki build --dry-run` price a run without calling

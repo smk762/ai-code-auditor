@@ -3,13 +3,13 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 import hashlib
-import os
 from pathlib import Path
 import re
 import subprocess
 import textwrap
 from typing import Iterable
 
+from auditor import limits
 from auditor.contracts import CodeUnit
 
 
@@ -18,34 +18,14 @@ from auditor.contracts import CodeUnit
 _PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)
 
 
-def _float_env(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
-def _int_env(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return default
-
-
 def detect_duplicate_clusters(units: list[CodeUnit]) -> list[dict]:
-    ast_min = _float_env("AI_AUDIT_DUP_AST_MIN", 0.72)
-    embed_min = _float_env("AI_AUDIT_DUP_EMBED_MIN", 0.78)
-    sig_min = _float_env("AI_AUDIT_DUP_SIG_MIN", 0.60)
-    lsh_bands = _int_env("AI_AUDIT_DUP_LSH_BANDS", 8)
-    lsh_rows = _int_env("AI_AUDIT_DUP_LSH_ROWS", 8)
+    ast_min = limits.number("dedupe.ast_min")
+    embed_min = limits.number("dedupe.embed_min")
+    sig_min = limits.number("dedupe.sig_min")
+    lsh_bands = limits.count("dedupe.lsh_bands")
+    lsh_rows = limits.count("dedupe.lsh_rows")
 
-    min_statements = _int_env("AI_AUDIT_DUP_MIN_STATEMENTS", 2)
+    min_statements = limits.count("dedupe.min_statements")
     candidates = [u for u in units if u.kind in {"function", "class"} and u.raw_text.strip()
                   and not _is_trivial_wrapper(u, min_statements)]
     if len(candidates) < 2:
@@ -58,7 +38,7 @@ def detect_duplicate_clusters(units: list[CodeUnit]) -> list[dict]:
     if not pair_ids:
         # An empty LSH result means no near-duplicates; only a small corpus is worth an
         # exhaustive check, since Stage 2 on all pairs is quadratic in the expensive part.
-        if len(candidates) > _int_env("AI_AUDIT_DUP_FALLBACK_MAX", 200):
+        if len(candidates) > limits.count("dedupe.fallback_max"):
             return []
         pair_ids = _all_cross_repo_pairs(candidates)
 

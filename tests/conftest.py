@@ -76,6 +76,46 @@ def _isolated_action_log(tmp_path_factory: pytest.TempPathFactory, monkeypatch: 
 
 
 @pytest.fixture(autouse=True)
+def _limits_at_code_defaults(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests run on auditor/limits.py's code defaults, not this host's config/limits.yaml (its caps and intervals
+    are hand-tuned); a test that needs other values calls ``set_limits``. tests/test_limits.py reads the real file."""
+    from auditor import limits
+
+    empty = tmp_path_factory.getbasetemp() / "limits-code-defaults.yaml"
+    if not empty.exists():
+        empty.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(limits, "SHARED", empty)
+    limits._cache = None
+
+
+@pytest.fixture
+def set_limits(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """``set_limits({"spend.total_usd": 5, "spend.lanes.audit_usd": None})``: those keys of config/limits.yaml for
+    this test (the rest at their code defaults). Later calls add to earlier ones."""
+    import yaml
+
+    from auditor import limits
+
+    path = tmp_path_factory.mktemp("limits") / "limits.yaml"
+    values: dict = {}
+
+    def _set(new: dict) -> None:
+        values.update(new)
+        nested: dict = {}
+        for key, v in values.items():
+            *parents, leaf = key.split(".")
+            node = nested
+            for part in parents:
+                node = node.setdefault(part, {})
+            node[leaf] = v
+        path.write_text(yaml.safe_dump(nested), encoding="utf-8")
+        monkeypatch.setattr(limits, "SHARED", path)
+        limits._cache = None
+
+    return _set
+
+
+@pytest.fixture(autouse=True)
 def _isolated_spend_ledger(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Never read or write the real spend ledger under index/."""
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path_factory.mktemp("spend") / "spend.db"))

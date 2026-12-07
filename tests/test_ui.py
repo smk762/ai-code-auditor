@@ -122,8 +122,8 @@ def test_markdown_heading_ids_are_unique() -> None:
 
 # ── summary ──────────────────────────────────────────────────────────────────
 
-def test_summary_reads_runs_findings_packs_and_spend(tmp_path: Path, memdb, monkeypatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "100")
+def test_summary_reads_runs_findings_packs_and_spend(tmp_path: Path, memdb, monkeypatch, set_limits) -> None:
+    set_limits({"spend.total_usd": 100})
     now = datetime.now(timezone.utc)
     with memdb() as s:
         # ecosystem runs store no findings rows; repo audits do

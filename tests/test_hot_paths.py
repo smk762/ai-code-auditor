@@ -131,10 +131,10 @@ def test_slow_by_design_routes_are_not_counted(monkeypatch) -> None:
     assert audit_api.SLOW_BY_DESIGN <= routes  # a renamed route can't silently drop its exemption
 
 
-def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch) -> None:
+def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch, set_limits) -> None:
     import threading
 
-    monkeypatch.setenv("AI_AUDIT_VALIDATE_MAX_CONCURRENT", "1")
+    set_limits({"validate.max_concurrent": 1})
     monkeypatch.setattr(audit_api, "_validate_slots", None)
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     started, release = threading.Event(), threading.Event()

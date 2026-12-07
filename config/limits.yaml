@@ -1,0 +1,97 @@
+# Every cap, limit and threshold the auditor enforces (#501). auditor/limits.py is the only reader and holds the
+# code defaults; nothing reads these from the environment any more (an old AI_AUDIT_* variable for one is
+# ignored, with a warning naming it).
+#
+# - A missing key, or a missing/unreadable file, takes the code default. A bad value (not a number, negative, out
+#   of range, an unknown key) stops the process with LimitsError when the file is loaded.
+# - Dollar caps: `null` = no cap; `0` = a cap of nothing (every call in it is refused).
+# - An audit profile's own limits.yaml is laid over this one key by key; it can't set spend.total_usd,
+#   spend.reset_day or spend.providers (its own cap is budget_usd in its profile.yaml).
+# - Values are this host's hand-tuned ones where they differ from the code default (noted "default N").
+#   Edits apply on the next read, no restart needed. `ai-audit budget` shows the spend caps in force.
+
+spend:
+  # Day of the month the budget month starts (1-28): the day the API credit renews.
+  reset_day: 1
+  # USD a budget month for Anthropic (and manual ledger entries) across every lane. Mirrors the Console workspace
+  # limit, so a spent Claude budget doesn't stop an outside model. Anthropic has no entry under providers:
+  # this is its cap. Default 190.
+  total_usd: 305
+  # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
+  providers:
+    gemini_usd: 10   # Google Gemini
+    xai_usd: 10      # xAI (Grok)
+    openai_usd: 10   # OpenAI
+  # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
+  lanes:
+    pack_loop_usd: 60       # the nightly pack loop's headless sessions (#412), API-billed ones only
+    audit_usd: 15           # merge/sync audits
+    audit_batch_usd: 200    # the nightly Opus batch review. Default 100
+    conductor_usd: 80       # the night conductor's tasks
+    wiki_usd: 150           # the generated repo wiki. Default 30
+    classes_usd: 5          # the LLM finding classifier (#53)
+    prose_rules_usd: 9      # `ai-audit prose-rules --llm`. Default 2
+    fixer_eval_usd: 50      # scripts/fixer_eval_run.py (#167)
+    hunter_loop_usd: 15     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210)
+    hunter_weekly_usd: 15   # the weekly Opus bughunt (`ai-audit hunt-weekly`)
+    recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
+  # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend; null = the loop
+  # doesn't run. Default null.
+  pack_loop_night_usd: 10
+  # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
+  pack_loop_session_usd: 3
+
+pack_loop:
+  # Packs one night of the pack loop works at most.
+  night_packs: 20
+
+validate:
+  # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.
+  max_concurrent: 8
+  # GB the cached test envs (venvs, node_modules) may hold before the least recently used are evicted.
+  cache_max_gb: 8
+  # Days a cached test env may go unused before it is evicted.
+  cache_max_age_days: 7
+
+nightly:
+  # Packs the nightly revalidation re-sends to validate_patch at most.
+  revalidate_packs: 20
+  # Evidence-drafted PRs the nightly awaiting-evidence pass re-checks at most (one slow suite run is ~15 min).
+  awaiting_evidence_prs: 5
+  # Refresh attempts per unaudited merge, the first included (so this minus 1 retries, an hour apart).
+  merge_retry_max: 3
+
+wiki:
+  # Days a built wiki variant waits before it is rebuilt for new code. Default 7.
+  min_interval_days: 28
+  # Days for internal pages that never reach the public site; null = min_interval_days. Default null.
+  internal_min_interval_days: 56
+
+watchdog:
+  # Days a stopped spend lane stays flagged before it is reported once as no longer watched.
+  quiet_max_days: 30
+
+scan:
+  # Characters in one code unit at most; a bigger unit is never sent for review.
+  max_unit_chars: 60000
+  # Seconds the nightly batch review waits for its Message Batch before leaving it for the next run.
+  batch_max_wait_s: 21600
+
+class_packs:
+  # Open findings of one class before it gets a class pack.
+  min_instances: 5
+  # Repos those findings must span.
+  min_repos: 2
+
+dedupe:
+  # Cross-repo duplicate detection (patterns/): similarity a pair needs, 0-1.
+  ast_min: 0.72     # AST shape similarity
+  embed_min: 0.78   # embedding similarity
+  sig_min: 0.60     # signature compatibility
+  # MinHash LSH prefilter: bands x rows per signature.
+  lsh_bands: 8      # bands
+  lsh_rows: 8       # rows per band
+  # Statements a function needs to count (smaller ones are trivial wrappers).
+  min_statements: 2
+  # Units at most for the exhaustive all-pairs check when LSH finds nothing.
+  fallback_max: 200

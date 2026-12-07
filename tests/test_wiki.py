@@ -235,7 +235,7 @@ def test_runner_harvests_batches_from_an_interrupted_run(tmp_path: Path) -> None
     assert len(fake.batches_created) == 1  # harvested, never resubmitted
 
 
-def test_runner_retries_errored_results_and_checks_budget(tmp_path: Path, monkeypatch) -> None:
+def test_runner_retries_errored_results_and_checks_budget(tmp_path: Path, monkeypatch, set_limits) -> None:
     reqs = [_req(1), _req(2)]
     fake = FakeClient(reply=lambda p: "ok", fail_ids={reqs[1].custom_id})
     results, st = Runner(tmp_path, client=fake, poll_s=0).run("t", reqs)
@@ -244,7 +244,7 @@ def test_runner_retries_errored_results_and_checks_budget(tmp_path: Path, monkey
     _, st2 = Runner(tmp_path, client=fake, poll_s=0).run("t", reqs)
     assert st2.reused == 1 and st2.submitted == 1
 
-    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "0.5")
+    set_limits({"spend.lanes.wiki_usd": 0.5})
     with pytest.raises(BudgetExceeded):
         Runner(tmp_path, client=fake, poll_s=0).run("t", [_req(9, est=1.0)])
     assert len(fake.batches_created) == 2  # nothing submitted over budget
@@ -347,19 +347,19 @@ def test_dry_run_prices_without_calls(ecosystem: Path) -> None:
         build(["off"], ecosystem, dry_run=True)
 
 
-def test_build_stops_cleanly_when_over_budget(ecosystem: Path, monkeypatch) -> None:
+def test_build_stops_cleanly_when_over_budget(ecosystem: Path, monkeypatch, set_limits) -> None:
     from wiki.build import build
 
-    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "0.0001")
+    set_limits({"spend.lanes.wiki_usd": 0.0001})
     fake = FakeClient()
     rep = build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
     assert "wiki notes" in rep.stopped and not fake.batches_created
 
 
-def test_an_unharvested_batch_keeps_its_money_reserved_for_other_runs(tmp_path: Path, monkeypatch) -> None:
+def test_an_unharvested_batch_keeps_its_money_reserved_for_other_runs(tmp_path: Path, monkeypatch, set_limits) -> None:
     """#411: the wiki lane was checked against recorded spend only, so a second process saw a submitted
     batch's money as free until the harvest charged it."""
-    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "1.5")
+    set_limits({"spend.lanes.wiki_usd": 1.5})
     fake = FakeClient(reply=lambda p: "late answer")
     first = Runner(tmp_path, client=fake, poll_s=0)
     first._harvest = lambda *a, **k: False  # submitted, not ended yet

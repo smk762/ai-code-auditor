@@ -20,8 +20,6 @@ pytestmark = pytest.mark.usefixtures("outside_models_allowed")
 def ledger_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "spend.db"
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(path))
-    for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_CONDUCTOR_USD", "AI_AUDIT_BUDGET_RESET_DAY"):
-        monkeypatch.delenv(k, raising=False)
     return path
 
 
@@ -58,8 +56,8 @@ def test_anthropic_fallback_gets_no_temperature_and_is_recorded(
     assert get_ledger().spent("conductor") == pytest.approx((100_000 * 4 + 10_000 * 20) / 1e6)
 
 
-def test_anthropic_fallback_is_budget_checked(ledger_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CONDUCTOR_USD", "0.01")
+def test_anthropic_fallback_is_budget_checked(ledger_env: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"spend.lanes.conductor_usd": 0.01})
     get_ledger().record("conductor", "claude-opus-5-5", 0, 1_000_000)  # $20, lane spent
     calls: list[dict[str, Any]] = []
     _fake_litellm(monkeypatch, "ollama/qwen", calls)

@@ -29,6 +29,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from auditor import limits
 from auditor.agent_pack import index_path, load_pack
 from auditor.chunker import units_from_text
 from auditor.contracts import CodeUnit
@@ -36,7 +37,6 @@ from auditor.repo_scanner import SOURCE_EXTENSIONS
 
 MEDIUM_PLUS = frozenset({"CRITICAL", "HIGH", "MEDIUM"})
 PER_REPO = 4
-MAX_UNIT_CHARS = 60000  # the scan's AI_AUDIT_LLM_MAX_UNIT_CHARS default: a bigger unit is never reviewed
 HIGH_FIDELITY = "exercises_the_bug"
 _SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -139,7 +139,7 @@ def cut_unit(known: Known, mirror: Path) -> tuple[CodeUnit | None, str]:
     unit = pick_unit(units_from_text(known.repo, mirror / known.rel_path, text), known.symbol, known.line)
     if unit is None:
         return None, "no unit holds the cited line"
-    if len(unit.raw_text) > MAX_UNIT_CHARS:
+    if len(unit.raw_text) > limits.count("scan.max_unit_chars"):  # a bigger unit is never reviewed
         return None, "unit too big for the scan"
     return unit, ""
 

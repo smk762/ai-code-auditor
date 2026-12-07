@@ -540,10 +540,15 @@ def _build_parser() -> argparse.ArgumentParser:
     pl = sub.add_parser("pack-loop", help="Work the most severe resolvable packs, one headless Claude Code session "
                         "each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free")
     pl.add_argument("--dry-run", action="store_true", help="List the packs it would work, most severe first; spends nothing")
-    pl.add_argument("--limit", type=int, default=3, help="Packs to work at most (default 3)")
-    pl.add_argument("--budget-usd", type=float, required=False, default=0.0,
-                    help="The run's dollar cap; no session starts whose cap would pass it (required unless --dry-run)")
-    pl.add_argument("--per-pack-usd", type=float, default=5.0, help="Each session's --max-budget-usd (default 5)")
+    pl.add_argument("--nightly", action="store_true",
+                    help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
+                         "from config/limits.yaml (spend.pack_loop_night_usd, spend.pack_loop_session_usd, "
+                         "pack_loop.night_packs) unless given here; a null night budget skips the run")
+    pl.add_argument("--limit", type=int, default=None, help="Packs to work at most (default 3)")
+    pl.add_argument("--budget-usd", type=float, required=False, default=None,
+                    help="The run's dollar cap; no session starts whose cap would pass it (required unless --dry-run "
+                         "or --nightly)")
+    pl.add_argument("--per-pack-usd", type=float, default=None, help="Each session's --max-budget-usd (default 5)")
     pl.add_argument("--severity", action="append", default=[], help="Only this severity (repeatable)")
     pl.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable)")
     pl.add_argument("--ids", default="", help="Only these pack ids (comma-separated), e.g. a chosen sample")
@@ -1066,6 +1071,19 @@ def _run_pack_loop(args, out: str) -> None:
     from auditor import pack_loop
     from conductor.publish import public_base_url
 
+    if args.nightly:
+        from auditor import limits
+
+        if args.budget_usd is None:
+            args.budget_usd = limits.usd("spend.pack_loop_night_usd")
+            if args.budget_usd is None:
+                print("pack-loop: skipped: spend.pack_loop_night_usd is null in config/limits.yaml")
+                return
+        args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
+        args.limit = args.limit or limits.count("pack_loop.night_packs")
+    args.limit = 3 if args.limit is None else args.limit
+    args.per_pack_usd = 5.0 if args.per_pack_usd is None else args.per_pack_usd
+    args.budget_usd = args.budget_usd or 0.0
     if not args.dry_run and args.budget_usd <= 0:
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
     deadline = None
@@ -2173,6 +2191,9 @@ def _budget(args: argparse.Namespace) -> None:
     if args.json:
         print(json.dumps(summary, indent=2))
         return
+    from auditor import limits
+
+    print(f"Caps from {limits.source()}")
     cap = summary["total_cap"]
     print(f"Budget month from {summary['month_start']}: ${summary['total_spent']:.2f} spent"
           + (f" of ${cap:.2f} (${cap - summary['total_spent']:.2f} left)" if cap is not None else ""))

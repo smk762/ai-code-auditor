@@ -27,18 +27,17 @@ STAMP = ".last-eviction"
 
 
 def max_age_days() -> float:
-    return _env_float("AI_AUDIT_VALIDATE_CACHE_MAX_AGE_DAYS", 7.0)
+    """``validate.cache_max_age_days`` in config/limits.yaml."""
+    from auditor import limits  # lazily: auditor.structure's child imports this module with no packages
+
+    return limits.number("validate.cache_max_age_days")
 
 
 def max_bytes() -> int:
-    return int(_env_float("AI_AUDIT_VALIDATE_CACHE_MAX_GB", 8.0) * 1024 ** 3)
+    """``validate.cache_max_gb`` in config/limits.yaml, in bytes."""
+    from auditor import limits
 
-
-def _env_float(name: str, default: float) -> float:
-    try:
-        return float(os.getenv(name, str(default)))
-    except ValueError:
-        return default
+    return int(limits.number("validate.cache_max_gb") * 1024 ** 3)
 
 
 ENV_GONE = "the cached test env was evicted while this run was using it, so its tests did not run; validate again"

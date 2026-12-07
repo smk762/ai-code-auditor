@@ -4,7 +4,8 @@
 
 # Required: this profile's monthly cap in USD, every lane and provider together. Its spend is tagged
 # with the profile in the shared ledger (`ai-audit --profile <name> budget`) and also counts toward
-# the overall AI_AUDIT_BUDGET_TOTAL_USD.
+# the overall spend.total_usd in config/limits.yaml. A limits.yaml here overrides the shared one key by key,
+# except the shared bill's keys (spend.total_usd, spend.reset_day, spend.providers).
 budget_usd: 10
 
 # Optional. Default: <this directory>/state. Reports, packs, caches, decisions, the graph and the

@@ -83,10 +83,10 @@ class FakePost:
         return resp
 
 
-def test_client_records_caches_and_skips_the_budget_on_a_free_tier(monkeypatch, tmp_path) -> None:
+def test_client_records_caches_and_skips_the_budget_on_a_free_tier(monkeypatch, tmp_path, set_limits) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CLASSES_USD", "0")           # a spent lane
+    set_limits({"spend.lanes.classes_usd": 0})           # a spent lane
     post = FakePost()
     c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
     assert c.complete("S", "U", note="n") == "answer"
@@ -102,9 +102,9 @@ def test_client_records_caches_and_skips_the_budget_on_a_free_tier(monkeypatch, 
     assert again.complete("S", "U") == "answer" and len(post.calls) == 1
 
 
-def test_a_paid_outside_call_respects_the_lane_budget(monkeypatch, tmp_path) -> None:
+def test_a_paid_outside_call_respects_the_lane_budget(monkeypatch, tmp_path, set_limits) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "k")
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CLASSES_USD", "0")
+    set_limits({"spend.lanes.classes_usd": 0})
     post = FakePost()
     c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
     with pytest.raises(BudgetExceeded):

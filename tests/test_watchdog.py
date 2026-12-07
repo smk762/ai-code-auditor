@@ -116,7 +116,6 @@ def _iso(t: float) -> str:
 
 
 def test_merges_the_poll_stopped_retrying_fail_and_old_ones_warn(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("AI_AUDIT_MERGE_RETRY_MAX", raising=False)
     now = T0 + 10 * DAY
     state = tmp_path / "state.json"
     err = "the model couldn't review 15 of the 15 changed file(s)"

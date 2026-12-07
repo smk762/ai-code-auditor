@@ -42,7 +42,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from auditor import http_open
+from auditor import http_open, limits
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -246,13 +246,13 @@ def enabled() -> bool:
 
 
 def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
-    """Pipeline tail: at most ``AI_AUDIT_AWAITING_EVIDENCE_LIMIT`` PRs a night (default 5; each run of a
+    """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night (config/limits.yaml; each run of a
     slow suite takes about 15 minutes). Never raises."""
     if not enabled():
         return {"skipped": "AI_AUDIT_AWAITING_EVIDENCE=0"}
     try:
         r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
-                limit=int(os.getenv("AI_AUDIT_AWAITING_EVIDENCE_LIMIT", "5")))
+                limit=limits.count("nightly.awaiting_evidence_prs"))
         return dict(r["counts"])
     except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
         logger.warning("awaiting-evidence pass failed: %s", exc)

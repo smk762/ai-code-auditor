@@ -24,9 +24,6 @@ USAGE = {"input_tokens": 1_000, "output_tokens": 500}
 def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SpendLedger:
     path = tmp_path / "spend.db"
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(path))
-    for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_WIKI_USD", "AI_AUDIT_BUDGET_AUDIT_BATCH_USD",
-              "AI_AUDIT_BUDGET_RESET_DAY"):
-        monkeypatch.delenv(k, raising=False)
     led = SpendLedger(path)
     for mod in (wiki_batch, br):
         monkeypatch.setattr(mod, "get_ledger", lambda: led)

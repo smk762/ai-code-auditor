@@ -23,7 +23,6 @@ systemctl --user list-timers | grep merge-poll
 |-----|---------|---------|
 | `AI_AUDIT_MERGE_POLL_ENABLED` | `1` | Master switch for the poller |
 | `AI_AUDIT_MERGE_POLL_STATE` | `reports/merge_poll_state.json` | Last-seen SHAs, unaudited merges and the last audited merge per repo |
-| `AI_AUDIT_MERGE_RETRY_MAX` | `3` | Refresh attempts per unaudited merge, the first included (so 2 retries) |
 | `GITHUB_TOKEN` / `GH_TOKEN` | _(empty)_ | **Required** for private repos + to avoid the 60 req/hr anonymous cap |
 | `AI_AUDIT_MERGE_BRANCH` | `dev` | Branch tip to watch |
 
@@ -37,8 +36,8 @@ A refresh that couldn't audit its merge (a failed fetch, diff or export, a model
 exception) leaves it **pending** in the state file: the start of the range the refresh computed, the merge commit,
 the number of attempts and the last error. A failure that never learned its merge commit records nothing.
 
-- Each poll retries a pending merge whose repo didn't move while its attempts are below `AI_AUDIT_MERGE_RETRY_MAX`:
-  the first run plus `AI_AUDIT_MERGE_RETRY_MAX - 1` retries, an hour apart. Past that it waits for the nightly audit.
+- Each poll retries a pending merge whose repo didn't move while its attempts are below `nightly.merge_retry_max`
+  in `config/limits.yaml` (default 3): the first run plus `merge_retry_max - 1` retries, an hour apart. Past that it waits for the nightly audit.
 - Any later refresh of the repo (webhook, poll, API or CLI) starts its range at the pending start when that range
   leads to its merge, and clears the entry only once it audited it. A later refresh that fails keeps the pending
   start, and a new merge commit restarts the count.

@@ -3,8 +3,8 @@
 A page is stale when the text at a line range it cites changed, or the cited file
 disappeared (``cited_ranges`` in the repo's INDEX; older entries fall back to whole-file
 hashes in ``cited_files``). Those are rebuilt only when the mirror moved past the SHA the repo
-was built from, and at most once every ``AI_AUDIT_WIKI_MIN_INTERVAL_DAYS`` days (default 7), or
-``AI_AUDIT_WIKI_INTERNAL_MIN_INTERVAL_DAYS`` for internal pages that never reach the public site, unless forced. Pages whose last build failed, or that don't exist yet, are retried on the next
+was built from, and at most once every ``wiki.min_interval_days`` days (config/limits.yaml), or
+``wiki.internal_min_interval_days`` for internal pages that never reach the public site, unless forced. Pages whose last build failed, or that don't exist yet, are retried on the next
 run regardless: they aren't waiting on new code. That retry also rebuilds the repo's other
 stale pages, because the build stamps the repo with the mirror's HEAD. Both variants are kept:
 the internal wiki and, for public argus repos, the public one.
@@ -19,7 +19,6 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
-import os
 import subprocess
 import time
 from contextlib import contextmanager
@@ -28,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from auditor import limits
 from wiki import pages as pages_mod
 from wiki.citations import range_hash
 from wiki.sources import content_hash, read_text
@@ -40,11 +40,11 @@ def min_interval(*, private: bool = False) -> timedelta:
 
     ``private`` is an internal build whose pages never reach the public site (the repo has its
     own public variant, or isn't published). Agents seldom read those, so they can wait longer:
-    ``AI_AUDIT_WIKI_INTERNAL_MIN_INTERVAL_DAYS``, defaulting to the shared interval."""
-    days = os.getenv("AI_AUDIT_WIKI_MIN_INTERVAL_DAYS", "7")
-    if private:
-        days = os.getenv("AI_AUDIT_WIKI_INTERNAL_MIN_INTERVAL_DAYS") or days
-    return timedelta(days=float(days))
+    ``wiki.internal_min_interval_days`` in config/limits.yaml, defaulting to the shared interval."""
+    days = limits.number("wiki.min_interval_days")
+    if private and limits.get("wiki.internal_min_interval_days") is not None:
+        days = limits.number("wiki.internal_min_interval_days")
+    return timedelta(days=days)
 
 
 def _wiki(out: Path) -> Path:
