@@ -191,7 +191,9 @@ def _clone_url_error(url: str) -> str:
     if url.startswith("-"):
         return "url starts with '-'"
     if url.startswith(("https://", "ssh://")) and not any(c.isspace() for c in url):
-        if url.split("://", 1)[1].startswith("-"):  # ssh://-oProxyCommand=…: the user or host would be an ssh option
+        # ssh://-oProxyCommand=… or ssh://user@-oProxyCommand=…: the user or host would be an ssh option
+        authority = url.split("://", 1)[1].split("/", 1)[0]
+        if authority.startswith("-") or authority.rpartition("@")[2].startswith("-"):
             return "url's user or host starts with '-'"
         return ""
     if _SCP_URL.fullmatch(url):

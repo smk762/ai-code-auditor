@@ -154,7 +154,11 @@ class RepoReader:
         data = out.stdout
         if b"\x00" in data[:8000]:
             raise ToolError(f"{path} is binary: not shown")
-        lines = data.decode("utf-8", "replace").splitlines()
+        # lines end at "\n" only, as grep -n counts them: splitlines() also splits on \f, \v, \x1c-\x1e, \x85,
+        #   and  , so a file with a form feed got numbers that pointed past what grep found
+        lines = data.decode("utf-8", "replace").split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
         total = len(lines)
         try:
             lo = max(1, int(start or 1))

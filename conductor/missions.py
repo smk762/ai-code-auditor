@@ -232,10 +232,13 @@ def security_task(*, repo: str, repo_path: Path, scanner_findings: list[Any], aw
     """The security mission's task. The conductor plans one only when the scanners hit something; the hunter
     eval (#210) also builds one with no hits, which is what a night whose scanners found nothing looks like."""
     sample = scanner_findings[:15]
-    brief = "\n".join(
+    hits = "\n".join(
         f"- [{getattr(f, 'severity', '?')}] {getattr(f, 'file_path', '')}:{getattr(f, 'line', 0)} {getattr(f, 'title', '')}"
         for f in sample
-    ) or "(none this run: look for reachable vulnerabilities yourself)"
+    )
+    # paths and titles come from the repo (a file name, a snippet a rule echoes): fenced like the excerpts, so a
+    # crafted one reads as data, not as a line of this brief
+    brief = f"{UNTRUSTED_NOTE}\n{block(hits)}" if hits else "(none this run: look for reachable vulnerabilities yourself)"
     excerpts = scanner_excerpts(repo_path, sample)
     code = (
         "\nThe repo's code around those hits (line numbers on the left). Judge only what these lines show; a "
