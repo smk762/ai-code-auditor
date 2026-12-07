@@ -16,7 +16,6 @@ from sqlalchemy import select
 
 from auditor.db import AuditRun, FindingRecord, RepoRun, as_utc, utcnow
 
-ACTIVE_STATUSES = ("pending", "running")
 SUCCESS_STATUSES = ("success", "completed", "partial_success")
 
 

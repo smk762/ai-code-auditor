@@ -175,8 +175,3 @@ def publish_status(
     )
 
 
-def load_latest(output_dir: str | Path = "reports") -> dict[str, Any] | None:
-    path = mithrandir_dir(output_dir) / "LATEST.json"
-    if not path.exists():
-        return None
-    return json.loads(path.read_text(encoding="utf-8"))

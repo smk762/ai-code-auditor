@@ -125,12 +125,6 @@ def detect_competing_providers(
     This is not always wrong — loraline intentionally has both — but surfacing
     it helps reviewers decide whether the dual path is deliberate and documented.
     """
-    role_map: dict[str, str] = {
-        item["name"]: item["role"]
-        for item in service_roles
-        if "name" in item and "role" in item
-    }
-
     violations: list[RuleViolation] = []
     for repo_name, files in repo_files.items():
         # interface → list of (backend, file_path, line)
