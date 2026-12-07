@@ -497,10 +497,13 @@ def build_pack_from_finding(
     if code_root:
         code_file = finding.file_path
         if root is not None and Path(code_file).is_absolute():
-            try:  # a path in the checkout names the same file in the exported tree
-                code_file = str(Path(code_file).relative_to(root))
-            except ValueError:
-                pass
+            # A path in the checkout names the same file in the exported tree. Compare resolved paths
+            # too: a mirror reached through a symlink (the argus-core alias) names a file the scan
+            # stored by its real path, and a lexical miss would leave it absolute, so no snippet.
+            for base, path in ((root, Path(code_file)), (root.resolve(), Path(code_file).resolve())):
+                if path.is_relative_to(base):
+                    code_file = str(path.relative_to(base))
+                    break
         if Path(code_root).exists():
             # The checkout may predate the merge (it isn't synced first): its projects and test
             # scripts are read from the exported tree too.

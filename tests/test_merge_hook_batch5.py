@@ -409,3 +409,21 @@ def test_a_merge_pack_suggests_the_checks_the_merged_code_declares(tmp_path: Pat
     pack = build_pack_from_finding(f, repo_path=mirror, code_root=tree)
     cmds = pack.verification["suggested_test_commands"]
     assert any("npm" in c and "typecheck" in c for c in cmds), cmds
+
+
+def test_a_merge_pack_reads_the_export_for_a_path_under_a_symlinked_mirror(tmp_path: Path) -> None:
+    """The mirror is reached through a symlink (the argus-core alias) but the finding names the real
+    path: it still maps into the export, so the snippet is the merged code (#fd207307d1)."""
+    from auditor.agent_pack import build_pack_from_finding
+
+    real, tree = tmp_path / "real", tmp_path / "export"
+    (real / "pkg").mkdir(parents=True)
+    (real / "pkg" / "m.py").write_text("old = 1\n", encoding="utf-8")
+    (tree / "pkg").mkdir(parents=True)
+    (tree / "pkg" / "m.py").write_text("merged = 2\n", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(real)
+    f = Finding(id="f1", type="bug", severity="LOW", repo="r", file_path=str(real / "pkg" / "m.py"),
+                line=1, title="t", description="d", evidence="e", recommendation="r", source="llm")
+    pack = build_pack_from_finding(f, repo_path=alias, code_root=tree)
+    assert "merged = 2" in pack.location["code_snippet"], pack.location

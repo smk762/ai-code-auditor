@@ -280,17 +280,29 @@ def hook_command(python: str | None = None) -> str:
     return f"{shlex.quote(python or sys.executable)} -I -m {HOOK_MODULE}"
 
 
-def _is_ours(entry: object) -> bool:
-    return isinstance(entry, dict) and any(
-        isinstance(h, dict) and HOOK_MODULE in str(h.get("command") or "") for h in entry.get("hooks") or [])
+def _without(entries: object, module: str) -> list:
+    """*entries* with every hook that runs *module* taken out. A user's own hook that shares an entry with
+    ours stays (in that entry); an entry left with no hooks is dropped."""
+    out = []
+    for e in entries if isinstance(entries, list) else []:
+        hooks = e.get("hooks") if isinstance(e, dict) else None
+        if not isinstance(hooks, list):
+            out.append(e)
+            continue
+        kept = [h for h in hooks if not (isinstance(h, dict) and module in str(h.get("command") or ""))]
+        if len(kept) == len(hooks):
+            out.append(e)
+        elif kept:
+            out.append({**e, "hooks": kept})
+    return out
 
 
 def merge_guard_hook(settings: dict, command: str) -> dict:
     """*settings* with exactly one guard-hook entry under ``hooks.PostToolUse`` (ours replaced, every
-    other entry and key kept as it was)."""
+    other entry, hook and key kept as it was)."""
     out = dict(settings)
     hooks = dict(out.get("hooks") or {})
-    post = [e for e in hooks.get("PostToolUse") or [] if not _is_ours(e)]
+    post = _without(hooks.get("PostToolUse") or [], HOOK_MODULE)
     post.append({"matcher": HOOK_MATCHER,
                  "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_S}]})
     hooks["PostToolUse"] = post
@@ -310,8 +322,7 @@ def merge_stop_hook(settings: dict, command: str) -> dict:
     """*settings* with exactly one stranded-work entry under ``hooks.Stop`` (ours replaced, the rest kept)."""
     out = dict(settings)
     hooks = dict(out.get("hooks") or {})
-    stop = [e for e in hooks.get("Stop") or [] if not (isinstance(e, dict) and any(
-        isinstance(h, dict) and STOP_HOOK_MODULE in str(h.get("command") or "") for h in e.get("hooks") or []))]
+    stop = _without(hooks.get("Stop") or [], STOP_HOOK_MODULE)
     stop.append({"hooks": [{"type": "command", "command": command, "timeout": STOP_HOOK_TIMEOUT_S}]})
     hooks["Stop"] = stop
     out["hooks"] = hooks
@@ -384,9 +395,10 @@ def _install_guard_hook(root: Path, *, python: str | None, dry_run: bool) -> lis
         exclude = root / ".git" / "info" / "exclude"
         if not dry_run:
             exclude.parent.mkdir(parents=True, exist_ok=True)
-            old_ex = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-            exclude.write_text(old_ex + ("" if not old_ex or old_ex.endswith("\n") else "\n") + f"/{rel}\n",
-                               encoding="utf-8")
+            # bytes, appended: a non-UTF-8 line already there is kept as it was, and never crashes the run
+            old_ex = exclude.read_bytes() if exclude.exists() else b""
+            with exclude.open("ab") as fh:
+                fh.write((b"" if not old_ex or old_ex.endswith(b"\n") else b"\n") + f"/{rel}\n".encode())
         actions.append(f".git/info/exclude: {'would add' if dry_run else 'added'} /{rel}")
     path = root / CLAUDE_SETTINGS_RELPATH
     try:
@@ -566,7 +578,9 @@ def repo_name(path: Path) -> str:
         url = ""
     tail = re.split(r"[/:]", url.rstrip("/"))[-1] if url else ""
     tail = tail[:-4] if tail.endswith(".git") else tail
-    return tail if re.fullmatch(r"[A-Za-z0-9._-]+", tail or "") else path.name
+    if re.fullmatch(r"[A-Za-z0-9._-]+", tail or "") and tail.strip("."):  # "." or ".." names no repo
+        return tail
+    return path.name if path.name.strip(".") else path.resolve().name  # "." or "..": the directory it names
 
 
 def install_all(
