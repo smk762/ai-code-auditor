@@ -123,6 +123,28 @@ def test_packs_that_share_a_test_are_left_out(tmp_path):
     assert [t.pack_id for t in kept] == ["pack-r-3"] and out["shares a test with another pack"] == 2
 
 
+def test_a_pack_without_its_id_field_is_named_for_its_file(tmp_path):
+    """One pack file missing work_item_id doesn't crash the whole candidate scan (#82ed88c8fb)."""
+    (tmp_path / "pack-r-1.yaml").write_text(yaml.safe_dump({
+        "status": "resolved", "repo": {"name": "r"}, "location": {"file_path": "pkg/calc.py"},
+        "verification": {"evidence": {"kind": "repro", "base_sha": "a" * 40, "repro": {"repro": ["t.py::a"]}}}}))
+    kept, _ = fe.candidates(tmp_path, "r")
+    assert [t.pack_id for t in kept] == ["pack-r-1"]
+
+
+def test_only_the_patch_header_is_renamed_not_content_quoting_the_tree_path(tmp_path):
+    """File content that quotes the on-disk tree path survives the round trip (#72ab5e8091)."""
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d in (base, tree):
+        d.mkdir()
+    (base / "log.txt").write_text("x\n")
+    (tree / "log.txt").write_text(f"x\nsee b{tree / 'log.txt'}\n")
+    patch = fe.diff_trees(base, tree)
+    assert "+++ b/log.txt" in patch
+    fe.apply_patch(base, patch)
+    assert (base / "log.txt").read_text() == (tree / "log.txt").read_text()
+
+
 def test_sampling_is_fixed_by_its_seed_and_spreads_over_files():
     ts = [fe.Task(f"p{i}", "r", "", "a.py" if i < 5 else "b.py", "", [], verdict="admitted") for i in range(6)]
     got = fe.sample(ts, 2, "s")

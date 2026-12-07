@@ -81,6 +81,29 @@ def test_price_rows():
     assert st.pilot_costs([("r1", 0.1), ("r1", 0.05), ("x", 9.0), ("r2", 0.2)], {"r1", "r2"}) == [0.15000000000000002, 0.2]
 
 
+def test_a_json_line_that_isnt_an_object_is_skipped(tmp_path):
+    """load promises dicts: a stray scalar or list line is skipped like a torn one (#0d406dc470)."""
+    log = tmp_path / "results.jsonl"
+    log.write_text(json.dumps({"run": "r1"}) + "\n1\n[2]\n\"s\"\n" + json.dumps({"run": "r2"}) + "\n")
+    assert [r["run"] for r in st.load(log)] == ["r1", "r2"]
+
+
+def test_a_row_without_repo_takes_it_from_a_hyphenated_pack_id():
+    """``pack-<repo>-<hash>`` with a hyphenated repo, or an id with no hyphen, never raises or truncates
+    (#d3bef1319a, #4e66e5ddef)."""
+    r = [{"pack_id": "pack-ai-code-auditor-0123abcd", "arm": "A0", "rep": 0, "fixer": "f", "correct": True},
+         {"pack_id": "odd", "arm": "A0", "rep": 0, "fixer": "f", "correct": True}]
+    res = st.analyze(r, min_tasks=1)
+    assert {t["pack_id"]: t["repo"] for t in res["tasks"]} == {"pack-ai-code-auditor-0123abcd": "ai-code-auditor",
+                                                               "odd": ""}
+
+
+def test_a_high_case_missing_a_fixer_falls_back_to_its_expected_cost():
+    """A partial *high* mapping prices the fixers it lacks at their expected cost (#b20107da06)."""
+    got = st.price(10, fixers={"a": 0.1, "b": 0.2}, high={"a": 0.3}, run_cap=1.0)
+    assert [(r["fixer"], r["high_usd"]) for r in got] == [("a", 12.0), ("b", 8.0)]
+
+
 def test_dry_run_prints_the_price_and_calls_nothing(tmp_path, monkeypatch, capsys):
     sys.path.insert(0, str(SRC / "scripts"))
     import fixer_eval_run as fr
