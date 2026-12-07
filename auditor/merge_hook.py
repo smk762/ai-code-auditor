@@ -290,6 +290,8 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
         last = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         last = {}
+    if not isinstance(last, dict):
+        last = {}
     now = time.time()
     if last.get("reason") != reason or now - float(last.get("at") or 0) >= LLM_ALERT_EVERY_S:
         summary = (f"Merge audits are failing: the audit model can't be called ({reason}). Every merge stays "
@@ -304,7 +306,10 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
                     "summary_one_liner": summary})
         except Exception:  # noqa: BLE001 - alerting never stops the refresh
             logger.exception("llm health alert failed")
-        atomic_write_text(path, json.dumps({"reason": reason, "at": now}))
+        try:
+            atomic_write_text(path, json.dumps({"reason": reason, "at": now}))
+        except OSError:  # alerting never stops the refresh: at worst the next refresh alerts again
+            logger.exception("could not record the llm health alert in %s", path)
     logger.error("audit model unhealthy: %s", reason)
     return reason
 

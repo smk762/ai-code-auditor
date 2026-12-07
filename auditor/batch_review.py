@@ -216,6 +216,11 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     state_path = _defer_state_path(cache)
     prior = _load_defer_state(state_path) if defer_churn else {}
     still_deferred: dict[str, float] = {}
+    # Churning files past MAX_DEFER_DAYS: reviewed tonight, so they leave the state, but only once every one of
+    # their units is submitted. One cut by the budget, skipped or never sent keeps its first date, or its clock
+    # would restart and the file could wait another MAX_DEFER_DAYS each time it misses a night.
+    overdue: dict[str, float] = {}
+    overdue_units: dict[str, set[str]] = {}
     scanned: set[str] = set()  # repos whose files were all looked at tonight
     now = time.time()
     for repo in repos:
@@ -249,6 +254,8 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                             stats.deferred_churn_files.append(f"{repo.name}:{resolved}")
                         stats.deferred_churn += 1
                         continue
+                    overdue.setdefault(state_key, first)
+                    overdue_units.setdefault(state_key, set()).add(key)
                 if len(unit.raw_text) > max_chars:
                     stats.skipped_oversize += 1
                     continue
@@ -266,14 +273,21 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                 candidates.append((bool(RISKY.search(unit.raw_text)), estimate_usd(model, prompt, out_per_review),
                                    key, params, unit))
     stats.candidates = len(candidates)
-    if defer_churn and not dry_run:
-        # A scanned repo's files reviewed (or settled, or gone) tonight drop out; the rest keep their first date.
-        # Repos not scanned tonight (not in *repos*, disabled, unreadable) keep their entries as they were.
-        kept = {k: v for k, v in prior.items() if k.partition("::")[0] not in scanned}
+    # A scanned repo's files reviewed (or settled, or gone) tonight drop out; the rest keep their first date.
+    # Repos not scanned tonight (not in *repos*, disabled, unreadable) keep their entries as they were.
+    kept = {k: v for k, v in prior.items() if k.partition("::")[0] not in scanned}
+
+    def write_state(submitted: set[str]) -> None:
+        if not defer_churn or dry_run:
+            return
+        unsent = {k: v for k, v in overdue.items() if not overdue_units[k] <= submitted}
         try:
-            state_path.write_text(json.dumps(kept | still_deferred, indent=1, sort_keys=True), encoding="utf-8")
+            state_path.write_text(json.dumps(kept | still_deferred | unsent, indent=1, sort_keys=True),
+                                  encoding="utf-8")
         except OSError as exc:
             logger.warning("could not write %s: %s", state_path, exc)
+
+    write_state(set())  # nothing is sent yet: a crash from here on keeps every overdue file's date
 
     # Fit to the lane budget: security-relevant units first, then smallest first.
     budget = get_ledger().remaining(LANE)
@@ -308,6 +322,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         cache.add_batch(batch.id, model)
         stats.batch_ids.append(batch.id)
         logger.info("submitted batch %s (%d requests)", batch.id, len(chunk))
+        write_state({r["custom_id"] for r in requests[: i + len(chunk)]})
     for batch_id in stats.batch_ids:
         _harvest(client, cache, batch_id, units_by_id, model, stats, poll_s, max_wait_s)
 

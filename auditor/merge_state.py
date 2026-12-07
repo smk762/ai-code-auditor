@@ -71,7 +71,8 @@ def load_state(path: Path, *, strict: bool = False) -> dict[str, Any]:
     problem = ""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:  # ValueError covers JSONDecodeError and UnicodeDecodeError
+    # ValueError covers JSONDecodeError and UnicodeDecodeError; a deeply nested document raises RecursionError
+    except (OSError, ValueError, RecursionError) as exc:
         problem = f"{exc.__class__.__name__}: {exc}"[:300]
     else:
         if not isinstance(data, dict):

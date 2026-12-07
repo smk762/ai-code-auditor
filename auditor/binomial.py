@@ -73,12 +73,11 @@ def n_to_bound(bad: int, limit: float = 0.05, conf: float = CONF, cap: int = 10_
     def under(n: int) -> bool:
         return interval(bad, n, conf)[1] < limit
 
-    hi = max(bad + 1, 1)
+    lo, hi = bad, max(bad + 1, 1)  # under(lo) is False, or lo is below every useful n
     while not under(hi):
-        hi *= 2
-        if hi > cap:
+        if hi >= cap:
             return None
-    lo = hi // 2  # under(lo) is False, or lo is below every useful n
+        lo, hi = hi, min(hi * 2, cap)  # the last probe is cap itself, so an answer in (cap/2, cap] is found
     while hi - lo > 1:
         mid = (lo + hi) // 2
         if mid > bad and under(mid):

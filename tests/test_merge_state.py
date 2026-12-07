@@ -21,3 +21,13 @@ def test_save_state_fsyncs_the_data_before_the_replace(tmp_path: Path, monkeypat
     merge_state.save_state(path, {"repos": {"r": "abc"}})
     assert "replace" in calls and "fsync" in calls[:calls.index("replace")]
     assert json.loads(path.read_text())["repos"] == {"r": "abc"}
+
+
+def test_a_deeply_nested_state_is_unreadable_not_a_crash(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-91c2549b47: json.loads raises RecursionError on deep nesting, which escaped the
+    # (OSError, ValueError) handler: pages crashed instead of showing an empty state, writers got no StateUnreadable.
+    state = tmp_path / "merge_poll_state.json"
+    state.write_text("[" * 200_000, encoding="utf-8")
+    assert merge_state.load_state(state) == {"repos": {}, "updated_at": ""}
+    with pytest.raises(merge_state.StateUnreadable, match="RecursionError"):
+        merge_state.load_state(state, strict=True)

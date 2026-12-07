@@ -263,6 +263,7 @@ def poll_dev_tips(
             # A SHA from another branch is no "before" for this one: baseline afresh.
             prev_sha = ""
         recorded_sha = tip
+        change_accepted = False  # this repo's change was queued tonight: its pending range rides along
 
         if not prev_sha:
             result.baselined.append(name)
@@ -304,15 +305,17 @@ def poll_dev_tips(
                         accepted = isinstance(queued, dict) and bool(queued.get("accepted"))
                         if not isinstance(queued, dict):
                             queued = {"accepted": accepted, "repo": name}
+                        elif not queued.get("repo"):
+                            queued = {**queued, "repo": name}
                         result.queued.append(queued)
+                        change_accepted = accepted
                         if not accepted:
                             recorded_sha = prev_sha
 
         pending = get_entry(state, "pending", name)
         if pending is not None:
             result.unaudited.append({"repo": name, **pending})
-        queued_change = any(q.get("repo") == name and q.get("accepted") for q in result.queued)
-        if pending is not None and enqueue and not baseline_only and not queued_change:
+        if pending is not None and enqueue and not baseline_only and not change_accepted:
             _retry_pending(name, pending, br, result, dispatch=dispatch, force_queue=force_queue)
 
         repos_state[name] = {
