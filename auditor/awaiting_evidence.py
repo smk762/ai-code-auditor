@@ -51,6 +51,7 @@ LABEL = "awaiting-evidence"
 NEEDS_HUMAN = "needs-human"
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
+PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
 DEFAULT_TIMEOUT_S = 600  # the validator's per-run maximum (audit_api clamps to it)
 _PACK_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*[a-z0-9]\b")
 # What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
@@ -334,7 +335,7 @@ class GitHubHub:
         """One PR as GitHub has it: title, draft, state, head sha, its commits' messages and its diff (the
         three-dot diff from its base branch, as the PR page shows it). For ``auditor/merge_trust.py``."""
         meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
-        commits = self._call("GET", f"/repos/{slug}/pulls/{int(number)}/commits?per_page=100") or []
+        commits = self._pr_commits(slug, number)
         diff = self._call("GET", f"/repos/{slug}/pulls/{int(number)}", accept="application/vnd.github.diff")
         return {"title": str(meta.get("title") or ""), "draft": bool(meta.get("draft")),
                 "state": str(meta.get("state") or ""), "head": str((meta.get("head") or {}).get("sha") or ""),
@@ -342,6 +343,23 @@ class GitHubHub:
                 "messages": [str((c.get("commit") or {}).get("message") or "") for c in commits
                              if isinstance(c, dict)],
                 "diff": str(diff or "")}
+
+    def _pr_commits(self, slug: str, number: int) -> list[Any]:
+        """Every commit of a PR, page by page. GitHub lists at most ``PR_COMMITS_CAP``; a PR that reaches it
+        raises rather than let trust be judged on commit messages that may be cut short."""
+        commits: list[Any] = []
+        page = 1
+        while True:
+            got = self._call("GET", f"/repos/{slug}/pulls/{int(number)}/commits?per_page=100&page={page}") or []
+            if not isinstance(got, list):
+                raise TypeError(f"GitHub's commits page {page} for {slug}#{number} is not a list")
+            commits.extend(got)
+            if len(commits) >= PR_COMMITS_CAP:
+                raise RuntimeError(f"{slug}#{number} lists {PR_COMMITS_CAP}+ commits, GitHub's most: "
+                                   "its commit messages can't all be read")
+            if len(got) < 100:
+                return commits
+            page += 1
 
     def comment(self, slug: str, number: int, body: str) -> None:
         self._call("POST", f"/repos/{slug}/issues/{number}/comments", {"body": body})
