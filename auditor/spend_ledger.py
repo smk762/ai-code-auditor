@@ -26,6 +26,10 @@ records the profile that spent it ('' for the default). Lane caps count the curr
 only, so a profile never eats the suite's lanes; the total and provider caps count everyone's; and a
 profile is also held to its own monthly cap (profile.yaml budget_usd) across every lane.
 Storage: AI_AUDIT_SPEND_DB (default index/llm_spend.db — shared with the audit-api container).
+Replays: a row may carry a ``request_key``, the provider's stable id for the call (a Message Batch id plus the
+request's custom_id, or a message id). It is unique where set, and a write with a key already recorded is a no-op,
+so a process that crashes between the ledger write and saving its own state can write again without charging twice.
+Rows without a key (most callers) are recorded every time, as before. Never use a value that is new per attempt.
 """
 from __future__ import annotations
 
@@ -197,6 +201,11 @@ class SpendLedger:
             self._add_column("profile TEXT NOT NULL DEFAULT ''")
         if "cache_write_1h" not in cols:  # the 1-hour part of cache_write, priced at 2x: a row's cost rebuilds from it
             self._add_column("cache_write_1h INTEGER NOT NULL DEFAULT 0")
+        if "request_key" not in cols:  # the idempotency key: NULL on every older row, so none of them collide
+            self._add_column("request_key TEXT")
+        # IF NOT EXISTS makes a second process's create a no-op; SQLite serialises the two schema writes
+        self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS spend_request_key ON spend(request_key) "
+                           "WHERE request_key IS NOT NULL")
         self._conn.commit()
 
     def _add_column(self, ddl: str) -> None:
@@ -217,21 +226,28 @@ class SpendLedger:
     # ── recording ────────────────────────────────────────────────────────────
     def record(self, lane: str, model: str, input_tokens: int, output_tokens: int, *,
                cache_write: int = 0, cache_read: int = 0, cache_write_1h: int = 0,
-               batch: bool = False, note: str = "") -> float:
+               batch: bool = False, note: str = "", key: str | None = None) -> float:
+        """Record one call; returns the USD charged. With *key* (the provider's stable id for this call) a replay of
+        a write already recorded charges nothing and returns 0.0."""
         usd = cost_usd(model, input_tokens, output_tokens, cache_write=cache_write,
                        cache_read=cache_read, cache_write_1h=cache_write_1h, batch=batch)
         with self._lock:
-            self._conn.execute(
-                f"INSERT INTO spend ({_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            cur = self._conn.execute(
+                f"INSERT INTO spend ({_COLS}, request_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT DO NOTHING",
                 (time.time(), lane, bare_model(model), input_tokens, output_tokens,
-                 cache_write, cache_read, min(cache_write_1h, cache_write), int(batch), usd, note, self.scope()),
+                 cache_write, cache_read, min(cache_write_1h, cache_write), int(batch), usd, note, self.scope(),
+                 key or None),
             )
             self._conn.commit()
+        if cur.rowcount == 0:
+            logger.info("spend for %s already recorded in the %s lane; not charged again", key, lane)
+            return 0.0
         return usd
 
     def record_usage(self, lane: str, model: str, usage: Any, *, batch: bool = False,
-                     note: str = "") -> float:
-        """Record from an API usage object or dict (Anthropic field names)."""
+                     note: str = "", key: str | None = None) -> float:
+        """Record from an API usage object or dict (Anthropic field names); *key* as in record()."""
         get = usage.get if isinstance(usage, dict) else (lambda k, d=0: getattr(usage, k, d))
         split = get("cache_creation", None) or {}
         write_1h = (split.get("ephemeral_1h_input_tokens") if isinstance(split, dict)
@@ -240,7 +256,7 @@ class SpendLedger:
             lane, model, int(get("input_tokens", 0) or 0), int(get("output_tokens", 0) or 0),
             cache_write=int(get("cache_creation_input_tokens", 0) or 0),
             cache_read=int(get("cache_read_input_tokens", 0) or 0),
-            cache_write_1h=int(write_1h or 0), batch=batch, note=note,
+            cache_write_1h=int(write_1h or 0), batch=batch, note=note, key=key,
         )
 
     def record_manual(self, lane: str, usd: float, note: str = "") -> None:

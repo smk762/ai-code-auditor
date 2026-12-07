@@ -91,10 +91,13 @@ class Result:
     stop_reason: str | None = None
     error: str | None = None
     cost: float = 0.0
-    # The ledger charge still owed for this reply ({model, usage, batch, note}), set while the
+    # The ledger charge still owed for this reply ({model, usage, batch, note, key}), set while the
     # reply is stored before it is charged. A process that dies in between leaves it set, and
     # whoever next reads the result charges it (``Runner._settle``). Absent (None) = charged,
-    # which is also how a result stored before this field existed reads.
+    # which is also how a result stored before this field existed reads. ``key`` is the ledger's
+    # idempotency key (batch id + custom_id, or the message id): the ledger write and the store that
+    # clears ``unpaid`` aren't one transaction, so a crash between them is charged again on the next
+    # read, and the key makes that second write a no-op. Results stored before keys have none.
     unpaid: dict[str, Any] | None = None
 
     @property
@@ -242,7 +245,8 @@ class Runner:
         owed = r.unpaid or {}
         try:
             r.cost = get_ledger().record_usage(self.lane, owed.get("model", ""), owed.get("usage") or {},
-                                               batch=bool(owed.get("batch")), note=owed.get("note", ""))
+                                               batch=bool(owed.get("batch")), note=owed.get("note", ""),
+                                               key=owed.get("key"))
         except Exception:  # noqa: BLE001 — a ledger failure must not lose the stored reply or abort the stage
             logger.exception("could not record spend for %s in the %s lane; its reply is kept", r.custom_id, self.lane)
             return False
@@ -267,18 +271,18 @@ class Runner:
         self._release([r.custom_id for r in todo if r.custom_id not in pending
                        and ((st := self._stored(r.custom_id)) is None or st.error is not None)])
 
-    def _record(self, custom_id: str, msg: Any, note: str, *, batch: bool) -> Result:
+    def _record(self, custom_id: str, msg: Any, note: str, *, batch: bool, key: str | None) -> Result:
         """Store and charge a fresh reply under the lock, so another runner's ``_settle`` can't charge it too."""
         with self._locked():
-            return self._record_locked(custom_id, msg, note, batch=batch)
+            return self._record_locked(custom_id, msg, note, batch=batch, key=key)
 
-    def _record_locked(self, custom_id: str, msg: Any, note: str, *, batch: bool) -> Result:
+    def _record_locked(self, custom_id: str, msg: Any, note: str, *, batch: bool, key: str | None) -> Result:
         # the response is paid for: store it before anything that can fail, so a rerun reuses it,
         # marked unpaid until the ledger has the charge, so a crash in between is charged later
         text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
         r = Result(custom_id, text=text, stop_reason=msg.stop_reason,
                    unpaid={"model": getattr(msg, "model", ""), "usage": _usage_dict(msg.usage),
-                           "batch": batch, "note": note})
+                           "batch": batch, "note": note, "key": key})
         self._store(r)
         self._charge(r)
         return r
@@ -332,7 +336,8 @@ class Runner:
                             stats.cost_usd += prior.cost
                     continue
                 if res.type == "succeeded":
-                    r = self._record_locked(cid, res.message, notes.get(cid, "wiki"), batch=True)
+                    r = self._record_locked(cid, res.message, notes.get(cid, "wiki"), batch=True,
+                                            key=f"batch:{batch_id}:{cid}")
                     stats.cost_usd += r.cost
                 else:
                     err = getattr(getattr(res, "error", None), "type", None) or res.type
@@ -451,7 +456,9 @@ class Runner:
                 r = Result(req.custom_id, error=f"{type(exc).__name__}: {exc}"[:500])
                 self._store(r)
                 return r
-            return self._record(req.custom_id, msg, req.note, batch=False)
+            mid = getattr(msg, "id", None)  # the provider's message id; no key without one, never a made-up one
+            return self._record(req.custom_id, msg, req.note, batch=False,
+                                key=f"msg:{mid}" if isinstance(mid, str) and mid else None)
 
         with ThreadPoolExecutor(self.concurrency) as pool:
             for r in pool.map(one, todo):

@@ -24,7 +24,7 @@ class _Ledger:
     def release(self, keys):
         pass
 
-    def record_usage(self, lane, model, usage, *, batch=False, note=""):
+    def record_usage(self, lane, model, usage, *, batch=False, note="", key=None):
         if self.die:
             raise SystemExit("killed between storing the reply and charging it")
         get = usage.get if isinstance(usage, dict) else (lambda k, d=0: getattr(usage, k, d))
