@@ -307,3 +307,16 @@ def test_the_timer_runs_hourly_and_the_installer_enables_it() -> None:
     assert "ai-audit watchdog" in (root / "contrib/systemd/user/ai-audit-watchdog.service").read_text()
     installer = (root / "scripts/install_overnight_timers.sh").read_text()
     assert installer.count("ai-audit-watchdog.timer") >= 3  # copied, enabled, listed
+
+
+def test_a_missing_branch_is_never_answered_with_another_branchs_tip() -> None:
+    """pack-ai-code-auditor-e510e0562b: a 404 on dev returned main's sha as if it were dev's tip."""
+    def only_main(req, timeout=None):
+        if req.full_url.endswith("/heads/main"):
+            return io.BytesIO(json.dumps({"object": {"sha": "e" * 40}}).encode())
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b'{"message":"Not Found"}'))
+
+    with patch("auditor.merge_poll.urllib.request.urlopen", side_effect=only_main), \
+            pytest.raises(RuntimeError) as err:
+        fetch_branch_tip("smk762/x", "dev", token="t")
+    assert "no dev branch" in str(err.value)

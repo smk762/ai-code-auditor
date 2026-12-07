@@ -86,7 +86,8 @@ def review_draft_pr(
             ),
         )
     if dry_run:  # a dry run's PR URL is a placeholder: nothing to fetch, nothing to pay for
-        return annotate_pr_review(draft, CodeReviewSummary(intensity=intensity, status="clean"))
+        # Nothing was reviewed, so not "clean": only a completed review makes a PR merge-ready.
+        return annotate_pr_review(draft, CodeReviewSummary(intensity=intensity, status="dry_run"))
 
     diff = fetch_pr_diff(draft.url, repo_path)
     if not diff.strip():

@@ -26,6 +26,9 @@ def run(cmd: list[str], *, input: str | bytes | None = None, timeout: float | No
         kwargs.setdefault("stderr", subprocess.PIPE)
     if input is not None:
         kwargs["stdin"] = subprocess.PIPE
+        text_mode = any(kwargs.get(k) for k in ("text", "universal_newlines", "encoding", "errors"))
+        if isinstance(input, str) and not text_mode:
+            input = input.encode()  # a binary stdin pipe takes bytes; failing in communicate() is after the spawn
     with subprocess.Popen(cmd, start_new_session=True, **kwargs) as proc:
         try:
             out, err = proc.communicate(input, timeout=timeout)

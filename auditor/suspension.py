@@ -116,7 +116,7 @@ def _parse_at(ts: Any) -> datetime | None:
 
 def _check_fresh(gates_report: dict[str, Any], sus: dict[str, Any], now: datetime) -> None:
     """Refuse a gate report that proves nothing: no gates, no parseable time, older than ``MAX_GATES_AGE``, or
-    from before the suspension. An empty or stale report must not lift a suspension."""
+    from before the suspension (or a suspension with no parseable time). An empty or stale report must not lift a suspension."""
     gates = gates_report.get("gates") if isinstance(gates_report, dict) else None
     if not isinstance(gates, list) or not any(isinstance(g, dict) for g in gates):
         raise ResumeRefused("the gate report lists no gates: run a fresh gate evaluation")
@@ -126,7 +126,10 @@ def _check_fresh(gates_report: dict[str, Any], sus: dict[str, Any], now: datetim
     if now - at > MAX_GATES_AGE or at - now > MAX_GATES_AGE:
         raise ResumeRefused(f"the gate report ({at.isoformat()}) is not fresh: run a gate evaluation now")
     since = _parse_at(sus.get("at"))
-    if since is not None and at < since:
+    if since is None:
+        # Without the suspension's time nothing shows the report came after it: refuse rather than skip.
+        raise ResumeRefused("the suspension has no readable time, so no gate report can be shown to postdate it")
+    if at < since:
         raise ResumeRefused(f"the gate report ({at.isoformat()}) is older than the suspension ({since.isoformat()})")
 
 
