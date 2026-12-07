@@ -113,6 +113,12 @@ def _priced_name(model: str) -> str | None:
     return undated if undated in PRICES else None
 
 
+def is_priced(model: str) -> bool:
+    """Whether *model* has a rate of its own in PRICES (a local model needs none). The watchdog's price-drift
+    check (auditor/watchdog.py) warns for any model used or configured without one."""
+    return model.startswith(LOCAL_PROVIDERS) or _priced_name(model) is not None
+
+
 def model_rates(model: str, today: date | None = None) -> tuple[float, float]:
     """$ per 1M (input, output) tokens. A model missing from PRICES is charged the dearest known
     rate, with a warning, so an unpriced model can never slip past a budget cap as $0."""
