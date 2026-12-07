@@ -224,6 +224,26 @@ def test_a_force_pushed_before_falls_back_to_the_parent(world) -> None:
     assert out["fetch"]["before_not_ancestor"] == overwritten
 
 
+def test_a_file_a_scanner_could_not_analyse_is_reported_and_the_merge_is_still_audited(world, monkeypatch) -> None:
+    """A per-file scanner warning is listed (named as the mirror names the file) for a person to triage; unlike a
+    failed scanner it doesn't make the merge's static scan incomplete."""
+    import auditor.diff_auditor as da
+    import auditor.static_tools as st
+
+    def static(repo, files, root=None, exclude=()):
+        st._warn_files("semgrep", [(str(Path(root) / "f.py"), "Syntax error: could not parse")])
+        return []
+
+    monkeypatch.setattr(da, "run_static_checks_on_files", static)
+    merged = _commit(world.upstream, "x = 1\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
+    assert out["ok"] is True and out["audited"] is True and out["static_failures"] == [], out
+    assert out["static_warnings"] == [{"tool": "semgrep", "file": str(world.mirror / "f.py"),
+                                       "message": "Syntax error: could not parse"}]
+    assert "1 scanner warning(s) to triage (static_warnings)" in out["message"]
+    assert "static scan incomplete" not in out["message"]
+
+
 def test_a_merge_the_model_reviewed_none_of_is_not_audited(world) -> None:
     """A spent budget or a dead backend reviews nothing: silence, never a clean findings=0."""
     world.rec["blind"] = {"f.py"}

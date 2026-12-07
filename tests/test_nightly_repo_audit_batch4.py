@@ -108,3 +108,20 @@ def test_a_failed_static_scanner_marks_the_repo_scan_incomplete(tmp_path, monkey
     assert meta.scanned_repos == ["r1"]
     assert meta.extra["static_failures"] == {"r1": ["semgrep: exit 2: registry unreachable"]}
     assert any("static scan incomplete" in e for e in meta.errors)
+
+
+def test_a_file_a_scanner_could_not_analyse_is_reported_and_the_scan_stays_complete(tmp_path, monkeypatch) -> None:
+    import auditor.static_tools as st
+
+    def audit(repo, llm=None, unreviewed=None, lease_events=None):
+        st._warn_files("bandit", [("/m/r1/broken.py", "syntax error")])  # what _run_bandit does on a bad file
+        return [], []
+
+    seen = _harness(tmp_path, monkeypatch, audit)
+    nightly.run()
+    meta = seen["meta"]
+    assert meta.scanned_repos == ["r1"]
+    assert meta.extra["static_warnings"] == {"r1": [{"tool": "bandit", "file": "/m/r1/broken.py",
+                                                     "message": "syntax error"}]}
+    assert "static_failures" not in meta.extra and meta.errors == []
+    assert meta.stage_status["repo_scan_and_audit"] == "success"

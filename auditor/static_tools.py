@@ -4,6 +4,14 @@ A scanner that fails (not installed, timed out, a bad exit, output that isn't JS
 clean run, so every failure is also recorded where a caller can see it: wrap the call in
 :func:`recording_failures` and the list it yields names each failed tool and why. The nightly scan stores them
 per repo (``static_failures``) and a scan with any is incomplete, so its silence closes no pack.
+
+A scanner that ran but couldn't analyse a file (bandit's per-file ``errors``, semgrep's level "warn" errors) is not
+a failed run: one odd file would else leave every scan of its repo incomplete. Each such file is reported instead:
+wrap the call in :func:`recording_warnings` and the list it yields holds ``{"tool", "file", "message"}`` per file,
+which the nightly run (``static_warnings``) and the merge refresh carry into their records for a person to triage.
+
+Semgrep runs its ruleset less the rules and paths ``config/semgrep_exclude.yaml`` lists, each with its reason
+(:func:`semgrep_excludes`); bandit runs the curated :data:`DEFAULT_BANDIT_TESTS`.
 """
 from __future__ import annotations
 
@@ -26,6 +34,10 @@ logger = logging.getLogger(__name__)
 STATIC_TOOL_TIMEOUT_S = 900
 
 _FAILURES: ContextVar[list[str] | None] = ContextVar("static_tool_failures", default=None)
+_WARNINGS: ContextVar[list[dict[str, str]] | None] = ContextVar("static_tool_warnings", default=None)
+# Files reported per tool run; the rest are counted in one entry, so a tree of unparseable files can't bloat
+# the run record.
+MAX_WARNINGS_PER_RUN = 50
 
 
 @contextmanager
@@ -37,6 +49,29 @@ def recording_failures() -> Iterator[list[str]]:
         yield sink
     finally:
         _FAILURES.reset(token)
+
+
+@contextmanager
+def recording_warnings() -> Iterator[list[dict[str, str]]]:
+    """Collect ``{"tool", "file", "message"}`` for every file a scanner inside the block couldn't analyse."""
+    sink: list[dict[str, str]] = []
+    token = _WARNINGS.set(sink)
+    try:
+        yield sink
+    finally:
+        _WARNINGS.reset(token)
+
+
+def _warn_files(tool: str, problems: list[tuple[str, str]]) -> None:
+    """Report the files *tool* couldn't analyse (``(file, message)`` pairs) to :func:`recording_warnings`."""
+    sink = _WARNINGS.get()
+    if sink is None or not problems:
+        return
+    for file, message in problems[:MAX_WARNINGS_PER_RUN]:
+        sink.append({"tool": tool, "file": str(file or "")[:300], "message": str(message or "")[:300]})
+    if len(problems) > MAX_WARNINGS_PER_RUN:
+        sink.append({"tool": tool, "file": "",
+                     "message": f"{len(problems) - MAX_WARNINGS_PER_RUN} more file(s) not listed"})
 
 
 def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Finding]:
@@ -173,13 +208,15 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
         return _failed("bandit", repo_name, "output is not JSON", str(exc))
     errors = payload.get("errors") or []
     if errors:
-        # Files bandit couldn't parse (a syntax or decode error) went unscanned; the rest did not. Logged, not
-        # recorded as a failed run: one unparseable file would otherwise leave every scan of the repo incomplete,
-        # and an incomplete scan closes no pack anywhere in it (as semgrep's per-file warnings).
+        # Files bandit couldn't parse (a syntax or decode error) went unscanned; the rest did not. Reported as
+        # warnings, not as a failed run: one unparseable file would otherwise leave every scan of the repo
+        # incomplete, and an incomplete scan closes no pack anywhere in it (as semgrep's per-file warnings).
         first = _dict(errors[0])
         logger.warning("bandit could not analyse %d file(s) in %s, so their findings are missing; first: %s %s",
                        len(errors), repo_name, str(first.get("filename") or "")[:200],
                        str(first.get("reason") or errors[0])[:200])
+        _warn_files("bandit", [(str(_dict(e).get("filename") or ""), str(_dict(e).get("reason") or e))
+                               for e in errors])
     return _unique_ids([
         Finding(
             id=f"bandit:{issue.get('test_id') or 'unknown'}:{issue.get('filename')}:{issue.get('line_number')}",
@@ -199,6 +236,51 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
     ])
 
 
+def _semgrep_problem(error: object) -> tuple[str, str]:
+    """``(file, message)`` for one of semgrep's per-file errors: the file is its ``path``, else its first span's."""
+    e = _dict(error)
+    if not e:
+        return "", str(error)
+    spans = e.get("spans") if isinstance(e.get("spans"), list) else []
+    file = e.get("path") or (_dict(spans[0]).get("file") if spans else "") or ""
+    kind = e.get("type")
+    kind = kind[0] if isinstance(kind, list) and kind else kind
+    message = str(e.get("message") or "").strip()
+    return str(file), f"{kind}: {message}" if kind and message else str(message or kind or e)
+
+
+SEMGREP_EXCLUDE_FILE = Path(__file__).resolve().parent.parent / "config" / "semgrep_exclude.yaml"
+
+
+def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
+    """The semgrep rule ids and path globs the scans leave out: ``(rules, paths)`` from
+    ``config/semgrep_exclude.yaml``, where each entry carries the reason it was cut. ``AI_AUDIT_SEMGREP_EXCLUDE_RULES``
+    (comma-separated ids, or ``none`` to run every rule) replaces the file's rules, as ``AI_AUDIT_BANDIT_TESTS``
+    replaces bandit's. A missing or unreadable file excludes nothing: more findings, never fewer."""
+    import yaml
+
+    source = path or SEMGREP_EXCLUDE_FILE
+    try:
+        data = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        logger.warning("can't read %s, so semgrep runs every rule of its config: %s", source, exc)
+        data = {}
+    data = _dict(data)
+    rules = [str(_dict(r).get("id") or "").strip() for r in data.get("rules") or []]
+    paths = [str(_dict(p).get("glob") or "").strip() for p in data.get("paths") or []]
+    override = os.getenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "").replace(" ", "").strip(",")
+    if override:
+        rules = [] if override.lower() == "none" else override.split(",")
+    return [r for r in rules if r], [p for p in paths if p]
+
+
+def semgrep_command(exe: str, target_args: list[str]) -> list[str]:
+    """The semgrep command line: the ruleset, less :func:`semgrep_excludes`, on *target_args*."""
+    rules, paths = semgrep_excludes()
+    return [exe, f"--config={semgrep_config()}", "--json",
+            *(f"--exclude-rule={r}" for r in rules), *(f"--exclude={p}" for p in paths), *target_args]
+
+
 def semgrep_config() -> str:
     """The semgrep ruleset (``AI_AUDIT_SEMGREP_CONFIG``, default ``p/default``). Never ``auto``: auto
     picks rules by sending project metrics, and the image's semgrep runs with metrics off
@@ -214,7 +296,7 @@ def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
     exe = tool_path("semgrep")
     if exe is None:
         return _failed("semgrep", repo_name, "not installed")
-    cmd = [exe, f"--config={semgrep_config()}", "--json", *target_args]
+    cmd = semgrep_command(exe, target_args)
     result = _run_tool(cmd)
     if result is None:
         return _failed("semgrep", repo_name, f"timed out after {STATIC_TOOL_TIMEOUT_S}s")
@@ -232,12 +314,15 @@ def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
         logger.warning("semgrep reported %d error(s) for %s, so its findings may be incomplete; first: %s",
                        len(errors), repo_name, str(first.get("message") or first.get("type") or first)[:300])
         # Level "error" is a rule or config error, which stops rules running on every file: the run is recorded
-        # as incomplete. A per-file parse or timeout problem is level "warn" and only logged (one odd file would
-        # else leave every scan of the repo incomplete). The findings that came back are kept either way.
+        # as incomplete. A per-file parse or timeout problem is level "warn" and reported as a warning, not a
+        # failure (one odd file would else leave every scan of the repo incomplete). The findings that came back
+        # are kept either way.
         fatal = [e for e in errors if isinstance(e, dict) and str(e.get("level") or "").lower() == "error"]
         if fatal:
             _record("semgrep", f"{len(fatal)} error(s), findings incomplete",
                     str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
+        _warn_files("semgrep", [_semgrep_problem(e) for e in errors
+                                if not (isinstance(e, dict) and str(e.get("level") or "").lower() == "error")])
     return _unique_ids([
         Finding(
             id=f"semgrep:{issue.get('check_id') or 'unknown'}:{issue.get('path')}:{_dict(issue.get('start')).get('line')}",
