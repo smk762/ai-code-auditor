@@ -426,22 +426,49 @@ def error_ids(script: str, output: str, root: Path) -> Counter:
     return ids
 
 
+def _run_on_base(args: list[str], root: Path, tree: Path, base_tree: Callable[[], Path | None], cache_dir: Path,
+                 timeout_s: int) -> tuple[Path, ValidationResult] | None:
+    """``(base project root, result)`` of ``npm *args`` on the base tree, or None when it has no such project
+    or its install fails."""
+    base = base_tree()
+    if base is None:
+        return None
+    base_root = base.resolve() / root.relative_to(tree.resolve())
+    if not (base_root / "package.json").is_file():
+        return None
+    modules, _ = ensure_node_modules(base_root, cache_dir)
+    if modules is None:
+        return None
+    _link_modules(base_root, modules)
+    return base_root, _run(["npm", *args], base_root, timeout_s)
+
+
+def _gap_from_patch(script: str, args: list[str], root: Path, tree: Path, base_tree: Callable[[], Path | None],
+                    cache_dir: Path, timeout_s: int) -> bool:
+    """Whether a check that couldn't start on the patched tree ran on the base tree: then the patch made it
+    unrunnable (dropped the tool from the lockfile, renamed the script's command), and that is a failure."""
+    ran = _run_on_base(args, root, tree, base_tree, cache_dir, timeout_s)
+    if ran is None:
+        return False
+    base_root, base_res = ran
+    if base_res.skipped_reason and base_res.skipped_reason != netns.NEEDS_NETWORK:  # the base never ran either
+        return False
+    if validate_cache.ENV_GONE in base_res.errors:
+        return False
+    return base_res.passed or not _env_gap_is_the_cause(base_root, script, base_res.raw_output)
+
+
 def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tree: Callable[[], Path | None],
                   cache_dir: Path, timeout_s: int, res: ValidationResult, label: str,
                   notes: list[str]) -> ValidationResult:
     """Re-judge a failing check by what the patch broke: errors also present without it don't count."""
     patched = error_ids(script, res.raw_output, root)
-    base = base_tree()
-    if base is None or not patched:
+    if not patched:
         return res
-    base_root = base.resolve() / root.relative_to(tree.resolve())
-    if not (base_root / "package.json").is_file():
+    ran = _run_on_base(args, root, tree, base_tree, cache_dir, timeout_s)
+    if ran is None:
         return res
-    modules, _ = ensure_node_modules(base_root, cache_dir)
-    if modules is None:
-        return res
-    _link_modules(base_root, modules)
-    base_res = _run(["npm", *args], base_root, timeout_s)
+    base_root, base_res = ran
     if base_res.passed:
         return res
     if base_res.skipped_reason and base_res.skipped_reason != netns.NEEDS_NETWORK:  # the base never ran
@@ -543,6 +570,14 @@ def validate_node_projects(
                 continue
             if not res.passed and _env_gap_is_the_cause(root, script, res.raw_output):
                 line = next((ln for ln in res.raw_output.splitlines() if _ENV_GAP_RE.search(ln)), "")
+                # Skipped only when the base can't run it either: a check the base runs and the patch
+                # can't start (its tool dropped, its command renamed) is the patch's failure.
+                if base_tree is not None and _gap_from_patch(script, args, root, tree, base_tree, cache_dir,
+                                                             timeout_s):
+                    res.raw_output = (f"{script} runs on the base branch but can't start with this patch: "
+                                      f"{line.strip()[:200]}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
+                    results.append((script, res))
+                    continue
                 out.notes.append(f"{label}: {script} can't run here, skipped: {line.strip()[:200]}")
                 continue
             # Any other failure, even one whose output mentions a missing command (a patch can break

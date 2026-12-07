@@ -3,7 +3,7 @@
 # Versions: semgrep 1.180.0 (the .[rules] pin), gitleaks 8.30.1, osv-scanner 2.6.0 (bump in own PR).
 #
 # Exit contract (conductor/scanners.py): findings are reported in the SARIF files and each tool's own exit code
-# in exit-codes.txt, not in this script's status. The script exits 1 when a scanner that is installed ran but
+# in exit-codes.txt, not in this script's status. The script exits 1 when a scanner isn't installed, or ran but
 # left no SARIF (a crash, a config or network error): that SARIF is then absent, never an empty "clean" stub.
 set -u
 # The night conductor runs from a systemd unit whose PATH has neither the venv nor ~/.local/bin,
@@ -44,12 +44,19 @@ done_tool() {
   failed=1
 }
 
+# missing <name> <binary>: a scanner not on PATH didn't scan. Its SARIF stays absent (an empty one would read as
+# clean) and the run is marked failed.
+missing() {
+  echo "$1=127" >> "$out/exit-codes.txt"
+  echo "$2 not found on PATH: $1 did not run" >&2
+  failed=1
+}
+
 if command -v semgrep >/dev/null 2>&1; then
   (cd "$ROOT" && semgrep scan --config p/default --metrics=off --error --sarif-output="$out/semgrep.sarif")
   done_tool semgrep $? 0
 else
-  echo "semgrep=127" >> "$out/exit-codes.txt"
-  echo "$EMPTY" > "$out/semgrep.sarif"
+  missing semgrep semgrep
 fi
 
 if command -v gitleaks >/dev/null 2>&1; then
@@ -59,8 +66,7 @@ if command -v gitleaks >/dev/null 2>&1; then
   gitleaks "$mode" --redact --report-format sarif --report-path "$out/gitleaks.sarif" "$ROOT"
   done_tool gitleaks $? 0
 else
-  echo "gitleaks=127" >> "$out/exit-codes.txt"
-  echo "$EMPTY" > "$out/gitleaks.sarif"
+  missing gitleaks gitleaks
 fi
 
 if command -v osv-scanner >/dev/null 2>&1; then
@@ -68,8 +74,7 @@ if command -v osv-scanner >/dev/null 2>&1; then
   # 128: no lockfile or manifest to scan, which is a clean result for a repo without dependencies
   done_tool osv $? 0 128
 else
-  echo "osv=127" >> "$out/exit-codes.txt"
-  echo "$EMPTY" > "$out/osv.sarif"
+  missing osv osv-scanner
 fi
 
 exit "$failed"

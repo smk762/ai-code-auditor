@@ -165,3 +165,30 @@ def test_odd_package_json_shapes_mean_no_checks(tmp_path: Path, pkg: str) -> Non
     _write(tmp_path, {"package.json": pkg})
     assert validate_node.project_checks(tmp_path) == []
     assert validate_node._env_gap_is_the_cause(tmp_path, "test", "sh: 1: vitest: not found") is False
+
+
+def _gap_project(root: Path, test_cmd: str) -> None:
+    pkg = {"name": "web", "version": "1.0.0", "private": True, "scripts": {"lint": "node -e 0", "test": test_cmd}}
+    lock = {"name": "web", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+            "packages": {"": {"name": "web", "version": "1.0.0"}}}
+    _write(root, {"package.json": json.dumps(pkg), "package-lock.json": json.dumps(lock),
+                  "src/a.ts": "export const a = 1;\n"})
+
+
+@needs_npm
+def test_a_check_the_patch_makes_unrunnable_is_a_failure(tmp_path: Path) -> None:  # b654cfe5e2
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _gap_project(base / "web", "node -e 0")
+    _gap_project(patched / "web", "ai-audit-no-such-tool run")  # "sh: 1: ...: not found" only with the patch
+    out = validate_node.validate_node_projects(patched, ["web/src/a.ts"], cache_dir=tmp_path / "node",
+                                               base_tree=lambda: base, timeout_s=60)
+    (_, res), = out.ran
+    assert not res.passed, out.notes
+    assert "can't start with this patch" in res.raw_output
+
+    # The base can't start it either: an environment gap, skipped as before.
+    _gap_project(base / "web", "ai-audit-no-such-tool run")
+    out = validate_node.validate_node_projects(patched, ["web/src/a.ts"], cache_dir=tmp_path / "node",
+                                               base_tree=lambda: base, timeout_s=60)
+    (_, res), = out.ran
+    assert res.passed and any("can't run here, skipped" in n for n in out.notes), out.notes

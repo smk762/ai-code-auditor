@@ -3,6 +3,7 @@ directory, every scanner's SARIF lands where the script reads it, not replaced b
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -104,3 +105,26 @@ def test_gitleaks_scans_files_when_root_is_not_a_git_repo(tmp_path: Path) -> Non
 def test_gitleaks_reads_history_in_a_git_repo(tmp_path: Path) -> None:
     _, _, log = _run(tmp_path, {}, git=True)
     assert any(line.startswith("gitleaks git ") for line in log.splitlines()), log
+
+
+def test_a_missing_scanner_is_a_failed_run_not_a_clean_one(tmp_path: Path) -> None:  # d78d14ea57
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("semgrep", "osv-scanner"):  # gitleaks is not installed
+        exe = bin_dir / tool
+        exe.write_text(SILENT % tool.replace("-", "_"))
+        exe.chmod(0o755)
+    for tool in ("bash", "git", "dirname", "mkdir", "rm", "head"):  # what the script needs besides scanners
+        if found := shutil.which(tool):
+            (bin_dir / tool).symlink_to(found)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    out = tmp_path / "out"
+    env = {k: v for k, v in os.environ.items() if k != "GITHUB_SHA"}
+    env.update(PATH=str(bin_dir), HOME=str(tmp_path), SECURITY_OUT=str(out), FAKE_LOG=str(tmp_path / "log"))
+    r = subprocess.run([str(bin_dir / "bash"), str(SCRIPT), str(repo)], env=env, check=False, capture_output=True,
+                       timeout=60)
+    assert r.returncode == 1, r.stderr
+    assert not (out / "gitleaks.sarif").exists()
+    assert "gitleaks=127" in (out / "exit-codes.txt").read_text()
+    assert (out / "semgrep.sarif").exists() and (out / "osv.sarif").exists()
