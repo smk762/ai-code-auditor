@@ -223,3 +223,25 @@ def test_the_installer_names_a_path_by_its_origin_remote_not_its_directory(repo:
     _git(wt, "remote", "set-url", "origin", "https://github.com/someone/argus-lens")
     assert pa.repo_name(wt) == "argus-lens"
     assert pa.repo_name(tmp_path) == tmp_path.name  # no remote: the directory
+
+
+def test_a_path_names_a_worktree_or_file_only_as_a_whole_path(repo: Path, tmp_path: Path) -> None:
+    """pack-ai-code-auditor-1a6d472f1d: a raw substring test gave worktree fix-1 to a session that worked in fix-12,
+    and dirty README.md to one that touched README.md.bak."""
+    one, twelve = _wt(repo, "fix-1"), _wt(repo, "fix-12")
+    (one / "README.md").write_text("someone else's\n")
+    assert st.hook(_stop(tmp_path, repo, {"file_path": str(twelve / "README.md")}), pr_lookup=no_pr) is None
+    (repo / "README.md").write_text("someone else's\n")
+    assert st.hook(_stop(tmp_path, repo, {"file_path": str(repo / "README.md.bak")}), pr_lookup=no_pr) is None
+    assert st.hook(_stop(tmp_path, repo, {"file_path": str(one / "README.md")}), pr_lookup=no_pr)
+
+
+def test_a_plain_directory_inside_another_repo_is_not_a_suite_checkout(repo: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-ab864f4060: git answered for the enclosing repo (a dotfiles ~) under the suite name."""
+    from types import SimpleNamespace
+
+    from auditor import config
+
+    (repo / "sub").mkdir()
+    monkeypatch.setattr(config, "load_ecosystem_config", lambda: SimpleNamespace(repos=[SimpleNamespace(name="sub")]))
+    assert "sub" not in [name for name, _ in st.suite_checkouts(home=repo)]

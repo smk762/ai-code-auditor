@@ -99,7 +99,7 @@ def suspend(*, reason: str, repo: str = ANY, finding_class: str = ANY, agent: st
     row = {"action": "suspend", "id": "sus-" + uuid.uuid4().hex[:10],
            "at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
            "repo": repo or ANY, "finding_class": finding_class or ANY, "agent": agent or ANY,
-           "reason": reason.strip(), "by": by, "gates": list(gates or [])}
+           "reason": (reason or "").strip(), "by": by, "gates": list(gates or [])}
     _append(output_dir, row)
     logger.warning("autonomy suspended %s (%s/%s/%s): %s", row["id"], row["repo"], row["finding_class"],
                    row["agent"], row["reason"])

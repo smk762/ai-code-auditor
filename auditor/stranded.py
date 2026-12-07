@@ -194,7 +194,7 @@ def session_inputs(transcript_path: str) -> list[str] | None:
 
 def _names(text: str, token: str) -> bool:
     """*token* in *text* as a whole path or ref, not inside a longer one."""
-    return bool(re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w-])", text))
+    return bool(re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w-]|\.\w)", text))
 
 
 def _runs_in_main(text: str, main: Path, others: list[Path]) -> bool:
@@ -207,14 +207,15 @@ def _attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str],
     or its branch. The shared main checkout holds other sessions' edits too, so there it answers with the dirty
     files the session itself touched (by absolute path, or by relative path in a command run there)."""
     if wt.path.resolve() != main.resolve():
-        named = any(str(wt.path) in t for t in inputs)
+        named = any(_names(t, str(wt.path)) for t in inputs)
         return named or bool(wt.branch and wt.branch not in (base, "main", "master")
                              and any(_names(t, wt.branch) for t in inputs))
     mine = []
     for rel in _dirty(wt.path, untracked=wt.branch not in (base, "main", "master")):
         rel = rel.split(" -> ")[-1].strip('"')
         absolute = str(wt.path / rel)
-        if any(absolute in t or (_names(t, rel.rstrip("/")) and _runs_in_main(t, main, others)) for t in inputs):
+        if any(_names(t, absolute.rstrip("/")) or (_names(t, rel.rstrip("/")) and _runs_in_main(t, main, others))
+               for t in inputs):
             mine.append(rel)
     return mine
 
@@ -356,6 +357,8 @@ def suite_checkouts(home: Path | None = None) -> list[tuple[str, Path]]:
     here = Path(__file__).resolve().parents[1]
     seen, out = set(), []
     for name, path in [(r.name, root / r.name) for r in load_ecosystem_config().repos] + [("", here)]:
+        if not (path / ".git").exists():  # not a checkout: git would answer for an enclosing repo (a dotfiles ~)
+            continue
         try:
             common = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).resolve()
         except (subprocess.SubprocessError, OSError):

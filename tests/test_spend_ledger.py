@@ -275,3 +275,25 @@ def test_a_ledger_from_before_cache_write_1h_gains_the_column(ledger_env: Path) 
     assert m["claude-haiku-5-5"]["cache_write_1h"] == 0
     assert m["claude-haiku-5-5"]["cache_hit_rate"] == 0
     assert m["manual"]["cache_hit_rate"] is None
+
+
+def test_a_column_another_process_added_first_does_not_crash_the_start(ledger_env: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-117cd71f17: two processes opening an old ledger both saw the column missing; the second
+    ALTER TABLE raised 'duplicate column name'."""
+    import sqlite3
+
+    SpendLedger(ledger_env)  # the columns exist now, as if another process had just migrated
+    real = sqlite3.connect
+
+    class Stale:  # this process read PRAGMA table_info before the other one's ALTER landed
+        def __init__(self, conn):
+            self._c = conn
+
+        def execute(self, sql, *args):
+            return iter(()) if sql.startswith("PRAGMA table_info") else self._c.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: Stale(real(*a, **kw)))
+    SpendLedger(ledger_env)

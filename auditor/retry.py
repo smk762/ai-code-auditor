@@ -20,6 +20,7 @@ def with_retries(
     is raised at once instead of being retried into the same answer.
     """
     last_error: Exception | None = None
+    retries = max(1, retries)  # 0 or less still makes the call once: "no retries", not "never call"
     for attempt in range(1, retries + 1):
         try:
             return func()
