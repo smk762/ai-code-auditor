@@ -64,11 +64,13 @@
 <script>
 const { esc } = UI;
 const pack = JSON.parse(document.getElementById("pack-data").textContent);
+// a link only for an https URL: esc() keeps the attribute intact but would leave a javascript: URL clickable
+const safeUrl = (u) => /^https:\/\//.test(u || "") ? u : "";
 
 function render() {
   document.getElementById("status").value = pack.status;
   document.getElementById("sub").innerHTML = `<span class="mono">${esc(pack.id)}</span> · ${esc(pack.status.replace("_", " "))}` +
-    (pack.draft_pr_url ? ` · <a href="${esc(pack.draft_pr_url)}">draft PR</a>` : "") +
+    (safeUrl(pack.draft_pr_url) ? ` · <a href="${esc(safeUrl(pack.draft_pr_url))}">draft PR</a>` : "") +
     ` · <a href="/audit/packs/${encodeURIComponent(pack.id)}">JSON</a> · <a href="/audit/packs/${encodeURIComponent(pack.id)}/brief">brief (markdown)</a> · <a href="/ui/packs">board</a>`;
   renderEvidence();
   renderClass();

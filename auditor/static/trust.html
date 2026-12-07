@@ -128,6 +128,8 @@
 <script>
 const { esc, int } = UI;
 const pct = (x) => x == null ? "—" : `${Math.round(x * 100)}%`;
+// a link only for an https URL: esc() keeps the attribute intact but would leave a javascript: URL clickable
+const safeUrl = (u) => /^https:\/\//.test(u || "") ? u : "";
 // Fixed slot per measure (never by rank); dashes are the non-colour cue.
 const SERIES = [
   { key: "false_resolve_rate", label: "resolved on lint alone", color: "--series-1", dash: [] },
@@ -187,7 +189,8 @@ function render() {
     const fu = !p.observed ? `<span class="muted">no mirror</span>`
       : [...(p.reverts || []).map((s) => `<span class="tag regressed">revert ${esc(s.slice(0, 8))}</span>`),
          ...(p.fixes || []).map((s) => `<span class="tag">fix ${esc(s.slice(0, 8))}</span>`)].join(" ") || `<span class="muted">none${p.mature ? "" : " yet"}</span>`;
-    return `<tr><td><a href="${esc(p.url)}">${esc(p.repo)}#${int(p.number)}</a> ${esc(p.title)}</td><td>${UI.ago(p.merged_at)}</td><td>${fu}</td></tr>`;
+    const name = `${esc(p.repo)}#${int(p.number)}`;
+    return `<tr><td>${safeUrl(p.url) ? `<a href="${esc(safeUrl(p.url))}">${name}</a>` : name} ${esc(p.title)}</td><td>${UI.ago(p.merged_at)}</td><td>${fu}</td></tr>`;
   }).join("") || `<tr><td colspan="3" class="empty">No agent PRs found.</td></tr>`;
 
   const weeks = Object.keys(report.flow);
@@ -422,7 +425,9 @@ async function load() {
   fetch("/audit/actions.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderActions(rep); }).catch(() => {});
   fetch("/audit/trust/harness-changes.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) { renderChanges(rep); renderSpendGain(rep); } }).catch(() => {});
   try {
-    const [r, h] = await Promise.all([fetch("/audit/trust.json"), UI.getJSON("/audit/trust.json?history=1")]);
+    // the trend is secondary: its failure leaves the trend empty, never the report unshown
+    const [r, h] = await Promise.all([fetch("/audit/trust.json"),
+                                      UI.getJSON("/audit/trust.json?history=1").catch(() => ({ history: [] }))]);
     history = h.history || [];
     if (r.status === 404) {
       sub.innerHTML = `No measurement yet. Run <code>ai-audit trust</code> (it also runs after every nightly repo audit).`;
