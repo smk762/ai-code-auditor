@@ -2554,6 +2554,23 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
             logger.warning("could not record a validate_patch attempt on pack %s: %s", pid, exc)
 
 
+def _attribution() -> dict[str, str]:
+    """Who the server credits for this request (#503): the per-agent token's agent, or "" with a warning. An
+    agent can't tell from its side which token its connection (an MCP header, say) carries, and a run made with
+    the shared token never counts toward merge trust, so every work-route answer says which it was."""
+    agent = action_log.agent()
+    if agent:
+        return {"agent": agent}
+    caller = (action_log.current() or {}).get("caller") or "none"
+    return {"agent": "", "caller": caller, "warning": NO_AGENT_WARNING}
+
+
+NO_AGENT_WARNING = ("this request carried no per-agent token (the shared AI_AUDIT_API_TOKEN, or none), so no agent "
+                    "is credited: a validate_patch run made this way never counts toward merge trust and "
+                    "/audit/autonomy/decide answers agent \"unknown\" for its PR. Send your own "
+                    "AI_AUDIT_AGENT_TOKEN as X-API-Token (on an MCP connection, in its headers).")
+
+
 def _record_validated_change(request: _ValidatePatchRequest, response: dict[str, Any],
                              results: list[dict[str, Any]]) -> None:
     """Keep a passing run that resolved packs for merge trust (``auditor/merge_trust.py``): the patch's
@@ -2754,7 +2771,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 "skipped_reason":  "patch did not apply",
             }
             _record_attempts(request, not_applied, [])
-            return JSONResponse(not_applied)
+            return JSONResponse({**not_applied, "attribution": _attribution()})
         patch_applied = True
         changed = _patch_paths(patch_file, repo_copy)
 
@@ -2893,7 +2910,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             response.pop("semantic", None)
         _record_attempts(request, response, results)
         _record_validated_change(request, response, results)
-        return JSONResponse(response)
+        return JSONResponse({**response, "attribution": _attribution()})
     except HTTPException:
         raise
     except Exception as exc:
@@ -3590,6 +3607,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         "status_note": updated["status_note"],
         "status_updated_at": updated["status_updated_at"],
         "draft_pr_url": (updated.get("repair") or {}).get("draft_pr_url"),
+        "attribution": _attribution(),  # a claim is the first call: tell an agent on the shared token now (#503)
     })
 
 

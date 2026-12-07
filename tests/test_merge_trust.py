@@ -208,3 +208,38 @@ def test_a_run_that_resolved_nothing_is_not_recorded(tmp_path: Path, monkeypatch
         audit_api._record_validated_change(req, response,
                                            [{"pack": {"id": "pack-demo-1", "updated": True, "status": status}}])
     assert not (tmp_path / merge_trust.RECORD_NAME).exists()
+
+
+# ── shared-token runs (#503) ─────────────────────────────────────────────────
+
+def test_an_agents_run_isnt_cancelled_by_a_shared_token_run_on_the_same_diff(
+        client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
+    # #503: pack-loop PRs validated through an MCP connection that carried the shared token were "unknown", and
+    # re-validating the same diff with the agent's token still was: the empty-agent run counted as a second agent.
+    _pr(monkeypatch)
+    _state(tmp_path, CC)
+    _validated(tmp_path, agent="")
+    _validated(tmp_path, agent=CC)
+    body = _ask(client)
+    assert body["derived"]["agent"] == CC and body["derived"]["problem"] == "", body
+    assert body["may_merge"] is True, body
+
+
+def test_a_pr_validated_only_with_the_shared_token_says_so(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
+    _pr(monkeypatch)
+    _state(tmp_path, CC)
+    _validated(tmp_path, agent="")
+    body = _ask(client)
+    assert body["derived"]["agent"] == "unknown" and body["may_merge"] is False, body
+    assert body["derived"]["problem"] == merge_trust.SHARED_TOKEN_ONLY
+    assert "AI_AUDIT_AGENT_TOKEN" in body["reason"]
+
+
+def test_two_agents_on_one_diff_still_credit_neither(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
+    _pr(monkeypatch)
+    _state(tmp_path, CC)
+    _validated(tmp_path, agent=CC)
+    _validated(tmp_path, agent="cursor")
+    body = _ask(client)
+    assert body["derived"]["agent"] == "unknown" and body["may_merge"] is False, body
+    assert "2 different agents" in body["derived"]["problem"]

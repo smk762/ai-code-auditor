@@ -265,7 +265,7 @@ def step(level: str, since: datetime, metrics: dict[str, Any] | None, cfg: Confi
         return level, f"at the ceiling ({cfg.ceiling})"
     missing = []
     if _agent(agent) == UNKNOWN_AGENT:
-        missing.append("PRs that name no agent earn no autonomy (add an Agent: trailer)")
+        missing.append("PRs credited to no agent earn no autonomy (validate_patch with your own agent token)")
     prs = int(m.get("prs") or 0)
     if prs < cfg.window_prs:
         missing.append(f"{prs} of {cfg.window_prs} mature agent PRs")
