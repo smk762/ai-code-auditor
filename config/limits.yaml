@@ -19,8 +19,8 @@ spend:
   total_usd: 305
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
-    gemini_usd: 10   # Google Gemini
-    xai_usd: 10      # xAI (Grok)
+    gemini_usd: 30   # Google Gemini
+    xai_usd: 30      # xAI (Grok)
     openai_usd: 10   # OpenAI
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
