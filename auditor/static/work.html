@@ -103,6 +103,8 @@ const shown = new Set((p.show || store.get(SHOW_KEY) || SHOW_DEFAULT.join(",")).
 const selected = new Set();
 let data = null;
 const $ = (id) => document.getElementById(id);
+// a link the API hands back is only ever an https URL: a javascript: one would run in this origin
+const safeUrl = (u) => /^https:\/\//.test(u || "") ? u : "";
 $("f-q").value = state.q;
 $("f-severity").value = state.severity;
 
@@ -268,7 +270,7 @@ function renderGroups() {
         `<td>${i.severity ? UI.sevBadge(i.severity) : `<span class="muted">—</span>`}</td>` +
         `<td class="title"><a href="/ui/packs/${encodeURIComponent(i.id)}">${esc(i.title)}</a><div class="muted mono">${esc(i.id)}${i.finding_class ? ` · ${esc(i.finding_class)}` : ""}</div></td>` +
         `<td class="mono loc">${esc(i.path)}${i.line ? `:${int(i.line)}` : ""}</td>` +
-        `<td><span class="status ${STATUS_CLASS[i.status] || ""}">${esc(i.status.replace("_", " "))}</span>${i.draft_pr_url ? ` <a href="${esc(i.draft_pr_url)}">PR</a>` : ""}</td>` +
+        `<td><span class="status ${STATUS_CLASS[i.status] || ""}">${esc(i.status.replace("_", " "))}</span>${safeUrl(i.draft_pr_url) ? ` <a href="${esc(safeUrl(i.draft_pr_url))}">PR</a>` : ""}</td>` +
         `<td class="muted">${i.status_updated_at ? esc(UI.ago(i.status_updated_at)) : "—"}</td></tr>`).join("") +
       `</tbody></table></div></details>`;
   }).join("") : `<p class="empty">Nothing matches. ${shown.size < GROUPS.length ? "Some statuses are hidden: turn them on above." : ""}</p>`;
@@ -291,12 +293,17 @@ function fillKinds() {
 
 async function load() {
   syncUrl();
+  const repo = state.repo;
+  let got;
   try {
-    data = await (await fetch(`/audit/work.json?repo=${encodeURIComponent(state.repo)}`)).json();
+    got = await (await fetch(`/audit/work.json?repo=${encodeURIComponent(repo)}`)).json();
   } catch (e) {
-    $("sub").textContent = `Couldn't load: ${e}`;
+    if (repo === state.repo) $("sub").textContent = `Couldn't load: ${e}`;
     return;
   }
+  // the repo changed while this was in flight: a later load() owns the page, so this answer is dropped
+  if (repo !== state.repo) return;
+  data = got;
   renderRepos();
   if (!state.repo || !data.items) { $("body").hidden = true; renderShow(); return; }
   $("body").hidden = false;
@@ -306,7 +313,6 @@ async function load() {
   fillKinds(); renderShow(); renderKpis(); closedChart(); backlogChart(); renderGroups();
 }
 
-const safeUrl = (u) => /^https:\/\//.test(u || "") ? u : "";
 async function loadLoop() {
   let L;
   try { L = await (await fetch("/audit/pack-loop.json")).json(); } catch (_) { return; }

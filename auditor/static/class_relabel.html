@@ -97,11 +97,16 @@ function nextTodo() {
   }
   return false;
 }
+// one save at a time: two in flight for a row could land in either order, leaving the server holding the
+// label the page no longer shows
+let saving = false;
 async function pick(id) {
+  if (saving) return;
   const it = q.items[i];
   const label = it.relabel === id ? "" : id;  // picking the chosen label again clears it
   const status = document.getElementById("status");
   status.textContent = "Saving…";
+  saving = true;
   try {
     await UI.send("POST", "/audit/class-relabel", { id: it.id, label });
     it.relabel = label;
@@ -110,6 +115,8 @@ async function pick(id) {
     else if (!label) render();
   } catch (e) {
     status.innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  } finally {
+    saving = false;
   }
 }
 document.getElementById("choices").addEventListener("click", (e) => {
