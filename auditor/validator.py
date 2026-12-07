@@ -28,7 +28,7 @@ from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
 from auditor.proc import child_env, run as proc_run
-from auditor import netns, validate_cache
+from auditor import netns, tripwire, validate_cache
 
 logger = logging.getLogger(__name__)
 
@@ -125,9 +125,21 @@ def _table(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+UNISOLATED_TOOLCHAIN = ("{tool} can't run isolated yet: it fetches modules and builds (build.rs, cgo) as it tests, "
+                        "so validate_patch would run the patch's code on the host with network access. Not run; "
+                        f"{netns.MODE_ENV}={netns.ALLOW} or the project in config/{netns.CONFIG_FILE} runs it anyway")
+
+
+def _unisolated_ok(repo_path: Path) -> bool:
+    """Go and Rust tests have no sandbox yet: they run only where the host or the project opted out of one."""
+    return netns.mode() == netns.ALLOW or bool(netns.allowance(repo_path))
+
+
 def _run_go(repo_path: Path, timeout_s: int) -> ValidationResult:
     if shutil.which("go") is None:
         return _skipped("go not installed")
+    if not _unisolated_ok(repo_path):
+        return _skipped(UNISOLATED_TOOLCHAIN.format(tool="go test"))
     cmd = ["go", "test", "./..."]
     return _exec(cmd, cwd=repo_path, tool="go_test", timeout_s=timeout_s)
 
@@ -135,6 +147,8 @@ def _run_go(repo_path: Path, timeout_s: int) -> ValidationResult:
 def _run_rust(repo_path: Path, timeout_s: int) -> ValidationResult:
     if shutil.which("cargo") is None:
         return _skipped("cargo not installed")
+    if not _unisolated_ok(repo_path):
+        return _skipped(UNISOLATED_TOOLCHAIN.format(tool="cargo test"))
     cmd = ["cargo", "test"]
     return _exec(cmd, cwd=repo_path, tool="cargo_test", timeout_s=timeout_s)
 
@@ -851,6 +865,9 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             return python, ""
         shutil.rmtree(venv, ignore_errors=True)
         reqs = cache_dir / f".{venv.name}.txt"
+        scratch = cache_dir / f".{venv.name}.tmp"
+        shutil.rmtree(scratch, ignore_errors=True)
+        scratch.mkdir(mode=0o700)
         reqs.write_text("\n".join(["pytest", *lines]) + "\n", encoding="utf-8")
         try:
             if minor == here:
@@ -864,17 +881,33 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                          env=child_env(UV_PYTHON_INSTALL_DIR=str(cache_dir / ".uv-python"),
                                        UV_CACHE_DIR=str(cache_dir / ".uv-cache"),
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1"))
+            # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
+            # to the venv, the pip cache and temp, it can't read the tree or the host to send them anywhere.
+            # Its config is off: a pip.conf under the (unreadable) HOME would fail the run, and one there
+            # mustn't redirect the index either.
+            pip_cache = cache_dir / ".pip-cache"
+            pip_cache.mkdir(exist_ok=True)
+            # Its own HOME and TMPDIR unless a tripwire gives the run decoy ones: never the system temp dir,
+            # where the trees under test are exported.
+            own = {} if tripwire.active() else {"HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
+                                                "TEMP": str(scratch)}
+            install, why = netns.install_wrap(
+                [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", str(reqs)],
+                rw=[venv, pip_cache, scratch], ro=[reqs, cache_dir / ".uv-python"])
+            if not install:
+                shutil.rmtree(venv, ignore_errors=True)
+                return None, why
             # pip's default cache is under HOME, which is / (unwritable) for the container's uid.
-            proc_run([str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check",
-                            "-r", str(reqs)], check=True, capture_output=True, text=True,
-                           timeout=VENV_BUILD_TIMEOUT_S,
-                           env=child_env(PIP_CACHE_DIR=str(cache_dir / ".pip-cache")))
+            proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
+                     env=child_env(PIP_CACHE_DIR=str(pip_cache), PIP_CONFIG_FILE=os.devnull, **own))
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, ((exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
         except (subprocess.TimeoutExpired, OSError) as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, str(exc)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
         (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
         validate_cache.evict_in_background(cache_dir)
@@ -1255,6 +1288,9 @@ def _test_python_projects(
                 continue
             ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips)
             continue
+        if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
+            skips.append(f"{label}: {skip}")
+            continue
         python, err = ensure_test_venv(root, cache)
         if python is None:
             notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
@@ -1286,6 +1322,9 @@ def _test_loose(
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
     fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them."""
     ran: list[tuple[str, ValidationResult]] = []
+    if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
+        skips += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {skip}" for d in groups]
+        return ran
     python, err = ensure_test_venv(root, cache, loose_test_deps(root, [t for ts in groups.values() for t in ts]))
     if python is None:
         notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")

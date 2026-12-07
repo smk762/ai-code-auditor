@@ -5,7 +5,9 @@
 packets in. Each pytest run and npm check runs in a fresh network namespace that holds only its own
 loopback (up, so a test's local server still works), so nothing it starts can reach a LAN service or
 the internet. Dependency installs (``ensure_test_venv``, ``npm ci``) run before and outside it: they
-need the package index, and they run what the project declares, not the patch's tests.
+need the package index. ``npm ci`` runs with ``--ignore-scripts``; pip runs a package's build code, so its
+install keeps the network but is confined to its venv and caches (:func:`install_wrap`): it can't read the
+tree, HOME or the auditor's checkout.
 
 How: this file, run as a script by the auditor's own interpreter (``python -I netns.py -- cmd``),
 calls ``unshare(CLONE_NEWUSER | CLONE_NEWNET)``, maps the caller's own uid and gid (so the tests run
@@ -369,6 +371,38 @@ def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
     rw = [*SYSTEM_RW, *(str(p) for p in (tree, *((wire.home, wire.tmp) if wire else (Path(tempfile.gettempdir()),)))
                         if allowed(p))]
     return list(dict.fromkeys(ro)), list(dict.fromkeys(rw))
+
+
+def install_wrap(cmd: list[str], *, rw: list[Path], ro: list[Path] = ()) -> tuple[list[str], str]:
+    """*cmd* (a dependency install: it needs the package index) wrapped to keep the network but confine files:
+    readable the system directories, the install prefix of ``cmd[0]`` and *ro*; writable ``/dev``, *rw* and,
+    under a tripwire, the run's decoy HOME and TMPDIR. Never the system temp dir, where trees are exported: without
+    a tripwire the caller passes a private HOME/TMPDIR in *rw* and points the env at it. Not the tree under test, not HOME, not the auditor's checkout: a package's build code (an
+    sdist's ``setup.py``, which pip runs) can then neither read the repo's code nor the host's files to send out.
+
+    Returns ``(cmd, "")`` to run, or ``([], why)`` when Landlock is unavailable here, so nothing is installed.
+    ``AI_AUDIT_VALIDATE_FS=allow`` runs it unconfined, the same host-wide opt-out as for tests."""
+    from auditor import tripwire
+
+    if fs_mode() == ALLOW:
+        _warn_fs_off()
+        return list(cmd), ""
+    if reason := probe_fs():
+        return [], f"filesystem isolation unavailable, so dependencies weren't installed: {reason}"
+    never = _never_readable()
+
+    def allowed(p: Path) -> bool:
+        p = Path(p).resolve()
+        return p != Path("/") and not any(p == n or p in n.parents for n in never)
+
+    wire = tripwire.active()
+    temp = (wire.home, wire.tmp) if wire else ()
+    readable = [*SYSTEM_RO, *(str(p) for p in (*_tool_prefixes(cmd[0]), *ro) if allowed(p))]
+    writable = [*SYSTEM_RW, *(str(p) for p in (*rw, *temp) if allowed(p))]
+    args = [sys.executable, "-I", _SELF, "--keep-net"]
+    args += [a for p in dict.fromkeys(readable) for a in ("--ro", p)]
+    args += [a for p in dict.fromkeys(writable) for a in ("--rw", p)]
+    return [*args, "--", *cmd], ""
 
 def _mode(env: str) -> str:
     raw = (os.getenv(env) or ISOLATE).strip().lower()

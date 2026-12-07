@@ -1,0 +1,164 @@
+"""validate_patch's dependency installs keep the network but not the files, and Go/Rust tests fail closed.
+
+pip runs a package's build code, and the patch picks the packages, so ``ensure_test_venv``'s install runs under
+``netns.install_wrap``: readable the system and the interpreter, writable its venv, caches and temp, never the tree
+under test, HOME, the system temp dir or the auditor's checkout. ``go test`` and ``cargo test`` have no sandbox
+yet, so they don't run unless the host or the project opted out of isolation.
+
+conftest turns both isolations off; each test here sets the mode it means."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from auditor import netns, tripwire, validator
+
+
+def _flags(cmd: list[str], flag: str) -> list[str]:
+    return [cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == flag]
+
+
+@pytest.fixture
+def fs_isolate(monkeypatch):
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(netns, "probe_fs", lambda: "")
+
+
+def test_install_keeps_the_network_and_confines_files(tmp_path, fs_isolate):
+    venv, cache = tmp_path / "venv", tmp_path / "cache"
+    cmd, why = netns.install_wrap([sys.executable, "-m", "pip", "install", "x"], rw=[venv, cache])
+    assert why == ""
+    assert "--keep-net" in cmd and cmd[cmd.index("--") + 1:] == [sys.executable, "-m", "pip", "install", "x"]
+    rw = _flags(cmd, "--rw")
+    assert str(venv) in rw and str(cache) in rw
+    # never the system temp dir (trees are exported there), HOME or the auditor's checkout
+    assert tempfile.gettempdir() not in rw
+    for path in (*rw, *_flags(cmd, "--ro")):
+        assert Path(path).resolve() not in (Path.home().resolve(), Path(netns._SELF).parents[1])
+
+
+def test_install_under_a_tripwire_writes_its_decoy_home_and_tmp(tmp_path, fs_isolate):
+    wire = tripwire.arm(tmp_path / "run" / "home")
+    token = tripwire.set_active(wire)
+    try:
+        cmd, _ = netns.install_wrap([sys.executable, "-c", "pass"], rw=[tmp_path / "venv"])
+    finally:
+        tripwire.reset_active(token)
+    rw = _flags(cmd, "--rw")
+    assert str(wire.home) in rw and str(wire.tmp) in rw
+    assert str(tmp_path / "run") not in rw  # the tree beside them stays out
+
+
+def test_install_refused_when_landlock_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(netns, "probe_fs", lambda: "Landlock is unavailable: Function not implemented (errno 38)")
+    cmd, why = netns.install_wrap([sys.executable, "-c", "pass"], rw=[tmp_path])
+    assert cmd == [] and "dependencies weren't installed" in why and "errno 38" in why
+
+
+def test_install_unconfined_only_by_the_host_wide_opt_out(tmp_path, monkeypatch):
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
+    assert netns.install_wrap(["pip", "install", "x"], rw=[tmp_path]) == (["pip", "install", "x"], "")
+
+
+def test_confined_install_really_cannot_read_the_tree_or_home(tmp_path, monkeypatch):
+    """End to end on a kernel with Landlock: the command runs, writes its venv, reads neither a tree nor HOME."""
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    if reason := netns._run_probe(flag="--probe-fs"):
+        pytest.skip(f"this host can't confine with Landlock: {reason}")
+    monkeypatch.setattr(netns, "probe_fs", lambda: "")
+    # In the system temp dir, where validate_patch exports trees: the install isn't given it.
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "code.py").write_text("SECRET = 1\n")
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    probe = (
+        "import sys\n"
+        "for p in sys.argv[1:]:\n"
+        "    try:\n"
+        "        open(p).read(1); print('READ', p)\n"
+        "    except PermissionError:\n"
+        "        print('denied', p)\n"
+        f"open({str(venv / 'ok')!r}, 'w').write('x')\n"
+    )
+    home_file = next((p for p in Path.home().iterdir() if p.is_file()), None)
+    targets = [str(tree / "code.py"), str(Path(netns._SELF).parents[1] / "CLAUDE.md"),
+               *([str(home_file)] if home_file else [])]
+    cmd, why = netns.install_wrap([sys.executable, "-c", probe, *targets], rw=[venv])
+    assert why == ""
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout
+    assert "READ" not in out, out
+    assert out.count("denied") == len(targets)
+    assert (venv / "ok").read_text() == "x"
+
+
+def test_ensure_test_venv_installs_through_the_wrapper(tmp_path, fs_isolate, monkeypatch):
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "requirements.txt").write_text("six\n")
+    seen: list[tuple[list[str], dict]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append((list(cmd), kw.get("env") or {}))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    python, err = validator.ensure_test_venv(root, tmp_path / "cache")
+    assert err == "" and python is not None
+    install, env = next((c, e) for c, e in seen if "pip" in c)
+    assert install[:4] == [sys.executable, "-I", netns._SELF, "--keep-net"]
+    assert env["PIP_CONFIG_FILE"] == os.devnull
+    # no tripwire here: a private HOME/TMPDIR under the cache, never the host's
+    assert env["TMPDIR"] == env["HOME"] and env["HOME"] in _flags(install, "--rw")
+    assert not Path(env["HOME"]).exists()  # removed once the env is built
+
+
+def test_ensure_test_venv_installs_nothing_when_it_cannot_confine(tmp_path, monkeypatch):
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(netns, "probe_fs", lambda: "Landlock is unavailable: no")
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "requirements.txt").write_text("six\n")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(validator, "proc_run", lambda cmd, **kw: calls.append(cmd))
+    python, err = validator.ensure_test_venv(root, tmp_path / "cache")
+    assert python is None and "dependencies weren't installed" in err
+    assert not any("pip" in c for c in calls)
+    assert not list((tmp_path / "cache").glob("proj-*"))  # the half-built venv is gone
+
+
+def test_no_env_is_built_for_tests_that_could_not_run_isolated(tmp_path, monkeypatch):
+    root = tmp_path / "tree" / "svc"
+    (root / "app").mkdir(parents=True)
+    (root / "requirements.txt").write_text("")
+    (root / "app" / "a.py").write_text("X = 1\n")
+    monkeypatch.setattr(netns, "plan_for", lambda r: netns.Plan(isolate=True, skip="network isolation unavailable"))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda *a, **k: pytest.fail("built an env it can't use"))
+    skips: list[str] = []
+    ran = validator._test_python_projects(tmp_path / "tree", ["svc/app/a.py"], tmp_path / "cache", None, 30, [],
+                                          skips)
+    assert ran == [] and skips == ["svc: network isolation unavailable"]
+
+
+@pytest.mark.parametrize(("runner", "tool"), [(validator._run_go, "go test"), (validator._run_rust, "cargo test")])
+def test_go_and_cargo_tests_do_not_run_isolated(tmp_path, monkeypatch, runner, tool):
+    monkeypatch.setenv(netns.MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(validator.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(validator, "_exec", lambda *a, **k: pytest.fail(f"{tool} ran unisolated"))
+    res = runner(tmp_path, 30)
+    assert res.skipped_reason.startswith(f"{tool} can't run isolated yet") and not res.passed
+
+
+@pytest.mark.parametrize("runner", [validator._run_go, validator._run_rust])
+def test_go_and_cargo_run_when_the_host_opted_out(tmp_path, monkeypatch, runner):
+    monkeypatch.setenv(netns.MODE_ENV, netns.ALLOW)
+    monkeypatch.setattr(validator.shutil, "which", lambda name: f"/usr/bin/{name}")
+    ran: list[list[str]] = []
+    monkeypatch.setattr(validator, "_exec", lambda cmd, **k: ran.append(cmd) or "result")
+    assert runner(tmp_path, 30) == "result" and ran
