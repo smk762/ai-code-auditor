@@ -12,6 +12,9 @@ import pytest
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="ai-audit-test-db-"), "audit.db")
 # Nor run as an audit profile selected in the developer's shell: activation would move every state path.
 os.environ.pop("AI_AUDIT_PROFILE_DIR", None)
+# Nor read the host's Argus suite file (/etc/argus/suite.env holds real provider keys and agent tokens):
+# auditor.env_loader loads it after .env. A test of that loading points ARGUS_ENV_FILE at its own file.
+os.environ["ARGUS_ENV_FILE"] = "off"
 
 
 @pytest.fixture(autouse=True)

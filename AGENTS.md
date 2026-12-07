@@ -6,7 +6,7 @@ Do **not** wait for a pasted brief.
 
 ### Quick start: mission bundle (one call)
 
-`$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`http://<AUDIT_HOST>:8765`). Read it from your environment (for Claude Code, the `env` block of `~/.claude/settings.json`, beside `AI_AUDIT_AGENT_TOKEN`) or the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings` shows which file is in use, never a value). Other repos don't keep it in their `.env`; only this repo's own `.env` does, for running the API.
+`$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`http://<AUDIT_HOST>:8765`). Read it from your environment (for Claude Code, the `env` block of `~/.claude/settings.json`, beside `AI_AUDIT_AGENT_TOKEN`) or the Argus suite file `~/.config/argus/suite.env`, else `/etc/argus/suite.env` (`python -m argus_cortex.settings` shows which file is in use, never a value). Other repos don't keep it in their `.env`; only this repo's own `.env` does, for running the API.
 
 Writes take **your own agent token**, `X-API-Token: $AI_AUDIT_AGENT_TOKEN`: a work-scoped per-agent token (`auditor/agent_tokens.py`), so the API knows which agent made a change and can cut off one agent alone. The shared `AI_AUDIT_API_TOKEN` is for people and the CLI, never for agents. The pack loop gives its sessions their token; anywhere else, if it is empty or you get a 401, ask the user for one (`ai-audit agent-token add --agent <tool>:<model> --scope work`) rather than searching settings or env files.
 

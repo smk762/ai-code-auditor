@@ -65,7 +65,7 @@ def _body(repo: str, api_base: str) -> str:
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
 
 The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it,
-beside your agent token) or else the Argus suite file `~/.config/argus/suite.env` (`python -m argus_cortex.settings`
+beside your agent token) or else the Argus suite file `~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings`
 says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`. In
 neither place? Ask the user; don't guess, and don't open settings or env files to find it.
 
@@ -441,17 +441,11 @@ BASE_URL_VAR = "AI_AUDIT_PUBLIC_BASE_URL"
 
 
 def _suite_file_candidates(environ: Mapping[str, str], home: Path) -> list[Path]:
-    """Where argus_cortex.settings looks for the suite file, in its order (``ARGUS_ENV_FILE``, then
-    ``$XDG_CONFIG_HOME``/``~/.config`` ``argus/suite.env``, then ``/etc/argus/suite.env``). This repo pins a
-    cortex without that module, so the lookup is repeated here; it reads variable names, never values."""
-    named = (environ.get("ARGUS_ENV_FILE") or "").strip()
-    if named.lower() in ("off", "none"):
-        return []
-    if named:
-        return [Path(named).expanduser()]
-    config_home = (environ.get("XDG_CONFIG_HOME") or "").strip()
-    return [Path(config_home) / "argus" / "suite.env" if config_home else home / ".config" / "argus" / "suite.env",
-            Path("/etc/argus/suite.env")]
+    """Where argus_cortex.settings looks for the suite file, in its order (``auditor.env_loader``, which also
+    loads it). This repo pins a cortex without that module, so the lookup lives there; this reads names only."""
+    from auditor.env_loader import suite_file_candidates
+
+    return suite_file_candidates(environ, home)
 
 
 def _sets(path: Path, name: str) -> bool:
