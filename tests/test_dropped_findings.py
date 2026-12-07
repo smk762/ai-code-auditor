@@ -35,7 +35,7 @@ def _client(monkeypatch, replies: list[str]) -> LLMClient:
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "0")
     c = LLMClient(provider_config=ModelProviderConfig(provider="ollama", model="m", endpoint="http://x/api/generate"))
     it = iter(replies)
-    monkeypatch.setattr(c, "generate", lambda prompt: next(it))
+    monkeypatch.setattr(c, "generate", lambda prompt, **kw: next(it))
     monkeypatch.setattr(c, "build_prompt_blocks", lambda unit, repo_path="": "p")
     return c
 

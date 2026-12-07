@@ -10,6 +10,9 @@ from auditor.contracts import CodeUnit
 from semantic import embedding_index as ei
 from semantic.embedding_index import EmbeddingIndex
 
+# What a remote embedder sends, not whether it may (tests/test_model_scope.py).
+pytestmark = pytest.mark.usefixtures("outside_models_allowed")
+
 
 def _unit(i: int, body: str) -> CodeUnit:
     return CodeUnit(f"u{i}", "svc", f"svc/m{i}.py", f"f{i}", "function", "python", 1, 3,

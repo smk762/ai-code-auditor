@@ -1,0 +1,237 @@
+"""Outside models (OpenAI, xAI, Gemini) see a repo's code or findings only when that repo opted in with
+``allow_outside_models: true``; Anthropic and local models always may. Checked at every entry point: the scan
+client, the conductor, the outside-model judge and the remote embedder. Never calls a model."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+
+import auditor.config as config_mod
+import conductor.llm as cl
+from auditor import outside_models as om
+from auditor.config import (
+    EmbedderProviderConfig,
+    ModelProviderConfig,
+    load_ecosystem_config,
+)
+from auditor.contracts import CodeUnit
+from auditor.llm_client import LLMClient
+from conductor import workers
+from conductor.missions import WorkerTask
+from semantic.embedding_index import EmbeddingIndex
+
+# Skipped, not a collection error, on a tree without the guard: one uncollectable file stops the whole run there.
+model_scope = pytest.importorskip("auditor.model_scope")
+OutsideModelRefused = model_scope.OutsideModelRefused
+
+OPEN, CLOSED = "argus-shared", "argus-private"
+OUTSIDE_SCAN = [("openai", "https://api.openai.com/v1/chat/completions"),
+                ("xai", "https://api.x.ai/v1/chat/completions"),
+                ("openai-compatible", "https://api.openai.com/v1/chat/completions")]
+
+
+def _write_config(tmp_path: Path, flags: dict[str, Any]) -> Path:
+    lines = ["repos:"]
+    for name, flag in flags.items():
+        lines += [f"  - name: {name}", f"    path: {tmp_path / name}"]
+        if flag is not None:
+            lines.append(f"    allow_outside_models: {flag}")
+    p = tmp_path / "ecosystem.yaml"
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return p
+
+
+@pytest.fixture
+def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The repo config every entry point reads: OPEN opted in, CLOSED not. Returns a setter for other sets."""
+    def use(flags: dict[str, Any]) -> Path:
+        p = _write_config(tmp_path, flags)
+        monkeypatch.setattr(config_mod, "config_path", lambda name, *a, **kw: p)
+        return p
+
+    use({OPEN: "true", CLOSED: None})
+    return use
+
+
+def _unit(repo: str) -> CodeUnit:
+    return CodeUnit(id=f"{repo}:u", repo=repo, file_path="a.py", symbol="f", kind="function",
+                    language="python", start_line=1, end_line=2, raw_text="def f():\n    return 1\n")
+
+
+def _scan_client(provider: str, endpoint: str, monkeypatch: pytest.MonkeyPatch) -> tuple[LLMClient, list]:
+    c = LLMClient(provider_config=ModelProviderConfig(provider=provider, model="m", endpoint=endpoint))
+    sent: list[Any] = []
+    monkeypatch.setattr(c, "_do_generate", lambda payload, headers: sent.append(payload) or "[]")
+    monkeypatch.setattr(c, "_anthropic_generate", lambda prompt: sent.append(prompt) or "[]")
+    return c, sent
+
+
+# ── the rule ──────────────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name,endpoint,cls", [
+    ("anthropic", "", "anthropic"), ("claude-haiku-5-5", "", "anthropic"),
+    ("anthropic/claude-opus-5-5", "", "anthropic"),
+    ("ollama", "http://gpu-node:11434/api/generate", "local"), ("ollama/qwen2.5-coder:32b", "", "local"),
+    ("local-hash", "", "local"),
+    ("openai-compatible", "http://localhost:8000/v1/chat/completions", "local"),
+    ("openai-compatible", "http://127.0.0.1:8000/v1", "local"),
+    ("openai-compatible", "http://192.168.1.20:8000/v1", "local"),
+    ("openai-compatible", "https://api.openai.com/v1/chat/completions", "outside"),
+    ("openai-compatible", "http://gpu-node:8000/v1", "outside"),  # a hostname could be anywhere
+    ("openai-compatible", "", "outside"),
+    ("openai", "", "outside"), ("xai", "", "outside"), ("openai/gpt-4o", "", "outside"),
+    ("xai/grok-4.7", "", "outside"), ("gemini/gemini-3.8-flash", "", "outside"), ("mystery", "", "outside"),
+])
+def test_anthropic_and_local_are_never_outside(name: str, endpoint: str, cls: str) -> None:
+    assert model_scope.provider_class(name, endpoint) == cls
+
+
+def test_the_flag_is_off_by_default_and_parsed_as_a_boolean(tmp_path: Path) -> None:
+    cfg = load_ecosystem_config(_write_config(tmp_path, {"a": None, "b": "true", "c": '"yes"', "d": "false"}))
+    assert {r.name: r.allow_outside_models for r in cfg.repos} == {"a": False, "b": True, "c": True, "d": False}
+    with pytest.raises(ValueError, match="allow_outside_models must be a boolean"):
+        load_ecosystem_config(_write_config(tmp_path, {"a": "maybe"}))
+
+
+def test_an_outside_model_needs_every_repo_it_sees_to_opt_in(repos) -> None:
+    assert model_scope.refusal(OPEN, "xai/grok-4.7") is None
+    assert model_scope.refusal([OPEN, OPEN], "openai") is None
+    why = model_scope.refusal(CLOSED, "openai")
+    assert why and CLOSED in why and "allow_outside_models" in why
+    assert model_scope.refusal([OPEN, CLOSED], "openai")       # one closed repo is enough
+    assert model_scope.refusal("argus-unknown", "openai")      # not in the config: not opted in
+    assert model_scope.refusal("", "openai")                   # nor an empty name
+    with pytest.raises(OutsideModelRefused):
+        model_scope.check(CLOSED, "gemini/gemini-3.8-flash")
+
+
+def test_a_suite_call_is_allowed_only_when_every_repo_opted_in(repos) -> None:
+    assert "suite call" in (model_scope.refusal(None, "openai") or "")
+    assert model_scope.refusal([], "openai")
+    repos({OPEN: "true", "argus-other": "true"})
+    assert model_scope.refusal(None, "openai") is None
+
+
+def test_anthropic_and_local_are_always_allowed(repos) -> None:
+    for model in ("anthropic", "claude-opus-5-5", "ollama", "ollama/qwen"):
+        for scope in (CLOSED, "argus-unknown", "", None, [OPEN, CLOSED]):
+            assert model_scope.refusal(scope, model) is None
+
+
+def test_no_repo_config_refuses_every_outside_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config_mod, "config_path", lambda name, *a, **kw: tmp_path / "missing.yaml")
+    assert model_scope.refusal(None, "openai") and model_scope.refusal(OPEN, "openai")
+    assert model_scope.refusal(None, "anthropic") is None
+
+
+# ── the scan client (auditor/llm_client.py) ───────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("provider,endpoint", OUTSIDE_SCAN)
+def test_the_scan_refuses_an_outside_provider_for_a_repo_that_did_not_opt_in(
+        repos, monkeypatch: pytest.MonkeyPatch, provider: str, endpoint: str) -> None:
+    c, sent = _scan_client(provider, endpoint, monkeypatch)
+    with pytest.raises(OutsideModelRefused, match=CLOSED):
+        c.analyze_code(_unit(CLOSED))
+    with pytest.raises(OutsideModelRefused):
+        c.generate("a patch", repo=None)  # a suite call (equivalence with no repo): CLOSED is in the set
+    assert sent == []
+    assert c.analyze_code(_unit(OPEN)) == [] and len(sent) == 1  # an opted-in repo is sent
+
+
+@pytest.mark.parametrize("provider,endpoint", [("anthropic", ""), ("ollama", "http://gpu-node:11434/api/generate"),
+                                               ("openai-compatible", "http://127.0.0.1:8000/v1/chat/completions")])
+def test_the_scan_always_sends_to_anthropic_and_local(repos, monkeypatch: pytest.MonkeyPatch,
+                                                       provider: str, endpoint: str) -> None:
+    c, sent = _scan_client(provider, endpoint, monkeypatch)
+    c.analyze_code(_unit(CLOSED))
+    c.generate("x")
+    assert len(sent) == 2
+
+
+def test_an_equivalence_check_carries_its_repo(repos, monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import equivalence
+
+    c, sent = _scan_client("openai", "https://api.openai.com/v1/chat/completions", monkeypatch)
+    assert equivalence.classify_patch("diff --git a/a b/a\n+x\n", c, repo=OPEN)["ok"] is True
+    refused = equivalence.classify_patch("diff --git a/a b/a\n+x\n", c, repo=CLOSED)
+    assert refused["ok"] is False and CLOSED in refused["error"] and len(sent) == 1
+
+
+# ── the conductor (conductor/llm.py) ──────────────────────────────────────────────────────────────────
+
+def _litellm(monkeypatch: pytest.MonkeyPatch, main: str) -> list[str]:
+    calls: list[str] = []
+
+    def completion(**kw: Any) -> Any:
+        calls.append(kw["model"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))],
+                               usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
+
+    mod = ModuleType("litellm")
+    mod.completion = completion  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "litellm", mod)
+    monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
+        conductor=main, workers=main, pr_review=main, fallbacks=[]))
+    monkeypatch.setattr(cl, "get_ledger", lambda: SimpleNamespace(check=lambda *a: None, record=lambda *a, **k: None))
+    return calls
+
+
+@pytest.mark.parametrize("main", ["openai/gpt-x", "xai/grok-x", "gemini/gemini-3.8-flash"])
+def test_the_conductor_refuses_an_outside_main_model_for_a_repo_that_did_not_opt_in(
+        repos, monkeypatch: pytest.MonkeyPatch, main: str) -> None:
+    calls = _litellm(monkeypatch, main)
+    msgs = [{"role": "user", "content": "code"}]
+    for scope in (CLOSED, None):  # None: no repo named, so every repo is involved
+        with pytest.raises(OutsideModelRefused):
+            cl.completion(msgs, repo=scope)
+    assert calls == []
+    cl.completion(msgs, repo=OPEN)
+    assert calls == [main]
+
+
+@pytest.mark.parametrize("main", ["anthropic/claude-opus-5-5", "ollama/qwen"])
+def test_the_conductor_always_sends_to_anthropic_and_local(repos, monkeypatch: pytest.MonkeyPatch, main: str) -> None:
+    calls = _litellm(monkeypatch, main)
+    cl.completion([{"role": "user", "content": "code"}], repo=CLOSED)
+    cl.completion([{"role": "user", "content": "code"}])
+    assert calls == [main, main]
+
+
+def test_a_worker_names_its_repo_so_an_outside_model_is_refused_there(repos, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _litellm(monkeypatch, "xai/grok-x")
+    task = WorkerTask(id="t1", mission="bughunt", title="t", repo=CLOSED, repo_path="/nowhere", prompt="p")
+    res = workers.run_worker(task, model="xai/grok-x", tool_loop=False)
+    assert res.status == "FAILED" and CLOSED in res.summary and calls == []
+
+
+# ── the outside-model judge (auditor/outside_models.py) and the remote embedder ───────────────────────
+
+def test_the_outside_judge_refuses_a_public_repo_that_did_not_opt_in(repos) -> None:
+    scope = om.PublicScope(visibility=lambda r: "public", denylist=["gandalf-box"], repos=[OPEN, CLOSED])
+    assert scope.refusal(OPEN, "a plain finding") is None
+    assert scope.refusal(CLOSED, "a plain finding") == "repo not opted in"
+    assert scope.refusal("argus-unknown", "a plain finding") == "repo not opted in"
+
+
+def test_a_remote_embedder_refuses_code_from_a_repo_that_did_not_opt_in(
+        repos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def idx(endpoint: str) -> tuple[EmbeddingIndex, list[str]]:
+        cfg = EmbedderProviderConfig(provider="openai-compatible", model="m", dim=4, endpoint=endpoint)
+        i = EmbeddingIndex(path=str(tmp_path / f"{len(endpoint)}.faiss"), provider_config=cfg)
+        sent: list[str] = []
+        monkeypatch.setattr(i, "_remote_openai_embedding", lambda text: sent.append(text) or [1.0, 0, 0, 0])
+        return i, sent
+
+    remote, sent = idx("https://api.openai.com/v1/embeddings")
+    with pytest.raises(OutsideModelRefused, match=CLOSED):
+        remote.rebuild([_unit(OPEN), _unit(CLOSED)])
+    assert sent == []
+    remote.rebuild([_unit(OPEN)])
+    assert len(sent) == 1
+    local, sent = idx("http://127.0.0.1:8000/v1/embeddings")
+    local.rebuild([_unit(CLOSED)])
+    assert len(sent) == 1

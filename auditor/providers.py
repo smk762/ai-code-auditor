@@ -8,8 +8,9 @@ A provider listed in ``AI_AUDIT_FREE_TIER_PROVIDERS`` (comma-separated, e.g. ``g
 free tier: its calls are recorded with their tokens at $0 and no lane budget blocks them. Leave it
 out once billing is enabled, or the ledger under-reports what the calls cost.
 
-Anthropic is the only provider that sees private-repo code. Others are outside models: they get
-public-repo text that passed the opsec gate, and only through ``auditor/outside_models.py``.
+Anthropic and local models may see any repo's code. Others are outside models: they see a repo only
+when its entry in ``config/ecosystem.yaml`` sets ``allow_outside_models: true`` (``auditor/model_scope.py``),
+and the outside-model judge (``auditor/outside_models.py``) also needs it public and opsec-clean.
 """
 from __future__ import annotations
 

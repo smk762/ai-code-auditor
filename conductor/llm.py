@@ -1,4 +1,8 @@
-"""LiteLLM multi-provider client for conductor / workers."""
+"""LiteLLM multi-provider client for conductor / workers.
+
+The main model is refused when it is neither Anthropic nor local and the call's repo hasn't opted in
+(``auditor/model_scope.py``); a fallback is Anthropic or local only (``fallbacks_allowed``).
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from auditor import model_scope
 from auditor.providers import LOCAL, provider_of
 from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, get_ledger
 
@@ -60,6 +65,7 @@ def completion(
     use_fallbacks: bool = True,
     lane: str = "conductor",
     note: str = "",
+    repo: str | None = None,
 ) -> str:
     """Chat completion via LiteLLM when installed; otherwise Anthropic/OpenAI HTTP.
 
@@ -67,9 +73,12 @@ def completion(
     sampling params). effort sets Anthropic output_config.effort (low|medium|high|xhigh|max).
     lane is the spend-ledger budget lane; every call but a local model's raises BudgetExceeded once it is spent.
     note labels the ledger row (e.g. mission:task id, repo) for the usage dashboard.
+    repo is whose code the messages carry: a model that is neither Anthropic nor local raises
+    OutsideModelRefused unless that repo opted in, or, with no repo, unless every repo did (auditor/model_scope.py).
     """
     models = load_conductor_models()
     chosen = model or models.conductor
+    model_scope.check(repo, chosen)
     is_anthropic = _is_anthropic(chosen)
     requested_temperature = temperature
     if is_anthropic:

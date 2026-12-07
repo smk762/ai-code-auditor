@@ -44,9 +44,8 @@ local `.env`.
 
 No check catches these. Rely on review here, and close a gap with a check rather than more prose.
 
-- A non-Anthropic model chosen as the scan provider or the conductor's main model (`llm_client.py`,
-  `conductor/llm.py`) has no repo scope, so it would see private repos' code. OpenAI and xAI spend in the scan path
-  isn't recorded in the ledger.
+- OpenAI and xAI spend in the scan path (`llm_client.py`, a repo with `allow_outside_models`) isn't recorded in
+  the ledger.
 - `validate_patch` dependency installs have the network, and patches with neither `.py` nor TS/JS files
   (`go test`/`cargo test`) run unisolated.
 - `pr-summary` titles and search results aren't wrapped as untrusted data.

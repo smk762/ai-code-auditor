@@ -117,7 +117,7 @@ def test_cache_only_never_calls_model(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE_PATH", str(tmp_path / "cache.db"))
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE_ONLY", "1")
     c = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="claude-opus-5-5", endpoint=""))
-    monkeypatch.setattr(c, "generate", lambda p: pytest.fail("cache-only must not call the model"))
+    monkeypatch.setattr(c, "generate", lambda p, **kw: pytest.fail("cache-only must not call the model"))
     u = CodeUnit(id="u", repo="r", file_path="r/a.py", symbol="f", kind="function", language="python",
                  start_line=1, end_line=1, raw_text="def f(): pass")
     assert c.analyze_code(u) == [] and c.cache_misses == 1

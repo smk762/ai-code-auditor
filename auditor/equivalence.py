@@ -70,11 +70,12 @@ def parse_changes(raw: str) -> list[dict[str, Any]] | None:
     return out
 
 
-def classify_patch(diff_text: str, llm: Any = None) -> dict[str, Any]:
+def classify_patch(diff_text: str, llm: Any = None, *, repo: str | None = None) -> dict[str, Any]:
     """Classify *diff_text*. ``refuted`` lists trust-me changes that came with a counterexample.
 
     Never raises: on model or parse trouble returns ``{"ok": False, "error": ...}`` so the caller
-    can decide; validate_patch treats that as "not checked", not as a failure.
+    can decide; validate_patch treats that as "not checked", not as a failure. *repo* is whose patch it is
+    (an outside scan model sees it only if that repo opted in: ``auditor/model_scope.py``).
     """
     if not diff_text.strip():
         return {"ok": True, "changes": [], "refuted": [], "unproven": []}
@@ -85,7 +86,7 @@ def classify_patch(diff_text: str, llm: Any = None) -> dict[str, Any]:
             from auditor.llm_client import LLMClient
 
             llm = LLMClient(lane=os.getenv("AI_AUDIT_SPEND_LANE", "audit"))
-        raw = llm.generate(prompt)
+        raw = llm.generate(prompt, repo=repo)
     except Exception as exc:  # noqa: BLE001 — never raises: a model failure reads as not checked
         logger.warning("equivalence check failed: %s", exc)
         return {"ok": False, "error": str(exc)}

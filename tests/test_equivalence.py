@@ -16,7 +16,7 @@ class _FakeLLM:
         self.raw = raw
         self.prompts: list[str] = []
 
-    def generate(self, prompt: str) -> str:
+    def generate(self, prompt: str, **kw) -> str:
         self.prompts.append(prompt)
         return self.raw
 
@@ -48,7 +48,7 @@ def test_classify_never_raises() -> None:
     assert equivalence.classify_patch("d", _FakeLLM("no json"))["ok"] is False
 
     class Boom:
-        def generate(self, prompt: str) -> str:
+        def generate(self, prompt: str, **kw) -> str:
             raise RuntimeError("down")
 
     assert equivalence.classify_patch("d", Boom()) == {"ok": False, "error": "down"}
@@ -73,7 +73,7 @@ def test_refuted_trust_me_blocks_auto_resolve(tmp_path: Path, monkeypatch) -> No
     rebuild_index(out)
     refuted = {"ok": True, "changes": [], "unproven": [],
                "refuted": [{"kind": "trust_me", "counterexample": "x=None"}]}
-    monkeypatch.setattr(equivalence, "classify_patch", lambda patch: refuted)
+    monkeypatch.setattr(equivalence, "classify_patch", lambda patch, **kw: refuted)
 
     body = _post(TestClient(app), semantic_check=True)
     assert body["passed"] is True and body["semantic"] == refuted
@@ -90,7 +90,7 @@ def test_semantic_check_off_by_default_and_unproven_still_resolves(tmp_path: Pat
     rebuild_index(out)
     calls: list[str] = []
     monkeypatch.setattr(equivalence, "classify_patch",
-                        lambda patch: calls.append(patch) or {"ok": True, "changes": [], "refuted": [],
+                        lambda patch, **kw: calls.append(patch) or {"ok": True, "changes": [], "refuted": [],
                                                                "unproven": [{"kind": "trust_me"}]})
     client = TestClient(app)
     off = client.post("/audit/validate_patch", json={"repo": "argus-cortex", "patch": PATCH}).json()

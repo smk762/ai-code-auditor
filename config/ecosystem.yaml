@@ -4,6 +4,8 @@
 # Keep in step with config/repo_mirrors.yaml (tests/test_repo_sets.py).
 # Every repo is scanned from its mirror under ~/mirrors/<name>, never a working checkout under ~
 # (see config/repo_mirrors.yaml + scripts/sync_repo_mirrors.sh). Scan branch: dev.
+# allow_outside_models: true (per repo, default false) lets a non-Anthropic, non-local model (OpenAI, xAI,
+# Gemini) see that repo's code and findings (auditor/model_scope.py). Set it only on a repo you mean to share.
 repos:
   - name: argus-assay
     path: ~/mirrors/argus-assay

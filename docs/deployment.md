@@ -35,6 +35,11 @@ alembic upgrade head
 
 Each entry under `repos` in `config/ecosystem.yaml` needs a `name` and a `path`. `subpath` limits the scan to one folder.
 
+`allow_outside_models: true` lets a model that is neither Anthropic nor local (OpenAI, xAI, Gemini) see that
+repo's code and findings. It is off by default. With it off, an outside scan provider, conductor model, remote
+embedder or outside judge refuses the repo. A call that covers no single repo is allowed only when every
+enabled repo has opted in. Ollama, and an OpenAI-compatible server on a loopback or private address, count as local.
+
 ```yaml
 repos:
   # A clone on disk: the checked-out commit is scanned and `branch` is not applied.

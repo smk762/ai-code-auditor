@@ -46,7 +46,7 @@ def test_free_tier_is_zero_and_paid_gemini_is_priced(monkeypatch: pytest.MonkeyP
 def scope(**kw) -> om.PublicScope:
     vis = {PUBLIC: "public", PRIVATE: "private", "argus-unknown": None}
     return om.PublicScope(visibility=vis.get, denylist=kw.pop("denylist", ["gandalf-box"]),
-                          repos=list(vis), **kw)
+                          repos=list(vis), opted_in=kw.pop("opted_in", lambda r: True), **kw)
 
 
 def test_scope_sends_only_clean_text_from_public_repos() -> None:

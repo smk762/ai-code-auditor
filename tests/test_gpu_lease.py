@@ -109,7 +109,7 @@ def test_off_by_default_takes_no_lease_and_calls_the_configured_endpoint(monkeyp
     assert urls == [LOCAL] and c.lease_events == []
 
 
-def test_a_cloud_provider_never_leases(monkeypatch) -> None:
+def test_a_cloud_provider_never_leases(monkeypatch, outside_models_allowed) -> None:
     coord = _use(monkeypatch, FakeCoordinator())
     urls = _record_posts(monkeypatch)
     c = _client("openai-compatible", endpoint="https://api.example/v1/chat/completions")
