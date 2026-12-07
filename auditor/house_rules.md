@@ -51,8 +51,15 @@ gh pr checks <pr> --watch
 **Green.** Ask whether you may merge:
 
 ```bash
-curl -s "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide?repo=<repo>&agent=<tool>:<model>&class=<class>&paths=<file>,<file>&title=<pr title>"
+curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" \
+  --data-urlencode "repo=<repo>" --data-urlencode "agent=<tool>:<model>" --data-urlencode "class=<class>" \
+  --data-urlencode "paths=$(git diff --name-only origin/dev...HEAD | paste -sd, -)" \
+  --data-urlencode "title=$(gh pr view <pr> --json title -q .title)"
 ```
+
+Let curl encode each value (`-G --data-urlencode`): a title with `&` or `=` in a hand-built query string
+cuts the title short, so the words the irreversible check reads in it never arrive, and can add parameters.
+Take the paths from the diff, not from memory.
 
 Merge (`gh pr merge <pr> --merge --delete-branch`) only if it answers `"level": "auto_merge"` and the
 PR isn't a draft. Otherwise leave the PR open and ready for review, and you're done. Pass every path the

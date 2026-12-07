@@ -166,7 +166,8 @@ Push the branch and open a PR into dev without asking (never main), with the pr-
 git push -u origin HEAD
 gh pr create --base dev --fill --body-file pr-body.md   # add --draft for auth, secrets, migrations, data deletion
 gh pr checks <pr> --watch                                # red: fix (3 tries) or label needs-human with why
-curl -s "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide?repo=<repo>&agent=<tool>:<model>&paths=<a>,<b>"   # may_merge
+curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" --data-urlencode "repo=<repo>" \
+  --data-urlencode "agent=<tool>:<model>" --data-urlencode "paths=$(git diff --name-only origin/dev...HEAD | paste -sd, -)"   # may_merge
 ```
 
 ### Class packs (guard tasks)
