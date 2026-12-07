@@ -83,13 +83,16 @@ members = st.lists(st.tuples(st.sampled_from(["file", "dir", "symlink", "hardlin
 
 @tmp_ok
 @given(members=members, drop_links=st.booleans())
-# Found by this test (#527), so every run checks them: a link named "a/" judged from inside "a" (CPython 3.13.5's
-# data filter let it link out of dest), a hard link to a member the archive doesn't hold (tarfile's KeyError),
-# and a link to itself (tarfile's RecursionError).
+# Found by this test (#527), so every run checks them: a link named "a/" judged from inside "a" and a hard link to
+# an escaping symlink (CPython 3.13.5's data filter let both link out of dest), a hard link to a member the archive
+# doesn't hold (tarfile's KeyError), a link to itself (RecursionError), and a looping link (3.12's resolve()).
 @example(members=[("symlink", "a/", "..")], drop_links=False)
 @example(members=[("symlink", "a/", "..")], drop_links=True)
 @example(members=[("hardlink", "a", "b")], drop_links=False)
 @example(members=[("symlink", ".", ".")], drop_links=False)
+@example(members=[("symlink", "c.py", "c.py")], drop_links=False)
+@example(members=[("symlink", "b/a", "../escape"), ("hardlink", "a", "b/a")], drop_links=False)
+@example(members=[("symlink", "b/a", "../escape"), ("hardlink", "a", "b/a")], drop_links=True)
 def test_extract_tar_writes_nothing_outside_its_destination(tmp_path: Path, members, drop_links: bool) -> None:
     sandbox = tmp_path / f"s{len(list(tmp_path.iterdir()))}"
     dest = sandbox / "dest"
@@ -115,7 +118,8 @@ def test_extract_tar_writes_nothing_outside_its_destination(tmp_path: Path, memb
     for dirpath, dirnames, filenames in os.walk(dest):
         for n in dirnames + filenames:
             p = Path(dirpath) / n
-            assert p.resolve().is_relative_to(dest.resolve()), f"{p} leads out of the tree"
+            # realpath, not resolve(): a link loop inside dest is harmless, and 3.12's resolve() raises on one
+            assert Path(os.path.realpath(p)).is_relative_to(dest.resolve()), f"{p} leads out of the tree"
 
 
 # ── pytest output (it decides evidence) ─────────────────────────────────────
