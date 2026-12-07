@@ -391,7 +391,7 @@ def what_if(output_dir: str | Path, links: dict[str, str] | None = None, *, buil
             continue
         parts = autonomy.split_scope(key)
         old = state.get(key) or {}
-        level = old.get("level") if old.get("level") in autonomy.LEVELS else cfg.default
+        level = lvl if autonomy.is_level(lvl := old.get("level")) else cfg.default
         since = autonomy._parse(old.get("since")) or now
         agent = parts[2] if parts else ""
         step_b = autonomy.step(level, since, b, cfg, now, agent=agent)

@@ -174,7 +174,7 @@ def budget_month_start(today: date | None = None, reset_day: int | None = None) 
 
 class SpendLedger:
     def __init__(self, path: str | Path | None = None):
-        self.path = Path(path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))
+        self.path = Path(path or os.getenv("AI_AUDIT_SPEND_DB") or DEFAULT_PATH)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()  # reserve() calls remaining() while holding it
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30)
@@ -331,7 +331,8 @@ class SpendLedger:
     def reserved(self, lane: str | None = None, *, provider: str | None = None, profile: str | None = None,
                  anthropic_only: bool = False) -> float:
         """USD held by live (unexpired) reservations, narrowed like spent()."""
-        q, args = "SELECT COALESCE(SUM(usd),0) FROM reservation WHERE expires_at > ?", [time.time()]
+        q = "SELECT COALESCE(SUM(usd),0) FROM reservation WHERE expires_at > ?"
+        args: list[Any] = [time.time()]
         for col, val in (("lane", lane), ("provider", provider), ("profile", profile)):
             if val is not None:
                 q += f" AND {col} = ?"
@@ -424,7 +425,8 @@ class SpendLedger:
 
     def spent(self, lane: str | None = None, *, profile: str | None = None) -> float:
         """This budget month's spend, in *lane* if given, for one *profile* if given ('' = the default's)."""
-        q, args = "SELECT COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?", [self._since()]
+        q = "SELECT COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?"
+        args: list[Any] = [self._since()]
         if lane:
             q += " AND lane = ?"
             args.append(lane)
@@ -445,7 +447,8 @@ class SpendLedger:
     def spent_by_provider(self, lane: str | None = None) -> dict[str, float]:
         """Spend this budget month per outside provider, plus ``total``: everything else, which the
         total cap counts."""
-        q, args = "SELECT model, COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?", [self._since()]
+        q = "SELECT model, COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?"
+        args: list[Any] = [self._since()]
         if lane:
             q += " AND lane = ?"
             args.append(lane)
@@ -493,10 +496,10 @@ class SpendLedger:
             cap = self.provider_caps()[provider]
             if cap is not None:
                 left.append(cap - self.spent_by_provider()[provider] - self.reserved(provider=provider))
-        elif caps.get("total") is not None:
-            left.append(caps["total"] - self.spent_toward_total() - self.reserved(anthropic_only=True))
-        if caps.get(lane) is not None:
-            left.append(caps[lane] - self.spent(lane, profile=scope) - self.reserved(lane, profile=scope))
+        elif (total := caps.get("total")) is not None:
+            left.append(total - self.spent_toward_total() - self.reserved(anthropic_only=True))
+        if (lane_cap := caps.get(lane)) is not None:
+            left.append(lane_cap - self.spent(lane, profile=scope) - self.reserved(lane, profile=scope))
         pcap = self.profile_cap()
         if pcap is not None:
             left.append(pcap - self.spent(profile=scope) - self.reserved(profile=scope))
@@ -574,10 +577,11 @@ def spent_matching(*, lanes: list[str] | tuple[str, ...] = (), note_prefix: str 
     missing ledger never reads as $0 (the harness change log, #223, prices changes with this)."""
     if not lanes and not note_prefix:
         raise ValueError("name a lane or a note prefix: the whole ledger is not one change's cost")
-    db = Path(path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))
+    db = Path(path or os.getenv("AI_AUDIT_SPEND_DB") or DEFAULT_PATH)
     if not db.is_file():
         return None
-    q, args = "SELECT COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?", [float(since)]
+    q = "SELECT COALESCE(SUM(cost_usd),0) FROM spend WHERE ts >= ?"
+    args: list[Any] = [float(since)]
     if until is not None:
         q += " AND ts < ?"
         args.append(float(until))
