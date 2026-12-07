@@ -18,6 +18,7 @@ import yaml
 from auditor import profile
 from auditor.fsutil import host_path
 from auditor.profile import ProfileError, ProfileRefused
+from tests.repo_files import repo_files
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -99,7 +100,7 @@ def test_every_repo_set_file_resolves_through_the_profile() -> None:
     profile run (its repos, rules or autonomy)."""
     names = {f for f in profile.REPO_SET_FILES if f.endswith(".yaml")}
     bad = []
-    for path in sorted(ROOT.rglob("*.py")):
+    for path in repo_files("*.py"):
         rel = path.relative_to(ROOT).as_posix()
         if rel.startswith((".venv/", "tests/", "build/")) or rel in _READS_THE_SUITE_ON_PURPOSE:
             continue
