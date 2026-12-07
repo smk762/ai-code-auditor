@@ -196,3 +196,32 @@ def test_a_sandbox_that_failed_to_start_is_retried(tmp_path):
                "skipped_reason": "network isolation failed, so the check didn't run: unshare: EPERM"}
     rep = _run(tmp_path, hub, lambda b: skipped)
     assert rep["counts"] == {"env": 1} and hub.comments == []
+
+
+def _paged_hub(monkeypatch, n_commits: int) -> ae.GitHubHub:
+    """A GitHubHub whose REST calls answer from a PR of *n_commits* commits, 100 to a page as GitHub does."""
+    hub = ae.GitHubHub(token="t")
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        if "diff" in accept:
+            return "diff --git a/x b/x\n"
+        if "/commits" not in path:
+            return {"title": "t", "head": {"sha": HEAD}}
+        page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
+        start = (page - 1) * 100
+        return [{"commit": {"message": f"c{i}"}} for i in range(start, min(start + 100, n_commits))]
+
+    monkeypatch.setattr(hub, "_call", call)
+    return hub
+
+
+def test_pull_reads_every_page_of_a_prs_commits(monkeypatch) -> None:
+    # A Pack: trailer on commit 150 must reach merge_trust: the first page alone stops at 100.
+    msgs = _paged_hub(monkeypatch, 180).pull("o/r", 1)["messages"]
+    assert msgs == [f"c{i}" for i in range(180)]
+
+
+def test_pull_refuses_a_pr_at_githubs_commit_listing_cap(monkeypatch) -> None:
+    # GitHub lists no more than 250: past that, a trust decision would rest on a list cut short.
+    with pytest.raises(RuntimeError, match="commit messages can't all be read"):
+        _paged_hub(monkeypatch, ae.PR_COMMITS_CAP).pull("o/r", 1)
