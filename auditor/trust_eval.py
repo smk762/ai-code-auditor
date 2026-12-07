@@ -89,6 +89,10 @@ class Gate:
     # sample that would bring the bad rate's upper bound under 5% if every trial from here on were good.
     bound_note: str = ""
 
+    def __post_init__(self) -> None:
+        if self.op not in ("<=", ">="):  # judge() reads anything else as ">=": a typo would invert the gate
+            raise ValueError(f"gate {self.id}: op must be '<=' or '>=', not {self.op!r}")
+
     def judge(self, value: float | None, n: int, note: str = "") -> Gate:
         self.value, self.n, self.note = value, n, note
         if value is None or math.isnan(value) or n < self.min_n:  # NaN: the metric could not be computed
