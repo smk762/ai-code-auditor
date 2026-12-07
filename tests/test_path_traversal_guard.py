@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from auditor.safe_paths import contained, extract_tar, normalize_rel
+from tests import repo_files as tree
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "path_traversal_guard"
@@ -60,7 +61,7 @@ def findings(path: Path) -> list[str]:
 
 
 def repo_files() -> list[Path]:
-    return sorted(p for p in REPO.rglob("*.py")
+    return sorted(p for p in tree.repo_files("*.py", root=REPO)
                   if not SKIP_DIRS.intersection(p.relative_to(REPO).parts[:-1]))
 
 
