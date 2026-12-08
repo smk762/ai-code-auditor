@@ -40,7 +40,8 @@ parent against its merge base with the first (the diff GitHub showed for the PR)
 parent. Its ``merge_trust.fingerprint`` must equal a run's that was recorded no later than the merge; the rules are
 ``merge_trust.derive``'s (:func:`credited_agent`). Each PR row says which ``attribution`` it got:
 
-- ``verified``: one agent's token validated the diff. Only these name an agent in ``by_scope``.
+- ``verified``: one agent's token validated the diff. Only these name an agent in ``by_scope``, and their scopes
+  are the packs those runs resolved (``verified_packs``), not the packs the PR's body or ``Pack:`` trailers name.
 - ``unverified``: merged after the record began, but no run matches, only shared-token runs do, or runs by two
   agents cancel. Credited to ``unknown``: measured, never promoted.
 - ``before_record``: merged before the record began. Only trailers could say who made it, so it is ``unknown``.
@@ -869,6 +870,8 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
         row["attribution"] = str(got.get("attribution") or UNVERIFIED)
         row["attribution_problem"] = str(got.get("problem") or ("" if got else "not attributed"))
         row["claimed_agents"] = claimed_agents(pr)  # display only
+        if row["attribution"] == VERIFIED:
+            row["verified_packs"] = [str(x) for x in got.get("packs") or []]
         merged = _parse_ts(pr.get("merged_at"))
         row["mature"] = bool(merged and now - merged >= timedelta(days=window_days))
         try:
@@ -1223,6 +1226,9 @@ def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dic
         agent, problem = credited_agent(runs)
         got["attribution"] = VERIFIED if agent else UNVERIFIED
         got["agent"], got["problem"] = agent or UNKNOWN_AGENT, problem
+        # the packs the runs resolved, as derive takes them: a verified PR's scopes are these, not its Pack: trailers
+        got["packs"] = list(dict.fromkeys(str(p["id"]) for r in runs for p in r.get("packs") or []
+                                          if isinstance(p, dict) and p.get("id")))
     return out
 
 
@@ -1257,6 +1263,15 @@ def claimed_agents(pr: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(a for v in raw or [] if (a := parse_agent(str(v)))))
 
 
+def scoped_packs(row: dict[str, Any]) -> list[str]:
+    """The packs a PR row counts for in ``by_scope``: for a verified PR, those the validate_patch runs on its diff
+    resolved (``merge_trust.derive``'s packs); otherwise the ids its body and ``Pack:`` trailers name, which only
+    ever reach an ``unknown`` scope."""
+    if credited(row) != UNKNOWN_AGENT:
+        return list(row.get("verified_packs") or [])
+    return list(row.get("pack_ids") or [])
+
+
 def credited(row: dict[str, Any]) -> str:
     """The agent a PR row counts for in ``by_scope``: its server-verified agent, else ``unknown``. Never a
     trailer, whatever else the row holds."""
@@ -1285,14 +1300,14 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
         if not (r.get("mature") and r.get("observed")):
             continue
         agent = credited(r)
-        keys = {scope_key(p.repo, p.finding_class, agent) for pid in r.get("pack_ids") or [] if (p := by_id.get(pid))}
+        keys = {scope_key(p.repo, p.finding_class, agent) for pid in scoped_packs(r) if (p := by_id.get(pid))}
         for k in keys:
             scoped[k].append(r)
     out: dict[str, Any] = {}
     for key, rows in sorted(scoped.items()):
         rows = sorted(rows, key=lambda r: str(r.get("merged_at") or ""), reverse=True)[:window]
         repo_class = key.rsplit("/", 1)[0]
-        pids = sorted({pid for r in rows for pid in r.get("pack_ids") or []
+        pids = sorted({pid for r in rows for pid in scoped_packs(r)
                        if (p := by_id.get(pid)) and scope_key(p.repo, p.finding_class).rsplit("/", 1)[0] == repo_class})
         evs = [last_event[pid] for pid in pids if pid in last_event]
         observed = [pid for pid in pids if pid in outcomes]

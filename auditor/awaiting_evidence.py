@@ -218,7 +218,7 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
 
         repos = set(mirror_paths()) or None
     if post is None:
-        from auditor.revalidate import api_poster
+        from auditor.validate_client import api_poster
 
         # base and patched runs, plus setup
         post = api_poster(timeout_s=timeout_s * 2 + 600, origin="awaiting-evidence")
