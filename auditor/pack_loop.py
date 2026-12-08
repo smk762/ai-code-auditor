@@ -1027,6 +1027,19 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
 
 _RED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
 _RUN_ID = re.compile(r"/actions/runs/(\d+)")
+# A PR's head branch comes from its author: it names a git argument, a worktree path and a line of a session prompt,
+# so it must be a plain ref name (no leading dash, no "..", no spaces or control characters).
+_PLAIN_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
+DETAIL_LINE_CHARS = 400
+DETAIL_MAX_CHARS = 12_000
+
+
+def plain_branch(branch: str) -> str:
+    """*branch* if it is a plain ref name, else :class:`ValueError`."""
+    if (not _PLAIN_BRANCH.fullmatch(branch) or ".." in branch or "//" in branch or "/." in branch
+            or branch.endswith((".", "/", ".lock"))):
+        raise ValueError(f"not a plain branch name: {branch[:80]!r}")
+    return branch
 
 
 def ci_state(view: dict[str, Any]) -> str:
@@ -1068,8 +1081,10 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
                                  **LENIENT_TEXT, timeout=120, check=False).stdout
         except (subprocess.SubprocessError, OSError):
             continue
-        lines += ["", f"run {run_id}, last {tail} lines of the failed steps:", *log.splitlines()[-tail:]]
-    return untrusted.NOTE + "\n\n" + untrusted.block("\n".join(lines) or "(no failed check found)")
+        lines += ["", f"run {run_id}, last {tail} lines of the failed steps:",
+                  *(ln[:DETAIL_LINE_CHARS] for ln in log.splitlines()[-tail:])]
+    text = "\n".join(lines)[-DETAIL_MAX_CHARS:]
+    return untrusted.NOTE + "\n\n" + untrusted.block(text or "(no failed check found)")
 
 
 def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
@@ -1101,7 +1116,7 @@ def _save_prs(out: Path, prs: dict[str, dict[str, Any]]) -> None:
 
 def branch_worktree(checkout: str | Path, branch: str) -> Path:
     """The PR branch's worktree beside *checkout*: the one the pick used, or a new one from ``origin/<branch>``."""
-    checkout = Path(checkout)
+    checkout, branch = Path(checkout), plain_branch(branch)
     path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
     _git(checkout, "fetch", "-q", "origin", branch)
     if not path.exists():
@@ -1203,7 +1218,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     r.started_at = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.monotonic()
     try:
-        branch = str(p.get("branch") or v.get("headRefName") or "")
+        branch = plain_branch(str(p.get("branch") or v.get("headRefName") or ""))
         wt = branch_worktree(str(p.get("checkout")), branch)
         problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
         detail = "" if r.state == "conflict" else failure_detail(v, wt)
