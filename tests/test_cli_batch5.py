@@ -96,10 +96,16 @@ def test_a_broken_stream_is_a_clear_exit(monkeypatch) -> None:
 @pytest.mark.parametrize("argv", [["merge-refresh", "--repo", "r", "--now"], ["merge-poll"],
                                   ["autonomy", "--refresh"],
                                   ["autonomy", "suspend", "--reason", "a reason of twenty characters"],
-                                  ["autonomy", "resume", "--id", "sus-1", "--reason", "a reason of twenty chars"]],
-                         ids=["merge_refresh", "merge_poll", "autonomy", "autonomy_suspend", "autonomy_resume"])
+                                  ["autonomy", "resume", "--id", "sus-1", "--reason", "a reason of twenty chars"],
+                                  ["merge-grant", "add", "--agent", "*", "--repo", "r", "--reason",
+                                   "a reason of twenty characters", "--by", "me", "--expires-days", "1"],
+                                  ["merge-grant", "revoke", "--id", "mg-1", "--reason", "a reason of twenty chars",
+                                   "--by", "me"]],
+                         ids=["merge_refresh", "merge_poll", "autonomy", "autonomy_suspend", "autonomy_resume",
+                              "merge_grant_add", "merge_grant_revoke"])
 def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> None:
     import auditor.autonomy
+    import auditor.merge_grants
     import auditor.merge_hook
     import auditor.merge_poll
     import auditor.suspension
@@ -117,6 +123,8 @@ def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> 
     monkeypatch.setattr(auditor.suspension, "suspend", lambda *a, **k: ran.append("suspend") or {})
     monkeypatch.setattr(auditor.suspension, "resume", lambda *a, **k: ran.append("resume") or {})
     monkeypatch.setattr(auditor.trust_eval, "evaluate", lambda *a, **k: {})
+    monkeypatch.setattr(auditor.merge_grants, "add", lambda *a, **k: ran.append("grant") or {})
+    monkeypatch.setattr(auditor.merge_grants, "revoke", lambda *a, **k: ran.append("revoke") or {})
     with pytest.raises(PermissionError, match="admin JWT"):
         cli.main()
     assert ran == []

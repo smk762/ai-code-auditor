@@ -192,6 +192,51 @@ The installer refuses a profile that doesn't validate, and a start time whose ru
 the rest window, another overnight timer or a GPU lease window listed in `config/gpu_lease.yaml`. A private repo clones
 and fetches with the timer host's git credentials.
 
+## Server-side merge
+
+`POST /audit/autonomy/merge {repo, pr}` (#546 task 5, `auditor/server_merge.py`) merges an agent's PR with the
+server's own GitHub identity when decide (or a person's merge grant) allows it, CI is green on the head it judged and
+the repo's CI is a merge signal. The trust policy page (`/ui/trust/policy`) lists every condition. Two things make it
+the only way into `dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
+
+**1. A merge identity of its own.** Not the owner's account and not the read token (`GITHUB_TOKEN`), so the forge can
+tell the route's merges from a person's, and the identity can be cut off alone. Put its token in the API's `.env` as
+`AI_AUDIT_MERGE_TOKEN` and rebuild the API. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
+
+- **What it needs**, on the suite repos only: Contents read and write (a merge writes `dev`), Pull requests read and
+  write, Metadata read, and Commit statuses and Checks read (the route reads the head's check rollup).
+- **Machine account with a fine-grained token**: a separate GitHub user, added as a collaborator on each suite repo,
+  with a fine-grained personal access token limited to those repos and the permissions above. The route reads a
+  static token, so this works today. Rotate it before it expires, as with the agent tokens.
+- **A GitHub App** installed on the suite repos only, with the same permissions. Apps get the clearest bypass
+  entries in rulesets, but an installation token lasts an hour, and the route has no step that mints one from the
+  App's key yet. That would be a follow-up.
+
+**2. A rule on `dev` that only that identity and the owner can merge into it.** In each suite repo, a branch ruleset
+(Settings → Rules → Rulesets) targeting `dev`:
+
+- **Restrict updates**: only actors on the bypass list may update `dev`. A PR merge is an update.
+- **Bypass list**: the merge identity, and the owner (the Repository admin role) for releases and hand merges. Which
+  actors a bypass list can name depends on whether the repo belongs to a user or an organization. Check it there,
+  and don't add a role that every collaborator holds.
+- Keep the existing `dev` rules (require a PR, block force pushes and deletion).
+
+Classic branch protection can do the same with "Restrict who can push", but only in organization repos.
+
+**What reads it, read-only, with the read token:**
+
+- `ai-audit merge-enforcement check` reports each suite repo's `dev` as one of:
+  - `restricted`: updates are restricted, with the actors on the list where the token can read them;
+  - `open`: anyone with write access can merge;
+  - `unknown`: the token couldn't read the rules. Reading a bypass list or classic protection needs admin read.
+- `ai-audit merge-enforcement reconcile`, which the nightly repo audit also runs, lists every PR merged into `dev` in
+  the last 14 days that the route's log (`reports/server_merges.jsonl`) doesn't account for, by merge commit sha.
+  It also gives the route's share of merges, the metric that judges this change. It writes
+  `reports/merge_reconciliation.json`.
+- The hourly watchdog's `merges` check sends a notice for each such merge made after the route's first merge.
+
+Where `dev` is `restricted`, an out-of-band merge is refused. Everywhere else, it is caught the next morning.
+
 ## Status reports and webhooks
 
 At wrap-up the rest session writes a status envelope, served at `GET /reports/mithrandir/LATEST.json`, and posts it to

@@ -1,0 +1,568 @@
+"""The server-side merge (#546 task 5): POST /audit/autonomy/merge merges a PR itself only when every condition holds
+on the PR's current head, refuses with the reason otherwise, and logs every call without a secret. GitHub is faked
+throughout: no network, no real merge."""
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import (action_log, agent_tokens, audit_api, autonomy, merge_enforcement, merge_grants, merge_trust,
+                     repo_readiness, server_merge, suspension, watchdog)
+
+CC = "claude-code:claude-opus-5.5"
+OTHER = "cursor"
+SHARED = "shared-" + "s" * 30
+MERGE_SECRET = "merge-identity-" + "m" * 30
+READ_SECRET = "read-token-" + "r" * 30
+HEAD = "a" * 40
+MOVED = "b" * 40
+MERGE_SHA = "c" * 40
+
+
+def _diff(*files: str) -> str:
+    return "".join(f"diff --git a/{f} b/{f}\nindex 1111111..2222222 100644\n--- a/{f}\n+++ b/{f}\n"
+                   f"@@ -1,2 +1,2 @@\n ctx\n-a\n+b\n" for f in files)
+
+
+FIX = _diff("app/x.py")
+
+
+class FakeHub:
+    """GitHub as the merge identity sees it. ``merges`` records every merge call."""
+
+    def __init__(self) -> None:
+        self.state = {"state": "open", "merged": False, "draft": False, "base": "dev", "head": HEAD,
+                      "mergeable": True, "mergeable_state": "clean", "title": "Fix x"}
+        self.ci: object = {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}
+        self.merges: list[dict] = []
+        self.merge_error: Exception | None = None
+
+    def pull_state(self, slug: str, number: int) -> dict:
+        return dict(self.state)
+
+    def rollup(self, slug: str, sha: str) -> object:
+        return self.ci
+
+    def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict:
+        self.merges.append({"slug": slug, "number": number, "sha": sha, "message": message})
+        if self.merge_error:
+            raise self.merge_error
+        return {"merged": True, "sha": MERGE_SHA, "message": "Pull Request successfully merged"}
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A PR in repo demo whose exact diff CC's token validated, CC at merge in every tier, the ceiling at merge, CI
+    green, the repo's CI a merge signal and the merge identity set. Each test breaks one thing."""
+    hub = FakeHub()
+    w = {"hub": hub, "diff": FIX, "title": "Fix x", "draft": False, "head": HEAD, "out": tmp_path,
+         "signal": repo_readiness.MergeSignal(True, "CI runs the tests and is green on dev")}
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
+    monkeypatch.setenv("GITHUB_TOKEN", READ_SECRET)
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "owner/demo" if repo == "demo" else "")
+    monkeypatch.setattr(merge_trust, "fetch_pr", lambda repo, n: {
+        "title": w["title"], "draft": w["draft"], "head": w["head"], "messages": [], "diff": w["diff"]})
+    monkeypatch.setattr(server_merge, "GitHubMergeHub", lambda token: hub)
+    monkeypatch.setattr(repo_readiness, "ci_merge_signal", lambda repo, out=None, now=None: w["signal"])
+    w["cfg"] = autonomy.Config(**{**autonomy.load_config().__dict__, "ceiling": "merge"})
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: w["cfg"])
+    _validated(tmp_path, FIX, CC)
+    _rank(tmp_path, CC, "merge")
+    w["token"] = agent_tokens.add(CC, "work", note="test")
+    w["client"] = TestClient(audit_api.app, raise_server_exceptions=False)
+    return w
+
+
+def _validated(out: Path, diff: str, agent: str, packs: list[dict] | None = None) -> None:
+    assert merge_trust.record(out, repo="demo", patch=diff, agent=agent, base_sha="0123456789abcdef",
+                              packs=packs or [{"id": "pack-demo-1", "class": "style"}])
+
+
+def _rank(out: Path, agent: str, rank: str) -> None:
+    path = out / autonomy.STATE_NAME
+    units = json.loads(path.read_text())["units"] if path.exists() else {}
+    units.update({autonomy.unit_key(agent, t): {"rank": rank, "reason": "test"} for t in ("LOW", "MEDIUM", "HIGH")})
+    path.write_text(json.dumps({"units": units}))
+
+
+def _merge(w: dict, token: str | None = None, **body) -> tuple[int, dict]:
+    r = w["client"].post("/audit/autonomy/merge", json={"repo": "demo", "pr": 7, **body},
+                         headers={"X-API-Token": w["token"] if token is None else token})
+    data = r.json()
+    return r.status_code, data.get("detail", data) if r.status_code != 200 else data
+
+
+def _refused(w: dict, code: str, **kw) -> dict:
+    status, body = _merge(w, **kw)
+    assert status == 409, body
+    assert body["merged"] is False and code in body["codes"], body
+    assert w["hub"].merges == [], "a refused call must never reach GitHub's merge"
+    return body
+
+
+def _grant(w: dict, **kw) -> dict:
+    now = datetime.now(UTC)
+    args = {"agent": CC, "repos": ["demo"], "reason": "merge on green for epic 546, said the owner",
+            "by": "owner", "expires": now + timedelta(days=7), "output_dir": w["out"], **kw}
+    return merge_grants.add(**args)
+
+
+# ── a merge ──────────────────────────────────────────────────────────────────
+
+def test_a_validated_green_pr_at_merge_is_merged_by_the_server_pinned_to_its_head(world) -> None:
+    status, body = _merge(world)
+    assert status == 200, body
+    assert body["merged"] is True and body["merge_sha"] == MERGE_SHA and body["head"] == HEAD
+    assert body["attribution"] == {"agent": CC}
+    [call] = world["hub"].merges
+    assert call["sha"] == HEAD and call["slug"] == "owner/demo" and call["number"] == 7
+    assert server_merge.MERGE_METHOD == "merge"  # a merge commit, as the house rules merge
+    [row] = server_merge.read_log(world["out"])
+    assert row["outcome"] == "merged" and row["merge_sha"] == MERGE_SHA and row["agent"] == CC
+    assert row["repo"] == "demo" and row["pr"] == 7 and row["head"] == HEAD
+
+
+# ── every refusal ────────────────────────────────────────────────────────────
+
+def test_a_person_on_the_shared_token_is_refused(world) -> None:
+    _refused(world, "no_agent_token", token=SHARED)
+
+
+def test_without_the_merge_identity_nothing_merges_and_the_read_token_is_never_used(world, monkeypatch) -> None:
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    seen: list[str] = []
+    monkeypatch.setattr(server_merge, "GitHubMergeHub", lambda token: seen.append(token) or world["hub"])
+    body = _refused(world, "no_merge_credential")
+    assert seen == [] and "AI_AUDIT_MERGE_TOKEN" in body["error"]
+
+
+def test_a_repo_without_a_github_mirror_is_refused(world) -> None:
+    _refused(world, "no_github_mirror", repo="elsewhere")
+
+
+def test_a_pr_decide_cant_read_is_refused(world, monkeypatch) -> None:
+    def down(repo, n):
+        raise merge_trust.PrUnavailable("GitHub: URLError: down")
+
+    monkeypatch.setattr(merge_trust, "fetch_pr", down)
+    _refused(world, "pr_unreadable")
+
+
+def test_a_pr_github_cant_read_for_the_merge_identity_is_refused(world, monkeypatch) -> None:
+    def down(slug, n):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(world["hub"], "pull_state", down)
+    _refused(world, "pr_unreadable")
+
+
+def test_a_diff_no_validate_patch_run_matches_is_refused(world) -> None:
+    world["diff"] = _diff("app/x.py", "app/y.py")  # changed after validating
+    _refused(world, "no_credited_agent")
+
+
+def test_the_caller_must_be_the_agent_whose_token_validated_the_diff(world) -> None:
+    other = agent_tokens.add(OTHER, "work", note="test")
+    _rank(world["out"], OTHER, "merge")
+    body = _refused(world, "agent_mismatch", token=other)
+    assert CC in body["error"] and OTHER in body["error"]
+
+
+@pytest.mark.parametrize("rank", ["pr", "report"])
+def test_below_merge_decide_refuses(world, rank: str) -> None:
+    _rank(world["out"], CC, rank)
+    _refused(world, "decide")
+
+
+def test_with_the_ceiling_at_pr_and_no_grant_every_merge_is_refused(world, monkeypatch) -> None:
+    cfg = autonomy.Config(**{**world["cfg"].__dict__, "ceiling": "pr"})
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: cfg)
+    assert cfg.ceiling == "pr"
+    body = _refused(world, "decide")
+    assert body["rank"] == "pr"
+
+
+def test_the_checked_in_ceiling_is_pr() -> None:
+    """Raising it is a person's later commit: on this PR nothing merges without a grant."""
+    assert autonomy.load_config("config/autonomy.yaml").ceiling == "pr"
+
+
+def test_a_sensitive_change_is_refused(world) -> None:
+    world["diff"] = _diff("app/auth.py")
+    _validated(world["out"], world["diff"], CC)
+    _refused(world, "decide")
+
+
+def test_a_change_to_the_merge_policy_is_refused(world) -> None:
+    world["diff"] = _diff("auditor/server_merge.py")
+    _validated(world["out"], world["diff"], CC)
+    body = _refused(world, "decide")
+    assert "merge policy" in body["error"]
+
+
+def test_a_suspended_agent_is_refused(world) -> None:
+    suspension.suspend(reason="a reason of at least twenty characters", repo="demo", agent=CC,
+                       output_dir=world["out"])
+    _refused(world, "decide")
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"draft": True}, "draft"),
+    ({"base": "main"}, "base_not_dev"),
+    ({"state": "closed"}, "not_open"),
+    ({"merged": True, "state": "closed"}, "not_open"),
+    ({"mergeable": False}, "not_mergeable"),
+    ({"mergeable": None}, "mergeable_unknown"),
+    ({"head": MOVED}, "head_moved"),
+])
+def test_the_pr_as_github_has_it_now_must_be_open_ready_on_dev_mergeable_and_on_the_judged_head(
+        world, change: dict, code: str) -> None:
+    world["hub"].state.update(change)
+    _refused(world, code)
+
+
+def test_main_as_the_base_is_refused_whatever_decide_says(world) -> None:
+    world["hub"].state["base"] = "main"
+    body = _refused(world, "base_not_dev")
+    assert "never main" in body["error"]
+
+
+@pytest.mark.parametrize("ci", [
+    None,
+    {"statusCheckRollup": None},
+    {"statusCheckRollup": {"state": "PENDING"}},
+    {"statusCheckRollup": {"state": "EXPECTED"}},
+    {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [{"name": "tests", "conclusion": "FAILURE"}]}}},
+], ids=["no_commit", "no_ci", "pending", "expected", "red"])
+def test_ci_that_is_not_green_on_the_head_is_refused(world, ci) -> None:
+    world["hub"].ci = ci
+    _refused(world, "ci_not_green")
+
+
+def test_ci_that_cant_be_read_is_refused(world, monkeypatch) -> None:
+    def boom(slug, sha):
+        raise RuntimeError("graphql down")
+
+    monkeypatch.setattr(world["hub"], "rollup", boom)
+    _refused(world, "ci_not_green")
+
+
+def test_a_repo_whose_ci_is_no_merge_signal_is_refused(world) -> None:
+    world["signal"] = repo_readiness.MergeSignal(False, "ci_green: unknown: CI on dev is pending")
+    body = _refused(world, "no_merge_signal")
+    assert "ci_green" in body["error"]
+
+
+def test_the_ci_rollup_is_read_for_the_exact_head(world, monkeypatch) -> None:
+    asked: list[str] = []
+    real = world["hub"].rollup
+    monkeypatch.setattr(world["hub"], "rollup", lambda slug, sha: asked.append(sha) or real(slug, sha))
+    assert _merge(world)[0] == 200
+    assert asked == [HEAD]
+
+
+def test_every_refusal_code_is_a_listed_condition() -> None:
+    src = Path(server_merge.__file__).read_text(encoding="utf-8")
+    codes = set(re.findall(r'refuse\(\s*"([a-z_]+)"', src)) | set(re.findall(r'"([a-z_]+)" if m is False else', src))
+    codes |= {"mergeable_unknown"}
+    assert codes <= set(server_merge.CONDITIONS), codes - set(server_merge.CONDITIONS)
+
+
+# ── the sha race ─────────────────────────────────────────────────────────────
+
+def test_a_push_between_decide_and_the_github_read_is_refused(world) -> None:
+    world["hub"].state["head"] = MOVED  # decide judged HEAD; GitHub now says MOVED
+    _refused(world, "head_moved")
+
+
+def test_a_push_after_the_checks_fails_the_pinned_merge_closed(world) -> None:
+    world["hub"].merge_error = urllib.error.HTTPError("u", 409, "Head branch was modified", {}, None)  # type: ignore[arg-type]
+    status, body = _merge(world)
+    assert status == 409 and body["merged"] is False and "merge_refused" in body["codes"]
+    assert [m["sha"] for m in world["hub"].merges] == [HEAD]  # the call carried the checked sha
+    assert "head moved" in body["error"]
+
+
+def test_a_merge_call_that_errors_is_recorded_as_error_not_merged(world) -> None:
+    world["hub"].merge_error = TimeoutError("read timed out")
+    status, body = _merge(world)
+    assert status == 409 and body["outcome"] == "error" and "merge_error" in body["codes"]
+    assert server_merge.merged_shas(world["out"]) == {}
+
+
+# ── grants ───────────────────────────────────────────────────────────────────
+
+def test_a_live_grant_merges_while_the_rank_is_pr(world) -> None:
+    _rank(world["out"], CC, "pr")
+    _refused(world, "decide")
+    g = _grant(world)
+    status, body = _merge(world)
+    assert status == 200 and body["grant"] == g["id"], body
+    assert world["hub"].merges[0]["sha"] == HEAD
+
+
+def test_a_grant_merges_with_the_checked_in_ceiling_at_pr(world, monkeypatch) -> None:
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: autonomy.Config(
+        **{**world["cfg"].__dict__, "ceiling": "pr"}))
+    _rank(world["out"], CC, "pr")
+    _grant(world, agent="*")
+    assert _merge(world)[0] == 200
+
+
+@pytest.mark.parametrize("breaks, code", [
+    ("sensitive", "decide"), ("policy", "decide"), ("suspended", "decide"), ("unvalidated", "no_credited_agent"),
+    ("red_ci", "ci_not_green"), ("no_signal", "no_merge_signal"), ("draft", "decide"), ("main", "base_not_dev"),
+])
+def test_a_grant_never_beats_the_rules_decide_and_the_route_hold(world, breaks: str, code: str) -> None:
+    _rank(world["out"], CC, "pr")
+    _grant(world)
+    if breaks in ("sensitive", "policy"):
+        world["diff"] = _diff("app/auth.py" if breaks == "sensitive" else "auditor/merge_grants.py")
+        _validated(world["out"], world["diff"], CC)
+    elif breaks == "suspended":
+        suspension.suspend(reason="a reason of at least twenty characters", repo="demo", agent=CC,
+                           output_dir=world["out"])
+    elif breaks == "unvalidated":
+        world["diff"] = _diff("app/z.py")
+    elif breaks == "red_ci":
+        world["hub"].ci = {"statusCheckRollup": {"state": "FAILURE"}}
+    elif breaks == "no_signal":
+        world["signal"] = repo_readiness.MergeSignal(False, "no readiness report")
+    elif breaks == "draft":
+        world["draft"] = True
+        world["hub"].state["draft"] = True
+    elif breaks == "main":
+        world["hub"].state["base"] = "main"
+    _refused(world, code)
+
+
+def test_a_grant_never_beats_a_pinned_rank(world, monkeypatch) -> None:
+    _rank(world["out"], CC, "pr")
+    pin = {"agent": "*", "tier": "*", "repo": "demo", "rank": "pr", "reason": "release freeze on demo"}
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: autonomy.Config(
+        **{**world["cfg"].__dict__, "overrides": (pin,)}))
+    _grant(world)
+    body = _refused(world, "decide")
+    assert body["grant"] is None
+
+
+def test_a_grant_covers_only_its_agent_repos_and_tiers(world) -> None:
+    _rank(world["out"], CC, "pr")
+    _grant(world, agent=OTHER)
+    _refused(world, "decide")
+    _grant(world, repos=["another-repo"])
+    _refused(world, "decide")
+    _grant(world, tier_ceiling="LOW")  # an unreadable pack counts HIGH, above LOW
+    _refused(world, "decide")
+    _grant(world, tier_ceiling="HIGH")
+    assert _merge(world)[0] == 200
+
+
+def test_an_expired_or_revoked_grant_grants_nothing(world) -> None:
+    _rank(world["out"], CC, "pr")
+    past = datetime.now(UTC) - timedelta(days=8)
+    _grant(world, expires=past + timedelta(days=7), now=past)
+    _refused(world, "decide")
+    g = _grant(world)
+    merge_grants.revoke(g["id"], reason="the epic is done, no more merges", by="owner", output_dir=world["out"])
+    _refused(world, "decide")
+
+
+def test_a_grant_needs_a_reason_an_expiry_within_30_days_and_named_repos(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    ok = {"agent": CC, "repos": ["demo"], "reason": "merge on green for epic 546", "by": "owner",
+          "expires": now + timedelta(days=30), "output_dir": tmp_path, "now": now}
+    assert merge_grants.add(**ok)["id"].startswith("mg-")
+    for bad in ({"reason": "too short"}, {"expires": now + timedelta(days=31)}, {"expires": now - timedelta(1)},
+                {"expires": "not a date"}, {"repos": []}, {"repos": ["*"]}, {"agent": "not an/agent"},
+                {"tier_ceiling": "EXTREME"}, {"by": ""}):
+        with pytest.raises(merge_grants.GrantError):
+            merge_grants.add(**{**ok, **bad})
+
+
+def test_the_grant_record_is_append_only(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    g = merge_grants.add(agent="*", repos=["demo"], reason="merge on green for epic 546", by="owner",
+                         expires=now + timedelta(days=1), output_dir=tmp_path)
+    before = (tmp_path / merge_grants.LOG_NAME).read_text()
+    merge_grants.revoke(g["id"], reason="the epic is done, no more merges", by="owner", output_dir=tmp_path)
+    after = (tmp_path / merge_grants.LOG_NAME).read_text()
+    assert after.startswith(before) and len(after.splitlines()) == 2
+    assert merge_grants.live(tmp_path) == []
+
+
+def test_only_a_person_can_add_or_revoke_a_grant_never_an_agent_token(world) -> None:
+    c, out = world["client"], world["out"]
+    body = {"agent": CC, "repos": ["demo"], "reason": "merge on green for epic 546", "by": "owner",
+            "expires": (datetime.now(UTC) + timedelta(days=3)).isoformat()}
+    admin = agent_tokens.add("ops-bot", "admin", note="test")
+    for tok in (world["token"], admin):
+        r = c.post("/audit/autonomy/grants", json=body, headers={"X-API-Token": tok})
+        assert r.status_code == 403, r.text
+    assert c.post("/audit/autonomy/grants", json=body).status_code == 401
+    assert merge_grants.live(out) == []
+    r = c.post("/audit/autonomy/grants", json=body, headers={"X-API-Token": SHARED})
+    assert r.status_code == 200, r.text
+    gid = r.json()["id"]
+    assert [g["id"] for g in c.get("/audit/autonomy/grants.json").json()["grants"]] == [gid]
+    rv = {"reason": "the epic is done, no more merges", "by": "owner"}
+    for tok in (world["token"], admin):
+        assert c.post(f"/audit/autonomy/grants/{gid}/revoke", json=rv, headers={"X-API-Token": tok}).status_code == 403
+    assert c.post(f"/audit/autonomy/grants/{gid}/revoke", json=rv, headers={"X-API-Token": SHARED}).status_code == 200
+    assert merge_grants.live(out) == []
+
+
+def test_the_work_scope_gains_exactly_the_merge_route() -> None:
+    assert ("POST", "/audit/autonomy/merge") in agent_tokens.WORK_ROUTES
+    assert not [r for r in agent_tokens.WORK_ROUTES if "grant" in r[1]]
+    assert len(agent_tokens.WORK_ROUTES) == 5
+
+
+def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> None:
+    from auditor import trust_policy
+
+    g = _grant(world)
+    p = trust_policy.build(world["out"])
+    assert [x["id"] for x in p["overrides"]["merge_grants"]["live"]] == [g["id"]]
+    assert {c["code"] for c in p["unlocks"]["merge_route"]["conditions"]} == set(server_merge.CONDITIONS)
+    assert p["unlocks"]["merge_route"]["credential"] == {"setting": "AI_AUDIT_MERGE_TOKEN", "set": True,
+                                                          "source": "auditor/github_auth.py: merge_token"}
+    page = world["client"].get("/ui/trust/policy").text
+    assert 'id="grant-form"' in page and 'id="merge-form"' in page and "/audit/autonomy/merge" in page
+
+
+# ── the merge policy covers its own gate ─────────────────────────────────────
+
+@pytest.mark.parametrize("path", ["auditor/server_merge.py", "auditor/merge_grants.py"])
+def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
+    assert autonomy.policy_reason([path])
+    assert Path(path).is_file()
+
+
+# ── logging, and no secret anywhere ──────────────────────────────────────────
+
+def test_every_call_is_logged_with_agent_repo_pr_head_and_codes_and_no_secret(world) -> None:
+    _merge(world)  # merged
+    world["hub"].state["base"] = "main"
+    _merge(world)  # refused
+    _merge(world, token=SHARED)  # refused: no agent
+    log = Path(action_log.log_path()).read_text()
+    rows = [json.loads(x) for x in log.splitlines() if '"/audit/autonomy/merge"' in x]
+    assert len(rows) == 3
+    merged, refused, person = rows
+    assert merged["caller"] == f"agent:{CC}" and merged["detail"]["outcome"] == "merged"
+    assert merged["detail"]["repo"] == "demo" and merged["detail"]["pr"] == 7 and merged["detail"]["head"] == HEAD
+    assert merged["detail"]["merge_sha"] == MERGE_SHA
+    assert refused["detail"]["outcome"] == "refused" and "base_not_dev" in refused["detail"]["codes"]
+    assert person["caller"] == "token" and "no_agent_token" in person["detail"]["codes"]
+    ledger = server_merge.log_path(world["out"]).read_text()
+    assert len(ledger.splitlines()) == 3 and "never main" in ledger
+    for secret in (MERGE_SECRET, READ_SECRET, SHARED, world["token"]):
+        assert secret not in log and secret not in ledger
+
+
+def test_a_reason_that_quotes_a_token_is_scrubbed(world, monkeypatch) -> None:
+    def leaky(slug, n):
+        raise RuntimeError(f"Authorization: Bearer {MERGE_SECRET} rejected; read {READ_SECRET}")
+
+    monkeypatch.setattr(world["hub"], "pull_state", leaky)
+    body = _refused(world, "pr_unreadable")
+    text = json.dumps(body) + server_merge.log_path(world["out"]).read_text()
+    assert MERGE_SECRET not in text and READ_SECRET not in text and "[redacted]" in text
+
+
+def test_the_merge_identity_is_its_own_setting_and_never_the_read_token(monkeypatch) -> None:
+    from auditor import github_auth
+
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", READ_SECRET)
+    monkeypatch.setenv("GH_TOKEN", READ_SECRET)
+    assert github_auth.merge_token() == ""
+    with pytest.raises(ValueError):
+        server_merge.GitHubMergeHub("")
+
+
+# ── MCP ──────────────────────────────────────────────────────────────────────
+
+def test_the_mcp_tools_are_registered_and_in_the_tool_reference() -> None:
+    from auditor import mcp_server
+
+    assert mcp_server.TOOLS["merge_decide"] == "read" and mcp_server.TOOLS["merge_pr"] == "write"
+    ref = mcp_server.tool_reference()
+    assert "### `merge_decide(repo, pr)`" in ref and "### `merge_pr(repo, pr)`" in ref
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "mcp.md").read_text(encoding="utf-8")
+    assert "### `merge_pr(repo, pr)`" in doc and "### `merge_decide(repo, pr)`" in doc
+
+
+# ── on the forge: the check and the reconciliation ───────────────────────────
+
+class ReadHub:
+    def __init__(self, answers: dict[str, tuple[int, object]]) -> None:
+        self.answers = answers
+        self.paths: list[str] = []
+
+    def get(self, path: str) -> tuple[int, object]:
+        self.paths.append(path)
+        for prefix, ans in self.answers.items():
+            if path.startswith(prefix):
+                return ans
+        return 404, {}
+
+
+def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:
+    restricted = ReadHub({"/repos/o/a/branches/dev/protection": (403, {}), "/repos/o/a/branches/dev": (200, {"protected": True}),
+                          "/repos/o/a/rules/branches/dev": (200, [{"type": "update", "ruleset_id": 9},
+                                                                    {"type": "pull_request", "ruleset_id": 9}]),
+                          "/repos/o/a/rulesets/9": (200, {"bypass_actors": [{"actor_type": "Integration", "actor_id": 5,
+                                                                             "bypass_mode": "always"}]})})
+    r = merge_enforcement.check_repo("a", "o/a", restricted)
+    assert r["status"] == "restricted" and r["requires_pr"] is True and r["who"] == ["Integration:5 (always)"]
+    opened = ReadHub({"/repos/o/b/branches/dev/protection": (200, {"required_pull_request_reviews": {}}),
+                      "/repos/o/b/branches/dev": (200, {"protected": True}),
+                      "/repos/o/b/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("b", "o/b", opened)["status"] == "open"
+    unknown = ReadHub({"/repos/o/c/branches/dev/protection": (403, {}), "/repos/o/c/branches/dev": (200, {"protected": True}),
+                       "/repos/o/c/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("c", "o/c", unknown)["status"] == "unknown"
+    gone = ReadHub({})
+    assert merge_enforcement.check_repo("d", "o/d", gone)["status"] == "unknown"
+    rep = merge_enforcement.check(hub=restricted, output_dir=tmp_path, targets=[("a", "o/a")])
+    assert rep["counts"] == {"restricted": 1}
+    assert all(not p.startswith(("PUT", "POST")) for p in restricted.paths)  # reads only
+
+
+def test_the_reconciliation_flags_a_merge_into_dev_the_route_did_not_make(world) -> None:
+    assert _merge(world)[0] == 200  # the route merges PR 7 as MERGE_SHA
+    now = datetime.now(UTC)
+    prs = [{"number": 7, "html_url": "u7", "merged_at": now.isoformat(), "merge_commit_sha": MERGE_SHA,
+            "updated_at": now.isoformat()},
+           {"number": 8, "html_url": "u8", "merged_at": now.isoformat(), "merge_commit_sha": "d" * 40,
+            "updated_at": now.isoformat()},
+           {"number": 9, "html_url": "u9", "merged_at": None, "merge_commit_sha": "e" * 40,
+            "updated_at": now.isoformat()}]
+    hub = ReadHub({"/repos/owner/demo/pulls?": (200, prs)})
+    rep = merge_enforcement.reconcile(world["out"], hub=hub, targets=[("demo", "owner/demo")],
+                                      now=now + timedelta(minutes=1))
+    assert rep["merged"] == 2 and rep["by_route"] == 1 and rep["share_by_route"] == 0.5
+    [u] = rep["repos"]["demo"]["unaccounted"]
+    assert u["pr"] == 8 and u["merge_sha"] == "d" * 40 and u["after_route_live"] is True
+    checks = watchdog.check_merges(report=merge_enforcement.load_reconciliation(world["out"]))
+    assert [c.name for c in checks] == ["merges:unaccounted"] and "demo#8" in checks[0].detail
+
+
+def test_before_the_route_has_merged_anything_the_watchdog_stays_quiet(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    prs = [{"number": 3, "html_url": "u3", "merged_at": now.isoformat(), "merge_commit_sha": "f" * 40,
+            "updated_at": now.isoformat()}]
+    rep = merge_enforcement.reconcile(tmp_path, hub=ReadHub({"/repos/o/x/pulls?": (200, prs)}),
+                                      targets=[("x", "o/x")], now=now)
+    assert rep["unaccounted"] == 1 and rep["unaccounted_after_route_live"] == 0
+    assert [c.status for c in watchdog.check_merges(report=rep)] == ["ok"]
