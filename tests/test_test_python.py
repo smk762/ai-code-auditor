@@ -89,7 +89,8 @@ def _ci(root: Path, *versions: str) -> Path:
     (">=3.13", ['"3.12"'], "3.11", "3.13"),             # a CI pin requires-python rules out is never used
     (">=3.11", [], "3.11", "3.11"),                     # no pin: the old rule
 ])
-def test_the_interpreter_ci_pins_wins_when_it_is_allowed(tmp_path: Path, spec, pins, here, want) -> None:
+def test_the_interpreter_ci_pins_wins_when_it_is_allowed(tmp_path: Path, set_limits, spec, pins, here, want) -> None:
+    set_limits({"validate.use_ci_python": True})
     root = _ci(_proj(tmp_path / "p", spec), *pins)
     assert validator.test_python(root, here) == (want, "")
 
@@ -97,3 +98,46 @@ def test_the_interpreter_ci_pins_wins_when_it_is_allowed(tmp_path: Path, spec, p
 def test_a_project_below_its_repo_reads_the_repos_workflows(tmp_path: Path) -> None:
     repo = _ci(tmp_path / "repo", '"3.12"')
     assert validator.ci_python(_proj(repo / "svc", ">=3.11")) == "3.12"
+
+
+@pytest.mark.parametrize(("spec", "pins"), [(">=3.11", ['"3.12"']), (None, ['"3.12"'])])
+def test_off_by_default_the_image_interpreter_rule_stands(tmp_path: Path, spec, pins) -> None:
+    # agent-composer, ai-code-auditor, argus-cull and argus-realms pin 3.12 in CI; on 3.12 ai-code-auditor's suite
+    # passed the 600 s per-run limit and every validation timed out (#545), so the setting ships off.
+    root = _ci(_proj(tmp_path / "p", spec), *pins)
+    assert validator.ci_python(root) == "3.12"
+    assert validator.test_python(root, "3.11") == ("3.11", "")
+
+
+def test_the_checked_in_limits_keep_ci_python_off() -> None:
+    import yaml
+
+    real = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "limits.yaml").read_text())
+    assert real["validate"]["use_ci_python"] is False
+
+
+def test_a_ci_python_env_is_never_served_once_the_setting_is_off(tmp_path: Path, set_limits, monkeypatch) -> None:
+    """The venv cache keys on the interpreter: a 3.12 env built while the setting was on is a different entry
+    from the image interpreter's env the old rule asks for, so turning it off never reuses the 3.12 env."""
+    import sys
+
+    here = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    other = "3.12" if here != "3.12" else "3.13"
+    root = _ci(_proj(tmp_path / "p", ">=3.11"), f'"{other}"')
+
+    def fake_build(cmd, **kw):
+        if "venv" in cmd:
+            venv = Path(cmd[-1])
+            (venv / "bin").mkdir(parents=True, exist_ok=True)
+            (venv / "pyvenv.cfg").write_text("home = /x\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator, "proc_run", fake_build)
+    monkeypatch.setattr(validator.subprocess, "run", fake_build)
+    set_limits({"validate.use_ci_python": True})
+    assert validator.test_python(root) == (other, "")
+    on, _ = validator.ensure_test_venv(root, tmp_path / "cache")
+    set_limits({"validate.use_ci_python": False})
+    assert validator.test_python(root) == (here, "")
+    off, _ = validator.ensure_test_venv(root, tmp_path / "cache")
+    assert on is not None and off is not None and on.parent.parent != off.parent.parent
