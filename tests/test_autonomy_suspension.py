@@ -30,10 +30,10 @@ def _green() -> dict:
 
 
 def test_a_suspended_scope_opens_no_pr_and_others_are_untouched(tmp_path: Path) -> None:
-    cfg = autonomy.Config(default="draft_pr", floor="draft_pr", ceiling="ready_pr")
+    cfg = autonomy.Config()
     suspension.suspend(reason=REASON, repo="argus-halo", agent="cursor", output_dir=tmp_path)
     d = autonomy.decide("argus-halo", "bug", agent="cursor", output_dir=tmp_path, cfg=cfg)
-    assert d.level == "report" and not d.may_open_pr and "suspended" in d.reason
+    assert (d.rank, d.level) == ("report", "report") and not d.may_open_pr and "suspended" in d.reason
     assert autonomy.decide("argus-halo", "bug", agent="claude-code", output_dir=tmp_path, cfg=cfg).may_open_pr
     assert autonomy.decide("argus-cull", "bug", agent="cursor", output_dir=tmp_path, cfg=cfg).may_open_pr
     suspension.suspend(reason=REASON, output_dir=tmp_path)  # everything

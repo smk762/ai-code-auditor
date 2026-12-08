@@ -288,7 +288,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit merge-poll` | Poll GitHub API for dev tip changes across mirrors; enqueue merge-refresh for moved SHAs |
 | `ai-audit pr-intel` | Blocked-PR intel across mirrors: blockers, resolution path, spoken brief (read-only) |
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
-| `ai-audit autonomy` | Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step |
+| `ai-audit autonomy` | Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them |
+| `ai-audit harm-label` | Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person) |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit awaiting-evidence` | Re-validate open PRs labelled awaiting-evidence (drafts only for want of validate_patch evidence); marks a proven one ready, hands a failing one to a person |
 | `ai-audit validate-circuit` | The timeout circuit: repos validate_patch refuses on a base commit whose tests kept timing out; --clear closes a repo's (a person's call) |

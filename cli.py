@@ -373,17 +373,29 @@ def _build_parser() -> argparse.ArgumentParser:
 
     aut = sub.add_parser(
         "autonomy",
-        help="Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step",
+        help="Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them",
     )
     aut.add_argument("action", nargs="?", choices=["suspend", "resume", "suspensions"],
                      help="Kill switch (#273): suspend a scope, resume one on green gates, or list active ones")
     aut.add_argument("--scope", default="*/*/*", help="suspend: repo/class/agent, * for any (default: everything)")
     aut.add_argument("--id", default="", help="resume: the suspension id (sus-…)")
     aut.add_argument("--reason", default="", help="suspend/resume: why (20+ characters)")
-    aut.add_argument("--repo", default="", help="Only this repo")
+    aut.add_argument("--repo", default="", help="Only units with a PR in this repo")
     aut.add_argument("--refresh", action="store_true",
-                     help="Move each scope one step on the current trust metrics (the nightly run does this)")
+                     help="Recompute every rank from the current trust metrics (the nightly run does this)")
     aut.add_argument("--json", action="store_true", help="Print the state as JSON")
+
+    hl = sub.add_parser(
+        "harm-label",
+        help="Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person)",
+    )
+    hl.add_argument("action", choices=["list", "add"], help="list: candidates waiting for a label; add: label one")
+    hl.add_argument("id", nargs="?", default="", help="add: the candidate id (<PR url>@<sha>, from list)")
+    hl.add_argument("label", nargs="?", default="", help="add: harmful, incomplete or false_match")
+    hl.add_argument("--note", default="", help="add: why (optional)")
+    hl.add_argument("--all", action="store_true", help="list: labelled candidates too")
+    hl.add_argument("--diff", action="store_true", help="list: each commit's diff from the repo's mirror")
+    hl.add_argument("--json", action="store_true", help="list: print JSON")
 
     rv = sub.add_parser(
         "revalidate",
@@ -1408,7 +1420,8 @@ def _run_trust(*, as_json: bool, cached: bool, history: bool, github: bool) -> N
     print(f"persistence     {_pct(sp['rate'])}  {sp['refound']} of {sp['findings']} findings re-reported by the next scan")
     if prs:
         print(f"agent PR revert {_pct(prs.get('rate'))}  {prs['reverted']} reverted, {prs['fixed_forward']} fixed forward, "
-              f"of {prs['observed']} observed ({prs['mature']} past the {prs['window_days']}-day window)")
+              f"of {prs['observed']} observed, at any time since merge ({prs['mature']} mature: "
+              f"merged {prs.get('mature_days', prs.get('window_days'))}+ days ago)")
     else:
         print("agent PR revert   n/a  no PR list cached; run with --github")
     print(f"open finding packs {report['headline'].get('open_finding_packs')}")
@@ -1512,6 +1525,44 @@ def _run_revalidate(args: argparse.Namespace) -> None:
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
+
+
+def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
+    """``ai-audit harm-label``: the CLI side of the harm review (#546; the page is /ui/harm-labels). Only a person
+    labels: an agent session (AI_AUDIT_AGENT_TOKEN set) is refused, and with auth on ``add`` needs an admin JWT."""
+    import getpass
+
+    from auditor import harm_labels, untrusted
+
+    if args.action == "add":
+        if os.getenv("AI_AUDIT_AGENT_TOKEN", "").strip():
+            raise SystemExit("ai-audit harm-label add: an agent session can't label harm (AI_AUDIT_AGENT_TOKEN is "
+                             "set); only a person does")
+        if not args.id or not args.label:
+            raise SystemExit("ai-audit harm-label add <id> <label>: both are needed (ids: ai-audit harm-label list)")
+        try:
+            got = harm_labels.add(args.id, args.label, by=f"cli:{getpass.getuser()}", note=args.note,
+                                  output_dir=output_dir)
+        except harm_labels.LabelError as exc:
+            raise SystemExit(f"ai-audit harm-label add: {exc}") from exc
+        print(f"{got['id']}: {got['label']} (by {got['by']}); the next ranks refresh reads it")
+        return
+    items = harm_labels.candidates(output_dir)
+    if not args.all:
+        items = [c for c in items if not c["label"]]
+    if args.diff:
+        for c in items[:harm_labels.DIFF_ITEMS]:
+            c["diff"] = harm_labels.diff(str(c.get("repo") or ""), str(c.get("sha") or ""))
+    if args.json:
+        print(json.dumps(items, indent=2))
+        return
+    print(f"{sum(1 for c in items if not c['label'])} waiting for a label. {untrusted.NOTE}")
+    for c in items:
+        print(f"\n{c['id']}\n  {c.get('agent')} {c.get('tier')} {c.get('attribution')}"
+              f"{'' if c['counts'] else ' (not verified: moves no rank)'}; label: {c['label'] or 'none'}")
+        print(untrusted.block(str(c.get("subject") or "")))
+        if c.get("diff"):
+            print(untrusted.block(c["diff"]))
 
 
 def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
@@ -2070,13 +2121,14 @@ def _run_repair(
 
         cls = ((pk.get("governance") or {}).get("finding_class") or {})
         path = str((pk.get("location") or {}).get("file_path") or "")
+        title = str((pk.get("narrative") or {}).get("title") or "")
         gate = decide(repo_name,
                       str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
-                      paths=[path] if path else [],
-                      title=str((pk.get("narrative") or {}).get("title") or ""), output_dir=cfg.output_dir)
+                      severity=str((pk.get("priority") or {}).get("severity") or ""),
+                      paths=[path] if path else [], title=title, pack_titles=[title], output_dir=cfg.output_dir)
         if not gate.may_open_pr:
             if not override_autonomy.strip():
-                raise SystemExit(f"{gate.scope} is at `report` ({gate.reason}): not pushing. "
+                raise SystemExit(f"{gate.unit} is at `report` ({gate.reason}): not pushing. "
                                  "Pass --override-autonomy REASON to push anyway.")
             print(f"autonomy override for {pack_id or repo_name} ({gate.scope}, {gate.reason}): "
                   f"{override_autonomy.strip()}", file=sys.stderr)
@@ -2420,7 +2472,8 @@ def main() -> None:
     # the same admin gate as the runs (listing suspensions only reads)
     if args.command in {"repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
             args.command == "autonomy" and (getattr(args, "refresh", False)
-                                            or getattr(args, "action", None) in {"suspend", "resume"})):
+                                            or getattr(args, "action", None) in {"suspend", "resume"})) or (
+            args.command == "harm-label" and getattr(args, "action", None) == "add"):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
         _budget(args)
@@ -2810,23 +2863,39 @@ def main() -> None:
             print(trailers.summary_markdown(_output_dir_default(), ids))
     elif args.command == "trust":
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
+    elif args.command == "harm-label":
+        _run_harm_label(args, cfg.output_dir)
     elif args.command == "autonomy" and args.action:
         _run_autonomy_switch(args, cfg.output_dir)
     elif args.command == "autonomy":
         from auditor import autonomy
 
         state = autonomy.refresh(cfg.output_dir) if args.refresh else autonomy.load_state(cfg.output_dir)
-        scopes = {k: v for k, v in (state.get("scopes") or {}).items()
-                  if not args.repo or k.partition("/")[0] == args.repo}
+        # A unit is (agent, tier); --repo keeps the units with a PR in that repo (repos gate nothing, #546).
+        units = {k: v for k, v in (state.get("units") or {}).items()
+                 if not args.repo or args.repo in (v.get("by_repo") or {})}
         if args.json:
-            print(json.dumps({**state, "scopes": scopes}, indent=2))
+            print(json.dumps({**state, "units": units}, indent=2))
         else:
             ac = autonomy.load_config()
-            print(f"default {ac.default}, ceiling {ac.ceiling}, window {ac.window_prs} mature agent PRs")
-            for k, v in sorted(scopes.items()):
-                print(f"  {k:48} {v['level']:10} {v['reason']}")
-            if not scopes:
-                print("  no measured scope yet: every scope is at the default")
+            print(f"default {ac.default}, ceiling {ac.ceiling}; merge needs a harm run of "
+                  + ", ".join(f"{t} {n}" for t, n in ac.earn.items())
+                  + f" mature verified PRs (mature after {ac.mature_days} days) and an effectiveness verdict below "
+                  f"(95% upper bound of the {ac.effectiveness_signal} rate over the last {ac.effectiveness_window} "
+                  f"packs under the tolerance, {ac.effectiveness_min_sample}+ packs)")
+            for k, v in sorted(units.items()):
+                extra = (f" (eligible for {v['eligible_for']})" if v.get("eligible_for") else "") + \
+                        (" provisional" if v.get("provisional") else "")
+                e = v.get("effectiveness") or {}
+                eff = (f"effectiveness {e.get('verdict')} {e.get('came_back')}/{e.get('packs')}"
+                       f" [{e.get('lower', 0):.1%}-{e.get('upper', 1):.1%} vs {e.get('tolerance', 0):.0%}]") if e else ""
+                print(f"  {k:44} {v['rank']:6} harm run {v.get('run')}/{v['n']} harms {v.get('harms', 0)} "
+                      f"waiting {len(v.get('candidates') or [])}  {eff}{extra}")
+                print(f"      {v['reason']}")
+                if (v.get("prior") or {}).get("text"):
+                    print(f"      {v['prior']['text']}")
+            if not units:
+                print("  no measured unit yet: every agent is at the default")
     elif args.command == "revalidate":
         _run_revalidate(args)
     elif args.command == "awaiting-evidence":

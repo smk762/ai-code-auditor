@@ -74,14 +74,14 @@ function card(r) {
     : te.error ? `<a class="blocked" href="/audit/test-env.json" title="${esc(te.error)}">check failed</a>`
     : te.failing.length ? `<a class="blocked" href="/audit/test-env.json" title="${esc(te.failing.map((p) => `${p.project}: ${p.status}${p.missing.length ? ` (${p.missing.join(", ")})` : ""}`).join("\n"))}">${int(te.failing.length)} of ${int(te.projects)} projects can't run tests</a>`
     : `${int(te.ready)} of ${int(te.projects)} ready`;
-  // Trust-gated autonomy (#61): how far each agent may take a fix here, per finding class.
+  // Trust ranks (#546): each (agent, risk tier) unit with a PR here. The rank is the unit's, not the repo's.
   const au = r.autonomy;
   const autonomy = !au ? `<span class="muted">—</span>`
-    : au.pinned ? `<span class="status warn" title="${esc(au.pinned.reason)}">${esc(au.pinned.level.replace("_", " "))} (pinned)</span>`
-    : !au.scopes.length ? `<span title="No class here has a mature agent PR yet">${esc(au.default.replace("_", " "))} <span class="muted">(default)</span></span>`
-    : Object.entries(au.scopes.reduce((acc, s) => ((acc[s.level] = (acc[s.level] || 0) + 1), acc), {}))
-        .map(([lvl, n]) => `${esc(lvl.replace("_", " "))} <span class="muted">×${int(n)}</span>`).join(" · ") +
-      ` <span class="muted" title="${esc(au.scopes.map((s) => `${s.class} · ${s.agent}: ${s.level} — ${s.reason}`).join("\n"))}">ⓘ</span>`;
+    : au.pinned ? `<span class="status warn" title="${esc(au.pinned.reason)}">${esc(au.pinned.rank)} (pinned)</span>`
+    : !au.units.length ? `<span title="No agent PR here yet">${esc(au.default)} <span class="muted">(default)</span></span>`
+    : Object.entries(au.units.reduce((acc, u) => ((acc[u.rank] = (acc[u.rank] || 0) + 1), acc), {}))
+        .map(([rk, n]) => `${esc(rk)} <span class="muted">×${int(n)}</span>`).join(" · ") +
+      ` <span class="muted" title="${esc(au.units.map((u) => `${u.agent} · ${u.tier}: ${u.rank}, harm run ${u.run} of ${u.n}${u.harms ? `, ${u.harms} harm(s)` : ""}${u.waiting ? `, ${u.waiting} fix-forward(s) waiting for a label` : ""}, effectiveness ${u.verdict || "—"}${u.eligible_for ? ` (eligible for ${u.eligible_for})` : ""}, ${u.prs_here} PR(s) here — ${u.reason}${u.prior ? `\n  ${u.prior}` : ""}`).join("\n"))}">ⓘ</span>`;
   // Agent readiness (#164, auditor/repo_readiness.py): report-only; the title lists what stands before the next level.
   const rd = r.readiness;
   const chk = (c) => `${c.label}: ${c.status}${c.detail ? ` (${c.detail})` : ""}`;

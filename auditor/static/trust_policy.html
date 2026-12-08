@@ -13,7 +13,7 @@
   <header class="page">
     <h1>Trust policy</h1>
     <div class="sub" id="sub">Loading…</div>
-    <p class="hint">What an agent may do and why, built when the page loads from the config and code that enforce it, so it can't drift from them. Every row names its source: where to change it. Measured trust per scope is on <a href="/ui/trust">Agent trust</a>.</p>
+    <p class="hint">What an agent may do and why, built when the page loads from the config and code that enforce it, so it can't drift from them. Every row names its source: where to change it. Measured trust is on <a href="/ui/trust">Agent trust</a>; fix-forwards waiting for a person's harm label are on <a href="/ui/harm-labels">Harm review</a>.</p>
   </header>
 
   <section class="grid" id="defines">
@@ -22,11 +22,15 @@
       <p class="hint" id="unit"></p>
       <h3>Who the agent is</h3>
       <div class="table-wrap"><table id="identity"><thead><tr><th>Where</th><th>How the agent is identified</th><th>Source</th></tr></thead><tbody></tbody></table></div>
-      <h3>Thresholds</h3>
-      <p class="hint">Measured over a scope's window of mature agent PRs. Any one above its limit demotes the scope.</p>
-      <div class="table-wrap"><table id="thresholds"><thead><tr><th>Threshold</th><th class="num">Limit</th><th>Measures</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Risk tiers and N</h3>
+      <p class="hint">A PR counts toward the harm run in the highest tier among the packs it resolved; each pack counts toward effectiveness in its own tier. N is the harm run that merge needs in the tier; T is the effectiveness tolerance.</p>
+      <div class="table-wrap"><table id="tiers-n"><thead><tr><th>Tier</th><th>Pack severities</th><th class="num">N</th><th class="num">T</th><th>What it shows</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Harm: a run, broken by one event</h3>
+      <div class="table-wrap"><table id="harm"><thead><tr><th>Rule</th><th>In force</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Effectiveness: a rate, with hysteresis</h3>
+      <div class="table-wrap"><table id="effectiveness"><thead><tr><th>Rule</th><th>In force</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <h3>Evidence</h3>
-      <p class="hint">What validate_patch must show before a pack counts as resolved. A waiver resolves a pack but never earns a promotion.</p>
+      <p class="hint">What validate_patch must show before a pack counts as resolved. A waiver resolves a pack but never earns toward a rank.</p>
       <div class="table-wrap"><table id="evidence"><thead><tr><th>Kind</th><th>Needs</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <h3>Autonomy settings</h3>
       <div class="table-wrap"><table id="settings"><thead><tr><th>Setting</th><th>Value</th><th>Decides</th><th>Source</th></tr></thead><tbody></tbody></table></div>
@@ -37,18 +41,29 @@
     <div class="card span-12">
       <h2>How it is earned</h2>
       <p class="hint" id="start"></p>
-      <h3>Promotion needs all of</h3>
-      <div class="table-wrap"><table id="promote"><thead><tr><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Earning merge</h3>
+      <div class="table-wrap"><table id="earn"><thead><tr><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <h3>Demotion</h3>
       <div class="table-wrap"><table id="demote"><thead><tr><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Model upgrades</h3>
+      <p class="hint" id="predecessor-rule"></p>
+      <div class="table-wrap"><table id="predecessors"><thead><tr><th>New agent</th><th>Replaces</th><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="state">
+    <div class="card span-12">
+      <h2>Where each unit stands</h2>
+      <p class="hint" id="state-sub"></p>
+      <div class="table-wrap"><table id="units"><thead><tr><th>Unit</th><th>Rank</th><th class="num">Harm run</th><th class="num">Harms</th><th class="num">Waiting labels</th><th>Effectiveness</th><th class="num">Came back / packs</th><th>95% bounds vs T</th><th>Before records (prior)</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
 
   <section class="grid" id="unlocks">
     <div class="card span-12">
       <h2>What it unlocks</h2>
-      <h3>Levels</h3>
-      <div class="table-wrap"><table id="levels"><thead><tr><th>Level</th><th>Permits</th><th>Reached</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Ranks</h3>
+      <div class="table-wrap"><table id="ranks"><thead><tr><th>Rank</th><th>Old level</th><th>Permits</th><th>Reached</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <h3>Agent token scopes</h3>
       <div class="table-wrap"><table id="scopes"><thead><tr><th>Scope</th><th>Permits</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <p class="hint">The routes a <span class="mono">work</span> token may write:</p>
@@ -67,9 +82,9 @@
       <h3>Suspensions</h3>
       <p class="hint" id="suspension-rule"></p>
       <div class="table-wrap"><table id="suspensions"><thead><tr><th>Id</th><th>Scope</th><th>Reason</th><th>By</th><th>Since</th></tr></thead><tbody></tbody></table></div>
-      <h3>Pinned scopes</h3>
+      <h3>Pinned ranks</h3>
       <p class="hint" id="pins-rule"></p>
-      <div class="table-wrap"><table id="pins"><thead><tr><th>Repo</th><th>Class</th><th>Agent</th><th>Level</th><th>Reason</th></tr></thead><tbody></tbody></table></div>
+      <div class="table-wrap"><table id="pins"><thead><tr><th>Agent</th><th>Tier</th><th>Repo</th><th>Rank</th><th>Reason</th></tr></thead><tbody></tbody></table></div>
       <h3>Caps on a change</h3>
       <div class="table-wrap"><table id="caps"><thead><tr><th>When</th><th>Never above</th><th>Source</th></tr></thead><tbody></tbody></table></div>
     </div>
@@ -104,17 +119,33 @@ function render(p) {
   const d = p.defines;
   document.getElementById("unit").innerHTML = `${esc(d.unit.text)} ${src(d.unit.source)}`;
   fill("identity", d.identity, (r) => [esc(r.where), esc(r.how), src(r.source)]);
-  fill("thresholds", d.thresholds, (r) => [code(r.key), `${esc(r.breached_when)} ${pct(r.limit)}`, esc(r.meaning), src(r.source)]);
+  fill("tiers-n", d.tiers, (r) => [code(r.tier), list(r.severities), int(r.n), r.tolerance == null ? "—" : pct(r.tolerance), esc(r.meaning), src(r.source)]);
+  const inForce = (r) => [esc(r.rule), r.applies ? "yes" : `<span class="muted">no</span>`, src(r.source)];
+  fill("harm", d.harm, inForce);
+  fill("effectiveness", d.effectiveness, inForce);
   fill("evidence", d.evidence_kinds, (r) => [code(r.kind), esc(r.needs), src(r.source)]);
   fill("settings", d.settings, (r) => [code(r.key), value(r.value), esc(r.meaning), src(r.source)]);
 
   const e = p.earned;
-  document.getElementById("start").innerHTML = `Every scope starts at ${code(e.start.level)} ${src(e.start.source)}. ${esc(e.schedule)}${e.window_mismatch ? ` <b>${esc(e.window_mismatch)}</b>` : ""}`;
-  fill("promote", e.promote, (r) => [esc(r.rule), src(r.source)]);
+  document.getElementById("start").innerHTML = `Every agent starts at ${code(e.start.rank)} in every tier ${src(e.start.source)}. ${esc(e.schedule)} ${esc(e.cost)}`;
+  fill("earn", e.earn, (r) => [esc(r.rule), src(r.source)]);
   fill("demote", e.demote, (r) => [esc(r.rule), src(r.source)]);
+  document.getElementById("predecessor-rule").innerHTML = `${esc(e.predecessor_rule.rule)} ${src(e.predecessor_rule.source)}`;
+  fill("predecessors", e.predecessors, (r) => [code(r.new), code(r.replaces), esc(r.rule), src(r.source)], "no predecessor is listed");
+
+  const st = p.state;
+  document.getElementById("state-sub").innerHTML = `Last refresh ${st.refreshed_at ? UI.ago(st.refreshed_at) : "never"}. ${int(st.pending_harm_candidates)} fix-forward candidate(s) wait for a person's label (${int(st.pending_harm_candidates_verified)} on verified PRs, which hold a promotion back): <a href="${esc(st.label_page)}">label them</a>. ${src(st.source)}`;
+  fill("units", st.units, (r) => [
+    `${code(r.unit)}${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ""}`,
+    `${code(r.rank)}${r.eligible_for ? ` <span class="muted">eligible ${esc(r.eligible_for)}</span>` : ""}${r.provisional ? ` <span class="tag">provisional</span>` : ""}`,
+    r.run == null ? "—" : `${int(r.run)} / ${int(r.n)}`, r.harms == null ? "—" : int(r.harms), int(r.candidates),
+    r.verdict ? code(r.verdict) : "—",
+    r.packs == null ? "—" : `${int(r.came_back)} / ${int(r.packs)}`,
+    r.lower == null ? "—" : `${pct(r.lower)}–${pct(r.upper)} vs ${pct(r.tolerance)}`,
+    r.prior ? esc(r.prior) : `<span class="muted">none</span>`], "no unit yet: the nightly refresh writes them");
 
   const u = p.unlocks;
-  fill("levels", u.levels, (r) => [`${code(r.level)}${r.marks.map((m) => ` <span class="tag">${esc(m)}</span>`).join("")}`, esc(r.permits), esc(r.reached), src(r.source)]);
+  fill("ranks", u.ranks, (r) => [`${code(r.rank)}${r.marks.map((m) => ` <span class="tag">${esc(m)}</span>`).join("")}`, code(r.level), esc(r.permits), esc(r.reached), src(r.source)]);
   fill("scopes", u.tokens.scopes, (r) => [code(r.scope), esc(r.permits), src(r.source)]);
   fill("work-routes", u.tokens.work_routes, (r) => [code(r.method), code(r.route), src(r.source)]);
   document.getElementById("unlisted-model").textContent = `The highest scope a model's agent token may hold. ${u.tokens.unlisted_model}`;
@@ -128,10 +159,10 @@ function render(p) {
   document.getElementById("suspension-rule").innerHTML = `${esc(o.suspensions.rule)} ${src(o.suspensions.source)}`;
   fill("suspensions", o.suspensions.active, (s) => [code(s.id), code(`${s.repo}/${s.finding_class}/${s.agent}`), esc(s.reason), esc(s.by), UI.ago(s.at)], "none active");
   document.getElementById("pins-rule").innerHTML = `${esc(o.config_overrides.rule)} ${src(o.config_overrides.source)}`;
-  fill("pins", o.config_overrides.entries, (r) => [code(r.repo), code(r.class), code(r.agent || "*"), code(r.level), esc(r.reason)], "no scope is pinned");
-  const irr = o.irreversible, pol = o.policy_paths;
+  fill("pins", o.config_overrides.entries, (r) => [code(r.agent), code(r.tier), code(r.repo), code(r.rank), esc(r.reason)], "no rank is pinned");
+  const sen = o.sensitive, pol = o.policy_paths;
   fill("caps", [
-    { when: `Irreversible: class ${list(irr.classes)}; path ${list(irr.paths)}; title ${list(irr.title_patterns)}. ${esc(irr.rule)}`, cap: irr.cap, source: irr.source },
+    { when: `Sensitive: class ${list(sen.classes)}; security class ${list(sen.security_classes)}; path ${list(sen.paths)}; PR title ${list(sen.title_patterns)}; a resolved pack's title matching ${code(sen.security_title_pattern)}. ${esc(sen.rule)}`, cap: sen.cap, source: sen.source },
     { when: `The merge policy itself: ${list(pol.paths)}. ${esc(pol.rule)}`, cap: pol.cap, source: pol.source },
     ...o.merge_caps.map((c) => ({ ...c, when: esc(c.when) })),
   ], (r) => [r.when, code(r.cap), src(r.source)]);

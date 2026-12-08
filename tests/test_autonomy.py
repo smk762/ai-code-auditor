@@ -1,4 +1,6 @@
-"""Trust-gated autonomy (#61): promotion, demotion, per-agent scopes, the irreversible-action denylist."""
+"""Trust ranks (#546 task 4): the unit (agent × risk tier), the harm run on verified PRs (a revert at any date, a
+fix-forward a person labelled harmful), the effectiveness rate with its hysteresis, the ceiling, predecessors,
+overrides, every tier present, the prior, the sensitive list and the compat level."""
 from __future__ import annotations
 
 import json
@@ -9,19 +11,23 @@ import pytest
 import yaml
 
 from auditor import autonomy as au
+from auditor import risk
 from auditor import trust_metrics as tm
 
 NOW = datetime(2026, 12, 20, tzinfo=UTC)
 CC = "claude-code:claude-opus-5.5"
+NEXT = "claude-code:claude-opus-6"
 CUR = "cursor"
-CLEAN = {"prs": 20, "packs": 30, "reverted": 0, "revert_rate": 0.0, "observed": 30, "regressed": 0,
-         "recurrence_rate": 0.0, "no_tests": 0, "false_resolve_rate": 0.0, "unproven": 0}
 
 
 def cfg(**kw) -> au.Config:
-    base = {"irreversible": {"classes": ["secret_exposure", "fail_open"],
-                             "paths": ["*migrations/*", "*auth*", "*.sql"],
-                             "title_patterns": [r"\b(delete|drop|truncate)\b"]}}
+    """Harm N of 3/5/8; effectiveness out of the way (one pack is a sample, any rate is under 99%) unless a test
+    sets its own."""
+    base = {"ceiling": "merge", "earn": {"LOW": 3, "MEDIUM": 5, "HIGH": 8},
+            "effectiveness": {"window": 300, "min_sample": 1, "tolerance": 0.99},
+            "sensitive": {"classes": ["secret_exposure", "fail_open"],
+                          "paths": ["*migrations/*", "*auth*", "*.sql", "*payment*", "*billing*"],
+                          "title_patterns": [r"\b(delete|drop|truncate)\b"]}}
     return _load(base | kw)
 
 
@@ -34,79 +40,308 @@ def _load(raw: dict) -> au.Config:
         return au.load_config(path)
 
 
-# ── the nightly step ─────────────────────────────────────────────────────────
+def _pr(i: int, *, days_ago: float = 30, verified: bool = True, reverts: tuple[str, ...] = (),
+        came_back: tuple[dict, ...] = (), unproven: tuple[str, ...] = (), observed: bool = True,
+        fixes: tuple[str, ...] = (), tiers: tuple[str, ...] = ("LOW",)) -> dict:
+    packs = [f"p{i}" if j == 0 else f"p{i}.{j}" for j in range(len(tiers))]
+    return {"url": f"https://github.com/o/a/pull/{i}", "repo": "a", "number": i,
+            "merged_at": (NOW - timedelta(days=days_ago)).isoformat(),
+            "attribution": "verified" if verified else "unverified", "observed": observed, "packs": packs,
+            "classes": ["ssrf"], "reverts": list(reverts), "fixes": list(fixes), "came_back": list(came_back),
+            "unproven": list(unproven), "pack_tiers": dict(zip(packs, tiers, strict=True)),
+            "fix_commits": [{"sha": f, "at": NOW.isoformat(), "subject": "fix: follow-up"} for f in fixes]}
 
-def test_promotion_needs_a_full_clean_window_evidence_and_a_month() -> None:
+
+def _cand(i: int, sha: str) -> str:
+    return f"https://github.com/o/a/pull/{i}@{sha}"
+
+
+def _units(prs: list[dict], agent: str = CC, tier: str = "LOW") -> dict:
+    return {f"{agent}/{tier}": {"agent": agent, "tier": tier, "prs": prs, "by_repo": {"a": len(prs)},
+                                "by_class": {"ssrf": len(prs)}}}
+
+
+def _state(tmp_path: Path, units: dict) -> None:
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": units}))
+
+
+# ── the run ──────────────────────────────────────────────────────────────────
+
+def test_a_run_of_n_clean_mature_verified_prs_earns_merge() -> None:
     c = cfg()
-    month_ago = NOW - timedelta(days=31)
-    assert au.step("draft_pr", month_ago, CLEAN, c, NOW, agent=CC)[0] == "ready_pr"
-    level, why = au.step("draft_pr", month_ago, {**CLEAN, "prs": 19}, c, NOW, agent=CC)
-    assert level == "draft_pr" and "19 of 20 mature agent PRs" in why
-    level, why = au.step("draft_pr", month_ago, {**CLEAN, "unproven": 2}, c, NOW, agent=CC)
-    assert level == "draft_pr" and "without evidence" in why
-    level, why = au.step("draft_pr", NOW - timedelta(days=10), CLEAN, c, NOW, agent=CC)
-    assert level == "draft_pr" and "10 of 30 days" in why
+    got = au.compute(_units([_pr(i, days_ago=40 - i) for i in range(3)]), c, NOW)[f"{CC}/LOW"]
+    assert (got["rank"], got["run"], got["n"], got["eligible_for"]) == ("merge", 3, 3, None)
+    got = au.compute(_units([_pr(i, days_ago=40 - i) for i in range(2)]), c, NOW)[f"{CC}/LOW"]
+    assert (got["rank"], got["run"], got["to_go"]) == ("pr", 2, 1)
 
 
-def test_nothing_is_promoted_past_the_ceiling() -> None:
-    level, why = au.step("ready_pr", NOW - timedelta(days=90), CLEAN, cfg(), NOW, agent=CC)
-    assert level == "ready_pr" and "ceiling" in why
+def test_only_verified_prs_earn() -> None:
+    prs = [_pr(i, days_ago=40 - i, verified=i % 2 == 0) for i in range(6)]  # 3 verified, 3 not
+    got = au.compute(_units(prs), cfg(), NOW)[f"{CC}/LOW"]
+    assert (got["run"], got["prs"], got["not_counted"]) == (3, 3, 3)
+    got = au.compute(_units([_pr(i, verified=False) for i in range(9)]), cfg(), NOW)[f"{CC}/LOW"]
+    assert (got["rank"], got["run"]) == ("pr", 0)
 
 
-@pytest.mark.parametrize("breach", [{"revert_rate": 0.05, "reverted": 1}, {"recurrence_rate": 0.06},
-                                    {"false_resolve_rate": 0.1}])
-def test_any_breach_demotes_one_level(breach: dict) -> None:
-    level, why = au.step("ready_pr", NOW - timedelta(days=90), {**CLEAN, **breach}, cfg(), NOW, agent=CC)
-    assert level == "draft_pr" and why.startswith("demoted")
+def test_a_forged_trailer_earns_nothing() -> None:
+    """A PR whose Agent: trailer names an agent but whose diff no run of that agent's token validated is credited to
+    unknown, which never earns, however long its clean run."""
+    ok = "validate_patch passed (repo=a, tool=pytest, evidence=repro)"
+    packs = [tm.PackView(id=f"p{i}", kind="finding", repo="a", path="x.py", line=1, title="t", status="resolved",
+                         detected_at=None, run_id="r", severity="LOW",
+                         history=[{"status": "resolved", "note": ok, "at": "2026-11-01T00:00:00+00:00"}])
+             for i in range(5)]
+    rows = [{"url": f"u{i}", "repo": "a", "merged_at": f"2026-11-0{i + 1}T00:00:00+00:00", "observed": True,
+             "pack_ids": [f"p{i}"], "claimed_agents": [CC], "agent": CC, "attribution": "unverified"}
+            for i in range(5)]
+    by_unit = tm.unit_metric(packs, tm.resolution_events(packs), {}, rows)
+    assert len(by_unit["unknown/LOW"]["prs"]) == 5 and not by_unit[f"{CC}/LOW"]["prs"]  # the claim: only a prior
+    units = au.compute(by_unit, cfg(), NOW)
+    assert units["unknown/LOW"]["rank"] == "pr" and "no agent" in units["unknown/LOW"]["reason"]
+    assert (units[f"{CC}/LOW"]["rank"], units[f"{CC}/LOW"]["run"]) == ("pr", 0)
+    # even a row that says verified counts only under the agent the server credited
+    rows[0].update(attribution="verified", verified_packs=["p0"])
+    assert set(tm.unit_metric(packs, tm.resolution_events(packs), {}, rows)) == {f"{CC}/LOW", "unknown/LOW"}
 
 
-def test_a_breach_never_demotes_below_the_floor_unless_configured() -> None:
-    bad = {**CLEAN, "recurrence_rate": 0.25}
-    level, why = au.step("draft_pr", NOW, bad, cfg(), NOW, agent=CC)
-    assert level == "draft_pr" and "the floor" in why and "recurrence 25% > 5%" in why
-    assert au.step("draft_pr", NOW, bad, cfg(floor="report"), NOW, agent=CC)[0] == "report"
+def test_an_immature_pr_is_pending_and_unproven_prs_never_earn() -> None:
+    prs = [_pr(1, days_ago=30), _pr(2, days_ago=20, unproven=("p2",)), _pr(3, days_ago=2)]
+    got = au.compute(_units(prs), cfg(), NOW)[f"{CC}/LOW"]
+    assert (got["run"], got["unproven"], got["pending"], got["harms"]) == (1, 1, 1, 0)
+    # the unproven pack is out of the effectiveness denominator too
+    assert got["effectiveness"]["packs"] == 1
 
 
-def test_no_metrics_holds_the_level() -> None:
-    level, why = au.step("draft_pr", NOW, None, cfg(), NOW, agent=CC)
-    assert level == "draft_pr" and "0 of 20" in why
+def test_a_late_revert_breaks_the_run_and_demotes() -> None:
+    """A revert landing long after the PR matured still fails it: the run restarts after it and merge drops to pr."""
+    c = cfg()
+    clean = [_pr(i, days_ago=60 - i) for i in range(5)]
+    assert au.compute(_units(clean), c, NOW)[f"{CC}/LOW"]["rank"] == "merge"
+    late = [*clean[:4], _pr(4, days_ago=56, reverts=("abc1234def",)), _pr(5, days_ago=40), _pr(6, days_ago=39)]
+    got = au.compute(_units(late), c, NOW, prev={f"{CC}/LOW": {"rank": "merge", "earned": "merge", "since": "x"}})[
+        f"{CC}/LOW"]
+    assert (got["rank"], got["run"], got["harms"]) == ("pr", 2, 1) and got["reason"].startswith("demoted: harm")
+    assert got["last_harm"]["pr"].endswith("/pull/4") and got["last_harm"]["why"].startswith("reverted")
+    # the revert is found over the PR's whole life, not inside a window
+    pr = {"merged_at": "2026-10-01T00:00:00+00:00", "number": 4, "slug": "o/a", "title": "Fix x", "merge_sha": "abc"}
+    later = [("r1", "2026-12-15T00:00:00+00:00", 'Revert "Fix x"\n\nThis reverts commit abc.')]
+    assert tm.classify_followups(pr, later)["reverts"] == ["r1"]
+
+
+def test_a_recurrence_never_breaks_the_harm_run() -> None:
+    back = {"pack": "p1", "at": "2026-12-01T00:00:00+00:00", "source": "link", "kind": "regressed"}
+    got = au.compute(_units([_pr(1, days_ago=40, came_back=(back,)), _pr(2, days_ago=30)]), cfg(), NOW)[f"{CC}/LOW"]
+    assert (got["harms"], got["run"]) == (0, 2) and got["effectiveness"]["came_back"] == 1
+
+
+# ── harm candidates: a person's label decides ───────────────────────────────
+
+def test_a_pending_fix_forward_blocks_promotion_and_never_demotes() -> None:
+    c = cfg()
+    prs = [_pr(i, days_ago=40 - i) for i in range(3)] + [_pr(3, days_ago=36, fixes=("f00d",))]
+    got = au.compute(_units(prs), c, NOW)[f"{CC}/LOW"]
+    assert (got["rank"], got["run"], got["candidates"]) == ("pr", 4, [_cand(3, "f00d")])
+    assert "waiting for a person's harm label" in got["reason"]
+    # already at merge: the same pending candidate doesn't demote
+    got = au.compute(_units(prs), c, NOW, prev={f"{CC}/LOW": {"earned": "merge", "rank": "merge"}})[f"{CC}/LOW"]
+    assert got["rank"] == "merge" and got["harms"] == 0
+
+
+@pytest.mark.parametrize(("label", "rank", "harms"), [("harmful", "pr", 1), ("incomplete", "merge", 0),
+                                                      ("false_match", "merge", 0)])
+def test_only_a_harmful_label_is_harm(label: str, rank: str, harms: int) -> None:
+    prs = [_pr(i, days_ago=40 - i) for i in range(4)] + [_pr(4, days_ago=35, fixes=("f00d",))]
+    got = au.compute(_units(prs), cfg(), NOW, prev={f"{CC}/LOW": {"earned": "merge", "rank": "merge"}},
+                     labels={_cand(4, "f00d"): label})[f"{CC}/LOW"]
+    assert (got["rank"], got["harms"], got["candidates"]) == (rank, harms, [])
+    if label == "harmful":
+        assert got["run"] == 0 and "labelled harmful" in got["last_harm"]["why"]
+
+
+def test_harm_labels_are_append_only_person_only_and_the_latest_wins(tmp_path: Path) -> None:
+    from auditor import harm_labels as hl
+
+    report = {"by_unit": _units([_pr(1, fixes=("f00d",))])}
+    with pytest.raises(hl.LabelError, match="person"):
+        hl.add(_cand(1, "f00d"), "harmful", by="agent:claude-code:claude-opus-5.5", output_dir=tmp_path,
+               report=report)
+    with pytest.raises(hl.LabelError, match="label must be"):
+        hl.add(_cand(1, "f00d"), "bad", by="token", output_dir=tmp_path, report=report)
+    with pytest.raises(hl.LabelError, match="no fix-forward candidate"):
+        hl.add(_cand(1, "beef"), "harmful", by="token", output_dir=tmp_path, report=report)
+    hl.add(_cand(1, "f00d"), "harmful", by="token", output_dir=tmp_path, report=report)
+    before = (tmp_path / hl.LOG_NAME).read_text()
+    hl.add(_cand(1, "f00d"), "incomplete", by="token", note="only half", output_dir=tmp_path, report=report)
+    assert (tmp_path / hl.LOG_NAME).read_text().startswith(before)
+    assert hl.harm_map(tmp_path) == {_cand(1, "f00d"): "incomplete"}
+    assert hl.pending(tmp_path, report=report) == []
+
+
+# ── effectiveness: a rate with hysteresis ────────────────────────────────────
+
+def _eff(k: int, n: int, **kw) -> dict:
+    """n mature verified PRs of one LOW pack each, the first k of which came back."""
+    back = {"source": "link", "kind": "regressed", "at": "2026-12-01T00:00:00+00:00"}
+    prs = [_pr(i, days_ago=60, came_back=({"pack": f"p{i}", **back},) if i < k else ()) for i in range(n)]
+    return _units(prs)
+
+
+@pytest.mark.parametrize(("k", "n", "verdict", "rank_from_pr", "rank_from_merge"), [
+    (0, 100, "below", "merge", "merge"),  # upper bound 3.0% < 6%: promotes
+    (5, 100, "unclear", "pr", "merge"),  # 2.0%–10.2%: holds whichever rank it has
+    (14, 100, "above", "pr", "pr"),  # lower bound 8.8% > 6%: demotes
+    (0, 40, "short", "pr", "merge"),  # under the minimum sample: blocks promotion, never demotes
+])
+def test_effectiveness_promotes_on_the_upper_bound_and_demotes_on_the_lower(
+        k: int, n: int, verdict: str, rank_from_pr: str, rank_from_merge: str) -> None:
+    c = cfg(earn={"LOW": 1, "MEDIUM": 5, "HIGH": 8}, effectiveness={"window": 300, "min_sample": 50, "tolerance": 0.06})
+    got = au.compute(_eff(k, n), c, NOW)[f"{CC}/LOW"]
+    assert (got["effectiveness"]["verdict"], got["effectiveness"]["came_back"], got["rank"]) == (verdict, k,
+                                                                                                 rank_from_pr)
+    held = au.compute(_eff(k, n), c, NOW, prev={f"{CC}/LOW": {"earned": "merge"}})[f"{CC}/LOW"]
+    assert held["rank"] == rank_from_merge
+    e = got["effectiveness"]
+    assert e["lower"] <= (k / n) <= e["upper"] and e["tolerance"] == 0.06 and e["window"] == 300
+
+
+def test_effectiveness_counts_each_pack_in_its_own_tier_over_the_last_window() -> None:
+    c = cfg(effectiveness={"window": 2, "min_sample": 1, "tolerance": 0.5})
+    back = {"source": "link", "kind": "regressed", "at": "2026-12-01T00:00:00+00:00"}
+    prs = [_pr(1, days_ago=60, tiers=("LOW", "MEDIUM"), came_back=({"pack": "p1.1", **back},)),
+           _pr(2, days_ago=50, tiers=("MEDIUM",)), _pr(3, days_ago=40, tiers=("MEDIUM",))]
+    got = au.compute(_units(prs, tier="MEDIUM"), c, NOW)
+    assert got[f"{CC}/MEDIUM"]["effectiveness"]["packs"] == 2  # the window: the last 2 MEDIUM packs
+    assert got[f"{CC}/MEDIUM"]["effectiveness"]["came_back"] == 0
+    assert got[f"{CC}/LOW"]["effectiveness"]["packs"] == 1  # the LOW pack of a MEDIUM PR counts in LOW
+
+
+# ── the prior: shown, never added in ─────────────────────────────────────────
+
+def test_the_before_records_prior_is_shown_and_never_added_in() -> None:
+    ok = "validate_patch passed (repo=a, tool=pytest, evidence=repro)"
+    packs = [tm.PackView(id=f"p{i}", kind="finding", repo="a", path="x.py", line=1, title="t", status="resolved",
+                         detected_at=None, run_id="r", severity="LOW",
+                         history=[{"status": "resolved", "note": ok, "at": "2026-11-01T00:00:00+00:00"}])
+             for i in range(5)]
+    rows = [{"url": f"u{i}", "repo": "a", "merged_at": f"2026-11-0{i + 1}T00:00:00+00:00", "observed": True,
+             "pack_ids": [f"p{i}"], "claimed_agents": [CC], "attribution": "before_record",
+             "reverts": ["r"] if i == 0 else []} for i in range(5)]
+    came = {"p1": {"kind": "regressed", "source": "link", "at": "2026-11-05T00:00:00+00:00"}}
+    by_unit = tm.unit_metric(packs, tm.resolution_events(packs), came, rows)
+    got = au.compute(by_unit, cfg(earn={"LOW": 1, "MEDIUM": 1, "HIGH": 1}), NOW)[f"{CC}/LOW"]
+    assert (got["rank"], got["run"], got["prs"], got["harms"], got["effectiveness"]["packs"]) == ("pr", 0, 0, 0, 0)
+    assert (got["prior"]["prs"], got["prior"]["reverted"], got["prior"]["packs"]) == (5, 1, 5)
+    assert got["prior"]["text"].startswith("before records (by trailer, never added in): 5 PRs, 1 reverted")
+    assert "20.0%" in got["prior"]["text"]
+
+
+def test_the_ceiling_holds_and_shows_what_the_run_would_earn() -> None:
+    got = au.compute(_units([_pr(i, days_ago=40 - i) for i in range(4)]), cfg(ceiling="pr"), NOW)[f"{CC}/LOW"]
+    assert (got["rank"], got["eligible_for"]) == ("pr", "merge") and "ceiling" in got["reason"]
+
+
+def test_one_agents_record_never_moves_another_agents_rank() -> None:
+    by_unit = {**_units([_pr(i, days_ago=40 - i) for i in range(3)]),
+               **_units([_pr(9, days_ago=40, reverts=("x",)), _pr(10, days_ago=39)], agent=CUR)}
+    got = au.compute(by_unit, cfg(), NOW)
+    assert got[f"{CC}/LOW"]["rank"] == "merge" and got[f"{CUR}/LOW"]["rank"] == "pr"
+
+
+def test_a_mixed_tier_pr_counts_in_its_highest_tier() -> None:
+    ok = "validate_patch passed (repo=a, tool=pytest, evidence=repro)"
+
+    def pack(pid: str, sev: str) -> tm.PackView:
+        return tm.PackView(id=pid, kind="finding", repo="a", path="x.py", line=1, title="t", status="resolved",
+                           detected_at=None, run_id="r", severity=sev, finding_class="ssrf",
+                           history=[{"status": "resolved", "note": ok, "at": "2026-11-01T00:00:00+00:00"}])
+
+    packs = [pack("lo", "LOW"), pack("me", "MEDIUM"), pack("cr", "CRITICAL"), pack("odd", "weird")]
+    row = {"url": "u", "repo": "a", "merged_at": "2026-11-02T00:00:00+00:00", "observed": True, "agent": CC,
+           "attribution": "verified"}
+    out = tm.unit_metric(packs, tm.resolution_events(packs), {}, [{**row, "verified_packs": ["lo", "me"]},
+                                                                  {**row, "url": "v", "verified_packs": ["lo", "cr"]},
+                                                                  {**row, "url": "w", "verified_packs": ["lo", "odd"]}])
+    assert [p["url"] for p in out[f"{CC}/MEDIUM"]["prs"]] == ["u"]
+    assert [p["url"] for p in out[f"{CC}/HIGH"]["prs"]] == ["v", "w"]  # an unknown severity counts as HIGH
+    assert f"{CC}/LOW" not in out and out[f"{CC}/HIGH"]["by_class"] == {"ssrf": 2}
+    assert risk.tier_of("INFO") == "LOW" and risk.tier_of("CRITICAL") == "HIGH" and risk.tier_of("") == "HIGH"
+
+
+def test_one_tier_definition_serves_the_ranks_the_model_routing_and_the_action_record() -> None:
+    from auditor import action_record, pack_loop
+
+    assert (pack_loop.LOW_TRIAL_SEVERITIES, pack_loop.SONNET_SEVERITIES, pack_loop.OPUS_SEVERITIES) == tuple(
+        risk.SEVERITIES[t] for t in risk.TIERS)
+    assert action_record.TIERS == risk.TIERS
+    for tier, sevs in risk.SEVERITIES.items():
+        for sev in sevs:
+            assert risk.tier_of(sev) == action_record.risk_tier(sev) == tier, sev
+
+
+# ── predecessors ─────────────────────────────────────────────────────────────
+
+def test_a_successor_starts_one_rank_below_its_predecessor_provisionally() -> None:
+    c = cfg(predecessors={NEXT: CC}, default="report", floor="report")
+    by_unit = _units([_pr(i, days_ago=40 - i) for i in range(3)])  # CC earns merge in LOW
+    got = au.compute(by_unit, c, NOW)
+    assert got[f"{CC}/LOW"]["rank"] == "merge"
+    succ = got[f"{NEXT}/LOW"]
+    assert (succ["rank"], succ["provisional"], succ["inherited_from"]) == ("pr", True, CC)
+    # with the shipped floor (pr), one below merge is pr: where it would start anyway, still marked provisional
+    succ = au.compute(by_unit, cfg(predecessors={NEXT: CC}), NOW)[f"{NEXT}/LOW"]
+    assert (succ["rank"], succ["provisional"]) == ("pr", True)
+    # its own first failure ends the inheritance; its own run of N earns the rank outright
+    failed = {**by_unit, **_units([_pr(20, days_ago=30, reverts=("x",))], agent=NEXT)}  # its first harm
+    succ = au.compute(failed, c, NOW)[f"{NEXT}/LOW"]
+    assert (succ["rank"], succ["provisional"]) == ("report", False)
+    earned = {**by_unit, **_units([_pr(20 + i, days_ago=30 - i) for i in range(3)], agent=NEXT)}
+    succ = au.compute(earned, c, NOW)[f"{NEXT}/LOW"]
+    assert (succ["rank"], succ["provisional"]) == ("merge", False)
+
+
+def test_no_predecessor_means_the_default() -> None:
+    got = au.compute(_units([_pr(1, days_ago=30)], agent=NEXT), cfg(), NOW)[f"{NEXT}/LOW"]
+    assert (got["rank"], got["provisional"], got["inherited_from"]) == ("pr", False, None)
+
+
+@pytest.mark.parametrize("preds", [{NEXT: NEXT}, {NEXT: "Not An/Id"}, {NEXT: CC, CC: NEXT}])
+def test_a_bad_predecessor_mapping_is_refused(preds: dict) -> None:
+    with pytest.raises(ValueError, match="predecessors"):
+        _load({"predecessors": preds})
 
 
 # ── refresh: state and history ───────────────────────────────────────────────
 
-def test_refresh_moves_each_scope_one_step_and_appends_history(tmp_path: Path) -> None:
-    c = cfg()
-    report = {"by_scope": {f"a/ssrf/{CC}": CLEAN, f"a/unclassified/{CC}": {**CLEAN, "prs": 3}}}
-    first = au.refresh(tmp_path, trust_report=report, cfg=c, now=NOW)
-    assert {k: v["level"] for k, v in first["scopes"].items()} == {f"a/ssrf/{CC}": "draft_pr", f"a/unclassified/{CC}": "draft_pr"}
-    later = NOW + timedelta(days=31)
-    second = au.refresh(tmp_path, trust_report=report, cfg=c, now=later)
-    assert second["scopes"][f"a/ssrf/{CC}"]["level"] == "ready_pr"
-    assert second["scopes"][f"a/ssrf/{CC}"]["since"] == later.isoformat()
-    assert second["scopes"][f"a/unclassified/{CC}"]["level"] == "draft_pr"
-    # a scope the metrics no longer list keeps its level
-    third = au.refresh(tmp_path, trust_report={"by_scope": {}}, cfg=c, now=later + timedelta(days=1))
-    assert third["scopes"][f"a/ssrf/{CC}"]["level"] == "ready_pr"
-    lines = [json.loads(x) for x in (tmp_path / au.HISTORY_NAME).read_text().splitlines()]
-    assert len(lines) == 3 and lines[1]["changes"] == [
-        {"scope": f"a/ssrf/{CC}", "from": "draft_pr", "to": "ready_pr", "reason": second["scopes"][f"a/ssrf/{CC}"]["reason"]}]
+def test_refresh_writes_units_and_appends_history_never_rewriting_it(tmp_path: Path) -> None:
+    (tmp_path / au.HISTORY_NAME).write_text('{"at": "before", "changes": []}\n')
+    report = {"by_unit": _units([_pr(i, days_ago=40 - i) for i in range(2)])}
+    first = au.refresh(tmp_path, trust_report=report, cfg=cfg(), now=NOW)
+    assert first["units"][f"{CC}/LOW"]["rank"] == "pr"
+    report = {"by_unit": _units([_pr(i, days_ago=40 - i) for i in range(3)])}
+    later = NOW + timedelta(days=1)
+    second = au.refresh(tmp_path, trust_report=report, cfg=cfg(), now=later)
+    assert second["units"][f"{CC}/LOW"]["rank"] == "merge" and second["units"][f"{CC}/LOW"]["since"] == later.isoformat()
+    lines = (tmp_path / au.HISTORY_NAME).read_text().splitlines()
+    assert lines[0] == '{"at": "before", "changes": []}' and len(lines) == 3
+    assert json.loads(lines[2])["changes"] == [{"unit": f"{CC}/LOW", "from": "pr", "to": "merge",
+                                                "reason": second["units"][f"{CC}/LOW"]["reason"]}]
 
 
-def test_lowering_the_ceiling_takes_effect_on_the_next_refresh(tmp_path: Path) -> None:
-    (tmp_path / au.STATE_NAME).write_text(json.dumps({"scopes": {f"a/ssrf/{CC}": {"level": "ready_pr", "since": NOW.isoformat()}}}))
-    st = au.refresh(tmp_path, trust_report={}, cfg=cfg(ceiling="draft_pr"), now=NOW)
-    assert st["scopes"][f"a/ssrf/{CC}"]["level"] == "draft_pr"
+def test_old_scopes_are_retired_in_the_history_with_a_reason(tmp_path: Path) -> None:
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"scopes": {f"a/ssrf/{CC}": {"level": "draft_pr"}}}))
+    st = au.refresh(tmp_path, trust_report={"by_unit": _units([_pr(1)])}, cfg=cfg(), now=NOW)
+    assert "scopes" not in st and set(st["units"]) == {f"{CC}/LOW"}
+    line = json.loads((tmp_path / au.HISTORY_NAME).read_text().splitlines()[-1])
+    assert {"scope": f"a/ssrf/{CC}", "from": "draft_pr", "to": None, "reason": au.RETIRED_SCOPE} in line["changes"]
 
 
-def test_an_override_pins_a_scope(tmp_path: Path) -> None:
-    c = cfg(overrides=[{"repo": "a", "class": "*", "level": "report", "reason": "release freeze"}])
-    st = au.refresh(tmp_path, trust_report={"by_scope": {f"a/ssrf/{CC}": CLEAN}}, cfg=c, now=NOW)
-    assert st["scopes"][f"a/ssrf/{CC}"]["level"] == "report"
-    d = au.decide("a", "ssrf", agent=CC, output_dir=tmp_path, cfg=c)
-    assert not d.may_open_pr and "release freeze" in d.reason
+def test_refresh_refuses_a_report_from_before_ranks(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="by_unit"):
+        au.refresh(tmp_path, trust_report={"by_scope": {}}, cfg=cfg(), now=NOW)
+    assert "error" in au.refresh_quietly(tmp_path)  # no trust report at all: yesterday's ranks stay
 
 
-def test_refresh_quietly_keeps_yesterdays_levels_on_a_bad_config(tmp_path: Path, monkeypatch) -> None:
+def test_refresh_quietly_keeps_yesterdays_ranks_on_a_bad_config(tmp_path: Path, monkeypatch) -> None:
     bad = tmp_path / "autonomy.yaml"
     bad.write_text("ceiling: yolo\n")
     monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(bad))
@@ -116,53 +351,180 @@ def test_refresh_quietly_keeps_yesterdays_levels_on_a_bad_config(tmp_path: Path,
 
 # ── decide: what the conductor asks ──────────────────────────────────────────
 
-def test_an_unmeasured_scope_gets_the_default(tmp_path: Path) -> None:
-    d = au.decide("a", "", agent=CC, output_dir=tmp_path, cfg=cfg())
-    assert (d.level, d.scope, d.draft, d.may_open_pr) == ("draft_pr", f"a/unclassified/{CC}", True, True)
-    assert au.decide("a", "", output_dir=tmp_path, cfg=cfg()).scope == "a/unclassified/unknown"
+def test_an_unmeasured_unit_gets_the_default(tmp_path: Path) -> None:
+    d = au.decide("a", "", agent=CC, severity="MEDIUM", output_dir=tmp_path, cfg=cfg())
+    assert (d.rank, d.level, d.unit, d.draft, d.may_open_pr, d.may_merge) == (
+        "pr", "ready_pr", f"{CC}/MEDIUM", False, True, False)
+    assert au.decide("a", "", output_dir=tmp_path, cfg=cfg()).unit == "unknown/HIGH"
+    assert au.decide("a", agent="Not An/Id", output_dir=tmp_path, cfg=cfg()).unit == "unknown/HIGH"
 
 
-@pytest.mark.parametrize(("cls", "path", "title"), [
-    ("secret_exposure", "app/x.py", "t"),
-    ("ssrf", "app/migrations/0004_drop.py", "t"),
-    ("ssrf", "src/svc/auth/tokens.py", "t"),
-    ("ssrf", "schema.SQL", "t"),
-    ("ssrf", "app/x.py", "Delete stale rows on startup"),
+@pytest.mark.parametrize(("rank", "level"), [("report", "report"), ("pr", "ready_pr"), ("merge", "auto_merge")])
+def test_the_compat_level_maps_each_rank(tmp_path: Path, rank: str, level: str) -> None:
+    _state(tmp_path, {f"{CC}/LOW": {"rank": rank, "reason": "test"}})
+    d = au.decide("a", "bug", agent=CC, severity="LOW", paths=["app/x.py"], output_dir=tmp_path, cfg=cfg())
+    body = d.as_dict()
+    assert (body["rank"], body["level"], body["may_merge"]) == (rank, level, rank == "merge")
+    assert au.LEVEL_OF_RANK == {"report": "report", "pr": "ready_pr", "merge": "auto_merge"}
+
+
+@pytest.mark.parametrize(("cls", "path", "title", "pack_title"), [
+    ("secret_exposure", "app/x.py", "t", ""),          # a sensitive class
+    ("ssrf", "app/x.py", "t", ""),                     # a security class, though the config doesn't list it
+    ("injection", "app/x.py", "t", ""),
+    ("bug", "app/migrations/0004_x.py", "t", ""),      # a sensitive path
+    ("bug", "src/svc/auth/tokens.py", "t", ""),
+    ("bug", "schema.SQL", "t", ""),
+    ("bug", "app/payments/refund.py", "t", ""),        # a payment path
+    ("bug", "billing/invoice.py", "t", ""),
+    ("bug", "app/x.py", "Delete stale rows on startup", ""),  # data deletion
+    ("bug", "app/x.py", "t", "Session token is logged"),      # a security word in a resolved pack's title
 ])
-def test_irreversible_changes_never_go_above_draft_pr(tmp_path: Path, cls: str, path: str, title: str) -> None:
-    (tmp_path / au.STATE_NAME).write_text(json.dumps({"scopes": {f"a/{cls}/{CC}": {"level": "ready_pr"}}}))
-    c = cfg(ceiling="auto_merge")
-    d = au.decide("a", cls, agent=CC, paths=[path], title=title, output_dir=tmp_path, cfg=c)
-    assert d.level == "draft_pr" and d.irreversible and d.reason.startswith("irreversible")
+def test_a_sensitive_change_never_reaches_merge(tmp_path: Path, cls: str, path: str, title: str,
+                                                pack_title: str) -> None:
+    _state(tmp_path, {f"{CC}/LOW": {"rank": "merge", "reason": "earned"}})
+    d = au.decide("a", cls, agent=CC, severity="LOW", paths=[path], title=title, pack_titles=[pack_title],
+                  output_dir=tmp_path, cfg=cfg())
+    assert (d.rank, d.sensitive, d.may_merge, d.eligible_for) == ("pr", True, False, "merge")
+    assert d.reason.startswith("sensitive") and d.draft
 
 
-def test_a_reversible_change_gets_the_scope_level(tmp_path: Path) -> None:
-    (tmp_path / au.STATE_NAME).write_text(json.dumps({"scopes": {f"a/ssrf/{CC}": {"level": "ready_pr", "reason": "promoted"}}}))
-    d = au.decide("a", "ssrf", agent=CC, paths=["app/client.py"], title="Pin outbound hosts", output_dir=tmp_path, cfg=cfg())
-    assert (d.level, d.draft, d.irreversible) == ("ready_pr", False, False)
+def test_the_checked_in_sensitive_list_holds_payments_and_every_security_class(tmp_path: Path) -> None:
+    c = au.load_config()
+    assert {"secret_exposure", "fail_open"} <= c.sensitive_classes
+    for glob in ("*payment*", "*billing*", "*invoice*", "*stripe*", "*checkout*", "*migrations/*", "*.env*"):
+        assert glob in c.sensitive_paths, glob
+    for cls in risk.SECURITY_CLASSES:
+        assert au.sensitive_reason(c, [cls], [], "") == f"security class {cls}"
+    from auditor import pack_loop
+
+    assert pack_loop.SECURITY_CLASSES is risk.SECURITY_CLASSES  # one definition
 
 
-@pytest.mark.parametrize("raw", [{"ceiling": "yolo"}, {"default": "ready_pr", "ceiling": "draft_pr"},
-                                 {"floor": "ready_pr"}, {"thresholds": {"revert_rate": 2}},
-                                 {"thresholds": {"speed": 0.1}}, {"overrides": [{"repo": "a", "level": "report"}]},
-                                 {"irreversible": {"title_patterns": ["("]}},
-                                 {"overrides": [{"repo": "a", "agent": "Cursor Agent", "level": "report", "reason": "r"}]},
-                                 # pack-ai-code-auditor-93a037a1cc: a YAML boolean is an int to isinstance, so
-                                 # `revert_rate: true` loaded as 1.0 and `window_prs: false` as no window at all
-                                 {"thresholds": {"revert_rate": True}}, {"window_prs": False},
-                                 {"min_days_at_level": True}])
+def test_a_reversible_change_gets_the_units_rank(tmp_path: Path) -> None:
+    _state(tmp_path, {f"{CC}/LOW": {"rank": "merge", "reason": "earned"}})
+    d = au.decide("a", "bug", agent=CC, severity="LOW", paths=["app/client.py"], title="Pin outbound hosts",
+                  pack_titles=["Retry loop never backs off"], output_dir=tmp_path, cfg=cfg())
+    assert (d.rank, d.draft, d.sensitive) == ("merge", False, False)
+
+
+def test_every_tier_present_must_permit_merge_and_an_override_on_any_wins(tmp_path: Path) -> None:
+    _state(tmp_path, {f"{CC}/LOW": {"rank": "merge", "reason": "earned"},
+                      f"{CC}/MEDIUM": {"rank": "pr", "reason": "harm run 4 of 5"},
+                      f"{CC}/HIGH": {"rank": "merge", "reason": "earned"}})
+    d = au.decide("a", "bug", agent=CC, tier="HIGH", tiers=["LOW", "MEDIUM"], output_dir=tmp_path, cfg=cfg())
+    assert (d.unit, d.rank, d.may_merge) == (f"{CC}/HIGH", "pr", False)
+    assert d.as_dict()["tiers"] == {"LOW": "merge", "MEDIUM": "pr", "HIGH": "merge"} and "held by MEDIUM" in d.reason
+    assert au.decide("a", "bug", agent=CC, tier="HIGH", tiers=["LOW"], output_dir=tmp_path, cfg=cfg()).may_merge
+    pinned = cfg(overrides=[{"agent": CC, "tier": "LOW", "rank": "report", "reason": "LOW trial paused"}])
+    d = au.decide("a", "bug", agent=CC, tier="HIGH", tiers=["LOW"], output_dir=tmp_path, cfg=pinned)
+    assert (d.rank, d.may_open_pr) == ("report", False) and "LOW trial paused" in d.reason
+
+
+def test_lowering_the_ceiling_takes_effect_at_once(tmp_path: Path) -> None:
+    _state(tmp_path, {f"{CC}/LOW": {"rank": "merge", "reason": "earned"}})
+    d = au.decide("a", "bug", agent=CC, severity="LOW", output_dir=tmp_path, cfg=cfg(ceiling="pr"))
+    assert d.rank == "pr" and "ceiling" in d.reason
+
+
+def test_an_override_wins_and_the_most_specific_one_applies(tmp_path: Path) -> None:
+    _state(tmp_path, {f"{CC}/LOW": {"rank": "merge", "reason": "earned"},
+                      f"{CUR}/HIGH": {"rank": "merge", "reason": "earned"}})
+    c = cfg(overrides=[{"rank": "pr", "reason": "everyone at pr this week"},
+                       {"agent": CUR, "tier": "HIGH", "rank": "report", "reason": "cursor trial"},
+                       {"repo": "frozen", "rank": "report", "reason": "release freeze"}])
+    assert au.decide("a", agent=CC, severity="LOW", output_dir=tmp_path, cfg=c).reason == "pinned: everyone at pr this week"
+    assert au.decide("a", agent=CUR, severity="HIGH", output_dir=tmp_path, cfg=c).rank == "report"
+    frozen = au.decide("frozen", agent=CUR, severity="HIGH", output_dir=tmp_path, cfg=c)
+    assert (frozen.rank, frozen.reason) == ("report", "pinned: release freeze")
+    # the nightly ranks apply only overrides for any repo: a repo freeze doesn't move a unit everywhere
+    units = au.compute(_units([_pr(i, days_ago=40 - i) for i in range(8)], agent=CUR, tier="HIGH"), c, NOW)
+    assert units[f"{CUR}/HIGH"]["rank"] == "report" and units[f"{CUR}/HIGH"]["reason"] == "pinned: cursor trial"
+
+
+def test_an_override_above_the_ceiling_is_refused() -> None:
+    with pytest.raises(ValueError, match="above the ceiling"):
+        _load({"ceiling": "pr", "overrides": [{"rank": "merge", "reason": "r"}]})
+    with pytest.raises(ValueError, match="rank, not level"):
+        _load({"overrides": [{"rank": "report", "level": "auto_merge", "reason": "r"}]})
+
+
+def test_what_the_levels_left_is_ignored_or_narrowed_with_a_warning_never_widened(caplog) -> None:
+    """A level-era file (a profile lays its own) must not stop the process or widen anything (#546): a retired key
+    is ignored, a level reads as the rank that permits no more, and a class-keyed pin holds unit-wide or not at all."""
+    with caplog.at_level("WARNING", logger="auditor.autonomy"):
+        c = _load({"window_prs": 20, "min_days_at_level": 30, "thresholds": {"revert_rate": 0.02},
+                   "recurrence_breaks": "any", "unproven_breaks_run": True,
+                   "default": "draft_pr", "floor": "report", "ceiling": "ready_pr",
+                   "overrides": [{"repo": "a", "class": "*", "level": "report", "reason": "freeze"},
+                                 {"repo": "b", "class": "ssrf", "level": "draft_pr", "reason": "hold ssrf"},
+                                 {"repo": "c", "class": "style", "level": "auto_merge", "reason": "trusted"},
+                                 {"repo": "d", "level": "auto_merge", "reason": "trusted"},
+                                 {"repo": "e", "class": "ssrf", "rank": "report", "reason": "new style"}]})
+    assert (c.floor, c.default, c.ceiling) == ("report", "report", "pr")  # draft_pr opened no ready PR
+    assert [(o["repo"], o["rank"]) for o in c.overrides] == [("a", "report"), ("b", "report"), ("d", "pr"),
+                                                             ("e", "report")]
+    said = caplog.text
+    for word in ("window_prs", "min_days_at_level", "thresholds", "recurrence_breaks", "unproven_breaks_run",
+                 "'draft_pr'", "'ready_pr'", "class 'ssrf'",
+                 "class 'style'", "capped at the ceiling"):
+        assert word in said, word
+
+
+def test_a_profiles_level_era_file_still_loads_and_stays_report_only(tmp_path: Path, monkeypatch) -> None:
+    from tests.test_profile import activate, make_profile
+
+    p = activate(monkeypatch, make_profile(tmp_path))
+    (p.dir / "autonomy.yaml").write_text("window_prs: 10\nthresholds: {revert_rate: 0.5}\n"
+                                         "overrides:\n  - {repo: x, class: '*', level: auto_merge, reason: old}\n")
+    c = au.load_config()
+    assert (c.floor, c.default, c.ceiling) == ("report", "report", "report")
+    assert [o["rank"] for o in c.overrides] == ["report"]  # capped at the profile's ceiling, never above it
+    d = au.decide("x", "bug", agent=CC, severity="LOW", paths=["app.py"], title="fix", output_dir=tmp_path, cfg=c)
+    assert d.rank == "report" and not d.may_open_pr
+
+
+@pytest.mark.parametrize("raw", [{"ceiling": "yolo"}, {"default": "merge", "ceiling": "pr"}, {"floor": "merge"},
+                                 {"earn": {"LOW": 0}}, {"earn": {"LOW": True}}, {"earn": {"URGENT": 5}},
+                                 {"mature_days": True}, {"mature_days": -1}, {"effectiveness": {"signal": "scan"}},
+                                 {"effectiveness": {"tolerance": 1.5}}, {"effectiveness": {"tolerance": {"URGENT": .1}}},
+                                 {"effectiveness": {"window": 10, "min_sample": 20}},
+                                 {"effectiveness": {"windows": 10}}, {"sensitive": {"title_patterns": ["("]}},
+                                 {"sensitive": {"globs": ["*x*"]}},
+                                 {"overrides": [{"agent": "Cursor Agent", "rank": "report", "reason": "r"}]},
+                                 {"overrides": [{"tier": "URGENT", "rank": "report", "reason": "r"}]},
+                                 {"overrides": [{"level": "sometimes", "reason": "r"}]}])
 def test_a_bad_config_is_refused(raw: dict) -> None:
     with pytest.raises(ValueError):
         _load(raw)
 
 
-def test_the_checked_in_config_loads() -> None:
+def test_the_checked_in_config_loads_with_the_ceiling_at_pr() -> None:
     c = au.load_config()
-    assert (c.floor, c.default, c.ceiling, c.window_prs) == ("draft_pr", "draft_pr", "ready_pr", 20)
-    assert {"secret_exposure", "fail_open"} <= c.irreversible_classes
+    assert (c.floor, c.default, c.ceiling, c.mature_days) == ("pr", "pr", "pr", 7)
+    assert dict(c.earn) == {"LOW": 30, "MEDIUM": 60, "HIGH": 150}
+    assert (c.effectiveness_signal, c.effectiveness_window, c.effectiveness_min_sample) == ("linked_undisputed", 300,
+                                                                                               150)
+    assert dict(c.effectiveness_tolerance) == {"LOW": 0.06, "MEDIUM": 0.06, "HIGH": 0.06} and not c.predecessors
 
 
-# ── the trust metrics it promotes on ─────────────────────────────────────────
+def test_trust_metrics_names_agree_with_autonomys() -> None:
+    assert (au.VERIFIED, au.TRUST_REPORT_NAME) == (tm.VERIFIED, tm.REPORT_NAME)
+    assert tm.unit_key(CC, "LOW") == au.unit_key(CC, "LOW") == f"{CC}/LOW"
+    assert tm.mature_days() == au.load_config().mature_days
+
+
+def test_nothing_in_autonomy_reads_spend() -> None:
+    """Cost never moves a rank: autonomy imports no spend, ledger, budget or limits module."""
+    import ast
+
+    tree = ast.parse(Path(au.__file__).read_text(encoding="utf-8"))
+    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    names |= {f"{n.module}.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    assert not [m for m in names if any(w in m for w in ("spend", "ledger", "budget", "cost", "limits", "usage"))]
+
+
+# ── the per-repo, per-class breakdowns the metrics keep ──────────────────────
 
 def _pack(pid: str, repo: str, cls: str, note: str) -> tm.PackView:
     return tm.PackView(id=pid, kind="finding", repo=repo, path="x.py", line=1, title=pid, status="resolved",
@@ -170,7 +532,7 @@ def _pack(pid: str, repo: str, cls: str, note: str) -> tm.PackView:
                        history=[{"status": "resolved", "note": note, "at": "2026-11-01T00:00:00+00:00"}])
 
 
-def test_scope_metric_counts_each_class_over_its_mature_prs() -> None:
+def test_scope_metric_still_counts_each_class_for_display() -> None:
     ok = "validate_patch passed (repo=a, tool=pytest, evidence=repro)"
     packs = [_pack("p1", "a", "ssrf", ok), _pack("p2", "a", "ssrf", "validate_patch passed (repo=a, tool=lint_only)"),
              _pack("p3", "a", "", ok), _pack("p4", "a", "ssrf", "fixed by hand")]
@@ -180,90 +542,25 @@ def test_scope_metric_counts_each_class_over_its_mature_prs() -> None:
          "agent": CC, "attribution": "verified", "verified_packs": ["p1", "p3"]},
         {"merged_at": "2026-11-03", "mature": True, "observed": True, "reverts": [], "pack_ids": ["p2", "p4"],
          "agent": CC, "attribution": "verified", "verified_packs": ["p2", "p4"]},
-        {"merged_at": "2026-11-20", "mature": False, "observed": True, "reverts": [], "pack_ids": ["p1"],
-         "agent": CC, "attribution": "verified", "verified_packs": ["p1"]},
     ]
     out = tm.scope_metric(packs, events, {"p1": "regressed", "p2": "held", "p3": "held"}, rows)
     s = out[f"a/ssrf/{CC}"]
     assert (s["prs"], s["packs"], s["reverted"], s["revert_rate"]) == (2, 3, 1, 0.5)
     assert (s["observed"], s["regressed"], s["no_tests"], s["unproven"]) == (2, 1, 1, 2)
-    assert out[f"a/unclassified/{CC}"]["prs"] == 1 and out[f"a/unclassified/{CC}"]["packs"] == 1
 
 
-def test_scope_window_keeps_the_latest_prs() -> None:
-    packs = [_pack(f"p{i}", "a", "ssrf", "validate_patch passed (repo=a, tool=pytest, evidence=tests)") for i in range(25)]
-    rows = [{"merged_at": f"2026-11-{i + 1:02d}", "mature": True, "observed": True, "reverts": ["r"] if i < 5 else [],
-             "pack_ids": [f"p{i}"], "agent": CC, "attribution": "verified", "verified_packs": [f"p{i}"]} for i in range(25)]
-    s = tm.scope_metric(packs, tm.resolution_events(packs), {}, rows)[f"a/ssrf/{CC}"]
-    assert s["prs"] == 20 and s["reverted"] == 0 and s["oldest_merged_at"] == "2026-11-06"
-
-
-# ── per-agent scopes ─────────────────────────────────────────────────────────
-
-def test_one_agents_record_never_moves_another_agents_level(tmp_path: Path) -> None:
-    """A Cursor revert demotes Cursor's scope only, and Claude's clean window promotes Claude's only."""
-    c = cfg()
-    start = {"scopes": {f"a/ssrf/{CC}": {"level": "draft_pr", "since": (NOW - timedelta(days=40)).isoformat()},
-                        f"a/ssrf/{CUR}": {"level": "ready_pr", "since": (NOW - timedelta(days=40)).isoformat()}}}
-    (tmp_path / au.STATE_NAME).write_text(json.dumps(start))
-    report = {"by_scope": {f"a/ssrf/{CC}": CLEAN, f"a/ssrf/{CUR}": {**CLEAN, "reverted": 1, "revert_rate": 0.05}}}
-    st = au.refresh(tmp_path, trust_report=report, cfg=c, now=NOW)
-    assert st["scopes"][f"a/ssrf/{CC}"]["level"] == "ready_pr"
-    assert st["scopes"][f"a/ssrf/{CUR}"]["level"] == "draft_pr"
-    assert au.decide("a", "ssrf", agent=CC, paths=["x.py"], output_dir=tmp_path, cfg=c).level == "ready_pr"
-    assert au.decide("a", "ssrf", agent=CUR, paths=["x.py"], output_dir=tmp_path, cfg=c).level == "draft_pr"
-    # an agent with no record of its own gets the default, whoever else earned the scope
-    assert au.decide("a", "ssrf", agent="antigravity:gemini-3.1-pro", paths=["x.py"], output_dir=tmp_path,
-                     cfg=c).level == "draft_pr"
-
-
-def test_prs_that_name_no_agent_earn_no_autonomy(tmp_path: Path) -> None:
-    level, why = au.step("draft_pr", NOW - timedelta(days=90), CLEAN, cfg(), NOW, agent="")
-    assert level == "draft_pr" and "credited to no agent" in why
-    st = au.refresh(tmp_path, trust_report={"by_scope": {"a/ssrf/unknown": CLEAN}}, cfg=cfg(),
-                    now=NOW + timedelta(days=90))
-    st = au.refresh(tmp_path, trust_report={"by_scope": {"a/ssrf/unknown": CLEAN}}, cfg=cfg(),
-                    now=NOW + timedelta(days=180))
-    assert st["scopes"]["a/ssrf/unknown"]["level"] == "draft_pr"
-    # an unknown agent still demotes: a breach is a signal whoever made it
-    assert au.step("ready_pr", NOW, {**CLEAN, "recurrence_rate": 0.5}, cfg(), NOW, agent="")[0] == "draft_pr"
-    # a malformed agent id is the unknown agent, never a scope of its own
-    assert au.decide("a", "ssrf", agent="Not An/Id", output_dir=tmp_path, cfg=cfg()).scope == "a/ssrf/unknown"
-
-
-def test_a_scope_from_before_per_agent_scopes_is_retired(tmp_path: Path) -> None:
-    (tmp_path / au.STATE_NAME).write_text(json.dumps({"scopes": {"a/ssrf": {"level": "ready_pr"}}}))
-    st = au.refresh(tmp_path, trust_report={"by_scope": {f"a/ssrf/{CC}": CLEAN}}, cfg=cfg(), now=NOW)
-    assert set(st["scopes"]) == {f"a/ssrf/{CC}"} and st["scopes"][f"a/ssrf/{CC}"]["level"] == "draft_pr"
-    line = json.loads((tmp_path / au.HISTORY_NAME).read_text().splitlines()[-1])
-    assert {"scope": "a/ssrf", "from": "ready_pr", "to": None, "reason": "retired: scopes are per agent now"} \
-        in line["changes"]
-
-
-def test_the_most_specific_override_wins(tmp_path: Path) -> None:
-    c = cfg(overrides=[{"repo": "a", "level": "report", "reason": "repo freeze"},
-                       {"repo": "a", "agent": CUR, "level": "draft_pr", "reason": "cursor trial"},
-                       {"repo": "a", "class": "ssrf", "agent": CUR, "level": "report", "reason": "cursor ssrf"}])
-    assert au.decide("a", "ssrf", agent=CC, output_dir=tmp_path, cfg=c).reason == "pinned: repo freeze"
-    assert au.decide("a", "xss", agent=CUR, output_dir=tmp_path, cfg=c).reason == "pinned: cursor trial"
-    assert au.decide("a", "ssrf", agent=CUR, output_dir=tmp_path, cfg=c).reason == "pinned: cursor ssrf"
-
-
-def test_scope_metric_splits_by_agent_and_unattributed_prs_are_unknown() -> None:
+def test_unit_metric_keeps_repo_and_class_beside_the_unit_and_marks_unproven_packs() -> None:
     ok = "validate_patch passed (repo=a, tool=pytest, evidence=repro)"
-    packs = [_pack("p1", "a", "ssrf", ok), _pack("p2", "a", "ssrf", ok), _pack("p3", "a", "ssrf", ok)]
-    rows = [
-        {"merged_at": "2026-11-02", "mature": True, "observed": True, "reverts": ["x"], "pack_ids": ["p1"],
-         "agent": CUR, "attribution": "verified", "verified_packs": ["p1"]},
-        {"merged_at": "2026-11-03", "mature": True, "observed": True, "reverts": [], "pack_ids": ["p2"],
-         "agent": CC, "attribution": "verified", "verified_packs": ["p2"]},
-        {"merged_at": "2026-11-04", "mature": True, "observed": True, "reverts": [], "pack_ids": ["p3"]},
-    ]
-    out = tm.scope_metric(packs, tm.resolution_events(packs), {}, rows)
-    assert (out[f"a/ssrf/{CUR}"]["prs"], out[f"a/ssrf/{CUR}"]["reverted"]) == (1, 1)
-    assert (out[f"a/ssrf/{CC}"]["prs"], out[f"a/ssrf/{CC}"]["reverted"]) == (1, 0)
-    assert out["a/ssrf/unknown"]["prs"] == 1
-    assert set(out) == {f"a/ssrf/{CUR}", f"a/ssrf/{CC}", "a/ssrf/unknown"}
+    packs = [_pack("p1", "a", "ssrf", ok), _pack("p2", "b", "", "validate_patch passed (repo=b, tool=none, evidence=waiver)")]
+    rows = [{"url": "u1", "repo": "a", "merged_at": "2026-11-02", "observed": True, "agent": CC,
+             "attribution": "verified", "verified_packs": ["p1"], "reverts": [], "fixes": ["f"]},
+            {"url": "u2", "repo": "b", "merged_at": "2026-11-03", "observed": True, "agent": CC,
+             "attribution": "verified", "verified_packs": ["p2"]}]
+    came_back = {"p1": {"kind": "regressed", "source": "link", "at": "2026-11-10T00:00:00+00:00"}}
+    u = tm.unit_metric(packs, tm.resolution_events(packs), came_back, rows)[f"{CC}/HIGH"]  # no severity: HIGH
+    assert u["by_repo"] == {"a": 1, "b": 1} and u["by_class"] == {"ssrf": 1, "unclassified": 1}
+    assert u["prs"][0]["came_back"] == [{"pack": "p1", **came_back["p1"]}] and u["prs"][0]["fixes"] == ["f"]
+    assert u["prs"][1]["unproven"] == ["p2"]
 
 
 @pytest.mark.parametrize("title,hit", [
@@ -280,21 +577,24 @@ def test_scope_metric_splits_by_agent_and_unattributed_prs_are_unknown() -> None
     ("Off-by-one in the page count", False),
 ])
 def test_the_suite_deletion_pattern_catches_every_form_of_delete(title: str, hit: bool) -> None:
-    cfg = au.load_config(Path(__file__).resolve().parents[1] / "config" / "autonomy.yaml")
-    assert bool(au.irreversible_reason(cfg, "", [], title)) is hit, title
+    c = au.load_config(Path(__file__).resolve().parents[1] / "config" / "autonomy.yaml")
+    assert bool(au.sensitive_reason(c, [""], [], title)) is hit, title
 
 
+@pytest.mark.parametrize("section", ["sensitive", "irreversible"])
 @pytest.mark.parametrize("key, value", [("classes", "deploy"), ("paths", "*auth*"),
                                         ("title_patterns", r"\bdelete\b"), ("classes", [1, 2]),
                                         ("classes", None), ("title_patterns", None)])
-def test_a_scalar_irreversible_entry_is_refused_not_split_into_characters(key: str, value) -> None:
+def test_a_scalar_sensitive_entry_is_refused_not_split_into_characters(section: str, key: str, value) -> None:
     # pack-ai-code-auditor-fc3054f3bf: `classes: deploy` became {'d','e','p','l','o','y'}, so the class
-    # `deploy` silently left the irreversible floor. pack-ai-code-auditor-228bdd982f: a bare `classes:` (null)
+    # `deploy` silently left the list. pack-ai-code-auditor-228bdd982f: a bare `classes:` (null)
     # emptied it the same way, so null is refused too; `[]` says "none" on purpose.
-    with pytest.raises(ValueError, match=f"irreversible.{key}: must be a list of strings"):
-        _load({"irreversible": {key: value}})
+    with pytest.raises(ValueError, match=f"{section}.{key}: must be a list of strings"):
+        _load({section: {key: value}})
 
 
-def test_an_empty_irreversible_entry_is_still_allowed() -> None:
-    c = _load({"irreversible": {"classes": [], "paths": [], "title_patterns": ["x"]}})
-    assert c.irreversible_classes == frozenset() and c.irreversible_paths == () and len(c.irreversible_titles) == 1
+def test_an_empty_sensitive_entry_is_allowed_and_the_old_name_still_counts() -> None:
+    c = _load({"sensitive": {"classes": [], "paths": [], "title_patterns": ["x"]}})
+    assert c.sensitive_classes == frozenset() and c.sensitive_paths == () and len(c.sensitive_titles) == 1
+    c = _load({"sensitive": {"paths": ["*a*"]}, "irreversible": {"paths": ["*b*"], "classes": ["deploy"]}})
+    assert c.sensitive_paths == ("*a*", "*b*") and c.sensitive_classes == {"deploy"}
