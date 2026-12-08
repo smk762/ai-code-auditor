@@ -110,7 +110,7 @@ def test_bandit_is_installed_with_the_package_and_runs_the_curated_rules(monkeyp
     assert seen[1][seen[1].index("-t") + 1] == "B602,B608"
 
 
-def test_the_real_bandit_flags_the_watchdog_canary() -> None:
+def test_the_real_bandit_flags_the_watchdog_canary(local_semgrep_rules) -> None:
     from auditor import watchdog
 
     [c] = [c for c in watchdog.check_canary() if c.name == "canary:bandit"]
