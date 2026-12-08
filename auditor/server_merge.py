@@ -11,13 +11,15 @@ these holds, all checked at call time on the PR's current head:
 3. **Decide allows it** (``autonomy.decide_pr``, not repeated here): the credited agent's rank is ``merge`` in the
    PR's tier, under the ceiling, the change isn't sensitive, touches no policy path, no suspension covers it, a
    validate_patch run by that agent's token resolved packs on this exact diff, and it isn't a draft. Or a live
-   **grant** (``auditor/merge_grants.py``) covers the agent, repo and tier while the rank is ``pr`` and no config
-   override pins the unit: then decide is asked again with the grant as an override for that one unit, so every
-   other rule above still applies.
+   **grant** (``auditor/merge_grants.py``) covers the agent and repo in every tier present where the rank is
+   ``pr`` (decide takes the lowest rank over every tier the change touches) and no config override pins any of them:
+   then decide is asked again with the grants as overrides for those units, so every other rule above still applies.
 4. **The caller is the agent decide credits**: the agent whose token validated the diff is the one asking.
 5. **The PR, as GitHub has it now** (read with the merge identity): open, not a draft, based on ``dev`` (never
    ``main``), ``mergeable`` true (not false, not still computing), and its head the same commit decide judged (decide
-   reads the head before the diff, so a push while it read shows here as a different head).
+   reads the head and the diff in parallel, so a push while it read shows here as a different head, or below).
+   And the diff and file list decide judged are that head's: read again pinned to the sha (``compare
+   dev...sha``), they make the same change (the same fingerprint, the same blob for a binary file).
 6. **CI is green on that head**: the check rollup for that exact sha reads ``SUCCESS`` (``repo_readiness
    .rollup_result``). Pending, missing, failing or unreadable is not green.
 7. **The repo's CI counts as a merge signal** (``repo_readiness.ci_merge_signal``): CI runs the tests and is green
@@ -46,6 +48,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +57,7 @@ BASE_BRANCH = "dev"
 MERGE_METHOD = "merge"  # a merge commit, as the house rules merge
 API = "https://api.github.com"
 REASON_MAX = 400
+COMPARE_FILES_CAP = 300  # GitHub's compare lists at most this many files: a list that reaches it may be cut
 
 # Every refusal the route gives, by its code (the action log keeps the codes; the policy page lists these).
 # test_server_merge checks each code the route can give is here.
@@ -72,6 +76,8 @@ CONDITIONS: dict[str, str] = {
     "draft": "The PR is not a draft.",
     "base_not_dev": "The PR is based on dev, never main.",
     "head_moved": "The PR's head on GitHub is the commit decide judged.",
+    "diff_not_head": "The diff and file list decide judged are that head's: read again pinned to the head sha, they "
+                     "make the same change.",
     "not_mergeable": "GitHub says the PR merges cleanly (mergeable true).",
     "mergeable_unknown": "GitHub has worked out whether it merges (mergeable not still null).",
     "ci_not_green": "The check rollup on that exact head sha reads SUCCESS; pending, missing or unreadable is not "
@@ -89,6 +95,7 @@ class MergeHub(Protocol):
 
     def pull_state(self, slug: str, number: int) -> dict[str, Any]: ...
     def rollup(self, slug: str, sha: str) -> Any: ...
+    def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]: ...
     def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict[str, Any]: ...
 
 
@@ -101,7 +108,7 @@ class GitHubMergeHub:
         self._token = token
         self.api = api
 
-    def _call(self, method: str, path: str, body: Any = None) -> Any:
+    def _call(self, method: str, path: str, body: Any = None, *, accept: str = "application/vnd.github+json") -> Any:
         from urllib.parse import urlsplit
 
         from auditor import http_open
@@ -112,11 +119,13 @@ class GitHubMergeHub:
         req = urllib.request.Request(url, method=method,
                                      data=None if body is None else json.dumps(body).encode(),
                                      headers={"Authorization": f"Bearer {self._token}",
-                                              "Accept": "application/vnd.github+json",
+                                              "Accept": accept,
                                               "Content-Type": "application/json",
                                               "User-Agent": "ai-code-auditor-merge-route"})
         with http_open.urlopen(req, timeout=60) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
+        if accept != "application/vnd.github+json":
+            return raw
         return json.loads(raw) if raw.strip() else {}
 
     def pull_state(self, slug: str, number: int) -> dict[str, Any]:
@@ -133,6 +142,18 @@ class GitHubMergeHub:
         owner, name = slug.split("/", 1)
         data = github_graphql(self._token)(ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha})
         return ((data or {}).get("repository") or {}).get("object")
+
+    def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]:
+        """The change *sha* makes against *base* (three dots: from their merge base, as a PR shows it), pinned to
+        that commit: its diff and ``files`` (``[{filename, status, sha}]``, None when GitHub cut the list)."""
+        path = f"/repos/{slug}/compare/{quote(base, safe='')}...{quote(sha, safe='')}"
+        diff = self._call("GET", path, accept="application/vnd.github.diff")
+        meta = self._call("GET", path + "?per_page=100") or {}
+        got = meta.get("files")
+        files = None if not isinstance(got, list) or len(got) >= COMPARE_FILES_CAP else [
+            {"filename": str(f.get("filename") or ""), "status": str(f.get("status") or ""),
+             "sha": str(f.get("sha") or "")} for f in got if isinstance(f, dict)]
+        return {"diff": str(diff or ""), "files": files}
 
     def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict[str, Any]:
         got = self._call("PUT", f"/repos/{slug}/pulls/{int(number)}/merge",
@@ -191,31 +212,51 @@ def _canon(agent: str) -> str:
     return parse_agent(agent) if agent else ""
 
 
-def _with_grant(cfg: Any, agent: str, tier: str, repo: str, grant: dict[str, Any]) -> Any:
-    """*cfg* with *grant* as the most specific override (this agent, tier and repo at ``merge``) and the ceiling
-    at ``merge``, for this one decision. Nothing else in the config changes."""
-    pin = {"agent": agent, "tier": tier, "repo": repo, "rank": "merge",
-           "reason": f"merge grant {grant['id']} by {grant.get('by')} until {grant.get('expires')}: "
-                     f"{grant.get('reason')}"}
-    return dataclasses.replace(cfg, ceiling="merge", overrides=(*cfg.overrides, pin))
+def _with_grants(cfg: Any, agent: str, repo: str, grants: dict[str, dict[str, Any]]) -> Any:
+    """*cfg* with each grant in *grants* (by tier) as the most specific override (this agent, that tier and repo at
+    ``merge``) and the ceiling at ``merge``, for this one decision. Nothing else in the config changes."""
+    pins = tuple({"agent": agent, "tier": tier, "repo": repo, "rank": "merge",
+                  "reason": f"merge grant {g['id']} by {g.get('by')} until {g.get('expires')}: {g.get('reason')}"}
+                 for tier, g in grants.items())
+    return dataclasses.replace(cfg, ceiling="merge", overrides=(*cfg.overrides, *pins))
+
+
+def _grants_for(d: Any, cfg: Any, agent: str, repo: str, output_dir: str | Path | None,
+                now: datetime) -> dict[str, dict[str, Any]] | None:
+    """The grant for every tier present in the change where decide's rank is ``pr`` (decide takes the lowest rank
+    over every tier present, so each needs one), or None when one of them has none, is pinned by a config override
+    (a pin beats a grant) or sits at ``report`` (a grant lifts ``pr``, never a lower rank)."""
+    from auditor import autonomy, merge_grants
+
+    tiers = dict(d.tiers) or {d.unit.rsplit("/", 1)[-1]: d.rank}
+    out: dict[str, dict[str, Any]] = {}
+    for tier, rank in tiers.items():
+        if rank == "merge":
+            continue
+        if rank != "pr" or autonomy._override(cfg, agent, tier, repo) is not None:
+            return None
+        g = merge_grants.covering(agent, repo, tier, output_dir=output_dir, now=now)
+        if not g:
+            return None
+        out[tier] = g
+    return out or None
 
 
 def _decide(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, cfg: Any,
             fetch: Callable[[str, int], dict[str, Any]], now: datetime) -> bool:
     """Steps 3 and 4: decide's answer (with a grant where one applies) for this PR. Fills *o*; True when it allows
     the merge."""
-    from auditor import autonomy, merge_grants
+    from auditor import autonomy
 
     d, got = autonomy.decide_pr(repo, pr, output_dir=output_dir, cfg=cfg, fetch=fetch)
     o.head, o.credited = got.head, _canon(got.agent)
-    tier = d.unit.rsplit("/", 1)[-1]
     if got.paths is not None and o.credited and o.credited == o.agent and not d.may_merge and d.rank == "pr":
-        grant = merge_grants.covering(o.credited, repo, tier, output_dir=output_dir, now=now)
-        if grant and autonomy._override(cfg, o.credited, tier, repo) is None:  # a pinned rank beats a grant
+        grants = _grants_for(d, cfg, o.credited, repo, output_dir, now)
+        if grants:
             d2, got2 = autonomy.decide_pr(repo, pr, output_dir=output_dir,
-                                          cfg=_with_grant(cfg, o.credited, tier, repo, grant), fetch=fetch)
+                                          cfg=_with_grants(cfg, o.credited, repo, grants), fetch=fetch)
             if got2.head == got.head and _canon(got2.agent) == o.credited:
-                o.grant = str(grant["id"])
+                o.grant = ",".join(dict.fromkeys(str(g["id"]) for g in grants.values()))
                 d = d2
     o.rank, o.unit, o.decision = d.rank, d.unit, d.as_dict()
     allowed = True
@@ -272,6 +313,31 @@ def _github(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
         o.refuse("ci_not_green", f"CI on the head is not green: {ci.detail}")
 
 
+def _pinned(o: Outcome, hub: MergeHub, slug: str, judged: dict[str, Any]) -> None:
+    """Step 5b: the diff and file list decide judged belong to the head it merges. GitHub's PR read takes the head,
+    the diff and the files in parallel (``GitHubHub.pull``), so a push between them can pair one head with another's
+    change; the change read again pinned to that sha (``compare dev...sha``) must make the same change."""
+    from auditor import merge_trust
+
+    try:
+        now = hub.change_at(slug, BASE_BRANCH, o.head)
+    except Exception as exc:  # noqa: BLE001 — a change that can't be pinned to the head isn't established
+        o.refuse("diff_not_head", f"the change at {o.head[:12]} couldn't be read: {type(exc).__name__}: {exc}")
+        return
+    then, pinned = str(judged.get("diff") or ""), str(now.get("diff") or "")
+    try:
+        same = bool(pinned) and (merge_trust.fingerprint(then), merge_trust.binary_fingerprint(then)) == (
+            merge_trust.fingerprint(pinned), merge_trust.binary_fingerprint(pinned))
+        if same and merge_trust.binary_fingerprint(then):  # a binary file: its blob must be the head's as well
+            blobs = merge_trust.pr_binary_blobs(then, judged.get("files"))
+            same = blobs is not None and blobs == merge_trust.pr_binary_blobs(pinned, now.get("files"))
+    except merge_trust.DiffError:
+        same = False
+    if not same:
+        o.refuse("diff_not_head", f"the diff decide judged isn't the change at {o.head[:12]} (a push landed while "
+                                  "the PR was read): ask again once it settles")
+
+
 def _message(o: Outcome, title: str) -> str:
     how = f"grant {o.grant}" if o.grant else f"rank {o.rank} ({o.unit})"
     return (f"{title}\n\nMerged by the ai-code-auditor merge route (#546) for {o.agent}, on {how}; "
@@ -325,6 +391,8 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
         return
     hub = hub or GitHubMergeHub(secret)
     _github(o, hub, slug, pr)
+    if not o.codes:
+        _pinned(o, hub, slug, once(repo, pr))
     signal = repo_readiness.ci_merge_signal(repo, output_dir, now=now)
     if not signal:
         o.refuse("no_merge_signal", f"{repo}'s CI doesn't count as a merge signal: {signal.reason}")

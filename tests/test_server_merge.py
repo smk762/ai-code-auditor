@@ -42,12 +42,18 @@ class FakeHub:
         self.ci: object = {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}
         self.merges: list[dict] = []
         self.merge_error: Exception | None = None
+        self.change: dict | None = None  # the change pinned to a head; None: the world's own diff
+        self.pinned: list[str] = []
 
     def pull_state(self, slug: str, number: int) -> dict:
         return dict(self.state)
 
     def rollup(self, slug: str, sha: str) -> object:
         return self.ci
+
+    def change_at(self, slug: str, base: str, sha: str) -> dict:
+        self.pinned.append(f"{base}...{sha}")
+        return dict(self.change or {"diff": self.world["diff"], "files": self.world.get("files")})
 
     def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict:
         self.merges.append({"slug": slug, "number": number, "sha": sha, "message": message})
@@ -63,13 +69,15 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     hub = FakeHub()
     w = {"hub": hub, "diff": FIX, "title": "Fix x", "draft": False, "head": HEAD, "out": tmp_path,
          "signal": repo_readiness.MergeSignal(True, "CI runs the tests and is green on dev")}
+    hub.world = w
     monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
     monkeypatch.setenv("GITHUB_TOKEN", READ_SECRET)
     monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "owner/demo" if repo == "demo" else "")
     monkeypatch.setattr(merge_trust, "fetch_pr", lambda repo, n: {
-        "title": w["title"], "draft": w["draft"], "head": w["head"], "messages": [], "diff": w["diff"]})
+        "title": w["title"], "draft": w["draft"], "head": w["head"], "messages": [], "diff": w["diff"],
+        "files": w.get("files")})
     monkeypatch.setattr(server_merge, "GitHubMergeHub", lambda token: hub)
     monkeypatch.setattr(repo_readiness, "ci_merge_signal", lambda repo, out=None, now=None: w["signal"])
     w["cfg"] = autonomy.Config(**{**autonomy.load_config().__dict__, "ceiling": "merge"})
@@ -600,3 +608,118 @@ def test_the_owner_and_identity_come_from_settings_not_code(monkeypatch) -> None
     assert github_auth.merge_identity() == "bot[bot]" and github_auth.merge_owners() == {"a", "b"}
     src = Path(merge_enforcement.__file__).read_text(encoding="utf-8")
     assert "smk762" not in src
+
+
+# ── every tier present (#558: decide takes the lowest rank over them) ─────────
+
+def _two_tier_pr(w: dict) -> None:
+    """The PR resolves a LOW pack and a HIGH one, both validated by CC's token."""
+    from auditor.agent_pack import AgentCodingPack, write_pack
+
+    for pid, sev in (("pack-demo-1", "LOW"), ("pack-demo-2", "HIGH")):
+        write_pack(AgentCodingPack.from_dict({"work_item_id": pid, "kind": "nightly", "repo": {"name": "demo"},
+                                              "priority": {"severity": sev}, "narrative": {"title": "Off by one"}}),
+                   w["out"])
+    _validated(w["out"], FIX, CC, packs=[{"id": "pack-demo-1", "class": ""}, {"id": "pack-demo-2", "class": ""}])
+
+
+def test_the_merge_route_refuses_a_pr_with_a_lower_tier_pinned_at_report(world, monkeypatch) -> None:
+    """CC may merge in HIGH, the PR's unit, but a pin holds its LOW tier at report: the route goes through decide's
+    every-tier answer and refuses, and no grant lifts a pinned tier."""
+    _two_tier_pr(world)
+    pin = {"agent": CC, "tier": "LOW", "repo": "demo", "rank": "report", "reason": "LOW fixes regressed on demo"}
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: autonomy.Config(
+        **{**world["cfg"].__dict__, "overrides": (pin,)}))
+    body = _refused(world, "decide")
+    assert body["decision"]["tiers"] == {"LOW": "report", "HIGH": "merge"}, body
+    assert body["unit"] == f"{CC}/HIGH" and body["rank"] == "report", body
+    _grant(world, tier_ceiling="HIGH")
+    assert _refused(world, "decide")["grant"] is None
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: world["cfg"])
+    assert _merge(world)[0] == 200  # unpinned, CC holds merge in both tiers
+
+
+def test_a_grant_must_cover_every_tier_present_where_the_rank_is_pr(world) -> None:
+    _two_tier_pr(world)
+    _rank(world["out"], CC, "pr")
+    _grant(world, tier_ceiling="LOW")  # covers LOW, not HIGH
+    assert _refused(world, "decide")["grant"] is None
+    g = _grant(world, tier_ceiling="HIGH")
+    status, body = _merge(world)
+    assert status == 200 and g["id"] in body["grant"].split(","), body
+
+
+def test_a_grant_never_lifts_a_tier_earned_down_to_report(world) -> None:
+    _two_tier_pr(world)
+    _rank(world["out"], CC, "merge")
+    state = json.loads((world["out"] / autonomy.STATE_NAME).read_text())
+    state["units"][autonomy.unit_key(CC, "LOW")] = {"rank": "report", "reason": "a harm label"}
+    (world["out"] / autonomy.STATE_NAME).write_text(json.dumps(state))
+    _grant(world, tier_ceiling="HIGH")
+    body = _refused(world, "decide")
+    assert body["grant"] is None and body["decision"]["tiers"]["LOW"] == "report", body
+
+
+# ── the change merged is the change judged ───────────────────────────────────
+
+def test_the_route_refuses_when_the_diff_decide_judged_is_not_the_heads(world) -> None:
+    """GitHub's PR read takes the head and the diff in parallel: a push between them pairs HEAD with the diff of
+    another commit. Read again pinned to HEAD, the change differs, so nothing merges."""
+    world["hub"].change = {"diff": _diff("app/x.py", "app/y.py"), "files": None}
+    body = _refused(world, "diff_not_head")
+    assert world["hub"].pinned == [f"dev...{HEAD}"], "the change is read pinned to the head sha decide judged"
+    assert body["head"] == HEAD
+    world["hub"].change = None  # the same change at that sha
+    assert _merge(world)[0] == 200 and world["hub"].merges[0]["sha"] == HEAD
+
+
+@pytest.mark.parametrize("pinned", [{"diff": "", "files": None}, RuntimeError("compare failed")])
+def test_a_change_that_cant_be_pinned_to_the_head_refuses(world, pinned, monkeypatch) -> None:
+    if isinstance(pinned, Exception):
+        def boom(*a, **k):
+            raise pinned
+        monkeypatch.setattr(world["hub"], "change_at", boom)
+    else:
+        world["hub"].change = pinned
+    _refused(world, "diff_not_head")
+
+
+def test_a_binary_files_blob_must_be_the_heads_too() -> None:
+    blob = "diff --git a/img.png b/img.png\nindex 1111111..2222222 100644\nBinary files a/img.png and b/img.png differ\n"
+    judged = {"diff": blob, "files": [{"filename": "img.png", "status": "modified", "sha": "1" * 40}]}
+
+    class Hub:
+        change: dict = {}
+
+        def change_at(self, slug, base, sha):
+            return self.change
+
+    hub = Hub()
+    for files, ok in (([{"filename": "img.png", "status": "modified", "sha": "1" * 40}], True),
+                      ([{"filename": "img.png", "status": "modified", "sha": "2" * 40}], False), (None, False)):
+        o = server_merge.Outcome(repo="demo", pr=7, head=HEAD)
+        hub.change = {"diff": blob, "files": files}
+        server_merge._pinned(o, hub, "owner/demo", judged)
+        assert (o.codes == []) is ok, (files, o.reasons)
+
+
+# ── fix-loop agents (#573) are agents like any other ─────────────────────────
+
+def test_a_fix_loop_agent_merges_on_a_grant_and_reconciles_like_any_other(world) -> None:
+    fl = "fix-loop:grok-4.1-fast"
+    world["diff"] = _diff("app/q.py")
+    _validated(world["out"], world["diff"], fl)
+    world["token"] = agent_tokens.add(fl, "work", note="test")
+    _rank(world["out"], fl, "pr")
+    _refused(world, "decide")
+    g = _grant(world, agent=fl)
+    assert merge_grants.covering(fl, "demo", "HIGH", output_dir=world["out"])["id"] == g["id"]
+    status, body = _merge(world)
+    assert status == 200 and body["grant"] == g["id"] and body["attribution"] == {"agent": fl}, body["reasons"]
+    [row] = [r for r in server_merge.read_log(world["out"]) if r["outcome"] == "merged"]
+    assert row["agent"] == fl
+    now = datetime.now(UTC)
+    rep = merge_enforcement.reconcile(world["out"], hub=_github(_prs(now, (7, MERGE_SHA)), {7: "audit-merge-bot"}),
+                                      targets=[("demo", "owner/demo")], now=now, identity="audit-merge-bot",
+                                      owners={"owner-login"})
+    assert rep["by_route"] == 1 and rep["flagged"] == []
