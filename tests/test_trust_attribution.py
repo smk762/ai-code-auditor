@@ -134,6 +134,15 @@ def test_credited_agent_follows_merge_trust_derive(tmp_path: Path, agents: list[
     assert index[("a", merge_trust.fingerprint(diff))] == runs and began is not None
 
 
+def test_decide_treats_the_two_spellings_as_one_agent(tmp_path: Path) -> None:
+    diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
+    for a in (CC_DASH, CC):
+        assert merge_trust.record(tmp_path, repo="a", patch=diff, agent=a, base_sha="0" * 12,
+                                  packs=[{"id": "p1", "class": ""}])
+    d = merge_trust.derive("a", 1, tmp_path, fetch=lambda repo, n: {"diff": diff, "messages": []})
+    assert (d.agent, d.problem) == (CC, "")
+
+
 # ── one agent, one id ────────────────────────────────────────────────────────
 
 def test_the_two_spellings_are_one_agent() -> None:

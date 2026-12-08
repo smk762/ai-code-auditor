@@ -1180,18 +1180,11 @@ def load_validated(output_dir: str | Path) -> tuple[dict[tuple[str, str], list[d
 
 
 def credited_agent(runs: list[dict[str, Any]]) -> tuple[str, str]:
-    """``(agent, problem)`` for the validate_patch runs on one diff, by ``merge_trust.derive``'s rules: a run with
-    no agent (the shared token) vouches for nobody and cancels nobody; runs by two different agents cancel to ""
-    (unknown). Ids are compared canonically (``trailers.parse_agent``)."""
-    from auditor.merge_trust import SHARED_TOKEN_ONLY
-    from auditor.trailers import parse_agent
+    """``(agent, problem)`` for the validate_patch runs on one diff: ``merge_trust.credited_agent``, the rule
+    ``/audit/autonomy/decide`` applies, so trust is earned and spent on one record."""
+    from auditor.merge_trust import credited_agent as rule
 
-    agents = {parse_agent(str(r.get("agent") or "")) for r in runs} - {""}
-    if len(agents) == 1:
-        return agents.pop(), ""
-    if agents:
-        return "", f"the validate_patch runs on this diff were made by {len(agents)} different agents"
-    return "", SHARED_TOKEN_ONLY
+    return rule(runs)
 
 
 def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dict[str, Any]]],
