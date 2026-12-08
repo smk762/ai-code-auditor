@@ -97,6 +97,10 @@ UNKNOWN_AGENT = "unknown"  # trailers.UNKNOWN_AGENT
 ANY = "*"
 DEFAULT_EARN: dict[Tier, int] = {"LOW": 30, "MEDIUM": 60, "HIGH": 150}
 RETIRED_KEYS = {"window_prs": "earn", "min_days_at_level": "earn", "thresholds": "recurrence_breaks and earn"}
+# A level-era value (a profile's own autonomy.yaml is laid by its owner, and may be older than ranks) read as the rank
+# that permits no more than it did: draft_pr opened only drafts, which no rank does, so it reads as report.
+RANK_OF_OLD_LEVEL: dict[str, Rank] = {"draft_pr": "report", "ready_pr": "pr", "auto_merge": "merge"}
+_warned: set[tuple[str, str]] = set()
 RETIRED_SCOPE = "retired: trust ranks per (agent, risk tier) replace (repo, class, agent) scopes (#546 task 4)"
 
 
@@ -141,7 +145,8 @@ PROFILE_BASE = Config(default="report", floor="report", ceiling="report")
 def load_config(path: str | Path | None = None) -> Config:
     """Read and validate the config (``AI_AUDIT_AUTONOMY_CONFIG``, else ``config/autonomy.yaml``, or in a profile
     only the profile's ``autonomy.yaml``). A missing file is the defaults (``PROFILE_BASE`` in a profile); a bad
-    one raises ValueError."""
+    one raises ValueError. What the levels left behind is read the way ``limits`` reads a retired variable: ignored
+    or narrowed, never widened, with a warning naming it (:func:`_retired`)."""
     from auditor.profile import active, config_path
 
     in_profile = active() is not None
@@ -155,11 +160,16 @@ def load_config(path: str | Path | None = None) -> Config:
         raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a mapping")  # noqa: TRY004 — bad config data, not a bad call
-    errors: list[str] = [f"{k}: retired with the levels (#546); see {new}" for k, new in RETIRED_KEYS.items()
-                         if k in raw]
+    errors: list[str] = []
+    for k, new in RETIRED_KEYS.items():
+        if k in raw:
+            _retired(path, f"{k}: retired with the levels (#546) and ignored; see {new}")
 
     def rank(key: str, fallback: Rank) -> Rank:
         v = str(raw.get(key, fallback))
+        if v in RANK_OF_OLD_LEVEL:
+            _retired(path, f"{key}: the level {v!r} is read as the rank {RANK_OF_OLD_LEVEL[v]!r} (#546)")
+            v = RANK_OF_OLD_LEVEL[v]
         if not is_rank(v):
             errors.append(f"{key}: {v!r} is not one of {RANKS}")
             return fallback
@@ -207,7 +217,7 @@ def load_config(path: str | Path | None = None) -> Config:
         except re.error as exc:
             errors.append(f"sensitive.title_patterns: {pat!r}: {exc}")
     preds = _predecessors(raw.get("predecessors"), errors)
-    overrides = _overrides(raw.get("overrides"), ceiling, errors)
+    overrides = _overrides(raw.get("overrides"), ceiling, errors, path)
     if errors:
         raise ValueError(f"{path}: " + "; ".join(errors))
     return Config(
@@ -290,18 +300,40 @@ def _predecessors(raw: Any, errors: list[str]) -> dict[str, str]:
     return out
 
 
-def _overrides(raw: Any, ceiling: Rank, errors: list[str]) -> list[Override]:
+def _retired(path: str | Path, what: str) -> None:
+    """Warn, once per file and item, that a level-era item was ignored or narrowed."""
+    if (str(path), what) not in _warned:
+        _warned.add((str(path), what))
+        logger.warning("%s: %s", path, what)
+
+
+def _overrides(raw: Any, ceiling: Rank, errors: list[str], path: str | Path = CONFIG_PATH) -> list[Override]:
     out: list[Override] = []
     for i, o in enumerate(raw or []):
+        old = isinstance(o, dict) and "rank" not in o and o.get("level") in (*RANK_OF_OLD_LEVEL, "report")
+        if old:  # a level-era pin: its level read as a rank that permits no more; its class is handled below
+            o = {**o, "rank": RANK_OF_OLD_LEVEL.get(str(o["level"]), "report")}
+            _retired(path, f"overrides[{i}]: level {o['level']!r} is read as rank {o['rank']!r} (#546)")
         if not isinstance(o, dict) or not is_rank(rk := o.get("rank")) or not o.get("reason"):
             errors.append(f"overrides[{i}]: needs a rank (one of {RANKS}) and a reason")
             continue
-        if "class" in o or "level" in o:
-            errors.append(f"overrides[{i}]: class and level no longer key an override; use agent, tier, repo, rank")
+        if "level" in o and not old:
+            errors.append(f"overrides[{i}]: give rank, not level")
             continue
+        if "class" in o and (cls := str(o.get("class") or ANY)) != ANY:
+            # Class no longer keys an override. A pin below merge still holds, over the whole unit (narrower than
+            # it was); one that raised a class to merge is dropped (dropping a raise never widens anything).
+            if rk == "merge":
+                _retired(path, f"overrides[{i}]: a raise keyed by class {cls!r} is ignored (#546)")
+                continue
+            _retired(path, f"overrides[{i}]: class {cls!r} no longer keys an override; its {rk!r} pin holds for "
+                           "the whole unit (#546)")
         if _rank(rk) > _rank(ceiling):  # below the floor is allowed: that is how a unit gets `report`
-            errors.append(f"overrides[{i}]: rank {rk!r} is above the ceiling {ceiling!r}")
-            continue
+            if not old:
+                errors.append(f"overrides[{i}]: rank {rk!r} is above the ceiling {ceiling!r}")
+                continue
+            _retired(path, f"overrides[{i}]: capped at the ceiling {ceiling!r}")
+            rk = ceiling
         agent, tier, repo = str(o.get("agent") or ANY), str(o.get("tier") or ANY), str(o.get("repo") or ANY)
         if agent != ANY and _agent(agent) != agent:
             errors.append(f"overrides[{i}]: agent {agent!r} is not a canonical agent id (<tool>[:<model>])")

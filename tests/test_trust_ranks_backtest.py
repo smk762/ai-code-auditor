@@ -1,0 +1,44 @@
+"""scripts/trust_ranks_backtest.py: the bounds it states and the simulation's edges (it reads data, writes nothing)."""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+_spec = importlib.util.spec_from_file_location(
+    "trust_ranks_backtest", Path(__file__).resolve().parents[1] / "scripts" / "trust_ranks_backtest.py")
+assert _spec and _spec.loader
+bt = importlib.util.module_from_spec(_spec)
+sys.modules.setdefault(_spec.name, bt)  # dataclasses look their module up
+_spec.loader.exec_module(bt)
+
+
+def test_the_bound_is_clopper_pearson_for_0_or_1_failures() -> None:
+    from auditor.binomial import interval
+
+    for n in (30, 60, 150):
+        assert bt.bound(n, "pr") == pytest.approx(interval(0, n)[1], abs=1e-4)
+        assert bt.bound(n, "pack") == pytest.approx(interval(1, n)[1], abs=1e-4)  # two strikes: 1 in n can hold
+
+
+def _obs(rate: float, per_week: float = 100.0) -> object:
+    return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=1000, failures=int(rate * 1000),
+                       reverted=0, rate=rate, lags=[0.0])
+
+
+def test_a_clean_unit_reaches_the_rank_after_maturity_and_holds_it() -> None:
+    got = bt.simulate(_obs(0.0), 30, rule="pack", trials=20)
+    assert got["reached"] == 1.0 and got["held_share"] == 1.0 and got["demotions_per_12w"] == 0
+    assert 1.0 <= got["weeks_to_rank_median"] < 2.0  # a week to mature, then a few days of volume
+
+
+def test_a_unit_that_always_fails_never_reaches_it() -> None:
+    got = bt.simulate(_obs(1.0), 30, rule="pr", trials=5)
+    assert got["reached"] == 0.0 and got["weeks_to_rank_median"] is None
+
+
+def test_an_unconfirmed_recurrence_never_breaks_the_pack_rule() -> None:
+    got = bt.simulate(_obs(0.5), 30, rule="pack", confirm=0.0, trials=10)
+    assert got["reached"] == 1.0 and got["demotions_per_12w"] == 0
