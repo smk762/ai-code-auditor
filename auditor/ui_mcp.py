@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import mcp_server
+from auditor.textio import read_text_lenient
 
 DOC = Path(__file__).resolve().parents[1] / "docs" / "mcp.md"
 BASE_VAR = "$AI_AUDIT_PUBLIC_BASE_URL"
@@ -64,7 +65,7 @@ def tools_markdown() -> str:
 def _doc_prose(base_url: str) -> str:
     """``docs/mcp.md`` between its title and its generated tool list, naming this server's URL."""
     try:
-        doc = DOC.read_text(encoding="utf-8")
+        doc = read_text_lenient(DOC)
     except OSError:
         return (f"The MCP server is at `{base_url}{mcp_server.PATH}` (streamable HTTP). `docs/mcp.md` in the "
                 "repo says how to connect a client; this install doesn't carry it.\n")
