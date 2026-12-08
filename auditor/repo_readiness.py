@@ -667,11 +667,22 @@ def github_ci_status(mirrors_path: str | Path | None = None, *, token: str | Non
             return Result(UNKNOWN, "no GitHub remote for this repo in the mirror config")
         if call is None:
             return Result(UNKNOWN, "no GitHub token (GITHUB_TOKEN / GH_TOKEN): CI state on dev not read")
+        if len(errors) >= _GITHUB_MAX_ERRORS:  # GitHub is down or refusing: don't wait out a timeout per repo
+            return Result(UNKNOWN, f"CI state on dev not read: GitHub failed {len(errors)} times this run "
+                                   f"({errors[-1]})")
         owner, name = slug.split("/", 1)
-        data = call(_ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha})
+        try:
+            data = call(_ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha})
+        except Exception as exc:  # noqa: BLE001 — any failure leaves CI unknown, never green; counted for the breaker
+            errors.append(f"{type(exc).__name__}: {exc}"[:200])
+            return Result(UNKNOWN, f"CI state on dev not read: {errors[-1]}")
         return rollup_result(((data or {}).get("repository") or {}).get("object"), sha)
 
+    errors: list[str] = []
     return status
+
+
+_GITHUB_MAX_ERRORS = 3  # failed GitHub calls in one run before the rest of the run stops asking
 
 
 _ROLLUP_QUERY = """

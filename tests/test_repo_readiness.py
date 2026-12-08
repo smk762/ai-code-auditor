@@ -190,6 +190,15 @@ def test_github_ci_status_reads_the_rollup_and_without_a_token_or_remote_is_unkn
     assert rr.github_ci_status(token="")("demo", "b" * 40).status == UNKNOWN
     assert len(asked) == 1  # neither unknown asked GitHub
 
+    def down(query, variables):
+        asked.append(variables)
+        raise TimeoutError("timed out")
+
+    status = rr.github_ci_status(token="t", graphql=down)
+    got = [status("demo", "b" * 40) for _ in range(5)]
+    assert all(g.status == UNKNOWN for g in got) and "timed out" in got[-1].detail
+    assert len(asked) == 1 + 3  # after 3 failures the run stops asking
+
 
 def test_type_check_and_coverage_need_code_to_guard_and_a_ci_step_that_runs() -> None:
     def run(cid: str, files: dict) -> rr.Result:
