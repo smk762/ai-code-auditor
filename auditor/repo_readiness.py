@@ -14,7 +14,10 @@ Documented   ``agent_doc``: AGENTS.md or CLAUDE.md; ``doc_imports``: its ``@`` i
              ``setup_command`` and ``test_command``: the agent docs say how to set up and test
 Guarded      ``suite_rules_ci``: CI runs argus-ci's suite rules; ``deps_pinned``: every Python, npm
              and Terraform project has a lockfile (or fully pinned requirements);
-             ``branch_rules``: a workflow checks the branch rules (``main`` follows ``dev``)
+             ``branch_rules``: a workflow checks the branch rules (``main`` follows ``dev``);
+             ``ci_green``: GitHub's check rollup on the commit read is success (#545);
+             ``ci_type_check``: CI runs a type checker (mypy, pyright, ty, tsc); ``coverage_threshold``:
+             CI fails under a coverage threshold (a flag, or a config threshold on a run that measures it)
 ===========  ==================================================================================
 
 A repo reaches a level when it has reached the one before and at least ``THRESHOLD`` (80%) of the
@@ -32,10 +35,18 @@ workflow call, and the workflows and composite actions it ``uses`` (in this repo
 scanned repo's mirror at its ``origin/dev``, not the ``@ref`` it pins), two calls deep. A ``make``
 target or ``npm run`` script a step names adds its recipe.
 
+``ci_green`` is the one check read off the mirror: GitHub's ``statusCheckRollup`` on that same commit,
+with the API's token (``auditor.github_auth``). No token, no GitHub remote, an error, no CI on the commit
+or CI still running is unknown, never green. A repo with no Python or TypeScript passes ``ci_type_check``,
+and one with no code passes ``coverage_threshold``: there is nothing for them to guard.
+
 The report also sets each repo's level beside its waived and unverified rates, with sample sizes,
 per repo and per level: whether a level predicts fix outcomes is what this report is for. Until it is
-shown to, it is report-only: nothing that resolves, closes or gates packs, or decides autonomy, reads
-it (``test_repo_readiness``). ``reports/repo_readiness.json`` is what the API and the Repos page serve.
+shown to, no gate and no autonomy decision reads it, and nothing that resolves or closes finding packs
+does (``test_repo_readiness``). What reads it: ``auditor.readiness_packs`` turns its failed checks into
+readiness packs and resolves them when the check passes (#545), and :func:`ci_merge_signal` says whether a
+repo's CI counts as a merge signal, for a merge gate to call (#546; nothing calls it yet).
+``reports/repo_readiness.json`` is what the API and the Repos page serve.
 """
 from __future__ import annotations
 
@@ -181,6 +192,7 @@ class Ctx:
     mirrors: Mirrors
     test_env: dict[str, Any] | None  # the whole test-env report, or None when there is none
     ci: CI | None = None  # read once, by the first check that needs it
+    ci_status: CiStatus | None = None  # CI's state on a commit (GitHub); None: never read, so unknown
 
 
 @dataclass(frozen=True)
@@ -499,6 +511,204 @@ def check_ci_lint(tree: Tree, ctx: Ctx) -> Result:
     return _ci_result(_ci(tree, ctx), LINT_CMD_RE, "a linter or type checker")
 
 
+# ── CI as a guard: a type checker, a coverage threshold, green on dev (#545) ──
+
+TYPE_CMD_RE = re.compile(r"\b(mypy|basedpyright|pyright|ty\s+check|pytype|pyre\s+check|vue-tsc|svelte-check|tsc"
+                         r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:typecheck|type-check|check-types|tsc)"
+                         r"|make\s+(?:typecheck|type-check))\b")
+# A step that installs a tool names it without running it (``pip install mypy``).
+_INSTALL_RE = re.compile(r"^\s*(?:sudo\s+)?(?:python3?\s+-m\s+)?(?:pip3?|uv\s+pip|uv\s+tool|uv|pipx|poetry|npm|pnpm"
+                         r"|yarn|bun)\s+(?:install|add|sync|i|ci)\b")
+_SEGMENT_SPLIT = re.compile(r"&&|\|\||;|\n")
+_PY_RE = re.compile(r"\.pyi?$")
+_TS_RE = re.compile(r"\.(?:ts|tsx|mts|cts)$")
+_CODE_RE = re.compile(r"\.(?:pyi?|[cm]?[jt]sx?|go|rs)$")
+
+
+def _run_segments(ci: CI) -> list[str]:
+    """CI commands cut at ``&&``, ``;`` and newlines, comments and install steps left out."""
+    out = []
+    for c in ci.commands:
+        for seg in _SEGMENT_SPLIT.split(_SHELL_COMMENT_RE.sub("", c)):
+            if seg.strip() and not _INSTALL_RE.match(seg):
+                out.append(seg)
+    return out
+
+
+def check_ci_type_check(tree: Tree, ctx: Ctx) -> Result:
+    own = _own(tree.files)
+    if not any(_PY_RE.search(f) or _TS_RE.search(f) for f in own):
+        return Result(PASS, "no Python or TypeScript to type-check")
+    ci = _ci(tree, ctx)
+    for seg in _run_segments(ci):
+        if m := TYPE_CMD_RE.search(seg):
+            return Result(PASS, f"CI runs {m.group(1)}")
+    if ci.unread:
+        return Result(UNKNOWN, "; ".join(ci.unread[:3]))
+    if not ci.workflows:
+        return Result(FAIL, "no CI workflows")
+    return Result(FAIL, "no CI step runs a type checker (mypy, pyright, ty, tsc)")
+
+
+# A threshold on the command line: the run fails under it.
+COV_FLAG_RE = re.compile(r"(--cov-fail-under|--fail-under(?:-lines|-regions|-functions)?|--check-coverage"
+                         r"|--coverage\.thresholds)\b")
+# A run that measures coverage, so a threshold in config applies to it.
+COV_RUN_RE = re.compile(r"(--cov\b|\bcoverage\s+(?:run|report|xml|json|lcov)\b|--coverage\b|\bc8\b|\bnyc\b"
+                        r"|\btarpaulin\b|\bllvm-cov\b|-coverprofile\b)")
+_FAIL_UNDER_RE = re.compile(r"^\s*fail_under\s*=\s*['\"]?(\d+(?:\.\d+)?)", re.MULTILINE)
+_ADDOPTS_COV_RE = re.compile(r"--cov-fail-under[= ]\s*['\"]?(\d+)")
+_JS_THRESHOLD_RE = re.compile(r"\b(coverageThreshold|thresholds|check-coverage|checkCoverage)\b")
+_JS_COLLECT_RE = re.compile(r"\b(collectCoverage\s*[:=]\s*true|\"collectCoverage\"\s*:\s*true|enabled\s*:\s*true)")
+_JS_COV_CONFIGS = re.compile(r"(^|/)(jest|vitest|vite)\.config\.[cm]?[jt]s$|(^|/)\.(nycrc|c8rc)(\.json|\.ya?ml)?$")
+
+
+def _coverage_config(tree: Tree, ev: _Any) -> tuple[str, bool, bool]:
+    """A threshold set in config: (where, whether its run measures coverage by itself, whether pytest runs it)."""
+    for f in _own(tree.files):
+        name = PurePosixPath(f).name
+        if name in ("pyproject.toml", "setup.cfg", "tox.ini", ".coveragerc", "pytest.ini"):
+            text = ev.read(tree, f)
+            if text is None:
+                continue
+            if (m := _ADDOPTS_COV_RE.search(text)) and int(m.group(1)) > 0:
+                return f"{f} (pytest --cov-fail-under={m.group(1)})", True, True
+            if (m := _FAIL_UNDER_RE.search(text)) and float(m.group(1)) > 0:
+                return f"{f} (fail_under = {m.group(1)})", False, False
+        elif name == "package.json" or _JS_COV_CONFIGS.search(f):
+            text = ev.read(tree, f)
+            if text is None:
+                continue
+            if name == "package.json":
+                try:
+                    pkg = json.loads(text)
+                except ValueError:
+                    ev.unread.append(f"{f}: not JSON")
+                    continue
+                jest = pkg.get("jest") if isinstance(pkg, dict) else None
+                if isinstance(jest, dict) and jest.get("coverageThreshold"):
+                    return f"{f} (jest coverageThreshold)", bool(jest.get("collectCoverage")), False
+                continue
+            if _JS_THRESHOLD_RE.search(text):
+                return f"{f} (coverage threshold)", bool(_JS_COLLECT_RE.search(text)), False
+    return "", False, False
+
+
+def check_coverage_threshold(tree: Tree, ctx: Ctx) -> Result:
+    if not any(_CODE_RE.search(f) for f in _own(tree.files)):
+        return Result(PASS, "no code a coverage tool measures")
+    ci = _ci(tree, ctx)
+    segs = _run_segments(ci)
+    for seg in segs:
+        if m := COV_FLAG_RE.search(seg):
+            return Result(PASS, f"CI runs with {m.group(1).split()[0]}")
+    if any("go-test-coverage" in u for u in ci.uses):
+        return Result(PASS, "CI uses go-test-coverage")
+    ev = _Any()
+    where, by_itself, via_pytest = _coverage_config(tree, ev)
+    if where:
+        runs_cov = any(COV_RUN_RE.search(s) for s in segs)
+        runs_pytest = any(re.search(r"\b(pytest|py\.test|tox|nox)\b", s) for s in segs)
+        if runs_cov or (via_pytest and runs_pytest) or (by_itself and any(TEST_CMD_RE.search(s) for s in segs)):
+            return Result(PASS, f"threshold in {where}, and CI measures coverage")
+    if ci.unread or ev.unread:
+        return Result(UNKNOWN, "; ".join((ci.unread + ev.unread)[:3]))
+    if not ci.workflows:
+        return Result(FAIL, "no CI workflows")
+    if where:
+        return Result(FAIL, f"a threshold in {where}, but no CI step measures coverage")
+    return Result(FAIL, "no coverage threshold that fails CI (pytest --cov-fail-under, fail_under, "
+                        "coverageThreshold, vitest thresholds)")
+
+
+CiStatus = Callable[[str, str], Result]
+
+
+def check_ci_green(tree: Tree, ctx: Ctx) -> Result:
+    """GitHub's check rollup on the commit the other checks read (the mirror's ``origin/dev``). Anything but
+    a rollup that reads success or failure is unknown, never green."""
+    ci = _ci(tree, ctx)
+    if not ci.workflows:
+        return Result(UNKNOWN, "; ".join(ci.unread[:3])) if ci.unread else Result(FAIL, "no CI workflows")
+    if ctx.ci_status is None:
+        return Result(UNKNOWN, "CI state on dev not read (no GitHub access configured)")
+    try:
+        r = ctx.ci_status(ctx.repo, tree.sha)
+    except Exception as exc:  # noqa: BLE001 — anything that stops the read leaves CI unknown, never green
+        return Result(UNKNOWN, f"CI state on dev not read: {type(exc).__name__}: {exc}"[:300])
+    if not isinstance(r, Result) or r.status not in (PASS, FAIL, UNKNOWN):
+        return Result(UNKNOWN, "CI state on dev not read: an unexpected answer")
+    return r
+
+
+def github_ci_status(mirrors_path: str | Path | None = None, *, token: str | None = None,
+                     graphql: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None) -> CiStatus:
+    """A :data:`CiStatus` reading GitHub's ``statusCheckRollup`` with the API's token (``auditor.github_auth``).
+    No token, no GitHub remote, an error or a rollup still pending is unknown."""
+    from auditor.github_auth import github_token
+
+    tok = github_token() if token is None else token
+    try:
+        from auditor.merge_poll import list_poll_targets
+
+        slugs = dict(list_poll_targets(mirrors_path))
+    except Exception as exc:  # noqa: BLE001 — no slugs: every repo's CI state is unknown, with the reason
+        logger.info("readiness: no GitHub slugs: %s", exc)
+        slugs = {}
+    call = graphql
+    if call is None and tok:
+        from auditor.pr_intel import github_graphql
+
+        call = github_graphql(tok)
+
+    def status(repo: str, sha: str) -> Result:
+        slug = slugs.get(repo, "")
+        if not slug:
+            return Result(UNKNOWN, "no GitHub remote for this repo in the mirror config")
+        if call is None:
+            return Result(UNKNOWN, "no GitHub token (GITHUB_TOKEN / GH_TOKEN): CI state on dev not read")
+        owner, name = slug.split("/", 1)
+        data = call(_ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha})
+        return rollup_result(((data or {}).get("repository") or {}).get("object"), sha)
+
+    return status
+
+
+_ROLLUP_QUERY = """
+query($owner: String!, $name: String!, $sha: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $sha) { ... on Commit { statusCheckRollup { state
+      contexts(first: 100) { nodes {
+        __typename
+        ... on CheckRun { name conclusion status }
+        ... on StatusContext { context state }
+      } }
+    } } }
+  }
+}
+"""
+_RED = frozenset({"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"})
+
+
+def rollup_result(obj: Any, sha: str) -> Result:
+    """Green only on a rollup that reads SUCCESS; red on FAILURE or ERROR, naming the failed checks."""
+    short = sha[:12]
+    if not isinstance(obj, dict):
+        return Result(UNKNOWN, f"GitHub doesn't have dev's commit {short}")
+    rollup = obj.get("statusCheckRollup")
+    if not isinstance(rollup, dict):
+        return Result(UNKNOWN, f"no CI ran on dev's commit {short}")
+    state = str(rollup.get("state") or "").upper()
+    if state == "SUCCESS":
+        return Result(PASS, f"CI green on dev ({short})")
+    if state in ("FAILURE", "ERROR"):
+        nodes = ((rollup.get("contexts") or {}).get("nodes") or [])
+        red = sorted({str(n.get("name") or n.get("context") or "?") for n in nodes if isinstance(n, dict)
+                      and str(n.get("conclusion") or n.get("state") or "").upper() in _RED})
+        return Result(FAIL, f"CI red on dev ({short}): " + (", ".join(red[:8]) or state.lower()))
+    return Result(UNKNOWN, f"CI on dev ({short}) is {state.lower() or 'not reported'}")
+
+
 # ── agent docs ───────────────────────────────────────────────────────────────
 
 AGENT_DOCS = ("AGENTS.md", "CLAUDE.md")
@@ -750,6 +960,9 @@ CHECKS: tuple[Check, ...] = (
     Check("suite_rules_ci", 4, "suite rules in CI", check_suite_rules_ci),
     Check("deps_pinned", 4, "dependencies pinned", check_deps_pinned),
     Check("branch_rules", 4, "branch rules checked", check_branch_rules),
+    Check("ci_green", 4, "CI green on dev", check_ci_green),
+    Check("ci_type_check", 4, "CI runs a type checker", check_ci_type_check),
+    Check("coverage_threshold", 4, "CI enforces a coverage threshold", check_coverage_threshold),
 )
 
 
@@ -872,8 +1085,9 @@ def _mirrors_config(mirrors_path: str | Path | None) -> tuple[dict[str, Path], d
 
 
 def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None = None,
-        repos: list[str] | None = None, write: bool = True) -> dict[str, Any]:
-    """Assess every scanned repo's mirror (or *repos*; the others keep their last result) and write the report."""
+        repos: list[str] | None = None, write: bool = True, ci_status: CiStatus | None = None) -> dict[str, Any]:
+    """Assess every scanned repo's mirror (or *repos*; the others keep their last result) and write the report.
+    *ci_status* reads CI's state on dev (default: GitHub, :func:`github_ci_status`)."""
     from auditor.test_env_readiness import load_report as load_test_env
     from auditor.trust_metrics import load_packs
 
@@ -882,6 +1096,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     if unknown := sorted(set(repos or ()) - set(paths)):
         raise ValueError(f"no mirror configured for: {', '.join(unknown)}")
     mirrors = Mirrors(paths, aliases)
+    if ci_status is None:
+        ci_status = github_ci_status(mirrors_path)
     test_env = load_test_env(out)
     prev = ((load_report(out) or {}).get("repos") or {}) if repos else {}
     results: dict[str, dict[str, Any]] = {}
@@ -896,7 +1112,7 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
             results[name] = {"level": None, "name": "unknown", "at_least": None, "reason": str(exc)[:300],
                              "checks": [], "failing": [], "next_level": []}
             continue
-        results[name] = assess(name, tree, Ctx(name, mirrors, test_env))
+        results[name] = assess(name, tree, Ctx(name, mirrors, test_env, ci_status=ci_status))
     try:
         outcomes = outcomes_by_repo(load_packs(out))
     except Exception as exc:
@@ -907,7 +1123,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     report = {
         "generated_at": datetime.now(UTC).isoformat(),
         "threshold": THRESHOLD,
-        "report_only": "not read by autonomy, any gate, or anything that resolves or closes packs (#164)",
+        "report_only": ("not read by autonomy or any gate (#164); its failed checks open readiness packs, "
+                        "and a passing check resolves its own (auditor/readiness_packs.py, #545)"),
         "test_env_at": (test_env or {}).get("generated_at"),
         "summary": summarize(results),
         "comparison": compare(results, outcomes),
@@ -943,3 +1160,58 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
     except Exception as exc:
         logger.warning("repo readiness failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
+
+
+# ── CI as a merge signal ─────────────────────────────────────────────────────
+
+MERGE_SIGNAL_CHECKS = ("ci_tests", "ci_green")
+
+
+@dataclass(frozen=True)
+class MergeSignal:
+    """Whether a repo's CI counts as a merge signal, and why not when it doesn't. Truthy only when it does."""
+
+    ok: bool
+    reason: str
+    dev_sha: str = ""
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def merge_signal(result: dict[str, Any] | None) -> MergeSignal:
+    """:func:`ci_merge_signal` on one repo's readiness result: every check in :data:`MERGE_SIGNAL_CHECKS`
+    passed (CI exists, runs the tests, and is green on dev). An unknown or missing check is a no."""
+    if not isinstance(result, dict) or not result.get("checks"):
+        return MergeSignal(False, str((result or {}).get("reason") or "no readiness result for this repo"))
+    by_id = {c.get("id"): c for c in result["checks"] if isinstance(c, dict)}
+    sha = str(result.get("dev_sha") or "")
+    for cid in MERGE_SIGNAL_CHECKS:
+        c = by_id.get(cid)
+        if c is None:
+            return MergeSignal(False, f"{cid}: not in the readiness result", sha)
+        if c.get("status") != PASS:
+            return MergeSignal(False, f"{cid}: {c.get('status')}: {str(c.get('detail') or '')[:200]}", sha)
+    return MergeSignal(True, "CI runs the tests and is green on dev", sha)
+
+
+def ci_merge_signal(repo: str, output_dir: str | Path | None = None, *,
+                    now: datetime | None = None) -> MergeSignal:
+    """Does *repo*'s CI count as a merge signal? Yes only when the latest readiness report, no older than
+    ``readiness.merge_signal_max_age_hours``, has CI running the tests and green on dev. A missing, stale or
+    unreadable report, or an unknown check, is a no with the reason. Reads the report; never raises."""
+    from auditor import limits
+
+    rep = load_report(_output_dir(output_dir))
+    if rep is None:
+        return MergeSignal(False, "no readiness report (ai-audit readiness)")
+    try:
+        at = datetime.fromisoformat(str(rep.get("generated_at") or ""))
+        at = at if at.tzinfo else at.replace(tzinfo=UTC)
+    except ValueError:
+        return MergeSignal(False, "the readiness report has no readable generated_at")
+    age_h = ((now or datetime.now(UTC)) - at).total_seconds() / 3600
+    max_age = limits.number("readiness.merge_signal_max_age_hours")
+    if age_h > max_age:
+        return MergeSignal(False, f"the readiness report is {age_h:.0f}h old (over {max_age:g}h)")
+    return merge_signal((rep.get("repos") or {}).get(repo))
