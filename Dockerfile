@@ -84,8 +84,14 @@ COPY gpu-tenant.yaml /app/gpu-tenant.yaml
 # ruff: fatal-only lint of patched files in validate_patch (per-project test venvs are built at runtime)
 # uv: builds a test env on the interpreter a project's requires-python asks for when the image's
 # doesn't satisfy it (validator.test_python, #141); its interpreters live in the venv cache.
+# Editable: the installed `auditor` and `cli` are /app's. A copy in site-packages had no config/ beside it, so the
+# `ai-audit` console script (sys.path[0] is /usr/local/bin: `docker exec audit-api ai-audit ...`, the watchdog's
+# in-container checks, `ai-audit test-env` in the image) read limits from site-packages/config/limits.yaml, found
+# none, and ran on the code defaults. The check after it imports from / and fails the build if that comes back.
 COPY uv.lock /app/uv.lock
-RUN scripts/install_locked.sh image
+RUN scripts/install_locked.sh --editable image \
+    && cd / && python -c "import importlib.util as u, auditor.limits as m; c = u.find_spec('cli').origin; \
+        assert m.SHARED.is_file() and c == '/app/cli.py', (m.SHARED, c)"
 
 # semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
 # skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's
