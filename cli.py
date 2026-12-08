@@ -550,6 +550,20 @@ def _build_parser() -> argparse.ArgumentParser:
                             "the last 7 days")
     agu.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    acts = sub.add_parser("actions", help="The action record (#546): each agent action with model, tier, outcome, "
+                          "tokens and backed cost, joined from the action log, pack-loop logs and spend ledger")
+    for flag in ("agent", "model", "tier", "repo"):
+        acts.add_argument(f"--{flag}", default=None, help=f"Only this {flag}")
+    acts.add_argument("--type", dest="action_type", default=None, help="Only this action type (claim, validate, "
+                      "session, scan …)")
+    acts.add_argument("--since", default=None, help="ISO date or time (default: 7 days before --until)")
+    acts.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
+    acts.add_argument("--group-by", default=None, help="Comma-separated fields to summarise by (action_type, model, "
+                      "tier, agent, repo, finding_class, billing, source, outcome, error_class, origin, security)")
+    acts.add_argument("--limit", type=int, default=50, help="Records shown, newest first (at most 5000)")
+    acts.add_argument("--offset", type=int, default=0)
+    acts.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -2791,6 +2805,16 @@ def main() -> None:
 
         report = agent_usage.usage(load_ecosystem_config().output_dir)
         print(json.dumps(report, indent=2) if args.json else agent_usage.render(report))
+    elif args.command == "actions":
+        from auditor import action_record
+
+        try:
+            rep = action_record.query(load_ecosystem_config().output_dir, since=args.since, until=args.until,
+                                      group_by=args.group_by, limit=args.limit, offset=args.offset, agent=args.agent,
+                                      model=args.model, tier=args.tier, action_type=args.action_type, repo=args.repo)
+        except ValueError as exc:
+            sys.exit(f"ai-audit actions: {exc}")
+        print(json.dumps(rep, indent=2) if args.json else action_record.render(rep))
     elif args.command == "pack-savings":
         _run_pack_savings(as_json=args.json, cached=args.cached, history=args.history)
     elif args.command == "test-env":

@@ -53,6 +53,10 @@ POST /audit/packs/gc                 Close stale finding packs as obsolete (auth
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
 GET  /audit/trust/policy.json         The trust policy, built from what the code loads (#546); each item names its source
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
+GET  /audit/actions/records.json     The action record (#546): each agent action with model, tier, outcome, tokens,
+                                     backed cost (agent, model, tier, action_type, repo, since, until, limit, offset;
+                                     group_by= for summary rows)
+GET  /audit/actions/summary.json     The action record grouped (group_by=, default action_type,model,tier)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
 GET  /audit/prose-rules.json          Rules in each repo's agent docs and the check enforcing each (#59; report-only)
@@ -85,6 +89,7 @@ GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvec
                                      Each match has area_recurrence (same file, close, resolved before; #336)
 GET  /audit/area-recurrence.json      Active packs in a file where a close finding was resolved before, plus the gate
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
+GET  /ui/mcp                         MCP tools page: how to connect a client, the loop, each tool's arguments
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
@@ -101,6 +106,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import html
 import json
 import logging
 import os
@@ -1237,6 +1243,21 @@ def get_architecture_page() -> HTMLResponse:
     return HTMLResponse(render_page("architecture.html", "/ui/architecture"))
 
 
+@app.get("/ui/mcp", response_class=HTMLResponse)
+def get_mcp_page(request: Request) -> HTMLResponse:
+    """The MCP server's tools and how to connect a client, from docs/mcp.md and the registered tools."""
+    from conductor.publish import public_base_url
+
+    from auditor import mcp_server
+    from auditor.ui import render_markdown
+    from auditor.ui_mcp import page_markdown
+
+    # The base this request reached the API on, when no public base is set: the URL a client on this network uses.
+    base = public_base_url() or str(request.base_url).rstrip("/")
+    return HTMLResponse(render_page("mcp.html", "/ui/mcp", {
+        "endpoint": html.escape(base + mcp_server.PATH), "content": render_markdown(page_markdown(base))}))
+
+
 @app.get("/audit/night.json")
 def get_night_json(run: str = Query(default="", description="rest session id; default: newest")) -> JSONResponse:
     """One rest session in detail (missions, problems, decisions, spend) plus recent sessions."""
@@ -1996,6 +2017,35 @@ def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
 def get_actions_json(days: int = 14) -> JSONResponse:
     """Write requests and refusals per route per day from the append-only action log (#269). Read-only."""
     return JSONResponse(action_log.summary(_output_dir(), days=max(1, min(days, 90))))
+
+
+@app.get("/audit/actions/records.json")
+def get_action_records_json(agent: str | None = None, model: str | None = None, tier: str | None = None,
+                            action_type: str | None = None, repo: str | None = None, since: str | None = None,
+                            until: str | None = None, group_by: str | None = None, limit: int = 500,
+                            offset: int = 0) -> JSONResponse:
+    """The action record (#546): one line per agent action, joined from the action log, the pack-loop run logs and
+    the spend ledger, with model, tier, outcome, tokens and backed cost (``auditor/action_record.py``). Newest
+    first, paged (``limit`` at most 5000); with ``group_by`` (comma-separated) one summary row per group instead.
+    Default window: the last 7 days. Read-only and display only. Same as ``ai-audit actions --json``."""
+    from auditor import action_record
+
+    try:
+        return JSONResponse(action_record.query(
+            _output_dir(), since=since, until=until, group_by=group_by, limit=limit, offset=offset,
+            agent=agent, model=model, tier=tier, action_type=action_type, repo=repo))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/audit/actions/summary.json")
+def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str | None = None,
+                            model: str | None = None, tier: str | None = None, action_type: str | None = None,
+                            repo: str | None = None, since: str | None = None, until: str | None = None) -> JSONResponse:
+    """The action record grouped (default by action type, model and tier): count, success share, total and mean
+    backed USD, tokens. Same as ``/audit/actions/records.json?group_by=``."""
+    return get_action_records_json(agent=agent, model=model, tier=tier, action_type=action_type, repo=repo,
+                                   since=since, until=until, group_by=group_by or "action_type")
 
 
 @app.get("/audit/repro-labels.json")

@@ -56,7 +56,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -316,10 +316,25 @@ _LINT_FILES = ("ruff.toml", ".ruff.toml", ".flake8", ".pylintrc", "pylintrc", ".
 _TYPE_FILES = ("mypy.ini", ".mypy.ini", "pyrightconfig.json", "tsconfig.json", "ty.toml")
 
 
+_LINTER_RUN_RE = re.compile(r"\b(ruff\s+check|flake8|pylint|eslint|biome\s+(?:check|lint|ci)|next\s+lint"
+                            r"|tflint|shellcheck)\b")
+
+
 def check_linter(tree: Tree, ctx: Ctx) -> Result:
-    return _config_check(tree, _LINT_FILES, ("tool.ruff", "tool.flake8", "flake8", "tool.pylint", "pylint"),
-                         ("lint",), "no linter configured (ruff, flake8, pylint, eslint, biome)",
-                         extra=lambda text: '"eslintConfig"' in text)
+    """A linter config, or CI running a linter on its defaults (``ruff check .`` with no config file is a linter
+    the repo has chosen and runs)."""
+    r = _config_check(tree, _LINT_FILES, ("tool.ruff", "tool.flake8", "flake8", "tool.pylint", "pylint"),
+                      ("lint",), "no linter configured (ruff, flake8, pylint, eslint, biome)",
+                      extra=lambda text: '"eslintConfig"' in text)
+    if r.status == PASS:
+        return r
+    ci = _ci(tree, ctx)
+    for seg in _run_segments(ci):
+        if m := _LINTER_RUN_RE.search(seg):
+            return Result(PASS, f"CI runs {m.group(1).split()[0]} (its defaults)")
+    if r.status == FAIL and ci.unread:
+        return Result(UNKNOWN, "; ".join(ci.unread[:3]))
+    return r
 
 
 def check_type_checker(tree: Tree, ctx: Ctx) -> Result:
@@ -341,6 +356,7 @@ class CI:
     uses: list[str]  # every workflow and action named by ``uses:``
     workflows: list[tuple[str, str]]  # (path, name:) of this repo's own workflows
     unread: list[str]
+    invalid: list[str] = field(default_factory=list)  # own workflows that aren't valid YAML: GitHub runs none
 
 
 def _yaml(text: str) -> Any:
@@ -430,10 +446,16 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
     for f in sorted(tree.files):
         if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", f):
             try:
-                doc = _yaml(tree.text(f))
+                text = tree.text(f)
             except Unreadable as exc:
                 ci.unread.append(str(exc))
                 continue
+            try:
+                doc = yaml.safe_load(text)
+            except yaml.YAMLError as exc:
+                # GitHub can't parse it either, so it runs nothing: CI is broken, not unknowable (ci_green).
+                ci.invalid.append(f"{f}: invalid YAML ({str(exc).splitlines()[0][:80]})")
+                doc = None
             ci.workflows.append((f, str(doc.get("name") or "") if isinstance(doc, dict) else ""))
             walk(tree, f, 0)
     ci.commands += _recipes(tree, ci.commands, ci.unread)
@@ -540,14 +562,34 @@ def check_ci_type_check(tree: Tree, ctx: Ctx) -> Result:
     if not any(_PY_RE.search(f) or _TS_RE.search(f) for f in own):
         return Result(PASS, "no Python or TypeScript to type-check")
     ci = _ci(tree, ctx)
-    for seg in _run_segments(ci):
+    segs = _run_segments(ci)
+    for seg in segs:
         if m := TYPE_CMD_RE.search(seg):
             return Result(PASS, f"CI runs {m.group(1)}")
     if ci.unread:
         return Result(UNKNOWN, "; ".join(ci.unread[:3]))
     if not ci.workflows:
         return Result(FAIL, "no CI workflows")
+    if any(_PYTEST_RE.search(s) for s in segs):
+        # A type checker run from inside the test suite (this repo's tests/test_typecheck.py calls mypy.api).
+        ev = _Any()
+        for f in _own(tree.files):
+            if f.endswith(".py") and _TEST_FILE_RE.search(f) and _TYPECHECK_TEST_NAME.search(PurePosixPath(f).name):
+                text = ev.read(tree, f)
+                if text is not None and (m := _TYPECHECK_CALL_RE.search(text)):
+                    return Result(PASS, f"CI's pytest runs {f}, which calls {m.group(1) or m.group(2)}")
+        if ev.unread:
+            return Result(UNKNOWN, "; ".join(ev.unread[:3]))
+        # Configured and the suite runs in CI: a test elsewhere may run it, which this can't rule out.
+        if _config_check(tree, _TYPE_FILES, ("tool.mypy", "mypy", "tool.pyright", "tool.ty"), (), "").status != FAIL:
+            return Result(UNKNOWN, "a type checker is configured and CI runs pytest, but no CI step or "
+                                   "type-check test was found to run it")
     return Result(FAIL, "no CI step runs a type checker (mypy, pyright, ty, tsc)")
+
+
+_PYTEST_RE = re.compile(r"\b(pytest|py\.test|tox|nox)\b")
+_TYPECHECK_TEST_NAME = re.compile(r"typ|mypy|pyright", re.IGNORECASE)
+_TYPECHECK_CALL_RE = re.compile(r"\b(mypy\.api|from\s+mypy\b|import\s+mypy\b|pyright)\b|[\"'](mypy|pyright)[\"']")
 
 
 # A threshold on the command line: the run fails under it.
@@ -630,6 +672,8 @@ def check_ci_green(tree: Tree, ctx: Ctx) -> Result:
     ci = _ci(tree, ctx)
     if not ci.workflows:
         return Result(UNKNOWN, "; ".join(ci.unread[:3])) if ci.unread else Result(FAIL, "no CI workflows")
+    if ci.invalid:  # GitHub runs nothing from it, and a rollup of the workflows that did run can read green
+        return Result(FAIL, "a workflow on dev isn't valid YAML, so it doesn't run: " + "; ".join(ci.invalid[:3]))
     if ctx.ci_status is None:
         return Result(UNKNOWN, "CI state on dev not read (no GitHub access configured)")
     try:

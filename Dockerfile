@@ -72,6 +72,8 @@ COPY alembic.ini /app/alembic.ini
 COPY config /app/config
 COPY memory /app/memory
 COPY scripts /app/scripts
+# the /ui/mcp page renders this doc (auditor/ui_mcp.py)
+COPY docs/mcp.md /app/docs/mcp.md
 COPY cli.py /app/cli.py
 # argus-iris tenant manifest, the default ARGUS_GPU_TENANT_MANIFEST (auditor/gpu_lease.py)
 COPY gpu-tenant.yaml /app/gpu-tenant.yaml

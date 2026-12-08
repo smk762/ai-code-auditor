@@ -517,8 +517,21 @@ def test_a_session_is_recorded_in_the_pack_loop_lane_per_model(tmp_path, monkeyp
     (row,) = get_ledger().rows_since(0)
     _ts, lane, model, note, tin, tout, _batch, usd = row
     assert (lane, model, note, tin, tout) == ("pack_loop", "claude-sonnet-5-5", "pack:p1", 1_000, 2_000)
-    assert usd == pytest.approx(cost_usd("claude-sonnet-5-5", 1_000, 2_000, cache_write=30_000, cache_read=400_000))
+    # the session ran with a 1-hour cache (session_env): its writes bill at 2x input, as total_cost_usd has them
+    assert usd == pytest.approx(cost_usd("claude-sonnet-5-5", 1_000, 2_000, cache_write=30_000, cache_read=400_000,
+                                         cache_write_1h=30_000))
     assert get_ledger().summary()["lanes"]["pack_loop"]["spent"] == pytest.approx(usd, abs=1e-4)
+
+
+def test_a_session_on_a_five_minute_cache_is_priced_at_that_rate(tmp_path, monkeypatch):
+    from auditor.spend_ledger import cost_usd, get_ledger
+
+    monkeypatch.setenv(pack_loop.CACHE_TTL_VAR, "5m")
+    out = {"modelUsage": {"claude-sonnet-5-5": {"inputTokens": 1_000, "outputTokens": 2_000,
+                                                "cacheCreationInputTokens": 30_000}}}
+    pack_loop.record_spend(out, "claude-sonnet-5-5", "pack:p1")
+    assert get_ledger().spent("pack_loop") == pytest.approx(cost_usd("claude-sonnet-5-5", 1_000, 2_000,
+                                                                     cache_write=30_000))
 
 
 def test_a_session_without_model_usage_records_its_reported_total(tmp_path, monkeypatch):
@@ -824,3 +837,19 @@ def test_a_timed_out_session_takes_its_tool_processes_with_it(tmp_path):
     else:
         os.kill(pid, 9)
         pytest.fail("the session's tool process outlived the timeout")
+
+
+def test_readiness_packs_stay_out_of_the_loop_unless_eligible_or_named(tmp_path, monkeypatch):
+    """They edit a scanned repo's CI (#545): a person or an interactive agent picks them, by default."""
+    from auditor import limits
+
+    out = tmp_path / "out"
+    _index(out, [_e("ready", kind="readiness", file_path="/host/r/pkg/m.py"), _e("ok")])
+    cos = _checkout(tmp_path)
+    picks, skipped = _select(out, cos)
+    assert [p.id for p in picks] == ["ok"]
+    assert "readiness.pack_loop_eligible" in {s["id"]: s["why"] for s in skipped}["ready"]
+    assert {p.id for p in _select(out, cos, ids=["ready"])[0]} == {"ready"}  # a person named it
+    real = limits.flag
+    monkeypatch.setattr(limits, "flag", lambda k: True if k == "readiness.pack_loop_eligible" else real(k))
+    assert {p.id for p in _select(out, cos)[0]} == {"ready", "ok"}

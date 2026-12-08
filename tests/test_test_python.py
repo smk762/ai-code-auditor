@@ -68,3 +68,32 @@ def test_an_unsatisfiable_requires_python_builds_nothing(tmp_path: Path, monkeyp
     monkeypatch.setattr(validator, "proc_run", lambda *a, **k: pytest.fail("built"))
     python, err = validator.ensure_test_venv(root, tmp_path / "cache")
     assert python is None and "requires-python" in err
+
+
+def _ci(root: Path, *versions: str) -> Path:
+    wf = root / ".github" / "workflows"
+    wf.mkdir(parents=True, exist_ok=True)
+    (root / ".git").mkdir(exist_ok=True)
+    for i, v in enumerate(versions):
+        (wf / f"w{i}.yml").write_text(f"jobs:\n  t:\n    steps:\n      - uses: actions/setup-python@v5\n"
+                                      f"        with:\n          python-version: {v}\n")
+    return root
+
+
+@pytest.mark.parametrize(("spec", "pins", "here", "want"), [
+    (">=3.11", ['"3.12"', "'3.12'"], "3.11", "3.12"),  # ai-code-auditor: CI runs 3.12, the image 3.11
+    (None, ["3.12.4"], "3.11", "3.12"),                 # a patch pin names its minor; no spec still follows CI
+    (">=3.11", ['"3.12"', '"3.13"'], "3.11", "3.11"),   # CI disagrees with itself: the old rule
+    (">=3.11", ["${{ matrix.python }}"], "3.11", "3.11"),  # a matrix: not one version
+    (">=3.11", ['["3.11", "3.12"]'], "3.11", "3.11"),   # a list: not one version
+    (">=3.13", ['"3.12"'], "3.11", "3.13"),             # a CI pin requires-python rules out is never used
+    (">=3.11", [], "3.11", "3.11"),                     # no pin: the old rule
+])
+def test_the_interpreter_ci_pins_wins_when_it_is_allowed(tmp_path: Path, spec, pins, here, want) -> None:
+    root = _ci(_proj(tmp_path / "p", spec), *pins)
+    assert validator.test_python(root, here) == (want, "")
+
+
+def test_a_project_below_its_repo_reads_the_repos_workflows(tmp_path: Path) -> None:
+    repo = _ci(tmp_path / "repo", '"3.12"')
+    assert validator.ci_python(_proj(repo / "svc", ">=3.11")) == "3.12"

@@ -26,6 +26,16 @@ The fingerprint keeps each file's path, its add/delete/rename/mode markers and i
 and drops line numbers, hunk headers, context and ``index`` lines, like ``git patch-id``: the same change still
 matches after ``dev`` moves under it, and any added, dropped or edited line doesn't. This file is merge policy
 (``autonomy.POLICY_PATHS``).
+
+A binary file is written two ways: GitHub's PR diff (and a plain ``git diff``) says ``Binary files a/x and b/x
+differ``, ``git diff --binary`` writes ``GIT binary patch`` and the data. Neither fingerprint sees the bytes (the
+data lines aren't ``+``/``-`` lines), so a diff with a binary file matches only exactly (:func:`run_matches`): by
+its :func:`binary_fingerprint`, which reads both forms as one ``binary`` marker per file, *and* by the post-image
+blob sha of every binary file (:func:`binary_blobs`, ``deleted`` for a removed one). The run's shas are its patch's
+full ``index`` lines, which validate_patch's ``git apply`` checks: it refuses a binary patch whose result doesn't
+hash to them. The PR's come from GitHub's file list (``GitHubHub.pull``'s ``files``). Whatever can't be established
+(a record without shas, a file list GitHub didn't serve or cut short, a path on one side only) is no match, so
+``decide`` fails closed. A diff with no binary file matches by its plain fingerprint, as it always did.
 """
 from __future__ import annotations
 
@@ -45,6 +55,10 @@ logger = logging.getLogger(__name__)
 RECORD_NAME = "validated_changes.jsonl"
 _MARKERS = ("new file mode", "deleted file mode", "old mode", "new mode", "rename from", "rename to",
             "copy from", "copy to", "Binary files", "GIT binary patch")
+_BINARY = ("Binary files", "GIT binary patch")  # the two ways a diff writes a changed binary file
+_FULL_INDEX_RE = re.compile(r"^index (?:[0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64})\b")
+_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+DELETED = "deleted"
 _HEADER_RE = re.compile(r'^diff --git "?a/(.+?)"? "?b/(.+?)"?$')
 
 
@@ -93,16 +107,88 @@ def diff_paths(diff: str) -> list[str]:
     return list(dict.fromkeys(p for h, lines in _sections(diff) for p in _paths(h, lines)))
 
 
-def fingerprint(diff: str) -> str:
-    """The change a diff makes, independent of where its hunks sit (see the module docstring). "" for none."""
+def fingerprint(diff: str, *, binary_marker: bool = False) -> str:
+    """The change a diff makes, independent of where its hunks sit (see the module docstring). "" for none.
+    *binary_marker* reads either way of writing a binary file as one marker (:func:`binary_fingerprint`)."""
     files = []
     for header, lines in _sections(diff):
         keep = [ln for ln in lines if ln.startswith(_MARKERS)
                 or (ln[:1] in "+-" and ln and not ln.startswith(("+++ ", "--- ")))]
+        if binary_marker:
+            keep = ["binary" if ln.startswith(_BINARY) else ln for ln in keep]
         files.append("\0".join(["|".join(_paths(header, lines)), *keep]))
     if not files:
         return ""
     return hashlib.sha256("\n\x1e".join(sorted(files)).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _binary_files(diff: str) -> list[tuple[str, bool, list[str]]]:
+    """``(post-image path, deleted, lines)`` for each binary file of a diff."""
+    out = []
+    for header, lines in _sections(diff):
+        if not any(ln.startswith(_BINARY) for ln in lines):
+            continue
+        renamed = next((ln[len("rename to "):].strip().strip('"') for ln in lines if ln.startswith("rename to ")), "")
+        m = _HEADER_RE.match(header)
+        out.append((renamed or (m.group(2) if m else ""), any(ln.startswith("deleted file mode") for ln in lines),
+                    lines))
+    return out
+
+
+def binary_blobs(patch: str) -> dict[str, str] | None:
+    """``{path: post-image blob sha, or "deleted"}`` for each binary file of a ``git diff --binary`` patch, from its
+    full ``index`` line ({} for a patch with none). None when a binary file has no full sha or no path: nothing about
+    its content can be shown, so it matches nothing."""
+    out: dict[str, str] = {}
+    for path, deleted, lines in _binary_files(patch):
+        m = next((m for ln in lines if (m := _FULL_INDEX_RE.match(ln))), None)
+        if not path or path in out:
+            return None
+        if deleted:
+            out[path] = DELETED
+        elif m:
+            out[path] = m.group(1)
+        else:
+            return None
+    return out
+
+
+def pr_binary_blobs(diff: str, files: Any) -> dict[str, str] | None:
+    """The same map for a PR: each binary file of its *diff* (GitHub's), with the blob sha GitHub's file list
+    (*files*: ``[{filename, status, sha}]``) gives for it at the PR's head. None when *files* is missing, or a
+    binary file isn't in it, has no full sha, or is removed on one side only."""
+    if not isinstance(files, list):
+        return None
+    by = {str(f.get("filename") or ""): f for f in files if isinstance(f, dict)}
+    out: dict[str, str] = {}
+    for path, deleted, _ in _binary_files(diff):
+        f = by.get(path)
+        if not path or path in out or f is None or deleted != (f.get("status") == "removed"):
+            return None
+        sha = str(f.get("sha") or "")
+        if not deleted and not _SHA_RE.match(sha):
+            return None
+        out[path] = DELETED if deleted else sha
+    return out
+
+
+def run_matches(rec: dict[str, Any], fp: str, bfp: str = "", blobs: dict[str, str] | None = None) -> bool:
+    """Whether a recorded run is the change a diff with fingerprint *fp* makes. A diff with a binary file (*bfp* set)
+    matches only by its binary fingerprint and the exact blob of every binary file (*blobs*, both sides complete and
+    equal); its plain fingerprint, blind to the bytes, never does. A diff without one matches by *fp*."""
+    if bfp:
+        rec_blobs = rec.get("binary_blobs")
+        return (rec.get("binary_fingerprint") == bfp and bool(blobs) and isinstance(rec_blobs, dict)
+                and rec_blobs == blobs)
+    return bool(fp) and rec.get("fingerprint") == fp
+
+
+def binary_fingerprint(diff: str) -> str:
+    """The fingerprint with each binary file's content as one marker, whichever way the diff writes it, or "" for
+    a diff with no binary file (its plain :func:`fingerprint` is the whole match)."""
+    if not any(ln.startswith(_BINARY) for _, lines in _sections(diff) for ln in lines):
+        return ""
+    return fingerprint(diff, binary_marker=True)
 
 
 def _record_path(output_dir: str | Path | None) -> Path:
@@ -114,13 +200,15 @@ def record(output_dir: str | Path | None, *, repo: str, patch: str, agent: str, 
     """Append one validate_patch run that resolved *packs* (``[{id, class}]``). *agent* is the token's agent
     (``action_log.agent()``) or "": never the request's own claim. Returns False when there is nothing to keep."""
     try:
-        fp = fingerprint(patch)
+        fp, bfp = fingerprint(patch), binary_fingerprint(patch)
+        blobs = binary_blobs(patch) if bfp else None
     except DiffError as exc:
         logger.info("validated change for %s not recorded: %s", repo, exc)
         return False
     if not fp or not packs:
         return False
     line = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "repo": repo, "fingerprint": fp,
+            **({"binary_fingerprint": bfp} if bfp else {}), **({"binary_blobs": blobs} if blobs else {}),
             "agent": agent or "", "base_sha": base_sha[:12], "packs": packs, **({"request": request} if request else {})}
     path = _record_path(output_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,8 +217,10 @@ def record(output_dir: str | Path | None, *, repo: str, patch: str, agent: str, 
     return True
 
 
-def matching(output_dir: str | Path | None, repo: str, fp: str) -> list[dict[str, Any]]:
-    """The recorded runs for *repo* whose patch had fingerprint *fp*."""
+def matching(output_dir: str | Path | None, repo: str, fp: str, bfp: str = "",
+             blobs: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """The recorded runs for *repo* that made the change a diff with these fingerprints makes (:func:`run_matches`):
+    *fp* for a text-only diff; for one with a binary file, *bfp* and every binary file's blob (*blobs*)."""
     out = []
     try:
         lines = _record_path(output_dir).read_text(encoding="utf-8").splitlines()
@@ -141,7 +231,9 @@ def matching(output_dir: str | Path | None, repo: str, fp: str) -> list[dict[str
             rec = json.loads(raw)
         except ValueError:
             continue
-        if isinstance(rec, dict) and rec.get("repo") == repo and fp and rec.get("fingerprint") == fp:
+        if not isinstance(rec, dict) or rec.get("repo") != repo:
+            continue
+        if run_matches(rec, fp, bfp, blobs):
             out.append(rec)
     return out
 
@@ -212,7 +304,7 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
         return d
     diff = str(pr.get("diff") or "")
     try:
-        paths, fp = diff_paths(diff), fingerprint(diff)
+        paths, fp, bfp = diff_paths(diff), fingerprint(diff), binary_fingerprint(diff)
     except DiffError as exc:
         d.problem = f"the PR's diff can't be read: {exc}"
         return d
@@ -223,9 +315,12 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
     msgs = [str(m) for m in pr.get("messages") or []]
     d.claimed_packs = list(dict.fromkeys(p for m in msgs for p in trailers.pack_ids(m)))
     d.claimed_agents = list(dict.fromkeys(a for m in msgs for a in trailers.agents(m)))
-    runs = matching(output_dir, repo, fp)
+    blobs = pr_binary_blobs(diff, pr.get("files")) if bfp else None
+    runs = matching(output_dir, repo, fp, bfp, blobs)
     if not runs:
-        d.problem = ("no validate_patch run resolved a pack on this PR's diff (its fingerprint matches none; "
+        d.problem = ("the PR changes a binary file whose content GitHub's file list doesn't confirm, so no run can "
+                     "be matched to it" if bfp and blobs is None else
+                     "no validate_patch run resolved a pack on this PR's diff (its fingerprint matches none; "
                      "validate the exact diff the PR carries)")
         return d
     classes: dict[str, str] = {}

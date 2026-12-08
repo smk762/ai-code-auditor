@@ -52,6 +52,7 @@ NEEDS_HUMAN = "needs-human"
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
 PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
+PR_FILES_CAP = 3000  # nor more of its files than this
 DEFAULT_TIMEOUT_S = 600  # the validator's per-run maximum (audit_api clamps to it)
 _PACK_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*[a-z0-9]\b")
 # What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
@@ -333,8 +334,10 @@ class GitHubHub:
         return str(((meta or {}).get("merge_base_commit") or {}).get("sha") or ""), diff
 
     def pull(self, slug: str, number: int) -> dict[str, Any]:
-        """One PR as GitHub has it: title, draft, state, head sha, its commits' messages and its diff (the
-        three-dot diff from its base branch, as the PR page shows it). For ``auditor/merge_trust.py``."""
+        """One PR as GitHub has it: title, draft, state, head sha, its commits' messages, its diff (the
+        three-dot diff from its base branch, as the PR page shows it) and ``files``: ``[{filename, status, sha}]``,
+        each file's blob at the head, or None when GitHub didn't serve the whole list. For
+        ``auditor/merge_trust.py``, which matches a binary file by its blob."""
         meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
         commits = self._pr_commits(slug, number)
         diff = self._call("GET", f"/repos/{slug}/pulls/{int(number)}", accept="application/vnd.github.diff")
@@ -343,7 +346,28 @@ class GitHubHub:
                 "body": str(meta.get("body") or ""),
                 "messages": [str((c.get("commit") or {}).get("message") or "") for c in commits
                              if isinstance(c, dict)],
-                "diff": str(diff or "")}
+                "diff": str(diff or ""), "files": self._pr_files(slug, number)}
+
+    def _pr_files(self, slug: str, number: int) -> list[dict[str, str]] | None:
+        """Every file of a PR with its blob sha at the head, page by page; None when a page fails or the list
+        reaches ``PR_FILES_CAP`` (GitHub cuts it there), so nothing is matched on a partial list."""
+        files: list[dict[str, str]] = []
+        page = 1
+        try:
+            while True:
+                got = self._call("GET", f"/repos/{slug}/pulls/{int(number)}/files?per_page=100&page={page}") or []
+                if not isinstance(got, list):
+                    return None
+                files += [{"filename": str(f.get("filename") or ""), "status": str(f.get("status") or ""),
+                           "sha": str(f.get("sha") or "")} for f in got if isinstance(f, dict)]
+                if len(files) >= PR_FILES_CAP:
+                    return None
+                if len(got) < 100:
+                    return files
+                page += 1
+        except Exception as exc:  # noqa: BLE001 — no file list: a binary change then matches nothing (fails closed)
+            logger.info("PR files of %s#%s unavailable: %s", slug, number, exc)
+            return None
 
     def _pr_commits(self, slug: str, number: int) -> list[Any]:
         """Every commit of a PR, page by page. GitHub lists at most ``PR_COMMITS_CAP``; a PR that reaches it

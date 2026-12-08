@@ -225,3 +225,33 @@ def test_pull_refuses_a_pr_at_githubs_commit_listing_cap(monkeypatch) -> None:
     # GitHub lists no more than 250: past that, a trust decision would rest on a list cut short.
     with pytest.raises(RuntimeError, match="commit messages can't all be read"):
         _paged_hub(monkeypatch, ae.PR_COMMITS_CAP).pull("o/r", 1)
+
+
+def _files_hub(monkeypatch, n_files: int, *, fail_page: int = 0) -> ae.GitHubHub:
+    """A GitHubHub whose PR has *n_files* files, 100 to a page; *fail_page* raises on that page."""
+    hub = ae.GitHubHub(token="t")
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        if "diff" in accept:
+            return "diff --git a/x b/x\n"
+        if "/commits" in path:
+            return []
+        if "/files" not in path:
+            return {"title": "t", "head": {"sha": HEAD}}
+        page = int(path.rsplit("page=", 1)[1])
+        if page == fail_page:
+            raise OSError("GitHub is down")
+        start = (page - 1) * 100
+        return [{"filename": f"f{i}", "status": "modified", "sha": f"{i:040x}", "patch": "x"}
+                for i in range(start, min(start + 100, n_files))]
+
+    monkeypatch.setattr(hub, "_call", call)
+    return hub
+
+
+def test_pull_lists_every_file_with_its_blob_or_none_when_it_cant(monkeypatch) -> None:
+    """merge_trust matches a binary file by its blob at the PR's head (#546): a partial list must never stand in."""
+    files = _files_hub(monkeypatch, 150).pull("o/r", 1)["files"]
+    assert len(files) == 150 and files[149] == {"filename": "f149", "status": "modified", "sha": f"{149:040x}"}
+    assert _files_hub(monkeypatch, ae.PR_FILES_CAP).pull("o/r", 1)["files"] is None  # GitHub cuts the list here
+    assert _files_hub(monkeypatch, 150, fail_page=2).pull("o/r", 1)["files"] is None

@@ -49,8 +49,10 @@ read after it ends (:func:`session_metrics`): its test runs, full-suite runs, ``
 with minutes, go on its line, and a breach of the rules is listed there (``breaches``), so it shows in the report.
 
 Every pick appends one line to ``pack_loop/<date>.jsonl`` in the output dir: the pack, the session's cost, turns
-and duration, what it ran, the pack's status after, and the PR. Nothing here resolves a pack: only ``validate_patch``
-does.
+and duration, what it ran, the pack's status after, and the PR, with the session token's sha256 prefix and its token
+use (:func:`session_tokens`), so the action record (:mod:`auditor.action_record`) can join the session to its
+requests and price it. Each CI fix session appends one line to ``pack_loop/ci-<date>.jsonl``. Nothing here resolves a
+pack: only ``validate_patch`` does.
 """
 from __future__ import annotations
 
@@ -75,7 +77,17 @@ from typing import Any
 
 import yaml
 
-from auditor import action_log, agent_tokens, http_open, pack_feedback, pack_preflight, risk, untrusted, work
+from auditor import (
+    action_log,
+    agent_tokens,
+    http_open,
+    limits,
+    pack_feedback,
+    pack_preflight,
+    risk,
+    untrusted,
+    work,
+)
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
@@ -218,15 +230,16 @@ def agent_for(model: str) -> str:
     return agent_id("claude-code", model)
 
 
-def security_reason(pick: Pick) -> str:
+def security_reason(pick: Pick, *, cfg: Any = None) -> str:
     """Why *pick* counts as a security pack, or "": autonomy's sensitive rule (``autonomy.sensitive_reason``: a
-    security class, a sensitive path or class, a data-deletion title, a security word in the title)."""
+    security class, a sensitive path or class, a data-deletion title, a security word in the title). *cfg*:
+    autonomy's config, when the caller read it once for many packs (``action_record``); else it is read here."""
     if pick.finding_class in SECURITY_CLASSES:
         return f"class {pick.finding_class}"
     try:
         from auditor import autonomy
 
-        return autonomy.sensitive_reason(autonomy.load_config(), [pick.finding_class],
+        return autonomy.sensitive_reason(cfg or autonomy.load_config(), [pick.finding_class],
                                          [pick.file_path] if pick.file_path else [], pick.title,
                                          pack_titles=[pick.title])
     except (OSError, ValueError) as exc:  # a bad autonomy config: treat the pack as security, the safe side
@@ -271,6 +284,8 @@ class Outcome:
     worktree: str = ""
     branch: str = ""
     session_id: str = ""
+    token_sha: str = ""  # the session token's sha256 prefix, as the action log writes it: joins its requests
+    tokens: dict[str, int] = field(default_factory=dict)  # session_tokens(): what it used, on any billing
     tools: dict[str, Any] = field(default_factory=dict)
     breaches: list[str] = field(default_factory=list)
     preflight: str = ""  # why the pre-flight skipped this pick without a session (pack_preflight); "" when it ran
@@ -310,6 +325,7 @@ class CiResult:
     repo: str
     state: str  # green | pending | red | conflict | merged | closed | unknown
     action: str = "none"  # none | fix | needs_human
+    started_at: str = ""
     model: str = ""
     billing: str = "api"
     limited: bool = False
@@ -319,6 +335,8 @@ class CiResult:
     result_line: str = ""
     error: str = ""
     session_id: str = ""
+    token_sha: str = ""
+    tokens: dict[str, int] = field(default_factory=dict)
     tools: dict[str, Any] = field(default_factory=dict)
     breaches: list[str] = field(default_factory=list)
 
@@ -404,6 +422,10 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         if str(e.get("kind") or "") in PERSON_KINDS:
             skip(e, "a class guard: a new guard across repos needs a harness-change record and a person")
+            continue
+        if str(e.get("kind") or "") == "readiness" and not ids and not limits.flag("readiness.pack_loop_eligible"):
+            skip(e, "a readiness pack: it edits the repo's CI, so a person or an interactive agent picks it "
+                    "(readiness.pack_loop_eligible)")
             continue
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
@@ -541,22 +563,26 @@ def record_spend(res: dict[str, Any], model: str, note: str) -> None:
 
     One row per model from the JSON's ``modelUsage`` (tokens, cache included, priced by the ledger like every
     other lane), else the session's own ``total_cost_usd`` as one manual row. On a subscription that figure is
-    Claude Code's estimate, not an invoice. Every row names the agent the session ran as (:func:`agent_for`
-    *model*, the agent whose work token it was given), never one a trailer or the session's output claims, and
-    carries the session id as its idempotency key, so recording the same session twice charges once (#501). A
-    ledger failure is logged, never fatal: the session's work stands."""
+    Claude Code's estimate, not an invoice. Cache writes are priced at the TTL the session ran with
+    (:data:`CACHE_TTL`, 1 hour unless the host set another), as ``total_cost_usd`` prices them. Every row names
+    the agent the session ran as (:func:`agent_for` *model*, the agent whose work token it was given), never one a
+    trailer or the session's output claims, and carries the session id as its idempotency key, so recording the
+    same session twice charges once (#501). A ledger failure is logged, never fatal: the session's work stands."""
     from auditor.spend_ledger import get_ledger
 
     agent = agent_for(model)
     sid = str(res.get("session_id") or "").strip()
+    # the session wrote its cache with the TTL session_env gave it: at 1 hour every write bills at 2x input, not 1.25x
+    one_hour = (os.getenv(CACHE_TTL_VAR) or CACHE_TTL) == "1h"
     try:
         led = get_ledger()
         usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
         rows = [(m, u) for m, u in usage.items() if isinstance(u, dict)]
         if rows:
             for m, u in rows:
+                written = int(u.get("cacheCreationInputTokens") or 0)
                 led.record(LANE, m, int(u.get("inputTokens") or 0), int(u.get("outputTokens") or 0),
-                           cache_write=int(u.get("cacheCreationInputTokens") or 0),
+                           cache_write=written, cache_write_1h=written if one_hour else 0,
                            cache_read=int(u.get("cacheReadInputTokens") or 0), note=note,
                            key=f"{LANE}:{sid}:{m}" if sid else None, agent=agent)
         elif res.get("total_cost_usd"):
@@ -617,21 +643,40 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     except (OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
         return _unpriced(f"no agent token for {agent}: {type(exc).__name__}: {exc}"[:500], ran=False,
                          budget_usd=budget_usd, model=model, note=note, billing=billing)
+    # the prefix the action log writes for the session's requests (never the token): the action record joins them
+    sha = {"token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]}
     cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
            "--max-budget-usd", f"{budget_usd:.2f}", "--settings", str(settings)]
     try:
         proc = _run_group(cmd, cwd=cwd, timeout_s=timeout_s, env=session_env(billing=billing, agent_token=token))
     except subprocess.TimeoutExpired:
-        return _unpriced(f"session timed out after {timeout_s}s", ran=True, budget_usd=budget_usd, model=model,
-                         note=note, billing=billing)
+        return {**_unpriced(f"session timed out after {timeout_s}s", ran=True, budget_usd=budget_usd, model=model,
+                            note=note, billing=billing), **sha}
     try:
         res = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        return _unpriced((proc.stderr or proc.stdout)[-500:], ran=bool((proc.stdout or "").strip()),
-                         budget_usd=budget_usd, model=model, note=note, billing=billing)
+        return {**_unpriced((proc.stderr or proc.stdout)[-500:], ran=bool((proc.stdout or "").strip()),
+                            budget_usd=budget_usd, model=model, note=note, billing=billing), **sha}
     if billing == "api":
         record_spend(res, model, note)
-    return res
+    return {**res, **sha} if isinstance(res, dict) else res
+
+
+def session_tokens(res: dict[str, Any]) -> dict[str, int]:
+    """A session's token use from its JSON's ``modelUsage``, summed over models: ``in`` (uncached input), ``out``,
+    ``cache_read``, ``cache_write``. {} when it has none. Kept on the run log line for every billing, so a
+    plan-billed session's use is known even though it is no money."""
+    usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
+    out = {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}
+    found = False
+    for u in usage.values():
+        if not isinstance(u, dict):
+            continue
+        found = True
+        for k, src in (("in", "inputTokens"), ("out", "outputTokens"), ("cache_read", "cacheReadInputTokens"),
+                       ("cache_write", "cacheCreationInputTokens")):
+            out[k] += int(u.get(src) or 0)
+    return out if found else {}
 
 
 def _unpriced(result: str, *, ran: bool, budget_usd: float, model: str, note: str, billing: str) -> dict[str, Any]:
@@ -823,6 +868,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.is_error = bool(res.get("is_error"))
         o.subtype = str(res.get("subtype") or "")
         o.session_id = str(res.get("session_id") or "")
+        o.token_sha, o.tokens = str(res.get("token_sha") or ""), session_tokens(res)
         o.tools, o.breaches = session_metrics(transcript_path(o.session_id))
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
@@ -1008,6 +1054,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
            max_fixes: int) -> CiResult:
     """One session on the PR's branch to clear its red CI or conflict."""
     r.action = "fix"
+    r.started_at = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.monotonic()
     try:
         branch = str(p.get("branch") or v.get("headRefName") or "")
@@ -1024,6 +1071,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
         r.session_id = str(res.get("session_id") or "")
+        r.token_sha, r.tokens = str(res.get("token_sha") or ""), session_tokens(res)
         r.tools, r.breaches = session_metrics(transcript_path(r.session_id))
         if res.get("is_error"):
             r.error = str(res.get("result") or "")[:500]
@@ -1040,6 +1088,20 @@ def _append(output_dir: Path, o: Outcome) -> None:
     d.mkdir(parents=True, exist_ok=True)
     with (d / f"{o.started_at[:10]}.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({**asdict(o), "hit": o.hit}) + "\n")
+
+
+def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
+    """One line per CI fix session to ``ci-<date>.jsonl`` (the action record's CI log). A PR the pass only looked
+    at ran no session and isn't written. Its own file, so the session tallies of ``<date>.jsonl`` don't change."""
+    ran = [r for r in results if r.action != "none" and (r.session_id or r.started_at)]
+    if not ran:
+        return
+    d = output_dir / REPORT_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    for r in ran:
+        day = (r.started_at or datetime.now(UTC).isoformat())[:10]
+        with (d / f"ci-{day}.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(asdict(r)) + "\n")
 
 
 def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
@@ -1087,6 +1149,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
 
         # last run's PRs first: a red PR is closer to done than a new pack
         rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model)
+        _append_ci(out, rep.ci)
         misses = 0
         plan_limited = False
         check = holds if holds is not None else pack_preflight.Preflight(out)
@@ -1124,7 +1187,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
         else:
             rep.stopped = rep.stopped or ("CI pass only" if ci_only else "no packs left to try")
         if any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
-            rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s)
+            late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s)
+            rep.ci += late
+            _append_ci(out, late)
     atomic_write_text(out / REPORT_DIR / "LATEST.json",
                       json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str))
     return rep
