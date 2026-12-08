@@ -296,3 +296,18 @@ def test_the_api_serves_it_and_the_repos_page_shows_it(client, tmp_path: Path) -
 ])
 def test_requirements_pins_read_the_requirement_not_its_marker(text: str, pinned: bool) -> None:
     assert rr._requirements_pinned(text) is pinned
+
+
+@pytest.mark.parametrize("files,status", [  # pack-ai-code-auditor-656d82e724: '-r' pulls requirements in
+    ({"requirements.txt": "flask==3.0.0\n-r base.txt\n", "base.txt": "requests>=2\n"}, FAIL),
+    ({"requirements.txt": "flask==3.0.0\n--requirement=base.txt\n", "base.txt": "requests>=2\n"}, FAIL),
+    ({"app/requirements.txt": "-r ../shared/base.txt\n", "shared/base.txt": "requests\n"}, FAIL),
+    ({"requirements.txt": "flask==3.0.0\n-r missing.txt\n"}, FAIL),
+    ({"requirements.txt": "flask==3.0.0\n-r ../../outside.txt\n"}, FAIL),
+    ({"requirements.txt": "flask==3.0.0\n-r base.txt\n", "base.txt": "requests==2.32.0\n-r requirements.txt\n"},
+     PASS),
+    ({"requirements-dev.txt": "-rrequirements.txt\npytest==8.0\n", "requirements.txt": "flask==3.0.0\n"}, PASS),
+])
+def test_included_requirement_files_are_checked_too(files: dict, status: str) -> None:
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == status, r.detail
