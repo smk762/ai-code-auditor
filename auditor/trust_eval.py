@@ -182,8 +182,11 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                       "Resolved packs whose issue came back (regressions)", "<=", 0.05, 50)
                  .judge(rc.get("rate"), int(rc.get("observed") or 0)))
     prs = t.get("agent_prs") or {}
+    from auditor import trust_metrics
+
     gates.append(Gate("trust.reverted", "trust metrics", 52,
-                      "Agent fix PRs reverted within 14 days (mature PRs only)", "<=", 0.02, 20)
+                      f"Agent fix PRs reverted at any time since merge (mature PRs only: merged "
+                      f"{prs.get('mature_days') or trust_metrics.mature_days()}+ days ago)", "<=", 0.02, 20)
                  .judge(prs.get("mature_rate"), int(prs.get("mature") or 0)))
     sp = t.get("scan_persistence") or {}
     gates.append(Gate("scan.persistence", "scanner", 52,

@@ -217,21 +217,20 @@ def _readiness_by_repo(out_dir: Path) -> dict[str, Any] | None:
 
 
 def _autonomy_by_repo(out_dir: Path) -> dict[str, Any]:
-    """Trust-gated autonomy (#61): the default level, and each measured (repo, class, agent) scope."""
-    from auditor.autonomy import load_config, load_state, split_scope
+    """Trust ranks (#546): the default rank, and per repo each (agent, tier) unit with a PR there. Repos gate
+    nothing: the rank is the unit's, the same in every repo, unless an override pins this repo."""
+    from auditor.autonomy import ANY, load_config, load_state
 
     cfg = load_config()
     by_repo: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for key, sc in (load_state(out_dir).get("scopes") or {}).items():
-        if not (parts := split_scope(key)):
-            continue
-        repo, cls, agent = parts
-        m = sc.get("metrics") or {}
-        by_repo[repo].append({"class": cls, "agent": agent, "level": sc.get("level"), "since": sc.get("since"),
-                              "reason": sc.get("reason"), "prs": m.get("prs", 0)})
-    pins = {o["repo"]: o for o in cfg.overrides if o["class"] == "*" and o.get("agent", "*") == "*"}
-    return {"default": cfg.default, "ceiling": cfg.ceiling, "window_prs": cfg.window_prs,
-            "by_repo": dict(by_repo), "pinned": pins}
+    for key, u in (load_state(out_dir).get("units") or {}).items():
+        for repo, n in (u.get("by_repo") or {}).items():
+            by_repo[repo].append({"unit": key, "agent": u.get("agent"), "tier": u.get("tier"), "rank": u.get("rank"),
+                                  "run": u.get("run", 0), "n": u.get("n"), "eligible_for": u.get("eligible_for"),
+                                  "reason": u.get("reason"), "prs_here": n})
+    pins = {o["repo"]: o for o in cfg.overrides if o["repo"] != ANY and o["agent"] == ANY and o["tier"] == ANY}
+    return {"default": cfg.default, "ceiling": cfg.ceiling, "earn": dict(cfg.earn), "by_repo": dict(by_repo),
+            "pinned": pins}
 
 
 def repos_data(output_dir: str | Path) -> dict[str, Any]:
@@ -306,7 +305,7 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
             # None: the autonomy config couldn't be read
             "autonomy": None if autonomy is None else {
                 "default": autonomy["default"], "pinned": autonomy["pinned"].get(repo.name),
-                "scopes": sorted(autonomy["by_repo"].get(repo.name, []), key=lambda x: x["class"])},
+                "units": sorted(autonomy["by_repo"].get(repo.name, []), key=lambda x: x["unit"])},
             # None: PR intel hasn't run, or failed for this repo (unknown, not zero)
             "github": (None if work is None or repo.name in work["failed"] else
                        work["by_repo"].get(repo.name) or {"prs": {"open": 0, "blocked": 0},
@@ -318,7 +317,7 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
         "findings_has_baseline": bool(findings and findings["has_baseline"]),
         "poll_updated_at": poll.get("updated_at"),
         "pr_intel_at": work["generated_at"] if work else None,
-        "autonomy": None if autonomy is None else {k: autonomy[k] for k in ("default", "ceiling", "window_prs")},
+        "autonomy": None if autonomy is None else {k: autonomy[k] for k in ("default", "ceiling", "earn")},
         # level beside waived and unverified rates (#164): report-only
         "readiness": None if readiness is None else {"at": readiness["at"], "comparison": readiness["comparison"]},
         "errors": errors,

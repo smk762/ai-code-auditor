@@ -59,15 +59,16 @@ def conductor_agent() -> str:
     return agent_id("conductor", load_conductor_models().workers)
 
 
-def _autonomy(repo: str, pack_id: str, file_path: str, title: str, output_dir: str | Path, agent: str):
-    """Trust-gated autonomy's answer for this PR (#61), for this agent. The pack's class when the
-    classifier has set one, else the repo's ``unclassified`` scope."""
+def _autonomy(repo: str, pack_id: str, file_path: str, title: str, output_dir: str | Path, agent: str,
+              severity: str = ""):
+    """Trust ranks' answer for this PR (#546), for this agent in the finding's risk tier (its *severity*). The
+    pack's class, when the classifier has set one, counts toward whether the change is sensitive."""
     from auditor.agent_pack import load_pack
     from auditor.autonomy import decide
 
     cls = (((load_pack(output_dir, pack_id) or {}).get("governance") or {}).get("finding_class") or {})
-    return decide(repo, str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
-                  paths=[file_path], title=title, output_dir=output_dir)
+    return decide(repo, str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent, severity=severity,
+                  paths=[file_path], title=title, pack_titles=[title], output_dir=output_dir)
 
 
 @dataclass
@@ -307,9 +308,9 @@ def run_rest_session(
             )
             title = shorten(str(top.get("title") or task.title), PR_TITLE_CHARS)
             gate = _autonomy(task.repo, pack_id, str(top.get("file") or top.get("file_path") or ""), title, out,
-                             agent)
+                             agent, str(top.get("severity") or ""))
             if not gate.may_open_pr:
-                # Still confirmed and still a pack; the scope hasn't earned a PR (#61).
+                # Still confirmed and still a pack; the unit is at `report` (an override or a suspension).
                 logger.info("no PR for %s (%s): %s", task.repo, gate.scope, gate.reason)
                 state.autonomy_held.append({"repo": task.repo, "title": title, "scope": gate.scope,
                                             "reason": gate.reason})
@@ -325,12 +326,12 @@ def run_rest_session(
                 severity=str(top.get("severity") or "MEDIUM"),
                 base_branch="dev",
                 dry_run=dry_run,
-                draft=gate.draft,
+                draft=True,  # a conductor PR carries a finding, not a validated fix: always a draft
                 agent=agent,
             )
             if pr_res.draft:
                 draft = pr_res.draft
-                draft.autonomy = f"{gate.level}: {gate.reason}"
+                draft.autonomy = f"{gate.rank}: {gate.reason}"
                 if enable_pr_review:
                     draft = review_draft_pr(
                         draft,

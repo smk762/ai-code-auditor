@@ -1,16 +1,17 @@
 """The trust policy as one readable document (#546 task 1): what defines agent trust, how it is earned, what it
 unlocks, what overrides it, and the reliability gates. ``GET /audit/trust/policy.json``, page ``/ui/trust/policy``.
 
-Built at request time from what the code loads, never from copied text: the autonomy config and levels
-(``auditor/autonomy.py``), the merge-policy paths, the active suspensions (``auditor/suspension.py``), the token
+Built at request time from what the code loads, never from copied text: the autonomy config and ranks
+(``auditor/autonomy.py``), the risk tiers and security classes (``auditor/risk.py``), the merge-policy paths, the active suspensions (``auditor/suspension.py``), the token
 scopes and work routes (``auditor/agent_tokens.py``) with ``tokens.max_scope_by_model`` (``config/limits.yaml``),
 the pack-loop model tiers (``auditor/pack_loop.py``), the evidence kinds (``auditor/trailers.py``), the gates
-(``auditor/trust_eval.py`` and the latest ``trust_eval.json``) and the maturity window (``auditor/trust_metrics.py``).
+(``auditor/trust_eval.py`` and the latest ``trust_eval.json``).
 Every item carries its ``source``: where to change it.
 
-What the code holds only as behaviour (what a level permits, what a config key means) is a line here, keyed by
-the code's own names, and ``tests/test_trust_policy.py`` fails when a level, config field, threshold, policy path,
-scope, evidence kind or gate has none or is missing from the document. This module reads; it changes nothing.
+What the code holds only as behaviour (what a rank permits, what a config key means) is a line here, keyed by
+the code's own names, and ``tests/test_trust_policy.py`` fails when a rank, tier, N, config field, run-breaking
+rule, sensitive entry, predecessor, policy path, scope, evidence kind or gate has none or is missing from the
+document. This module reads; it changes nothing.
 """
 from __future__ import annotations
 
@@ -21,39 +22,34 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# What each autonomy level lets an agent do (autonomy.LEVELS). The policy page shows these beside the level.
-LEVEL_PERMITS = {
+# What each rank lets an agent do (autonomy.RANKS). The policy page shows these beside the rank.
+RANK_PERMITS = {
     "report": "Findings only: no PR. The conductor opens nothing, and decide answers report.",
-    "draft_pr": "Opens a PR a person reviews and merges. The conductor opens it as a draft; an agent following the "
-                "house rules opens it ready for review (a draft only for sensitive changes or work that waits).",
-    "ready_pr": "Opens a PR ready for review; a person still merges. Differs from draft_pr only for the conductor.",
-    "auto_merge": "The agent merges its own PR on green CI (gh pr merge), when /audit/autonomy/decide says so.",
+    "pr": "Opens PRs; a person reviews and merges them. Opened ready for review, a draft only for a sensitive change "
+          "or work that waits on something (house rules).",
+    "merge": "Merges its own PR when CI is green, where /audit/autonomy/decide says may_merge.",
 }
 
 # What each autonomy.Config field decides. A new field without a line here fails test_trust_policy.
 CONFIG_MEANING = {
-    "default": "The level every scope starts at.",
-    "floor": "The lowest level a breach can demote a scope to. Below it only by an override or a suspension.",
-    "ceiling": "The highest level any scope can reach. Nothing is promoted or pinned above it.",
-    "window_prs": "Mature agent PRs a scope needs in its window before it can be promoted.",
-    "min_days_at_level": "Days a scope must hold its level before it can be promoted again.",
-    "thresholds": "The rates over a scope's window: any one above its limit demotes the scope one level.",
-    "irreversible_classes": "Finding classes never opened above draft_pr, whatever the metrics say.",
-    "irreversible_paths": "Path globs (repo-relative, fnmatch) whose change is never opened above draft_pr.",
-    "irreversible_titles": "Title patterns (data deletion) whose change is never opened above draft_pr.",
-    "overrides": "Scopes pinned to a level regardless of their metrics (repo, class, agent), each with a reason.",
-}
-
-# What each threshold measures (autonomy.THRESHOLDS).
-THRESHOLD_MEANING = {
-    "revert_rate": "Agent PRs in the window reverted within the maturity window.",
-    "recurrence_rate": "Packs the window's PRs resolved whose issue a later scan reports again.",
-    "false_resolve_rate": "Packs the window's PRs resolved with no tests run (lint only).",
+    "default": "The rank every agent starts at in every tier.",
+    "floor": "The lowest rank a failure can drop a unit to. Below it only by an override or a suspension.",
+    "ceiling": "The highest rank any unit can hold. A run that earns more is shown as eligible, not granted.",
+    "mature_days": "Days after its merge a PR counts toward a run. A failure counts whenever it shows.",
+    "earn": "Per tier: consecutive clean mature verified PRs that earn merge.",
+    "recurrence_breaks": "Which packs coming back fail a PR (break the run and drop the unit one rank).",
+    "unproven_breaks_run": "Whether a PR resolved without validate_patch evidence breaks the run. It never earns.",
+    "sensitive_classes": "Finding classes a person signs off at every rank (never merge), besides the security classes.",
+    "sensitive_paths": "Path globs (repo-relative, fnmatch, case-insensitive) whose change a person signs off at every "
+                       "rank.",
+    "sensitive_titles": "PR title patterns (data deletion) a person signs off at every rank.",
+    "predecessors": "New agent id -> the agent it replaces: it starts one rank below the predecessor, provisionally.",
+    "overrides": "Ranks pinned regardless of the record (agent, tier, repo), each with a reason.",
 }
 
 # The YAML key a Config field is read from, where it differs from the field name.
-_CONFIG_KEY = {"irreversible_classes": "irreversible.classes", "irreversible_paths": "irreversible.paths",
-               "irreversible_titles": "irreversible.title_patterns"}
+_CONFIG_KEY = {"sensitive_classes": "sensitive.classes", "sensitive_paths": "sensitive.paths",
+               "sensitive_titles": "sensitive.title_patterns"}
 
 
 def _jsonable(v: Any) -> Any:
@@ -76,25 +72,25 @@ def _autonomy_config_path() -> str:
     return os.getenv("AI_AUDIT_AUTONOMY_CONFIG", "").strip() or str(config_path("autonomy.yaml", autonomy.CONFIG_PATH))
 
 
-def _levels(cfg: Any) -> list[dict[str, Any]]:
+def _ranks(cfg: Any) -> list[dict[str, Any]]:
     from auditor import autonomy
 
-    rank = autonomy.LEVELS.index
+    rank = autonomy.RANKS.index
     out = []
-    for lvl in autonomy.LEVELS:
-        marks = [m for m in ("default", "floor", "ceiling") if getattr(cfg, m) == lvl]
-        if rank(lvl) > rank(cfg.ceiling):
-            reached = f"Not reachable: above the ceiling ({cfg.ceiling})."
-        elif rank(lvl) < rank(cfg.floor):
+    for rk in autonomy.RANKS:
+        marks = [m for m in ("default", "floor", "ceiling") if getattr(cfg, m) == rk]
+        if rank(rk) > rank(cfg.ceiling):
+            reached = (f"Not granted: above the ceiling ({cfg.ceiling}). A unit whose run earns it is shown as "
+                       "eligible for it.")
+        elif rank(rk) < rank(cfg.floor):
             reached = "Only by an override or a suspension: below the floor."
-        elif lvl == cfg.default:
-            reached = "Where every scope starts."
-        elif rank(lvl) > rank(cfg.default):
-            reached = "By promotion, one level a night."
+        elif rk == cfg.default:
+            reached = "Where every agent starts in every tier; where a failure drops a unit to."
         else:
-            reached = "By demotion after a breach (not below the floor)."
-        out.append({"level": lvl, "rank": rank(lvl), "permits": LEVEL_PERMITS.get(lvl, ""), "marks": marks,
-                     "reached": reached, "source": "auditor/autonomy.py: LEVELS"})
+            reached = "By a run of earn[tier] clean mature verified PRs in the tier."
+        out.append({"rank": rk, "order": rank(rk), "level": autonomy.LEVEL_OF_RANK[rk],
+                    "permits": RANK_PERMITS.get(rk, ""), "marks": marks, "reached": reached,
+                    "source": "auditor/autonomy.py: RANKS, LEVEL_OF_RANK"})
     return out
 
 
@@ -103,12 +99,36 @@ def _settings(cfg: Any, path: str) -> list[dict[str, Any]]:
              "source": f"{path}: {_CONFIG_KEY.get(f.name, f.name)}"} for f in dataclasses.fields(cfg)]
 
 
-def _thresholds(cfg: Any, path: str) -> list[dict[str, Any]]:
+def _tiers(cfg: Any, path: str) -> list[dict[str, Any]]:
+    from auditor import autonomy, risk
+
+    return [{"tier": t, "severities": list(risk.SEVERITIES[t]), "n": cfg.earn[t],
+             "failure_rate_bound": autonomy.upper_bound(cfg.earn[t]),
+             "meaning": f"{cfg.earn[t]} clean PRs in a row show, at 95% confidence, a failure rate below "
+                        f"{autonomy.upper_bound(cfg.earn[t]) * 100:.1f}% in this tier.",
+             "source": f"auditor/risk.py: SEVERITIES; {path}: earn.{t}"} for t in risk.TIERS] + [
+        {"tier": risk.UNKNOWN_SEVERITY_TIER, "severities": ["any other or none"], "n": cfg.earn[risk.UNKNOWN_SEVERITY_TIER],
+         "failure_rate_bound": autonomy.upper_bound(cfg.earn[risk.UNKNOWN_SEVERITY_TIER]),
+         "meaning": "A pack whose severity names no tier counts in the highest. A PR counts in the highest tier "
+                    "among its packs.", "source": "auditor/risk.py: UNKNOWN_SEVERITY_TIER, highest"}]
+
+
+def _run_breaks(cfg: Any, path: str) -> list[dict[str, Any]]:
     from auditor import autonomy
 
-    return [{"key": k, "limit": cfg.thresholds.get(k), "meaning": THRESHOLD_MEANING.get(k, ""),
-             "breached_when": "above", "source": f"{path}: thresholds.{k}"}
-            for k in dict.fromkeys([*autonomy.THRESHOLDS, *cfg.thresholds])]
+    rows = [{"rule": "Reverted, at any date after the merge (a revert commit, a commit naming the PR as reverted, or "
+                     "Revert \"<PR title>\"). Breaks the run and drops the unit one rank.",
+             "applies": True, "source": "auditor/trust_metrics.py: classify_followups; auditor/autonomy.py: failure"}]
+    rows += [{"rule": f"recurrence_breaks: {r}: a pack in the PR came back: {m}. Breaks the run and drops the unit "
+                      "one rank.", "applies": r == cfg.recurrence_breaks, "key": r,
+              "source": f"{path}: recurrence_breaks; auditor/autonomy.py: RECURRENCE_RULE_MEANING"}
+             for r, m in autonomy.RECURRENCE_RULE_MEANING.items()]
+    rows += [{"rule": "A pack resolved without validate_patch evidence (lint only, a waiver, or none): the PR never "
+                      "earns" + (", and it breaks the run." if cfg.unproven_breaks_run else "; it doesn't break the run."),
+              "applies": True, "source": f"{path}: unproven_breaks_run"},
+             {"rule": "A fix-forward (a later commit naming the PR that starts with fix): reported, never counted.",
+              "applies": True, "source": "auditor/trust_metrics.py: classify_followups"}]
+    return rows
 
 
 def _identity() -> list[dict[str, str]]:
@@ -116,49 +136,48 @@ def _identity() -> list[dict[str, str]]:
         {"where": "GET /audit/autonomy/decide (may this PR merge)",
          "how": "The agent of the per-agent token that called validate_patch on that exact diff. Trailers and "
                 "anything the caller sends are ignored.",
-         "source": "auditor/merge_trust.py: derive"},
-        {"where": "Nightly scope metrics (what promotes and demotes a scope)",
-         "how": "The PR's commit trailers: its Agent: line, else a known agent's Co-Authored-By line. The agent "
-                "writes these itself. Known gap: trust is earned on trailers and spent on tokens; epic #546 task 2 "
-                "moves this to the token records.",
-         "source": "auditor/trailers.py: agents; auditor/trust_metrics.py: pr_agents"},
+         "source": "auditor/merge_trust.py: derive, credited_agent"},
+        {"where": "Nightly ranks (what earns and breaks a run)",
+         "how": "The same rule on the merged diff: a PR counts only when its attribution is verified (#546). "
+                "Unverified, before_record and pending PRs never earn; Agent: trailers are display only.",
+         "source": "auditor/trust_metrics.py: attribute, credited; auditor/autonomy.py: assess"},
         {"where": "A PR no agent is credited with",
-         "how": "Counted for the unknown agent, which is measured but never promoted.",
-         "source": "auditor/autonomy.py: UNKNOWN_AGENT, step"},
+         "how": "Counted for the unknown agent, which is measured but never earns.",
+         "source": "auditor/autonomy.py: UNKNOWN_AGENT"},
     ]
 
 
 def _earning(cfg: Any, path: str) -> dict[str, Any]:
-    from auditor import trust_metrics
-
-    window_note = ("" if trust_metrics.SCOPE_WINDOW_PRS == cfg.window_prs else
-                   f"The nightly metrics measure the last {trust_metrics.SCOPE_WINDOW_PRS} PRs, not window_prs "
-                   f"({cfg.window_prs}).")
-    promote = [
-        {"rule": f"A full window: the scope's last {cfg.window_prs} mature agent PRs.",
-         "source": f"{path}: window_prs"},
-        {"rule": f"The window the nightly metrics measure: the last {trust_metrics.SCOPE_WINDOW_PRS} mature PRs per "
-                 f"scope. {window_note}".strip(),
-         "source": "auditor/trust_metrics.py: SCOPE_WINDOW_PRS"},
-        {"rule": f"Mature: merged at least {trust_metrics.REVERT_WINDOW_DAYS} days ago, with its repo's mirror "
-                 f"readable for reverts. A revert counts only within those {trust_metrics.REVERT_WINDOW_DAYS} days.",
-         "source": "auditor/trust_metrics.py: REVERT_WINDOW_DAYS"},
-        {"rule": "Every threshold measured and none above its limit.", "source": f"{path}: thresholds"},
-        {"rule": "Every pack in the window resolved with validate_patch evidence: no lint-only, no waiver.",
-         "source": "auditor/autonomy.py: step (metrics.unproven)"},
-        {"rule": f"Held the current level at least {cfg.min_days_at_level} days.",
-         "source": f"{path}: min_days_at_level"},
-        {"rule": "A named agent (not unknown).", "source": "auditor/autonomy.py: step"},
-        {"rule": f"The next level is within the ceiling ({cfg.ceiling}). One level a night at most.",
+    earn = [
+        {"rule": "Per tier, " + ", ".join(f"{t} {n}" for t, n in cfg.earn.items())
+                 + " consecutive clean, mature PRs earn merge (within the ceiling).", "source": f"{path}: earn"},
+        {"rule": "Only PRs whose attribution is verified: one agent's own token ran validate_patch on the merged "
+                 "diff before the merge.", "source": "auditor/autonomy.py: assess; auditor/trust_metrics.py: attribute"},
+        {"rule": f"Mature: merged at least {cfg.mature_days} days ago, with its repo's mirror readable for reverts.",
+         "source": f"{path}: mature_days"},
+        {"rule": "Clean: never reverted, no pack came back (the run-breaking rules), every pack resolved with "
+                 "validate_patch evidence.", "source": "auditor/autonomy.py: assess, failure"},
+        {"rule": "Unit: the agent and the PR's highest pack tier. Repo and finding class are shown, never gated on.",
+         "source": "auditor/trust_metrics.py: unit_metric"},
+        {"rule": f"The ceiling ({cfg.ceiling}) caps every rank; a longer run is shown as eligible.",
          "source": f"{path}: ceiling"},
     ]
     demote = [
-        {"rule": "Any threshold above its limit over the window, however small the sample, demotes one level.",
-         "source": f"{path}: thresholds"},
+        {"rule": "A failure (a revert or a pack coming back) at any date restarts the run after the failing PR and "
+                 "drops the unit one rank.", "source": "auditor/autonomy.py: assess, _place"},
         {"rule": f"Never below the floor ({cfg.floor}).", "source": f"{path}: floor"},
     ]
-    return {"start": {"level": cfg.default, "source": f"{path}: default"}, "promote": promote, "demote": demote,
-            "window_mismatch": window_note, "schedule": "Nightly, after the trust metrics (autonomy.refresh)."}
+    preds = [{"new": n, "replaces": o, "rule": "Starts one rank below its predecessor's rank in each tier (never below "
+              "the floor), provisional until its own run earns the rank; its first failure ends that.",
+              "source": f"{path}: predecessors"} for n, o in cfg.predecessors.items()]
+    return {"start": {"rank": cfg.default, "source": f"{path}: default"}, "earn": earn, "demote": demote,
+            "predecessors": preds,
+            "predecessor_rule": {"rule": "A new agent id listed under predecessors starts one rank below its "
+                                         "predecessor (never below the floor), provisional; one not listed starts "
+                                         "at the default. Only a person's commit changes the list.",
+                                 "source": f"{path}: predecessors"},
+            "cost": "Cost never moves a rank: nothing in autonomy reads spend.",
+            "schedule": "Nightly, after the trust metrics (autonomy.refresh), from every PR on record."}
 
 
 def _evidence() -> list[dict[str, str]]:
@@ -211,7 +230,7 @@ def _model_tiers() -> dict[str, Any]:
             row(f"Severity {' or '.join(pack_loop.OPUS_SEVERITIES)}", (pack_loop.MODEL,), "opus",
                 "OPUS_SEVERITIES, MODEL"),
             row("A security pack: a security class (" + ", ".join(sorted(pack_loop.SECURITY_CLASSES))
-                + "), an autonomy irreversible area, or a security word in the title", (pack_loop.MODEL,), "opus",
+                + "), an autonomy sensitive area, or a security word in the title", (pack_loop.MODEL,), "opus",
                 "security_reason, SECURITY_CLASSES, SECURITY_TITLE"),
             row(f"Severity {' or '.join(pack_loop.SONNET_SEVERITIES)}", (pack_loop.SONNET,), "sonnet",
                 "SONNET_SEVERITIES, SONNET"),
@@ -230,29 +249,35 @@ def _model_tiers() -> dict[str, Any]:
 
 
 def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
-    from auditor import autonomy, suspension
+    from auditor import autonomy, risk, suspension
 
     return {
         "suspensions": {"active": suspension.active(output_dir),
-                        "rule": "A suspension covering a scope makes decide answer report and refuses its agent "
-                                "token's writes. A failed zero-tolerance gate suspends everything.",
+                        "rule": "A suspension covering a scope (repo, class, agent) makes decide answer report and "
+                                "refuses its agent token's writes. A failed zero-tolerance gate suspends everything.",
                         "source": f"auditor/suspension.py: active ({suspension.LOG_NAME})"},
         "config_overrides": {"entries": _jsonable(list(cfg.overrides)),
-                             "rule": "The most specific match wins: an exact class first, then an exact agent.",
+                             "rule": "The most specific match wins: an exact repo first, then an exact agent, then an "
+                                     "exact tier. A repo-narrowed override applies when an agent asks about that "
+                                     "repo (a release freeze); the nightly ranks apply only those for any repo.",
                              "source": f"{path}: overrides"},
-        "irreversible": {"classes": sorted(cfg.irreversible_classes), "paths": list(cfg.irreversible_paths),
-                         "title_patterns": [p.pattern for p in cfg.irreversible_titles], "cap": "draft_pr",
-                         "rule": "A change in one of these is never opened above draft_pr.",
-                         "source": f"{path}: irreversible"},
-        "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "ready_pr",
-                         "rule": "A PR touching the merge policy itself never reaches auto_merge: a person merges it.",
+        "sensitive": {"classes": sorted(cfg.sensitive_classes), "security_classes": sorted(risk.SECURITY_CLASSES),
+                      "paths": list(cfg.sensitive_paths),
+                      "title_patterns": [p.pattern for p in cfg.sensitive_titles],
+                      "security_title_pattern": risk.SECURITY_TITLE.pattern, "cap": "pr",
+                      "rule": "A change in one of these needs a person's sign-off at every rank: never merge. The "
+                              "security classes and a security word in a resolved pack's title count whatever the "
+                              "config says; a profile's list can only add to the suite's.",
+                      "source": f"{path}: sensitive; auditor/risk.py: SECURITY_CLASSES, SECURITY_TITLE"},
+        "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "pr",
+                         "rule": "A PR touching the merge policy itself never reaches merge: a person merges it.",
                          "source": "auditor/autonomy.py: POLICY_PATHS"},
         "merge_caps": [
-            {"when": "The PR can't be read from GitHub", "cap": "draft_pr",
+            {"when": "The PR can't be read from GitHub (treated as sensitive)", "cap": "pr",
              "source": "auditor/autonomy.py: decide_pr"},
-            {"when": "No validate_patch run (with an agent token) resolved packs on this exact diff", "cap": "ready_pr",
+            {"when": "No validate_patch run (with an agent token) resolved packs on this exact diff", "cap": "pr",
              "source": "auditor/autonomy.py: decide_pr; auditor/merge_trust.py"},
-            {"when": "The PR is a draft", "cap": "ready_pr", "source": "auditor/autonomy.py: decide_pr"},
+            {"when": "The PR is a draft", "cap": "pr", "source": "auditor/autonomy.py: decide_pr"},
         ],
     }
 
@@ -292,16 +317,18 @@ def build(output_dir: str | Path) -> dict[str, Any]:
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "profile": profile.name() or None,
         "defines": {
-            "unit": {"text": "A scope: (repo, finding class, agent). Each agent earns and loses its own level; "
-                             "a model upgrade is a new agent and starts at the default.",
-                     "source": "auditor/autonomy.py: scope_key"},
+            "unit": {"text": "A unit: (agent, risk tier). Each agent earns and loses its own rank in each tier; the "
+                             "tier is the highest severity among the packs a PR resolved. Repo and finding class "
+                             "are reported beside it, never gated on.",
+                     "source": "auditor/autonomy.py; auditor/risk.py"},
+            "tiers": _tiers(cfg, path),
             "identity": _identity(),
-            "thresholds": _thresholds(cfg, path),
+            "run_breaks": _run_breaks(cfg, path),
             "evidence_kinds": _evidence(),
             "settings": _settings(cfg, path),
         },
         "earned": _earning(cfg, path),
-        "unlocks": {"levels": _levels(cfg), "tokens": _tokens(), "model_tiers": _model_tiers()},
+        "unlocks": {"ranks": _ranks(cfg), "tokens": _tokens(), "model_tiers": _model_tiers()},
         "overrides": _overrides(cfg, path, output_dir),
         "gates": _gates(output_dir),
     }

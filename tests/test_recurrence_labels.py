@@ -131,29 +131,38 @@ class _P:
 
 
 def _fake_build(packs: list[_P]):
-    """A trust report from links alone: one scope, rate = regressed / observed resolutions."""
+    """A trust report from links alone: one verified, mature PR per resolved pack, in one (agent, tier) unit."""
     def build(_out, *, now=None, packs_hook=None):
         ps = packs_hook(list(packs)) if packs_hook else list(packs)
         resolved = [p for p in ps if p.status == "resolved"]
-        regressed = sum(1 for p in resolved if any(q.recurrence_of == p.id for q in ps))
-        m = {"prs": 3, "packs": len(resolved), "observed": len(resolved), "regressed": regressed,
-             "recurrence_rate": round(regressed / len(resolved), 4), "unproven": 0}
-        return {"by_scope": {"r1/fail_open/claude-code:test": m},
-                "recurrence": {"regressed": regressed, "rate": m["recurrence_rate"]}}
+        back = {p.id for p in resolved if any(q.recurrence_of == p.id for q in ps)}
+        prs = [{"url": f"u/{p.id}", "merged_at": f"2026-11-{1 + i // 4:02d}T00:00:00+00:00", "attribution": "verified",
+                "observed": True, "packs": [p.id], "reverts": [], "fixes": [], "unproven": [],
+                "came_back": [{"pack": p.id, "kind": "regressed", "source": "link", "at": "2026-11-20T00:00:00+00:00"}]
+                if p.id in back else []} for i, p in enumerate(resolved)]
+        return {"by_unit": {"claude-code:test/LOW": {"agent": "claude-code:test", "tier": "LOW", "prs": prs}},
+                "recurrence": {"regressed": len(back), "rate": round(len(back) / len(resolved), 4)}}
     return build
 
 
-def test_what_if_links_the_misses_and_reports_threshold_crossings_and_steps(tmp_path: Path) -> None:
-    packs = [_P(f"r{i}", "resolved") for i in range(40)] + [_P("n1", "open"), _P("n2", "open"),
-                                                             _P("n3", "open", recurrence_of="r9")]
-    res = rl.what_if(tmp_path, {"n1": "r1", "n2": "r2", "n3": "r3"}, build=_fake_build(packs))
-    (scope,) = res["scopes_changed"]
-    assert scope["regressed"] == [1, 3]  # n3 already links r9: its link is kept, not replaced
-    assert scope["recurrence_rate"] == [0.025, 0.075] and scope["crosses_threshold"] is True
-    assert res["scopes_crossing"] == ["r1/fail_open/claude-code:test"]
+def test_what_if_links_the_misses_and_reports_each_units_run_and_rank(tmp_path: Path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from auditor import autonomy
+
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: autonomy.Config(ceiling="merge", earn={
+        "LOW": 30, "MEDIUM": 60, "HIGH": 150}))
+    packs = [_P(f"r{i:02d}", "resolved") for i in range(40)] + [_P("n1", "open"), _P("n2", "open"),
+                                                                 _P("n3", "open", recurrence_of="r09")]
+    res = rl.what_if(tmp_path, {"n1": "r01", "n2": "r32", "n3": "r03"}, build=_fake_build(packs),
+                     now=datetime(2026, 12, 8, tzinfo=UTC))
+    (unit,) = res["units_changed"]
+    assert unit["unit"] == "claude-code:test/LOW"
+    assert unit["failures"] == [1, 3]  # n3 already links r09: its link is kept, not replaced
     assert res["overall_regressed"] == [1, 3]
-    # 3 of 20 PRs: the scope holds its level either way, so no verdict flips; the step is reported
-    assert scope["step"][0] == scope["step"][1] and res["verdict_flips"] == []
+    # r09 breaks the run at PR 10 (30 clean after it: merge); linking r32 breaks it again (7 after it: pr)
+    assert unit["run"] == [30, 7] and unit["rank"] == ["merge", "pr"]
+    assert res["verdict_flips"] == ["claude-code:test/LOW"]
     assert not list(tmp_path.iterdir())  # writes nothing
 
 

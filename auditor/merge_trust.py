@@ -20,7 +20,7 @@ irreversible path out, or sign as an agent with a better record. Now the answer 
 
 Trailers stay display-only. Anything that can't be derived (no GitHub token, GitHub unreachable, a repo with no
 GitHub mirror, a diff that can't be read, no resolving run with this fingerprint) is a :class:`Derived` with a
-``problem``, and ``autonomy.decide_pr`` fails closed on it: never ``auto_merge``.
+``problem``, and ``autonomy.decide_pr`` fails closed on it: never ``merge``.
 
 The fingerprint keeps each file's path, its add/delete/rename/mode markers and its ``+``/``-`` lines in order,
 and drops line numbers, hunk headers, context and ``index`` lines, like ``git patch-id``: the same change still

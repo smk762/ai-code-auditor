@@ -20,14 +20,20 @@ scan_persistence       For consecutive scans of one repo, the share of the earli
                        not the agents. When it is low, a missing finding doesn't prove
                        a fix, so read recurrence against it.
 agent_prs              Merged PRs that fix audit packs (they reference a pack id or say
-                       "ai-code-auditor" findings/packs), and the share reverted within
-                       ``REVERT_WINDOW_DAYS``. A revert is a commit on the mirror's dev
-                       that reverts one of the PR's commits, names the PR, or is titled
-                       ``Revert "<PR title>"``. Fix-forwards are counted the same way,
-                       as a later commit that names the PR and starts with "fix".
-                       ``by_scope`` splits the metrics per (repo, class, agent), the
-                       scopes autonomy moves (#61). The agent is the server's record,
-                       never a trailer: see "Who made a PR" below.
+                       "ai-code-auditor" findings/packs), and the share reverted at any
+                       time since the merge (whole life, #546). A revert is a commit on
+                       the mirror's dev that reverts one of the PR's commits, names the
+                       PR, or is titled ``Revert "<PR title>"``. Fix-forwards are found
+                       the same way, as a later commit that names the PR and starts with
+                       "fix": reported, never counted against the PR. A PR is mature
+                       :func:`mature_days` after its merge (the autonomy policy's
+                       ``mature_days``).
+by_unit                Each merged agent PR's facts per trust unit, (agent, risk tier),
+                       oldest first: what autonomy's ranks are computed from (#546).
+                       Repo and finding class are reported beside the unit
+                       (``by_repo``, ``by_class``), never gated on. ``by_scope`` keeps
+                       the older (repo, class, agent) breakdown for display. The agent
+                       is the server's record, never a trailer: see "Who made a PR".
 flow                   Per ISO week and finding type: findings new to a repo's scan and
                        findings gone since its previous scan (rewordings paired). Class
                        ids from #53 will replace the type.
@@ -91,7 +97,8 @@ ATTRIBUTIONS = (VERIFIED, UNVERIFIED, BEFORE_RECORD, PENDING)
 BY_SCOPE_ATTRIBUTION = ("server-verified: a PR names an agent only when that agent's own token ran validate_patch on "
                         "its exact diff before it merged; every other PR (unverified, before_record, pending) is "
                         "'unknown'. Agent: trailers are display only (claimed_agents)")
-REVERT_WINDOW_DAYS = 14
+# The pack-level revert metric (pack_commit_metric) still looks this many days past a fix commit.
+PACK_REVERT_WINDOW_DAYS = 14
 # The evidence-bar gates judge resolutions from this many days back, so they measure how fixes are
 # proven now. Two weeks matches the exit criteria's two green weeks; older resolutions stay in the
 # all-time and since-bar numbers.
@@ -150,6 +157,7 @@ class PackView:
     path_anchored: bool = True  # False: ``path`` may still start with part of the checkout (#171)
     evidence: dict[str, Any] = field(default_factory=dict)  # verification.evidence: the last validate_patch decision
     description: str = ""  # narrative.description: what a repro-fidelity labeller reads (#251)
+    severity: str = ""  # priority.severity: the pack's risk tier (auditor/risk.py) for trust ranks (#546)
 
     @property
     def is_finding(self) -> bool:
@@ -177,6 +185,7 @@ def pack_view(data: dict[str, Any]) -> PackView:
         line=int(loc.get("line") or 0),
         title=str((data.get("narrative") or {}).get("title") or ""),
         description=str((data.get("narrative") or {}).get("description") or ""),
+        severity=str((data.get("priority") or {}).get("severity") or "") if isinstance(data.get("priority"), dict) else "",
         status=str(data.get("status") or "open"),
         detected_at=_parse_ts(prov.get("detected_at")),
         run_id=str(prov.get("run_id") or ""),
@@ -549,7 +558,8 @@ def fix_landings(packs: Iterable[PackView], changes_by_repo: dict[str, Changes],
 
 def recurrence_metric(packs: list[PackView], scans: list[Scan],
                       landed: dict[str, datetime | None] | None = None, *,
-                      outcomes: dict[str, str] | None = None) -> dict[str, Any]:
+                      outcomes: dict[str, str] | None = None,
+                      came_back: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Resolved finding packs whose issue came back after the resolution.
 
     Evidence is a later pack linked by ``recurrence_of`` (definitive), a later pack in the same
@@ -572,7 +582,10 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     from pending: a pack that stays unlanded is a resolution whose fix never shipped.
 
     *outcomes*, when given, is filled with each observed pack's ``held``, ``regressed`` or
-    ``disputed`` (for ``scope_metric``)."""
+    ``disputed`` (for ``scope_metric``). *came_back*, when given, gets each pack that came back: its ``kind``
+    (``regressed`` or ``disputed``), the evidence's ``source`` (``link``: a later pack's ``recurrence_of``;
+    ``pack``: a later pack in the same file with a matching title; ``scan``: a later scan's finding) and ``at``,
+    when the code that showed it was committed (for the trust ranks, ``unit_metric``)."""
     linked: dict[str, list[PackView]] = defaultdict(list)
     by_file: dict[tuple[str, str], list[PackView]] = defaultdict(list)
     for p in packs:
@@ -597,7 +610,7 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     unlanded: list[tuple[PackView, datetime]] = []
     # A later pack and the scan finding it was emitted from are one piece of evidence: a pack
     # candidate carries its source finding's scan key too, so using either uses both.
-    cands: list[tuple[float, int, tuple[tuple, ...], str]] = []
+    cands: list[tuple[float, int, tuple[tuple, ...], str, str, datetime]] = []
 
     def pack_keys(q: PackView) -> tuple[tuple, ...]:
         return ("pack", q.id), ("scan", q.repo, q.path, q.title)
@@ -621,23 +634,25 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         resolved.append((p, t))
         for q in linked.get(p.id, []):
             if (seen := pack_seen(q)) and seen > t and _link_holds(p, q):
-                cands.append((2.0, i, pack_keys(q), f"pack {q.id} (recurrence_of)"))
+                cands.append((2.0, i, pack_keys(q), f"pack {q.id} (recurrence_of)", "link", seen))
         for q in by_file.get((p.repo, p.path), []):
             if (q.id != p.id and (seen := pack_seen(q)) and seen > t and q.run_id != p.run_id
                     and (sc := _match_score(p.title, p.line, q.title, q.line)) > 0):
-                cands.append((sc, i, pack_keys(q), f"pack {q.id}: {q.title[:80]}"))
+                cands.append((sc, i, pack_keys(q), f"pack {q.id}: {q.title[:80]}", "pack", seen))
         for s, f in found_in.get((p.repo, p.path), []):
             if s.code_time > t and (sc := _match_score(p.title, p.line, f["title"], f["line"])) > 0:
                 # the same finding in several later scans is one piece of evidence
                 cands.append((sc, i, (("scan", p.repo, f["path"], f["title"]),),
-                              f"scan {s.run_id}: {f['title'][:80]}"))
+                              f"scan {s.run_id}: {f['title'][:80]}", "scan", s.code_time))
     assigned: dict[int, str] = {}
+    source: dict[int, tuple[str, datetime]] = {}
     rereport_dismissed: set[int] = set()
     used: set[tuple] = set()
-    for _sc, i, keys, text in sorted(cands, key=lambda c: -c[0]):
+    for _sc, i, keys, text, src, seen_at in sorted(cands, key=lambda c: -c[0]):
         if i in assigned or used.intersection(keys):
             continue
         assigned[i] = text
+        source[i] = (src, seen_at)
         used.update(keys)
         if dismissed.intersection(keys):
             rereport_dismissed.add(i)
@@ -661,6 +676,8 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         kind = "disputed" if own or i in rereport_dismissed else "regressed"
         disputed_rereports += kind == "disputed" and not own
         outcomes[p.id] = kind
+        if came_back is not None:
+            came_back[p.id] = {"kind": kind, "source": source[i][0], "at": source[i][1].isoformat()}
         if kind == "disputed":
             disputed += 1
         else:
@@ -826,13 +843,25 @@ def _revert_depth(subject: str) -> int:
     return n
 
 
+def mature_days() -> int:
+    """Days after its merge an agent PR is mature (counts toward a trust rank): the autonomy policy's
+    ``mature_days``, else its default when the policy can't be read (autonomy refuses to run on it anyway)."""
+    from auditor import autonomy
+
+    try:
+        return autonomy.load_config().mature_days
+    except ValueError:
+        return autonomy.Config().mature_days
+
+
 def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], *,
-                       window_days: int = REVERT_WINDOW_DAYS) -> dict[str, list[str]]:
-    """Reverts and fix-forwards of *pr* among *commits*, within the window after its merge."""
+                       window_days: int | None = None) -> dict[str, list[str]]:
+    """Reverts and fix-forwards of *pr* among *commits*: at any time after its merge, or within *window_days*
+    of it. A revert counts whenever it lands (#546): a PR reverted a month on still failed."""
     merged = _parse_ts(pr.get("merged_at"))
     if merged is None:
         return {"reverts": [], "fixes": []}
-    end = merged + timedelta(days=window_days)
+    end = merged + timedelta(days=window_days) if window_days is not None else datetime.max.replace(tzinfo=UTC)
     pr_shas = {s for s in [pr.get("merge_sha"), *(pr.get("commit_shas") or [])] if s}
     num = int(pr.get("number") or 0)
     slug = str(pr.get("slug") or "")
@@ -856,10 +885,12 @@ def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], 
 
 
 def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: datetime,
-                    window_days: int = REVERT_WINDOW_DAYS, rows: list[dict[str, Any]] | None = None,
+                    window_days: int | None = None, rows: list[dict[str, Any]] | None = None,
                     attribution: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Merged agent PRs and their reverts. *rows*, when given, gets every PR row (the report keeps 100).
+    """Merged agent PRs and their reverts at any time since the merge. A PR is mature *window_days* after its
+    merge (:func:`mature_days` by default). *rows*, when given, gets every PR row (the report keeps 100).
     *attribution* is :func:`attribute`'s, by PR url: a PR it doesn't cover is credited to no agent."""
+    window_days = mature_days() if window_days is None else window_days
     rows = rows if rows is not None else []
     attribution = attribution or {}
     for pr in prs:
@@ -883,7 +914,7 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
             row["observed"] = False
         else:
             row["observed"] = True
-            row.update(classify_followups(pr, commits, window_days=window_days))
+            row.update(classify_followups(pr, commits))
         rows.append(row)
     obs = [r for r in rows if r["observed"]]
     mature = [r for r in obs if r["mature"]]
@@ -899,7 +930,7 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
         "rate": _rate(len(rev), len(obs)),
         "mature_rate": _rate(sum(1 for r in mature if r.get("reverts")), len(mature)),
         "fix_forward_rate": _rate(len(fix), len(obs)),
-        "window_days": window_days,
+        "mature_days": window_days,
         "prs": sorted(rows, key=lambda r: str(r.get("merged_at") or ""), reverse=True)[:100],
     }
 
@@ -959,7 +990,7 @@ class MirrorCommits:
 
 
 def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_by: Callable[[str, dict], list[str]],
-                       *, now: datetime, window_days: int = REVERT_WINDOW_DAYS) -> dict[str, Any]:
+                       *, now: datetime, window_days: int = PACK_REVERT_WINDOW_DAYS) -> dict[str, Any]:
     """Reverts per pack, from ``Pack:`` trailers (#73). A revert of a trailer-bearing commit, or of
     a merge that brought one in, counts against exactly the packs that commit named."""
     from auditor.trailers import pack_ids
@@ -1320,6 +1351,54 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
     return out
 
 
+def unit_key(agent: str, tier: str) -> str:
+    """``agent/tier``: the trust unit autonomy ranks (#546, ``autonomy.unit_key``)."""
+    from auditor.autonomy import unit_key as key
+
+    return key(agent, tier)
+
+
+def _unproven(pid: str, last_event: dict[str, dict[str, Any]]) -> bool:
+    """Resolved without validate_patch evidence: no resolution under the evidence bar, a waiver, or lint only."""
+    e = last_event.get(pid)
+    return e is None or e["evidence"] in ("", "waiver") or _no_tests(e)
+
+
+def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: dict[str, dict[str, Any]],
+                pr_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Every merged agent PR's facts per trust unit, (agent, risk tier), oldest first: what ``autonomy`` computes
+    ranks from (#546). The agent is :func:`credited` (the server's record, else ``unknown``); the packs are
+    :func:`scoped_packs`; the tier is the highest of those packs' (``risk.highest``, an unknown pack or severity
+    counting as HIGH). Per PR: ``reverts`` and ``fixes`` over its whole life, the packs that ``came_back`` (with
+    the evidence's kind, source and time) and the ``unproven`` ones. ``by_repo`` and ``by_class`` count the
+    unit's PRs and packs for display: they gate nothing."""
+    from auditor import risk
+
+    by_id = {p.id: p for p in packs}
+    last_event: dict[str, dict[str, Any]] = {}
+    for e in events:
+        last_event[e["pack_id"]] = e
+    units: dict[str, dict[str, Any]] = {}
+    for r in sorted(pr_rows, key=lambda r: str(r.get("merged_at") or "")):
+        agent, pids = credited(r), scoped_packs(r)
+        tier = risk.highest(risk.tier_of(by_id[pid].severity) if pid in by_id else risk.UNKNOWN_SEVERITY_TIER
+                            for pid in pids) or risk.UNKNOWN_SEVERITY_TIER
+        classes = sorted({by_id[pid].finding_class or "unclassified" for pid in pids if pid in by_id})
+        u = units.setdefault(unit_key(agent, tier), {"agent": agent, "tier": tier, "prs": [],
+                                                    "by_repo": Counter(), "by_class": Counter()})
+        u["by_repo"][str(r.get("repo") or "")] += 1
+        for c in classes:
+            u["by_class"][c] += 1
+        u["prs"].append({
+            "url": r.get("url"), "repo": r.get("repo"), "number": r.get("number"), "merged_at": r.get("merged_at"),
+            "attribution": r.get("attribution"), "observed": bool(r.get("observed")), "packs": pids,
+            "classes": classes, "reverts": list(r.get("reverts") or []), "fixes": list(r.get("fixes") or []),
+            "came_back": [{"pack": pid, **came_back[pid]} for pid in pids if pid in came_back],
+            "unproven": [pid for pid in pids if _unproven(pid, last_event)],
+        })
+    return {k: {**u, "by_repo": dict(u["by_repo"]), "by_class": dict(u["by_class"])} for k, u in sorted(units.items())}
+
+
 def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] | None,
             git_log: GitLog | None, *, now: datetime | None = None,
             pack_commits: dict[str, Any] | None = None,
@@ -1334,7 +1413,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
     now = now or datetime.now(UTC)
     events = resolution_events(packs)
     outcomes: dict[str, str] = {}
-    recurrence = recurrence_metric(packs, scans, landed, outcomes=outcomes)
+    came_back: dict[str, dict[str, Any]] = {}
+    recurrence = recurrence_metric(packs, scans, landed, outcomes=outcomes, came_back=came_back)
     pr_rows: list[dict[str, Any]] = []
     prs_metric = (agent_pr_metric([p for p in prs if p.get("trailers")
                                    or is_agent_pr(p.get("title") or "", " ".join(p.get("pack_ids") or []))],
@@ -1351,6 +1431,7 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "agent_prs": prs_metric,
         "by_scope": scope_metric(packs, events, outcomes, pr_rows),
         "by_scope_attribution": BY_SCOPE_ATTRIBUTION,
+        "by_unit": unit_metric(packs, events, came_back, pr_rows),
         "flow": flow_metric(scans),
         # why packs end unverified or waived (#165): a report, outside the headline and every gate
         "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),

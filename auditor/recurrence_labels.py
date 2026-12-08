@@ -23,14 +23,14 @@ semantic match is allowed to count (#336, #337):
    interval, split into moved/split (other file) and reworded (same file). It also gives precision by
    distance threshold, the loosest threshold that keeps ≥ 90% precision, the kill-line verdict against
    ``KILL_SHARE``, and the labelling time (the real cost). :func:`what_if` puts it in the gate's terms:
-   rebuild the trust metrics with the labelled misses linked, and compare every scope's
-   ``recurrence_rate`` and autonomy step.
+   rebuild the trust metrics with the labelled misses linked, and compare every trust unit's failures,
+   run and rank.
 
 Taking only the top-1 candidate per pack makes the share a lower bound. The queue
 (``reports/recurrence_pairs.json``) and the labels (``AI_AUDIT_EVAL_DIR/recurrence_labels.json``) quote
 findings, so both stay out of git. The labels are #336's first pairs.
 
-This is a report. Nothing here changes a pack, a metric or an autonomy level, and :func:`what_if` writes
+This is a report. Nothing here changes a pack, a metric or a trust rank, and :func:`what_if` writes
 nothing.
 """
 from __future__ import annotations
@@ -364,8 +364,9 @@ def missed_links(output_dir: str | Path, labels: dict[str, dict[str, str]] | Non
 
 def what_if(output_dir: str | Path, links: dict[str, str] | None = None, *, build: Any = None,
             now: datetime | None = None) -> dict[str, Any]:
-    """Would the labelled misses move the gate? Rebuild the trust metrics twice, as they are and with each miss
-    linked by ``recurrence_of``, and compare every scope's ``recurrence_rate`` and autonomy step. Writes nothing.
+    """Would the labelled misses move a trust rank? Rebuild the trust metrics twice, as they are and with each miss
+    linked by ``recurrence_of``, and compare every (agent, tier) unit's failures, run and rank under the autonomy
+    policy (``autonomy.compute``). Writes nothing.
 
     *build* is ``trust_metrics.build`` (injectable for tests); it is called with ``packs_hook``."""
     import dataclasses
@@ -383,29 +384,18 @@ def what_if(output_dir: str | Path, links: dict[str, str] | None = None, *, buil
     before = build(output_dir, now=now)
     after = build(output_dir, now=now, packs_hook=linked)
     cfg = autonomy.load_config()
-    state = autonomy.load_state(output_dir)["scopes"]
-    limit = cfg.thresholds.get("recurrence_rate", KILL_SHARE)
+    ub, ua = (autonomy.compute(r.get("by_unit") or {}, cfg, now) for r in (before, after))
     changed = []
-    for key in sorted(set(before.get("by_scope") or {}) | set(after.get("by_scope") or {})):
-        b, a = (before.get("by_scope") or {}).get(key) or {}, (after.get("by_scope") or {}).get(key) or {}
-        if (b.get("regressed"), b.get("observed")) == (a.get("regressed"), a.get("observed")):
+    for key in sorted(set(ub) | set(ua)):
+        b, a = ub.get(key) or {}, ua.get(key) or {}
+        pair = {k: [b.get(k), a.get(k)] for k in ("failures", "run", "rank", "eligible_for")}
+        if all(x == y for x, y in pair.values()):
             continue
-        parts = autonomy.split_scope(key)
-        old = state.get(key) or {}
-        level = lvl if autonomy.is_level(lvl := old.get("level")) else cfg.default
-        since = autonomy._parse(old.get("since")) or now
-        agent = parts[2] if parts else ""
-        step_b = autonomy.step(level, since, b, cfg, now, agent=agent)
-        step_a = autonomy.step(level, since, a, cfg, now, agent=agent)
-        rb, ra = b.get("recurrence_rate"), a.get("recurrence_rate")
-        changed.append({"scope": key, "regressed": [b.get("regressed"), a.get("regressed")],
-                        "recurrence_rate": [rb, ra],
-                        "crosses_threshold": (rb or 0) <= limit < (ra or 0),
-                        "step": [step_b[0], step_a[0]], "verdict_flips": step_b[0] != step_a[0]})
+        changed.append({"unit": key, **pair,
+                        "verdict_flips": (b.get("rank"), b.get("eligible_for")) != (a.get("rank"), a.get("eligible_for"))})
     rec_b, rec_a = before.get("recurrence") or {}, after.get("recurrence") or {}
-    return {"links": len(links), "threshold": limit,
+    return {"links": len(links), "recurrence_breaks": cfg.recurrence_breaks,
             "overall_rate": [rec_b.get("rate"), rec_a.get("rate")],
             "overall_regressed": [rec_b.get("regressed"), rec_a.get("regressed")],
-            "scopes_changed": changed,
-            "scopes_crossing": [c["scope"] for c in changed if c["crosses_threshold"]],
-            "verdict_flips": [c["scope"] for c in changed if c["verdict_flips"]]}
+            "units_changed": changed,
+            "verdict_flips": [c["unit"] for c in changed if c["verdict_flips"]]}

@@ -373,16 +373,16 @@ def _build_parser() -> argparse.ArgumentParser:
 
     aut = sub.add_parser(
         "autonomy",
-        help="Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step",
+        help="Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them",
     )
     aut.add_argument("action", nargs="?", choices=["suspend", "resume", "suspensions"],
                      help="Kill switch (#273): suspend a scope, resume one on green gates, or list active ones")
     aut.add_argument("--scope", default="*/*/*", help="suspend: repo/class/agent, * for any (default: everything)")
     aut.add_argument("--id", default="", help="resume: the suspension id (sus-…)")
     aut.add_argument("--reason", default="", help="suspend/resume: why (20+ characters)")
-    aut.add_argument("--repo", default="", help="Only this repo")
+    aut.add_argument("--repo", default="", help="Only units with a PR in this repo")
     aut.add_argument("--refresh", action="store_true",
-                     help="Move each scope one step on the current trust metrics (the nightly run does this)")
+                     help="Recompute every rank from the current trust metrics (the nightly run does this)")
     aut.add_argument("--json", action="store_true", help="Print the state as JSON")
 
     rv = sub.add_parser(
@@ -1367,7 +1367,8 @@ def _run_trust(*, as_json: bool, cached: bool, history: bool, github: bool) -> N
     print(f"persistence     {_pct(sp['rate'])}  {sp['refound']} of {sp['findings']} findings re-reported by the next scan")
     if prs:
         print(f"agent PR revert {_pct(prs.get('rate'))}  {prs['reverted']} reverted, {prs['fixed_forward']} fixed forward, "
-              f"of {prs['observed']} observed ({prs['mature']} past the {prs['window_days']}-day window)")
+              f"of {prs['observed']} observed, at any time since merge ({prs['mature']} mature: "
+              f"merged {prs.get('mature_days', prs.get('window_days'))}+ days ago)")
     else:
         print("agent PR revert   n/a  no PR list cached; run with --github")
     print(f"open finding packs {report['headline'].get('open_finding_packs')}")
@@ -2008,13 +2009,14 @@ def _run_repair(
 
         cls = ((pk.get("governance") or {}).get("finding_class") or {})
         path = str((pk.get("location") or {}).get("file_path") or "")
+        title = str((pk.get("narrative") or {}).get("title") or "")
         gate = decide(repo_name,
                       str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
-                      paths=[path] if path else [],
-                      title=str((pk.get("narrative") or {}).get("title") or ""), output_dir=cfg.output_dir)
+                      severity=str((pk.get("priority") or {}).get("severity") or ""),
+                      paths=[path] if path else [], title=title, pack_titles=[title], output_dir=cfg.output_dir)
         if not gate.may_open_pr:
             if not override_autonomy.strip():
-                raise SystemExit(f"{gate.scope} is at `report` ({gate.reason}): not pushing. "
+                raise SystemExit(f"{gate.unit} is at `report` ({gate.reason}): not pushing. "
                                  "Pass --override-autonomy REASON to push anyway.")
             print(f"autonomy override for {pack_id or repo_name} ({gate.scope}, {gate.reason}): "
                   f"{override_autonomy.strip()}", file=sys.stderr)
@@ -2754,17 +2756,22 @@ def main() -> None:
         from auditor import autonomy
 
         state = autonomy.refresh(cfg.output_dir) if args.refresh else autonomy.load_state(cfg.output_dir)
-        scopes = {k: v for k, v in (state.get("scopes") or {}).items()
-                  if not args.repo or k.partition("/")[0] == args.repo}
+        # A unit is (agent, tier); --repo keeps the units with a PR in that repo (repos gate nothing, #546).
+        units = {k: v for k, v in (state.get("units") or {}).items()
+                 if not args.repo or args.repo in (v.get("by_repo") or {})}
         if args.json:
-            print(json.dumps({**state, "scopes": scopes}, indent=2))
+            print(json.dumps({**state, "units": units}, indent=2))
         else:
             ac = autonomy.load_config()
-            print(f"default {ac.default}, ceiling {ac.ceiling}, window {ac.window_prs} mature agent PRs")
-            for k, v in sorted(scopes.items()):
-                print(f"  {k:48} {v['level']:10} {v['reason']}")
-            if not scopes:
-                print("  no measured scope yet: every scope is at the default")
+            print(f"default {ac.default}, ceiling {ac.ceiling}, merge earned by "
+                  + ", ".join(f"{t} {n}" for t, n in ac.earn.items())
+                  + f" clean mature PRs in a row (mature after {ac.mature_days} days)")
+            for k, v in sorted(units.items()):
+                extra = (f" (eligible for {v['eligible_for']})" if v.get("eligible_for") else "") + \
+                        (" provisional" if v.get("provisional") else "")
+                print(f"  {k:44} {v['rank']:6} run {v['run']}/{v['n']}{extra}  {v['reason']}")
+            if not units:
+                print("  no measured unit yet: every agent is at the default")
     elif args.command == "revalidate":
         _run_revalidate(args)
     elif args.command == "awaiting-evidence":

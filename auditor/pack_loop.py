@@ -75,7 +75,7 @@ from typing import Any
 
 import yaml
 
-from auditor import action_log, agent_tokens, http_open, pack_feedback, pack_preflight, untrusted, work
+from auditor import action_log, agent_tokens, http_open, pack_feedback, pack_preflight, risk, untrusted, work
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
@@ -97,19 +97,20 @@ SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE")
 # A plan session refused for usage: every later plan session that night would be refused too.
 USAGE_LIMIT = re.compile(r"(?i)usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage")
 LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai-audit budget` and its cap see it
-# Security packs go to the most capable model whatever their severity: these classes, autonomy's irreversible
-# areas (auth, secrets, migrations, data deletion) and, for the many unclassified packs, a security word in the title.
-SECURITY_CLASSES = frozenset({"injection", "fail_open", "secret_exposure", "path_traversal", "ssrf", "info_leak"})
-SECURITY_TITLE = re.compile(r"\b(auth\w*|login|password|credential\w*|secrets?|tokens?|permissions?|privilege\w*|"
-                            r"role checks?|csrf|xss|injection|traversal|ssrf|signatures?|replay|sandbox\w*)\b", re.IGNORECASE)
+# Security packs go to the most capable model whatever their severity: these classes, autonomy's sensitive
+# areas (auth, secrets, migrations, payments, data deletion) and, for the many unclassified packs, a security word in
+# the title. One definition with trust ranks (auditor/risk.py).
+SECURITY_CLASSES = risk.SECURITY_CLASSES
+SECURITY_TITLE = risk.SECURITY_TITLE
 # LOW packs are split between Haiku and Sonnet by a hash of the pack id, so a pack keeps its arm on a retry and
 # the two arms can be compared on the same kind of work. A new salt starts a new trial.
 LOW_TRIAL_SALT = "low-haiku-vs-sonnet-1"
 # The tiers as data, read by route() and shown on the trust policy page (auditor/trust_policy.py). Order: Opus
 # severities first, then any security pack to Opus, then Sonnet, then the LOW trial; anything else goes to Opus.
-OPUS_SEVERITIES = ("CRITICAL", "HIGH")
-SONNET_SEVERITIES = ("MEDIUM",)
-LOW_TRIAL_SEVERITIES = ("LOW", "INFO")
+# The severities are the risk tiers trust ranks are earned in (auditor/risk.py), so the two can't drift.
+OPUS_SEVERITIES = risk.SEVERITIES["HIGH"]
+SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
+LOW_TRIAL_SEVERITIES = risk.SEVERITIES["LOW"]
 LOW_TRIAL_ARMS = (HAIKU, SONNET)  # a LOW pack's arm: sha256(f"{LOW_TRIAL_SALT}:{pack id}") mod 2 indexes this
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
@@ -218,21 +219,18 @@ def agent_for(model: str) -> str:
 
 
 def security_reason(pick: Pick) -> str:
-    """Why *pick* counts as a security pack, or ""."""
+    """Why *pick* counts as a security pack, or "": autonomy's sensitive rule (``autonomy.sensitive_reason``: a
+    security class, a sensitive path or class, a data-deletion title, a security word in the title)."""
     if pick.finding_class in SECURITY_CLASSES:
         return f"class {pick.finding_class}"
     try:
         from auditor import autonomy
 
-        why = autonomy.irreversible_reason(autonomy.load_config(), pick.finding_class,
-                                           [pick.file_path] if pick.file_path else [], pick.title)
+        return autonomy.sensitive_reason(autonomy.load_config(), [pick.finding_class],
+                                         [pick.file_path] if pick.file_path else [], pick.title,
+                                         pack_titles=[pick.title])
     except (OSError, ValueError) as exc:  # a bad autonomy config: treat the pack as security, the safe side
         return f"autonomy config unreadable ({exc})"[:200]
-    if why:
-        return why
-    if m := SECURITY_TITLE.search(pick.title):
-        return f"title says {m.group(0)!r}"
-    return ""
 
 
 def route(pick: Pick) -> Route:

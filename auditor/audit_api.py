@@ -89,7 +89,7 @@ GET|POST /mcp                         MCP server (streamable HTTP): the agent pa
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
-GET  /audit/autonomy/decide           The level an agent may act at for its PR (repo, pr; the rest is derived)
+GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR (repo, pr; the rest is derived)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
@@ -3673,25 +3673,26 @@ def get_autonomy_decide(
     paths: str = Query(default="", max_length=8000, description="ignored: the PR's diff on GitHub is used"),
     title: str = Query(default="", max_length=500, description="ignored: the PR's title on GitHub is used"),
 ) -> JSONResponse:
-    """The level the agent behind PR *pr* may act at (#61), so it knows whether it may merge its own green PR
-    (only at ``auto_merge``). Derived on the server (``auditor/merge_trust.py``): the paths, title and draft state
-    from GitHub, the packs, class and agent from the validate_patch run that resolved packs on that exact diff and
-    the token that called it. ``agent``, ``class``, ``paths`` and ``title`` are accepted from older callers and
-    ignored (listed in ``ignored``); without ``pr`` nothing can be derived and the answer fails closed. Read-only,
-    no auth: the answer grants nothing the merge itself doesn't still need."""
+    """The rank the agent behind PR *pr* may act at (#546), so it knows whether it may merge its own green PR: only
+    at ``merge`` (``may_merge``). ``level`` repeats the answer in the four levels before ranks (``pr`` is
+    ``ready_pr``, ``merge`` is ``auto_merge``) for agents on today's house rules. Derived on the server
+    (``auditor/merge_trust.py``): the paths, title and draft state from GitHub, the packs, their tier and class and the
+    agent from the validate_patch run that resolved packs on that exact diff and the token that called it. ``agent``,
+    ``class``, ``paths`` and ``title`` are accepted from older callers and ignored (listed in ``ignored``); without
+    ``pr`` nothing can be derived and the answer fails closed. Read-only, no auth: the answer grants nothing the
+    merge itself doesn't still need."""
     from auditor import autonomy
 
     sent = {"agent": agent, "class": finding_class, "paths": paths, "title": title}
     ignored = sorted(k for k, v in sent.items() if v)
     if pr is None:
-        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir()), "draft_pr",
+        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir()), "pr",
                              "fail closed (no pr= given: the server derives the change from the PR)")
         derived: dict[str, Any] | None = None
     else:
         d, got = autonomy.decide_pr(repo, pr, output_dir=_output_dir())
         derived = got.as_dict()
-    body: dict[str, Any] = {"level": d.level, "reason": d.reason, "scope": d.scope, "irreversible": d.irreversible,
-                            "may_merge": d.level == "auto_merge", "derived": derived}
+    body: dict[str, Any] = {**d.as_dict(), "derived": derived}
     if ignored:
         body["ignored"] = {"params": ignored, "why": "class, paths, title and agent are derived on the server from "
                            "the PR and validate_patch's record; the values sent were not used"}

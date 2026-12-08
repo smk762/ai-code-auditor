@@ -1,33 +1,56 @@
-# Trust-gated autonomy (#61, auditor/autonomy.py): how far an agent may take a fix, per
-# (repo, finding class, agent). The agent is who made the fix (`Agent:` trailer, else a known
-# agent's Co-Authored-By line), so each agent earns its own level; `unknown` is never promoted.
-# Levels, lowest first:
-#   report     findings only: no PR
-#   draft_pr   a PR a person reviews and merges: opened ready for review, a draft only for sensitive
-#              changes or work that waits on something (house rules §2)
-#   ready_pr   a PR opened ready for review
-#   auto_merge (later) merged without a person; needs `ceiling: auto_merge` here first
+# Trust ranks (#546, auditor/autonomy.py): what each agent may do in each risk tier, and how it earns more.
+# This file is merge policy (autonomy.POLICY_PATHS): a PR that changes it is merged by a person, never an agent.
+# Every change is recorded with `ai-audit harness-change add`.
 #
-# Every scope starts at `default`. The nightly run (after the trust metrics) promotes a scope one
-# level when its last `window_prs` mature agent PRs meet every threshold, every pack in them was
-# resolved with validate_patch evidence (no lint-only, no waiver), and it has held its level for
-# `min_days_at_level`. Any threshold breach demotes it one level, but never below `floor`: a draft
-# PR already waits for a person, so `report` stops PRs without making them safer (set
-# `floor: report` for that, or pin one scope with an override). Nothing goes above `ceiling`.
-default: draft_pr
-floor: draft_pr
-ceiling: ready_pr
-window_prs: 20
-min_days_at_level: 30
-thresholds:            # breached when the rate is above the value
-  revert_rate: 0.02
-  recurrence_rate: 0.05
-  false_resolve_rate: 0.05
+# THE UNIT is an agent × risk tier. The agent is the one whose own token ran validate_patch on the PR's exact diff
+# (the server's record, never an Agent: trailer). The tier is the highest severity among the packs the PR resolved:
+#   LOW = LOW or INFO    MEDIUM = MEDIUM    HIGH = HIGH or CRITICAL (and any unknown severity)
+# the same tiers the pack loop routes models by (auditor/risk.py). Repo and finding class are shown beside each
+# unit on the trust pages; they don't gate anything.
+#
+# THE RANKS, lowest first:
+#   report  findings only, no PR. Reached only by an override below or a suspension (`ai-audit autonomy suspend`).
+#   pr      opens PRs; a person merges them. Every agent starts here.
+#   merge   merges its own PR when CI is green.
+#
+# EARNING `merge`: `earn[tier]` consecutive clean, mature PRs in the tier, counted only from PRs the server verified
+# (attribution "verified"). A PR is MATURE `mature_days` after it merged. It is CLEAN when:
+#   - it was never reverted (at any date: reverts are looked for over the PR's whole life),
+#   - no pack it resolved came back, by the `recurrence_breaks` rule below,
+#   - every pack it resolved has validate_patch evidence (no lint-only, no waiver). A PR without it never earns;
+#     with `unproven_breaks_run: false` it doesn't break the run either.
+# Fix-forwards are reported, never counted.
+#
+# FAILING: a revert or a pack coming back, whenever it shows (mature or not), breaks the run: the count restarts
+# after the failing PR and the unit drops one rank (merge -> pr). Never below `floor`.
+#
+# N and what it means: a clean run of N PRs bounds the agent's failure rate in that tier, at 95% confidence, below
+# about 3/N: 30 -> 9.5%, 60 -> 4.9%, 150 -> 2.0%. The trust policy page (/ui/trust/policy) shows the exact bound.
+#
+# NOTHING READS COST. Spend never moves a rank.
+default: pr
+floor: pr
+ceiling: pr            # no agent merges until the server-side merge (#546 task 5) lands and a person raises this
+mature_days: 7
+earn:                  # consecutive clean mature verified PRs that earn `merge`, per tier
+  LOW: 30
+  MEDIUM: 60
+  HIGH: 150
+# What counts as a pack coming back (backtest in PR #558):
+#   any                the recurrence metric's "regressed": a later linked pack, a same-file pack with a matching
+#                      title, or a later scan's matching finding
+#   linked             a later pack linked to it by governance.recurrence_of
+#   linked_undisputed  linked, unless disputed (the re-report closed wontfix, or the pack closed as already handled)
+recurrence_breaks: linked_undisputed
+unproven_breaks_run: false
 
-# Irreversible actions: whatever the metrics say, a change here never goes above draft_pr.
-irreversible:
+# SENSITIVE changes need a person's sign-off at every rank: they never reach `merge`. On top of these lists, every
+# security pack is sensitive whatever this file says: the classes injection, path_traversal, ssrf, info_leak,
+# fail_open, secret_exposure, and any pack whose title has a security word (auditor/risk.py). A profile's own list
+# can only add to this one. (`irreversible`, this section's name before ranks, is still read and joined to it.)
+sensitive:
   classes: [secret_exposure, fail_open]       # auth and secrets
-  paths:                                      # fnmatch globs on repo-relative paths
+  paths:                                      # fnmatch globs on repo-relative paths, case-insensitive
     - "*migrations/*"
     - "*alembic/*"
     - "*.sql"
@@ -35,13 +58,24 @@ irreversible:
     - "*secret*"
     - "*credential*"
     - "*.env*"
-  title_patterns:                             # data deletion, matched case-insensitively
+    - "*payment*"                             # payments: proposed in #558 for the reviewer to edit
+    - "*billing*"
+    - "*invoice*"
+    - "*stripe*"
+    - "*checkout*"
+  title_patterns:                             # data deletion, matched case-insensitively on the PR title
     # delete/purge/wipe/erase in any form ("deleted", "deletes", "deletion"); drop and truncate only bare
     # (the SQL verbs): "dropped" and "truncated" titles are nearly all silent failures, not deletion.
     - "\\b(delet(e|es|ed|ing|ion|ions)|drop|truncate|purg(e|es|ed|ing)|wip(e|es|ed|ing)|eras(e|es|ed|ing|ure))\\b"
 
-# Pin a scope regardless of its metrics. `class` and `agent` default to "*"; the most specific
-# match wins (an exact class first, then an exact agent).
-#   - {repo: argus-mint, class: "*", level: report, reason: "release freeze until 2026-12-10"}
-#   - {repo: argus-lens, agent: cursor, level: report, reason: "cursor trial: findings only"}
+# MODEL UPGRADE: new agent id -> the agent id it replaces. The new agent starts, per tier, one rank below the
+# predecessor's current rank (never below `floor`), marked provisional until a run of its own earns the rank; its
+# first failure ends that. An agent with no line here starts at `default`. Only a person's commit changes this.
+#   claude-code:claude-opus-6: claude-code:claude-opus-5.5
+predecessors: {}
+
+# Pin a rank regardless of the record. `agent`, `tier` and `repo` default to "*"; the most specific match wins (an
+# exact repo first, then an exact agent, then an exact tier). An override can't go above the ceiling.
+#   - {repo: argus-mint, rank: report, reason: "release freeze until 2026-12-10"}
+#   - {agent: cursor, tier: HIGH, rank: report, reason: "cursor trial: findings only on HIGH"}
 overrides: []
