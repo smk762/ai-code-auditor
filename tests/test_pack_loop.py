@@ -1043,12 +1043,13 @@ def _costing(usd: dict[str, float], seen: dict):
 
 def test_each_provider_spends_its_own_night_budget(tmp_path, monkeypatch):
     caps: dict = {}
-    rep = _mixed_run(tmp_path, monkeypatch, _costing({GROK: 0.6, pack_loop.SONNET: 1.0}, caps),
+    rep = _mixed_run(tmp_path, monkeypatch, _costing({GROK: 0.4, pack_loop.SONNET: 1.0}, caps),
                      provider_budgets={"xai": 1.0, "gemini": None})
-    # Grok's $1: one session (after $0.60, another $1 cap would pass it), and its cap is its budget, not Claude's $3
-    assert [o.pick.id for o in rep.outcomes] == ["m0", "m1", "m2", "m5"]
-    assert caps == {"m0": 3, "m1": 1.0, "m2": 3, "m5": 3}
-    assert rep.stopped == "xai: budget: $0.60 spent, the next session's $1.00 cap would pass $1.00"
+    # Grok's $1: each session is capped at what is left of it (never Claude's $3), so two fit; the third would
+    # have $0.20, under what a session needs, and m4 waits
+    assert [o.pick.id for o in rep.outcomes] == ["m0", "m1", "m2", "m3", "m5"]
+    assert caps == {"m0": 3, "m1": 1.0, "m2": 3, "m3": 0.6, "m5": 3}
+    assert rep.stopped == "xai: budget: $0.80 spent of $1.00, less than the $0.25 a session needs is left"
     # and Claude's budget running out doesn't take Grok's packs with it
     rep = _mixed_run(tmp_path, monkeypatch, _costing({GROK: 0.1, pack_loop.SONNET: 1.0}, {}), budget_usd=4,
                      provider_budgets={"xai": 5.0})
@@ -1091,6 +1092,39 @@ def test_an_outside_prs_ci_fix_is_capped_at_what_its_provider_has_left(tmp_path)
     spent = lambda provider="anthropic": {"anthropic": 10.0, "xai": 0.0}[provider]
     res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=spent, view=lambda _u: red, fixer=fixer)
     assert list(caps) == ["u/s"] and {r.url: r.error for r in res}["u/g"] == "budget: no fix session"
+
+
+def test_one_ci_pass_cant_spend_a_provider_past_what_it_has_left(tmp_path):
+    out = tmp_path / "out"
+    _follow(out, {f"u/g{i}": {"model": GROK} for i in range(3)})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    caps = {}
+
+    def fixer(r, p, v, *, budget_usd, model, **_kw):
+        caps[r.url] = budget_usd
+        r.action, r.cost_usd = "fix", 0.4
+        return r
+
+    # the run's budget_left only learns of a fix once the pass returns: the pass counts its own
+    left = lambda provider="anthropic": {"anthropic": 10.0, "xai": 1.0}[provider]
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=left, view=lambda _u: red, fixer=fixer)
+    assert caps == {"u/g0": 1.0, "u/g1": 0.6}  # the third would have $0.20: under what a session needs
+    assert {r.url: r.error for r in res}["u/g2"] == "budget: no fix session"
+
+
+def test_a_paid_fix_loop_session_that_never_validated_still_uses_up_the_packs_outside_session(tmp_path, outside):
+    out = tmp_path / "out"
+    _index(out, [_e(pid, title=PLAIN) for pid in "abcd"])
+    log = out / "pack_loop"
+    log.mkdir(parents=True)
+    (log / "2026-12-04.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+        {"pick": {"id": "a"}, "model": GROK, "cost_usd": 0.98, "subtype": "error_budget"},  # ended on its cap
+        {"pick": {"id": "b"}, "model": GROK, "cost_usd": 0},  # the provider refused the first turn: not a session
+        {"pick": {"id": "c"}, "model": pack_loop.SONNET, "cost_usd": 1.2})) + "not json\n")
+    (log / "ci-2026-12-04.jsonl").write_text(json.dumps({"pick": {"id": "d"}, "model": GROK, "cost_usd": 0.3}) + "\n")
+    picks, _ = _select(out, _checkout(tmp_path))
+    assert {p.id: p.outside_failed for p in picks} == {"a": 1, "b": 0, "c": 0, "d": 0}
+    assert pack_loop._outside_sessions(tmp_path / "nowhere") == {}
 
 
 def test_a_fix_loop_session_that_failed_sends_the_pack_to_claude_with_its_tries_intact(outside):
