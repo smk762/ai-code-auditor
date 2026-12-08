@@ -51,6 +51,10 @@ GET  /audit/findings.json             Filtered findings + severity × repo matri
 POST /audit/packs/gc                 Close stale finding packs as obsolete (auth; dry run unless ?dry_run=0)
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
+GET  /audit/actions/records.json     The action record (#546): each agent action with model, tier, outcome, tokens,
+                                     backed cost (agent, model, tier, action_type, repo, since, until, limit, offset;
+                                     group_by= for summary rows)
+GET  /audit/actions/summary.json     The action record grouped (group_by=, default action_type,model,tier)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
 GET  /audit/prose-rules.json          Rules in each repo's agent docs and the check enforcing each (#59; report-only)
@@ -1987,6 +1991,35 @@ def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
 def get_actions_json(days: int = 14) -> JSONResponse:
     """Write requests and refusals per route per day from the append-only action log (#269). Read-only."""
     return JSONResponse(action_log.summary(_output_dir(), days=max(1, min(days, 90))))
+
+
+@app.get("/audit/actions/records.json")
+def get_action_records_json(agent: str | None = None, model: str | None = None, tier: str | None = None,
+                            action_type: str | None = None, repo: str | None = None, since: str | None = None,
+                            until: str | None = None, group_by: str | None = None, limit: int = 500,
+                            offset: int = 0) -> JSONResponse:
+    """The action record (#546): one line per agent action, joined from the action log, the pack-loop run logs and
+    the spend ledger, with model, tier, outcome, tokens and backed cost (``auditor/action_record.py``). Newest
+    first, paged (``limit`` at most 5000); with ``group_by`` (comma-separated) one summary row per group instead.
+    Default window: the last 7 days. Read-only and display only. Same as ``ai-audit actions --json``."""
+    from auditor import action_record
+
+    try:
+        return JSONResponse(action_record.query(
+            _output_dir(), since=since, until=until, group_by=group_by, limit=limit, offset=offset,
+            agent=agent, model=model, tier=tier, action_type=action_type, repo=repo))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/audit/actions/summary.json")
+def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str | None = None,
+                            model: str | None = None, tier: str | None = None, action_type: str | None = None,
+                            repo: str | None = None, since: str | None = None, until: str | None = None) -> JSONResponse:
+    """The action record grouped (default by action type, model and tier): count, success share, total and mean
+    backed USD, tokens. Same as ``/audit/actions/records.json?group_by=``."""
+    return get_action_records_json(agent=agent, model=model, tier=tier, action_type=action_type, repo=repo,
+                                   since=since, until=until, group_by=group_by or "action_type")
 
 
 @app.get("/audit/repro-labels.json")
