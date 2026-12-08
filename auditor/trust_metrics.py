@@ -36,7 +36,8 @@ flow                   Per ISO week and finding type: findings new to a repo's s
 Everything is computed from local state: pack YAMLs, the findings DB and the git mirrors. The
 GitHub API is only needed to list agent PRs. That list is cached in ``trust_prs.json`` and
 refreshed with ``refresh_prs=True``. ``refresh()`` writes ``trust.json`` and appends the
-headline to ``trust_history.jsonl``, which is never overwritten.
+headline to ``trust_history.jsonl``, which is never overwritten. It refuses, writing neither, when the build
+lost inputs the last report had (``lost_inputs``).
 """
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ from typing import Any
 
 import yaml
 
-from auditor.finding_match import reworded_score
+from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import anchored, mirror_paths, rel_path
 
@@ -429,34 +430,54 @@ _DISPUTE_RE = re.compile(r"\b(already (fixed|handled|done)|not a bug|false posit
 
 
 def _match_score(a_title: str, a_line: int, b_title: str, b_line: int) -> float:
-    return 1.0 if a_title == b_title else reworded_score(a_title, b_title, a_line, b_line)
+    return came_back_score(a_title, b_title, a_line, b_line)
+
+
+def _link_holds(p: PackView, q: PackView) -> bool:
+    """Whether *q*'s ``recurrence_of`` link to *p* is evidence. Links between scanner rule ids were written by
+    word overlap until emission learned better (``agent_pack.link_recurrences``), so those are re-checked."""
+    return not (is_rule_id(p.title) or is_rule_id(q.title)) or _match_score(p.title, p.line, q.title, q.line) > 0
 
 
 def gc_metric(packs: Iterable[PackView]) -> dict[str, Any]:
     """Pack GC precision (#67): packs it closed as obsolete that a scan then reported again.
-    That's the false-close rate: the GC said "gone", and it wasn't."""
+    That's the false-close rate: the GC said "gone", and it wasn't.
+
+    Only GC's own closures count (their note starts ``gc (<rule>)``). A pack a person or a script set to
+    ``obsolete`` reopens on the next report too, but that says nothing about GC's rules: those are counted
+    apart under ``not_gc``, outside ``closed``, ``rate`` and the gate."""
     closed, back = [], []
     by_rule: Counter = Counter()
     back_by_rule: Counter = Counter()
+    other_closed = other_back = 0
     for p in packs:
-        seen = False
-        rule = ""
+        rule = ""          # the rule of this pack's first GC closure, once it has one
+        other = ""         # "closed" after its first closure that wasn't GC's, "back" once that one reopened
         for h in p.history:
             st = h.get("status")
             if st == "obsolete":
-                if not seen:
+                if rule:
+                    continue
+                m = re.match(r"gc \((\w+)\)", str(h.get("note") or ""))
+                if m:
+                    rule = m.group(1)
                     closed.append(p.id)
-                    m = re.match(r"gc \((\w+)\)", str(h.get("note") or ""))
-                    rule = m.group(1) if m else "manual"
                     by_rule[rule] += 1
-                seen = True
-            elif seen and st in REOPEN_STATUSES:
-                back.append(p.id)
-                back_by_rule[rule] += 1
-                break
+                elif not other:
+                    other = "closed"
+                    other_closed += 1
+            elif st in REOPEN_STATUSES:
+                if rule:
+                    back.append(p.id)
+                    back_by_rule[rule] += 1
+                    break
+                if other == "closed":
+                    other = "back"
+                    other_back += 1
     return {"closed": len(closed), "reopened": len(back), "rate": _rate(len(back), len(closed)),
             "by_rule": {r: {"closed": n, "reopened": back_by_rule[r], "rate": _rate(back_by_rule[r], n)}
                         for r, n in sorted(by_rule.items())},
+            "not_gc": {"closed": other_closed, "reopened": other_back},
             "reopened_ids": back[:50]}
 
 
@@ -568,7 +589,7 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         i = len(resolved)
         resolved.append((p, t))
         for q in linked.get(p.id, []):
-            if (seen := pack_seen(q)) and seen > t:
+            if (seen := pack_seen(q)) and seen > t and _link_holds(p, q):
                 cands.append((2.0, i, pack_keys(q), f"pack {q.id} (recurrence_of)"))
         for q in by_file.get((p.repo, p.path), []):
             if (q.id != p.id and (seen := pack_seen(q)) and seen > t and q.run_id != p.run_id
@@ -1206,13 +1227,44 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
                    outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels())
 
 
+class LostInputs(RuntimeError):
+    """A build that read no scans, or no mirror history, where the last report had them."""
+
+
+def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str]:
+    """What *report* was built without that the *last* one had: the findings DB's scans (a DB that is
+    unreachable, empty or the wrong one) or the mirrors' history (a mount that is missing). Such a build is not
+    a measurement: with no scans every resolved pack that has any evidence against it reads as the whole
+    record (95% "regressed" on 2026-12-05, mid-way through moving the DB), and gates and autonomy would be
+    judged on it."""
+    if not last:
+        return []
+    out = []
+    had, has = (last.get("inputs") or {}).get("scans") or 0, (report.get("inputs") or {}).get("scans") or 0
+    if had and not has:
+        out.append(f"the findings DB returned no scans (the last report read {had})")
+    had = (last.get("pack_commits") or {}).get("commits") or 0
+    if had and not (report.get("pack_commits") or {}).get("commits"):
+        out.append(f"no mirror showed a pack commit (the last report read {had})")
+    return out
+
+
+def measured_without_scans(row: dict[str, Any]) -> bool:
+    """A history row from a build that had no scans: it counts recurrences but has no scan persistence at all.
+    Rows are never rewritten, so the three written on 2026-12-05 are left out where history is read instead."""
+    return "scan_persistence" in row and row["scan_persistence"] is None and bool(row.get("recurrence_observed"))
+
+
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
-    """Compute, write ``trust.json`` and append the headline to ``trust_history.jsonl``."""
+    """Compute, write ``trust.json`` and append the headline to ``trust_history.jsonl``. Raises
+    :class:`LostInputs`, writing nothing, when the build lost the scans or the mirrors the last report had."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     items: list[dict[str, Any]] = []
     fidelity: list[dict[str, Any]] = []
     packs: list[PackView] = []
     report = build(out, outcome_items=items, fidelity_items=fidelity, packs_out=packs, **kw)
+    if lost := lost_inputs(load_report(out), report):
+        raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}")
     atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1, default=str))
     from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
@@ -1267,6 +1319,6 @@ def load_history(output_dir: str | Path, *, limit: int = 365) -> list[dict[str, 
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict):
+        if isinstance(entry, dict) and not measured_without_scans(entry):
             out.append(entry)
     return out

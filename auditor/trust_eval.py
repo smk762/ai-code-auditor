@@ -442,6 +442,7 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     from auditor.trust_metrics import HISTORY_NAME as TRUST_HISTORY
     from auditor.trust_metrics import REPORT_NAME as TRUST_REPORT
+    from auditor.trust_metrics import measured_without_scans
 
     from auditor.suite_rules import fixtures as rules_fixtures
 
@@ -464,7 +465,8 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
                     "informational": sum(1 for g in gates if g.informational)},
         "exit": {
             "gates_two_weeks": gates_exit(history, now=datetime.fromisoformat(at)),
-            "metrics_four_weeks": metrics_exit(_read_jsonl(out / TRUST_HISTORY)),
+            "metrics_four_weeks": metrics_exit([r for r in _read_jsonl(out / TRUST_HISTORY)
+                                                if not measured_without_scans(r)]),
         },
     }
     report["exit"]["met"] = (report["exit"]["gates_two_weeks"]["met"] and report["exit"]["metrics_four_weeks"]["met"]

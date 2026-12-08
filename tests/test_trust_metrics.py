@@ -512,3 +512,118 @@ def test_rel_path_keeps_dotfiles_and_dot_dirs():
     assert tm.rel_path("argus-x", ".env") == ".env"
     assert tm.rel_path("argus-x", "././src/a.py") == "src/a.py"
     assert tm.rel_path("argus-x", "/home/smk/argus-x/.github/ci.yml") == ".github/ci.yml"
+
+
+# ── scanner rule ids, closures that aren't GC's, builds that lost their inputs ──
+
+SEMGREP = "python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected"
+
+
+def test_another_hit_of_a_scanner_rule_is_not_the_resolved_one_coming_back() -> None:
+    """A scanner's title is its rule id: the same for every hit, and sharing words with other rules."""
+    fixed = [("resolved", 2, PYTEST)]
+    packs = [
+        pack("far", title=SEMGREP, line=58, status="resolved", history=fixed),
+        pack("near", title=SEMGREP, path="/m/x/b.py", line=58, status="resolved", history=fixed),
+        pack("other-rule", title="yaml.github-actions.security.github-actions-mutable-action-tag", path="/m/x/ci.yml",
+             line=29, status="resolved", history=fixed),
+    ]
+    later = scan("r2", 30, [
+        ("app.py", SEMGREP, 300),                                                          # another call site
+        ("b.py", SEMGREP, 61),                                                             # the same one, moved 3 lines
+        ("ci.yml", "yaml.github-actions.security.workflow-run-target-code-checkout", 31),  # a different rule nearby
+    ])
+    outcomes: dict[str, str] = {}
+    m = tm.recurrence_metric(packs, [later], outcomes=outcomes)
+    assert outcomes == {"far": "held", "near": "regressed", "other-rule": "held"}
+    assert (m["observed"], m["regressed"]) == (3, 1)
+
+
+def test_a_recurrence_link_between_rule_ids_is_rechecked_and_a_model_link_is_not() -> None:
+    fixed = [("resolved", 2, PYTEST)]
+    packs = [
+        pack("s", title="hardcoded_sql_expressions", line=51, status="resolved", history=fixed),
+        pack("s2", title="hardcoded_sql_expressions", line=400, detected=30, run="r2", recurrence_of="s"),
+        pack("m", title="Token compared with ==", path="/m/x/m.py", line=5, status="resolved", history=fixed),
+        pack("m2", title="Completely different words", path="/m/x/m.py", line=400, detected=30, run="r2",
+             recurrence_of="m"),
+    ]
+    outcomes: dict[str, str] = {}
+    tm.recurrence_metric(packs, [scan("r2", 30)], outcomes=outcomes)
+    assert outcomes == {"s": "held", "m": "regressed"}
+
+
+def test_emit_does_not_link_another_hit_of_a_scanner_rule(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+
+    def hit(path: str, line: int, run: str) -> list:
+        f = Finding(id=f"bandit:B608:/m/x/{path}:{line}", type="security", severity="MEDIUM", repo="x",
+                    file_path=f"/m/x/{path}", line=line, title="hardcoded_sql_expressions", description="d",
+                    evidence="e", recommendation="r", source="bandit")
+        return emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id=run)
+
+    fixed = {}
+    for path in ("q.py", "r.py"):
+        [first] = hit(path, 51, "run-1")
+        update_pack_status(tmp_path, first.work_item_id, "resolved", PYTEST, via_validate_patch=True)
+        fixed[path] = first.work_item_id
+    [elsewhere] = hit("q.py", 400, "run-2")  # another query in the file
+    [moved] = hit("r.py", 54, "run-2")       # the resolved one, three lines down
+    assert not elsewhere.governance.get("recurrence_of")
+    assert moved.governance.get("recurrence_of") == fixed["r.py"]
+
+
+def test_gc_precision_counts_only_gcs_own_closures() -> None:
+    """A bulk close to ``obsolete`` by a person reopens on the next report like a GC close, and isn't one."""
+    bulk = "Closed in bulk (2026-12-06): importer-only diff_audit finding."
+    packs = [
+        pack("gc-held", status="obsolete", history=[("obsolete", 1, "gc (code_changed): gone")]),
+        pack("gc-back", history=[("obsolete", 1, "gc (not_rescanned): quiet"), ("open", 2, "reported again")]),
+        pack("bulk-back", history=[("obsolete", 1, bulk), ("open", 2, "reported again after pack GC closed it (gc)")]),
+        pack("bulk-held", status="obsolete", history=[("obsolete", 1, bulk)]),
+        # closed by hand, reported again, then closed by GC for real: GC's closure is the one judged
+        pack("both", status="obsolete", history=[("obsolete", 1, bulk), ("open", 2, ""), ("obsolete", 3, "gc (file_gone): x")]),
+    ]
+    g = tm.gc_metric(packs)
+    assert (g["closed"], g["reopened"], g["rate"]) == (3, 1, 0.3333)
+    assert set(g["by_rule"]) == {"code_changed", "not_rescanned", "file_gone"}
+    assert g["not_gc"] == {"closed": 3, "reopened": 2}
+
+
+def test_refresh_refuses_a_build_that_lost_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    emit_packs_from_findings([Finding(id="llm:1", type="bug", severity="HIGH", repo="x", file_path="/m/x/a.py", line=1,
+                                      title="Bug", description="d", evidence="e", recommendation="r", source="llm")],
+                             output_dir=tmp_path, kind="nightly", run_id="run-1")
+    good = {"generated_at": at(0), "inputs": {"scans": 32}, "marker": "last good"}
+    (tmp_path / tm.REPORT_NAME).write_text(json.dumps(good))
+    with pytest.raises(tm.LostInputs, match="no scans"):
+        tm.refresh(tmp_path, mirrors_path=mirrors)  # memdb holds no runs: the DB a refresh reads mid-migration
+    assert json.loads((tmp_path / tm.REPORT_NAME).read_text()) == good
+    assert not (tmp_path / tm.HISTORY_NAME).exists()
+    assert "refused" in tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
+
+
+def test_history_leaves_out_rows_measured_without_scans(tmp_path: Path) -> None:
+    rows = [{"at": at(0), "recurrence_rate": 0.03, "recurrence_observed": 3656, "scan_persistence": 0.91},
+            {"at": at(1), "recurrence_rate": 0.95, "recurrence_observed": 698, "scan_persistence": None},
+            {"at": at(2), "recurrence_rate": None, "recurrence_observed": 0, "scan_persistence": None},  # a new install
+            {"at": at(3), "recurrence_rate": 0.04, "recurrence_observed": 151}]                          # before the key
+    (tmp_path / tm.HISTORY_NAME).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert [r["at"] for r in tm.load_history(tmp_path)] == [at(0), at(2), at(3)]
+    assert len((tmp_path / tm.HISTORY_NAME).read_text().splitlines()) == 4  # the file itself is never rewritten
+
+
+def test_a_pack_closed_as_obsolete_by_hand_does_not_reopen_in_gcs_name(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    f = Finding(id="llm:u:1", type="bug", severity="HIGH", repo="x", file_path="/m/x/app.py", line=10,
+                title="Missing timeout on HTTP call", description="d", evidence="e", recommendation="r", source="llm")
+    [p] = emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id="run-1")
+    update_pack_status(tmp_path, p.work_item_id, "obsolete", "Closed in bulk: importer-only diff_audit finding.")
+    emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id="run-2")
+    data = load_pack(tmp_path, p.work_item_id)
+    assert data["status"] == "open" and "pack GC" not in data["status_note"].replace("not by pack GC", "")
+    g = tm.gc_metric(tm.load_packs(tmp_path))
+    assert (g["closed"], g["reopened"], g["not_gc"]) == (0, 0, {"closed": 1, "reopened": 1})

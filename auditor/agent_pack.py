@@ -31,7 +31,7 @@ from auditor import action_log, rule_fixes, untrusted, workaround
 from auditor.callers import brief_lines as callers_brief_lines, compact_line as callers_compact_line, pack_callers
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
-from auditor.finding_match import reworded_score
+from auditor.finding_match import came_back_score, reworded_score
 from auditor.repo_paths import rel_path
 from auditor.validator import suggest_test_commands
 
@@ -693,8 +693,11 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> No
     if prev.governance.get("gc"):
         pack.governance["gc"] = prev.governance["gc"]
     if pack.status == "obsolete":
-        # GC closed it because no scan reported it; a scan just did, so it's open work again (#67)
-        pack.apply_status("open", f"reported again after pack GC closed it ({prev.governance.get('gc', {}).get('rule', 'gc')})")
+        # Closed because no scan reported it; a scan just did, so it's open work again (#67). The note names
+        # GC only when GC closed it: the trust metrics judge GC's rules by these reopenings.
+        closed_by_gc = re.match(r"gc \((\w+)\)", str(prev.status_note or ""))
+        pack.apply_status("open", f"reported again after pack GC closed it ({closed_by_gc.group(1)})" if closed_by_gc
+                          else "reported again after it was closed as obsolete (not by pack GC)")
 
 
 def write_pack(
@@ -1472,7 +1475,9 @@ def link_recurrences(packs: list[AgentCodingPack], output_dir: str | Path) -> di
 
     Resolved packs aren't merge targets (a comeback gets a fresh open pack), but the trust
     metrics (#52) need to know the fix didn't hold. Same match as dedupe (same repo and file,
-    reworded title, different run), one resolved pack per new pack, best match first.
+    reworded title, different run), one resolved pack per new pack, best match first. A scanner's
+    rule id is matched as a rule, not as words: the same rule near the same line
+    (``finding_match.came_back_score``).
     Returns ``{new_id: resolved_id}``."""
     resolved: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for e in _index_entries(output_dir):
@@ -1490,8 +1495,8 @@ def link_recurrences(packs: list[AgentCodingPack], output_dir: str | Path) -> di
         for e in resolved.get(((p.repo or {}).get("name", ""), loc.get("file_path", "")), []):
             if e["id"] == p.work_item_id or (run and str(e.get("run_id") or "") == run):
                 continue
-            score = reworded_score((p.narrative or {}).get("title", ""), str(e.get("title") or ""),
-                                   loc.get("line"), e.get("line"))
+            score = came_back_score((p.narrative or {}).get("title", ""), str(e.get("title") or ""),
+                                    loc.get("line"), e.get("line"))
             if score > 0:
                 cands.append((-score, i, e["id"]))
     linked: dict[str, str] = {}
