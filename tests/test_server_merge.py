@@ -437,6 +437,7 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
                                                           "source": "auditor/github_auth.py: merge_token"}
     page = world["client"].get("/ui/trust/policy").text
     assert 'id="grant-form"' in page and 'id="merge-form"' in page and "/audit/autonomy/merge" in page
+    assert "Only verified records earn a rank, so a grant is how a person vouches" in page
 
 
 # ── the merge policy covers its own gate ─────────────────────────────────────
