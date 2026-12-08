@@ -263,6 +263,24 @@ async def pack_feedback(ctx: Context, pack_id: str,
                         body={"category": category, "message": message, "agent": agent})).json()
 
 
+@_tool("read")
+async def merge_decide(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
+    """Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the
+    reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact
+    diff (derived says what was found). Nothing you send but the repo and the PR number counts."""
+    return (await _call(ctx, "GET", "/audit/autonomy/decide", params={"repo": repo, "pr": pr})).json()
+
+
+@_tool("write")
+async def merge_pr(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
+    """Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a
+    person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open,
+    not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge
+    signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or
+    every reason it refused; attribution says which agent your connection's token is."""
+    return (await _call(ctx, "POST", "/audit/autonomy/merge", body={"repo": repo, "pr": pr})).json()
+
+
 # ── mounting ─────────────────────────────────────────────────────────────────
 
 async def _endpoint(scope: Any, receive: Any, send: Any) -> None:

@@ -95,6 +95,10 @@ POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + messa
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR (repo, pr; the rest is derived)
+POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
+GET  /audit/autonomy/grants.json      Live merge grants: a person's standing permission, with an expiry
+POST /audit/autonomy/grants           Record a merge grant (a person only: no agent token, admin included)
+POST /audit/autonomy/grants/{id}/revoke  End a live merge grant (a person only)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
@@ -3747,6 +3751,96 @@ def get_autonomy_decide(
         body["ignored"] = {"params": ignored, "why": "class, paths, title and agent are derived on the server from "
                            "the PR and validate_patch's record; the values sent were not used"}
     return JSONResponse(body)
+
+
+class _MergeRequest(BaseModel):
+    repo: str = Field(..., min_length=1, max_length=100)
+    pr: int = Field(..., ge=1)
+
+
+@app.post("/audit/autonomy/merge", dependencies=[Depends(_require_mutating_auth)])
+def post_autonomy_merge(body: _MergeRequest) -> JSONResponse:
+    """The server merges PR *pr* itself (``auditor/server_merge.py``), with its own GitHub identity, when decide
+    allows it for the caller's own agent (or a live grant does), the PR is open, not a draft, based on dev, mergeable,
+    green on the head decide judged, and the repo's CI counts as a merge signal; the merge is pinned to that head.
+    200 with ``merged: true`` and the merge sha, else 409 with every reason. Work scope: an agent's own token."""
+    from auditor import server_merge
+
+    o = server_merge.merge(body.repo, body.pr, agent=action_log.agent(), output_dir=_output_dir())
+    out = {**o.as_dict(), "attribution": _attribution()}
+    if o.merged:
+        return JSONResponse(out)
+    return JSONResponse(status_code=409, content={"detail": {**out, "error": "not merged: " + "; ".join(o.reasons)}})
+
+
+def _require_person(
+    _auth: None = Depends(_require_mutating_auth),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
+) -> None:
+    """A person only (the shared token, an auth code, an admin JWT): every agent token is refused, admin included,
+    so no agent can grant itself anything."""
+    from auditor import agent_tokens
+
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None or action_log.agent():
+        raise HTTPException(status_code=403, detail="merge grants are a person's: no agent token may add or revoke "
+                                                    "one (admin included); use the shared token or an admin JWT")
+
+
+class _GrantAdd(BaseModel):
+    agent: str = Field(..., min_length=1, max_length=100, description="<tool>[:<model>], or * for any agent")
+    repos: list[str] = Field(..., min_length=1, max_length=50)
+    reason: str = Field(..., min_length=20, max_length=1000)
+    by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
+    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
+    tier_ceiling: str = Field(default="", max_length=10, description="LOW, MEDIUM or HIGH; empty for any tier")
+
+
+class _GrantRevoke(BaseModel):
+    reason: str = Field(..., min_length=20, max_length=1000)
+    by: str = Field(..., min_length=1, max_length=80)
+
+
+@app.get("/audit/autonomy/grants.json")
+def get_merge_grants() -> JSONResponse:
+    """The live merge grants (``auditor/merge_grants.py``). Read-only, no auth: the policy page lists them too."""
+    from auditor import merge_grants
+
+    return JSONResponse({"grants": merge_grants.live(_output_dir()), "max_days": merge_grants.MAX_DAYS,
+                         "min_reason": merge_grants.MIN_REASON})
+
+
+@app.post("/audit/autonomy/grants", dependencies=[Depends(_require_person)])
+def post_merge_grant(body: _GrantAdd) -> JSONResponse:
+    """Record a merge grant: a person's standing permission for the merge route, with a required expiry (at most
+    30 days). It never beats the sensitive list, policy paths, a suspension, the validated-diff match, green CI or
+    the merge signal. Same as ``ai-audit merge-grant add``."""
+    from auditor import merge_grants
+
+    try:
+        row = merge_grants.add(agent=body.agent, repos=body.repos, reason=body.reason, by=body.by,
+                               expires=body.expires, tier_ceiling=body.tier_ceiling, output_dir=_output_dir(),
+                               recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+    except merge_grants.GrantError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(grant=row["id"])
+    return JSONResponse(row)
+
+
+@app.post("/audit/autonomy/grants/{grant_id}/revoke", dependencies=[Depends(_require_person)])
+def post_merge_grant_revoke(grant_id: str, body: _GrantRevoke) -> JSONResponse:
+    """End a live merge grant now. Same as ``ai-audit merge-grant revoke``."""
+    from auditor import merge_grants
+
+    try:
+        row = merge_grants.revoke(grant_id, reason=body.reason, by=body.by, output_dir=_output_dir(),
+                                  recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+    except merge_grants.GrantError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse(row)
 
 
 @app.get("/audit/pr-summary")

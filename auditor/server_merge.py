@@ -1,0 +1,363 @@
+"""The server-side merge (#546 task 5): ``POST /audit/autonomy/merge {repo, pr}`` merges a PR itself, or refuses why.
+
+Before this, an agent asked ``/audit/autonomy/decide`` and ran its own ``gh pr merge``: every merge showed as the
+owner's GitHub user, and nothing on the forge refused one decide hadn't allowed. Now the server merges with its own
+identity (``AI_AUDIT_MERGE_TOKEN``, ``github_auth.merge_token``; never the read token) and only when every one of
+these holds, all checked at call time on the PR's current head:
+
+1. **The caller is an agent**: the request carries a per-agent token (``action_log.agent()``). The shared token, an
+   auth code or a JWT is a person, who merges on GitHub, not here.
+2. **The merge credential is set.** Without it nothing merges.
+3. **Decide allows it** (``autonomy.decide_pr``, not repeated here): the credited agent's rank is ``merge`` in the
+   PR's tier, under the ceiling, the change isn't sensitive, touches no policy path, no suspension covers it, a
+   validate_patch run by that agent's token resolved packs on this exact diff, and it isn't a draft. Or a live
+   **grant** (``auditor/merge_grants.py``) covers the agent, repo and tier while the rank is ``pr`` and no config
+   override pins the unit: then decide is asked again with the grant as an override for that one unit, so every
+   other rule above still applies.
+4. **The caller is the agent decide credits**: the agent whose token validated the diff is the one asking.
+5. **The PR, as GitHub has it now** (read with the merge identity): open, not a draft, based on ``dev`` (never
+   ``main``), ``mergeable`` true (not false, not still computing), and its head the same commit decide judged (decide
+   reads the head before the diff, so a push while it read shows here as a different head).
+6. **CI is green on that head**: the check rollup for that exact sha reads ``SUCCESS`` (``repo_readiness
+   .rollup_result``). Pending, missing, failing or unreadable is not green.
+7. **The repo's CI counts as a merge signal** (``repo_readiness.ci_merge_signal``): CI runs the tests and is green
+   on dev in a fresh readiness report.
+
+Then the merge is GitHub's merge-commit method with ``sha`` set to the checked head, so a push after the checks
+makes GitHub refuse the merge (409) instead of merging unchecked commits. Anything not established is a refusal with
+its reason: an exception at any step refuses, and a merge call that errors is recorded as ``error`` (it may or may
+not have merged; the nightly reconciliation in ``auditor/merge_enforcement.py`` settles it by merge sha).
+
+Every call, merged or refused, is written twice: onto the request's action-log line (``action_log.note``: repo, pr,
+head, outcome, refusal codes, grant, merge sha; labels only) and as one line of ``reports/server_merges.jsonl`` with
+the reasons in words, which the reconciliation reads. Neither holds a token; any reason text is scrubbed of both
+GitHub tokens before it is kept or returned. This file is merge policy (``autonomy.POLICY_PATHS``).
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import os
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+logger = logging.getLogger(__name__)
+
+LOG_NAME = "server_merges.jsonl"
+BASE_BRANCH = "dev"
+MERGE_METHOD = "merge"  # a merge commit, as the house rules merge
+API = "https://api.github.com"
+REASON_MAX = 400
+
+
+class MergeHub(Protocol):
+    """The GitHub calls the merge route makes with its own identity; :class:`GitHubMergeHub` is the real one."""
+
+    def pull_state(self, slug: str, number: int) -> dict[str, Any]: ...
+    def rollup(self, slug: str, sha: str) -> Any: ...
+    def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict[str, Any]: ...
+
+
+class GitHubMergeHub:
+    """REST and GraphQL with the merge identity's token, which nothing else here ever sees."""
+
+    def __init__(self, token: str, api: str = API) -> None:
+        if not token:
+            raise ValueError("the merge route needs its own token (AI_AUDIT_MERGE_TOKEN)")
+        self._token = token
+        self.api = api
+
+    def _call(self, method: str, path: str, body: Any = None) -> Any:
+        from urllib.parse import urlsplit
+
+        from auditor import http_open
+
+        url = self.api + path
+        if urlsplit(url).scheme not in ("http", "https"):
+            raise ValueError("the GitHub API base must be http(s)")
+        req = urllib.request.Request(url, method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": f"Bearer {self._token}",
+                                              "Accept": "application/vnd.github+json",
+                                              "Content-Type": "application/json",
+                                              "User-Agent": "ai-code-auditor-merge-route"})
+        with http_open.urlopen(req, timeout=60) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+    def pull_state(self, slug: str, number: int) -> dict[str, Any]:
+        meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
+        return {"state": str(meta.get("state") or ""), "merged": bool(meta.get("merged")),
+                "draft": bool(meta.get("draft")), "base": str((meta.get("base") or {}).get("ref") or ""),
+                "head": str((meta.get("head") or {}).get("sha") or ""), "mergeable": meta.get("mergeable"),
+                "mergeable_state": str(meta.get("mergeable_state") or ""), "title": str(meta.get("title") or "")}
+
+    def rollup(self, slug: str, sha: str) -> Any:
+        from auditor.pr_intel import github_graphql
+        from auditor.repo_readiness import ROLLUP_QUERY
+
+        owner, name = slug.split("/", 1)
+        data = github_graphql(self._token)(ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha})
+        return ((data or {}).get("repository") or {}).get("object")
+
+    def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict[str, Any]:
+        got = self._call("PUT", f"/repos/{slug}/pulls/{int(number)}/merge",
+                         {"merge_method": MERGE_METHOD, "sha": sha, "commit_message": message}) or {}
+        return {"merged": bool(got.get("merged")), "sha": str(got.get("sha") or ""),
+                "message": str(got.get("message") or "")}
+
+
+@dataclass
+class Outcome:
+    """One call of the merge route: what was checked and what happened."""
+    repo: str
+    pr: int
+    agent: str = ""  # the caller's token's agent ("" for none)
+    credited: str = ""  # the agent decide credits
+    head: str = ""
+    outcome: str = "refused"  # merged | refused | error
+    merge_sha: str = ""
+    codes: list[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
+    rank: str = ""
+    unit: str = ""
+    grant: str | None = None
+    decision: dict[str, Any] | None = None
+
+    @property
+    def merged(self) -> bool:
+        return self.outcome == "merged"
+
+    def refuse(self, code: str, reason: str) -> None:
+        self.codes.append(code)
+        self.reasons.append(_scrub(reason)[:REASON_MAX])
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"merged": self.merged, "outcome": self.outcome, "repo": self.repo, "pr": self.pr,
+                "agent": self.agent or None, "credited_agent": self.credited or None, "head": self.head or None,
+                "merge_sha": self.merge_sha or None, "codes": list(self.codes), "reasons": list(self.reasons),
+                "rank": self.rank or None, "unit": self.unit or None, "grant": self.grant,
+                "decision": self.decision}
+
+
+def _scrub(text: str) -> str:
+    """*text* with either GitHub token, should one ever appear in it, replaced."""
+    from auditor.github_auth import github_token, merge_token
+
+    out = str(text)
+    for secret in (merge_token(), github_token()):
+        if secret and len(secret) >= 8:
+            out = out.replace(secret, "[redacted]")
+    return out
+
+
+def _canon(agent: str) -> str:
+    from auditor.trailers import parse_agent
+
+    return parse_agent(agent) if agent else ""
+
+
+def _with_grant(cfg: Any, agent: str, tier: str, repo: str, grant: dict[str, Any]) -> Any:
+    """*cfg* with *grant* as the most specific override (this agent, tier and repo at ``merge``) and the ceiling
+    at ``merge``, for this one decision. Nothing else in the config changes."""
+    pin = {"agent": agent, "tier": tier, "repo": repo, "rank": "merge",
+           "reason": f"merge grant {grant['id']} by {grant.get('by')} until {grant.get('expires')}: "
+                     f"{grant.get('reason')}"}
+    return dataclasses.replace(cfg, ceiling="merge", overrides=(*cfg.overrides, pin))
+
+
+def _decide(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, cfg: Any,
+            fetch: Callable[[str, int], dict[str, Any]], now: datetime) -> bool:
+    """Steps 3 and 4: decide's answer (with a grant where one applies) for this PR. Fills *o*; True when it allows
+    the merge."""
+    from auditor import autonomy, merge_grants
+
+    d, got = autonomy.decide_pr(repo, pr, output_dir=output_dir, cfg=cfg, fetch=fetch)
+    o.head, o.credited = got.head, _canon(got.agent)
+    tier = d.unit.rsplit("/", 1)[-1]
+    if got.paths is not None and o.credited and o.credited == o.agent and not d.may_merge and d.rank == "pr":
+        grant = merge_grants.covering(o.credited, repo, tier, output_dir=output_dir, now=now)
+        if grant and autonomy._override(cfg, o.credited, tier, repo) is None:  # a pinned rank beats a grant
+            d2, got2 = autonomy.decide_pr(repo, pr, output_dir=output_dir,
+                                          cfg=_with_grant(cfg, o.credited, tier, repo, grant), fetch=fetch)
+            if got2.head == got.head and _canon(got2.agent) == o.credited:
+                o.grant = str(grant["id"])
+                d = d2
+    o.rank, o.unit, o.decision = d.rank, d.unit, d.as_dict()
+    allowed = True
+    if got.paths is None:
+        o.refuse("pr_unreadable", f"decide couldn't read the PR: {got.problem}")
+        return False
+    if not o.credited:
+        o.refuse("no_credited_agent", f"decide credits no agent for this PR's diff: {got.problem}")
+        allowed = False
+    elif o.credited != o.agent:
+        o.refuse("agent_mismatch", f"decide credits {o.credited} (whose token validated this diff), not the caller "
+                                   f"{o.agent}: only that agent's own token may ask the server to merge it")
+        allowed = False
+    if not d.may_merge:
+        why = d.reason if not o.grant else f"even with grant {o.grant}: {d.reason}"
+        o.refuse("decide", f"decide answers rank {d.rank} for {d.unit}, not merge: {why}")
+        allowed = False
+    return allowed
+
+
+def _github(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
+    """Steps 5 and 6: the PR as GitHub has it now, and CI on the head decide judged."""
+    from auditor import repo_readiness
+
+    try:
+        st = hub.pull_state(slug, pr)
+    except Exception as exc:  # noqa: BLE001 — anything that stops the read refuses: nothing is established
+        o.refuse("pr_unreadable", f"GitHub: the PR couldn't be read: {type(exc).__name__}: {exc}")
+        return
+    if st.get("merged") or st.get("state") != "open":
+        o.refuse("not_open", f"the PR is {'merged' if st.get('merged') else st.get('state') or 'not open'}")
+    if st.get("draft"):
+        o.refuse("draft", "the PR is a draft")
+    base = str(st.get("base") or "")
+    if base != BASE_BRANCH:
+        o.refuse("base_not_dev", f"the PR is based on {base or 'an unknown branch'!r}: the merge route merges only "
+                                 f"into {BASE_BRANCH}, never main")
+    head = str(st.get("head") or "")
+    if not head or head != o.head:
+        o.refuse("head_moved", f"the PR's head is {head[:12] or 'unknown'} but decide judged "
+                               f"{o.head[:12] or 'no head'}: ask again once it settles")
+        return
+    m = st.get("mergeable")
+    if m is not True:
+        o.refuse("not_mergeable" if m is False else "mergeable_unknown",
+                 "GitHub says the PR can't be merged (a conflict with dev)" if m is False else
+                 "GitHub hasn't worked out whether the PR can be merged yet: ask again in a minute")
+    try:
+        ci = repo_readiness.rollup_result(hub.rollup(slug, head), head)
+    except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
+        o.refuse("ci_not_green", f"CI on {head[:12]} couldn't be read: {type(exc).__name__}: {exc}")
+        return
+    if ci.status != repo_readiness.PASS:
+        o.refuse("ci_not_green", f"CI on the head is not green: {ci.detail}")
+
+
+def _message(o: Outcome, title: str) -> str:
+    how = f"grant {o.grant}" if o.grant else f"rank {o.rank} ({o.unit})"
+    return (f"{title}\n\nMerged by the ai-code-auditor merge route (#546) for {o.agent}, on {how}; "
+            f"checked head {o.head}.")
+
+
+def merge(repo: str, pr: int, *, agent: str, output_dir: str | Path | None = None, hub: MergeHub | None = None,
+          fetch: Callable[[str, int], dict[str, Any]] | None = None, cfg: Any = None,
+          now: datetime | None = None) -> Outcome:
+    """Merge PR *pr* of *repo* for the agent *agent* (the caller's token's), or refuse why. Records every call."""
+    now = now or datetime.now(UTC)
+    o = Outcome(repo=repo, pr=int(pr), agent=_canon(agent))
+    try:
+        _run(o, repo, int(pr), output_dir=output_dir, hub=hub, fetch=fetch, cfg=cfg, now=now)
+    except Exception as exc:  # noqa: BLE001 — fail closed: an unexpected error refuses, with its type
+        logger.exception("merge route: %s#%s", repo, pr)
+        if o.outcome != "error":
+            o.outcome = "refused"
+        o.refuse("internal_error", f"the merge route hit an internal error ({type(exc).__name__}): nothing merged")
+    _record(o, output_dir, now)
+    return o
+
+
+def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: MergeHub | None,
+         fetch: Callable[[str, int], dict[str, Any]] | None, cfg: Any, now: datetime) -> None:
+    from auditor import autonomy, merge_trust, repo_readiness
+    from auditor.github_auth import merge_token
+
+    if not o.agent:
+        o.refuse("no_agent_token", "the merge route merges for an agent: send your own AI_AUDIT_AGENT_TOKEN as "
+                                   "X-API-Token (a person merges on GitHub, not here)")
+        return
+    secret = merge_token()
+    if not secret:
+        o.refuse("no_merge_credential", "the server has no merge identity (AI_AUDIT_MERGE_TOKEN is unset), so "
+                                        "nothing merges: a person merges this PR")
+        return
+    slug = merge_trust.github_slug(repo)
+    if not slug:
+        o.refuse("no_github_mirror", f"{repo} has no GitHub mirror in the mirror config")
+        return
+    cache: dict[tuple[str, int], dict[str, Any]] = {}
+
+    def once(r: str, n: int) -> dict[str, Any]:  # one GitHub read of the PR for every decide this call makes
+        if (r, n) not in cache:
+            cache[(r, n)] = (fetch or merge_trust.fetch_pr)(r, n)
+        return cache[(r, n)]
+
+    _decide(o, repo, pr, output_dir=output_dir, cfg=cfg or autonomy.load_config(), fetch=once, now=now)
+    if "pr_unreadable" in o.codes:
+        return
+    hub = hub or GitHubMergeHub(secret)
+    _github(o, hub, slug, pr)
+    signal = repo_readiness.ci_merge_signal(repo, output_dir, now=now)
+    if not signal:
+        o.refuse("no_merge_signal", f"{repo}'s CI doesn't count as a merge signal: {signal.reason}")
+    if o.codes:
+        return
+    title = str(once(repo, pr).get("title") or f"PR #{pr}")
+    try:
+        got = hub.merge(slug, pr, sha=o.head, message=_message(o, title))
+    except urllib.error.HTTPError as exc:
+        o.refuse("merge_refused", f"GitHub refused the merge ({exc.code}): "
+                 + ("the head moved after the checks" if exc.code == 409 else
+                    "it isn't mergeable as it stands" if exc.code == 405 else str(exc.reason)))
+        return
+    except Exception as exc:  # noqa: BLE001 — unknown whether it merged: recorded as error, settled nightly
+        o.outcome = "error"
+        o.refuse("merge_error", f"the merge call failed ({type(exc).__name__}): whether it merged is unknown; "
+                                "the nightly reconciliation settles it by merge sha")
+        return
+    if got.get("merged") and got.get("sha"):
+        o.outcome, o.merge_sha = "merged", str(got["sha"])
+    else:
+        o.refuse("merge_refused", f"GitHub didn't merge it: {got.get('message') or 'no reason given'}")
+
+
+def _record(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:
+    """The call onto its action-log line (labels only) and into the merge route's own log (reasons in words)."""
+    from auditor import action_log
+
+    action_log.note(repo=o.repo, pr=o.pr, head=o.head[:40] or None, outcome=o.outcome, codes=o.codes,
+                    credited=o.credited or None, grant=o.grant, merge_sha=o.merge_sha or None, rank=o.rank or None)
+    row = {"at": now.isoformat(timespec="seconds"), "request": action_log.request_id() or None, **o.as_dict()}
+    row.pop("decision", None)
+    p = log_path(output_dir)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+    except OSError:
+        logger.exception("merge route: could not append to %s", p)
+
+
+def log_path(output_dir: str | Path | None = None) -> Path:
+    return Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports") / LOG_NAME
+
+
+def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
+    try:
+        lines = log_path(output_dir).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out.append(row)
+    return out
+
+
+def merged_shas(output_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """``{merge sha: log row}`` for every merge the route made."""
+    return {str(r["merge_sha"]): r for r in read_log(output_dir) if r.get("outcome") == "merged" and r.get("merge_sha")}

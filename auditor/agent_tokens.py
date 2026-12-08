@@ -17,8 +17,8 @@ agent can hold its own token. The file (``AI_AUDIT_AGENT_TOKENS``, default
         note: why it exists
 
 Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, feedback, validate_patch, a
-cycle proposal), never ``force`` or an ``override_reason``; ``admin`` is everything, decisions and overrides
-included. The shared token keeps working as ``admin`` until the agents have moved, then is retired by
+cycle proposal, asking the server to merge its own PR), never ``force`` or an ``override_reason``; ``admin`` is
+everything, decisions and overrides included (a merge grant is a person's alone: no agent token adds one). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
 unsetting it. The file is re-read when it changes, so a revocation takes effect on the next request.
 
 Agents use their own tokens, read from ``AI_AUDIT_AGENT_TOKEN``; the shared token is for people and the CLI.
@@ -66,8 +66,9 @@ SCOPES = ("read", "work", "admin")  # in rising order
 # What each scope may do, in a line; shown on the trust policy page (test_trust_policy checks every scope has one).
 SCOPE_PERMITS = {
     "read": "Reads only: no write route.",
-    "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal. "
-            "Never force, an override reason or a reland review.",
+    "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal, and "
+            "asking the server to merge its own PR (merged only where decide or a person's grant allows). Never "
+            "force, an override reason, a reland review or a merge grant.",
     "admin": "Every route: decisions, overrides and token management included.",
 }
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
@@ -99,6 +100,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/packs/{pack_id}/feedback"),
     ("POST", "/audit/validate_patch"),
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
+    ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
 })
 
 
