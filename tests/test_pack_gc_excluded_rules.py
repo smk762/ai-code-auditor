@@ -118,3 +118,78 @@ def test_the_exclude_reasons_come_from_the_file(tmp_path, monkeypatch):
     assert static_tools.semgrep_exclude_reasons(f) == {RULE: "noise on bound params"}
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "a.b")
     assert static_tools.semgrep_exclude_reasons(f) == {"a.b": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"}
+
+
+# ── bandit: a test left out of the curated set (static_tools.BANDIT_LEFT_OUT) ────────────────────────────────────
+
+B608_WHY = "0 of 88 packs was a real injection path"
+
+
+def bandit_pack(pid: str, *, test: str = "B608", **kw) -> tm.PackView:
+    kw.setdefault("finding_id", f"bandit:{test}:/tmp/x/app/db.py:2")
+    return pack(pid, source="bandit", title=kw.pop("title", "hardcoded_sql_expressions"), **kw)
+
+
+def test_an_open_pack_from_a_bandit_test_left_out_closes_naming_the_test_and_its_reason():
+    p = _plan([bandit_pack("b608"), bandit_pack("b608-nightly", kind="nightly"), bandit_pack("b602", test="B602")],
+              excluded={"B608": B608_WHY})
+    assert [(c.pack_id, c.rule, c.to_status) for c in p["closures"]] == [("b608", "rule_excluded", "obsolete"),
+                                                                          ("b608-nightly", "rule_excluded", "obsolete")]
+    reason = p["closures"][0].reason
+    assert reason.startswith("bandit test B608 is left out of the bandit tests the scans run") and B608_WHY in reason
+
+
+def test_bandit_packs_worked_asked_resolved_or_only_quoting_the_test_are_left_alone():
+    decided = [{"status": "wontfix", "at": (T0 + timedelta(hours=1)).isoformat(),
+                "note": "false positive: only T from app/schema.py is interpolated"}]
+    mirrors = {"x": FakeMirror({"app/db.py": CODE, "app/schema.py": ["T = 'y'"]},
+                               changes={"app/schema.py": T0 + timedelta(days=1)})}
+    packs = [
+        bandit_pack("asked", kind="ask"), bandit_pack("claimed", status="claimed"),
+        bandit_pack("working", status="in_progress"), bandit_pack("fixing", status="unverified"),
+        bandit_pack("fixed", status="resolved"),
+        bandit_pack("no-id", finding_id=""),  # a bandit title is the test's name, never its id
+        pack("llm", source="llm", finding_id="llm:1", title="B608 hides an injection", description="bandit B608"),
+        bandit_pack("decided", status="wontfix", history=decided),  # the decision stands: never reopened
+    ]
+    p = pack_gc.plan(packs, [], mirrors, now=T0 + timedelta(days=2), excluded={"B608": B608_WHY})
+    assert p["closures"] == []
+
+
+def test_the_bandit_tests_left_out_are_the_ones_not_run(monkeypatch):
+    monkeypatch.delenv("AI_AUDIT_BANDIT_TESTS", raising=False)
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    left_out = static_tools.bandit_left_out()
+    assert "B608" in left_out and "B608" not in static_tools.bandit_tests().split(",")
+    assert static_tools.dropped_rules()["B608"] == static_tools.BANDIT_LEFT_OUT["B608"]
+    assert RULE in static_tools.dropped_rules()  # and the semgrep excludes
+    monkeypatch.setenv("AI_AUDIT_BANDIT_TESTS", "B602,B608")  # turned back on: its packs aren't closed
+    assert "B608" not in static_tools.bandit_left_out() and "B608" not in static_tools.dropped_rules()
+
+
+def test_every_mapped_bandit_test_is_run_or_left_out_with_a_reason():
+    """The finding classes map each bandit test the scans may report; each one is either in the curated set or
+    in BANDIT_LEFT_OUT with its reason, never both and never neither."""
+    import yaml
+
+    mapped = set(yaml.safe_load((Path(__file__).resolve().parent.parent / "config" / "finding_classes.yaml")
+                                .read_text())["static_rules"]["bandit"])
+    run = set(static_tools.DEFAULT_BANDIT_TESTS.split(","))
+    left_out = set(static_tools.BANDIT_LEFT_OUT)
+    assert not run & left_out and run | left_out == mapped
+    assert all(len(why) > 20 for why in static_tools.BANDIT_LEFT_OUT.values())
+
+
+def test_a_bandit_pack_closed_by_the_rule_comes_back_when_the_test_is_run_again(tmp_path):
+    out = tmp_path / "out"
+    f = Finding(id="bandit:B608:/m/x/app/db.py:2", type="security", severity="MEDIUM", repo="x",
+                file_path="/m/x/app/db.py", line=2, title="hardcoded_sql_expressions", description="d", evidence="e",
+                recommendation="r", source="bandit")
+    [first] = emit_packs_from_findings([f], output_dir=out, kind="nightly", run_id="run-1")
+    plan = pack_gc.plan(tm.load_packs(out), [], {}, now=T0, excluded={"B608": B608_WHY})
+    assert pack_gc.apply(out, plan["closures"]) == 1
+    assert load_pack(out, first.work_item_id)["status"] == "obsolete"
+    [back] = emit_packs_from_findings([f], output_dir=out, kind="nightly", run_id="run-2")  # B608 run again
+    data = load_pack(out, back.work_item_id)
+    assert back.work_item_id == first.work_item_id and data["status"] == "open"
+    assert "reported again after pack GC closed it (rule_excluded)" in data["status_note"]

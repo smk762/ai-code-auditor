@@ -210,3 +210,14 @@ def test_the_real_exclude_list_is_what_the_check_reads(tmp_path, monkeypatch):
     fb = pack_feedback.for_pack(out, "p")
     assert len(fb) == 1 and fb[0]["category"] == "other" and "Only pack GC closes packs" in fb[0]["message"]
     assert yaml.safe_load((out / "agent_packs" / "p.yaml").read_text())["status"] == "open"
+
+
+def test_a_pack_from_a_bandit_test_left_out_is_skipped(tmp_path):
+    out = tmp_path / "out"
+    _rule_pack(out, "b608", source="bandit", title="hardcoded_sql_expressions",
+               finding_id="bandit:B608:/tmp/x/r/app.py:11")
+    _rule_pack(out, "b602", source="bandit", title="subprocess_popen_with_shell_equals_true",
+               finding_id="bandit:B602:/tmp/x/r/app.py:11")
+    pf = pack_preflight.Preflight(out, mirror_dirs={}, excluded_rules=frozenset({"B608"}))
+    assert pf("b608", "open").startswith("rule_excluded: bandit test B608 is left out")
+    assert pf("b602", "open") == ""

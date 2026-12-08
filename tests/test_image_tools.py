@@ -103,7 +103,7 @@ def test_bandit_is_installed_with_the_package_and_runs_the_curated_rules(monkeyp
     monkeypatch.delenv("AI_AUDIT_BANDIT_TESTS", raising=False)
     found = static_tools._run_bandit("r", ["-r", "/r"])
     assert seen[0][seen[0].index("-t") + 1] == static_tools.DEFAULT_BANDIT_TESTS
-    assert not {"B603", "B110", "B112"} & set(static_tools.DEFAULT_BANDIT_TESTS.split(","))
+    assert not {"B603", "B110", "B112", "B608"} & set(static_tools.DEFAULT_BANDIT_TESTS.split(","))
     assert [f.file_path for f in found] == ["/r/app/db.py"]  # test files are the test's data
     monkeypatch.setenv("AI_AUDIT_BANDIT_TESTS", " B602, B608 ")
     static_tools._run_bandit("r", ["-r", "/r"])
