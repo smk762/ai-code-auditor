@@ -21,7 +21,7 @@ Rule                        Closes a wontfix pack when
 ``wontfix_file_gone``       (Not a duplicate.) As ``file_gone``.
 ``wontfix_code_changed``    (Not a duplicate, not ``ask``.) As ``code_changed``: the cited lines
                             are gone, and a scanned file has had a silent nightly scan since.
-``wontfix_reason_changed``  (Not a duplicate, not ``ask``, not from an excluded semgrep rule.) **Reopens** the
+``wontfix_reason_changed``  (Not a duplicate, not ``ask``, not from a dropped scanner rule.) **Reopens** the
                             pack as ``open``
                             instead: the decision's note cites another non-test file of the repo
                             (``x.py`` or ``src/x.py:12``) that changed on the ref since the decision
@@ -50,15 +50,17 @@ Rule                    Closes an open finding pack when
                         seen reports it. For files it doesn't cover (docs, config), the change is
                         enough.
 ``expired``             (diff_audit packs.) Open for more than ``ttl_days`` since last seen.
-``rule_excluded``       (semgrep packs.) The semgrep rule the pack records (``provenance``:
-                        :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is in
-                        ``config/semgrep_exclude.yaml``: cut as noise, it is never run again, so the
-                        pack can only wait for ``not_rescanned`` or ``expired``. The reason names the
-                        rule and its exclude entry's reason.
+``rule_excluded``       (semgrep and bandit packs.) The scanner rule the pack records (``provenance``:
+                        :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is dropped
+                        (:func:`static_tools.dropped_rules`): a semgrep rule in
+                        ``config/semgrep_exclude.yaml``, or a bandit test in
+                        ``static_tools.BANDIT_LEFT_OUT`` that the scans don't run. Cut as noise, it is
+                        never run again, so the pack can only wait for ``not_rescanned`` or
+                        ``expired``. The reason names the rule and why it was dropped.
 ======================  ======================================================================
 
-A wontfix pack from an excluded rule is never reopened by ``wontfix_reason_changed``: its decision
-stands, and the rule that produced it no longer runs. If a rule leaves the exclude list, the next scan
+A wontfix pack from a dropped rule is never reopened by ``wontfix_reason_changed``: its decision
+stands, and the rule that produced it no longer runs. If a rule is run again, the next scan
 that reports one of its findings re-emits the same pack, and ``agent_pack._carry_over_lifecycle``
 reopens an ``obsolete`` pack on a re-report (noting ``gc (rule_excluded)``, which ``gc.reopen_rate``
 counts as this rule's false closes).
@@ -277,7 +279,7 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
          misses: int = 3, ttl_days: int = 30, force: bool = False,
          repo: str = "", excluded: dict[str, str] | None = None) -> dict[str, Any]:
     """Which open finding packs to close and why, plus what was held back. Changes nothing. *excluded* maps each
-    excluded semgrep rule id to its reason (:func:`static_tools.semgrep_exclude_reasons`); None excludes none."""
+    dropped scanner rule id to its reason (:func:`static_tools.dropped_rules`); None drops none."""
     excluded = excluded or {}
     scans_by_repo: dict[str, list[Scan]] = defaultdict(list)
     for s in scans:
@@ -402,7 +404,7 @@ def _reason_changed(p: PackView, m: Mirror | None) -> str:
 
 
 def excluded_rule(p: PackView, excluded: dict[str, str]) -> str:
-    """The excluded semgrep rule *p*'s finding came from, as the pack records it, or ""."""
+    """The dropped scanner rule *p*'s finding came from, as the pack records it, or ""."""
     from auditor.static_tools import recorded_rule
 
     rule = recorded_rule(p.source, p.finding_id, p.title)
@@ -443,8 +445,10 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
     if p.kind in HUMAN_KINDS:
         return None
     if rule := excluded_rule(p, excluded or {}):
-        return close("rule_excluded", f"semgrep rule {rule} is in config/semgrep_exclude.yaml, so no scan runs it "
-                     f"again (its reason: {(excluded or {})[rule]})")
+        from auditor.static_tools import dropped_note
+
+        return close("rule_excluded", f"{dropped_note(p.source, rule)}, so no scan runs it again "
+                     f"(its reason: {(excluded or {})[rule]})")
     # The scanner no longer reads a vendored copy (#303): its finding belongs to the source repo.
     if m is not None and p.path_anchored and (why := m.vendored_why(p.path)):
         return close("vendored", f"{p.path} is {why}")
@@ -532,10 +536,10 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
     mirrors = {name: Mirror(path) for name, path in mirror_paths(mirrors_path).items()}
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
     ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
-    from auditor.static_tools import semgrep_exclude_reasons
+    from auditor.static_tools import dropped_rules
 
     p = plan(packs, scans, mirrors, now=now, misses=misses, ttl_days=ttl, force=force, repo=repo,
-             excluded=semgrep_exclude_reasons())
+             excluded=dropped_rules())
     closed = 0 if dry_run else apply(out, p["closures"], public_base_url=public_base_url)
     by_rule: dict[str, int] = defaultdict(int)
     by_repo: dict[str, int] = defaultdict(int)
