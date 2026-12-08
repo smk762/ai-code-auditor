@@ -42,9 +42,15 @@ spend:
   pack_loop_session_usd: 3
 
 pack_loop:
-  # Packs of each severity one night of the pack loop works at most, so a long HIGH queue can't keep the loop
-  # from ever reaching MEDIUM and LOW. There is no total: the night budget above is the bound on the whole run.
-  night_packs_per_severity: 20
+  # Packs of each severity one night of the pack loop works at most, per model provider (the provider of the
+  # model a pack is routed to), each counted on its own: a long HIGH queue can't keep the loop from ever reaching
+  # MEDIUM and LOW, and one provider's sessions don't use up another's. 0 = none. Default 20 each. There is no
+  # total: the night budget above is the bound on the whole run.
+  night_packs_per_severity:
+    anthropic: 20   # Claude: every pack-loop session today
+    xai: 20         # xAI (Grok)
+    gemini: 20      # Google Gemini
+    openai: 20      # OpenAI
 
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.

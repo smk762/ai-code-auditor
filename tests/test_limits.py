@@ -162,12 +162,13 @@ def test_the_nightly_pack_loop_caps_each_severity_and_has_no_total(monkeypatch, 
     monkeypatch.setattr(pack_loop, "run", lambda *a, **k: seen.update(k) or pack_loop.Report(started_at=""))
     monkeypatch.setattr(pack_loop, "preflight", lambda _b: "ok")
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://x")
-    set_limits({"spend.pack_loop_night_usd": 10, "pack_loop.night_packs_per_severity": 7})
+    set_limits({"spend.pack_loop_night_usd": 10, "pack_loop.night_packs_per_severity.anthropic": 7})
     args = argparse.Namespace(nightly=True, budget_usd=None, per_pack_usd=None, limit=None, dry_run=False, until="",
                               claude="claude", stale_days=7, severity=[], repo=[], ids="", ci_only=False, model="",
                               json=True)
     cli._run_pack_loop(args, "reports")
-    assert (seen["limit"], seen["per_severity"], seen["budget_usd"]) == (None, 7, 10)
+    assert (seen["limit"], seen["budget_usd"]) == (None, 10)
+    assert seen["per_severity"] == {"anthropic": 7, "gemini": 20, "xai": 20, "openai": 20}
 
 
 # ── nothing reads the retired variables ──────────────────────────────────────

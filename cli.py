@@ -604,7 +604,7 @@ def _build_parser() -> argparse.ArgumentParser:
                          "from config/limits.yaml (spend.pack_loop_night_usd, spend.pack_loop_session_usd, "
                          "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run")
     pl.add_argument("--limit", type=int, default=None,
-                    help="Packs to work at most (default 3; --nightly: no total, a cap per severity instead)")
+                    help="Packs to work at most (default 3; --nightly: no total, a cap per provider and severity instead)")
     pl.add_argument("--budget-usd", type=float, required=False, default=None,
                     help="The run's dollar cap; no session starts whose cap would pass it (required unless --dry-run "
                          "or --nightly)")
@@ -1145,7 +1145,7 @@ def _run_pack_loop(args, out: str) -> None:
                 print("pack-loop: skipped: spend.pack_loop_night_usd is null in config/limits.yaml")
                 return
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
-        per_severity = limits.count("pack_loop.night_packs_per_severity")
+        per_severity = limits.night_packs_per_severity()
     else:
         per_severity = None
         args.limit = 3 if args.limit is None else args.limit

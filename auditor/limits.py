@@ -84,7 +84,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     **{f"spend.lanes.{lane}_usd": (USD, usd) for lane, usd in LANE_DEFAULTS.items()},
     "spend.pack_loop_night_usd": (USD, None),
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
-    "pack_loop.night_packs_per_severity": (COUNT, 20),
+    **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in PROVIDERS},
     "validate.max_concurrent": (COUNT, 3),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
@@ -327,6 +327,11 @@ def usd(key: str) -> float | None:
 def max_scope_by_model() -> dict[str, str]:
     """``tokens.max_scope_by_model``: each listed model's highest agent-token scope."""
     return {k.removeprefix(SCOPE_POLICY): v for k, v in load().items() if k.startswith(SCOPE_POLICY)}
+
+
+def night_packs_per_severity() -> dict[str, int]:
+    """``pack_loop.night_packs_per_severity``: the packs of one severity each model provider works a night at most."""
+    return {p.id: count(f"pack_loop.night_packs_per_severity.{p.id}") for p in PROVIDERS}
 
 
 def lane_caps() -> dict[str, float | None]:
