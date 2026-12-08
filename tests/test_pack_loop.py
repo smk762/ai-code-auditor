@@ -121,6 +121,37 @@ def test_limit_and_report_lines(tmp_path):
     assert json.loads((tmp_path / "out" / "pack_loop" / "LATEST.json").read_text())["spent"] == 2.0
 
 
+def test_a_cap_per_severity_lets_the_run_reach_the_next_severity(tmp_path):
+    out = tmp_path / "out"
+    _index(out, [*(_e(f"h{i}", severity="HIGH", score=1 - i / 100) for i in range(4)),
+                 *(_e(f"m{i}", severity="MEDIUM", score=1 - i / 100) for i in range(3)),
+                 _e("l0", severity="LOW")])
+    import auditor.pack_loop as pl
+    orig, pl.checkouts = pl.checkouts, lambda: _checkout(tmp_path)
+    try:
+        rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, per_severity={"anthropic": 2},
+                            budget_usd=100, per_pack_usd=5, ci=lambda *_a, **_k: [],
+                            worker=_worker({}, {"h0", "h1", "m0", "m1", "l0"}))
+    finally:
+        pl.checkouts = orig
+    assert [o.pick.id for o in rep.outcomes] == ["h0", "h1", "m0", "m1", "l0"]  # no total: 2 of each, most severe first
+    assert rep.stopped == "per-severity limit reached (anthropic HIGH, anthropic MEDIUM)"
+
+
+def test_each_provider_has_its_own_cap_per_severity(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(6)])
+    grok = {"m1", "m3", "m4"}  # routed to another provider
+    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+        "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", ""))
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None,
+                        per_severity={"anthropic": 2, "xai": 1}, budget_usd=100, per_pack_usd=5,
+                        ci=lambda *_a, **_k: [], worker=_worker({}, {f"m{i}" for i in range(6)}))
+    assert [o.pick.id for o in rep.outcomes] == ["m0", "m1", "m2"]  # 2 for anthropic, 1 for xai, counted apart
+    assert rep.stopped == "per-severity limit reached (anthropic MEDIUM, xai MEDIUM)"
+
+
 def test_dry_run_spends_nothing(tmp_path):
     def boom(*_a, **_k):
         raise AssertionError("a dry run started a session")
