@@ -99,6 +99,12 @@ SECURITY_TITLE = re.compile(r"\b(auth\w*|login|password|credential\w*|secrets?|t
 # LOW packs are split between Haiku and Sonnet by a hash of the pack id, so a pack keeps its arm on a retry and
 # the two arms can be compared on the same kind of work. A new salt starts a new trial.
 LOW_TRIAL_SALT = "low-haiku-vs-sonnet-1"
+# The tiers as data, read by route() and shown on the trust policy page (auditor/trust_policy.py). Order: Opus
+# severities first, then any security pack to Opus, then Sonnet, then the LOW trial; anything else goes to Opus.
+OPUS_SEVERITIES = ("CRITICAL", "HIGH")
+SONNET_SEVERITIES = ("MEDIUM",)
+LOW_TRIAL_SEVERITIES = ("LOW", "INFO")
+LOW_TRIAL_ARMS = (HAIKU, SONNET)  # a LOW pack's arm: sha256(f"{LOW_TRIAL_SALT}:{pack id}") mod 2 indexes this
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
@@ -224,15 +230,15 @@ def security_reason(pick: Pick) -> str:
 def route(pick: Pick) -> Route:
     """Opus for HIGH and above and for any security pack; Sonnet for MEDIUM; LOW (and INFO) split between Haiku
     and Sonnet by :data:`LOW_TRIAL_SALT`. An unknown severity goes to Opus."""
-    if pick.severity in ("CRITICAL", "HIGH"):
+    if pick.severity in OPUS_SEVERITIES:
         return Route(MODEL, "opus", pick.severity)
     if sec := security_reason(pick):
         return Route(MODEL, "opus", f"security: {sec}")
-    if pick.severity == "MEDIUM":
-        return Route(SONNET, "sonnet", "MEDIUM")
-    if pick.severity in ("LOW", "INFO"):
+    if pick.severity in SONNET_SEVERITIES:
+        return Route(SONNET, "sonnet", pick.severity)
+    if pick.severity in LOW_TRIAL_SEVERITIES:
         h = int(hashlib.sha256(f"{LOW_TRIAL_SALT}:{pick.id}".encode()).hexdigest(), 16)
-        return Route(HAIKU if h % 2 == 0 else SONNET, "low_trial", f"{pick.severity}, trial {LOW_TRIAL_SALT}")
+        return Route(LOW_TRIAL_ARMS[h % len(LOW_TRIAL_ARMS)], "low_trial", f"{pick.severity}, trial {LOW_TRIAL_SALT}")
     return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
 
 

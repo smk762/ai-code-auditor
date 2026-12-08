@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trust policy</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-trust page-trust-policy">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Trust policy</h1>
+    <div class="sub" id="sub">Loading…</div>
+    <p class="hint">What an agent may do and why, built when the page loads from the config and code that enforce it, so it can't drift from them. Every row names its source: where to change it. Measured trust per scope is on <a href="/ui/trust">Agent trust</a>.</p>
+  </header>
+
+  <section class="grid" id="defines">
+    <div class="card span-12">
+      <h2>What defines trust</h2>
+      <p class="hint" id="unit"></p>
+      <h3>Who the agent is</h3>
+      <div class="table-wrap"><table id="identity"><thead><tr><th>Where</th><th>How the agent is identified</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Thresholds</h3>
+      <p class="hint">Measured over a scope's window of mature agent PRs. Any one above its limit demotes the scope.</p>
+      <div class="table-wrap"><table id="thresholds"><thead><tr><th>Threshold</th><th class="num">Limit</th><th>Measures</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Evidence</h3>
+      <p class="hint">What validate_patch must show before a pack counts as resolved. A waiver resolves a pack but never earns a promotion.</p>
+      <div class="table-wrap"><table id="evidence"><thead><tr><th>Kind</th><th>Needs</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Autonomy settings</h3>
+      <div class="table-wrap"><table id="settings"><thead><tr><th>Setting</th><th>Value</th><th>Decides</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="earned">
+    <div class="card span-12">
+      <h2>How it is earned</h2>
+      <p class="hint" id="start"></p>
+      <h3>Promotion needs all of</h3>
+      <div class="table-wrap"><table id="promote"><thead><tr><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Demotion</h3>
+      <div class="table-wrap"><table id="demote"><thead><tr><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="unlocks">
+    <div class="card span-12">
+      <h2>What it unlocks</h2>
+      <h3>Levels</h3>
+      <div class="table-wrap"><table id="levels"><thead><tr><th>Level</th><th>Permits</th><th>Reached</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Agent token scopes</h3>
+      <div class="table-wrap"><table id="scopes"><thead><tr><th>Scope</th><th>Permits</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <p class="hint">The routes a <span class="mono">work</span> token may write:</p>
+      <div class="table-wrap"><table id="work-routes"><thead><tr><th>Method</th><th>Route</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <p class="hint" id="unlisted-model"></p>
+      <div class="table-wrap"><table id="max-scope"><thead><tr><th>Model</th><th>Highest scope</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Pack-loop model tiers</h3>
+      <p class="hint" id="tiers-note"></p>
+      <div class="table-wrap"><table id="tiers"><thead><tr><th>When</th><th>Tier</th><th>Model (agent)</th><th>Max token scope</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="overrides">
+    <div class="card span-12">
+      <h2>What overrides it</h2>
+      <h3>Suspensions</h3>
+      <p class="hint" id="suspension-rule"></p>
+      <div class="table-wrap"><table id="suspensions"><thead><tr><th>Id</th><th>Scope</th><th>Reason</th><th>By</th><th>Since</th></tr></thead><tbody></tbody></table></div>
+      <h3>Pinned scopes</h3>
+      <p class="hint" id="pins-rule"></p>
+      <div class="table-wrap"><table id="pins"><thead><tr><th>Repo</th><th>Class</th><th>Agent</th><th>Level</th><th>Reason</th></tr></thead><tbody></tbody></table></div>
+      <h3>Caps on a change</h3>
+      <div class="table-wrap"><table id="caps"><thead><tr><th>When</th><th>Never above</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="gates-card">
+    <div class="card span-12">
+      <h2>Reliability gates</h2>
+      <p class="hint" id="gates-rule"></p>
+      <div class="table-wrap"><table id="gates"><thead><tr><th>Gate</th><th>Status</th><th class="num">Value</th><th class="num">Needs</th><th class="num">Min sample</th><th class="num">Sample</th><th>On fail</th><th>Component</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+</main>
+<script>
+const { esc, int } = UI;
+const pct = (x) => x == null ? "—" : `${(x * 100).toFixed(1).replace(/\.0$/, "")}%`;
+const src = (s) => `<span class="muted mono">${esc(s)}</span>`;
+const code = (s) => `<span class="mono">${esc(s)}</span>`;
+const list = (xs) => xs.length ? xs.map(code).join(", ") : `<span class="muted">none</span>`;
+const value = (v) => Array.isArray(v) ? list(v.map((x) => typeof x === "string" ? x : JSON.stringify(x)))
+  : v !== null && typeof v === "object" ? list(Object.entries(v).map(([k, x]) => `${k}: ${x}`)) : code(String(v));
+function fill(id, rows, cells, empty) {
+  const body = document.querySelector(`#${id} tbody`);
+  const heads = [...document.querySelectorAll(`#${id} thead th`)];  // a cell takes its column's class (num)
+  body.innerHTML = rows.length ? rows.map((r) => `<tr>${cells(r).map((c, i) =>
+    `<td${heads[i] && heads[i].className ? ` class="${heads[i].className}"` : ""}>${c}</td>`).join("")}</tr>`).join("")
+    : `<tr><td colspan="${heads.length}" class="muted">${esc(empty || "none")}</td></tr>`;
+}
+
+function render(p) {
+  document.getElementById("sub").innerHTML = `Built ${UI.ago(p.generated_at)}${p.profile ? ` · profile ${code(p.profile)}` : ""} · <a href="/audit/trust/policy.json">JSON</a> · epic <a href="https://github.com/smk762/ai-code-auditor/issues/546">#546</a>`;
+  const d = p.defines;
+  document.getElementById("unit").innerHTML = `${esc(d.unit.text)} ${src(d.unit.source)}`;
+  fill("identity", d.identity, (r) => [esc(r.where), esc(r.how), src(r.source)]);
+  fill("thresholds", d.thresholds, (r) => [code(r.key), `${esc(r.breached_when)} ${pct(r.limit)}`, esc(r.meaning), src(r.source)]);
+  fill("evidence", d.evidence_kinds, (r) => [code(r.kind), esc(r.needs), src(r.source)]);
+  fill("settings", d.settings, (r) => [code(r.key), value(r.value), esc(r.meaning), src(r.source)]);
+
+  const e = p.earned;
+  document.getElementById("start").innerHTML = `Every scope starts at ${code(e.start.level)} ${src(e.start.source)}. ${esc(e.schedule)}${e.window_mismatch ? ` <b>${esc(e.window_mismatch)}</b>` : ""}`;
+  fill("promote", e.promote, (r) => [esc(r.rule), src(r.source)]);
+  fill("demote", e.demote, (r) => [esc(r.rule), src(r.source)]);
+
+  const u = p.unlocks;
+  fill("levels", u.levels, (r) => [`${code(r.level)}${r.marks.map((m) => ` <span class="tag">${esc(m)}</span>`).join("")}`, esc(r.permits), esc(r.reached), src(r.source)]);
+  fill("scopes", u.tokens.scopes, (r) => [code(r.scope), esc(r.permits), src(r.source)]);
+  fill("work-routes", u.tokens.work_routes, (r) => [code(r.method), code(r.route), src(r.source)]);
+  document.getElementById("unlisted-model").textContent = `The highest scope a model's agent token may hold. ${u.tokens.unlisted_model}`;
+  fill("max-scope", u.tokens.max_scope_by_model, (r) => [code(r.model), code(r.max_scope), src(r.source)], "no model is capped");
+  document.getElementById("tiers-note").innerHTML = `${esc(u.model_tiers.note)} LOW trial salt ${code(u.model_tiers.low_trial_salt)}.`;
+  fill("tiers", u.model_tiers.rules, (r) => [esc(r.when), code(r.tier),
+    r.models.map((m, i) => `${code(m)} <span class="muted">(${esc(r.agents[i])})</span>`).join("<br>"),
+    r.max_token_scope.map(code).join("<br>"), src(r.source)]);
+
+  const o = p.overrides;
+  document.getElementById("suspension-rule").innerHTML = `${esc(o.suspensions.rule)} ${src(o.suspensions.source)}`;
+  fill("suspensions", o.suspensions.active, (s) => [code(s.id), code(`${s.repo}/${s.finding_class}/${s.agent}`), esc(s.reason), esc(s.by), UI.ago(s.at)], "none active");
+  document.getElementById("pins-rule").innerHTML = `${esc(o.config_overrides.rule)} ${src(o.config_overrides.source)}`;
+  fill("pins", o.config_overrides.entries, (r) => [code(r.repo), code(r.class), code(r.agent || "*"), code(r.level), esc(r.reason)], "no scope is pinned");
+  const irr = o.irreversible, pol = o.policy_paths;
+  fill("caps", [
+    { when: `Irreversible: class ${list(irr.classes)}; path ${list(irr.paths)}; title ${list(irr.title_patterns)}. ${esc(irr.rule)}`, cap: irr.cap, source: irr.source },
+    { when: `The merge policy itself: ${list(pol.paths)}. ${esc(pol.rule)}`, cap: pol.cap, source: pol.source },
+    ...o.merge_caps.map((c) => ({ ...c, when: esc(c.when) })),
+  ], (r) => [r.when, code(r.cap), src(r.source)]);
+
+  const g = p.gates;
+  const label = { pass: "pass", fail: "fail", insufficient: "needs data", pending: "not built" };
+  document.getElementById("gates-rule").innerHTML = `${esc(g.rule)} Last evaluated ${g.evaluated_at ? UI.ago(g.evaluated_at) : "never"}. ${src(g.source)}`;
+  fill("gates", g.gates, (r) => [
+    `${esc(r.description)}<div class="muted mono">${esc(r.id)}</div>${r.note ? `<div class="muted">${esc(r.note)}</div>` : ""}`,
+    r.status ? `<span class="gate ${esc(r.status)}">${esc(label[r.status] || r.status)}</span>${r.informational ? ` <span class="muted">info only</span>` : ""}` : `<span class="muted">not evaluated</span>`,
+    `${r.value == null ? "—" : r.threshold <= 1 ? pct(r.value) : esc(r.value)}`,
+    `${esc(r.op)} ${r.threshold <= 1 ? pct(r.threshold) : esc(r.threshold)}`,
+    `${int(r.min_n)}`, `${r.n == null ? "—" : int(r.n)}`,
+    r.suspends_on_fail ? `<span class="tag regressed">suspends all</span>` : `<span class="muted">reported</span>`,
+    `<a href="https://github.com/smk762/ai-code-auditor/issues/${int(r.issue)}">${esc(r.component)} #${int(r.issue)}</a>`]);
+}
+
+UI.load("/audit/trust/policy.json", render, document.getElementById("sub"));
+</script>
+</body>
+</html>

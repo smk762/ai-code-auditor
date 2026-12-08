@@ -28,6 +28,7 @@ GET  /audit/dropped-findings.json    Candidates the newest scan dropped, per rep
 GET  /ui/reports/{name}               A markdown report from output_dir, rendered server-side
 GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack-savings.json)
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
+GET  /ui/trust/policy                 Trust policy: what defines trust, how it is earned, what it unlocks (data: /audit/trust/policy.json)
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
@@ -50,6 +51,7 @@ GET  /audit/runs/{run_id}/summary.json  Run summary with findings delta vs the p
 GET  /audit/findings.json             Filtered findings + severity × repo matrix for a run
 POST /audit/packs/gc                 Close stale finding packs as obsolete (auth; dry run unless ?dry_run=0)
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
+GET  /audit/trust/policy.json         The trust policy, built from what the code loads (#546); each item names its source
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
@@ -1434,6 +1436,12 @@ def get_trust_page() -> HTMLResponse:
     return HTMLResponse(render_page("trust.html", "/ui/trust"))
 
 
+@app.get("/ui/trust/policy", response_class=HTMLResponse)
+def get_trust_policy_page() -> HTMLResponse:
+    """The trust policy on one page (#546): what defines trust, how it is earned, what it unlocks, what overrides it."""
+    return HTMLResponse(render_page("trust_policy.html", "/ui/trust"))
+
+
 @app.get("/ui/outcome-labels", response_class=HTMLResponse)
 def get_outcome_labels_page() -> HTMLResponse:
     """Blind hand labels for the causes of unverified and waived packs (#165)."""
@@ -2063,6 +2071,18 @@ def get_trust_eval_json() -> JSONResponse:
     if not path.exists():
         raise HTTPException(status_code=404, detail="No trust eval yet: run `ai-audit eval trust`.")
     return JSONResponse(json.loads(path.read_text()))
+
+
+@app.get("/audit/trust/policy.json")
+def get_trust_policy_json() -> JSONResponse:
+    """The trust policy (#546), assembled now from the config, constants and reports the code loads. Read-only.
+    500 when the autonomy config is invalid: then nothing that decides autonomy can run either."""
+    from auditor import trust_policy
+
+    try:
+        return JSONResponse(trust_policy.build(_output_dir()))
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
 
 
 @app.get("/audit/trust/harness-changes.json")
