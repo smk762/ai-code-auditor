@@ -1,0 +1,119 @@
+"""Pack-loop pre-flight (#545 task 2): before a paid session starts, check from the repo's mirror that the pack's
+finding can still hold on ``dev``. It is free (git reads of the mirror and the merged-PR cache, no model call) and it
+only skips: a pack it fails stays as it is, and only pack GC's own rules (:mod:`auditor.pack_gc`) close one.
+
+Only a change that landed on the mirror's ``origin/dev`` (else ``HEAD``) after the finding was last seen
+(``detected_at``, refreshed by every re-report) counts. A pick is then skipped when:
+
+* ``file_gone``: that change removed the pack's file (:func:`pack_gc._file_gone`, which keeps a pack whose unanchored
+  path some file still ends with);
+* ``code_gone``: the cited lines (:func:`pack_gc.cited_core`, the pack's line ±2 from its snippet) appear nowhere in
+  the file, and no merged PR names the pack. With such a PR the session still runs: its work is then to prove the
+  fix already merged, and on past nights those sessions resolved their packs.
+
+The landed-after rule matters because a mirror can lag ``dev``: a merge audit reads newer code than the nightly
+sync, and without it a file added since the sync reads as deleted.
+
+Only ``open`` packs are checked, and not ``ask`` packs for ``code_gone`` (pack GC closes those only when the file is
+gone). An ``unverified`` pack has a fix in hand that may be what changed the code; a stale claim's holder may have
+done the same. A missing mirror, an unreadable file or a snippet with nothing to compare proves nothing, so the
+session runs.
+
+A skip is safe to repeat: a nightly finding that moved and is still reported is re-emitted with a new snippet and
+passes the next night, and a diff-audit pack whose lines are gone is what pack GC's ``code_changed`` rule closes.
+
+The backtest (the PR that added this, #545 task 2): of the 59 paid sessions on 2026-12-05..07, the 24 that resolved
+nothing and opened no PR were nearly all findings judged wrong on code that was still there, which no staleness check
+can see. It would have skipped none of the 59. On the queue of 2026-12-08 it skips 11 of 903 eligible picks.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from auditor import pack_feedback, pack_gc
+from auditor.repo_paths import mirror_paths
+from auditor.trust_metrics import load_prs_cache, pack_view
+
+logger = logging.getLogger(__name__)
+
+AGENT = "pack-loop:preflight"
+FEEDBACK_PREFIX = "pack-loop pre-flight skipped this pack without a session: "
+
+
+@dataclass
+class Preflight:
+    """The check for one loop run: mirrors and the merged-PR cache are read once, lazily."""
+    output_dir: Path
+    mirror_dirs: dict[str, Path] | None = None  # repo -> mirror path; None: the configured mirrors
+    _mirrors: dict[str, pack_gc.Mirror] = field(default_factory=dict)
+    _fixed: set[str] | None = None
+
+    def _mirror(self, repo: str) -> pack_gc.Mirror | None:
+        if self.mirror_dirs is None:
+            self.mirror_dirs = mirror_paths()
+        if repo not in self._mirrors:
+            path = self.mirror_dirs.get(repo)
+            self._mirrors[repo] = pack_gc.Mirror(Path(path)) if path else pack_gc.Mirror(None)
+        m = self._mirrors[repo]
+        return m if m.ok else None
+
+    def _merged_pr_names(self, pack_id: str) -> bool:
+        if self._fixed is None:
+            self._fixed = {str(pid) for pr in load_prs_cache(self.output_dir) or []
+                           if pr.get("merge_sha") or pr.get("merged_at") for pid in pr.get("pack_ids") or []}
+        return pack_id in self._fixed
+
+    def why_skip(self, pack_id: str, status: str) -> str:
+        """Why the finding can't hold on dev any more, or "" to run the session."""
+        if status != "open":
+            return ""
+        from auditor.agent_pack import load_pack
+
+        data = load_pack(self.output_dir, pack_id)
+        if not isinstance(data, dict):
+            return ""
+        p = pack_view(data)
+        if not p.is_finding or not p.path:
+            return ""
+        m = self._mirror(p.repo)
+        if m is None or p.detected_at is None:
+            return ""
+        # Only a change that landed after the finding was last seen counts. A mirror that lags dev (a merge audit
+        # reads newer code than the nightly sync) would otherwise read a new file as deleted, or new lines as gone.
+        landed = m.last_landed(p.path)
+        if landed is None or landed <= p.detected_at:
+            return ""
+        since = f"changed on {m.ref} of the mirror at {landed:%Y-%m-%d %H:%M}, after the finding was last seen"
+        if pack_gc._file_gone(p, m.files()):
+            return f"file_gone: {p.path} is not on {m.ref} of the mirror ({since})"
+        if p.kind in pack_gc.HUMAN_KINDS:
+            return ""
+        core = pack_gc.cited_core(p.snippet, p.line)
+        current = m.lines(p.path) if core else None
+        if current is None or pack_gc.code_still_there(core, current):
+            return ""
+        if self._merged_pr_names(pack_id):
+            return ""  # the fix merged: the session proves it
+        return (f"code_gone: the cited lines around L{p.line} of {p.path} appear nowhere in it ({since}), "
+                "and no merged PR names this pack")
+
+    def __call__(self, pack_id: str, status: str) -> str:
+        try:
+            return self.why_skip(pack_id, status)
+        except Exception:  # noqa: BLE001 — a pre-flight that can't decide must never stop the loop: run the session
+            logger.exception("pack-loop pre-flight failed for %s; running the session", pack_id)
+            return ""
+
+
+def feed_back(output_dir: str | Path, pack_id: str, why: str) -> dict[str, Any] | None:
+    """Tell the pack's next reader why the loop skipped it, as ``other`` feedback (never a blocking category: the
+    check runs again each night). Not repeated while the last entry already says the same."""
+    message = (FEEDBACK_PREFIX + why + ". The pack stays as it is: pack GC closes it by its own rules, "
+               "and a re-report with a new snippet passes the next pre-flight.")[:pack_feedback.MAX_MESSAGE]
+    last = (pack_feedback.for_pack(output_dir, pack_id) or [{}])[-1]
+    if last.get("agent") == AGENT and last.get("message") == message:
+        return None
+    return pack_feedback.record(output_dir, pack_id, category="other", message=message, agent=AGENT)

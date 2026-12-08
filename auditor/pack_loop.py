@@ -15,6 +15,12 @@ can't resolve before any money is spent:
 
 What is left is ordered by severity, then score: the order the work hand-off uses (:mod:`auditor.work`).
 
+**Pre-flight** (:mod:`auditor.pack_preflight`): just before a pick's session, a free check against the repo's
+mirror that its finding can still hold on ``dev`` (its file or cited lines gone in a change since it was last seen,
+with no merged PR naming it). A pick that fails is skipped without a session: its line in the run log has
+``preflight`` set and costs nothing, it doesn't count toward ``limit`` or the misses, and the reason goes on the
+pack as ``other`` feedback. The pack itself is untouched: only pack GC closes one.
+
 **Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title), Sonnet for MEDIUM, and LOW split between Haiku and Sonnet by a
 hash of the pack id, so the two can be compared on like work. Each session signs as its own model's agent, so
@@ -69,7 +75,7 @@ from typing import Any
 
 import yaml
 
-from auditor import action_log, agent_tokens, http_open, pack_feedback, untrusted, work
+from auditor import action_log, agent_tokens, http_open, pack_feedback, pack_preflight, untrusted, work
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
@@ -261,6 +267,7 @@ class Outcome:
     session_id: str = ""
     tools: dict[str, Any] = field(default_factory=dict)
     breaches: list[str] = field(default_factory=list)
+    preflight: str = ""  # why the pre-flight skipped this pick without a session (pack_preflight); "" when it ran
 
     @property
     def hit(self) -> bool:
@@ -279,6 +286,7 @@ class Report:
     picks: list[Pick] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
     outcomes: list[Outcome] = field(default_factory=list)
+    preflight: list[Outcome] = field(default_factory=list)  # picks skipped before a session: no spend
     stopped: str = ""
     recovered: list[str] = field(default_factory=list)
     ci: list[CiResult] = field(default_factory=list)
@@ -1028,12 +1036,27 @@ def _append(output_dir: Path, o: Outcome) -> None:
         fh.write(json.dumps({**asdict(o), "hit": o.hit}) + "\n")
 
 
+def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
+    """Log a pick the pre-flight skipped (the run log, the report) and say why on the pack, as feedback."""
+    logger.info("pack-loop: pre-flight skipped %s: %s", pick.id, why)
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    o = Outcome(pick=pick, started_at=now, ended_at=now, preflight=why, status_after=pick.status)
+    rep.preflight.append(o)
+    _append(out, o)
+    try:
+        pack_preflight.feed_back(out, pick.id, why)
+    except (OSError, ValueError) as exc:  # the run log has the reason; feedback is a courtesy to the next reader
+        logger.warning("pack-loop: couldn't record pre-flight feedback on %s: %s", pick.id, exc)
+
+
 def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd: float, per_pack_usd: float,
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str | None = None,
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
-        month_left: Callable[[], float] = lane_left) -> Report:
+        month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None) -> Report:
+    """*holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
+    :class:`pack_preflight.Preflight` on the configured mirrors unless given."""
     out = Path(output_dir)
     rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -1060,6 +1083,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
         rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model)
         misses = 0
         plan_limited = False
+        check = holds if holds is not None else pack_preflight.Preflight(out)
         for pick in ([] if ci_only else rep.picks):
             if len(rep.outcomes) >= limit:
                 rep.stopped = f"limit of {limit} packs"
@@ -1076,6 +1100,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
                 break
             if plan_limited and billing_for(pick.id) == "plan":
                 continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
+            if why := check(pick.id, pick.status):
+                skip_preflight(out, rep, pick, why)
+                continue  # nothing spent: not a session, not a miss
             logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
             o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=per_pack_usd,
                        stale_days=stale_days, model=model)
@@ -1112,6 +1139,8 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
         last = {
             "started_at": rep.get("started_at"), "stopped": rep.get("stopped") or "", "spent": rep.get("spent") or 0,
             "eligible": len(rep.get("picks") or []),
+            "preflight": [{"id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
+                           "why": o.get("preflight") or ""} for o in rep.get("preflight") or []],
             "outcomes": [{
                 "id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
                 "severity": (o.get("pick") or {}).get("severity"), "title": (o.get("pick") or {}).get("title"),
@@ -1131,14 +1160,18 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
             lines = read_text_lenient(d / f"{day}.jsonl").splitlines()
         except OSError:
             continue
-        rows = []
+        rows, preflight = [], 0
         for line in lines:
             try:
-                rows.append(json.loads(line))
+                row = json.loads(line)
             except ValueError:
                 continue
+            if row.get("preflight"):
+                preflight += 1  # skipped before a session: not an attempt, nothing spent
+            else:
+                rows.append(row)
         ran = [r for r in rows if r.get("cost_usd")]
-        per_day.append({**_tally(ran), "date": day,
+        per_day.append({**_tally(ran), "date": day, "preflight_skipped": preflight,
                         "by_model": {m: _tally([r for r in ran if (r.get("model") or MODEL) == m])
                                      for m in sorted({r.get("model") or MODEL for r in ran})},
                         "by_billing": {b: _billing_tally([r for r in rows if (r.get("billing") or "api") == b])
@@ -1165,6 +1198,9 @@ def _tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def render(rep: Report, *, show: int = 15) -> str:
     lines = [f"Pack loop · {len(rep.picks)} packs eligible, {len(rep.skipped)} skipped · stopped: {rep.stopped}"]
+    if rep.preflight:
+        lines.append(f"Pre-flight skipped {len(rep.preflight)} (the finding can't hold on dev, no session):")
+        lines += [f"  {o.pick.severity:8} {o.pick.id}: {o.preflight[:140]}" for o in rep.preflight[:show]]
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")
         for o in rep.outcomes:
