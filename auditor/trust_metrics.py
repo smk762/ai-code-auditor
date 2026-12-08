@@ -37,8 +37,9 @@ Who made a PR (#546). Each merged agent PR is credited, for ``by_scope`` and so 
 own token ran ``validate_patch`` on the PR's exact diff (``reports/validated_changes.jsonl``, ``merge_trust``), the
 record ``/audit/autonomy/decide`` spends trust on. The merged diff comes from the mirror: the merge commit's second
 parent against its merge base with the first (the diff GitHub showed for the PR), or a squash commit against its
-parent. Its ``merge_trust.fingerprint`` must equal a run's that was recorded no later than the merge; the rules are
-``merge_trust.derive``'s (:func:`credited_agent`). Each PR row says which ``attribution`` it got:
+parent. It must match a run recorded no later than the merge by ``merge_trust.run_matches`` (the plain fingerprint;
+for a PR with a binary file, the binary fingerprint and every binary file's blob, read from the mirror), and the
+agent rule is ``merge_trust.derive``'s (:func:`credited_agent`). Each PR row says which ``attribution`` it got:
 
 - ``verified``: one agent's token validated the diff. Only these name an agent in ``by_scope``, and their scopes
   are the packs those runs resolved (``verified_packs``), not the packs the PR's body or ``Pack:`` trailers name.
@@ -1062,8 +1063,8 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
 
 # ── who made a merged PR: the server's record, never a trailer (#546) ────────
 
-# PR row -> its merged diff's fingerprints (one per form, see merged_fingerprints), None: the mirror can't tell yet
-PrFingerprint = Callable[[dict[str, Any]], "list[str] | None"]
+# PR row -> its merged diff's fingerprints (merged_fingerprints), None: the mirror can't tell yet
+PrFingerprint = Callable[[dict[str, Any]], "dict[str, Any] | None"]
 
 
 def _git_out(path: Path, *args: str) -> str | None:
@@ -1101,24 +1102,29 @@ def merged_diff(path: Path, merge_sha: str, *, binary: bool = False) -> str | No
     return None
 
 
-def merged_fingerprints(path: Path, merge_sha: str) -> list[str] | None:
-    """The merged diff's ``merge_trust.fingerprint`` in each form an agent may have validated it in: as GitHub and a
-    plain ``git diff`` write it, and as ``git diff --binary`` does. The two differ only when the PR changes a binary
-    file. [""] for a diff whose files can't be named (it matches no run); None as :func:`merged_diff`."""
-    from auditor.merge_trust import DiffError, fingerprint
+def merged_fingerprints(path: Path, merge_sha: str) -> dict[str, Any] | None:
+    """What ``merge_trust.run_matches`` compares, for the merged diff: ``fingerprint`` (as GitHub and a plain ``git
+    diff`` write it) and, when the PR changes a binary file, ``binary_fingerprint`` and ``binary_blobs`` (each binary
+    file's blob at the PR's head, from the mirror's own ``git diff --binary`` index lines). A diff whose files can't
+    be named gets "" (it matches no run); None as :func:`merged_diff`."""
+    from auditor.merge_trust import DiffError, binary_blobs, binary_fingerprint, fingerprint
 
-    out = []
-    for binary in (False, True):
-        diff = merged_diff(path, merge_sha, binary=binary)
-        if diff is None:
+    diff = merged_diff(path, merge_sha)
+    if diff is None:
+        return None
+    try:
+        out: dict[str, Any] = {"fingerprint": fingerprint(diff)}
+    except DiffError:
+        return {"fingerprint": ""}
+    if "Binary files " in diff:
+        full = merged_diff(path, merge_sha, binary=True)
+        if full is None:
             return None
         try:
-            out.append(fingerprint(diff))
+            out["binary_fingerprint"], out["binary_blobs"] = binary_fingerprint(full), binary_blobs(full)
         except DiffError:
-            out.append("")
-        if "Binary files " not in diff:  # no binary file: the --binary form is the same diff
-            break
-    return list(dict.fromkeys(out))
+            out["binary_fingerprint"] = ""
+    return out
 
 
 def load_attribution(output_dir: str | Path) -> dict[str, dict[str, Any]]:
@@ -1142,12 +1148,12 @@ def mirror_fingerprints(mirrors: dict[str, Path], cache: dict[str, dict[str, Any
     it holds them for the same merge commit: a merge commit's diff never changes, so each is read once."""
     cache = cache or {}
 
-    def fp(pr: dict[str, Any]) -> list[str] | None:
+    def fp(pr: dict[str, Any]) -> dict[str, Any] | None:
         sha = str(pr.get("merge_sha") or "")
         hit = cache.get(str(pr.get("url") or "")) or {}
-        got = hit.get("fingerprints")
-        if sha and hit.get("merge_sha") == sha and isinstance(got, list) and all(isinstance(x, str) for x in got):
-            return list(got)
+        got = hit.get("merged")
+        if sha and hit.get("merge_sha") == sha and isinstance(got, dict) and isinstance(got.get("fingerprint"), str):
+            return dict(got)
         path = mirrors.get(str(pr.get("repo") or ""))
         if not sha or path is None or not (path / ".git").exists():
             return None
@@ -1156,8 +1162,9 @@ def mirror_fingerprints(mirrors: dict[str, Path], cache: dict[str, dict[str, Any
 
 
 def load_validated(output_dir: str | Path) -> tuple[dict[tuple[str, str], list[dict[str, Any]]], datetime | None]:
-    """validate_patch's record (``merge_trust.RECORD_NAME``) by ``(repo, fingerprint)``, and when it began. Read
-    once, not once per PR: each key holds exactly the runs ``merge_trust.matching`` returns for it."""
+    """validate_patch's record (``merge_trust.RECORD_NAME``) by ``(repo, fingerprint)`` and, for a run with a binary
+    file, by ``(repo, binary_fingerprint)`` too, and when it began. Read once, not once per PR; which runs match is
+    still ``merge_trust.run_matches``'s call."""
     from auditor.merge_trust import RECORD_NAME
 
     out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -1174,9 +1181,18 @@ def load_validated(output_dir: str | Path) -> tuple[dict[tuple[str, str], list[d
         if not isinstance(rec, dict) or not rec.get("repo") or not rec.get("fingerprint"):
             continue
         out[(str(rec["repo"]), str(rec["fingerprint"]))].append(rec)
+        if rec.get("binary_fingerprint"):
+            out[(str(rec["repo"]), str(rec["binary_fingerprint"]))].append(rec)
         if (at := _parse_ts(rec.get("at"))) and (began is None or at < began):
             began = at
     return dict(out), began
+
+
+def run_matches(rec: dict[str, Any], fp: str, bfp: str = "", blobs: dict[str, str] | None = None) -> bool:
+    """``merge_trust.run_matches``: one matching rule for decide and the scope metrics."""
+    from auditor.merge_trust import run_matches as rule
+
+    return rule(rec, fp, bfp, blobs)
 
 
 def credited_agent(runs: list[dict[str, Any]]) -> tuple[str, str]:
@@ -1189,7 +1205,7 @@ def credited_agent(runs: list[dict[str, Any]]) -> tuple[str, str]:
 
 def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dict[str, Any]]],
               began: datetime | None, fingerprint_of: PrFingerprint) -> dict[str, dict[str, Any]]:
-    """``{url: {agent, attribution, problem, claimed_agents, merge_sha, fingerprints}}`` for each merged PR (see
+    """``{url: {agent, attribution, problem, claimed_agents, merge_sha, merged}}`` for each merged PR (see
     the module docstring). Only runs recorded no later than the merge count: a run on a merged diff can't have
     made it. ``agent`` is "unknown" unless ``attribution`` is ``verified``."""
     out: dict[str, dict[str, Any]] = {}
@@ -1208,10 +1224,17 @@ def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dic
         if fps is None:
             got["attribution"], got["problem"] = PENDING, "the mirror doesn't have the merge commit yet"
             continue
-        got["fingerprints"] = fps
+        got["merged"] = fps
         repo = str(pr.get("repo") or "")
-        runs = [r for fp in fps if fp for r in records.get((repo, fp), [])
-                if (at := _parse_ts(r.get("at"))) is not None and at <= merged]
+        fp, bfp = str(fps.get("fingerprint") or ""), str(fps.get("binary_fingerprint") or "")
+        blobs = fps.get("binary_blobs")
+        if "binary_fingerprint" in fps and not (bfp and blobs):  # a binary file nothing can show the bytes of
+            got["attribution"] = UNVERIFIED
+            got["problem"] = "the PR changes a binary file whose content the mirror's diff can't pin to a blob"
+            continue
+        runs = [r for r in records.get((repo, bfp or fp), []) if (bfp or fp)
+                and run_matches(r, fp, bfp, blobs if isinstance(blobs, dict) else None)
+                and (at := _parse_ts(r.get("at"))) is not None and at <= merged]
         if not runs:
             got["attribution"] = UNVERIFIED
             got["problem"] = "no validate_patch run that resolved a pack matches the merged diff's fingerprint"
