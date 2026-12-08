@@ -564,6 +564,12 @@ def _build_parser() -> argparse.ArgumentParser:
     acts.add_argument("--offset", type=int, default=0)
     acts.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    costeff = sub.add_parser("cost-efficiency", help="Cost per successful outcome by action type, model and tier, "
+                             "waste by cause, cheaper-model cells (#546); cost never moves a rank")
+    costeff.add_argument("--since", default=None, help="ISO date or time (default: 30 days before --until)")
+    costeff.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
+    costeff.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -2802,6 +2808,16 @@ def main() -> None:
 
         report = agent_usage.usage(load_ecosystem_config().output_dir)
         print(json.dumps(report, indent=2) if args.json else agent_usage.render(report))
+    elif args.command == "cost-efficiency":
+        from auditor import cost_efficiency
+
+        try:
+            rep = cost_efficiency.report(load_ecosystem_config().output_dir,
+                                         since=cost_efficiency.parse_when(args.since),
+                                         until=cost_efficiency.parse_when(args.until, end=True))
+        except ValueError as exc:
+            sys.exit(f"ai-audit cost-efficiency: {exc}")
+        print(json.dumps(rep, indent=2) if args.json else cost_efficiency.render(rep))
     elif args.command == "actions":
         from auditor import action_record
 

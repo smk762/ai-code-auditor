@@ -233,6 +233,10 @@ def run() -> None:
 
     logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir))
     logger.info("trust metrics: %s", refresh_trust(cfg.output_dir))
+    # Cost efficiency (#546): read by nothing that ranks or gates (cost never moves a rank). The API serves this file.
+    from auditor.cost_efficiency import refresh_quietly as refresh_cost
+
+    logger.info("cost efficiency: %s", refresh_cost(cfg.output_dir))
     # Trust-gated autonomy (#61): each (repo, class) moves at most one level on the fresh metrics.
     from auditor.autonomy import refresh_quietly as refresh_autonomy
 
