@@ -66,7 +66,8 @@ validate:
 nightly:
   # Packs the nightly revalidation re-sends to validate_patch at most.
   revalidate_packs: 20
-  # Evidence-drafted PRs the nightly awaiting-evidence pass re-checks at most (one slow suite run is ~15 min).
+  # Evidence-drafted PRs the nightly awaiting-evidence pass re-checks at most (one validation can take three test runs
+  # of validate.test_timeout_s; ai-code-auditor's suite runs about 5 min).
   awaiting_evidence_prs: 5
   # Refresh attempts per unaudited merge, the first included (so this minus 1 retries, an hour apart).
   merge_retry_max: 3
