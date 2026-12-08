@@ -305,41 +305,82 @@ def test_two_agents_on_one_diff_still_credit_neither(client, tmp_path: Path, mer
 
 # ── a binary file, written two ways (#546) ───────────────────────────────────
 
-def _bin_diff(text_line: str, *, binary_patch: bool) -> str:
-    """A PR changing app/x.py and a binary file: as GitHub's PR diff writes it, or as ``git diff --binary`` does."""
-    body = ("GIT binary patch\nliteral 12\nTcmZ?wbGOx$zm@Aaj~mN<\n\nliteral 9\nQcmZ?wbG-0D00RS+0RR91\n\n"
-            if binary_patch else "Binary files a/img/logo.png and b/img/logo.png differ\n")
-    return (_diff("app/x.py", line=text_line)
-            + f"diff --git a/img/logo.png b/img/logo.png\nindex 3333333..4444444 100644\n{body}")
+BLOB, OTHER_BLOB = "4" * 40, "5" * 40
 
 
-def test_a_run_validated_with_binary_matches_githubs_diff_of_the_same_change(tmp_path: Path) -> None:
-    """The PR-254 shape: the agent validated a --binary patch, GitHub serves "Binary files ... differ"."""
+def _bin_diff(text_line: str, *, binary_patch: bool, blob: str = BLOB) -> str:
+    """A PR changing app/x.py and a binary file: as ``git diff --binary`` writes it (full index line, the data), or
+    as GitHub's PR diff does (abbreviated index, "Binary files ... differ")."""
+    if binary_patch:
+        section = (f"index {'3' * 40}..{blob} 100644\nGIT binary patch\nliteral 12\nTcmZ?wbGOx$zm@Aaj~mN<\n\n"
+                   "literal 9\nQcmZ?wbG-0D00RS+0RR91\n\n")
+    else:
+        section = f"index 3333333..{blob[:7]} 100644\nBinary files a/img/logo.png and b/img/logo.png differ\n"
+    return _diff("app/x.py", line=text_line) + f"diff --git a/img/logo.png b/img/logo.png\n{section}"
+
+
+def _github(diff: str, files: list[dict] | None) -> object:
+    return lambda repo, n: {"diff": diff, "messages": [], "files": files}
+
+
+FILES = [{"filename": "app/x.py", "status": "modified", "sha": "1" * 40},
+         {"filename": "img/logo.png", "status": "modified", "sha": BLOB}]
+
+
+def test_a_binary_run_matches_githubs_diff_only_with_the_same_blob(tmp_path: Path) -> None:
+    """The PR-254 shape: the agent validated a --binary patch, GitHub serves "Binary files ... differ". It matches
+    when GitHub's file list gives the binary file the blob the run made, and not when the bytes differ."""
     patch, github = _bin_diff("b", binary_patch=True), _bin_diff("b", binary_patch=False)
     assert merge_trust.fingerprint(patch) != merge_trust.fingerprint(github)  # why it never matched before
     _validated(tmp_path, patch)
-    d = merge_trust.derive("demo", 7, tmp_path, fetch=lambda repo, n: {"diff": github, "messages": []})
+    assert json.loads((tmp_path / merge_trust.RECORD_NAME).read_text())["binary_blobs"] == {"img/logo.png": BLOB}
+    d = merge_trust.derive("demo", 7, tmp_path, fetch=_github(github, FILES))
     assert (d.agent, d.problem, d.packs) == (CC, "", ["pack-demo-1"])
+    # same text, other bytes in the binary file: GitHub's diff reads the same, the blob doesn't
+    other = [FILES[0], {**FILES[1], "sha": OTHER_BLOB}]
+    other_diff = _bin_diff("b", binary_patch=False, blob=OTHER_BLOB)
+    d = merge_trust.derive("demo", 7, tmp_path, fetch=_github(other_diff, other))
+    assert d.agent == "" and d.packs == []
 
 
 def test_a_changed_binary_with_a_different_text_change_does_not_match(tmp_path: Path) -> None:
     _validated(tmp_path, _bin_diff("b", binary_patch=True))
     for other in (_bin_diff("c", binary_patch=False), _bin_diff("c", binary_patch=True)):
-        d = merge_trust.derive("demo", 7, tmp_path, fetch=lambda repo, n, o=other: {"diff": o, "messages": []})
+        d = merge_trust.derive("demo", 7, tmp_path, fetch=_github(other, FILES))
         assert d.agent == "" and d.packs == [] and "fingerprint matches none" in d.problem
 
 
+@pytest.mark.parametrize("files", [None, [FILES[0]], [FILES[0], {**FILES[1], "sha": ""}],
+                                   [FILES[0], {**FILES[1], "status": "removed"}]],
+                         ids=["no-file-list", "path-missing", "no-sha", "removed-on-one-side"])
+def test_a_binary_blob_that_cant_be_established_fails_closed(tmp_path: Path, files: list[dict] | None) -> None:
+    _validated(tmp_path, _bin_diff("b", binary_patch=True))
+    d = merge_trust.derive("demo", 7, tmp_path, fetch=_github(_bin_diff("b", binary_patch=False), files))
+    assert d.agent == "" and d.packs == [] and "binary file" in d.problem
+
+
+def test_a_binary_run_recorded_without_shas_matches_nothing(tmp_path: Path) -> None:
+    """A patch whose binary file has no full index line, or a record from before blob shas, can't show the bytes."""
+    abbreviated = _bin_diff("b", binary_patch=True).replace(f"{'3' * 40}..{BLOB}", "3333333..4444444")
+    assert merge_trust.binary_blobs(abbreviated) is None
+    _validated(tmp_path, abbreviated)
+    rec = json.loads((tmp_path / merge_trust.RECORD_NAME).read_text())
+    assert "binary_blobs" not in rec and rec["binary_fingerprint"]
+    d = merge_trust.derive("demo", 7, tmp_path, fetch=_github(_bin_diff("b", binary_patch=False), FILES))
+    assert d.agent == "" and d.packs == []
+
+
 def test_a_text_only_diff_has_no_binary_fingerprint_and_old_records_still_match(tmp_path: Path) -> None:
-    assert merge_trust.binary_fingerprint(FIX) == ""
+    assert merge_trust.binary_fingerprint(FIX) == "" and merge_trust.binary_blobs(FIX) == {}
     _validated(tmp_path, FIX)
-    assert "binary_fingerprint" not in json.loads((tmp_path / merge_trust.RECORD_NAME).read_text())
-    # a record written before binary_fingerprint existed: its plain fingerprint, nothing else
-    github = _bin_diff("b", binary_patch=False)
-    old = {"at": "2026-12-07T06:00:00+00:00", "repo": "demo", "fingerprint": merge_trust.fingerprint(github),
+    rec = json.loads((tmp_path / merge_trust.RECORD_NAME).read_text())
+    assert "binary_fingerprint" not in rec and "binary_blobs" not in rec
+    # a record written before any of this: its plain fingerprint, nothing else
+    old = {"at": "2026-12-07T06:00:00+00:00", "repo": "demo", "fingerprint": merge_trust.fingerprint(_diff("app/y.py")),
            "agent": CC, "base_sha": "0" * 12, "packs": [{"id": "pack-demo-2", "class": ""}]}
     with (tmp_path / merge_trust.RECORD_NAME).open("a") as fh:
         fh.write(json.dumps(old) + "\n")
-    d = merge_trust.derive("demo", 8, tmp_path, fetch=lambda repo, n: {"diff": github, "messages": []})
-    assert (d.agent, d.packs) == (CC, ["pack-demo-2"])
-    d = merge_trust.derive("demo", 9, tmp_path, fetch=lambda repo, n: {"diff": FIX, "messages": []})
-    assert (d.agent, d.packs) == (CC, ["pack-demo-1"])
+    for diff, pack in ((FIX, "pack-demo-1"), (_diff("app/y.py"), "pack-demo-2")):
+        for files in (None, FILES):  # a text-only PR never needs GitHub's file list
+            d = merge_trust.derive("demo", 9, tmp_path, fetch=_github(diff, files))
+            assert (d.agent, d.packs) == (CC, [pack])
