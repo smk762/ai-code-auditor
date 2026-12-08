@@ -64,3 +64,48 @@ def test_without_cancel_every_result_is_returned(monkeypatch: Any) -> None:
     monkeypatch.setattr(w, "run_worker", lambda t, dry_run=False: WorkerResult(t.id, "COMPLETED", "ok"))
     results = w.run_workers_parallel([_task("a"), _task("b")], should_cancel=lambda: False)
     assert sorted(r.task_id for r in results) == ["a", "b"]
+
+
+def test_a_worker_still_running_after_the_grace_is_cancelled_not_waited_for(monkeypatch: Any) -> None:
+    """#529: the freeze gives running workers ``inflight_grace_s``, then the session wraps up without them."""
+    import time
+
+    release = threading.Event()
+
+    def worker(task: WorkerTask, *, dry_run: bool = False) -> WorkerResult:
+        if task.id == "stuck":
+            release.wait(30)  # a model call that won't answer before the deadline
+        return WorkerResult(task_id=task.id, status="COMPLETED", summary="ok")
+
+    monkeypatch.setattr(w, "run_worker", worker)
+    t0 = time.monotonic()
+    try:
+        results = w.run_workers_parallel([_task("stuck"), _task("fast")], max_workers=2,
+                                         should_cancel=lambda: True, grace_s=0.3)
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+    by_id = {r.task_id: r for r in results}
+    assert elapsed < 5, elapsed
+    assert by_id["fast"].status == "COMPLETED"
+    assert by_id["stuck"].status == "FAILED" and by_id["stuck"].summary.startswith("cancelled")
+
+
+def test_a_worker_finishing_inside_the_grace_is_kept(monkeypatch: Any) -> None:
+    started, go = threading.Event(), threading.Event()
+
+    def worker(task: WorkerTask, *, dry_run: bool = False) -> WorkerResult:
+        if task.id == "slow":
+            started.set()
+            go.wait(5)
+        else:
+            started.wait(5)
+        return WorkerResult(task_id=task.id, status="COMPLETED", summary="ok")
+
+    def cancel() -> bool:
+        threading.Timer(0.1, go.set).start()  # finishes well inside the grace
+        return True
+
+    monkeypatch.setattr(w, "run_worker", worker)
+    results = w.run_workers_parallel([_task("slow"), _task("fast")], max_workers=2, should_cancel=cancel, grace_s=10)
+    assert {r.task_id: r.status for r in results} == {"slow": "COMPLETED", "fast": "COMPLETED"}

@@ -83,37 +83,53 @@ def run_workers_parallel(
     max_workers: int = 4,
     dry_run: bool = False,
     should_cancel: Callable[[], bool] | None = None,
+    grace_s: float | None = None,
 ) -> list[WorkerResult]:
     """Dispatch workers; returns as they complete. Cancel check between completions.
 
     Every task gets exactly one result. On cancellation, tasks that hadn't started are
-    recorded as FAILED with a "cancelled" summary, and workers already running are waited
-    for and their results kept (their work is done and paid for)."""
+    recorded as FAILED with a "cancelled" summary, and workers already running get *grace_s*
+    seconds (``inflight_grace_s`` in ``config/rest_windows.yaml``; None waits for them all) to
+    finish: their results are kept (the work is paid for). One still running after that is
+    recorded as cancelled and the session goes on to wrap up. A model call can't be
+    interrupted, so its thread runs to the end in the background: its spend still reaches the
+    ledger, its result misses this session, and the repo keeps its place in the rotation."""
     if not tasks:
         return []
     results: list[WorkerResult] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
         futures: dict[Future[WorkerResult], WorkerTask] = {
             pool.submit(run_worker, t, dry_run=dry_run): t for t in tasks
         }
         recorded: set[Future[WorkerResult]] = set()
+        cancelled = False
         for fut in as_completed(futures):
             results.append(_result_of(fut, futures[fut]))
             recorded.add(fut)
             if should_cancel and should_cancel():
                 for pending in futures:
                     pending.cancel()
+                cancelled = True
                 break
         rest = [f for f in futures if f not in recorded]
-        wait([f for f in rest if not f.cancelled()])
+        wait([f for f in rest if not f.cancelled()], timeout=grace_s if cancelled else None)
         for fut in rest:
             t = futures[fut]
             if fut.cancelled():
                 results.append(WorkerResult(
                     task_id=t.id, status="FAILED", summary="cancelled before it started (time budget)",
                 ))
+            elif not fut.done():
+                results.append(WorkerResult(
+                    task_id=t.id, status="FAILED",
+                    summary=f"cancelled: still running {grace_s:g}s after the freeze (time budget)",
+                ))
             else:
                 results.append(_result_of(fut, t))
+    finally:
+        # Never block on a worker past its grace: the wrap-up has a deadline.
+        pool.shutdown(wait=False, cancel_futures=True)
     return results
 
 

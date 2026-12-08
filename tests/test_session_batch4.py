@@ -47,3 +47,18 @@ def test_overlap_skip_is_not_also_a_dismissal(monkeypatch: pytest.MonkeyPatch, t
     assert created == []
     assert findings["confirmed"] == 1
     assert findings["dismissed"] == 0
+
+
+def test_the_session_gives_running_workers_the_configured_grace(monkeypatch: pytest.MonkeyPatch,
+                                                                 tmp_path: Path) -> None:
+    """#529: ``inflight_grace_s`` reaches the worker pool; it was loaded and never read."""
+    _setup(monkeypatch, tmp_path, [_task("t1", "a", tmp_path)], [], freeze_after_first=False, pr_repos=set())
+    seen: list[Any] = []
+
+    def _workers(pending: list[Any], **k: Any) -> list[WorkerResult]:
+        seen.append(k.get("grace_s"))
+        return [_found("t1", "bug in a")]
+
+    monkeypatch.setattr(cs, "run_workers_parallel", _workers)
+    cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=False, send_webhook=False, ingest_rag=False)
+    assert seen == [cs.load_rest_windows().inflight_grace_s]
