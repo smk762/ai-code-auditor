@@ -63,6 +63,13 @@ import yaml
 from auditor.fsutil import atomic_write_text, host_path
 
 SCOPES = ("read", "work", "admin")  # in rising order
+# What each scope may do, in a line; shown on the trust policy page (test_trust_policy checks every scope has one).
+SCOPE_PERMITS = {
+    "read": "Reads only: no write route.",
+    "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal. "
+            "Never force, an override reason or a reland review.",
+    "admin": "Every route: decisions, overrides and token management included.",
+}
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _LEGACY_HOST_RE = re.compile(r"(?:^|[\s,;(])host=([A-Za-z0-9][A-Za-z0-9._-]{0,63})")
@@ -423,12 +430,10 @@ def model_choices() -> list[str]:
     """Models to offer when issuing: the priced models (the pack-loop tiers among them), as agent ids name them
     (``claude-opus-5-5`` → ``claude-opus-5.5``), and every model the store already holds."""
     from auditor.spend_ledger import PRICES
+    from auditor.trailers import canonical_model
 
-    def as_id(m: str) -> str:
-        return re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", m)
-
-    held = {model_of(str(r.get("agent") or "")) for r in _rows_for_edit()}
-    return sorted({as_id(m) for m in PRICES} | {m for m in held if m})
+    held = {canonical_model(model_of(str(r.get("agent") or ""))) for r in _rows_for_edit()}
+    return sorted({canonical_model(m) for m in PRICES} | {m for m in held if m})
 
 
 # ── tokens for the agent sessions this host launches (the pack loop) ────────

@@ -145,6 +145,7 @@ def test_usd_is_null_unless_a_record_backs_it() -> None:
     fx = _fixture()
     base = fx["loop_runs"][0]
     fx["loop_runs"] += [
+        {**base, "session_id": "", "preflight": "the cited line is gone on dev", "cost_usd": 0, "tokens": {}},
         {**base, "session_id": "plan-1", "billing": "plan", "cost_usd": 2.5, "token_sha": "", "tokens": {}},
         {**base, "session_id": "api-old", "cost_usd": 0.4, "token_sha": "", "tokens": {}},
         {**base, "session_id": "api-none", "cost_usd": 0, "token_sha": "", "tokens": {}},
@@ -160,6 +161,7 @@ def test_usd_is_null_unless_a_record_backs_it() -> None:
     assert all(r.usd is None for r in recs if r.source == "action_log")  # a request makes no model call
     assert by_id["ledger:8"].usd == 0.0002 and by_id["ledger:8"].agent == action_record.SYSTEM
     assert not any(r.id == "ledger:7" for r in recs), "a session's ledger row is on the session, not counted twice"
+    assert sum(r.action_type == "session" for r in recs) == 4, "a pre-flight skip ran no session"
 
 
 def test_a_session_charged_at_its_cap_says_so() -> None:

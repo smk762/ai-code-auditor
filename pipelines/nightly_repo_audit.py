@@ -200,10 +200,16 @@ def run() -> None:
     from auditor.test_env_readiness import run_quietly as test_env
 
     logger.info("test env: %s", test_env(cfg.output_dir))
-    # Agent readiness per repo (#164), on that test-env report: report-only, read by no gate or autonomy.
+    # Agent readiness per repo (#164), on that test-env report: read by no gate or autonomy. Its failed checks
+    # open readiness packs, capped, and a check that passes resolves its own (#545).
     from auditor.repo_readiness import run_quietly as readiness
 
-    logger.info("readiness: %s", readiness(cfg.output_dir))
+    readied = readiness(cfg.output_dir)
+    logger.info("readiness: %s", readied)
+    if not readied.get("error"):
+        from auditor.readiness_packs import sync_quietly as readiness_packs
+
+        logger.info("readiness packs: %s", readiness_packs(cfg.output_dir))
     # Module cycles and private imports inside each repo (#154). A cycle has a pack only once a person
     # approved it; the packs follow a scan that finished, never an older report.
     from auditor.structure import run_quietly as structure

@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 CACHE = "pack_classes.json"
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import"})
+    "module_cycle", "private_import", "readiness"})
 BY = f"consensus:cls-{llm.PROMPT_VERSION}"
 
 

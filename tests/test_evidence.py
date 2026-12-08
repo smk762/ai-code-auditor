@@ -563,6 +563,20 @@ def test_a_passing_patch_leaves_an_extraction_pack_in_progress(mono) -> None:
     assert data["status"] == "in_progress" and "until no copy is left" in data["status_note"]
 
 
+def test_a_passing_patch_leaves_a_readiness_pack_in_progress(mono) -> None:
+    """A readiness pack (#545) is done when its check passes on dev, which only the nightly run sees."""
+    from auditor.agent_pack import load_pack, write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+
+    check = {"id": "ci_type_check", "label": "CI runs a type checker", "status": "fail", "detail": "no CI step"}
+    write_pack(build_pack("mono", check, "d" * 40), mono["out"])
+    pid = pack_id("mono", "ci_type_check")
+    body = _post(patch=FIX + NEW_TEST, pack_id=pid)
+    assert body["passed"] and body["pack"]["status"] == "in_progress", body["pack"]
+    data = load_pack(mono["out"], pid)
+    assert data["status"] == "in_progress" and "until its check passes on dev" in data["status_note"]
+
+
 def test_endpoint_test_that_passes_on_dev_is_not_proof(mono) -> None:
     passes_anyway = ("--- /dev/null\n+++ b/svc/tests/test_calc.py\n@@ -0,0 +1,5 @@\n+from app.calc import add\n+\n+\n"
                      "+def test_add_zero():\n+    assert add(0, 0) == 0\n")

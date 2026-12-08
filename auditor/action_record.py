@@ -445,7 +445,9 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
 
     # sessions: the pack loop's run log and the CI log
     sessions: list[_Session] = []
-    for row, kind in [*((r, "session") for r in loop_runs), *((r, "ci_fix") for r in ci_runs)]:
+    for row, kind in [*((r, "session") for r in loop_runs if not r.get("preflight")),
+                      *((r, "ci_fix") for r in ci_runs)]:
+        # a pick the pre-flight skipped ran no session and spent nothing (pack_preflight): not an action
         pick: dict[str, Any] = row["pick"] if isinstance(row.get("pick"), dict) else {}
         model = str(row.get("model") or "") or (MODEL if kind == "session" else "")
         start = _ts(row.get("started_at"))

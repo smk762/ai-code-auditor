@@ -392,7 +392,8 @@ def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
                                       "result": "RESULT: resolved https://...", "breaches": ["x"]}]
     assert s["last"]["ci"] == [{"url": "u2", "state": "red", "action": "fix", "cost_usd": 0.5}]  # only sessions that ran
     opus = {"sessions": 2, "spent": 1.25, "resolved": 1, "prs": 1}  # lines from before tiers ran on Opus
-    assert s["days"] == [{"date": "2026-12-05", **opus, "by_model": {pack_loop.MODEL: opus},
+    assert s["last"]["preflight"] == []
+    assert s["days"] == [{"date": "2026-12-05", **opus, "preflight_skipped": 0, "by_model": {pack_loop.MODEL: opus},
                           "by_billing": {"api": {**opus, "attempts": 3, "limited": 0, "errors": 0, "mean_min": 0.0}}}]
     monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
     assert TestClient(audit_api.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"

@@ -26,25 +26,25 @@ import json
 import logging
 import os
 import subprocess
-import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import yaml
 
-from auditor import http_open, limits
+from auditor import limits
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths, rel_path
+from auditor.validate_client import Poster, api_poster  # moved out to break an import cycle (#546)
 
 logger = logging.getLogger(__name__)
 
 REPORT_NAME = "revalidate.json"
 FINDING_KINDS_EXCLUDED = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import"})
+    "module_cycle", "private_import", "readiness"})
 _TEST_HINTS = ("test", "tests/", "__tests__", ".spec.", ".test.")
 
 
@@ -230,51 +230,6 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
     patch = _git(git_dir, "diff", "--no-renames", "--binary", "--full-index", base, merge, "--",
                  *(f":(literal){f}" for f in sorted(files))).stdout
     return base, patch, sorted(files)
-
-
-Poster = Callable[[dict[str, Any]], dict[str, Any]]
-
-
-def api_poster(api_base: str = "", timeout_s: int = 900, busy_wait_s: float | None = None,
-               sleep: Callable[[float], None] = time.sleep, origin: str = "revalidate") -> Poster:
-    """POST to validate_patch. When every validation slot is taken (429), wait as long as the API's
-    ``Retry-After`` says and try again, for up to *busy_wait_s* in all (``AI_AUDIT_REVALIDATE_BUSY_WAIT_S``,
-    default 1800): agents' own validations come first, and a refusal says nothing about the fix."""
-    from conductor.publish import public_base_url
-
-    budget = busy_wait_s if busy_wait_s is not None else float(os.getenv("AI_AUDIT_REVALIDATE_BUSY_WAIT_S", "1800"))
-
-    base = (api_base or public_base_url()).rstrip("/")
-    from auditor import action_log
-
-    # *origin* and one session id per run, so the action log tells this job's validations from agents'
-    run = f"{origin}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
-    headers = {"Content-Type": "application/json", **action_log.origin_headers(origin, run)}
-    if tok := os.getenv("AI_AUDIT_API_TOKEN", "").strip():
-        headers["X-API-Token"] = tok
-
-    def post(body: dict[str, Any]) -> dict[str, Any]:
-        if not base:  # no built-in host: refuse rather than guess where the API is
-            raise ValueError("revalidate needs the audit API: set AI_AUDIT_PUBLIC_BASE_URL or pass api_base")
-        waited = 0.0
-        while True:
-            req = urllib.request.Request(f"{base}/audit/validate_patch", data=json.dumps(body).encode(),
-                                         headers=headers, method="POST")
-            try:
-                with http_open.urlopen(req, timeout=timeout_s) as resp:  # http(s) only: the base comes from env
-                    return json.loads(resp.read().decode())
-            except urllib.error.HTTPError as exc:
-                if exc.code != 429 or waited >= budget:
-                    raise
-                try:
-                    pause = float(exc.headers.get("Retry-After") or 30)
-                except ValueError:
-                    pause = 30.0
-                pause = max(1.0, min(pause, budget - waited))
-                sleep(pause)
-                waited += pause
-
-    return post
 
 
 def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir: Path | None, post: Poster, *,

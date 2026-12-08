@@ -51,8 +51,8 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - dragonhound-site (another repo): no deploy hooks and no docs committed there. Docs go live only by a
   `docs.lock.json` pin bump on its `dev`.
 - A direct push to `main` is caught after the fact (`scripts/check_branch_rules.py`), not refused.
-- Merge trust: `/audit/autonomy/decide` is derived on the server (`auditor/merge_trust.py`), but the nightly
-  trust metrics still attribute merged PRs by their `Agent:`/`Pack:` trailers, and the merge is the agent's own
+- Merge trust: `/audit/autonomy/decide` and the nightly scope metrics both credit the agent whose token validated
+  the PR's exact diff (`auditor/merge_trust.py`, `trust_metrics.attribute`), but the merge is the agent's own
   `gh pr merge`: nothing on the forge refuses one `decide` didn't allow.
 - Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
   and the CLI. The pack loop is checked, but an interactive agent's env and MCP header come from the user's own

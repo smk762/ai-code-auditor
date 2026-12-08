@@ -97,6 +97,14 @@ class_packs:
   # Repos those findings must span.
   min_repos: 2
 
+readiness:
+  # Readiness packs (#545) open or in work at once, all repos together; the rest wait for a later night.
+  packs_max_active: 30
+  # Readiness packs one repo has open or in work at once.
+  packs_max_per_repo: 1
+  # Hours the readiness report stays fresh enough for "CI counts as a merge signal" to say yes.
+  merge_signal_max_age_hours: 36
+
 dedupe:
   # Cross-repo duplicate detection (patterns/): similarity a pair needs, 0-1.
   ast_min: 0.72     # AST shape similarity

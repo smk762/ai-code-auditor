@@ -78,7 +78,7 @@ def test_agents_from_the_agent_trailer_else_a_known_co_author() -> None:
 
 
 def test_agent_ids_are_scope_segments() -> None:
-    assert tr.agent_id("conductor", "anthropic/claude-opus-4-5") == "conductor:claude-opus-4-5"
+    assert tr.agent_id("conductor", "anthropic/claude-opus-4-5") == "conductor:claude-opus-4.5"
     assert tr.agent_id("Cursor") == "cursor"
     for bad in [("a/b", ""), ("", "x"), ("tool", "m" * 60)]:
         with pytest.raises(ValueError):

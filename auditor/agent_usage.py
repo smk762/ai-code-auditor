@@ -29,6 +29,10 @@ prs_opened         The pack loop's run logs (``reports/pack_loop/<date>.jsonl``)
 prs_merged         The trust metrics' PR cache (``reports/trust_prs.json``), by merge date. **Attributed by the
                    PRs' own ``Agent:`` trailers (or known Co-Authored-By lines)**, which the agent writes: display
                    only, never a basis for trust or spend. A PR no trailer names counts under ``unattributed``.
+prs_merged_        The same PRs credited the way the trust metrics' scopes credit them (#546): to the agent whose
+verified           own token ran validate_patch on the PR's exact diff (``trust_metrics.attribute``, as of the last
+                   trust refresh, ``reports/trust_pr_attribution.json``). A PR the server can't tie to one agent
+                   counts under no one.
 spend_usd          The spend ledger's ``agent`` column (``auditor/spend_ledger.py``), which only the pack loop
                    sets, from the session it ran (``pack_loop.record_spend``). ``None`` ("not recorded") for an
                    agent the ledger has never charged: an interactive session's spend is billed to its own
@@ -76,7 +80,7 @@ NOT_RECORDED = "not recorded"  # a request logged before the action log recorded
 LABEL_COLUMNS = ("api_calls", "api_refused", "claims", "validate_runs", "validate_passed", "validate_failed",
                  "resolved", "unverified", "wontfix")  # what a request ties to a machine; PRs and spend aren't
 COLUMNS = ("api_calls", "api_refused", "claims", "validate_runs", "validate_passed", "validate_failed",
-           "resolved", "unverified", "wontfix", "prs_opened", "prs_merged", "spend_usd")
+           "resolved", "unverified", "wontfix", "prs_opened", "prs_merged", "prs_merged_verified", "spend_usd")
 SOURCES = {
     "api_calls": "API action log (write requests, by the caller the server resolved from the token; /mcp left out)",
     "claims": "pack status_history, by the token's agent stamped on each entry, else its request in the action log",
@@ -86,6 +90,8 @@ SOURCES = {
                                          "through the action log (never the attempt's own agent field)",
     "prs_opened": "pack-loop run logs: the PR each session opened, under the agent it ran as (pack-loop only)",
     "prs_merged": "trust_prs.json by merge date, attributed by the PRs' own Agent: trailers: display only",
+    "prs_merged_verified": "the same PRs, credited to the agent whose token validated the merged diff (the trust "
+                           "metrics' attribution, as of the last trust refresh)",
     "spend_usd": "spend ledger rows naming an agent: set only by the pack loop, from the session it ran",
 }
 CAVEATS = (
@@ -210,13 +216,15 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
             merged_prs: Iterable[dict[str, Any]] | None, spend: dict[str, dict[str, dict[str, Any]]] | None,
             spend_ever: set[str] | None, unattributed_spend: dict[str, float] | None,
             wins: dict[str, tuple[datetime, datetime]], agents: Iterable[str] = (),
-            labels: dict[str, str] | None = None) -> dict[str, Any]:
+            labels: dict[str, str] | None = None,
+            attribution: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The per-caller table from already-loaded records (see the module docstring for each column).
 
     *spend* is ``{window: ledger.spent_by_agent(...)}`` and *spend_ever* the agents the ledger has ever charged;
     None for either means the ledger couldn't be read, and every spend cell stays None. *labels* is
-    :func:`token_labels`, for each agent's split by machine."""
+    :func:`token_labels`, for each agent's split by machine. *attribution* is ``trust_metrics.load_attribution``."""
     from auditor.pack_loop import agent_for
+    from auditor.trust_metrics import UNKNOWN_AGENT, claimed_agents, credited
 
     rows: dict[str, dict[str, dict[str, Any]]] = defaultdict(lambda: {w: _empty() for w in wins})
     for a in [*agents, *(spend_ever or ())]:  # the token store's agents, and any the ledger has charged
@@ -304,9 +312,14 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
             rows[key][w]["prs_opened"] += _in(at, win)
     for pr in merged_prs or []:
         at = _ts(pr.get("merged_at"))
-        for key in [f"agent:{a}" for a in pr.get("agents") or []] or [UNATTRIBUTED]:
+        for key in [f"agent:{a}" for a in claimed_agents(pr)] or [UNATTRIBUTED]:
             for w, win in wins.items():
                 rows[key][w]["prs_merged"] += _in(at, win)
+        # the server's record: the agent the trust metrics' scopes credit, never a trailer
+        verified = credited((attribution or {}).get(str(pr.get("url") or "")) or {})
+        if verified != UNKNOWN_AGENT:
+            for w, win in wins.items():
+                rows[f"agent:{verified}"][w]["prs_merged_verified"] += _in(at, win)
 
     # spend: the ledger's agent column, agents only
     for key, cells in rows.items():
@@ -384,7 +397,7 @@ def usage(output_dir: str | Path | None = None, *, now: datetime | None = None, 
         loop_runs=load_loop_runs(out),
         merged_prs=trust_metrics.load_prs_cache(out),
         spend=spend, spend_ever=ever, unattributed_spend=unattributed, wins=wins, agents=known_agents(),
-        labels=token_labels())
+        labels=token_labels(), attribution=trust_metrics.load_attribution(out))
     return {"generated_at": (now or datetime.now(UTC)).isoformat(timespec="seconds"), **report}
 
 
@@ -393,6 +406,7 @@ def usage(output_dir: str | Path | None = None, *, now: datetime | None = None, 
 _SHORT = {"api_calls": "calls", "api_refused": "refused", "claims": "claims", "validate_runs": "validates",
           "validate_passed": "passed", "validate_failed": "failed", "resolved": "resolved",
           "unverified": "unverif.", "wontfix": "wontfix", "prs_opened": "PRs open", "prs_merged": "PRs merged*",
+          "prs_merged_verified": "verified",
           "spend_usd": "spend"}
 
 
@@ -422,6 +436,7 @@ def render(report: dict[str, Any]) -> str:
         if un:
             lines.append(f"pack-loop spend with no agent recorded (before #501): ${un:,.2f}")
         lines.append("")
-    lines.append("* PRs merged are attributed by the PRs' own Agent: trailers (display only).")
+    lines.append("* PRs merged are attributed by the PRs' own Agent: trailers (display only); \"verified\" counts "
+                 "those whose diff the agent's own token validated.")
     lines += [f"- {c}" for c in report["caveats"] if "trailer" not in c]
     return "\n".join(lines)
