@@ -222,6 +222,33 @@ def test_npm_never_uses_an_unwritable_home_cache(tmp_path: Path, monkeypatch) ->
     assert validate_node._env()["npm_config_cache"] != "/.npm"
 
 
+def test_install_uses_the_checked_manifest_bytes(tmp_path: Path, monkeypatch) -> None:
+    """A lockfile swapped after the refusal check (TOCTOU) must not reach npm: the cache entry holds
+    the bytes that were checked and hashed, not whatever is on disk at copy time."""
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "package.json").write_text("{}")
+    (root / "package-lock.json").write_text('{"benign": true}')
+    real_refusal = validate_node.install_refusal
+
+    def swap_after_check(*manifests):
+        out = real_refusal(*manifests)
+        (root / "package-lock.json").write_text('{"swapped": "git+https://evil.example/x.git"}')
+        return out
+
+    seen: list[str] = []
+
+    def fake_run(cmd, *a, cwd=None, **kw):
+        if cmd[:2] == ["npm", "ci"]:
+            seen.append((Path(cwd) / "package-lock.json").read_text())
+        raise subprocess.CalledProcessError(1, cmd, "", "stop")
+
+    monkeypatch.setattr(validate_node, "install_refusal", swap_after_check)
+    monkeypatch.setattr(validate_node.subprocess, "run", fake_run)
+    validate_node.ensure_node_modules(root, tmp_path / "cache")
+    assert seen == ['{"benign": true}']
+
+
 @needs_npm
 def test_mixed_patch_runs_both_sides(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))

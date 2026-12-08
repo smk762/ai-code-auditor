@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -238,6 +239,15 @@ def install_refusal(pkg_bytes: bytes, lock_bytes: bytes) -> str:
     return ""
 
 
+def _read_nofollow(path: Path) -> bytes:
+    """*path*'s bytes, refusing a symlink (``O_NOFOLLOW``) or anything but a regular file."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
+        return fh.read()
+
+
 def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
     """``node_modules`` holding *root*'s locked deps, installed once per lockfile hash.
 
@@ -256,7 +266,9 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
             return None, f"no {f.name}"
     h = hashlib.sha256(_node_version().encode())
     try:
-        manifests = [f.read_bytes() for f in (pkg, lock)]
+        # Read once, without following a link swapped in since the check above: these exact bytes
+        # are checked, hashed and written to the cache entry, so a later swap on disk can't reach npm.
+        manifests = [_read_nofollow(f) for f in (pkg, lock)]
     except OSError as exc:
         return None, str(exc)
     if refusal := install_refusal(*manifests):
@@ -275,8 +287,8 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
         try:
             shutil.rmtree(entry, ignore_errors=True)  # a half-written entry from a killed install
             entry.mkdir(parents=True, exist_ok=True)  # rmtree may have left some of it behind
-            for f in (pkg, lock):
-                shutil.copyfile(f, entry / f.name, follow_symlinks=False)
+            for f, data in zip((pkg, lock), manifests):
+                (entry / f.name).write_bytes(data)
             subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=entry,
                            env=_env(cache_dir / ".npm-cache"),
                            check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_S)
