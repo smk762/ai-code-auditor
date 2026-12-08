@@ -61,7 +61,12 @@ class Hit:
 
 
 def output_dir() -> Path:
-    return Path(os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports")
+    """Where the hook keeps its history and the catalogue export: always under this repo. A relative
+    ``AI_AUDIT_OUTPUT_DIR`` (``reports``, as ``.env`` sets it and the pack loop's sessions inherit it) is read
+    against this checkout, never the cwd: the hook runs inside the repo an agent is editing, and a ``reports/``
+    written there was committed with the agent's fix (argus-echo 7e8968f, 115 files)."""
+    out = Path(os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports").expanduser()
+    return out if out.is_absolute() else ROOT / out
 
 
 # ── which rules ──────────────────────────────────────────────────────────────

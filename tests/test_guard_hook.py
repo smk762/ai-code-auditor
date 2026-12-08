@@ -80,6 +80,33 @@ def test_hits_exit_two_with_the_message_on_stderr(repo: Path, tmp_path: Path, mo
     assert "m.py:9 [suite:missing-timeout]" in err and "noqa" in err
 
 
+def test_the_hook_writes_nothing_into_the_repo_being_edited(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    """``AI_AUDIT_OUTPUT_DIR=reports`` is relative in ``.env``. The hook's cwd is the agent's repo (here a
+    subdirectory of it), so read against the cwd it left ``reports/`` there for the agent to commit."""
+    sub = repo / "pkg"
+    sub.mkdir()
+    (sub / "n.py").write_text(NEW)
+    seen: list[Path] = []
+
+    def suite(_repo, _root, _rel, out):
+        seen.append(out)
+        return []
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", "reports")
+    monkeypatch.chdir(sub)
+    monkeypatch.setattr(gh, "ROOT", tmp_path / "auditor-checkout")
+    monkeypatch.setattr(gh, "suite_hits", suite)
+    monkeypatch.setattr(gh, "proven_rules", lambda _out: [])
+    assert gh.main(io.StringIO(json.dumps({"tool_input": {"file_path": "n.py"}, "cwd": str(sub)}))) == 0
+    assert seen == [tmp_path / "auditor-checkout" / "reports"]
+    assert (tmp_path / "auditor-checkout" / "reports" / gh.HISTORY_NAME).is_file()
+    assert not list(repo.rglob("reports"))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path / "abs"))
+    assert gh.output_dir() == tmp_path / "abs"
+    monkeypatch.delenv("AI_AUDIT_OUTPUT_DIR")
+    assert gh.output_dir() == tmp_path / "auditor-checkout" / "reports"
+
+
 def test_non_python_files_are_not_checked(repo: Path, tmp_path: Path) -> None:
     (repo / "README.md").write_text("x")
     hits, row = gh.check(str(repo / "README.md"), str(repo), out=tmp_path / "out", suite=_suite_at(1), rules=[])
