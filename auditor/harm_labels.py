@@ -153,7 +153,7 @@ def diff(repo: str, sha: str, *, mirrors: dict[str, Path] | None = None, limit: 
         return ""
     try:
         got = subprocess.run(["git", "-C", str(path), "show", "--stat", "--patch", "--format=%H%n%an %ad%n%n%B",
-                              sha], capture_output=True, text=True, timeout=20, check=False)
+                              sha], capture_output=True, text=True, errors="replace", timeout=20, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.info("no diff for %s@%s: %s", repo, sha, exc)
         return ""

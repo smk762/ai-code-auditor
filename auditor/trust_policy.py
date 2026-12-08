@@ -374,7 +374,7 @@ def _units(output_dir: str | Path) -> dict[str, Any]:
     for key, u in sorted((state.get("units") or {}).items()):
         if not isinstance(u, dict):
             continue
-        e = u.get("effectiveness") if isinstance(u.get("effectiveness"), dict) else {}
+        e: dict[str, Any] = u["effectiveness"] if isinstance(u.get("effectiveness"), dict) else {}
         rows.append({"unit": key, "agent": u.get("agent"), "tier": u.get("tier"), "rank": u.get("rank"),
                      "earned": u.get("earned"), "eligible_for": u.get("eligible_for"),
                      "provisional": u.get("provisional"), "reason": u.get("reason"),

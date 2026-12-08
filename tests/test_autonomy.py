@@ -454,6 +454,7 @@ def test_what_the_levels_left_is_ignored_or_narrowed_with_a_warning_never_widene
     is ignored, a level reads as the rank that permits no more, and a class-keyed pin holds unit-wide or not at all."""
     with caplog.at_level("WARNING", logger="auditor.autonomy"):
         c = _load({"window_prs": 20, "min_days_at_level": 30, "thresholds": {"revert_rate": 0.02},
+                   "recurrence_breaks": "any", "unproven_breaks_run": True,
                    "default": "draft_pr", "floor": "report", "ceiling": "ready_pr",
                    "overrides": [{"repo": "a", "class": "*", "level": "report", "reason": "freeze"},
                                  {"repo": "b", "class": "ssrf", "level": "draft_pr", "reason": "hold ssrf"},
@@ -464,7 +465,8 @@ def test_what_the_levels_left_is_ignored_or_narrowed_with_a_warning_never_widene
     assert [(o["repo"], o["rank"]) for o in c.overrides] == [("a", "report"), ("b", "report"), ("d", "pr"),
                                                              ("e", "report")]
     said = caplog.text
-    for word in ("window_prs", "min_days_at_level", "thresholds", "'draft_pr'", "'ready_pr'", "class 'ssrf'",
+    for word in ("window_prs", "min_days_at_level", "thresholds", "recurrence_breaks", "unproven_breaks_run",
+                 "'draft_pr'", "'ready_pr'", "class 'ssrf'",
                  "class 'style'", "capped at the ceiling"):
         assert word in said, word
 

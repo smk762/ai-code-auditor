@@ -617,10 +617,10 @@ def compute(by_unit: Mapping[str, Mapping[str, Any]], cfg: Config, now: datetime
     by_agent: dict[str, list[Mapping[str, Any]]] = {}
     facts: dict[str, Mapping[str, Any]] = {}
     for u in by_unit.values():
-        agent, tier = _agent(str(u.get("agent") or "")), u.get("tier")
-        if not risk.is_tier(tier):
+        agent, ut = _agent(str(u.get("agent") or "")), u.get("tier")
+        if not risk.is_tier(ut):
             continue
-        facts[unit_key(agent, tier)] = u
+        facts[unit_key(agent, ut)] = u
         by_agent.setdefault(agent, []).extend(u.get("prs") or [])
     keys = set(facts)
     for agent, prs in by_agent.items():  # a tier the agent has packs in but no PR of its own yet
