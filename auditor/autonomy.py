@@ -2,11 +2,13 @@
 
 Each (repo, finding class, agent) scope has a level: ``report`` (findings only), ``draft_pr``,
 ``ready_pr``, and later ``auto_merge``. Every scope starts at the config's ``default``. The agent
-is who made the fix (``trailers.agents``: ``claude-code:claude-opus-5.5``, ``cursor``,
-``conductor:claude-opus-4-5``), so each agent earns and loses its own level: one agent's revert
-never demotes another, and one agent's clean record never promotes another. A model upgrade is a
-new agent and starts again at the default. PRs no commit attributes count as ``unknown``, which
-is measured but never promoted, and ``decide`` without an agent answers for it.
+is the one whose own token ran validate_patch on the PR's exact diff (``claude-code:claude-opus-5.5``,
+``cursor``, ``conductor:claude-opus-4.5``): the server's record, the same for the nightly metrics
+(``trust_metrics.attribute``) and for ``decide_pr`` (``merge_trust``), never an ``Agent:`` trailer. So each
+agent earns and loses its own level: one agent's revert never demotes another, and one agent's clean
+record never promotes another. A model upgrade is a new agent and starts again at the default. A PR
+the record can't tie to one agent counts as ``unknown``, which is measured but never promoted, and
+``decide`` without an agent answers for it.
 ``refresh`` runs nightly after the trust metrics and moves each scope at most one level:
 
 - **Demote** when any threshold is breached over the scope's window (``trust_metrics.scope_metric``:

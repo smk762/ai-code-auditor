@@ -14,7 +14,9 @@ irreversible path out, or sign as an agent with a better record. Now the answer 
   server resolved it (``action_log.agent()``), never the request's ``agent`` or an ``Agent:`` trailer. A run
   made with the shared token names no agent and is passed over when an agent's run matches too (#503); with
   only such runs, or matching runs made by different agents, the agent is ``unknown`` (never promoted) and
-  ``problem`` says which.
+  ``problem`` says which (:func:`credited_agent`). Agent ids are compared canonically (``trailers.parse_agent``), so
+  two spellings of one agent never cancel. The nightly scope metrics credit merged PRs by the same rule
+  (``trust_metrics.attribute``), so trust is earned and spent on one record.
 
 Trailers stay display-only. Anything that can't be derived (no GitHub token, GitHub unreachable, a repo with no
 GitHub mirror, a diff that can't be read, no resolving run with this fingerprint) is a :class:`Derived` with a
@@ -233,14 +235,25 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
                 classes.setdefault(str(p["id"]), str(p.get("class") or ""))
     d.packs = list(classes)
     d.classes = sorted(set(classes.values()))
-    # A run with no agent (the shared token) vouches for nobody, so it can't cancel a run an agent's token made on
-    # the same diff (#503): re-validating with an agent token must be enough. Two different agents still cancel.
-    agents = {str(r.get("agent") or "") for r in runs} - {""}
-    d.agent = agents.pop() if len(agents) == 1 else ""
+    d.agent, problem = credited_agent(runs)
     if not d.agent:
-        d.problem = (f"the validate_patch runs on this diff were made by {len(agents)} different agents"
-                     if agents else SHARED_TOKEN_ONLY)
+        d.problem = problem
     return d
+
+
+def credited_agent(runs: list[dict[str, Any]]) -> tuple[str, str]:
+    """``(agent, problem)`` for the validate_patch runs on one diff: the one agent whose token made them, else ""
+    and why. A run with no agent (the shared token) vouches for nobody, so it can't cancel a run an agent's token
+    made on the same diff (#503): re-validating with an agent token must be enough. Two different agents still
+    cancel. Ids are compared canonically (``trailers.parse_agent``)."""
+    from auditor.trailers import parse_agent
+
+    agents = {parse_agent(str(r.get("agent") or "")) for r in runs} - {""}
+    if len(agents) == 1:
+        return agents.pop(), ""
+    if agents:
+        return "", f"the validate_patch runs on this diff were made by {len(agents)} different agents"
+    return "", SHARED_TOKEN_ONLY
 
 
 SHARED_TOKEN_ONLY = ("validated only without an agent token (the shared token), so no agent is credited: "
