@@ -479,7 +479,12 @@ def clean_text(text: Any, limit: int = MAX_SUMMARY_CHARS) -> str:
 
 
 def _one_line(text: str, limit: int) -> str:
-    return " ".join(clean_text(text, 2000).split())[:limit]
+    """*text* on one line, cut to *limit* at a word (with "…") when it is longer."""
+    line = " ".join(clean_text(text, 2000).split())
+    if len(line) <= limit:
+        return line
+    head = line[:limit - 1]
+    return (head[:head.rfind(" ")] if " " in head[limit // 2:] else head).rstrip(" ,;:") + "…"
 
 
 def _result(chat: Chat | None, *, token: str, session: str, line: str, error: str = "", subtype: str = "",

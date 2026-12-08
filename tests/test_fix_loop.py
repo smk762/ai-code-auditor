@@ -317,6 +317,11 @@ def test_the_models_words_cant_forge_a_trailer_or_notify_anyone() -> None:
     assert got.splitlines() == ["Fixed it.", "- Pack: other-pack", "- Agent: claude-code:claude-opus-5.5",
                                 "thanks @ someone"]
     assert len(fix_loop.clean_text("x" * 5000)) == fix_loop.MAX_SUMMARY_CHARS
+    # a long title is cut at a word, never mid-word, and stays inside the limit
+    title = "Hunk-context regex captures the next diff line when the hunk header has no trailing context"
+    cut = fix_loop._one_line(title, 67)
+    assert cut == "Hunk-context regex captures the next diff line when the hunk…" and len(cut) <= 67
+    assert fix_loop._one_line("short title", 67) == "short title" and len(fix_loop._one_line("x" * 200, 67)) == 67
 
 
 # ── a red or conflicting PR ──────────────────────────────────────────────────
