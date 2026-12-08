@@ -40,8 +40,8 @@ spend:
   # Default null. An outside provider's sessions also count toward its monthly cap under providers: above.
   pack_loop_night_usd:
     anthropic: 10   # Claude Code sessions
-    xai: 1          # Grok fix-loop sessions (auditor/fix_loop.py): the 30 USD month spread over its nights
-    gemini: 1       # Gemini fix-loop sessions: likewise
+    xai: 5          # Grok fix-loop sessions (auditor/fix_loop.py); the 30 USD month cap under providers: still binds
+    gemini: 5       # Gemini fix-loop sessions: likewise
     openai: null    # no OpenAI model takes packs
   # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
   pack_loop_session_usd: 3
