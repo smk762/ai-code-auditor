@@ -15,7 +15,7 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
   must have opted in to outside models (``model_scope.check``), which is checked again here before anything is sent.
 - **Its own agent.** A session authenticates as ``fix-loop:<model>`` with that agent's work-scoped token
   (``agent_tokens.session_token``), so ``validate_patch`` credits the model that wrote the fix, and autonomy
-  measures it from the same ``default`` level and by the same rules as any Claude agent.
+  measures it from the same ``default`` rank and by the same rules as any Claude agent.
 - **A dollar cap it enforces itself.** Before each turn the loop prices the turn's worst case (the prompt so far, at
   the full rate, and a full reply) and stops if that would pass the session's cap. A turn is then charged what the
   provider bills: the part of the prompt it read from its cache at the cache rate (``providers.cached_tokens``); the ledger's ``pack_loop`` lane and the provider's
@@ -722,7 +722,8 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
     subject = "fix: " + _one_line(title or pack_id, 67)
     what = state.summary or f"Fix for pack {pack_id}."
     try:
-        sensitive = autonomy.irreversible_reason(autonomy.load_config(), finding_class, paths, title)
+        sensitive = autonomy.sensitive_reason(autonomy.load_config(), [finding_class], paths, title,
+                                              pack_titles=[title])
     except (OSError, ValueError) as exc:
         sensitive = f"autonomy config unreadable ({exc})"[:200]  # the safe side: a draft
     waits = [] if resolved else [state.waits or "the pack is not resolved yet"]
