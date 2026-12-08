@@ -127,6 +127,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/pack-savings/refresh": "admin",
     "POST /audit/packs/gc": "admin",
     "POST /audit/trust/refresh": "admin",
+    "POST /audit/cost/refresh": "admin",
     "POST /audit/merge": "merge_refresh",
     "POST /audit/hooks/github": "merge_refresh",
     "POST /audit/git/diff": "git",
@@ -134,6 +135,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/git/commit": "git",
     "POST /audit/git/push": "git",
     "POST /audit/ingest": "admin",
+    "POST /audit/actions/refresh": "admin",
 }
 STATUS_TYPES: dict[str, ActionType] = {
     "claimed": "claim", "in_progress": "claim", "open": "release", "resolved": "resolve",

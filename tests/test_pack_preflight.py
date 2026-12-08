@@ -154,3 +154,59 @@ def test_the_loop_skips_a_pick_that_fails_pre_flight_without_a_session(tmp_path)
     assert sum(d["preflight_skipped"] for d in days) == 2
     assert all(d["by_billing"].get("api", {}).get("attempts", 0) == 4 for d in days if d["sessions"])
     assert "Pre-flight skipped 1" in pack_loop.render(rep)
+
+
+RULE = "python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query"
+
+
+def _rule_pack(out: Path, pid: str, *, source: str = "semgrep", kind: str = "diff_audit", title: str = RULE,
+               description: str = "", finding_id: str | None = None) -> None:
+    d = out / "agent_packs"
+    d.mkdir(parents=True, exist_ok=True)
+    fid = f"{source}:{RULE}:/tmp/x/r/app.py:11" if finding_id is None else finding_id
+    (d / f"{pid}.yaml").write_text(yaml.safe_dump({
+        "work_item_id": pid, "kind": kind, "status": "open", "repo": {"name": "r"},
+        "narrative": {"title": title, "description": description},
+        "location": {"file_path": "/home/x/mirrors/r/app.py", "line": 11, "code_snippet": SNIPPET},
+        "provenance": {"source": source, "finding_id": fid, "detected_at": SEEN}}))
+
+
+def test_a_pack_from_an_excluded_semgrep_rule_is_skipped(tmp_path):
+    """Seeded: a semgrep pack whose rule is now excluded is skipped, with no mirror needed, whatever its kind."""
+    out = tmp_path / "out"
+    _rule_pack(out, "diff")
+    _rule_pack(out, "nightly", kind="nightly")
+    _rule_pack(out, "old", finding_id="")  # recorded before finding ids: the semgrep title is the rule id
+    pf = pack_preflight.Preflight(out, mirror_dirs={}, excluded_rules=frozenset({RULE}))
+    for pid in ("diff", "nightly", "old"):
+        assert pf(pid, "open").startswith(f"rule_excluded: semgrep rule {RULE}"), pid
+    assert pf("diff", "unverified") == ""  # a fix in hand: never skipped
+    assert pack_preflight.Preflight(out, mirror_dirs={}, excluded_rules=frozenset())("diff", "open") == ""
+
+
+def test_a_rule_id_only_quoted_or_a_persons_pack_still_runs(tmp_path):
+    out = tmp_path / "out"
+    # an LLM finding about the exclusion, quoting the rule id in its title and prose
+    _rule_pack(out, "about", source="llm", finding_id="llm:abc", title=f"Excluding {RULE} hides real SQL injection",
+               description=f"config/semgrep_exclude.yaml now drops {RULE} repo-wide")
+    _rule_pack(out, "other-rule", finding_id="semgrep:python.lang.security.audit.formatted-sql-query:/x/app.py:3",
+               title="python.lang.security.audit.formatted-sql-query", description=f"like {RULE}")
+    _rule_pack(out, "asked", kind="ask")  # filed by a person: they asked for it
+    pf = pack_preflight.Preflight(out, mirror_dirs={}, excluded_rules=frozenset({RULE}))
+    for pid in ("about", "other-rule", "asked"):
+        assert pf(pid, "open") == "", pid
+
+
+def test_the_real_exclude_list_is_what_the_check_reads(tmp_path, monkeypatch):
+    from auditor import static_tools
+
+    monkeypatch.setattr(static_tools, "semgrep_excludes", lambda path=None: ([RULE], []))
+    out = tmp_path / "out"
+    _rule_pack(out, "p")
+    why = pack_preflight.Preflight(out, mirror_dirs={})("p", "open")
+    assert why.startswith("rule_excluded")
+    pack_preflight.feed_back(out, "p", why)
+    pack_preflight.feed_back(out, "p", why)
+    fb = pack_feedback.for_pack(out, "p")
+    assert len(fb) == 1 and fb[0]["category"] == "other" and "Only pack GC closes packs" in fb[0]["message"]
+    assert yaml.safe_load((out / "agent_packs" / "p.yaml").read_text())["status"] == "open"

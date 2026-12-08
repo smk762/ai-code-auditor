@@ -88,6 +88,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "validate.max_concurrent": (COUNT, 3),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
+    "validate.use_ci_python": (FLAG, False),
     "nightly.revalidate_packs": (COUNT0, 20),
     "nightly.awaiting_evidence_prs": (COUNT0, 5),
     "nightly.merge_retry_max": (COUNT, 3),

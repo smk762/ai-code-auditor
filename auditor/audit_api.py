@@ -57,6 +57,11 @@ GET  /audit/actions/records.json     The action record (#546): each agent action
                                      backed cost (agent, model, tier, action_type, repo, since, until, limit, offset;
                                      group_by= for summary rows)
 GET  /audit/actions/summary.json     The action record grouped (group_by=, default action_type,model,tier)
+POST /audit/actions/refresh          Rebuild the stored action record and agent usage in a child process (auth; 409 while
+                                     one runs). The GETs serve what the nightly run, the pack loop or this wrote
+GET  /ui/cost                         Cost efficiency (#546): cost per successful outcome, waste, cheaper-model cells
+                                     (data: /audit/cost/efficiency.json, the stored last 30 days; cost never moves a rank)
+POST /audit/cost/refresh             Rebuild that report now, in a child process (auth; 409 while one runs)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
 GET  /audit/prose-rules.json          Rules in each repo's agent docs and the check enforcing each (#59; report-only)
@@ -165,7 +170,10 @@ mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), callin
 # reports the counts, so a hot path that degrades shows up without someone noticing a stall.
 # Routes that are slow by design (they run test suites, start jobs or stream) are exempt.
 # /mcp wraps those routes (its tool calls are timed again under their own route), so it is exempt too.
-SLOW_BY_DESIGN = frozenset({"/audit/validate_patch", "/audit/runs/{run_id}/stream", "/mcp"})
+# /audit/actions/refresh and /audit/cost/refresh wait on the child process that builds the stored records or the cost
+# report: none of that time is in this process.
+SLOW_BY_DESIGN = frozenset({"/audit/validate_patch", "/audit/runs/{run_id}/stream", "/mcp", "/audit/actions/refresh",
+                            "/audit/cost/refresh"})
 _slow_lock = threading.Lock()
 _slow_requests: dict[str, dict[str, Any]] = {}
 
@@ -1467,6 +1475,12 @@ def get_trust_policy_page() -> HTMLResponse:
     return HTMLResponse(render_page("trust_policy.html", "/ui/trust"))
 
 
+@app.get("/ui/cost", response_class=HTMLResponse)
+def get_cost_efficiency_page() -> HTMLResponse:
+    """Cost efficiency (#546 task 7): where token use could be cut without losing accuracy."""
+    return HTMLResponse(render_page("cost_efficiency.html", "/audit/usage"))
+
+
 @app.get("/ui/outcome-labels", response_class=HTMLResponse)
 def get_outcome_labels_page() -> HTMLResponse:
     """Blind hand labels for the causes of unverified and waived packs (#165)."""
@@ -1694,10 +1708,16 @@ def get_agent_usage_page() -> HTMLResponse:
 @app.get("/audit/agents/usage.json")
 def get_agent_usage_json() -> JSONResponse:
     """The per-agent table (``auditor/agent_usage.py``) for this budget month and the last 7 days, with each
-    column's source and caveats. Same as ``ai-audit agents usage --json``."""
-    from auditor import agent_usage
+    column's source and caveats, as stored by the nightly run, the pack loop or ``POST /audit/actions/refresh``
+    (its ``generated_at`` says when): building it is seconds of CPU, never done in this process. A live one:
+    ``ai-audit agents usage --json``."""
+    from auditor import usage_store
 
-    return JSONResponse(agent_usage.usage(_output_dir()))
+    rep = usage_store.load_usage(_output_dir())
+    if rep is None:
+        raise HTTPException(status_code=404, detail="No stored agent usage yet: it is written by the nightly run and "
+                                                    "the pack loop, or POST /audit/actions/refresh.")
+    return JSONResponse(rep)
 
 
 # ── agent tokens (#512): admin only, the token shown once ───────────────────
@@ -2023,6 +2043,9 @@ def get_actions_json(days: int = 14) -> JSONResponse:
     return JSONResponse(action_log.summary(_output_dir(), days=max(1, min(days, 90))))
 
 
+_actions_refresh_lock = threading.Lock()
+
+
 @app.get("/audit/actions/records.json")
 def get_action_records_json(agent: str | None = None, model: str | None = None, tier: str | None = None,
                             action_type: str | None = None, repo: str | None = None, since: str | None = None,
@@ -2031,13 +2054,16 @@ def get_action_records_json(agent: str | None = None, model: str | None = None, 
     """The action record (#546): one line per agent action, joined from the action log, the pack-loop run logs and
     the spend ledger, with model, tier, outcome, tokens and backed cost (``auditor/action_record.py``). Newest
     first, paged (``limit`` at most 5000); with ``group_by`` (comma-separated) one summary row per group instead.
-    Default window: the last 7 days. Read-only and display only. Same as ``ai-audit actions --json``."""
-    from auditor import action_record
+    Serves the stored last 7 days (``auditor/usage_store.py``, with ``generated_at``): building it is seconds of
+    CPU, never done in this process. Another window: ``ai-audit actions`` on the host."""
+    from auditor import usage_store
 
     try:
-        return JSONResponse(action_record.query(
+        return JSONResponse(usage_store.query(
             _output_dir(), since=since, until=until, group_by=group_by, limit=limit, offset=offset,
             agent=agent, model=model, tier=tier, action_type=action_type, repo=repo))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'\"")) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2050,6 +2076,62 @@ def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str
     backed USD, tokens. Same as ``/audit/actions/records.json?group_by=``."""
     return get_action_records_json(agent=agent, model=model, tier=tier, action_type=action_type, repo=repo,
                                    since=since, until=until, group_by=group_by or "action_type")
+
+
+@app.post("/audit/actions/refresh", dependencies=[Depends(_require_mutating_auth)])
+def post_actions_refresh() -> JSONResponse:
+    """Rebuild the stored action record and per-agent usage now, in a child process (never this one); one at a time
+    (409 while one runs). Answers a headline."""
+    from auditor import usage_store
+
+    if not _actions_refresh_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="An action record refresh is already running.")
+    try:
+        return JSONResponse(usage_store.refresh_isolated(_output_dir()))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        _actions_refresh_lock.release()
+
+
+_cost_refresh_lock = threading.Lock()
+
+
+@app.get("/audit/cost/efficiency.json")
+def get_cost_efficiency_json(since: str | None = None, until: str | None = None) -> JSONResponse:
+    """Cost efficiency (#546 task 7): cost per successful outcome by action type, model and tier, the spend that
+    achieved nothing by cause, cheaper-model cells with their verdicts, lanes that spend with no outcome measure, and
+    estimates for unpriced work (``auditor/cost_efficiency.py``). Serves the report the nightly tail and
+    ``POST /audit/cost/refresh`` write (the last 30 days, with ``generated_at``): building one is seconds of CPU, which
+    never runs in this process. Another window is the CLI's: ``ai-audit cost-efficiency --since … --until …``.
+    Read-only and display only: cost never moves a rank."""
+    from auditor import cost_efficiency
+
+    if since or until:
+        raise HTTPException(status_code=400, detail=(
+            "The API serves the stored report for the last 30 days only: building another window is seconds of CPU "
+            "the API doesn't run. Use `ai-audit cost-efficiency --since <date> --until <date>` on the host."))
+    rep = cost_efficiency.load_report(_output_dir())
+    if rep is None:
+        raise HTTPException(status_code=404, detail=(
+            "No cost efficiency report yet: it is written after each nightly audit, or POST /audit/cost/refresh."))
+    return JSONResponse(rep)
+
+
+@app.post("/audit/cost/refresh", dependencies=[Depends(_require_mutating_auth)])
+def post_cost_refresh() -> JSONResponse:
+    """Rebuild the stored cost efficiency report now, in a child process (never this one); one at a time (409 while
+    one runs). Answers its headline."""
+    from auditor import cost_efficiency
+
+    if not _cost_refresh_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A cost efficiency refresh is already running.")
+    try:
+        return JSONResponse(cost_efficiency.refresh_isolated(_output_dir()))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        _cost_refresh_lock.release()
 
 
 @app.get("/audit/repro-labels.json")
