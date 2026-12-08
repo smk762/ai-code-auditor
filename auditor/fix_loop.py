@@ -8,7 +8,7 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
   and give up. It can't run a command, reach the network, or use git or ``gh``: the loop does the claim, the
   ``validate_patch`` call, the commit, the push and the PR itself, the same way every time.
 - **Writes stay in the worktree** (:class:`Worktree`): a path is repo-relative (``conductor.hunter_tools.confine``),
-  never under ``.git`` or ``.github``, never a harness file a person must change (``pack_loop.HARNESS_PATHS``),
+  never under ``.git`` or ``.github``, never a harness file a person must change (the pack loop's ``HARNESS_PATHS``),
   never through or onto a symlink, and at most :data:`MAX_WRITE_BYTES`.
 - **No secrets.** The provider key, the agent's audit token and the shared API token stay in this process: none is
   in a prompt, a tool result or the transcript. The model sees the pack's brief and the repo's files, and the repo
@@ -20,7 +20,7 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
   a full reply) and stops if that would pass the session's cap; the ledger's ``pack_loop`` lane and the provider's
   monthly cap are checked and held per turn (``spend_ledger``), and every turn is recorded with the agent.
 - **Evidence as for anyone.** Only ``validate_patch`` resolves the pack. The model may ask for it
-  ``pack_loop.MAX_VALIDATES`` times. A pass that resolves opens a PR ready for review; a pass the evidence bar leaves
+  ``max_validates`` times. A pass that resolves opens a PR ready for review; a pass the evidence bar leaves
   ``unverified``, or a run that couldn't finish, opens a draft that says what it waits for; a fail opens nothing.
 
 It can't run a test locally, so its only test run is ``validate_patch``'s isolated one. :func:`run_ci_fix` is the
@@ -55,7 +55,6 @@ from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
-from auditor.textio import LENIENT_TEXT
 from auditor.validate_client import request_timeout_s
 from conductor.hunter_tools import RepoReader, ToolError, confine
 
@@ -140,8 +139,8 @@ CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
 # ── the worktree: reads of its current tree, confined writes ──────────────────
 
 def _git(cwd: Path, *args: str, env: dict[str, str] | None = None, timeout: int = 300) -> str:
-    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, **LENIENT_TEXT,
-                          timeout=timeout, env=env).stdout
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=timeout, env=env).stdout
 
 
 class Worktree(RepoReader):
@@ -389,13 +388,21 @@ def _args(call: dict[str, Any]) -> dict[str, Any]:
     return got
 
 
+def _text(args: dict[str, Any], name: str) -> str:
+    """A string argument the model must give."""
+    value = args.get(name)
+    if not isinstance(value, str):
+        raise ToolError(f"{name} is required, as a string")
+    return value
+
+
 def _read_handlers(wt: Worktree) -> dict[str, Handler]:
     return {
-        "list_dir": lambda a: wt.list_dir(a.get("path") or "").text,
-        "grep": lambda a: wt.grep(a.get("pattern"), a.get("glob")).text,
-        "read_file": lambda a: wt.read_file(a.get("path"), a.get("start"), a.get("end")).text,
-        "write_file": lambda a: wt.write_file(a.get("path"), a.get("content")),
-        "replace_in_file": lambda a: wt.replace_in_file(a.get("path"), a.get("old"), a.get("new")),
+        "list_dir": lambda a: wt.list_dir(str(a.get("path") or "")).text,
+        "grep": lambda a: wt.grep(_text(a, "pattern"), a.get("glob")).text,
+        "read_file": lambda a: wt.read_file(_text(a, "path"), a.get("start"), a.get("end")).text,
+        "write_file": lambda a: wt.write_file(_text(a, "path"), _text(a, "content")),
+        "replace_in_file": lambda a: wt.replace_in_file(_text(a, "path"), _text(a, "old"), _text(a, "new")),
     }
 
 
@@ -497,14 +504,11 @@ def _write_trace(output_dir: str | Path | None, session: str, chat: Chat, **fact
         logger.exception("could not write the fix-loop trace for %s", session)
 
 
-def _start(model: str, repo: str) -> tuple[str, str, str]:
-    """(agent, its session token, a new session id) for *model* on *repo*, or the error that stops the session
+def _start(model: str, repo: str, agent: str) -> tuple[str, str]:
+    """(*agent*'s session token, a new session id) for *model* on *repo*, or the error that stops the session
     before anything is sent: the repo hasn't opted in, or the agent can't be given a token."""
-    from auditor import pack_loop
-
     model_scope.check(repo, model)  # OutsideModelRefused: this repo's code may not go to this model
-    agent = pack_loop.agent_for(model)
-    return agent, agent_tokens.session_token(agent), f"fl-{uuid.uuid4().hex[:16]}"
+    return agent_tokens.session_token(agent), f"fl-{uuid.uuid4().hex[:16]}"
 
 
 def _commit_env() -> dict[str, str]:
@@ -516,13 +520,14 @@ def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, 
     repos that had classic Projects)."""
     cmd = ["gh", "pr", "create", "--base", "dev", "--head", branch, "--title", title, "--body", body]
     out = subprocess.run(cmd + (["--draft"] if draft else []), cwd=worktree, check=True, capture_output=True,
-                         **LENIENT_TEXT, timeout=120).stdout
+                         text=True, encoding="utf-8", errors="replace", timeout=120).stdout
     url = next((ln.strip() for ln in reversed(out.splitlines()) if ln.strip().startswith("http")), "")
     if label and (m := re.search(r"/pull/(\d+)", url)):
         for args in (["label", "create", label, "--color", "FBCA04", "--force"],
                      ["api", "--method", "POST", f"repos/{{owner}}/{{repo}}/issues/{m.group(1)}/labels",
                       "-f", f"labels[]={label}"]):
-            subprocess.run(["gh", *args], cwd=worktree, capture_output=True, **LENIENT_TEXT, timeout=60, check=False)
+            subprocess.run(["gh", *args], cwd=worktree, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60, check=False)
     return url
 
 
@@ -537,22 +542,24 @@ class _PackState:
 
 
 def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktree: Path, branch: str, model: str,
-             budget_usd: float, api_base: str, output_dir: str | Path | None = None,
+             agent: str, lane: str, budget_usd: float, api_base: str, harness_paths: tuple[str, ...] = (),
+             max_validates: int = 3, output_dir: str | Path | None = None,
              post: Callable[..., Any] | None = None, api: AgentApi | None = None,
              pr: Callable[..., str] = open_pr, push: bool = True) -> dict[str, Any]:
     """Work one pack on *model* in *worktree* (a fresh branch from ``origin/dev``). Returns the session's result
     in the shape of a Claude Code session's JSON, so :func:`pack_loop.work_one` reads both the same way. Its last
-    line is ``RESULT: resolved|unverified|gave_up|blocked``, then the PR's URL when one was opened."""
-    from auditor import pack_loop
+    line is ``RESULT: resolved|unverified|gave_up|blocked``, then the PR's URL when one was opened.
 
+    The caller (the pack loop) says who the session is (*agent*, whose own token it gets), where its spend goes
+    (*lane*), which files need a person (*harness_paths*) and how often it may validate (*max_validates*)."""
     try:
-        agent, token, session = _start(model, repo)
+        token, session = _start(model, repo, agent)
     except (model_scope.OutsideModelRefused, OSError, ValueError, agent_tokens.TokenRefused) as exc:
         return _result(None, token="", session="", line="", error=f"{type(exc).__name__}: {exc}"[:500])
-    chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=pack_loop.LANE,
+    chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=lane,
                 note=f"pack:{pack_id}", post=post)
     api = api or AgentApi(api_base, token, session)
-    wt = Worktree(worktree, harness_paths=pack_loop.HARNESS_PATHS)
+    wt = Worktree(worktree, harness_paths=harness_paths)
     state = _PackState()
     url = ""
 
@@ -578,7 +585,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         patch = wt.patch()
         if not patch.strip():
             raise ToolError("nothing has changed: write the fix first, or give_up")
-        if state.validates >= pack_loop.MAX_VALIDATES:
+        if state.validates >= max_validates:
             return End("fail", f"{state.validates} validations without resolving the pack")
         state.validates += 1
         state.summary = clean_text(a.get("summary")) or state.summary
@@ -594,7 +601,8 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             # the run may still be going on the server: never resend. The PR waits for a nightly re-validation.
             state.waits = f"validate_patch gave no answer ({type(exc).__name__}), so the fix has no evidence yet"
             return End("unverified", state.waits)
-        pack = res.get("pack") if isinstance(res.get("pack"), dict) else {}
+        got = res.get("pack")
+        pack: dict[str, Any] = got if isinstance(got, dict) else {}
         ev = pack.get("evidence")
         state.evidence = str((ev.get("kind") if isinstance(ev, dict) else ev) or "")
         status, reason = str(pack.get("status") or ""), str(pack.get("reason") or "")
@@ -609,12 +617,12 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             state.waits = "the tests pass, but the evidence bar wants more: " + _one_line(reason, 300)
         else:
             state.waits = ""
-        if state.validates >= pack_loop.MAX_VALIDATES:
+        if state.validates >= max_validates:
             return End("unverified" if passed else "fail", reason[:300])
         seen = {"passed": passed, "patch_applied": res.get("patch_applied"), "patch_error": res.get("patch_error"),
                 "pack_status": status, "why_not_resolved": reason,
                 "failures": [str(x)[:400] for x in (res.get("failure_summary") or [])[:20]]}
-        left = pack_loop.MAX_VALIDATES - state.validates
+        left = max_validates - state.validates
         return (f"Not resolved yet. {left} validation{'s' if left != 1 else ''} left.\n"
                 + untrusted.block(json.dumps(seen, indent=1, ensure_ascii=False)))
 
@@ -632,7 +640,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         return End("blocked" if category.startswith("blocked") else "gave_up", category)
 
     chat.messages = [
-        {"role": "system", "content": SYSTEM.format(max_validates=pack_loop.MAX_VALIDATES)},
+        {"role": "system", "content": SYSTEM.format(max_validates=max_validates)},
         {"role": "user", "content": f"The repository is {repo}; you are on a fresh branch cut from its dev branch. "
                                     f"Fix pack {pack_id}. Its brief:\n\n{brief}"},
     ]
@@ -690,13 +698,12 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
 # ── a red or conflicting PR ──────────────────────────────────────────────────
 
 def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: str, state: str, detail: str,
-               model: str, budget_usd: float, output_dir: str | Path | None = None,
-               post: Callable[..., Any] | None = None, push: bool = True) -> dict[str, Any]:
+               model: str, agent: str, lane: str, budget_usd: float, harness_paths: tuple[str, ...] = (),
+               output_dir: str | Path | None = None, post: Callable[..., Any] | None = None,
+               push: bool = True) -> dict[str, Any]:
     """One fix session on a PR this loop's *model* opened. A conflict with dev is merged here when it merges
     cleanly (no model call) and is ``cant_fix`` when it doesn't: the model has no merge tool. Red CI is a chat
     with the read and write tools. The last line is ``RESULT: pushed|cant_fix``, then why."""
-    from auditor import pack_loop
-
     if state == "conflict":
         try:
             _git(worktree, "fetch", "-q", "origin", "dev")
@@ -713,12 +720,12 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             return _result(None, token="", session="", line="", error=f"{type(exc).__name__}: {exc}"[:500])
         return _result(None, token="", session="", line="RESULT: pushed dev merged cleanly")
     try:
-        agent, token, session = _start(model, repo)
+        token, session = _start(model, repo, agent)
     except (model_scope.OutsideModelRefused, OSError, ValueError, agent_tokens.TokenRefused) as exc:
         return _result(None, token="", session="", line="", error=f"{type(exc).__name__}: {exc}"[:500])
-    chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=pack_loop.LANE,
+    chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=lane,
                 note=f"ci-fix:{pack_id}", post=post)
-    wt = Worktree(worktree, harness_paths=pack_loop.HARNESS_PATHS)
+    wt = Worktree(worktree, harness_paths=harness_paths)
     said = {"summary": ""}
 
     def done(a: dict[str, Any]) -> End:

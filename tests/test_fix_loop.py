@@ -13,6 +13,7 @@ from auditor import agent_tokens, fix_loop, model_scope
 from conductor.hunter_tools import ToolError
 
 GROK = "xai/grok-4.7"
+AGENT = "fix-loop:grok-4.7"  # pack_loop.agent_for(GROK): the pack loop names the session's agent
 KEY = "xk-" + "s" * 30
 SHARED = "shared-" + "t" * 30
 
@@ -61,7 +62,7 @@ class Provider:
     def __init__(self, *turns, usage=(1000, 200)):
         self.turns, self.usage, self.bodies = list(turns), usage, []
 
-    def __call__(self, url, *, json, headers, timeout):  # noqa: A002 — requests.post's own argument name
+    def __call__(self, url, *, json, headers, timeout):
         self.bodies.append({"url": url, "body": __import__("json").dumps(json), "auth": headers["Authorization"]})
         turn = self.turns.pop(0) if self.turns else "nothing more"
         msg = {"role": "assistant", "content": turn} if isinstance(turn, str) else \
@@ -126,7 +127,8 @@ def _run(tree: Path, provider: Provider, api: Api, tmp_path: Path, *, budget_usd
         return "https://github.com/o/r/pull/7"
 
     res = fix_loop.run_pack(repo="r", pack_id="p1", title="Off-by-one in the page count", finding_class="",
-                            worktree=tree, branch="fix/pack-loop-p1", model=GROK, budget_usd=budget_usd,
+                            worktree=tree, branch="fix/pack-loop-p1", model=GROK, agent=AGENT, lane="pack_loop",
+                            harness_paths=("*config/prompts.yaml",), max_validates=3, budget_usd=budget_usd,
                             api_base="http://audit.invalid", output_dir=tmp_path / "out", post=provider, api=api,
                             pr=pr, **kw)
     return res, prs
@@ -257,7 +259,7 @@ def test_failed_validations_open_no_pr_and_leave_the_worktree_empty(tree: Path, 
                                                                     outside_models_allowed) -> None:
     api = Api(FAILED, FAILED, FAILED)
     res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE, VALIDATE, VALIDATE), api, tmp_path)
-    assert len(api.validated) == 3  # pack_loop.MAX_VALIDATES: the fourth is never sent
+    assert len(api.validated) == 3  # max_validates: the fourth is never sent
     assert not res["is_error"] and res["result"].startswith("RESULT: gave_up fail") and prs == [] and _clean(tree)
     assert res["tools"] == {"counts": {"validate": 3}}
 
@@ -306,7 +308,7 @@ def test_a_pack_another_agent_holds_is_left_alone(tree: Path, tmp_path: Path, ke
 def test_a_model_that_stops_calling_tools_ends_the_session(tree: Path, tmp_path: Path, keys,
                                                            outside_models_allowed) -> None:
     provider = Provider("I think it is fine.", "Really.", "Done.", "More.")
-    res, prs = _run(tree, provider, Api(), tmp_path)
+    res, _ = _run(tree, provider, Api(), tmp_path)
     assert res["is_error"] and res["subtype"] == "error_silent" and len(provider.bodies) == fix_loop.MAX_NUDGES + 1
 
 
@@ -322,7 +324,8 @@ def test_the_models_words_cant_forge_a_trailer_or_notify_anyone() -> None:
 def _ci(tree: Path, tmp_path: Path, provider, state: str):
     return fix_loop.run_ci_fix(repo="r", pack_id="p1", worktree=tree, branch="fix/pack-loop-p1",
                                pr_url="https://github.com/o/r/pull/7", state=state, detail="test_m failed",
-                               model=GROK, budget_usd=1.0, output_dir=tmp_path / "out", post=provider)
+                               model=GROK, agent=AGENT, lane="pack_loop", budget_usd=1.0,
+                               output_dir=tmp_path / "out", post=provider)
 
 
 def test_a_red_pr_is_fixed_committed_and_pushed_by_the_loop(tree: Path, tmp_path: Path, keys,
@@ -374,6 +377,6 @@ def test_scope_is_checked_by_the_real_rule(monkeypatch) -> None:
     """_start asks model_scope for this repo and this model, before a token is minted."""
     seen = []
     monkeypatch.setattr(model_scope, "check", lambda repos, model, **kw: seen.append((repos, model)))
-    agent, token, session = fix_loop._start("gemini/gemini-4-neon", "r")
-    assert seen == [("r", "gemini/gemini-4-neon")] and agent == "fix-loop:gemini-4-neon"
-    assert agent_tokens.resolve(token).scope == "work" and session.startswith("fl-")
+    token, session = fix_loop._start("gemini/gemini-4-neon", "r", "fix-loop:gemini-4-neon")
+    assert seen == [("r", "gemini/gemini-4-neon")] and session.startswith("fl-")
+    assert agent_tokens.resolve(token) == agent_tokens.Grant("fix-loop:gemini-4-neon", "work")

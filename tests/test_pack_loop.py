@@ -1013,6 +1013,8 @@ def test_an_outside_pack_runs_in_the_fix_loop_never_claude_code(tmp_path, monkey
     assert claude == {} and (o.model, o.tier, o.billing) == (GROK, "outside", "api")
     assert seen["model"] == GROK and seen["pack_id"] == pid and seen["repo"] == "r" and seen["budget_usd"] == 1
     assert seen["worktree"] == tmp_path / pid and seen["title"] == PLAIN
+    assert (seen["agent"], seen["lane"]) == ("fix-loop:grok-4.7", "pack_loop")
+    assert seen["harness_paths"] == pack_loop.HARNESS_PATHS and seen["max_validates"] == pack_loop.MAX_VALIDATES
     assert (o.cost_usd, o.turns, o.token_sha) == (0.2, 4, "abc") and o.tokens == {"in": 10, "out": 2}
     assert o.tools == {"counts": {"validate": 1}} and o.result_line.startswith("RESULT: resolved")
 
@@ -1082,11 +1084,11 @@ def test_an_outside_prs_ci_fix_is_capped_at_what_its_provider_has_left(tmp_path)
         r.action = "fix"
         return r
 
-    left = lambda provider="anthropic": {"anthropic": 10.0, "xai": 0.4}[provider]  # noqa: E731
+    left = lambda provider="anthropic": {"anthropic": 10.0, "xai": 0.4}[provider]
     pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=left, view=lambda _u: red, fixer=fixer)
     assert caps == {"u/g": (GROK, 0.4), "u/s": (pack_loop.SONNET, 3)}
     caps.clear()
-    spent = lambda provider="anthropic": {"anthropic": 10.0, "xai": 0.0}[provider]  # noqa: E731
+    spent = lambda provider="anthropic": {"anthropic": 10.0, "xai": 0.0}[provider]
     res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=spent, view=lambda _u: red, fixer=fixer)
     assert list(caps) == ["u/s"] and {r.url: r.error for r in res}["u/g"] == "budget: no fix session"
 

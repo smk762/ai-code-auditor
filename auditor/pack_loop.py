@@ -942,7 +942,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
 
             res = fix_loop.run_pack(repo=pick.repo, pack_id=pick.id, title=pick.title,
                                     finding_class=pick.finding_class, worktree=wt, branch=branch, model=o.model,
-                                    budget_usd=budget_usd, api_base=api.base, output_dir=output_dir)
+                                    agent=agent_for(o.model), lane=LANE, harness_paths=HARNESS_PATHS,
+                                    max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
+                                    output_dir=output_dir)
         else:
             prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=agent_for(o.model),
                                      max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
@@ -1172,7 +1174,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             from auditor import fix_loop
 
             res = fix_loop.run_ci_fix(repo=r.repo, pack_id=r.pack_id, worktree=wt, branch=branch, pr_url=r.url,
-                                      state=r.state, detail=detail, model=model, budget_usd=budget_usd,
+                                      state=r.state, detail=detail, model=model, agent=agent_for(model),
+                                      lane=LANE, harness_paths=HARNESS_PATHS, budget_usd=budget_usd,
                                       output_dir=output_dir)
         else:
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model, note=f"ci-fix:{r.pack_id}",
