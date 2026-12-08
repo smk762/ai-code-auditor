@@ -2227,7 +2227,10 @@ def _post_merge_refresh(api_base: str, payload: dict) -> dict:
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    from auditor import http_open
+
+    # the base comes from a flag or the environment: http_open refuses file:/ftp:/data: URLs
+    with http_open.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
