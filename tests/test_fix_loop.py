@@ -283,6 +283,107 @@ def test_a_validation_that_gives_no_answer_is_never_resent(tree: Path, tmp_path:
     assert len(api.validated) == 1 and res["result"].startswith("RESULT: unverified") and prs[0]["draft"]
 
 
+NOT_APPLIED = {"passed": False, "patch_applied": False, "patch_error": "error: patch failed: pkg/m.py:1",
+               "skipped": True, "skipped_reason": "patch did not apply", "errors": []}
+TIMED_OUT = {"passed": False, "patch_applied": True, "errors": ["tests timed out after 1200s"],
+             "pack": {"status": "claimed", "updated": False, "reason": "validation did not pass"}}
+IN_PROGRESS = {"passed": True, "patch_applied": True,
+               "pack": {"status": "in_progress", "evidence": "repro", "reason": ""}}
+
+
+def _again(tree: Path) -> None:
+    """Undo a run that opened a PR: the branch back at dev, here and on the origin."""
+    _git(tree, "reset", "-q", "--hard", "origin/dev")
+    _git(tree, "push", "-q", "origin", ":fix/pack-loop-p1")
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("http://audit.invalid/audit/validate_patch", code, "x", {}, None)  # type: ignore[arg-type]
+
+
+def test_a_patch_that_did_not_apply_goes_back_to_the_model_and_never_opens_a_pr(tree: Path, tmp_path: Path, keys,
+                                                                                outside_models_allowed) -> None:
+    api, provider = Api(NOT_APPLIED, RESOLVED), Provider(FIX, VALIDATE, VALIDATE)
+    res, prs = _run(tree, provider, api, tmp_path)
+    assert len(api.validated) == 2 and res["result"].startswith("RESULT: resolved")
+    told = provider.bodies[2]["body"]  # what the model saw after the first validation
+    assert "did not apply" in told and "patch failed: pkg/m.py:1" in told and "2 validations left" in told
+    # and when it never applies: nothing was tested, so no PR waits for evidence
+    _again(tree)
+    api = Api(NOT_APPLIED, NOT_APPLIED, NOT_APPLIED)
+    res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE, VALIDATE), api, tmp_path)
+    assert len(api.validated) == 3 and res["result"].startswith("RESULT: gave_up fail") and prs == [] and _clean(tree)
+
+
+def test_a_test_run_that_timed_out_is_never_run_again(tree: Path, tmp_path: Path, keys,
+                                                      outside_models_allowed) -> None:
+    api = Api(TIMED_OUT, RESOLVED)
+    res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE), api, tmp_path)
+    assert len(api.validated) == 1 and res["result"].startswith("RESULT: unverified")
+    assert prs[0]["draft"] and prs[0]["label"] == "awaiting-evidence" and "timed out after 1200s" in prs[0]["body"]
+
+
+def test_a_server_error_on_validate_is_no_answer_and_a_refusal_is_the_models_to_fix(
+        tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    for code in (500, 502, 504, 408):
+        api = Api(_http_error(code), RESOLVED)
+        res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE), api, tmp_path)
+        assert len(api.validated) == 1 and res["result"].startswith("RESULT: unverified"), code
+        assert prs[0]["draft"] and f"HTTP {code}" in prs[0]["body"]
+        _again(tree)
+    api = Api(_http_error(422), RESOLVED)  # a request the server refused: nothing ran, so the model may go on
+    res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE), api, tmp_path)
+    assert len(api.validated) == 2 and res["result"].startswith("RESULT: resolved")
+
+
+def test_a_pack_validate_patch_keeps_in_progress_is_done_once_it_has_evidence(tree: Path, tmp_path: Path, keys,
+                                                                             outside_models_allowed) -> None:
+    api = Api(IN_PROGRESS, IN_PROGRESS)
+    res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE), api, tmp_path)
+    assert len(api.validated) == 1 and res["result"].startswith("RESULT: resolved")
+    assert not prs[0]["draft"] and prs[0]["label"] == "" and api.summaries == [("repro", AGENT)]
+    _again(tree)
+    bare = {**IN_PROGRESS, "pack": {"status": "in_progress", "evidence": "none", "reason": "no test fails on dev"}}
+    res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE, VALIDATE), Api(bare, bare, bare), tmp_path)
+    assert res["result"].startswith("RESULT: unverified") and prs[0]["draft"]  # without evidence it still waits
+
+
+def test_a_path_the_filesystem_refuses_is_a_tool_error_not_the_end_of_the_session(tree: Path, tmp_path: Path, keys,
+                                                                                 outside_models_allowed) -> None:
+    bad = [_call("write_file", path="pkg/m.py/test_m.py", content="x = 1\n")]  # pkg/m.py is a file
+    provider = Provider(bad, FIX, VALIDATE)
+    res, _ = _run(tree, provider, Api(RESOLVED), tmp_path)
+    assert not res["is_error"] and res["result"].startswith("RESULT: resolved") and res["total_cost_usd"] > 0
+    told = provider.bodies[1]["body"]
+    assert "error: write_file failed" in told and str(tmp_path) not in told  # no absolute path of the host
+
+
+def test_a_session_past_its_tool_output_can_still_end(tree: Path, tmp_path: Path, keys, outside_models_allowed,
+                                                      monkeypatch) -> None:
+    monkeypatch.setattr(fix_loop, "MAX_TOOL_BYTES", 10)  # the first write's result uses it up
+    more = [_call("read_file", path="pkg/m.py")]
+    provider = Provider(FIX[:1], more, VALIDATE)
+    res, prs = _run(tree, provider, Api(RESOLVED), tmp_path)
+    assert "not run: this session's tool output is used up" in provider.bodies[2]["body"]
+    assert res["result"].startswith("RESULT: resolved") and len(prs) == 1
+
+
+def test_the_loops_commit_and_push_run_no_hook_and_carry_no_secret(tree: Path, tmp_path: Path, keys,
+                                                                 outside_models_allowed) -> None:
+    marker = tmp_path / "hooked"
+    for name in ("pre-commit", "commit-msg", "post-commit", "pre-push"):
+        hook = tree / ".git" / "hooks" / name
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\necho {name} >> {marker}\n")
+        hook.chmod(0o755)
+    res, _ = _run(tree, Provider(FIX, VALIDATE), Api(RESOLVED), tmp_path)
+    assert res["result"].startswith("RESULT: resolved") and not marker.exists()
+    assert _git(tree, "rev-parse", "HEAD") == _git(tree, "rev-parse", "origin/fix/pack-loop-p1")
+    env = fix_loop._commit_env()
+    assert "XAI_API_KEY" not in env and not [k for k in env if k.startswith("AI_AUDIT_")] and env["TZ"] == "UTC"
+    assert KEY not in env.values() and SHARED not in env.values() and "PATH" in env
+
+
 def test_a_sensitive_change_opens_as_a_draft_even_when_resolved(tree: Path, tmp_path: Path, keys,
                                                                 outside_models_allowed) -> None:
     edit = [_call("write_file", path="pkg/auth_check.py", content="OK = True\n")]
