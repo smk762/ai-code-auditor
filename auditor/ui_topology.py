@@ -248,7 +248,7 @@ def _facets(path: str) -> list[dict[str, str]]:
 def _badges(facets: list[dict[str, str]]) -> list[str]:
     """At most two short tags for the map: UI and/or API, else the repo's main kind."""
     names = [f["facet"] for f in facets]
-    main = [n for n in ("UI", "API") if n in names]
+    main: list[str] = [n for n in ("UI", "API") if n in names]
     return main or names[:1]
 
 
