@@ -35,11 +35,21 @@ spend:
     hunter_loop_usd: 15     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210)
     hunter_weekly_usd: 15   # the weekly Opus bughunt (`ai-audit hunt-weekly`)
     recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
-  # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend; null = the loop
-  # doesn't run. Default null.
-  pack_loop_night_usd: 10
+  # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend on each model provider's
+  # sessions, each counted on its own; null = that provider runs none (anthropic null: the loop doesn't run).
+  # Default null. An outside provider's sessions also count toward its monthly cap under providers: above.
+  pack_loop_night_usd:
+    anthropic: 10   # Claude Code sessions
+    xai: 1          # Grok fix-loop sessions (auditor/fix_loop.py): the 30 USD month spread over its nights
+    gemini: 1       # Gemini fix-loop sessions: likewise
+    openai: null    # no OpenAI model takes packs
   # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
   pack_loop_session_usd: 3
+  # Hours before a scheduled paid run (auditor/spend_forecast.py) the watchdog starts warning that a cap it draws on
+  # won't cover it. Over 24, so the hourly watchdog always warns at least a day ahead.
+  warn_hours_before: 36
+  # % added to a run's expected cost (the most its recent runs spent) before it is compared with what is left.
+  warn_margin_pct: 25
 
 pack_loop:
   # Packs of each severity one night of the pack loop works at most, per model provider (the provider of the
@@ -51,6 +61,14 @@ pack_loop:
     xai: 20         # xAI (Grok)
     gemini: 20      # Google Gemini
     openai: 20      # OpenAI
+  # Outside models that take a share of the loop's packs (auditor/pack_loop.py route, auditor/fix_loop.py), by
+  # model id. tier: the Claude tier the model stands beside, which sets the packs it draws from (sonnet: MEDIUM,
+  # LOW and INFO; haiku: LOW and INFO). share_pct: the percent of those packs it is given, by a hash of the pack
+  # id, so a pack keeps its model on a retry. CRITICAL, HIGH and security packs never leave Claude, nor do packs
+  # of a repo without allow_outside_models (config/ecosystem.yaml). Claude works the rest. Default: none.
+  outside:
+    xai/grok-4.7: {tier: sonnet, share_pct: 10}          # 2.00 in / 6.00 out per 1M tokens
+    gemini/gemini-4-neon: {tier: sonnet, share_pct: 10}  # 3.00 in / 15.00 out per 1M tokens
 
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.

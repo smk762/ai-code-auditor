@@ -601,12 +601,13 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--dry-run", action="store_true", help="List the packs it would work, most severe first; spends nothing")
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
-                         "from config/limits.yaml (spend.pack_loop_night_usd, spend.pack_loop_session_usd, "
+                         "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
                          "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run")
     pl.add_argument("--limit", type=int, default=None,
                     help="Packs to work at most (default 3; --nightly: no total, a cap per provider and severity instead)")
     pl.add_argument("--budget-usd", type=float, required=False, default=None,
-                    help="The run's dollar cap; no session starts whose cap would pass it (required unless --dry-run "
+                    help="The run's dollar cap for Claude sessions (an outside model's is its provider's "
+                         "spend.pack_loop_night_usd); no session starts whose cap would pass it (required unless --dry-run "
                          "or --nightly)")
     pl.add_argument("--per-pack-usd", type=float, default=None, help="Each session's --max-budget-usd (default 5)")
     pl.add_argument("--severity", action="append", default=[], help="Only this severity (repeatable)")
@@ -1140,9 +1141,9 @@ def _run_pack_loop(args, out: str) -> None:
         from auditor import limits
 
         if args.budget_usd is None:
-            args.budget_usd = limits.usd("spend.pack_loop_night_usd")
+            args.budget_usd = limits.pack_loop_night_usd()["anthropic"]
             if args.budget_usd is None:
-                print("pack-loop: skipped: spend.pack_loop_night_usd is null in config/limits.yaml")
+                print("pack-loop: skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml")
                 return
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
         per_severity = limits.night_packs_per_severity()
@@ -1167,7 +1168,10 @@ def _run_pack_loop(args, out: str) -> None:
             print(f"Claude Code: {pack_loop.preflight(binary)}")
         except RuntimeError as exc:
             raise SystemExit(str(exc)) from exc
+    from auditor import limits as _limits
+
     rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
+                        provider_budgets=_limits.pack_loop_night_usd(),  # --budget-usd is Claude's; these, the others'
                         budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
@@ -1188,18 +1192,21 @@ def _run_watchdog(args, out: str) -> None:
     if unknown:
         raise SystemExit(f"unknown check(s): {', '.join(unknown)} (have: {', '.join(watchdog.CHECKS)})")
     container = "" if args.no_container else watchdog.container_name()
-    checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
-        watchdog.write_report(checks, out)
-        watchdog.alert(checks, out)
         import subprocess
 
         from auditor import timers
 
-        try:  # the hourly timer keeps /ui/timers fresh; a failure here must not hide the checks
+        # First, so the forecast check reads this hour's next runs. The hourly timer also keeps /ui/timers fresh;
+        # a failure here must not hide the checks.
+        try:
             timers.write(out)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
+    checks = watchdog.run_checks(only, container=container)
+    if not args.no_alert:
+        watchdog.write_report(checks, out)
+        watchdog.alert(checks, out)
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)
