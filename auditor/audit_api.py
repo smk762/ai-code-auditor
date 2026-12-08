@@ -2073,10 +2073,14 @@ def get_harness_changes_json() -> JSONResponse:
 
 @app.post("/audit/trust/refresh", dependencies=[Depends(_require_mutating_auth)])
 def post_trust_refresh(github: bool = False) -> JSONResponse:
-    """Recompute trust metrics now (``?github=1`` also re-lists agent PRs); appends to the history."""
-    from auditor.trust_metrics import refresh
+    """Recompute trust metrics now (``?github=1`` also re-lists agent PRs); appends to the history. 503, with
+    the last report kept, when the build lost the scans or the mirrors that report had."""
+    from auditor.trust_metrics import LostInputs, refresh
 
-    return JSONResponse(refresh(_output_dir(), refresh_github=github)["headline"])
+    try:
+        return JSONResponse(refresh(_output_dir(), refresh_github=github)["headline"])
+    except LostInputs as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/audit/topology.json")
