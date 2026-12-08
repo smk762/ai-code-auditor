@@ -102,6 +102,7 @@ def test_the_token_is_shown_once_and_never_in_the_list_log_store_or_page(api: Te
 def test_other_tools_get_a_suggested_suite_variable() -> None:
     assert agent_tokens.suite_var("claude-code:claude-sonnet-5.5", "work") == "AUDIT_WORK_SONNET"
     assert agent_tokens.suite_var("claude-code:claude-haiku-5.5", "work") == "AUDIT_WORK_HAIKU"
+    assert agent_tokens.suite_var("claude-code:claude-fable-5.2", "work") == "AUDIT_WORK_FABLE"
     assert agent_tokens.suite_var("cursor:gpt-5", "work") == "AUDIT_WORK_CURSOR_GPT_5"
     assert agent_tokens.suite_var(OPUS, "admin") == "AUDIT_ADMIN_CLAUDE_CODE_CLAUDE_OPUS_5_5"
     assert "claude-opus-5.5" in agent_tokens.model_choices() and "claude-haiku-5.5" in agent_tokens.model_choices()

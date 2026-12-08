@@ -151,7 +151,7 @@ def test_the_handoff_points_at_the_suite_file_for_the_agent_token(tmp_path: Path
 
 def test_every_agent_surface_names_the_suite_file_token() -> None:
     """The hand-off, the awareness block other repos get, AGENTS.md and the MCP 401 all say where the token is."""
-    from auditor import mcp_server, pack_awareness
+    from auditor import agent_tokens, mcp_server, pack_awareness
 
     root = Path(__file__).resolve().parents[1]
     surfaces = {
@@ -161,7 +161,7 @@ def test_every_agent_surface_names_the_suite_file_token() -> None:
     }
     for name, text in surfaces.items():
         assert "/etc/argus/suite.env" in text or "agent_tokens.SUITE_FILE" in text, name
-        assert "AUDIT_WORK_SONNET" in text or "SUITE_TOKEN_VARS" in text, name
+        assert all(v in text for v in agent_tokens.SUITE_TOKEN_VARS) or "SUITE_TOKEN_VARS" in text, name
 
 
 def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not(tmp_path: Path) -> None:
