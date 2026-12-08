@@ -206,11 +206,12 @@ def risk_tier(severity: str | None) -> Tier | None:
 
 def model_of_agent(agent: str) -> str | None:
     """The model an agent id names (``claude-code:claude-opus-5.5`` → ``claude-opus-5-5``, the inverse of
-    ``pack_loop.agent_for``), or None for a caller that isn't an agent."""
+    ``pack_loop.agent_for``), or None for a caller that isn't an agent. Only a Claude id's version was dotted: an
+    outside model's keeps its own (``fix-loop:grok-4.7`` → ``grok-4.7``, the name the ledger prices)."""
     _, sep, model = agent.partition(":")
     if not sep or not model:
         return None
-    return re.sub(r"-(\d+)\.(\d+)$", r"-\1-\2", model)
+    return re.sub(r"-(\d+)\.(\d+)$", r"-\1-\2", model) if model.startswith("claude") else model
 
 
 # ── loading ──────────────────────────────────────────────────────────────────

@@ -11,8 +11,9 @@ A pack follows its check on the latest report, the way the extraction and cycle 
   (``audit_api``): the change has to land on ``dev`` and the check pass there.
 - **fail**: a missing pack is written, and a ``resolved`` or ``obsolete`` one reopens, both within the caps
   below. A ``wontfix`` stays closed: a person decided the check doesn't fit the repo.
-- **unknown**, or a repo the report couldn't read: nothing moves. Unknown never opens, resolves or closes.
-- an open pack whose check or repo the report no longer has is ``obsolete``.
+- **unknown**, or a repo the report couldn't read or doesn't have: nothing moves. Unknown never opens, resolves
+  or closes, so a missing, empty or partial report closes nothing.
+- an open pack whose check a repo the report read no longer has is ``obsolete``.
 
 Volume: 32 repos and 17 checks would open well over a hundred packs on the first night. At most
 ``readiness.packs_max_active`` readiness packs are active (open, claimed, in progress, unverified) at once,
@@ -200,8 +201,10 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
         active_by_repo[repo] = active_by_repo.get(repo, 0) + 1
         room -= 1
     waiting = [p for q in queues.values() for p in q]
+    # only a repo the report read can make a pack obsolete: absent (missing, empty or partial report) is unread
+    read = set(repos) - unread
     obsolete = sorted(pid for pid, st in status.items() if st == "open" and pid not in wanted
-                      and str(((existing[pid].get("repo") or {}).get("name")) or "") not in unread)
+                      and str(((existing[pid].get("repo") or {}).get("name")) or "") in read)
     return {"open": opened, "resolve": sorted(resolve), "refresh": sorted(refresh), "obsolete": obsolete,
             "waiting": sorted(waiting), "held": sorted(held_now), "_wanted": wanted}
 

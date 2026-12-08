@@ -354,16 +354,26 @@ class GitHubHub:
         """One PR as GitHub has it: title, draft, state, head sha, its commits' messages, its diff (the
         three-dot diff from its base branch, as the PR page shows it) and ``files``: ``[{filename, status, sha}]``,
         each file's blob at the head, or None when GitHub didn't serve the whole list. For
-        ``auditor/merge_trust.py``, which matches a binary file by its blob."""
-        meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
-        commits = self._pr_commits(slug, number)
-        diff = self._call("GET", f"/repos/{slug}/pulls/{int(number)}", accept="application/vnd.github.diff")
+        ``auditor/merge_trust.py``, which matches a binary file by its blob.
+
+        The four reads go out at once. Each opens its own connection, and where the resolver is slow the lookup
+        alone takes seconds, so one after another cost four of them on every ``/audit/autonomy/decide`` (19 s
+        measured). Nothing is cached: every call reads the PR as GitHub has it now."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="gh-pull") as ex:
+            meta_f = ex.submit(self._call, "GET", f"/repos/{slug}/pulls/{int(number)}")
+            commits_f = ex.submit(self._pr_commits, slug, number)
+            diff_f = ex.submit(self._call, "GET", f"/repos/{slug}/pulls/{int(number)}",
+                               accept="application/vnd.github.diff")
+            files_f = ex.submit(self._pr_files, slug, number)
+            meta, commits, diff, files = meta_f.result() or {}, commits_f.result(), diff_f.result(), files_f.result()
         return {"title": str(meta.get("title") or ""), "draft": bool(meta.get("draft")),
                 "state": str(meta.get("state") or ""), "head": str((meta.get("head") or {}).get("sha") or ""),
                 "body": str(meta.get("body") or ""),
                 "messages": [str((c.get("commit") or {}).get("message") or "") for c in commits
                              if isinstance(c, dict)],
-                "diff": str(diff or ""), "files": self._pr_files(slug, number)}
+                "diff": str(diff or ""), "files": files}
 
     def _pr_files(self, slug: str, number: int) -> list[dict[str, str]] | None:
         """Every file of a PR with its blob sha at the head, page by page; None when a page fails or the list

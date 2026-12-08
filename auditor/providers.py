@@ -75,6 +75,19 @@ def api_key(provider: str) -> str:
     return os.getenv(p.key_env, "").strip() if p else ""
 
 
+def cached_tokens(usage: dict[str, Any]) -> int:
+    """The prompt tokens an OpenAI-style ``usage`` says were read from the provider's cache
+    (``prompt_tokens_details.cached_tokens``: xAI and Gemini's compatible endpoint both report it). They are part of
+    ``prompt_tokens`` and bill at the model's cache-read rate. 0 when the reply doesn't say, so an unknown shape is
+    charged in full."""
+    details = usage.get("prompt_tokens_details")
+    try:
+        cached = int((details or {}).get("cached_tokens") or 0) if isinstance(details, dict) else 0
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(cached, int(usage.get("prompt_tokens") or 0)))
+
+
 def billed_tokens(usage: dict[str, Any]) -> tuple[int, int]:
     """(input, output) tokens to charge from an OpenAI-style ``usage`` (OpenAI, xAI, Gemini's compatible endpoint).
     Reasoning tokens bill as output, and providers disagree on whether ``completion_tokens`` includes them, so

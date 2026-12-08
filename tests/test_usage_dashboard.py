@@ -131,3 +131,15 @@ def test_status_text_is_short_and_speakable() -> None:
     assert "cap is reached" in full["spoken"]
     assert usage_status(_status_input(3, None, 9))["summary"] == (
         "Claude API spend this month: $3.00 (no cap), projected $9.00; resets in 9 days")
+
+
+def test_process_table_escapes_process_names() -> None:
+    """Process names carry repo and mission text: the table row must escape them, not parse them as HTML."""
+    import re
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parents[1] / "auditor/static/usage_dashboard.html").read_text()
+    row = re.search(r'#proc-table tbody"\)\.innerHTML = .*?</tr>`', html, re.S)
+    assert row, "process table row template not found"
+    assert "${p.name}" not in row.group(0)
+    assert "${esc(p.name)}" in row.group(0)
