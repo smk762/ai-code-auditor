@@ -81,7 +81,7 @@ def _ci(root: Path, *versions: str) -> Path:
 
 
 @pytest.mark.parametrize(("spec", "pins", "here", "want"), [
-    (">=3.11", ['"3.12"', "'3.12'"], "3.11", "3.12"),  # ai-code-auditor: CI runs 3.12, the image 3.11
+    (">=3.11", ['"3.12"', "'3.12'"], "3.11", "3.12"),  # CI runs 3.12, the image 3.11 (ai-code-auditor before #557)
     (None, ["3.12.4"], "3.11", "3.12"),                 # a patch pin names its minor; no spec still follows CI
     (">=3.11", ['"3.12"', '"3.13"'], "3.11", "3.11"),   # CI disagrees with itself: the old rule
     (">=3.11", ["${{ matrix.python }}"], "3.11", "3.11"),  # a matrix: not one version
