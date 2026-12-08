@@ -75,7 +75,7 @@ function table(id, report, w) {
 
 function render(report) {
   document.getElementById("sub").innerHTML =
-    `Generated ${esc(UI.ago(report.generated_at))} · <a href="/audit/agents/usage.json">JSON</a> · <a href="/audit/usage">Spend by lane and model</a> · <a href="/audit/agents/tokens">Agent tokens</a>`;
+    `Generated ${esc(UI.ago(report.generated_at))} · <a href="/audit/agents/usage.json">JSON</a> · <a href="/audit/usage">Spend by lane and model</a> · <a href="/audit/agents/tokens">Agent tokens</a> · <a href="/audit/actions/summary.json">Each action by type, model and tier</a>`;
   table("t-month", report, "month");
   table("t-7d", report, "7d");
   document.querySelector("#sources tbody").innerHTML = Object.entries(report.sources).map(([k, v]) =>
