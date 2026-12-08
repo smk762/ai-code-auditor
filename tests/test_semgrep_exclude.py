@@ -78,3 +78,37 @@ def test_the_env_override_replaces_the_rules(monkeypatch: pytest.MonkeyPatch) ->
 def test_a_missing_exclude_file_excludes_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
     assert static_tools.semgrep_excludes(tmp_path / "gone.yaml") == ([], [])
+
+
+def test_a_test_reaching_the_registry_fails_fast_instead_of_stalling(tmp_path: Path, monkeypatch) -> None:
+    # In validate_patch's sandbox (no network) the real semgrep stalled ~97 s fetching p/default, three times a run,
+    # and put ai-code-auditor's suite past the validator's limit (#545). conftest refuses it at once.
+    import time
+
+    from tests.conftest import semgrep_registry_config
+
+    fake = tmp_path / "semgrep"
+    fake.write_text("#!/bin/sh\nsleep 30\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(static_tools, "tool_path", lambda name: str(fake) if name == "semgrep" else None)
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_CONFIG", raising=False)
+    t0 = time.monotonic()
+    with pytest.raises(pytest.fail.Exception, match="local_semgrep_rules"):
+        static_tools._run_semgrep("demo", [str(tmp_path)])
+    assert time.monotonic() - t0 < 5
+    for config, hit in (("p/default", True), ("r/python.x", True), ("auto", True), ("https://x/r.yml", True),
+                        (str(tmp_path / "rules.yaml"), False)):
+        assert bool(semgrep_registry_config(["/opt/semgrep/bin/semgrep", f"--config={config}", "--json"])) is hit
+    assert semgrep_registry_config(["bandit", "--config=p/default"]) == ""
+
+
+def test_the_local_ruleset_flags_the_canary_where_semgrep_is_installed(local_semgrep_rules, tmp_path: Path) -> None:
+    from auditor import watchdog
+
+    target = tmp_path / "canary.py"
+    target.write_text(watchdog.CANARY_PY, encoding="utf-8")
+    if static_tools.tool_path("semgrep") is None:  # CI has no semgrep: the canary test there covers bandit alone
+        assert static_tools._run_semgrep("demo", [str(target)]) == []
+        return
+    found = static_tools._run_semgrep("demo", [str(target)])
+    assert found, "the local ruleset must flag the canary's shell=True call"

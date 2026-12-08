@@ -274,6 +274,33 @@ def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
     return [r for r in rules if r], [p for p in paths if p]
 
 
+def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
+    """Each excluded semgrep rule id (:func:`semgrep_excludes`) with the one-line reason its entry in
+    ``config/semgrep_exclude.yaml`` gives, or a note that the env override excluded it."""
+    import yaml
+
+    rules, _ = semgrep_excludes(path)
+    try:
+        data = _dict(yaml.safe_load((path or SEMGREP_EXCLUDE_FILE).read_text(encoding="utf-8")) or {})
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        data = {}
+    why = {str(_dict(r).get("id") or "").strip(): str(_dict(r).get("reason") or "").strip()
+           for r in data.get("rules") or []}
+    return {r: why.get(r) or "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES" for r in rules}
+
+
+def recorded_rule(source: str, finding_id: str, title: str) -> str:
+    """The semgrep rule id a pack's finding came from, from what the pack records: its ``provenance.source``
+    must be ``semgrep``, and the id is the one in its ``finding_id`` (``semgrep:<rule id>:<path>:<line>``, as
+    :func:`_run_semgrep` builds it), else its title (a semgrep finding's title is its rule id). Never a rule id
+    quoted in prose: any other source gives ""."""
+    if source != "semgrep":
+        return ""
+    if finding_id.startswith("semgrep:"):
+        return finding_id.split(":", 2)[1] if finding_id.count(":") >= 2 else ""
+    return title.strip()
+
+
 def semgrep_command(exe: str, target_args: list[str]) -> list[str]:
     """The semgrep command line: the ruleset, less :func:`semgrep_excludes`, on *target_args*."""
     rules, paths = semgrep_excludes()

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -156,6 +158,48 @@ def _isolated_eval_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: py
 def _isolated_suite_rules(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Never run the real argus-ci catalogue from tests (it shells out to ruff and semgrep)."""
     monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(tmp_path_factory.mktemp("no-suite-rules")))
+
+
+SEMGREP_LOCAL_RULES = Path(__file__).resolve().parent / "fixtures" / "semgrep" / "canary.yaml"
+_REAL_SUBPROCESS_RUN = subprocess.run
+
+
+def semgrep_registry_config(cmd: list[str]) -> str:
+    """The registry ruleset (``p/…``, ``r/…``, ``auto``, a URL) a semgrep command would fetch, or ""."""
+    if not cmd or Path(str(cmd[0])).name != "semgrep":
+        return ""
+    for arg in cmd[1:]:
+        if str(arg).startswith("--config="):
+            config = str(arg).split("=", 1)[1]
+            if config == "auto" or config.startswith(("p/", "r/", "s/", "http://", "https://")):
+                return config
+    return ""
+
+
+@pytest.fixture(autouse=True)
+def _no_semgrep_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test never runs the real semgrep on a registry ruleset: fetching it needs the network, and in
+    validate_patch's sandbox (no network) each fetch stalled about 97 s, which put the suite past the
+    validator's time limit (#545). It fails at once instead, saying to use ``local_semgrep_rules``. A test that
+    fakes the process (its own ``subprocess.run``) is left alone: nothing is fetched."""
+    from auditor import static_tools
+
+    real_run_tool = static_tools._run_tool
+
+    def guarded(cmd: list[str]):
+        if (config := semgrep_registry_config(cmd)) and static_tools.subprocess.run is _REAL_SUBPROCESS_RUN:
+            pytest.fail(f"this test would run the real semgrep on the registry ruleset {config!r}, which needs the "
+                        "network (it stalls in validate_patch's sandbox): use the local_semgrep_rules fixture")
+        return real_run_tool(cmd)
+
+    monkeypatch.setattr(static_tools, "_run_tool", guarded)
+
+
+@pytest.fixture
+def local_semgrep_rules(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The real semgrep (where installed) on a local ruleset that flags watchdog.CANARY_PY: no registry fetch."""
+    monkeypatch.setenv("AI_AUDIT_SEMGREP_CONFIG", str(SEMGREP_LOCAL_RULES))
+    return SEMGREP_LOCAL_RULES
 
 
 @pytest.fixture(autouse=True)

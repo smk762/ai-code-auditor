@@ -23,6 +23,8 @@ each only logged a warning. So these checks look for a signal that should be the
   within ``watchdog.price_change_notice_days``. Both are warnings sent once (a notice), not daily failures.
 - ``tokens`` (#512): a live agent token expiring within ``tokens.expiry_notice_days``, and one with no write
   request for ``tokens.unused_days`` (a candidate to revoke). Notices, once per token; never the token itself.
+- ``circuits``: an open timeout circuit (``auditor/validate_circuit.py``): a repo whose tests timed out
+  ``validate.timeout_breaker_runs`` times in a row on one base commit, so validate_patch refuses it there.
 
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
 with its own env and its own semgrep), so a container whose env drifted from ``.env`` is caught too. A failure is sent
@@ -54,7 +56,7 @@ logger = logging.getLogger(__name__)
 REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
-CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens")
+CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 
@@ -737,6 +739,20 @@ def check_container(name: str, *, runner: Callable[[list[str]], subprocess.Compl
     return out
 
 
+# ── the timeout circuit ─────────────────────────────────────────────────────
+
+def check_circuits(*, output_dir: str | Path | None = None) -> list[Check]:
+    from auditor import validate_circuit
+
+    out_dir = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    out = [Check(f"circuits:{e['repo']}", "fail",
+                 f"validate_patch refuses {e['repo']} on base commit {str(e['sha'])[:12]}: its tests timed out "
+                 f"{e.get('timeouts')} run(s) in a row there (limit {e.get('timeout_s')} s), since {e.get('opened_at')}",
+                 validate_circuit.CLEAR_HINT, alert_key=f"{e['repo']}@{e['sha']}")
+           for e in validate_circuit.open_circuits(out_dir)]
+    return out or [Check("circuits", "ok", "no open timeout circuit")]
+
+
 # ── running and alerting ───────────────────────────────────────────────────
 
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
@@ -748,6 +764,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "spend": check_spend,
     "prices": check_prices,
     "tokens": check_tokens,
+    "circuits": check_circuits,
 }
 
 
