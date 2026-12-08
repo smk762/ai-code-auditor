@@ -52,6 +52,9 @@ validate:
   cache_max_gb: 8
   # Days a cached test env may go unused before it is evicted.
   cache_max_age_days: 7
+  # Run a project's tests on the one Python its CI workflows pin (#552) instead of the image's own. Off: on 3.12
+  # ai-code-auditor's suite passed the 600 s per-run limit and every one of its validations timed out (#545).
+  use_ci_python: false
 
 nightly:
   # Packs the nightly revalidation re-sends to validate_patch at most.

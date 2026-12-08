@@ -447,11 +447,39 @@ def _rates(name: str, day: date) -> tuple[float, float]:
     return rates
 
 
+def agent_models(now: float) -> list[tuple[str, str]]:
+    """(where, model) for every agent the token store holds a live token for and every agent whose token made a
+    write request in the last 30 days (the action log): the model its agent id names (``grok-cli:grok-4`` →
+    ``grok-4``, ``action_record.model_of_agent``). An interactive agent's spend is in no ledger row, so this is how
+    its model is seen at all. [] for a source that can't be read."""
+    from auditor import action_log, agent_tokens
+    from auditor.action_record import model_of_agent
+
+    out: list[tuple[str, str]] = []
+    try:
+        for r in agent_tokens.listing():
+            if r.get("agent") and not r.get("revoked") and (m := model_of_agent(str(r["agent"]))):
+                out.append((f"agent token {r['agent']}", m))
+    except Exception as exc:  # noqa: BLE001 — the other sources still count
+        logger.info("prices: token store unreadable: %s", exc)
+    since = datetime.fromtimestamp(now - 30 * DAY, timezone.utc).isoformat(timespec="seconds")
+    seen: set[str] = set()
+    for row in action_log.read():
+        caller = str(row.get("caller") or "")
+        if caller.startswith("agent:") and str(row.get("at") or "") >= since and caller not in seen:
+            seen.add(caller)
+            if m := model_of_agent(caller.removeprefix("agent:")):
+                out.append((f"requests by {caller.removeprefix('agent:')}", m))
+    return out
+
+
 def check_prices(*, ledger_path: str | Path | None = None, now: float | None = None,
-                 configured: Callable[[], list[tuple[str, str, bool]]] | None = None) -> list[Check]:
+                 configured: Callable[[], list[tuple[str, str, bool]]] | None = None,
+                 agents: Callable[[float], list[tuple[str, str]]] | None = None) -> list[Check]:
     """A model with no rate in PRICES (charged the dearest known rate, so its spend reads high and can starve a
-    cap) that the ledger recorded in the last 30 days or the config names; and each PRICE_CHANGES date within
-    ``watchdog.price_change_notice_days``. Each is a notice: a warning sent once."""
+    cap) that the ledger recorded in the last 30 days, the config names, or an agent id names (:func:`agent_models`:
+    an agent in the token store or one that made requests, whose own spend no ledger row holds); and each
+    PRICE_CHANGES date within ``watchdog.price_change_notice_days``. Each is a notice: a warning sent once."""
     from auditor.spend_ledger import DEFAULT_PATH, PRICE_CHANGES, is_priced
 
     now = time.time() if now is None else now
@@ -475,7 +503,11 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
     for w, m, u in (configured or configured_models)():
         where.setdefault(m, []).append(w)
         in_use[m] = in_use.get(m, False) or u
-    for model in sorted(set(used) | set(where)):
+    by_agent: dict[str, list[str]] = {}
+    for w, m in (agents or agent_models)(now):
+        if w not in by_agent.setdefault(m, []):
+            by_agent[m].append(w)
+    for model in sorted(set(used) | set(where) | set(by_agent)):
         if is_priced(model):
             continue
         said = []
@@ -486,6 +518,8 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
         if model in where:
             said.append("configured in " + ", ".join(where[model])
                         + ("" if in_use[model] or model in used else " (not selected)"))
+        if model in by_agent:
+            said.append("named by " + ", ".join(by_agent[model]))
         out.append(Check(f"prices:{model}", "warn",
                          f"{model} has no rate in PRICES ({'; '.join(said)}): its calls are charged the dearest "
                          "known rate, so its spend reads high against the caps",
