@@ -301,3 +301,45 @@ def test_two_agents_on_one_diff_still_credit_neither(client, tmp_path: Path, mer
     body = _ask(client)
     assert body["derived"]["agent"] == "unknown" and body["may_merge"] is False, body
     assert "2 different agents" in body["derived"]["problem"]
+
+
+# ── a binary file, written two ways (#546) ───────────────────────────────────
+
+def _bin_diff(text_line: str, *, binary_patch: bool) -> str:
+    """A PR changing app/x.py and a binary file: as GitHub's PR diff writes it, or as ``git diff --binary`` does."""
+    body = ("GIT binary patch\nliteral 12\nTcmZ?wbGOx$zm@Aaj~mN<\n\nliteral 9\nQcmZ?wbG-0D00RS+0RR91\n\n"
+            if binary_patch else "Binary files a/img/logo.png and b/img/logo.png differ\n")
+    return (_diff("app/x.py", line=text_line)
+            + f"diff --git a/img/logo.png b/img/logo.png\nindex 3333333..4444444 100644\n{body}")
+
+
+def test_a_run_validated_with_binary_matches_githubs_diff_of_the_same_change(tmp_path: Path) -> None:
+    """The PR-254 shape: the agent validated a --binary patch, GitHub serves "Binary files ... differ"."""
+    patch, github = _bin_diff("b", binary_patch=True), _bin_diff("b", binary_patch=False)
+    assert merge_trust.fingerprint(patch) != merge_trust.fingerprint(github)  # why it never matched before
+    _validated(tmp_path, patch)
+    d = merge_trust.derive("demo", 7, tmp_path, fetch=lambda repo, n: {"diff": github, "messages": []})
+    assert (d.agent, d.problem, d.packs) == (CC, "", ["pack-demo-1"])
+
+
+def test_a_changed_binary_with_a_different_text_change_does_not_match(tmp_path: Path) -> None:
+    _validated(tmp_path, _bin_diff("b", binary_patch=True))
+    for other in (_bin_diff("c", binary_patch=False), _bin_diff("c", binary_patch=True)):
+        d = merge_trust.derive("demo", 7, tmp_path, fetch=lambda repo, n, o=other: {"diff": o, "messages": []})
+        assert d.agent == "" and d.packs == [] and "fingerprint matches none" in d.problem
+
+
+def test_a_text_only_diff_has_no_binary_fingerprint_and_old_records_still_match(tmp_path: Path) -> None:
+    assert merge_trust.binary_fingerprint(FIX) == ""
+    _validated(tmp_path, FIX)
+    assert "binary_fingerprint" not in json.loads((tmp_path / merge_trust.RECORD_NAME).read_text())
+    # a record written before binary_fingerprint existed: its plain fingerprint, nothing else
+    github = _bin_diff("b", binary_patch=False)
+    old = {"at": "2026-12-07T06:00:00+00:00", "repo": "demo", "fingerprint": merge_trust.fingerprint(github),
+           "agent": CC, "base_sha": "0" * 12, "packs": [{"id": "pack-demo-2", "class": ""}]}
+    with (tmp_path / merge_trust.RECORD_NAME).open("a") as fh:
+        fh.write(json.dumps(old) + "\n")
+    d = merge_trust.derive("demo", 8, tmp_path, fetch=lambda repo, n: {"diff": github, "messages": []})
+    assert (d.agent, d.packs) == (CC, ["pack-demo-2"])
+    d = merge_trust.derive("demo", 9, tmp_path, fetch=lambda repo, n: {"diff": FIX, "messages": []})
+    assert (d.agent, d.packs) == (CC, ["pack-demo-1"])
