@@ -440,3 +440,58 @@ def test_requirements_pins_read_the_requirement_not_its_marker(text: str, pinned
 def test_included_requirement_files_are_checked_too(files: dict, status: str) -> None:
     r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
     assert r.status == status, r.detail
+
+
+# ── false failures fixed before they open packs (#545) ───────────────────────
+
+def test_ruff_run_by_ci_with_no_config_file_is_a_linter() -> None:
+    wf = {"a.py": "", ".github/workflows/lint.yml": "jobs:\n  r:\n    steps:\n"
+                                                    "      - run: pip install ruff==0.17\n      - run: ruff check .\n"}
+    got = _run_one("linter", wf, TEST_ENV_READY)
+    assert got.status == PASS and "ruff" in got.detail
+    only_installed = {"a.py": "", ".github/workflows/lint.yml": "jobs:\n  r:\n    steps:\n      - run: pip install ruff\n"}
+    assert _run_one("linter", only_installed, TEST_ENV_READY).status == FAIL
+
+
+def test_a_type_checker_the_test_suite_runs_counts_and_an_unfound_one_is_unknown() -> None:
+    ci = {".github/workflows/t.yml": "jobs:\n  t:\n    steps:\n      - run: python -m pytest tests/ -q\n"}
+    suite = {**ci, "auditor/a.py": "", "pyproject.toml": "[tool.mypy]\nstrict = true\n",
+             "tests/test_typecheck.py": 'api = pytest.importorskip("mypy.api")\n'}
+    got = _run_one("ci_type_check", suite, TEST_ENV_READY)
+    assert got.status == PASS and "tests/test_typecheck.py" in got.detail
+    # configured, and CI runs the suite, but no test found to call it: can't tell, so no pack
+    hidden = {**ci, "auditor/a.py": "", "pyproject.toml": "[tool.mypy]\n", "tests/test_a.py": "def test(): pass\n"}
+    assert _run_one("ci_type_check", hidden, TEST_ENV_READY).status == UNKNOWN
+    # not configured, and nothing runs one: a real failure
+    assert _run_one("ci_type_check", {**ci, "auditor/a.py": ""}, TEST_ENV_READY).status == FAIL
+
+
+def test_a_workflow_that_isnt_valid_yaml_makes_ci_red_whatever_the_rollup_says() -> None:
+    broken = {".github/workflows/ci.yml": "jobs:\n  build:\n    runs-on: x\n    steps\n      - run: pytest\n",
+              ".github/workflows/suite.yml": PY_CI}
+    got = _ci_green(broken, _rollup("SUCCESS"))  # GitHub's rollup has only the workflows that ran
+    assert got.status == FAIL and "ci.yml" in got.detail and "invalid YAML" in got.detail
+
+
+class _OwnTree(rr.Tree):
+    """This repo's own files (tracked or new, not ignored), read from disk."""
+
+    def __init__(self) -> None:
+        from tests.repo_files import ROOT, repo_files
+
+        self.root = ROOT
+        self.files = frozenset(str(p.relative_to(ROOT)) for p in repo_files())
+        self.sha = "worktree"
+
+    def text(self, path: str) -> str:
+        if path not in self.files:
+            raise rr.Unreadable(path)
+        return (self.root / path).read_text(encoding="utf-8", errors="replace")
+
+
+def test_this_repo_passes_the_checks_that_failed_it_falsely() -> None:
+    """The oracle: ruff runs in CI with no config, mypy runs inside the suite, uv.lock pins the project."""
+    tree, c = _OwnTree(), rr.Ctx("ai-code-auditor", Mirrors({}, {}, {}), TEST_ENV_READY)
+    for check in (rr.check_linter, rr.check_ci_type_check, rr.check_deps_pinned, rr.check_ci_tests):
+        got = check(tree, c)
+        assert got.status == PASS, (check.__name__, got)
