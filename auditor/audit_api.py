@@ -91,6 +91,7 @@ GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvec
                                      Each match has area_recurrence (same file, close, resolved before; #336)
 GET  /audit/area-recurrence.json      Active packs in a file where a close finding was resolved before, plus the gate
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
+GET  /ui/mcp                         MCP tools page: how to connect a client, the loop, each tool's arguments
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
@@ -107,6 +108,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import html
 import json
 import logging
 import os
@@ -1241,6 +1243,21 @@ def get_night_page() -> HTMLResponse:
 def get_architecture_page() -> HTMLResponse:
     """Architecture violations, extraction candidates (approve: auth) and pattern proposals."""
     return HTMLResponse(render_page("architecture.html", "/ui/architecture"))
+
+
+@app.get("/ui/mcp", response_class=HTMLResponse)
+def get_mcp_page(request: Request) -> HTMLResponse:
+    """The MCP server's tools and how to connect a client, from docs/mcp.md and the registered tools."""
+    from conductor.publish import public_base_url
+
+    from auditor import mcp_server
+    from auditor.ui import render_markdown
+    from auditor.ui_mcp import page_markdown
+
+    # The base this request reached the API on, when no public base is set: the URL a client on this network uses.
+    base = public_base_url() or str(request.base_url).rstrip("/")
+    return HTMLResponse(render_page("mcp.html", "/ui/mcp", {
+        "endpoint": html.escape(base + mcp_server.PATH), "content": render_markdown(page_markdown(base))}))
 
 
 @app.get("/audit/night.json")

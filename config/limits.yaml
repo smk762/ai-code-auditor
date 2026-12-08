@@ -104,6 +104,12 @@ readiness:
   packs_max_per_repo: 1
   # Hours the readiness report stays fresh enough for "CI counts as a merge signal" to say yes.
   merge_signal_max_age_hours: 36
+  # Checks whose failures are reported but open no pack: #545 task 5 (a type check and coverage ratchet in
+  # argus-ci's python-ci.yml) will settle most of them centrally.
+  pack_checks_held: [type_checker, ci_type_check, coverage_threshold]
+  # Whether the unattended nightly pack loop may pick readiness packs. They edit CI workflows in scanned repos,
+  # so a person or an interactive agent chooses them; they stay on the board and in bundles either way.
+  pack_loop_eligible: false
 
 dedupe:
   # Cross-repo duplicate detection (patterns/): similarity a pair needs, 0-1.

@@ -21,6 +21,11 @@ with room. Room goes first to the checks that make CI a merge signal (``MERGE_SI
 (Runs before Guarded), then by the check's place in ``CHECKS``; repos take turns, the ones with the fewest
 active packs first, so every repo gets its first pack before any gets a second.
 
+Checks in ``readiness.pack_checks_held`` are reported but open no pack (a held check's existing pack still
+resolves or closes as above): #545 task 5 settles the type-check and coverage ones centrally in argus-ci.
+The unattended pack loop leaves readiness packs alone unless ``readiness.pack_loop_eligible`` (they edit a
+scanned repo's CI, so a person or an interactive agent picks them); they stay on the board and in bundles.
+
 Nothing here gates a merge, moves autonomy, or touches a finding pack.
 """
 from __future__ import annotations
@@ -145,7 +150,7 @@ def _material(d: dict[str, Any]) -> Any:
 
 
 def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
-         max_active: int, max_per_repo: int) -> dict[str, Any]:
+         max_active: int, max_per_repo: int, held: tuple[str, ...] = ()) -> dict[str, Any]:
     """What a sync would do, from the report and the readiness packs there are now (id → pack data).
     Pure: it writes nothing. Returns ``open`` (new or reopened ids, in the order they got room), ``resolve``,
     ``refresh``, ``obsolete`` and ``waiting`` (failed checks the caps left for a later night)."""
@@ -153,7 +158,7 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
     status = {pid: str(d.get("status") or "open") for pid, d in existing.items()}
     wanted: dict[str, tuple[str, dict[str, Any], str]] = {}  # pid → (repo, check, dev_sha), for every check read
     unread: set[str] = set()
-    resolve, refresh, candidates = [], [], []
+    resolve, refresh, candidates, held_now = [], [], [], []
     for repo, r in sorted(repos.items()):
         checks = [c for c in r.get("checks") or [] if isinstance(c, dict) and c.get("id")]
         if not checks:
@@ -170,7 +175,10 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
                 if st in ACTIVE:
                     refresh.append(pid)
                 elif st is None or st in REOPEN:
-                    candidates.append(pid)
+                    if str(c["id"]) in held:
+                        held_now.append(pid)
+                    else:
+                        candidates.append(pid)
     active_by_repo: dict[str, int] = {}
     for pid, st in status.items():
         if st in ACTIVE and pid not in resolve:
@@ -195,7 +203,7 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
     obsolete = sorted(pid for pid, st in status.items() if st == "open" and pid not in wanted
                       and str(((existing[pid].get("repo") or {}).get("name")) or "") not in unread)
     return {"open": opened, "resolve": sorted(resolve), "refresh": sorted(refresh), "obsolete": obsolete,
-            "waiting": sorted(waiting), "_wanted": wanted}
+            "waiting": sorted(waiting), "held": sorted(held_now), "_wanted": wanted}
 
 
 def _existing(output_dir: str | Path) -> dict[str, dict[str, Any]]:
@@ -225,11 +233,12 @@ def sync_packs(output_dir: str | Path | None = None, *, dry_run: bool = False, p
     report = load_report(out)
     if report is None:
         return {"skipped": "no readiness report"}
-    caps = {"max_active": limits.count("readiness.packs_max_active"),
-            "max_per_repo": limits.count("readiness.packs_max_per_repo")}
+    held = limits.words("readiness.pack_checks_held")
+    max_active, max_per_repo = limits.count("readiness.packs_max_active"), limits.count("readiness.packs_max_per_repo")
+    caps = {"held": held, "max_active": max_active, "max_per_repo": max_per_repo}
     with pack_lock(out):
         existing = _existing(out)
-        p = plan(report, existing, **caps)
+        p = plan(report, existing, max_active=max_active, max_per_repo=max_per_repo, held=held)
         wanted = p.pop("_wanted")
         counts = {k: len(v) for k, v in p.items()}
         if dry_run:

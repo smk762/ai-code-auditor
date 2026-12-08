@@ -77,7 +77,7 @@ from typing import Any
 
 import yaml
 
-from auditor import action_log, agent_tokens, http_open, pack_feedback, pack_preflight, untrusted, work
+from auditor import action_log, agent_tokens, http_open, limits, pack_feedback, pack_preflight, untrusted, work
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
@@ -414,6 +414,10 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         if str(e.get("kind") or "") in PERSON_KINDS:
             skip(e, "a class guard: a new guard across repos needs a harness-change record and a person")
+            continue
+        if str(e.get("kind") or "") == "readiness" and not ids and not limits.flag("readiness.pack_loop_eligible"):
+            skip(e, "a readiness pack: it edits the repo's CI, so a person or an interactive agent picks it "
+                    "(readiness.pack_loop_eligible)")
             continue
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")

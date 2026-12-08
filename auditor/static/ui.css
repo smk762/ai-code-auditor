@@ -616,3 +616,7 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-agent-tokens) .token-form input[type="text"], :where(.page-agent-tokens) .token-form input[type="number"] { flex: 1; min-width: 0; }
 :where(.page-agent-tokens) #shown-line { width: 100%; box-sizing: border-box; font: 12px/1.45 var(--font-mono, ui-monospace, monospace); }
 :where(.page-agent-tokens) .mono { word-break: break-all; }
+
+/* ── mcp.html (body.page-mcp) ── */
+:where(.page-mcp) .prose h3 { margin-top: 2em; padding-top: 1em; border-top: 1px solid var(--border); }
+:where(.page-mcp) .prose pre code { white-space: pre-wrap; }

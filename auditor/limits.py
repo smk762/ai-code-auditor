@@ -57,6 +57,7 @@ class Kind:
     hi: float = math.inf
     nullable: bool = False
     lo_open: bool = False  # lo itself is invalid
+    shape: str = "number"  # "flag": true or false; "words": a list of short names
 
 
 USD = Kind(False, 0.0, nullable=True)       # dollars a budget month (or a night); null = no cap
@@ -66,6 +67,8 @@ DAYS = Kind(False, 0.0, lo_open=True)       # days, more than 0
 DAYS0 = Kind(False, 0.0)                    # days, 0 allowed (0 = no wait)
 FRACTION = Kind(False, 0.0, 1.0)            # a similarity score, 0 to 1
 DAY_OF_MONTH = Kind(True, 1, 28)
+FLAG = Kind(False, 0.0, shape="flag")       # true or false
+WORDS = Kind(False, 0.0, shape="words")     # a list of names (check ids, …), possibly empty
 
 LANE_DEFAULTS: dict[str, float] = {
     "pack_loop": 60.0, "audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0,
@@ -104,6 +107,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "readiness.packs_max_active": (COUNT0, 30),
     "readiness.packs_max_per_repo": (COUNT, 1),
     "readiness.merge_signal_max_age_hours": (Kind(False, 0.0, lo_open=True), 36.0),
+    "readiness.pack_checks_held": (WORDS, ("type_checker", "ci_type_check", "coverage_threshold")),
+    "readiness.pack_loop_eligible": (FLAG, False),
     "dedupe.ast_min": (FRACTION, 0.72),
     "dedupe.embed_min": (FRACTION, 0.78),
     "dedupe.sig_min": (FRACTION, 0.60),
@@ -182,6 +187,14 @@ def _check(key: str, value: Any, where: Path) -> Any:
     if key not in SPEC:
         raise LimitsError(f"{where}: unknown key {key!r} (the keys are in auditor/limits.py SPEC)")
     kind, _ = SPEC[key]
+    if kind.shape == "flag":
+        if not isinstance(value, bool):
+            raise LimitsError(f"{where}: {key} must be true or false, got {value!r}")
+        return value
+    if kind.shape == "words":
+        if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+            raise LimitsError(f"{where}: {key} must be a list of names, got {value!r}")
+        return tuple(v.strip() for v in value)
     if value is None:
         if kind.nullable:
             return None
@@ -277,6 +290,20 @@ def count(key: str) -> int:
     if not SPEC[key][0].integer:
         raise TypeError(f"{key} is not a whole number")
     return int(get(key))
+
+
+def flag(key: str) -> bool:
+    """A true-or-false setting."""
+    if SPEC[key][0].shape != "flag":
+        raise TypeError(f"{key} is not true or false")
+    return bool(get(key))
+
+
+def words(key: str) -> tuple[str, ...]:
+    """A list of names."""
+    if SPEC[key][0].shape != "words":
+        raise TypeError(f"{key} is not a list of names")
+    return tuple(get(key))
 
 
 def number(key: str) -> float:
