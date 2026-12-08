@@ -69,7 +69,7 @@ from typing import Any
 
 import yaml
 
-from auditor import agent_tokens, http_open, pack_feedback, untrusted, work
+from auditor import action_log, agent_tokens, http_open, pack_feedback, untrusted, work
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
@@ -425,7 +425,8 @@ class Api:
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json", "X-API-Token": self.token})
+                                     headers={"Content-Type": "application/json", "X-API-Token": self.token,
+                                              **action_log.origin_headers("pack-loop")})
         with http_open.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read().decode() or "{}")
 

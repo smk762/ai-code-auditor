@@ -59,15 +59,109 @@ def test_reads_are_not_logged(api: TestClient) -> None:
 
 def test_nothing_secret_is_written(api: TestClient) -> None:
     patch = "diff --git a/x.py b/x.py\n+SECRET_PATCH_BODY = 1\n"
-    api.post("/audit/validate_patch?debug=QUERY_SECRET", headers={"X-API-Token": TOKEN, "Authorization": "Bearer JWT_SECRET"},
-             json={"repo": "r", "patch": patch, "pack_id": "pack-a"})
-    api.post("/audit/packs/pack-a/status", headers={"X-API-Token": "wrong-" + TOKEN}, json={"status": "claimed"})
+    ua = {"User-Agent": "curl/8.5.0 (x86_64) UA_TAIL_SECRET"}  # the test client's own names the host it fakes
+    api.post("/audit/validate_patch?debug=QUERY_SECRET", json={"repo": "r", "patch": patch, "pack_id": "pack-a"},
+             headers={"X-API-Token": TOKEN, "Authorization": "Bearer JWT_SECRET", "X-Other": "OTHER_HEADER_SECRET",
+                      "Cookie": "COOKIE_SECRET=1", **ua})
+    api.post("/audit/packs/pack-a/status", headers={"X-API-Token": "wrong-" + TOKEN, **ua},
+             json={"status": "claimed", "note": "NOTE_SECRET"})
     raw = action_log.log_path().read_text()
-    for secret in (TOKEN, "SECRET_PATCH_BODY", "QUERY_SECRET", "JWT_SECRET", "testclient"):
+    for secret in (TOKEN, "SECRET_PATCH_BODY", "QUERY_SECRET", "JWT_SECRET", "testclient", "OTHER_HEADER_SECRET",
+                   "COOKIE_SECRET", "UA_TAIL_SECRET", "NOTE_SECRET"):
         assert secret not in raw
     rows = action_log.read()
     assert [r["caller"] for r in rows] == ["token", "none"]
-    assert set(rows[0]) == {"at", "id", "method", "route", "ids", "caller", "client", "status", "ms"}
+    assert set(rows[0]) == {"at", "id", "method", "route", "ids", "caller", "client", "status", "ms", "ua", "detail"}
+    assert rows[0]["ua"] == "curl"
+
+
+def test_a_request_says_where_it_came_from(api: TestClient) -> None:
+    """The origin and session labels and the client's product name, and nothing else of a header."""
+    api.post("/audit/packs/pack-a/status", json={"status": "claimed"},
+             headers={"X-API-Token": TOKEN, "X-Audit-Origin": "pack-loop", "X-Audit-Session": "night-20261208:7",
+                      "User-Agent": "python-httpx/0.28"})
+    row = action_log.read()[-1]
+    assert (row["origin"], row["session"], row["ua"]) == ("pack-loop", "night-20261208:7", "python-httpx")
+    assert row["detail"] == {"force": False, "override": False, "to": "claimed"}
+    assert action_log.summary()["by_origin"] == {"pack-loop": 1}
+
+
+@pytest.mark.parametrize("value", ["two words", "a\tb", "x" * 81, "", "-leading", "né", "a;b", '{"k":1}'])
+def test_an_origin_that_is_not_a_label_is_dropped_whole(api: TestClient, value: str) -> None:
+    api.post("/audit/packs/pack-a/status", json={"status": "claimed"},
+             headers={"X-API-Token": TOKEN, "X-Audit-Origin": value.encode("utf-8"), "X-Audit-Session": value.encode()})
+    row = action_log.read()[-1]
+    assert "origin" not in row and "session" not in row
+
+
+def test_validate_patch_says_what_it_was_asked_without_the_patch(api: TestClient) -> None:
+    """Refused before any work (an unknown repo), the line still names the repo, the packs and the patch's hash."""
+    patch = "diff --git a/x.py b/x.py\n+SECRET_PATCH_BODY = 1\n"
+    body = {"repo": "no-such-repo", "patch": patch, "pack_id": "pack-a", "pack_ids": ["pack-b"]}
+    api.post("/audit/validate_patch", headers={"X-API-Token": TOKEN}, json=body)
+    api.post("/audit/validate_patch", headers={"X-API-Token": TOKEN}, json=body)
+    first, second = action_log.read()[-2:]
+    assert first["detail"] == {"repo": "no-such-repo", "packs": ["pack-a", "pack-b"], "patch_bytes": len(patch),
+                               "patch_sha": action_log.patch_sha(patch), "pinned": False, "revalidate": False,
+                               "waiver": False}
+    assert second["detail"]["patch_sha"] == first["detail"]["patch_sha"]  # a resend reads as one
+    assert "SECRET_PATCH_BODY" not in action_log.log_path().read_text()
+
+
+def test_a_note_keeps_labels_and_numbers_never_free_text() -> None:
+    rid, token = action_log.new_request()
+    try:
+        action_log.note(repo="argus-lens", n=3, ok=True, took=1.26, kinds=["py", "has space", "ts"],
+                        reason="tests failed: assert x == 1", blob={"a": 1}, nothing=None)
+        action_log.note(**{"bad key": "x"})
+        with action_log.phase("suite"):
+            pass
+        with pytest.raises(RuntimeError), action_log.phase("suite"):  # a step that raises is still timed
+            raise RuntimeError("boom")
+        detail = dict((action_log.current() or {})["detail"])
+    finally:
+        action_log.end_request(token)
+    assert detail.pop("ms_suite") >= 0
+    assert detail == {"repo": "argus-lens", "n": 3, "ok": True, "took": 1.3, "kinds": ["py", "ts"]}
+    action_log.note(repo="outside-a-request")  # a no-op, never an error
+    with action_log.phase("x"):
+        pass
+
+
+def test_a_note_never_grows_past_its_cap() -> None:
+    rid, token = action_log.new_request()
+    try:
+        action_log.note(**{f"k{i}": i for i in range(action_log.DETAIL_KEYS_MAX + 20)})
+        action_log.note(k0=99, many=[f"p{i:03}" for i in range(60)])
+        detail = (action_log.current() or {})["detail"]
+        assert len(detail) == action_log.DETAIL_KEYS_MAX and detail["k0"] == 99 and "many" not in detail
+    finally:
+        action_log.end_request(token)
+    assert action_log._fact([f"p{i:03}" for i in range(60)]) == [f"p{i:03}" for i in range(action_log.DETAIL_LIST_MAX)]
+
+
+def test_this_repos_clients_name_their_origin() -> None:
+    """Each job that calls the API says which it is, with a label the log keeps."""
+    root = Path(action_log.__file__).resolve().parents[1]
+    for rel, origin in (("auditor/pack_loop.py", "pack-loop"), ("auditor/revalidate.py", "revalidate"),
+                        ("auditor/awaiting_evidence.py", "awaiting-evidence"), ("cli.py", "cli"),
+                        ("auditor/mcp_server.py", "mcp")):
+        assert origin in action_log.ORIGINS and action_log.label(origin) == origin
+        assert f'"{origin}"' in (root / rel).read_text(encoding="utf-8"), rel
+    assert action_log.origin_headers("cli", "run 1") == {"X-Audit-Origin": "cli"}
+    assert action_log.origin_headers("cli", "run-1") == {"X-Audit-Origin": "cli", "X-Audit-Session": "run-1"}
+
+
+def test_no_gate_reads_the_origin() -> None:
+    """Origin, session, client and detail are what the client or the handler said: telemetry. What attributes,
+    resolves or gates work takes the agent from the token (``action_log.agent``) and reads none of them."""
+    root = Path(action_log.__file__).resolve().parent
+    reads = re.compile(r"""(\[|get\()\s*["'](origin|session|ua|detail)["']|ORIGIN_HEADER|SESSION_HEADER""")
+    for name in ("merge_trust", "autonomy", "evidence", "agent_pack", "trust_metrics", "agent_tokens", "auth",
+                 "pack_gc", "revalidate", "awaiting_evidence", "decisions"):
+        src = (root / f"{name}.py").read_text(encoding="utf-8")
+        assert not reads.search(src), f"auditor/{name}.py reads the action log's origin fields"
+    assert set(inspect.signature(action_log.set_caller).parameters) == {"caller", "agent", "scope", "token_sha"}
 
 
 def test_the_log_is_append_only(api: TestClient) -> None:

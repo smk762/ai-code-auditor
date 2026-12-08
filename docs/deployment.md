@@ -108,6 +108,39 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 Set `AI_AUDIT_REST_TZ` to the host's timezone; the window
 is in `config/rest_windows.yaml`. `ai-audit rest-run --force` runs outside it, and `--dry-run` stubs the workers.
 
+### Why this schedule
+
+Each cadence is set by what the job's cost follows and what its findings turn into. Reviewed 2026-12-08 against the
+pack index, the action log (3 to 8 December) and three nights of the pack loop; the numbers below are from that
+review, so check them again before changing a timer.
+
+| Job | Cadence | Why |
+|---|---|---|
+| Merge refresh | hourly | A finding reaches an agent while the change is still fresh. Its packs are worked: 1,414 resolved with evidence, 205 of them HIGH. The nightly scan re-reported none of them, so this lane is not a preview of the nightly one |
+| Batch review | nightly | Reviews are cached by the code's content (`auditor/llm_cache.py`), so cost follows churn, not how often the timer fires: a second run the same night would cost nothing and find nothing. 74% of its packs end resolved, 13% wontfix. Files still churning wait up to 3 days (`auditor/batch_review.py`) |
+| Pack loop | after the batch review | It works the packs that scan just ranked. It stops on its night budget (`spend.pack_loop_night_usd`), long before 08:00, so its clearance rate is set by that cap and by how many sessions end without a fix, not by the timer |
+| Ecosystem run | nightly | No paid model; it needs the night's mirror sync |
+| Readiness, trust metrics | nightly, inside the batch review | No paid model; they read the mirrors the rest run just synced |
+| Wiki refresh, weekly hunt, replay | weekly | Each rereads whole repos, so a week of merges is the smallest change worth its cost. Wiki pages also wait `wiki.min_interval_days` |
+| Watchdog, merge poll | hourly | Both are free, and each hour a stage runs and produces nothing is an hour of merges unreviewed |
+
+Changes considered and not made:
+
+- **Hold merge-refresh findings until the nightly scan confirms them.** The lane looked noisy: 41% of its packs were
+  `wontfix` against 23% resolved. About two thirds of those closures were one bulk triage on 2026-12-06 of findings in
+  files that only imported the change, a fault fixed in #433, not findings a person judged wrong. Holding the lane
+  would have kept the 1,414 evidenced fixes above from agents until a scan that never re-reports them.
+- **Run the pack loop longer or more often.** Of 63 sessions, 25 resolved a pack, 20 found the finding wrong and 14
+  handed the pack back; half the loop's spend resolved nothing. More sessions would buy the same ratio. Checking a
+  finding against `dev` before a session starts comes first.
+- **Scan less often to save money.** The batch review already costs nothing for unchanged code. Its spend follows the
+  suite's churn (every repo had 50 or more commits in 30 days), which a slower timer delays without reducing.
+
+What would change this: a lane whose cost per evidenced resolution is far from the others', or a job whose findings
+are mostly closed unworked. `reports/api_actions.jsonl` says which job sent each `validate_patch` (its `origin`) and
+where each run's time went (`detail`), which is what a change to the validator's schedule or caching should be
+judged on.
+
 ## Audit profiles
 
 A profile audits a repo set apart from the one in `config/`: a client's repo, a side project, anything whose findings
