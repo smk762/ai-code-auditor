@@ -441,7 +441,9 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
 
 # ── the merge policy covers its own gate ─────────────────────────────────────
 
-@pytest.mark.parametrize("path", ["auditor/server_merge.py", "auditor/merge_grants.py"])
+@pytest.mark.parametrize("path", ["auditor/server_merge.py", "auditor/merge_grants.py", "auditor/repo_readiness.py",
+                                  "auditor/agent_tokens.py", "auditor/github_auth.py",
+                                  "auditor/merge_enforcement.py"])
 def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
     assert autonomy.policy_reason([path])
     assert Path(path).is_file()
@@ -539,30 +541,61 @@ def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path:
     assert all(not p.startswith(("PUT", "POST")) for p in restricted.paths)  # reads only
 
 
-def test_the_reconciliation_flags_a_merge_into_dev_the_route_did_not_make(world) -> None:
+def _prs(now: datetime, *rows: tuple[int, str]) -> list[dict]:
+    return [{"number": n, "html_url": f"u{n}", "merged_at": now.isoformat(), "merge_commit_sha": sha,
+             "updated_at": now.isoformat()} for n, sha in rows]
+
+
+def _github(prs: list[dict], merged_by: dict[int, str | None]) -> ReadHub:
+    answers: dict[str, tuple[int, object]] = {"/repos/owner/demo/pulls?": (200, prs)}
+    for n, login in merged_by.items():
+        answers[f"/repos/owner/demo/pulls/{n}"] = (200, {"merged_by": {"login": login} if login else None})
+    return ReadHub(answers)
+
+
+def test_the_reconciliation_tells_the_route_the_owner_and_anyone_else_apart(world) -> None:
     assert _merge(world)[0] == 200  # the route merges PR 7 as MERGE_SHA
     now = datetime.now(UTC)
-    prs = [{"number": 7, "html_url": "u7", "merged_at": now.isoformat(), "merge_commit_sha": MERGE_SHA,
-            "updated_at": now.isoformat()},
-           {"number": 8, "html_url": "u8", "merged_at": now.isoformat(), "merge_commit_sha": "d" * 40,
-            "updated_at": now.isoformat()},
-           {"number": 9, "html_url": "u9", "merged_at": None, "merge_commit_sha": "e" * 40,
-            "updated_at": now.isoformat()}]
-    hub = ReadHub({"/repos/owner/demo/pulls?": (200, prs)})
-    rep = merge_enforcement.reconcile(world["out"], hub=hub, targets=[("demo", "owner/demo")],
-                                      now=now + timedelta(minutes=1))
-    assert rep["merged"] == 2 and rep["by_route"] == 1 and rep["share_by_route"] == 0.5
-    [u] = rep["repos"]["demo"]["unaccounted"]
-    assert u["pr"] == 8 and u["merge_sha"] == "d" * 40 and u["after_route_live"] is True
-    checks = watchdog.check_merges(report=merge_enforcement.load_reconciliation(world["out"]))
-    assert [c.name for c in checks] == ["merges:unaccounted"] and "demo#8" in checks[0].detail
+    prs = _prs(now, (7, MERGE_SHA), (8, "d" * 40), (9, "e" * 40), (10, "f" * 40), (11, "0" * 40))
+    hub = _github(prs, {7: "audit-merge-bot", 8: "Owner-Login", 9: "someone-else", 10: "audit-merge-bot", 11: None})
+    rep = merge_enforcement.reconcile(world["out"], hub=hub, targets=[("demo", "owner/demo")], now=now,
+                                      identity="audit-merge-bot", owners={"owner-login"})
+    cats = {r["pr"]: r["category"] for r in rep["repos"]["demo"]["outside_route"]}
+    assert cats == {8: "owner", 9: "other", 10: "identity_unlogged", 11: "unread"}
+    assert rep["by_route"] == 1 and rep["merged"] == 5 and rep["share_by_route"] == 0.2
+    assert sorted(u["pr"] for u in rep["flagged"]) == [9, 10, 11]  # never the owner's
+    checks = {c.name: c for c in watchdog.check_merges(report=merge_enforcement.load_reconciliation(world["out"]))}
+    assert checks["merges:identity_unlogged"].status == "fail" and "demo#10" in checks["merges:identity_unlogged"].detail
+    assert checks["merges:outside_route"].status == "warn"
+    assert "demo#9" in checks["merges:outside_route"].detail and "demo#8" not in checks["merges:outside_route"].detail
 
 
-def test_before_the_route_has_merged_anything_the_watchdog_stays_quiet(tmp_path: Path) -> None:
+def test_the_owners_merges_alone_never_alert(world) -> None:
     now = datetime.now(UTC)
-    prs = [{"number": 3, "html_url": "u3", "merged_at": now.isoformat(), "merge_commit_sha": "f" * 40,
-            "updated_at": now.isoformat()}]
-    rep = merge_enforcement.reconcile(tmp_path, hub=ReadHub({"/repos/o/x/pulls?": (200, prs)}),
-                                      targets=[("x", "o/x")], now=now)
-    assert rep["unaccounted"] == 1 and rep["unaccounted_after_route_live"] == 0
+    hub = _github(_prs(now, (8, "d" * 40)), {8: "owner-login"})
+    rep = merge_enforcement.reconcile(world["out"], hub=hub, targets=[("demo", "owner/demo")], now=now,
+                                      identity="audit-merge-bot", owners={"owner-login"})
+    assert rep["counts"]["owner"] == 1 and rep["flagged"] == []
     assert [c.status for c in watchdog.check_merges(report=rep)] == ["ok"]
+
+
+def test_with_no_merge_identity_configured_everything_is_a_persons_or_unattributed_and_nothing_alerts(
+        world, monkeypatch) -> None:
+    monkeypatch.delenv("AI_AUDIT_MERGE_IDENTITY", raising=False)
+    monkeypatch.setenv("AI_AUDIT_MERGE_OWNER", "owner-login")
+    now = datetime.now(UTC)
+    hub = _github(_prs(now, (8, "d" * 40), (9, "e" * 40)), {8: "someone-else", 9: None})
+    rep = merge_enforcement.reconcile(world["out"], hub=hub, targets=[("demo", "owner/demo")], now=now)
+    assert rep["merge_identity"] is None and rep["owners"] == ["owner-login"]
+    assert rep["counts"]["person_or_unattributed"] == 2 and rep["flagged"] == []
+    assert [c.status for c in watchdog.check_merges(report=rep)] == ["ok"]
+
+
+def test_the_owner_and_identity_come_from_settings_not_code(monkeypatch) -> None:
+    from auditor import github_auth
+
+    monkeypatch.setenv("AI_AUDIT_MERGE_IDENTITY", "bot[bot]")
+    monkeypatch.setenv("AI_AUDIT_MERGE_OWNER", "a, b")
+    assert github_auth.merge_identity() == "bot[bot]" and github_auth.merge_owners() == {"a", "b"}
+    src = Path(merge_enforcement.__file__).read_text(encoding="utf-8")
+    assert "smk762" not in src

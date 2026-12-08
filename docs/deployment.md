@@ -229,11 +229,17 @@ Classic branch protection can do the same with "Restrict who can push", but only
   - `restricted`: updates are restricted, with the actors on the list where the token can read them;
   - `open`: anyone with write access can merge;
   - `unknown`: the token couldn't read the rules. Reading a bypass list or classic protection needs admin read.
-- `ai-audit merge-enforcement reconcile`, which the nightly repo audit also runs, lists every PR merged into `dev` in
-  the last 14 days that the route's log (`reports/server_merges.jsonl`) doesn't account for, by merge commit sha.
-  It also gives the route's share of merges, the metric that judges this change. It writes
-  `reports/merge_reconciliation.json`.
-- The hourly watchdog's `merges` check sends a notice for each such merge made after the route's first merge.
+- `ai-audit merge-enforcement reconcile`, which the nightly repo audit also runs, sorts every PR merged into `dev`
+  in the last 14 days by who GitHub says merged it, against the route's log (`reports/server_merges.jsonl`) by
+  merge commit sha. Set `AI_AUDIT_MERGE_IDENTITY` (the login the merge token acts as) and `AI_AUDIT_MERGE_OWNER`
+  (your login) beside the token:
+  - a merge by the merge identity must be in the route's log; one that isn't means the credential was used elsewhere;
+  - a merge by the owner is a person's: listed and counted, never an alert;
+  - a merge by anyone else bypassed the route.
+  Until a merge identity is set, every merge outside the log is "a person's or unattributed" and nothing alerts.
+  The route's share of merges is the metric that judges this change. It writes `reports/merge_reconciliation.json`.
+- The hourly watchdog's `merges` check fails on a merge identity merge the log lacks, and sends a notice for one by
+  anyone else.
 
 Where `dev` is `restricted`, an out-of-band merge is refused. Everywhere else, it is caught the next morning.
 

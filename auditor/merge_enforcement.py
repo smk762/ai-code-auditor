@@ -12,12 +12,16 @@ merge identity and the owner update it. Nothing here changes a GitHub setting. I
   means the forge refuses an out-of-band merge; ``open`` means any writer can merge; ``unknown`` is anything the
   token couldn't read, never a pass.
 - :func:`reconcile` (nightly, and ``ai-audit merge-enforcement reconcile``): every PR merged into ``dev`` in the
-  last ``days`` days, set against the merge route's log by merge commit sha. A merge the log doesn't account for is
-  listed: where ``dev`` isn't restricted, an out-of-band merge is at least caught the next morning. Its share of
-  merges carried out by the route is the metric that judges the change. ``reports/merge_reconciliation.json``.
+  last ``days`` days, by who GitHub says merged it (``merged_by``), set against the merge route's log by merge
+  commit sha (:data:`CATEGORY_MEANING`). The merge identity (``AI_AUDIT_MERGE_IDENTITY``) must be in the log, else
+  its credential was used outside the route; the owner (``AI_AUDIT_MERGE_OWNER``) is a person's merge, counted and
+  never an alert; anyone else bypassed the route. With no merge identity configured yet, a merge outside the log
+  is "a person's or unattributed" and nothing alerts. Where ``dev`` isn't restricted, an out-of-band merge is at
+  least caught the next morning. The route's share of merges is the metric that judges the change.
+  ``reports/merge_reconciliation.json``.
 
-The watchdog reads the reconciliation (``watchdog.check_merges``): once the route has merged anything, a merge
-into dev after that which it doesn't account for is a notice.
+The watchdog reads the reconciliation (``watchdog.check_merges``): a merge by the merge identity the log doesn't
+hold is a failure; one by anyone but the identity and the owner, or one whose merger couldn't be read, a notice.
 """
 from __future__ import annotations
 
@@ -201,36 +205,82 @@ def merged_into_dev(slug: str, hub: ReadHub, since: datetime) -> tuple[list[dict
     return out, f"more than {MAX_PAGES * 100} closed PRs updated in the window: the oldest weren't read"
 
 
+# Who merged each PR into dev, as GitHub says (``merged_by``), against the route's log.
+ROUTE, IDENTITY_UNLOGGED, OWNER, OTHER, UNREAD, UNATTRIBUTED = (
+    "route", "identity_unlogged", "owner", "other", "unread", "person_or_unattributed")
+CATEGORY_MEANING = {
+    ROUTE: "merged by the merge identity, and in the route's log: the route's own merge",
+    IDENTITY_UNLOGGED: "merged by the merge identity but not in the route's log: its credential was used outside "
+                       "the route (alert)",
+    OWNER: "merged by the owner (AI_AUDIT_MERGE_OWNER): a person's merge, listed and counted, never an alert",
+    OTHER: "merged by anyone else: it bypassed the route (alert)",
+    UNREAD: "who merged it couldn't be read (alert, once a merge identity is configured)",
+    UNATTRIBUTED: "no merge identity is configured yet (AI_AUDIT_MERGE_IDENTITY), so a merge outside the route's "
+                  "log is a person's or unattributed: listed, never an alert",
+}
+ALERTS = (IDENTITY_UNLOGGED, OTHER, UNREAD)
+MAX_LOOKUPS = 150  # single-PR reads per repo per run, for merged_by
+
+
+def _merged_by(slug: str, number: Any, hub: ReadHub) -> str | None:
+    code, pr = hub.get(f"/repos/{slug}/pulls/{number}")
+    if code != 200 or not isinstance(pr, dict):
+        return None
+    login = (pr.get("merged_by") or {}).get("login") if isinstance(pr.get("merged_by"), dict) else None
+    return str(login) if login else None
+
+
+def categorize(merge_sha: str, merged_by: str | None, logged: set[str], identity: str,
+               owners: set[str]) -> str:
+    """Which of :data:`CATEGORY_MEANING` one merge into dev is. Logins compare case-insensitively."""
+    by = (merged_by or "").lower()
+    if not identity:
+        return ROUTE if merge_sha in logged else UNATTRIBUTED
+    if by and by == identity.lower():
+        return ROUTE if merge_sha in logged else IDENTITY_UNLOGGED
+    if merge_sha in logged:  # in the log but GitHub names someone else: not the route's merge as it says
+        return OTHER if by else UNREAD
+    if by and by in owners:
+        return OWNER
+    return OTHER if by else UNREAD
+
+
 def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None = None, hub: ReadHub | None = None,
-              days: int = DAYS, now: datetime | None = None,
-              targets: list[tuple[str, str]] | None = None) -> dict[str, Any]:
-    """Merges into dev the merge route's log doesn't account for, per repo, and the route's share."""
-    from auditor import server_merge
+              days: int = DAYS, now: datetime | None = None, targets: list[tuple[str, str]] | None = None,
+              identity: str | None = None, owners: set[str] | None = None) -> dict[str, Any]:
+    """Every merge into dev in the window, by who GitHub says merged it, against the route's log."""
+    from auditor import github_auth, server_merge
 
     now = now or datetime.now(UTC)
     since = now - timedelta(days=days)
     hub = hub or GitHubReadHub()
-    logged = server_merge.merged_shas(output_dir)
-    route_rows = [r for r in server_merge.read_log(output_dir) if r.get("outcome") == "merged"]
-    first = min((t for r in route_rows if (t := _when(r.get("at")))), default=None)
+    ident = github_auth.merge_identity() if identity is None else identity
+    own = {o.lower() for o in (github_auth.merge_owners() if owners is None else owners)}
+    logged = set(server_merge.merged_shas(output_dir))
     per: dict[str, Any] = {}
-    total = by_route = 0
-    unaccounted: list[dict[str, Any]] = []
+    counts = {c: 0 for c in CATEGORY_MEANING}
+    flagged: list[dict[str, Any]] = []
+    total = 0
     for name, slug in (targets if targets is not None else _targets(repos)):
         merges, err = merged_into_dev(slug, hub, since)
-        mine = [m for m in merges if m["merge_sha"] in logged]
-        other = [{**m, "repo": name, "after_route_live": bool(first and (_when(m["merged_at"]) or since) >= first)}
-                 for m in merges if m["merge_sha"] not in logged]
-        per[name] = {"merged": len(merges), "by_route": len(mine), "unaccounted": other, "error": err or None}
-        total += len(merges)
-        by_route += len(mine)
-        unaccounted += other
+        rows = []
+        for i, m in enumerate(merges):
+            by = _merged_by(slug, m["pr"], hub) if i < MAX_LOOKUPS else None
+            cat = categorize(m["merge_sha"], by, logged, ident, own)
+            rows.append({**m, "repo": name, "merged_by": by, "category": cat})
+        by_cat: dict[str, int] = {}
+        for r in rows:
+            by_cat[r["category"]] = by_cat.get(r["category"], 0) + 1
+            counts[r["category"]] += 1
+        per[name] = {"merged": len(rows), "by_category": by_cat, "error": err or None,
+                     "outside_route": [r for r in rows if r["category"] != ROUTE]}
+        flagged += [r for r in rows if r["category"] in ALERTS]
+        total += len(rows)
+    by_route = counts[ROUTE]
     rep = {"at": now.isoformat(timespec="seconds"), "since": since.isoformat(timespec="seconds"), "days": days,
-           "branch": BRANCH, "merged": total, "by_route": by_route,
-           "share_by_route": round(by_route / total, 4) if total else None,
-           "route_first_merge": first.isoformat(timespec="seconds") if first else None,
-           "unaccounted": len(unaccounted),
-           "unaccounted_after_route_live": sum(1 for u in unaccounted if u["after_route_live"]),
+           "branch": BRANCH, "merge_identity": ident or None, "owners": sorted(own),
+           "merged": total, "by_route": by_route, "share_by_route": round(by_route / total, 4) if total else None,
+           "counts": counts, "meaning": CATEGORY_MEANING, "flagged": flagged, "unaccounted": total - by_route,
            "errors": sorted(n for n, r in per.items() if r["error"]), "repos": per}
     atomic_write_text(_out(output_dir) / REPORT_NAME, json.dumps(rep, indent=1))
     return rep
@@ -243,7 +293,8 @@ def reconcile_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[s
     except Exception as exc:  # noqa: BLE001 — pipeline tail: the error is in the result
         logger.warning("merge reconciliation failed: %s", exc)
         return {"error": str(exc)[:300]}
-    return {k: rep[k] for k in ("merged", "by_route", "unaccounted", "unaccounted_after_route_live", "errors")}
+    return {"merged": rep["merged"], "by_route": rep["by_route"], "flagged": len(rep["flagged"]),
+            "errors": rep["errors"]}
 
 
 def load_reconciliation(output_dir: str | Path | None = None) -> dict[str, Any] | None:

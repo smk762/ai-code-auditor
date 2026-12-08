@@ -23,9 +23,11 @@ each only logged a warning. So these checks look for a signal that should be the
   within ``watchdog.price_change_notice_days``. Both are warnings sent once (a notice), not daily failures.
 - ``tokens`` (#512): a live agent token expiring within ``tokens.expiry_notice_days``, and one with no write
   request for ``tokens.unused_days`` (a candidate to revoke). Notices, once per token; never the token itself.
-- ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). Once the server's
-  merge route has merged anything, a merge into dev after that which its log doesn't account for is a notice, once
-  per set of merge shas; a reconciliation over two days old, or one that couldn't read a repo, is a warning.
+- ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). A merge into dev
+  by the merge identity that the route's log doesn't hold is a failure (its credential was used elsewhere); one by
+  anyone but the identity and the owner, or whose merger couldn't be read, a notice once per set of merge shas. The
+  owner's merges, and everything before a merge identity is configured, never alert. A reconciliation over two days
+  old, or one that couldn't read a repo, is a warning.
 
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
 with its own env and its own semgrep), so a container whose env drifted from ``.env`` is caught too. A failure is sent
@@ -584,16 +586,26 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
         return [Check("merges:stale", "warn", f"the merge reconciliation is from {rep.get('at') or 'an unknown time'}",
                       "Run ai-audit merge-enforcement reconcile; the nightly repo audit runs it")]
     out: list[Check] = []
-    late = [u for r in (rep.get("repos") or {}).values() if isinstance(r, dict)
-            for u in r.get("unaccounted") or [] if isinstance(u, dict) and u.get("after_route_live")]
-    if late:
-        shas = sorted(str(u.get("merge_sha") or "")[:12] for u in late)
-        out.append(Check("merges:unaccounted", "warn",
-                         f"{len(late)} merge(s) into dev since the merge route went live that it didn't make: "
-                         + ", ".join(f"{u.get('repo')}#{u.get('pr')}" for u in late[:8]),
-                         "A person's own merge is expected; anything else bypassed the route: see "
-                         "reports/merge_reconciliation.json and restrict dev (docs/deployment.md)",
-                         alert_key="unaccounted:" + ",".join(shas)))
+    flagged = [u for u in rep.get("flagged") or [] if isinstance(u, dict)]
+    stolen = [u for u in flagged if u.get("category") == "identity_unlogged"]
+    other = [u for u in flagged if u.get("category") != "identity_unlogged"]
+
+    def names(rows: list[dict[str, Any]]) -> str:
+        return ", ".join(f"{u.get('repo')}#{u.get('pr')} by {u.get('merged_by') or 'unknown'}" for u in rows[:8])
+
+    if stolen:
+        out.append(Check("merges:identity_unlogged", "fail",
+                         f"{len(stolen)} merge(s) into dev by the merge identity that the merge route's log doesn't "
+                         f"hold: {names(stolen)}",
+                         "Its credential was used outside the route: rotate AI_AUDIT_MERGE_TOKEN and see "
+                         "reports/merge_reconciliation.json",
+                         alert_key="identity:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in stolen))))
+    if other:
+        out.append(Check("merges:outside_route", "warn",
+                         f"{len(other)} merge(s) into dev by neither the merge identity nor the owner: {names(other)}",
+                         "They bypassed the merge route: restrict dev (docs/deployment.md) and see "
+                         "reports/merge_reconciliation.json",
+                         alert_key="other:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in other))))
     if rep.get("errors"):
         out.append(Check("merges:unread", "warn", f"the reconciliation couldn't read {', '.join(rep['errors'])}",
                          "A 404 is a read token that can't see the repo"))

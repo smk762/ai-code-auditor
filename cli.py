@@ -1602,10 +1602,12 @@ def _run_merge_enforcement(args: argparse.Namespace) -> None:
         return
     share = "n/a" if rep["share_by_route"] is None else f"{rep['share_by_route'] * 100:.0f}%"
     print(f"{rep['merged']} merge(s) into dev in {rep['days']} days, {rep['by_route']} by the merge route ({share}); "
-          f"{rep['unaccounted']} not in its log")
+          + ", ".join(f"{n} {k}" for k, n in rep["counts"].items() if n))
     for name, r in sorted(rep["repos"].items()):
-        for u in r["unaccounted"]:
-            print(f"  {name}#{u['pr']}  {u['merge_sha'][:12]}  {u['merged_at']}  {u['url']}")
+        for u in r["outside_route"]:
+            flag = " !" if u["category"] in me.ALERTS and rep["merge_identity"] else ""
+            print(f"  {u['category']:22s}{flag} {name}#{u['pr']}  {u['merge_sha'][:12]}  by {u['merged_by'] or '?'}  "
+                  f"{u['url']}")
         if r["error"]:
             print(f"  {name}: {r['error']}")
 
