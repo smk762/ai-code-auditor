@@ -534,9 +534,11 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     packs they emit are dated by the code they read, not by when they ran: the mirrors lag
     dev until the nightly sync, and a scan of older code can't show that a fix didn't hold.
 
-    A recurrence is ``disputed`` when the pack was closed without a patch as already handled
-    or not a bug (the agent and the scanner disagree), else ``regressed`` (a fix that didn't
-    hold). ``rate`` counts regressions only.
+    A recurrence is ``disputed`` when the agent and the scanner disagree: the pack was closed without a
+    patch as already handled or not a bug, or the re-report that is the evidence was itself closed
+    ``wontfix`` (already fixed, a duplicate, a false positive, outside the merge's scope). Else it is
+    ``regressed`` (a fix that didn't hold). ``rate`` counts regressions only; ``disputed_rereports``
+    counts the second kind, since closing the re-report is what moves a pack out of ``rate``.
 
     A patch-resolved pack is judged from when its fix reached dev (``landed``, see
     ``fix_landings``), not from when ``validate_patch`` passed: until the patch merges and the
@@ -574,6 +576,9 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     def pack_keys(q: PackView) -> tuple[tuple, ...]:
         return ("pack", q.id), ("scan", q.repo, q.path, q.title)
 
+    # Evidence a wontfix pack stands for: the pack, and the scan finding it was emitted from.
+    dismissed = {k for q in packs if q.status == "wontfix" and q.is_finding for k in pack_keys(q)}
+
     for p in packs:
         if not p.is_finding or p.status != "resolved" or not p.path:
             continue
@@ -601,14 +606,17 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
                 cands.append((sc, i, (("scan", p.repo, f["path"], f["title"]),),
                               f"scan {s.run_id}: {f['title'][:80]}"))
     assigned: dict[int, str] = {}
+    rereport_dismissed: set[int] = set()
     used: set[tuple] = set()
     for _sc, i, keys, text in sorted(cands, key=lambda c: -c[0]):
         if i in assigned or used.intersection(keys):
             continue
         assigned[i] = text
         used.update(keys)
+        if dismissed.intersection(keys):
+            rereport_dismissed.add(i)
 
-    observed = regressed = disputed = 0
+    observed = regressed = disputed = disputed_rereports = 0
     outcomes = outcomes if outcomes is not None else {}
     examples: list[dict[str, Any]] = []
     by_repo: dict[str, dict[str, int]] = defaultdict(lambda: {"observed": 0, "regressed": 0, "disputed": 0})
@@ -623,7 +631,9 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         if not evidence:
             continue
         note = next((str(h.get("note") or "") for h in reversed(p.history) if h.get("status") == "resolved"), "")
-        kind = "disputed" if (_DISPUTE_RE.search(note) and not note.startswith("validate_patch passed")) else "regressed"
+        own = bool(_DISPUTE_RE.search(note)) and not note.startswith("validate_patch passed")
+        kind = "disputed" if own or i in rereport_dismissed else "regressed"
+        disputed_rereports += kind == "disputed" and not own
         outcomes[p.id] = kind
         if kind == "disputed":
             disputed += 1
@@ -635,6 +645,7 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
                              "resolved_at": t.isoformat(), "resolve_note": note[:160], "evidence": evidence})
     return {
         "observed": observed, "regressed": regressed, "disputed": disputed, "pending": pending,
+        "disputed_rereports": disputed_rereports,
         "unlanded": len(unlanded),
         "unlanded_by_repo": dict(sorted(Counter(p.repo for p, _ in unlanded).items())),
         "unlanded_oldest": [{"pack_id": p.id, "repo": p.repo, "path": p.path, "resolved_at": t.isoformat()}

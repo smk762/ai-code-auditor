@@ -627,3 +627,25 @@ def test_a_pack_closed_as_obsolete_by_hand_does_not_reopen_in_gcs_name(tmp_path:
     assert data["status"] == "open" and "pack GC" not in data["status_note"].replace("not by pack GC", "")
     g = tm.gc_metric(tm.load_packs(tmp_path))
     assert (g["closed"], g["reopened"], g["not_gc"]) == (0, 0, {"closed": 1, "reopened": 1})
+
+
+def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
+    """The scanner said it came back and whoever closed the re-report said it didn't: a disagreement."""
+    fixed = [("resolved", 2, PYTEST)]
+    closed = [("wontfix", 40, "already fixed on dev by 4d7cfb66")]
+    packs = [
+        pack("linked", title="Token compared with ==", status="resolved", history=fixed),
+        pack("linked2", title="Secret compared using equality", detected=30, run="r2", status="wontfix",
+             history=closed, recurrence_of="linked"),
+        pack("by-title", title="Upload read into memory with no cap", path="/m/x/b.py", status="resolved", history=fixed),
+        pack("by-title2", title="Upload read into memory with no size cap", path="/m/x/b.py", detected=30, run="r2",
+             status="wontfix", history=closed),
+        pack("open", title="Timeout missing on outbound call", path="/m/x/c.py", status="resolved", history=fixed),
+        pack("open2", title="Timeout missing on outbound call here", path="/m/x/c.py", detected=30, run="r2"),
+    ]
+    # the nightly reports the wontfix pack's finding again: the same evidence, still dismissed
+    later = scan("r3", 50, [("b.py", "Upload read into memory with no size cap", 10)])
+    outcomes: dict[str, str] = {}
+    m = tm.recurrence_metric(packs, [later], outcomes=outcomes)
+    assert outcomes == {"linked": "disputed", "by-title": "disputed", "open": "regressed"}
+    assert (m["observed"], m["regressed"], m["disputed"], m["disputed_rereports"]) == (3, 1, 2, 2)
