@@ -407,9 +407,9 @@ def test_fetch_agent_prs_filters_and_paginates() -> None:
     prs = tm.fetch_agent_prs(gql, "o", repos={"x"})
     assert [(p["number"], p["pack_ids"]) for p in prs] == [(1, []), (3, ["pack-x-0123456789", "pack-x-3"])]
     assert prs[0]["commit_shas"] == ["c1"] and prs[0]["merge_sha"] == "m1"
-    assert [p["agents"] for p in prs] == [[], ["cursor"]]
-    # a row with no attribution, or cached before it, counts as the unknown agent
-    assert tm.pr_agents(prs[0]) == tm.pr_agents({}) == ["unknown"]
+    assert [p["claimed_agents"] for p in prs] == [[], ["cursor"]]  # what the trailers claim: display only
+    # a row cached before the key was renamed still shows its claim
+    assert tm.claimed_agents({"agents": ["cursor"]}) == ["cursor"] and tm.claimed_agents({}) == []
 
 
 # ── end to end ───────────────────────────────────────────────────────────────

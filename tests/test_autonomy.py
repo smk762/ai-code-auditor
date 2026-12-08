@@ -176,9 +176,12 @@ def test_scope_metric_counts_each_class_over_its_mature_prs() -> None:
              _pack("p3", "a", "", ok), _pack("p4", "a", "ssrf", "fixed by hand")]
     events = tm.resolution_events(packs)
     rows = [
-        {"merged_at": "2026-11-02", "mature": True, "observed": True, "reverts": ["x"], "pack_ids": ["p1", "p3"], "agents": [CC]},
-        {"merged_at": "2026-11-03", "mature": True, "observed": True, "reverts": [], "pack_ids": ["p2", "p4"], "agents": [CC]},
-        {"merged_at": "2026-11-20", "mature": False, "observed": True, "reverts": [], "pack_ids": ["p1"], "agents": [CC]},
+        {"merged_at": "2026-11-02", "mature": True, "observed": True, "reverts": ["x"], "pack_ids": ["p1", "p3"],
+         "agent": CC, "attribution": "verified", "verified_packs": ["p1", "p3"]},
+        {"merged_at": "2026-11-03", "mature": True, "observed": True, "reverts": [], "pack_ids": ["p2", "p4"],
+         "agent": CC, "attribution": "verified", "verified_packs": ["p2", "p4"]},
+        {"merged_at": "2026-11-20", "mature": False, "observed": True, "reverts": [], "pack_ids": ["p1"],
+         "agent": CC, "attribution": "verified", "verified_packs": ["p1"]},
     ]
     out = tm.scope_metric(packs, events, {"p1": "regressed", "p2": "held", "p3": "held"}, rows)
     s = out[f"a/ssrf/{CC}"]
@@ -190,7 +193,7 @@ def test_scope_metric_counts_each_class_over_its_mature_prs() -> None:
 def test_scope_window_keeps_the_latest_prs() -> None:
     packs = [_pack(f"p{i}", "a", "ssrf", "validate_patch passed (repo=a, tool=pytest, evidence=tests)") for i in range(25)]
     rows = [{"merged_at": f"2026-11-{i + 1:02d}", "mature": True, "observed": True, "reverts": ["r"] if i < 5 else [],
-             "pack_ids": [f"p{i}"], "agents": [CC]} for i in range(25)]
+             "pack_ids": [f"p{i}"], "agent": CC, "attribution": "verified", "verified_packs": [f"p{i}"]} for i in range(25)]
     s = tm.scope_metric(packs, tm.resolution_events(packs), {}, rows)[f"a/ssrf/{CC}"]
     assert s["prs"] == 20 and s["reverted"] == 0 and s["oldest_merged_at"] == "2026-11-06"
 
@@ -251,13 +254,13 @@ def test_scope_metric_splits_by_agent_and_unattributed_prs_are_unknown() -> None
     packs = [_pack("p1", "a", "ssrf", ok), _pack("p2", "a", "ssrf", ok), _pack("p3", "a", "ssrf", ok)]
     rows = [
         {"merged_at": "2026-11-02", "mature": True, "observed": True, "reverts": ["x"], "pack_ids": ["p1"],
-         "agents": [CUR]},
+         "agent": CUR, "attribution": "verified", "verified_packs": ["p1"]},
         {"merged_at": "2026-11-03", "mature": True, "observed": True, "reverts": [], "pack_ids": ["p2"],
-         "agents": [CC, CUR]},
+         "agent": CC, "attribution": "verified", "verified_packs": ["p2"]},
         {"merged_at": "2026-11-04", "mature": True, "observed": True, "reverts": [], "pack_ids": ["p3"]},
     ]
     out = tm.scope_metric(packs, tm.resolution_events(packs), {}, rows)
-    assert (out[f"a/ssrf/{CUR}"]["prs"], out[f"a/ssrf/{CUR}"]["reverted"]) == (2, 1)
+    assert (out[f"a/ssrf/{CUR}"]["prs"], out[f"a/ssrf/{CUR}"]["reverted"]) == (1, 1)
     assert (out[f"a/ssrf/{CC}"]["prs"], out[f"a/ssrf/{CC}"]["reverted"]) == (1, 0)
     assert out["a/ssrf/unknown"]["prs"] == 1
     assert set(out) == {f"a/ssrf/{CUR}", f"a/ssrf/{CC}", "a/ssrf/unknown"}

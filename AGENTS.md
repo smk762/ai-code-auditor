@@ -154,10 +154,11 @@ curl "$AI_AUDIT_PUBLIC_BASE_URL/audit/pr-summary?packs=<id>,<id>&evidence=repro"
 ai-audit pr-summary --pack <id> --trailers --evidence repro                        # same, locally
 ```
 
-Trust and autonomy are earned per agent, so say who made the fix with `Agent: <tool>:<model>`
-(`&agent=` / `--agent`, e.g. `antigravity:gemini-3.1-pro`). Claude Code and Cursor can skip it: their
-`Co-Authored-By:` line already names them. A fix that names no agent counts as `unknown`, which
-never earns autonomy.
+Say who made the fix with `Agent: <tool>:<model>` (`&agent=` / `--agent`, e.g. `antigravity:gemini-3.1-pro`).
+Claude Code and Cursor can skip it: their `Co-Authored-By:` line already names them. The trailer is shown, never
+trusted: trust and autonomy are credited to the agent whose own token ran `validate_patch` on the PR's exact diff
+(`auditor/trust_metrics.py`), so validate the diff the PR carries, all its packs together, with your own
+`AI_AUDIT_AGENT_TOKEN`. A PR no such run backs counts as `unknown`, which never earns autonomy.
 
 Paste `markdown` into the PR's "Audit packs" section. Don't hide it in an HTML comment: reviewers
 read it.

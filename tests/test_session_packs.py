@@ -169,13 +169,13 @@ def test_the_conductors_scope_is_its_own_and_follows_its_model(monkeypatch: pyte
 
     monkeypatch.setattr(cs, "create_draft_pr", spy)
     monkeypatch.setenv("AI_AUDIT_WORKER_MODEL", "anthropic/claude-opus-5-5")
-    assert cs.conductor_agent() == "conductor:claude-opus-5-5"
+    assert cs.conductor_agent() == "conductor:claude-opus-5.5"
     (tmp_path / "out").mkdir(exist_ok=True)
     (tmp_path / "out" / "autonomy.json").write_text(json.dumps({"scopes": {
         "a/unclassified/claude-code:claude-opus-5.5": {"level": "ready_pr", "reason": "promoted"},
         "a/unclassified/conductor:claude-opus-4-5": {"level": "ready_pr", "reason": "promoted"}}}))
     cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
-    assert seen["draft"] is True and seen["agent"] == "conductor:claude-opus-5-5"
+    assert seen["draft"] is True and seen["agent"] == "conductor:claude-opus-5.5"
 
 
 def test_a_completed_finding_stays_a_pack_without_a_pr_by_default(monkeypatch: pytest.MonkeyPatch,

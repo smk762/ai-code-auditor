@@ -25,13 +25,32 @@ agent_prs              Merged PRs that fix audit packs (they reference a pack id
                        that reverts one of the PR's commits, names the PR, or is titled
                        ``Revert "<PR title>"``. Fix-forwards are counted the same way,
                        as a later commit that names the PR and starts with "fix".
-                       Each PR is attributed to the agents its commits name
-                       (``trailers.agents``), and ``by_scope`` splits the metrics per
-                       (repo, class, agent), the scopes autonomy moves (#61).
+                       ``by_scope`` splits the metrics per (repo, class, agent), the
+                       scopes autonomy moves (#61). The agent is the server's record,
+                       never a trailer: see "Who made a PR" below.
 flow                   Per ISO week and finding type: findings new to a repo's scan and
                        findings gone since its previous scan (rewordings paired). Class
                        ids from #53 will replace the type.
 =====================  ==============================================================
+
+Who made a PR (#546). Each merged agent PR is credited, for ``by_scope`` and so for autonomy, to the agent whose
+own token ran ``validate_patch`` on the PR's exact diff (``reports/validated_changes.jsonl``, ``merge_trust``), the
+record ``/audit/autonomy/decide`` spends trust on. The merged diff comes from the mirror: the merge commit's second
+parent against its merge base with the first (the diff GitHub showed for the PR), or a squash commit against its
+parent. Its ``merge_trust.fingerprint`` must equal a run's that was recorded no later than the merge; the rules are
+``merge_trust.derive``'s (:func:`credited_agent`). Each PR row says which ``attribution`` it got:
+
+- ``verified``: one agent's token validated the diff. Only these name an agent in ``by_scope``, and their scopes
+  are the packs those runs resolved (``verified_packs``), not the packs the PR's body or ``Pack:`` trailers name.
+- ``unverified``: merged after the record began, but no run matches, only shared-token runs do, or runs by two
+  agents cancel. Credited to ``unknown``: measured, never promoted.
+- ``before_record``: merged before the record began. Only trailers could say who made it, so it is ``unknown``.
+- ``pending``: the mirror doesn't have the merge commit yet. ``unknown`` until a later night reads it.
+
+``claimed_agents`` is what the PR's ``Agent:`` trailers or known ``Co-Authored-By:`` lines say: display only
+("claimed by X, not verified"), never a scope. Each scope counts its window's PRs by attribution. The merged diff's
+fingerprint is cached per PR in ``trust_pr_attribution.json`` (with the last night's attribution, which
+``agent_usage`` reads), so a night computes it only for PRs merged since.
 
 Everything is computed from local state: pack YAMLs, the findings DB and the git mirrors. The
 GitHub API is only needed to list agent PRs. That list is cached in ``trust_prs.json`` and
@@ -65,6 +84,13 @@ logger = logging.getLogger(__name__)
 REPORT_NAME = "trust.json"
 HISTORY_NAME = "trust_history.jsonl"
 PRS_CACHE_NAME = "trust_prs.json"
+ATTRIBUTION_NAME = "trust_pr_attribution.json"
+UNKNOWN_AGENT = "unknown"  # trailers.UNKNOWN_AGENT
+VERIFIED, UNVERIFIED, BEFORE_RECORD, PENDING = "verified", "unverified", "before_record", "pending"
+ATTRIBUTIONS = (VERIFIED, UNVERIFIED, BEFORE_RECORD, PENDING)
+BY_SCOPE_ATTRIBUTION = ("server-verified: a PR names an agent only when that agent's own token ran validate_patch on "
+                        "its exact diff before it merged; every other PR (unverified, before_record, pending) is "
+                        "'unknown'. Agent: trailers are display only (claimed_agents)")
 REVERT_WINDOW_DAYS = 14
 # The evidence-bar gates judge resolutions from this many days back, so they measure how fixes are
 # proven now. Two weeks matches the exit criteria's two green weeks; older resolutions stay in the
@@ -830,13 +856,22 @@ def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], 
 
 
 def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: datetime,
-                    window_days: int = REVERT_WINDOW_DAYS, rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Merged agent PRs and their reverts. *rows*, when given, gets every PR row (the report keeps 100)."""
+                    window_days: int = REVERT_WINDOW_DAYS, rows: list[dict[str, Any]] | None = None,
+                    attribution: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Merged agent PRs and their reverts. *rows*, when given, gets every PR row (the report keeps 100).
+    *attribution* is :func:`attribute`'s, by PR url: a PR it doesn't cover is credited to no agent."""
     rows = rows if rows is not None else []
+    attribution = attribution or {}
     for pr in prs:
         row = {k: pr.get(k) for k in ("repo", "number", "title", "url", "merged_at")}
         row["pack_ids"] = list(pr.get("pack_ids") or [])
-        row["agents"] = pr_agents(pr)
+        got = attribution.get(str(pr.get("url") or "")) or {}
+        row["agent"] = str(got.get("agent") or UNKNOWN_AGENT)
+        row["attribution"] = str(got.get("attribution") or UNVERIFIED)
+        row["attribution_problem"] = str(got.get("problem") or ("" if got else "not attributed"))
+        row["claimed_agents"] = claimed_agents(pr)  # display only
+        if row["attribution"] == VERIFIED:
+            row["verified_packs"] = [str(x) for x in got.get("packs") or []]
         merged = _parse_ts(pr.get("merged_at"))
         row["mature"] = bool(merged and now - merged >= timedelta(days=window_days))
         try:
@@ -854,8 +889,12 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
     mature = [r for r in obs if r["mature"]]
     rev = [r for r in obs if r.get("reverts")]
     fix = [r for r in obs if r.get("fixes") and not r.get("reverts")]
+    by_attr = Counter(str(r.get("attribution")) for r in rows)
     return {
         "merged": len(rows), "observed": len(obs), "mature": len(mature),
+        # which attribution each PR got: only ``verified`` ones name an agent in by_scope (module docstring)
+        "attribution": {a: by_attr.get(a, 0) for a in ATTRIBUTIONS},
+        "verified_mature": sum(1 for r in mature if r.get("attribution") == VERIFIED),
         "reverted": len(rev), "fixed_forward": len(fix),
         "rate": _rate(len(rev), len(obs)),
         "mature_rate": _rate(sum(1 for r in mature if r.get("reverts")), len(mature)),
@@ -1010,14 +1049,196 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
                                     if c and c.get("commit")],
                     "pack_ids": sorted(set(PACK_ID_RE.findall(n.get("body") or "")) | set(trailed)),
                     "trailers": bool(trailed),
-                    # who made it (#61): Agent trailers, else known agents' Co-Authored-By lines
-                    "agents": sorted({a for m in msgs for a in trailer_agents(m)}),
+                    # who says they made it: Agent trailers, else known agents' Co-Authored-By lines. Display
+                    # only: by_scope credits the server's record (attribute), never this
+                    "claimed_agents": sorted({a for m in msgs for a in trailer_agents(m)}),
                 }
             info = data.get("pageInfo") or {}
             if not info.get("hasNextPage"):
                 break
             cursor = info.get("endCursor")
     return sorted(found.values(), key=lambda p: p["merged_at"])
+
+
+# ── who made a merged PR: the server's record, never a trailer (#546) ────────
+
+# PR row -> its merged diff's fingerprints (one per form, see merged_fingerprints), None: the mirror can't tell yet
+PrFingerprint = Callable[[dict[str, Any]], "list[str] | None"]
+
+
+def _git_out(path: Path, *args: str) -> str | None:
+    try:
+        r = subprocess.run(["git", *args], cwd=path, capture_output=True, encoding="utf-8", errors="surrogateescape",
+                           timeout=60, check=False)
+    except subprocess.TimeoutExpired:
+        logger.warning("git %s timed out in %s", args[0] if args else "", path)
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+# What `git diff` prints must not depend on the mirror's or the user's config: a/ b/ prefixes, no external or
+# textconv driver, renames detected (as GitHub's PR diff and a default `git diff` do).
+_DIFF = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--no-color", "--no-ext-diff",
+         "--no-textconv", "-M")
+
+
+def merged_diff(path: Path, merge_sha: str, *, binary: bool = False) -> str | None:
+    """The diff a merged PR brought into dev, from the mirror at *path*. A merge commit: its second parent (the PR's
+    head) against the merge base with its first, which is the diff GitHub showed for the PR. A squash (one parent):
+    the commit against its parent. None when the mirror doesn't have the commit yet or it is neither (a root or an
+    octopus merge). *binary* writes binary files as ``git diff --binary`` does (a patch git can apply), not as
+    GitHub's "Binary files ... differ" line."""
+    if not re.fullmatch(r"[0-9a-f]{7,64}", merge_sha or ""):
+        return None
+    line = _git_out(path, "rev-list", "--parents", "-n", "1", merge_sha, "--")
+    parents = line.split()[1:] if line else []
+    flags = (*_DIFF, "--binary") if binary else _DIFF
+    if len(parents) == 2:
+        base = (_git_out(path, "merge-base", parents[0], parents[1]) or "").strip()
+        return _git_out(path, *flags, base, parents[1], "--") if base else None
+    if len(parents) == 1:
+        return _git_out(path, *flags, parents[0], merge_sha, "--")
+    return None
+
+
+def merged_fingerprints(path: Path, merge_sha: str) -> list[str] | None:
+    """The merged diff's ``merge_trust.fingerprint`` in each form an agent may have validated it in: as GitHub and a
+    plain ``git diff`` write it, and as ``git diff --binary`` does. The two differ only when the PR changes a binary
+    file. [""] for a diff whose files can't be named (it matches no run); None as :func:`merged_diff`."""
+    from auditor.merge_trust import DiffError, fingerprint
+
+    out = []
+    for binary in (False, True):
+        diff = merged_diff(path, merge_sha, binary=binary)
+        if diff is None:
+            return None
+        try:
+            out.append(fingerprint(diff))
+        except DiffError:
+            out.append("")
+        if "Binary files " not in diff:  # no binary file: the --binary form is the same diff
+            break
+    return list(dict.fromkeys(out))
+
+
+def load_attribution(output_dir: str | Path) -> dict[str, dict[str, Any]]:
+    """The last refresh's attribution by PR url (``trust_pr_attribution.json``); {} when there is none."""
+    try:
+        data = json.loads((Path(output_dir) / ATTRIBUTION_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    prs = data.get("prs") if isinstance(data, dict) else None
+    return {str(k): v for k, v in prs.items() if isinstance(v, dict)} if isinstance(prs, dict) else {}
+
+
+def write_attribution(output_dir: str | Path, attribution: dict[str, dict[str, Any]], *, at: str) -> None:
+    atomic_write_text(Path(output_dir) / ATTRIBUTION_NAME,
+                      json.dumps({"generated_at": at, "note": BY_SCOPE_ATTRIBUTION, "prs": attribution},
+                                 indent=1, sort_keys=True))
+
+
+def mirror_fingerprints(mirrors: dict[str, Path], cache: dict[str, dict[str, Any]] | None = None) -> PrFingerprint:
+    """A PR's merged-diff fingerprints from its repo's mirror (:func:`merged_fingerprints`), taken from *cache* when
+    it holds them for the same merge commit: a merge commit's diff never changes, so each is read once."""
+    cache = cache or {}
+
+    def fp(pr: dict[str, Any]) -> list[str] | None:
+        sha = str(pr.get("merge_sha") or "")
+        hit = cache.get(str(pr.get("url") or "")) or {}
+        got = hit.get("fingerprints")
+        if sha and hit.get("merge_sha") == sha and isinstance(got, list) and all(isinstance(x, str) for x in got):
+            return list(got)
+        path = mirrors.get(str(pr.get("repo") or ""))
+        if not sha or path is None or not (path / ".git").exists():
+            return None
+        return merged_fingerprints(path, sha)
+    return fp
+
+
+def load_validated(output_dir: str | Path) -> tuple[dict[tuple[str, str], list[dict[str, Any]]], datetime | None]:
+    """validate_patch's record (``merge_trust.RECORD_NAME``) by ``(repo, fingerprint)``, and when it began. Read
+    once, not once per PR: each key holds exactly the runs ``merge_trust.matching`` returns for it."""
+    from auditor.merge_trust import RECORD_NAME
+
+    out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    began: datetime | None = None
+    try:
+        lines = (Path(output_dir) / RECORD_NAME).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):  # no record: nothing is verified, everything is before it
+        return {}, None
+    for raw in lines:
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or not rec.get("repo") or not rec.get("fingerprint"):
+            continue
+        out[(str(rec["repo"]), str(rec["fingerprint"]))].append(rec)
+        if (at := _parse_ts(rec.get("at"))) and (began is None or at < began):
+            began = at
+    return dict(out), began
+
+
+def credited_agent(runs: list[dict[str, Any]]) -> tuple[str, str]:
+    """``(agent, problem)`` for the validate_patch runs on one diff, by ``merge_trust.derive``'s rules: a run with
+    no agent (the shared token) vouches for nobody and cancels nobody; runs by two different agents cancel to ""
+    (unknown). Ids are compared canonically (``trailers.parse_agent``)."""
+    from auditor.merge_trust import SHARED_TOKEN_ONLY
+    from auditor.trailers import parse_agent
+
+    agents = {parse_agent(str(r.get("agent") or "")) for r in runs} - {""}
+    if len(agents) == 1:
+        return agents.pop(), ""
+    if agents:
+        return "", f"the validate_patch runs on this diff were made by {len(agents)} different agents"
+    return "", SHARED_TOKEN_ONLY
+
+
+def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dict[str, Any]]],
+              began: datetime | None, fingerprint_of: PrFingerprint) -> dict[str, dict[str, Any]]:
+    """``{url: {agent, attribution, problem, claimed_agents, merge_sha, fingerprints}}`` for each merged PR (see
+    the module docstring). Only runs recorded no later than the merge count: a run on a merged diff can't have
+    made it. ``agent`` is "unknown" unless ``attribution`` is ``verified``."""
+    out: dict[str, dict[str, Any]] = {}
+    for pr in prs:
+        url, merged = str(pr.get("url") or ""), _parse_ts(pr.get("merged_at"))
+        if not url:
+            continue
+        got: dict[str, Any] = {"agent": UNKNOWN_AGENT, "claimed_agents": claimed_agents(pr),
+                               "merge_sha": str(pr.get("merge_sha") or "")}
+        out[url] = got
+        if began is None or merged is None or merged < began:
+            got["attribution"] = BEFORE_RECORD
+            got["problem"] = "merged before validate_patch recorded who validated a diff: only its trailers say"
+            continue
+        fps = fingerprint_of(pr)
+        if fps is None:
+            got["attribution"], got["problem"] = PENDING, "the mirror doesn't have the merge commit yet"
+            continue
+        got["fingerprints"] = fps
+        repo = str(pr.get("repo") or "")
+        runs = [r for fp in fps if fp for r in records.get((repo, fp), [])
+                if (at := _parse_ts(r.get("at"))) is not None and at <= merged]
+        if not runs:
+            got["attribution"] = UNVERIFIED
+            got["problem"] = "no validate_patch run that resolved a pack matches the merged diff's fingerprint"
+            continue
+        agent, problem = credited_agent(runs)
+        got["attribution"] = VERIFIED if agent else UNVERIFIED
+        got["agent"], got["problem"] = agent or UNKNOWN_AGENT, problem
+        # the packs the runs resolved, as derive takes them: a verified PR's scopes are these, not its Pack: trailers
+        got["packs"] = list(dict.fromkeys(str(p["id"]) for r in runs for p in r.get("packs") or []
+                                          if isinstance(p, dict) and p.get("id")))
+    return out
+
+
+def attribute_prs(output_dir: str | Path, prs: list[dict[str, Any]] | None,
+                  mirrors: dict[str, Path]) -> dict[str, dict[str, Any]]:
+    """:func:`attribute` for the cached PR list against the live record, reusing the last refresh's fingerprints."""
+    if not prs:
+        return {}
+    records, began = load_validated(output_dir)
+    return attribute(prs, records, began, mirror_fingerprints(mirrors, load_attribution(output_dir)))
 
 
 # ── report ───────────────────────────────────────────────────────────────────
@@ -1033,12 +1254,32 @@ def scope_key(repo: str, finding_class: str, agent: str = "") -> str:
     return f"{repo}/{finding_class or 'unclassified'}/{agent or UNKNOWN_AGENT}"
 
 
-def pr_agents(pr: dict[str, Any]) -> list[str]:
-    """The agents a PR row is attributed to. A row cached before attribution (no ``agents`` key)
-    or one no commit attributes is ``unknown``: it counts, but towards no named agent."""
-    from auditor.trailers import UNKNOWN_AGENT
+def claimed_agents(pr: dict[str, Any]) -> list[str]:
+    """The agents a PR's trailers name, as canonical ids (``trailers.parse_agent``): display only. A cache row
+    written before the key was renamed keeps them under ``agents``."""
+    from auditor.trailers import parse_agent
 
-    return list(pr.get("agents") or []) or [UNKNOWN_AGENT]
+    raw = pr.get("claimed_agents") if "claimed_agents" in pr else pr.get("agents")
+    return list(dict.fromkeys(a for v in raw or [] if (a := parse_agent(str(v)))))
+
+
+def scoped_packs(row: dict[str, Any]) -> list[str]:
+    """The packs a PR row counts for in ``by_scope``: for a verified PR, those the validate_patch runs on its diff
+    resolved (``merge_trust.derive``'s packs); otherwise the ids its body and ``Pack:`` trailers name, which only
+    ever reach an ``unknown`` scope."""
+    if credited(row) != UNKNOWN_AGENT:
+        return list(row.get("verified_packs") or [])
+    return list(row.get("pack_ids") or [])
+
+
+def credited(row: dict[str, Any]) -> str:
+    """The agent a PR row counts for in ``by_scope``: its server-verified agent, else ``unknown``. Never a
+    trailer, whatever else the row holds."""
+    from auditor.trailers import parse_agent
+
+    if row.get("attribution") != VERIFIED:
+        return UNKNOWN_AGENT
+    return parse_agent(str(row.get("agent") or "")) or UNKNOWN_AGENT
 
 
 def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: dict[str, str],
@@ -1046,7 +1287,8 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
     """The trust metrics per (repo, finding class, agent): what trust-gated autonomy (#61) promotes on.
 
     A scope's window is its last *window* mature, observed PRs by that agent (a PR fixing packs
-    of several classes, or made by several agents, counts in each). Over the window's packs: ``reverted`` PRs, ``regressed``
+    of several classes counts in each). The agent is :func:`credited`: the server's record, or ``unknown``; the
+    window's PRs are counted by ``attribution``. Over the window's packs: ``reverted`` PRs, ``regressed``
     resolutions (of those a later scan observed), ``no_tests`` resolutions (lint only), and
     ``unproven`` packs: resolved without validate_patch evidence, or on a waiver."""
     by_id = {p.id: p for p in packs}
@@ -1057,15 +1299,15 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
     for r in pr_rows:
         if not (r.get("mature") and r.get("observed")):
             continue
-        keys = {scope_key(p.repo, p.finding_class, a) for pid in r.get("pack_ids") or [] if (p := by_id.get(pid))
-                for a in pr_agents(r)}
+        agent = credited(r)
+        keys = {scope_key(p.repo, p.finding_class, agent) for pid in scoped_packs(r) if (p := by_id.get(pid))}
         for k in keys:
             scoped[k].append(r)
     out: dict[str, Any] = {}
     for key, rows in sorted(scoped.items()):
         rows = sorted(rows, key=lambda r: str(r.get("merged_at") or ""), reverse=True)[:window]
         repo_class = key.rsplit("/", 1)[0]
-        pids = sorted({pid for r in rows for pid in r.get("pack_ids") or []
+        pids = sorted({pid for r in rows for pid in scoped_packs(r)
                        if (p := by_id.get(pid)) and scope_key(p.repo, p.finding_class).rsplit("/", 1)[0] == repo_class})
         evs = [last_event[pid] for pid in pids if pid in last_event]
         observed = [pid for pid in pids if pid in outcomes]
@@ -1073,7 +1315,9 @@ def scope_metric(packs: list[PackView], events: list[dict[str, Any]], outcomes: 
         regressed = sum(1 for pid in observed if outcomes[pid] == "regressed")
         no_tests = sum(1 for e in evs if _no_tests(e))
         unproven = sum(1 for pid in pids if pid not in last_event or last_event[pid]["evidence"] in ("", "waiver"))
+        attr = Counter(str(r.get("attribution") or UNVERIFIED) for r in rows)
         out[key] = {
+            "attribution": {a: attr[a] for a in ATTRIBUTIONS if attr[a]},
             "prs": len(rows), "packs": len(pids), "oldest_merged_at": rows[-1].get("merged_at"),
             "reverted": reverted, "revert_rate": _rate(reverted, len(rows)),
             "observed": len(observed), "regressed": regressed, "recurrence_rate": _rate(regressed, len(observed)),
@@ -1089,7 +1333,9 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             landed: dict[str, datetime | None] | None = None,
             outcome_labels: dict[str, str] | None = None,
             outcome_items: list[dict[str, Any]] | None = None,
-            fidelity_labels: dict[str, str] | None = None) -> dict[str, Any]:
+            fidelity_labels: dict[str, str] | None = None,
+            attribution: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The report. *attribution* is :func:`attribute`'s by PR url; without it every PR is ``unknown``."""
     from auditor import outcome_causes, repro_fidelity, runtime_unchecked
 
     now = now or datetime.now(UTC)
@@ -1099,7 +1345,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
     pr_rows: list[dict[str, Any]] = []
     prs_metric = (agent_pr_metric([p for p in prs if p.get("trailers")
                                    or is_agent_pr(p.get("title") or "", " ".join(p.get("pack_ids") or []))],
-                                  git_log, now=now, rows=pr_rows) if prs is not None else None)
+                                  git_log, now=now, rows=pr_rows, attribution=attribution)
+                  if prs is not None else None)
     report = {
         "generated_at": now.isoformat(),
         "false_resolve": false_resolve_metric(events, now=now),
@@ -1110,6 +1357,7 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "pack_commits": pack_commits,
         "agent_prs": prs_metric,
         "by_scope": scope_metric(packs, events, outcomes, pr_rows),
+        "by_scope_attribution": BY_SCOPE_ATTRIBUTION,
         "flow": flow_metric(scans),
         # why packs end unverified or waived (#165): a report, outside the headline and every gate
         "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),
@@ -1149,6 +1397,9 @@ def headline(report: dict[str, Any]) -> dict[str, Any]:
         "scan_persistence": report["scan_persistence"]["rate"],
         "revert_rate": prs.get("rate"),
         "agent_prs": prs.get("merged"),
+        # #546: the share of mature agent PRs whose agent the server verified (what by_scope can credit)
+        "verified_agent_prs": (prs.get("attribution") or {}).get(VERIFIED),
+        "verified_mature_share": _rate(prs["verified_mature"], prs["mature"]) if "verified_mature" in prs else None,
         "pack_revert_rate": (report.get("pack_commits") or {}).get("rate"),
         "trailer_packs": (report.get("pack_commits") or {}).get("packs"),
         "open_finding_packs": report["inputs"].get("open_finding_packs"),
@@ -1183,9 +1434,11 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
           outcome_items: list[dict[str, Any]] | None = None,
           fidelity_items: list[dict[str, Any]] | None = None,
           packs_out: list[PackView] | None = None,
-          packs_hook: Callable[[list[PackView]], list[PackView]] | None = None) -> dict[str, Any]:
+          packs_hook: Callable[[list[PackView]], list[PackView]] | None = None,
+          attribution_out: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The trust report. *packs_hook* rewrites the loaded packs first: a what-if (``recurrence_labels.what_if``,
-    #334) builds the report as if some links existed, and never writes it."""
+    #334) builds the report as if some links existed, and never writes it. *attribution_out* gets each PR's
+    attribution (:func:`attribute_prs`), for the caller to keep."""
     out = Path(output_dir)
     packs = load_packs(out)
     if packs_hook is not None:
@@ -1206,6 +1459,13 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         except Exception as exc:  # noqa: BLE001 — keep the cached list, say why
             logger.warning("agent PR refresh failed, using cache: %s", exc)
     paths = mirror_paths(mirrors_path)
+    try:
+        attribution = attribute_prs(out, prs, paths)
+    except Exception as exc:  # noqa: BLE001 — without it every PR is unknown: nothing is credited, nothing promoted
+        logger.warning("PR attribution failed, every PR is unknown: %s", exc)
+        attribution = {}
+    if attribution_out is not None:
+        attribution_out.update(attribution)
     attach_code_times(scans, paths)
     git_log = mirror_git_log(paths)
     now_ = now or datetime.now(UTC)
@@ -1235,7 +1495,7 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     from auditor.outcome_causes import load_labels
 
     return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels(),
-                   outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels())
+                   outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels(), attribution=attribution)
 
 
 class LostInputs(RuntimeError):
@@ -1273,10 +1533,14 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     fidelity: list[dict[str, Any]] = []
     packs: list[PackView] = []
-    report = build(out, outcome_items=items, fidelity_items=fidelity, packs_out=packs, **kw)
+    attribution: dict[str, dict[str, Any]] = {}
+    report = build(out, outcome_items=items, fidelity_items=fidelity, packs_out=packs, attribution_out=attribution,
+                   **kw)
     if lost := lost_inputs(load_report(out), report):
         raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}")
     atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1, default=str))
+    if attribution:
+        write_attribution(out, attribution, at=report["generated_at"])
     from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
 

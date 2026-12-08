@@ -113,7 +113,7 @@
     <div class="card span-12">
       <h2>Agent PRs</h2>
       <p class="hint" id="prs-hint"></p>
-      <div class="table-wrap"><table id="prs"><thead><tr><th>PR</th><th>Merged</th><th>Follow-ups</th></tr></thead><tbody></tbody></table></div>
+      <div class="table-wrap"><table id="prs"><thead><tr><th>PR</th><th>Merged</th><th>Agent</th><th>Follow-ups</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
 
@@ -185,15 +185,19 @@ function render() {
   }).join("") || `<tr><td colspan="5" class="empty">No resolved pack has come back.</td></tr>`;
 
   document.getElementById("prs-hint").innerHTML = prs
-    ? `Merged PRs that fix audit packs: the body names a pack id, or the title fixes ai-code-auditor findings. A revert is a commit on the mirror's <span class="mono">dev</span> within ${prs.window_days} days that reverts one of the PR's commits or names it. A fix-forward is a later <span class="mono">fix…</span> commit that names it.`
+    ? `Merged PRs that fix audit packs: the body names a pack id, or the title fixes ai-code-auditor findings. A revert is a commit on the mirror's <span class="mono">dev</span> within ${prs.window_days} days that reverts one of the PR's commits or names it. A fix-forward is a later <span class="mono">fix…</span> commit that names it. A PR counts for an agent only when that agent's own token validated its exact diff before it merged: ${int((prs.attribution || {}).verified)} verified, ${int((prs.attribution || {}).unverified)} not, ${int((prs.attribution || {}).before_record)} merged before the record began, ${int((prs.attribution || {}).pending)} not yet in the mirror.`
     : "No PR list cached yet.";
   document.querySelector("#prs tbody").innerHTML = (prs?.prs || []).map((p) => {
     const fu = !p.observed ? `<span class="muted">no mirror</span>`
       : [...(p.reverts || []).map((s) => `<span class="tag regressed">revert ${esc(s.slice(0, 8))}</span>`),
          ...(p.fixes || []).map((s) => `<span class="tag">fix ${esc(s.slice(0, 8))}</span>`)].join(" ") || `<span class="muted">none${p.mature ? "" : " yet"}</span>`;
     const name = `${esc(p.repo)}#${int(p.number)}`;
-    return `<tr><td>${safeUrl(p.url) ? `<a href="${esc(safeUrl(p.url))}">${name}</a>` : name} ${esc(p.title)}</td><td>${UI.ago(p.merged_at)}</td><td>${fu}</td></tr>`;
-  }).join("") || `<tr><td colspan="3" class="empty">No agent PRs found.</td></tr>`;
+    // the server's record credits the agent; a trailer's claim is shown, never counted (#546)
+    const claimed = (p.claimed_agents || []).map(esc).join(", ");
+    const who = p.attribution === "verified" ? `<span class="mono">${esc(p.agent)}</span>`
+      : `<span class="muted" title="${esc(p.attribution_problem || "")}">${claimed ? `claimed by ${claimed}, ` : ""}not verified${p.attribution === "before_record" ? " (before the record)" : ""}</span>`;
+    return `<tr><td>${safeUrl(p.url) ? `<a href="${esc(safeUrl(p.url))}">${name}</a>` : name} ${esc(p.title)}</td><td>${UI.ago(p.merged_at)}</td><td>${who}</td><td>${fu}</td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="empty">No agent PRs found.</td></tr>`;
 
   const weeks = Object.keys(report.flow);
   const types = [...new Set(weeks.flatMap((w) => [...Object.keys(report.flow[w].new), ...Object.keys(report.flow[w].gone)]))].sort();

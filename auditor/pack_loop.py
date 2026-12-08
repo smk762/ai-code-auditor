@@ -212,7 +212,9 @@ class Route:
 def agent_for(model: str) -> str:
     """The ``Agent:`` trailer for a session on *model* (``claude-sonnet-5-5`` → ``claude-code:claude-sonnet-5.5``):
     autonomy earns and loses levels per agent, so each model must sign as itself."""
-    return "claude-code:" + re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", model)
+    from auditor.trailers import agent_id
+
+    return agent_id("claude-code", model)
 
 
 def security_reason(pick: Pick) -> str:

@@ -14,10 +14,10 @@ Trailers survive squash merges, show in ``git log``, and parse with ``git interp
 * ``Evidence``: the kind ``validate_patch`` reported (repro, tests, test_only, non_code, waiver).
 * ``Class``: the packs' finding class (#53), when they have one.
 * ``Waiver``: the reason, when the fix went through on an ``evidence_waiver``.
-* ``Agent``: who made the fix, as ``<tool>:<model>`` (``antigravity:gemini-3.1-pro``) or just
-  ``<tool>``. Trust is measured and autonomy earned per agent (#61), so a scope one agent earned
-  never carries another. A commit without one is attributed from a ``Co-Authored-By:`` line a
-  known agent writes (:data:`CO_AUTHOR_AGENTS`), else to ``unknown``.
+* ``Agent``: who says they made the fix, as ``<tool>:<model>`` (``antigravity:gemini-3.1-pro``) or just
+  ``<tool>``. A commit without one is read from a ``Co-Authored-By:`` line a known agent writes
+  (:data:`CO_AUTHOR_AGENTS`). Display only: trust is credited to the agent whose own token validated the
+  PR's diff (``merge_trust``, ``trust_metrics.attribute``), never to what a commit says (#546).
 
 ``Evidence`` and ``Class`` describe the commit as its author saw it. The pack store stays the
 truth: the PR summary looks every pack up, so it shows the current status, class and evidence.
@@ -113,20 +113,35 @@ def _slug(text: str) -> str:
     return re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9._-]+", "-", text)).strip("-.")
 
 
+# A Claude model id writes its version with a dash (``claude-opus-5-5``), its display name with a dot (``Claude Opus
+# 5.5``). Both are one agent: the dotted form is the reference (the token store's ids, the Co-Authored-By line).
+_CLAUDE_VERSION_RE = re.compile(r"^(claude-[a-z]+-\d+)-(\d{1,2})$")
+
+
+def canonical_model(model: str) -> str:
+    """The canonical model segment: slugged, provider dropped, a Claude version dotted (``claude-opus-5-5`` →
+    ``claude-opus-5.5``). A dated snapshot id (``claude-sonnet-4-20250514``) is left as it is."""
+    m = _slug(str(model or "").rsplit("/", 1)[-1])
+    return _CLAUDE_VERSION_RE.sub(r"\1.\2", m)
+
+
 def agent_id(tool: str, model: str = "") -> str:
     """The canonical ``<tool>:<model>`` (or ``<tool>``). Raises ValueError for an id that can't be
     one: it is a scope-key segment, so a bad one would split or merge scopes. A LiteLLM model id
-    drops its provider (``anthropic/claude-opus-4-5`` → ``claude-opus-4-5``)."""
+    drops its provider, and a Claude model id's version is dotted (``anthropic/claude-opus-4-5`` →
+    ``claude-opus-4.5``), so a model id and its display name are one agent."""
     if "/" in str(tool):
         raise ValueError(f"not an agent id: {tool!r} (a tool name has no '/')")
-    t, m = _slug(tool), _slug(str(model or "").rsplit("/", 1)[-1])
+    t, m = _slug(tool), canonical_model(model)
     if not _AGENT_PART_RE.match(t) or (m and not _AGENT_PART_RE.match(m)):
         raise ValueError(f"not an agent id: {tool!r} {model!r} (want <tool>[:<model>], letters, digits, . _ -)")
     return f"{t}:{m}" if m else t
 
 
 def parse_agent(value: str) -> str:
-    """An ``Agent:`` trailer value as an agent id, or "" when it can't be one."""
+    """An ``Agent:`` trailer value (or any stored agent id) as the canonical agent id, or "" when it can't be one.
+    Every place that compares agent ids reads them through this, so ids stored before :func:`agent_id` dotted
+    Claude versions (``claude-code:claude-opus-5-5``) are the same agent as the reference form."""
     if "/" in str(value or ""):
         return ""
     tool, _, model = str(value or "").strip().partition(":")
