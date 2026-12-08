@@ -233,12 +233,12 @@ def sync_packs(output_dir: str | Path | None = None, *, dry_run: bool = False, p
     report = load_report(out)
     if report is None:
         return {"skipped": "no readiness report"}
-    caps = {"held": limits.words("readiness.pack_checks_held"),
-            "max_active": limits.count("readiness.packs_max_active"),
-            "max_per_repo": limits.count("readiness.packs_max_per_repo")}
+    held = limits.words("readiness.pack_checks_held")
+    max_active, max_per_repo = limits.count("readiness.packs_max_active"), limits.count("readiness.packs_max_per_repo")
+    caps = {"held": held, "max_active": max_active, "max_per_repo": max_per_repo}
     with pack_lock(out):
         existing = _existing(out)
-        p = plan(report, existing, **caps)
+        p = plan(report, existing, max_active=max_active, max_per_repo=max_per_repo, held=held)
         wanted = p.pop("_wanted")
         counts = {k: len(v) for k, v in p.items()}
         if dry_run:
