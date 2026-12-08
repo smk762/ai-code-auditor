@@ -46,6 +46,18 @@
     </div>
   </section>
 
+  <section class="grid" aria-label="Scheduled runs against the caps they draw on">
+    <div class="card span-12">
+      <h2>Scheduled runs vs caps, next 7 days</h2>
+      <p class="hint" id="forecast-hint">Each scheduled paid run, what it is expected to cost (the most its recent runs
+        spent, plus a margin) and the caps that won't cover it. The hourly watchdog sends a notice once per run and cap
+        for those due within the warning window. Same data: <code>GET /audit/usage/forecast.json</code>.
+        <span class="status warn" id="forecast-problems" hidden></span></p>
+      <table id="forecast"><thead><tr><th>When</th><th>Job</th><th>Expected (basis)</th><th>Short of</th></tr></thead>
+        <tbody></tbody></table>
+    </div>
+  </section>
+
   <section class="grid" aria-label="Spend per provider and model, this budget month and last">
     <div class="card span-12">
       <h2>Spend by provider and model</h2>
@@ -400,6 +412,31 @@ function render() {
   donut("by-model", "model-legend", data.models.filter((m) => m.cost > 0), (e) => modelColor(e.model), (e) => e.model === "manual" ? "manual entries" : e.model.replace("claude-", ""));
 }
 
+// Scheduled runs against the caps (spend_forecast.py). Every figure and string from the API is escaped.
+function forecast(f) {
+  const problems = document.getElementById("forecast-problems");
+  problems.textContent = (f.problems || []).join("; ");
+  problems.hidden = !problems.textContent;
+  const rows = (f.runs || []).map((r) => {
+    const exp = r.stages.map((s) => s.expected_usd == null ? `${esc(s.stage)}: <span class="note">no history</span>`
+      : `${esc(s.stage)} ${money(s.expected_usd)} <span class="note">(${esc(s.basis)})</span>`).join("<br>");
+    const short = r.hits.length ? r.hits.map((h) => `<span class="status ${r.warn ? "critical" : "warn"}">${esc(h.key)}</span> ` +
+      `${money(h.left)} left, needs ${money(h.need + h.before)}`).join("<br>") : `<span class="note">fits</span>`;
+    return `<tr><td>${esc(r.when)}</td><td>${esc(r.job)}</td><td>${exp}</td><td>${short}</td></tr>`;
+  });
+  document.querySelector("#forecast tbody").innerHTML = rows.join("") || `<tr><td colspan="4" class="empty">No scheduled paid run in the next 7 days.</td></tr>`;
+}
+
+async function loadForecast() {
+  try {
+    const r = await fetch("usage/forecast.json");
+    if (!r.ok) throw new Error(`${r.status}`);
+    forecast(await r.json());
+  } catch (e) {
+    document.querySelector("#forecast tbody").innerHTML = `<tr><td colspan="4" class="empty">Could not load the forecast: ${esc(e.message)}</td></tr>`;
+  }
+}
+
 async function load() {
   try {
     const r = await fetch(`usage.json?range=${range}`);
@@ -429,7 +466,9 @@ document.getElementById("heat").addEventListener("mouseleave", () => { tip.style
 
 UI.onThemeChange(render);
 load();
+loadForecast();
 setInterval(load, 60000);
+setInterval(loadForecast, 600000);
 </script>
 </body>
 </html>

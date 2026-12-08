@@ -84,6 +84,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     **{f"spend.lanes.{lane}_usd": (USD, usd) for lane, usd in LANE_DEFAULTS.items()},
     "spend.pack_loop_night_usd": (USD, None),
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
+    "spend.warn_hours_before": (Kind(False, 0.0, lo_open=True), 36.0),
+    "spend.warn_margin_pct": (Kind(False, 0.0, 1000.0), 25.0),
     **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in PROVIDERS},
     "validate.max_concurrent": (COUNT, 3),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
