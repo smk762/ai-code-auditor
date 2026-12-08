@@ -321,7 +321,8 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
             corrections.append({"session_id": r.session_id, "pack_id": r.pack_id, "at": r.at,
                                 "ledger_usd": usd, "run_log_usd": round(run_usd, 6)})
             usd, basis = round(run_usd, 6), "run_log"
-        w = Work(kind=r.action_type, id=r.id, at=_at(r), agent=r.agent, model=r.model, tier=r.tier, repo=r.repo,
+        w = Work(kind=r.action_type, id=r.id, at=_at(r), agent=r.agent, model=r.model, tier=r.tier,
+                 repo=str((index.get(r.pack_id or "") or {}).get("repo") or "") or r.repo,
                  pack_id=r.pack_id, bucket=bucket, cause=cause, billing=r.billing, usd=usd, cost_basis=basis,
                  tokens_in=r.tokens_in, tokens_out=r.tokens_out, route_tier=str(row.get("tier") or ""),
                  title=str((index.get(r.pack_id or "") or {}).get("title") or ""))
