@@ -42,8 +42,15 @@ spend:
   pack_loop_session_usd: 3
 
 pack_loop:
-  # Packs one night of the pack loop works at most.
-  night_packs: 20
+  # Packs of each severity one night of the pack loop works at most, per model provider (the provider of the
+  # model a pack is routed to), each counted on its own: a long HIGH queue can't keep the loop from ever reaching
+  # MEDIUM and LOW, and one provider's sessions don't use up another's. 0 = none. Default 20 each. There is no
+  # total: the night budget above is the bound on the whole run.
+  night_packs_per_severity:
+    anthropic: 20   # Claude: every pack-loop session today
+    xai: 20         # xAI (Grok)
+    gemini: 20      # Google Gemini
+    openai: 20      # OpenAI
 
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.
@@ -55,11 +62,19 @@ validate:
   # Run a project's tests on the one Python its CI workflows pin (#552) instead of the image's own. Off: on 3.12
   # ai-code-auditor's suite passed the 600 s per-run limit and every one of its validations timed out (#545).
   use_ci_python: false
+  # Seconds one test run may take (the patched run; a base run or a repro run gets as long again). The route clamps
+  # a request's timeout_s to it, and its clients' HTTP timeouts follow from it. ai-code-auditor's own suite took
+  # 607 s on 2026-12-08 (310 s once three tests stopped fetching a semgrep registry ruleset), so 600 timed it out.
+  test_timeout_s: 1200
+  # Timed-out runs on one base commit of a repo before validate_patch refuses that repo on that commit at once
+  # (the timeout circuit, auditor/validate_circuit.py). It closes when the base commit changes or a person clears it.
+  timeout_breaker_runs: 2
 
 nightly:
   # Packs the nightly revalidation re-sends to validate_patch at most.
   revalidate_packs: 20
-  # Evidence-drafted PRs the nightly awaiting-evidence pass re-checks at most (one slow suite run is ~15 min).
+  # Evidence-drafted PRs the nightly awaiting-evidence pass re-checks at most (one validation can take three test runs
+  # of validate.test_timeout_s; ai-code-auditor's suite runs about 5 min).
   awaiting_evidence_prs: 5
   # Refresh attempts per unaudited merge, the first included (so this minus 1 retries, an hour apart).
   merge_retry_max: 3

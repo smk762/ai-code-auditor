@@ -65,7 +65,7 @@ def test_a_proven_pr_is_commented_unlabelled_and_marked_ready_never_merged(tmp_p
     rep = _run(tmp_path, hub, lambda body: sent.append(body) or _passed(PACK))
     assert rep["counts"] == {"proven": 1}
     assert sent == [{"repo": "ai-code-auditor", "patch": "diff --git a/x.py b/x.py\n", "pack_ids": [PACK],
-                     "base_ref": BASE, "timeout_s": ae.DEFAULT_TIMEOUT_S, "agent": "ai-audit:awaiting-evidence"}]
+                     "base_ref": BASE, "timeout_s": 1200, "agent": "ai-audit:awaiting-evidence"}]
     assert hub.compared == [("o/ai-code-auditor", "dev", HEAD)]
     assert hub.label_calls == [(7, [], [ae.LABEL])]
     assert hub.ready == ["PR_7"]
@@ -94,6 +94,41 @@ def test_env_failures_retry_quietly_then_escalate_and_a_new_head_resets_the_coun
     assert rep["counts"] == {"escalated": 1}
     assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
     assert "timed out" in hub.comments[0][1] and _pr()["url"] not in rep["prs"]
+
+
+@pytest.mark.parametrize("fail", [
+    TimeoutError("timed out"),                                   # the read: the server is still running it
+    urllib.error.URLError(TimeoutError("timed out")),            # the connect
+])
+def test_no_answer_in_time_counts_toward_the_commit_so_it_cannot_retry_every_night(tmp_path, fail):
+    """A client timeout used to be an uncounted error: retried every night, forever, on the same commit."""
+    hub = FakeHub([_pr()])
+
+    def post(body):
+        raise fail
+
+    for night in range(1, ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, post)
+        assert rep["counts"] == {"env": 1} and rep["prs"][_pr()["url"]]["env_failures"] == night
+    rep = _run(tmp_path, hub, post)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+
+
+def test_a_refusal_by_the_open_timeout_circuit_counts_as_a_timeout(tmp_path):
+    from auditor import validate_circuit
+
+    refused = {"passed": False, "skipped": True, "patch_applied": True, "errors": [], "circuit": "open",
+               "skipped_reason": "validate_patch refuses ai-code-auditor on base commit abc: its tests timed out "
+                                 f"2 run(s) in a row. Way past: {validate_circuit.CLEAR_HINT}"}
+    assert ae.classify(refused, [PACK])[0] == "env"
+
+
+def test_the_default_per_run_timeout_is_the_validator_limit(tmp_path, set_limits):
+    set_limits({"validate.test_timeout_s": 900})
+    sent = []
+    _run(tmp_path, FakeHub([_pr()]), lambda body: sent.append(body) or _passed(PACK))
+    assert sent[0]["timeout_s"] == 900
 
 
 @pytest.mark.parametrize(("body", "result"), [

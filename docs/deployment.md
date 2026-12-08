@@ -96,7 +96,7 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 |---|---|---|
 | `ai-audit-rest` | daily 00:30 | `rest-run`: mirror sync, then the night conductor's missions until the window closes |
 | `ai-audit-batch-review` | daily 01:30 | `repo-run --batch`: the nightly repo audit of changed code (Batch API), then GC, trust and gates |
-| `ai-audit-pack-loop` | after a successful batch review | `ai-audit pack-loop` (`auditor/pack_loop.py`): one headless Claude Code session per resolvable pack, most severe first, under the night budget, session cap and pack count in `config/limits.yaml` (`spend.pack_loop_night_usd`, `spend.pack_loop_session_usd`, `pack_loop.night_packs`), or 08:00. Skipped while the night budget is null. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
+| `ai-audit-pack-loop` | after a successful batch review | `ai-audit pack-loop` (`auditor/pack_loop.py`): one headless Claude Code session per resolvable pack, most severe first, under the night budget, session cap and each provider's per-severity pack count in `config/limits.yaml` (`spend.pack_loop_night_usd`, `spend.pack_loop_session_usd`, `pack_loop.night_packs_per_severity`), or 08:00. Skipped while the night budget is null. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
 | `ai-audit-docker-ecosystem` | daily 02:00 | the ecosystem run, in Docker |
 | `ai-audit-merge-poll` | hourly | the merge refresh of packs and RAG |
 | `ai-audit-wiki-refresh` | Sunday 04:30 | stale wiki pages, then the gated publish |

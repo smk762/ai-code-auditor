@@ -42,7 +42,7 @@ def _stub_llm_client(monkeypatch) -> dict[str, int]:
     return called
 
 
-def test_pipeline_smoke_generates_reports(tmp_path, monkeypatch) -> None:
+def test_pipeline_smoke_generates_reports(tmp_path, monkeypatch, local_semgrep_rules) -> None:
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
     (repo_root / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")

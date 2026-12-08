@@ -405,7 +405,8 @@ def _build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--limit", type=int, default=0, help="At most this many packs (0: all)")
     rv.add_argument("--dry-run", action="store_true", help="Find each pack's fix and base, send nothing")
     rv.add_argument("--refresh-prs", action="store_true", help="Re-list agent PRs from GitHub first")
-    rv.add_argument("--timeout", type=int, default=300, help="validate_patch timeout per pack, seconds")
+    rv.add_argument("--timeout", type=int, default=None,
+                    help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
     rv.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
     ae = sub.add_parser(
@@ -415,8 +416,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ae.add_argument("--limit", type=int, default=0, help="At most this many PRs (0: all)")
     ae.add_argument("--dry-run", action="store_true", help="Find each PR's diff and packs, send nothing, change no PR")
-    ae.add_argument("--timeout", type=int, default=600, help="validate_patch timeout per test run, seconds")
+    ae.add_argument("--timeout", type=int, default=None,
+                    help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
     ae.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
+    vc = sub.add_parser("validate-circuit", help="The timeout circuit: repos validate_patch refuses on a base commit "
+                        "whose tests kept timing out; --clear closes a repo's (a person's call)")
+    vc.add_argument("--clear", default="", metavar="REPO", help="Close this repo's circuits (every base commit)")
+    vc.add_argument("--json", action="store_true", help="Print as JSON")
 
     pg = sub.add_parser("prompt-gate", help="Prompt promotion gate (#224): decide a model_eval --compare run "
                         "again, waiving MEDIUM+ losses a reviewer accepts")
@@ -607,8 +614,9 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
                          "from config/limits.yaml (spend.pack_loop_night_usd, spend.pack_loop_session_usd, "
-                         "pack_loop.night_packs) unless given here; a null night budget skips the run")
-    pl.add_argument("--limit", type=int, default=None, help="Packs to work at most (default 3)")
+                         "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run")
+    pl.add_argument("--limit", type=int, default=None,
+                    help="Packs to work at most (default 3; --nightly: no total, a cap per provider and severity instead)")
     pl.add_argument("--budget-usd", type=float, required=False, default=None,
                     help="The run's dollar cap; no session starts whose cap would pass it (required unless --dry-run "
                          "or --nightly)")
@@ -1149,8 +1157,10 @@ def _run_pack_loop(args, out: str) -> None:
                 print("pack-loop: skipped: spend.pack_loop_night_usd is null in config/limits.yaml")
                 return
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
-        args.limit = args.limit or limits.count("pack_loop.night_packs")
-    args.limit = 3 if args.limit is None else args.limit
+        per_severity = limits.night_packs_per_severity()
+    else:
+        per_severity = None
+        args.limit = 3 if args.limit is None else args.limit
     args.per_pack_usd = 5.0 if args.per_pack_usd is None else args.per_pack_usd
     args.budget_usd = args.budget_usd or 0.0
     if not args.dry_run and args.budget_usd <= 0:
@@ -1169,7 +1179,7 @@ def _run_pack_loop(args, out: str) -> None:
             print(f"Claude Code: {pack_loop.preflight(binary)}")
         except RuntimeError as exc:
             raise SystemExit(str(exc)) from exc
-    rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit,
+    rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
                         budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
@@ -1473,6 +1483,27 @@ def _run_awaiting_evidence(args: argparse.Namespace) -> None:
           + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['url']}  {o['detail'][:140]}")
+
+
+def _run_validate_circuit(args: argparse.Namespace) -> None:
+    from auditor import validate_circuit
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if args.clear:
+        cleared = validate_circuit.clear(out, args.clear.strip(), by="cli")
+        print(json.dumps(cleared, indent=2) if args.json else
+              f"cleared {len(cleared)} timeout circuit(s) for {args.clear.strip()}")
+        return
+    rows = validate_circuit.entries(out)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        print("no timed-out validate_patch runs counted")
+    for e in rows:
+        state = "OPEN    " if e.get("opened_at") else "counting"
+        print(f"{state} {e['repo']}@{str(e['sha'])[:12]}  {e.get('timeouts')} timeout(s) at "
+              f"{e.get('timeout_s')} s, last {e.get('last_at')}")
 
 
 def _run_revalidate(args: argparse.Namespace) -> None:
@@ -2862,6 +2893,8 @@ def main() -> None:
         _run_revalidate(args)
     elif args.command == "awaiting-evidence":
         _run_awaiting_evidence(args)
+    elif args.command == "validate-circuit":
+        _run_validate_circuit(args)
     elif args.command == "prompt-gate":
         from auditor import prompt_gate
 

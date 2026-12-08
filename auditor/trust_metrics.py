@@ -159,6 +159,8 @@ class PackView:
     evidence: dict[str, Any] = field(default_factory=dict)  # verification.evidence: the last validate_patch decision
     description: str = ""  # narrative.description: what a repro-fidelity labeller reads (#251)
     severity: str = ""  # priority.severity: the pack's risk tier (auditor/risk.py) for trust ranks (#546)
+    source: str = ""  # provenance.source: the detector ("semgrep", "llm", ...)
+    finding_id: str = ""  # provenance.finding_id: a scanner's own id, e.g. semgrep:<rule id>:<path>:<line>
 
     @property
     def is_finding(self) -> bool:
@@ -187,6 +189,8 @@ def pack_view(data: dict[str, Any]) -> PackView:
         title=str((data.get("narrative") or {}).get("title") or ""),
         description=str((data.get("narrative") or {}).get("description") or ""),
         severity=str((data.get("priority") or {}).get("severity") or "") if isinstance(data.get("priority"), dict) else "",
+        source=str(prov.get("source") or ""),
+        finding_id=str(prov.get("finding_id") or ""),
         status=str(data.get("status") or "open"),
         detected_at=_parse_ts(prov.get("detected_at")),
         run_id=str(prov.get("run_id") or ""),

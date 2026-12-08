@@ -31,7 +31,9 @@ session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page
 step stops at the open PR instead of watching CI), with a 1-hour prompt cache (:func:`session_env`), under
 ``--max-budget-usd``. A session authenticates as its own agent, with a work-scoped token
 (``AI_AUDIT_AGENT_TOKEN``, :func:`session_settings`); the shared ``AI_AUDIT_API_TOKEN`` is the loop's own, for
-the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs, the
+the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs (the nightly
+run has no total: each model provider works at most its ``pack_loop.night_packs_per_severity`` packs of each
+severity instead), the
 night's ``budget_usd`` (it never starts a session whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended
 without a decision (an error, the session's cap, no RESULT line): that is the environment failing, where a pack
 the agent judged wrong or blocked is a result. A session that leaves its pack claimed without a PR has the claim
@@ -69,6 +71,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -89,7 +92,9 @@ from auditor import (
     work,
 )
 from auditor.fsutil import atomic_write_text
+from auditor.providers import provider_of
 from auditor.textio import LENIENT_TEXT, read_text_lenient
+from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
 
@@ -153,9 +158,10 @@ with nothing changed since its last run. A pack you judge wrong or blocked needs
 validate_patch: once for each fix you believe complete (rules 1 and 2 pass), at most {max_validates} times.
 - Name your repro test in "pack_tests" and say "agent" on the first call.
 - Save the whole response to a file and read it from there:
-  curl -s --max-time 1800 -o /tmp/vp-{pack_id}.json ... (Bash timeout 600000). Read passed, the pack's status, reason
-  and failures. Never send it again to see its output. If the call times out on your side or moves to the
-  background, the run is still going: wait for the file, don't resend.
+  curl -s --max-time {validate_max_time} -o /tmp/vp-{pack_id}.json ... (Bash timeout 600000). Read passed, the pack's
+  status, reason and failures. Never send it again to see its output. If the call times out on your side or moves to
+  the background, the run is still going: wait for the file, don't resend. If it says the tests timed out, or that
+  the timeout circuit refuses the commit, don't validate again: that is the environment, not your fix.
 - 429: wait Retry-After seconds and resend. A fail: read why, fix, and only then validate again.
 The loop records every test and validate_patch command you run."""
 
@@ -858,7 +864,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         wt, branch = make_worktree(pick.checkout, pick.id)
         o.worktree, o.branch = str(wt), branch
         prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=agent_for(o.model),
-                                 max_validates=MAX_VALIDATES) + str(hand.get("prompt") or "")
+                                 max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
+            str(hand.get("prompt") or "")
         res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
                           billing=o.billing)
         o.pr_url = pr_for(wt, branch)
@@ -1117,13 +1124,19 @@ def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
         logger.warning("pack-loop: couldn't record pre-flight feedback on %s: %s", pick.id, exc)
 
 
-def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd: float, per_pack_usd: float,
+def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, budget_usd: float, per_pack_usd: float,
+        per_severity: dict[str, int] | None = None,
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str | None = None,
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
         month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None) -> Report:
-    """*holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
+    """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
+    provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
+    has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
+    over, so the run goes on to the next severity. The provider is that of the model the pick is routed to.
+
+    *holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
     :class:`pack_preflight.Preflight` on the configured mirrors unless given."""
     out = Path(output_dir)
     rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
@@ -1153,10 +1166,17 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
         misses = 0
         plan_limited = False
         check = holds if holds is not None else pack_preflight.Preflight(out)
+        worked: Counter[tuple[str, str]] = Counter()  # sessions per (provider, severity)
+        capped: set[str] = set()
         for pick in ([] if ci_only else rep.picks):
-            if len(rep.outcomes) >= limit:
+            if limit is not None and len(rep.outcomes) >= limit:
                 rep.stopped = f"limit of {limit} packs"
                 break
+            slot = (provider_of(model or route(pick).model), pick.severity)
+            cap = (per_severity or {}).get(slot[0])
+            if cap is not None and worked[slot] >= cap:
+                capped.add(f"{slot[0]} {pick.severity or 'unknown'}")
+                continue  # this provider has had its share of this severity tonight: on to the next
             if rep.spent + per_pack_usd > budget_usd:
                 rep.stopped = f"budget: ${rep.spent:.2f} spent, the next session's ${per_pack_usd:.2f} cap would pass ${budget_usd:.2f}"
                 break
@@ -1176,6 +1196,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
             o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=per_pack_usd,
                        stale_days=stale_days, model=model)
             rep.outcomes.append(o)
+            worked[slot] += 1
             _append(out, o)
             if o.limited:
                 plan_limited = True
@@ -1185,7 +1206,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
                 rep.stopped = f"{misses} sessions in a row ended without a decision"
                 break
         else:
-            rep.stopped = rep.stopped or ("CI pass only" if ci_only else "no packs left to try")
+            rep.stopped = rep.stopped or ("CI pass only" if ci_only else
+                                          f"per-severity limit reached ({', '.join(sorted(capped))})"
+                                          if capped else "no packs left to try")
         if any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
             late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s)
             rep.ci += late

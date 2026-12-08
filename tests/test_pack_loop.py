@@ -121,6 +121,37 @@ def test_limit_and_report_lines(tmp_path):
     assert json.loads((tmp_path / "out" / "pack_loop" / "LATEST.json").read_text())["spent"] == 2.0
 
 
+def test_a_cap_per_severity_lets_the_run_reach_the_next_severity(tmp_path):
+    out = tmp_path / "out"
+    _index(out, [*(_e(f"h{i}", severity="HIGH", score=1 - i / 100) for i in range(4)),
+                 *(_e(f"m{i}", severity="MEDIUM", score=1 - i / 100) for i in range(3)),
+                 _e("l0", severity="LOW")])
+    import auditor.pack_loop as pl
+    orig, pl.checkouts = pl.checkouts, lambda: _checkout(tmp_path)
+    try:
+        rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, per_severity={"anthropic": 2},
+                            budget_usd=100, per_pack_usd=5, ci=lambda *_a, **_k: [],
+                            worker=_worker({}, {"h0", "h1", "m0", "m1", "l0"}))
+    finally:
+        pl.checkouts = orig
+    assert [o.pick.id for o in rep.outcomes] == ["h0", "h1", "m0", "m1", "l0"]  # no total: 2 of each, most severe first
+    assert rep.stopped == "per-severity limit reached (anthropic HIGH, anthropic MEDIUM)"
+
+
+def test_each_provider_has_its_own_cap_per_severity(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(6)])
+    grok = {"m1", "m3", "m4"}  # routed to another provider
+    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+        "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", ""))
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None,
+                        per_severity={"anthropic": 2, "xai": 1}, budget_usd=100, per_pack_usd=5,
+                        ci=lambda *_a, **_k: [], worker=_worker({}, {f"m{i}" for i in range(6)}))
+    assert [o.pick.id for o in rep.outcomes] == ["m0", "m1", "m2"]  # 2 for anthropic, 1 for xai, counted apart
+    assert rep.stopped == "per-severity limit reached (anthropic MEDIUM, xai MEDIUM)"
+
+
 def test_dry_run_spends_nothing(tmp_path):
     def boom(*_a, **_k):
         raise AssertionError("a dry run started a session")
@@ -227,7 +258,8 @@ def test_a_session_by_the_rules_has_no_breach(tmp_path):
 
 
 def test_prompts_format():
-    pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3)
+    pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3,
+                                  validate_max_time=4200)
     assert "Never run the whole suite" in pre and "Don't watch CI" in pre and "/tmp/vp-p.json" in pre
     fix = pack_loop.CI_FIX.format(repo="r", branch="b", pr_url="u", pack_id="p", attempt=1, max_fixes=3,
                                   problem="x", detail="{not a field}")
@@ -253,7 +285,7 @@ def test_the_loop_prompt_says_dont_watch_ci_and_nothing_else(tmp_path, monkeypat
     hand = work.handoff(tmp_path, "r", ["p1"], base_url="http://h", loop=True)
     for model in (pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU):
         prompt = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p1", agent=pack_loop.agent_for(model),
-                                           max_validates=3) + hand["prompt"]
+                                           max_validates=3, validate_max_time=4200) + hand["prompt"]
         assert "Don't watch CI" in prompt and trailers.LOOP_PR_STEP in prompt
         for contradiction in (trailers.PR_STEP, "watch CI,", "GET /audit/house-rules", "overrides"):
             assert contradiction not in prompt
@@ -853,3 +885,15 @@ def test_readiness_packs_stay_out_of_the_loop_unless_eligible_or_named(tmp_path,
     real = limits.flag
     monkeypatch.setattr(limits, "flag", lambda k: True if k == "readiness.pack_loop_eligible" else real(k))
     assert {p.id for p in _select(out, cos)[0]} == {"ready", "ok"}
+
+
+def test_the_session_waits_as_long_as_a_validation_can_take(set_limits) -> None:
+    """The prompt's curl --max-time follows validate.test_timeout_s: shorter, the agent gives up on a run the server
+    is still doing, and a resend is a duplicate."""
+    from auditor.validate_client import request_timeout_s
+
+    set_limits({"validate.test_timeout_s": 1200})
+    assert request_timeout_s() == 4200
+    pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3,
+                                    validate_max_time=request_timeout_s())
+    assert "--max-time 4200" in pre and "don't validate again" in pre

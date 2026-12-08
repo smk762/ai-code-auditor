@@ -11,11 +11,12 @@ Only a change that landed on the mirror's ``origin/dev`` (else ``HEAD``) after t
   the file, and no merged PR names the pack. With such a PR the session still runs: its work is then to prove the
   fix already merged, and on past nights those sessions resolved their packs.
 
-Before any of that, a pick is skipped as ``rule_excluded`` when its finding came from a semgrep rule that is now
-in ``config/semgrep_exclude.yaml`` (:func:`static_tools.semgrep_excludes`): the scans no longer run that rule, which
-was cut because its packs were closed as noise, so packs made before the cut are what is left of it. The rule id is
-the one the pack records (``provenance.finding_id``, ``semgrep:<rule id>:<path>:<line>``, from a ``semgrep``
-source), never a rule id quoted in a narrative: an LLM finding *about* an exclusion still runs. ``ask`` packs (filed
+Before any of that, a pick is skipped as ``rule_excluded`` when its finding came from a scanner rule the scans now
+drop (:func:`static_tools.dropped_rules`: a semgrep rule in ``config/semgrep_exclude.yaml``, or a bandit test in
+``static_tools.BANDIT_LEFT_OUT`` that isn't run): the scans no longer run that rule, which was cut because its packs
+were closed as noise, so packs made before the cut are what is left of it. The rule id is the one the pack records
+(``provenance.finding_id``, ``<source>:<rule id>:<path>:<line>``, from a ``semgrep`` or ``bandit`` source), never a
+rule id quoted in a narrative: an LLM finding *about* an exclusion still runs. ``ask`` packs (filed
 by a person) run whatever their rule.
 
 The landed-after rule matters because a mirror can lag ``dev``: a merge audit reads newer code than the nightly
@@ -57,7 +58,7 @@ class Preflight:
     mirror_dirs: dict[str, Path] | None = None  # repo -> mirror path; None: the configured mirrors
     _mirrors: dict[str, pack_gc.Mirror] = field(default_factory=dict)
     _fixed: set[str] | None = None
-    excluded_rules: frozenset[str] | None = None  # None: config/semgrep_exclude.yaml's rules
+    excluded_rules: frozenset[str] | None = None  # None: static_tools.dropped_rules()
 
     def _mirror(self, repo: str) -> pack_gc.Mirror | None:
         if self.mirror_dirs is None:
@@ -75,9 +76,9 @@ class Preflight:
         return pack_id in self._fixed
 
     def _excluded(self, data: dict[str, Any]) -> str:
-        """The excluded semgrep rule this pack's finding came from, or ""."""
+        """The dropped scanner rule (semgrep or bandit) this pack's finding came from, or ""."""
         if self.excluded_rules is None:
-            self.excluded_rules = frozenset(static_tools.semgrep_excludes()[0])
+            self.excluded_rules = frozenset(static_tools.dropped_rules())
         rule = scanner_rule(data)
         return rule if rule in self.excluded_rules else ""
 
@@ -94,7 +95,8 @@ class Preflight:
         if not p.is_finding:
             return ""
         if p.kind not in pack_gc.HUMAN_KINDS and (rule := self._excluded(data)):
-            return (f"rule_excluded: semgrep rule {rule} is in config/semgrep_exclude.yaml, so the scans no longer "
+            source = str((data.get("provenance") or {}).get("source") or "")
+            return (f"rule_excluded: {static_tools.dropped_note(source, rule)}, so the scans no longer "
                     "run it; this pack predates the exclusion")
         if not p.path:
             return ""
@@ -129,17 +131,14 @@ class Preflight:
 
 
 def scanner_rule(data: dict[str, Any]) -> str:
-    """The semgrep rule id a pack's finding came from, from its own record (``provenance``), or ""."""
+    """The scanner rule id (semgrep or bandit) a pack's finding came from, from its own record (``provenance``),
+    or ""."""
     prov = data.get("provenance")
+    narrative = data.get("narrative")
     if not isinstance(prov, dict):
         return ""
-    if str(prov.get("source") or "") != "semgrep":
-        return ""
-    fid = str(prov.get("finding_id") or "")
-    if fid.startswith("semgrep:"):
-        return fid.split(":", 2)[1] if fid.count(":") >= 2 else ""
-    narrative = data.get("narrative")
-    return str(narrative.get("title") or "").strip() if isinstance(narrative, dict) else ""  # a semgrep pack's title is its rule id (static_tools)
+    title = str(narrative.get("title") or "") if isinstance(narrative, dict) else ""
+    return static_tools.recorded_rule(str(prov.get("source") or ""), str(prov.get("finding_id") or ""), title)
 
 
 def feed_back(output_dir: str | Path, pack_id: str, why: str) -> dict[str, Any] | None:
