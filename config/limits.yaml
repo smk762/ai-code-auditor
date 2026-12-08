@@ -29,8 +29,8 @@ spend:
     audit_batch_usd: 200    # the nightly Opus batch review. Default 100
     conductor_usd: 80       # the night conductor's tasks
     wiki_usd: 150           # the generated repo wiki. Default 30
-    classes_usd: 5          # the LLM finding classifier (#53)
-    prose_rules_usd: 9      # `ai-audit prose-rules --llm`. Default 2
+    classes_usd: 15          # the LLM finding classifier (#53)
+    prose_rules_usd: 15      # `ai-audit prose-rules --llm`. Default 2
     fixer_eval_usd: 50      # scripts/fixer_eval_run.py (#167)
     hunter_loop_usd: 15     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210)
     hunter_weekly_usd: 15   # the weekly Opus bughunt (`ai-audit hunt-weekly`)
