@@ -72,6 +72,8 @@ PRICES: dict[str, tuple[float, float]] = {
     "grok-4.20-0309-non-reasoning": (1.25, 2.50),
     # Google's model page, read 2026-11-29: an introductory price until 2026-12-31 (see PRICE_CHANGES).
     "gemini-3.8-flash": (0.75, 3.75),
+    # Google's pricing page, read 2026-12-08 (paid tier, standard; output includes thinking).
+    "gemini-4-neon": (3.00, 15.00),
 }
 # Announced price changes: from each date on, the model is charged the new (input, output) rate.
 PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = {

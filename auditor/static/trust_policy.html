@@ -119,7 +119,7 @@ function render(p) {
   fill("work-routes", u.tokens.work_routes, (r) => [code(r.method), code(r.route), src(r.source)]);
   document.getElementById("unlisted-model").textContent = `The highest scope a model's agent token may hold. ${u.tokens.unlisted_model}`;
   fill("max-scope", u.tokens.max_scope_by_model, (r) => [code(r.model), code(r.max_scope), src(r.source)], "no model is capped");
-  document.getElementById("tiers-note").innerHTML = `${esc(u.model_tiers.note)} LOW trial salt ${code(u.model_tiers.low_trial_salt)}.`;
+  document.getElementById("tiers-note").innerHTML = `${esc(u.model_tiers.note)} LOW trial salt ${code(u.model_tiers.low_trial_salt)}; outside share salt ${code(u.model_tiers.outside_salt)}.`;
   fill("tiers", u.model_tiers.rules, (r) => [esc(r.when), code(r.tier),
     r.models.map((m, i) => `${code(m)} <span class="muted">(${esc(r.agents[i])})</span>`).join("<br>"),
     r.max_token_scope.map(code).join("<br>"), src(r.source)]);
