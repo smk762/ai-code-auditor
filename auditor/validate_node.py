@@ -287,7 +287,7 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
         try:
             shutil.rmtree(entry, ignore_errors=True)  # a half-written entry from a killed install
             entry.mkdir(parents=True, exist_ok=True)  # rmtree may have left some of it behind
-            for f, data in zip((pkg, lock), manifests):
+            for f, data in zip((pkg, lock), manifests, strict=True):
                 (entry / f.name).write_bytes(data)
             subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=entry,
                            env=_env(cache_dir / ".npm-cache"),
