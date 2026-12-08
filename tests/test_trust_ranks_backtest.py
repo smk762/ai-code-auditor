@@ -42,3 +42,13 @@ def test_a_unit_that_always_fails_never_reaches_it() -> None:
 def test_an_unconfirmed_recurrence_never_breaks_the_pack_rule() -> None:
     got = bt.simulate(_obs(0.5), 30, rule="pack", confirm=0.0, trials=10)
     assert got["reached"] == 1.0 and got["demotions_per_12w"] == 0
+
+
+def test_the_rate_rule_promotes_below_demotes_above_and_holds_between() -> None:
+    assert bt.rate_verdict(0, 100, 300, 0.06, mode="raw") == "short"  # fewer than W/2 packs
+    assert bt.rate_verdict(3, 300, 300, 0.04, mode="raw") == "below"
+    assert bt.rate_verdict(30, 300, 300, 0.04, mode="raw") == "above"
+    assert bt.rate_verdict(12, 300, 300, 0.04, mode="raw") == "unclear"  # neither bound decides: hysteresis
+    # a confirmed rate can't be called below T until labels narrow the real share
+    assert bt.rate_verdict(3, 300, 300, 0.02, mode="confirmed") == "unclear"
+    assert bt.rate_verdict(3, 300, 300, 0.02, mode="confirmed", r=10, m=60) == "below"
