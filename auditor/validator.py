@@ -4,7 +4,9 @@
 applies the patch, and calls :func:`validate_patch_tree`. That maps each changed ``.py`` file to its
 nearest project (:func:`project_root`; TS/JS goes to ``validate_node``), builds the project's test env
 from what it declares, runs its tests with no network route out (``netns``), and reruns failures on the
-unpatched tree so only what the patch broke counts. Whether a pass resolves a pack is ``evidence``'s call.
+unpatched tree so only what the patch broke counts. A complete unpatched run is kept per commit and test env
+(``validate_base_cache``): the next patch on that commit reruns only its own suspect failures there, not the
+suite. Whether a pass resolves a pack is ``evidence``'s call.
 
 :func:`validate_repo` runs a whole repo's suite by language, on a repo path or a temporary copy (the
 repair loop tests a patch that way before surfacing it to the user).
@@ -29,6 +31,7 @@ from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
 from auditor.proc import child_env, run as proc_run
 from auditor import netns, tripwire, validate_cache
+from auditor.validate_base_cache import BaseRuns
 
 logger = logging.getLogger(__name__)
 
@@ -1143,6 +1146,7 @@ def _docs_or_config_only(changed: list[str]) -> bool:
 def validate_patch_tree(
     repo: RepoConfig, tree: Path, changed: list[str], *, timeout_s: int = 120, cache_dir: Path | None = None,
     base_tree: "Callable[[], Path | None] | None" = None, node_cache_dir: Path | None = None,
+    base_runs: BaseRuns | None = None,
 ) -> ValidationResult:
     """Validate a patched clean *tree*: Python projects and npm projects the patch touches.
 
@@ -1161,7 +1165,9 @@ def validate_patch_tree(
     Patches with neither go to :func:`validate_repo` for the repo's own language.
 
     *base_tree* returns the same tree without the patch (built on demand). When a test or check
-    fails, it runs there too, and only failures the patch introduced count."""
+    fails, it runs there too, and only failures the patch introduced count. *base_runs* keeps a Python
+    project's complete base run per commit and test env (:mod:`auditor.validate_base_cache`), so a later patch
+    on the same commit reruns only its own suspect failures there instead of the whole suite."""
     from auditor import validate_node
 
     py = sorted({f for f in changed if f.endswith(".py") and (tree / f).is_file()})
@@ -1202,7 +1208,7 @@ def validate_patch_tree(
         py_skips: list[str] = []
         lint_only: list[str] = []
         py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
-                                       lint_only=lint_only)
+                                       lint_only=lint_only, base_runs=base_runs)
         ran += py_ran
         if py_skips:
             skip_reasons.append("Python tests not run: " + "; ".join(py_skips))
@@ -1277,7 +1283,7 @@ def validate_patch_tree(
 
 def _test_python_projects(
     tree: Path, py: list[str], cache: Path, base_tree: "Callable[[], Path | None] | None", timeout_s: int,
-    notes: list[str], skips: list[str], *, lint_only: list[str] | None = None,
+    notes: list[str], skips: list[str], *, lint_only: list[str] | None = None, base_runs: BaseRuns | None = None,
 ) -> list[tuple[str, ValidationResult]]:
     """Run the tests of each Python project *py* touches; returns (label, result) for those that ran.
     A project whose tests couldn't be cut off from the network goes on *skips*, never on *notes*: lint
@@ -1297,7 +1303,7 @@ def _test_python_projects(
                              f"test_*.py beside {', '.join(mine)}; lint only")
                 lint_only.append(label)
                 continue
-            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only)
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs)
             continue
         if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
             skips.append(f"{label}: {skip}")
@@ -1320,7 +1326,7 @@ def _test_python_projects(
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
             lint_only.append(label)
         elif not res.passed and base_tree is not None:
-            res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes)
+            res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, kept=base_runs)
             ran.append((label, res))
         else:
             ran.append((label, res))
@@ -1332,7 +1338,7 @@ def _test_python_projects(
 def _test_loose(
     root: Path, tree: Path, groups: dict[str, list[str]], cache: Path,
     base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str], skips: list[str],
-    lint_only: list[str],
+    lint_only: list[str], base_runs: BaseRuns | None = None,
 ) -> list[tuple[str, ValidationResult]]:
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
     fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them."""
@@ -1358,7 +1364,8 @@ def _test_loose(
             lint_only.append(label)
         else:
             if not res.passed and base_tree is not None:
-                res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests)
+                res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests,
+                                    kept=base_runs)
             ran.append((label, res))
     if ran and (net_note := netns.plan_for(root).note):
         notes.append(f"{_label(root, tree)}: {net_note}")
@@ -1377,12 +1384,18 @@ def _env_gap_line(res: ValidationResult) -> str:
 def _against_base(
     root: Path, tree: Path, base_tree: "Callable[[], Path | None]", python: Path, timeout_s: int,
     res: ValidationResult, label: str, notes: list[str], only: list[str] | None = None,
+    kept: BaseRuns | None = None,
 ) -> ValidationResult:
     """Re-judge a failing run by what the patch broke: failures also present without it don't count.
 
     A test that fails only with the patch is run once more on the patched tree, and one that then
     passes is a flake, not the patch's (#97). Tests that *error* on both trees are reported apart
-    from ones that fail on both: an error at setup usually means the test env, not the repo."""
+    from ones that fail on both: an error at setup usually means the test env, not the repo.
+
+    With *kept* holding a complete base run of this commit, project, test selection and env, the whole
+    suite isn't run on the base again: the patch's failures that run listed are run on the base tree alone,
+    and only those failing there again are set aside (:mod:`auditor.validate_base_cache`). Every other
+    failure counts as the patch's, as when the base suite runs. A complete base run is kept for the next."""
     patched = _failed_ids(res.raw_output)
     if not patched or _reported_failures(res.raw_output) > len(_failure_lines(res.raw_output)):
         # the stored output is a tail: when pytest counts more failures than it shows lines for, the
@@ -1403,11 +1416,28 @@ def _against_base(
     base_only = [t for t in only if (base_root / t).is_file()] if only else None
     if only and not base_only:  # every test file is new in the patch: nothing to compare with
         return res
-    outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=base_only)
-    if outcome != "ran":
-        return res
+    key = kept.key(project=str(rel), only=base_only, python=python, plan=netns.plan_for(base_root)) if kept else ""
+    prior = kept.get(key) if kept and key else None
+    if prior is not None:
+        suspects = sorted(patched & {*prior["failed"], *prior["errored"]})
+        base_res = ValidationResult(passed=True, tool="pytest", duration_ms=0, errors=[], raw_output="")
+        if suspects:  # confirmed on the base tree now: a kept flake or a since-fixed test excuses nothing
+            outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=suspects)
+            if outcome != "ran":
+                return res
+        already = _failed_ids(base_res.raw_output) & set(suspects)
+        notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
+                     f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
+                     f"{len(already)} failed there again")
+    else:
+        outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=base_only)
+        if outcome != "ran":
+            return res
+        already = _failed_ids(base_res.raw_output)
+        if kept is not None and key and _complete_run(base_res) and not tripwire.tripped():
+            errored_on_base = set(_ERRORED_ID_RE.findall(base_res.raw_output)) & already
+            kept.put(key, failed=already - errored_on_base, errored=errored_on_base, duration_ms=base_res.duration_ms)
     duration = res.duration_ms + base_res.duration_ms
-    already = _failed_ids(base_res.raw_output)
     new = sorted(patched - already)
     flaky: list[str] = []
     if new:
@@ -1437,6 +1467,21 @@ def _against_base(
     lists = {k: v for k, v in (("failed", failed), ("errored", errored), ("flaky", flaky)) if v}
     return ValidationResult(passed=True, tool="pytest", duration_ms=duration, errors=[], raw_output=res.raw_output,
                             tests=res.tests, base_failures={label: lists} if lists else {})
+
+
+_SUMMARY_TOTALS_RE = re.compile(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)\b")
+
+
+def _complete_run(res: ValidationResult) -> bool:
+    """Whether *res* is a whole pytest run worth keeping: it finished with pytest's summary line, and its
+    output lists every failure that line counts. A timeout, a crash or a cut-off tail is not."""
+    out = res.raw_output
+    last = next((ln for ln in reversed(out.splitlines()) if re.search(r"\bin [\d.]+s\b", ln)), "")
+    if not last or not _SUMMARY_TOTALS_RE.search(last):
+        return False
+    if any("timed out" in e for e in res.errors):
+        return False
+    return _reported_failures(out) <= len(_failure_lines(out))
 
 
 def _abbreviated(ids: list[str], limit: int = 400) -> str:

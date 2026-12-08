@@ -2814,6 +2814,12 @@ def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d:
     return {"pack": out, "evidence": evidence_for_response(d.evidence)}
 
 
+def keep_base_runs() -> bool:
+    """Whether validate_patch keeps a commit's complete base run for the next patch on it
+    (``auditor/validate_base_cache.py``). On unless ``AI_AUDIT_VALIDATE_KEEP_BASE_RUNS=0``."""
+    return os.getenv("AI_AUDIT_VALIDATE_KEEP_BASE_RUNS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def evidence_bar_enabled() -> bool:
     from auditor.evidence import enabled
 
@@ -2871,6 +2877,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     import shutil
     import tempfile
 
+    from auditor import validate_base_cache
     from auditor.validator import extract_failure_summary, validate_patch_tree
     from auditor.repo_resolver import resolve_repo_path
 
@@ -2968,11 +2975,16 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
         venv_cache = Path(os.getenv("AI_AUDIT_VALIDATE_VENV_DIR") or Path(cfg.output_dir) / "_validate_venvs")
         node_cache = Path(os.getenv("AI_AUDIT_VALIDATE_NODE_DIR") or Path(cfg.output_dir) / "_validate_node")
+        # A complete base run of this commit, kept for the next patch on it (auditor/validate_base_cache.py).
+        base_runs = validate_base_cache.for_request(cfg.output_dir, request.repo, base) if keep_base_runs() else None
         with action_log.phase("suite"):
             val_result = validate_patch_tree(
                 repo_cfg, repo_copy, changed, timeout_s=timeout_s,
-                cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache,
+                cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache, base_runs=base_runs,
             )
+        if base_runs is not None:
+            action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
+                            base_kept_stored=base_runs.stored)
         action_log.note(tool=val_result.tool, ms_tests=val_result.duration_ms,
                         base_failures=len(val_result.base_failures or []),
                         **{f"tests_{k}": v for k, v in (val_result.tests or {}).items() if isinstance(v, int)})
