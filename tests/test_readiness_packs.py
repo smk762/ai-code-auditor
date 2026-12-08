@@ -47,9 +47,11 @@ def _status(out: Path, repo: str, check: str) -> str | None:
 
 @pytest.fixture
 def caps(monkeypatch):
-    values = {"readiness.packs_max_active": 30, "readiness.packs_max_per_repo": 5}
-    real = limits.count
-    monkeypatch.setattr(limits, "count", lambda key: values[key] if key in values else real(key))
+    values: dict = {"readiness.packs_max_active": 30, "readiness.packs_max_per_repo": 5,
+                    "readiness.pack_checks_held": ()}
+    real_count, real_words = limits.count, limits.words
+    monkeypatch.setattr(limits, "count", lambda key: values[key] if key in values else real_count(key))
+    monkeypatch.setattr(limits, "words", lambda key: values[key] if key in values else real_words(key))
     return values
 
 
@@ -163,3 +165,20 @@ def test_no_report_is_skipped_and_the_nightly_step_never_raises(tmp_path: Path, 
 
     monkeypatch.setattr(rp, "sync_packs", boom)
     assert rp.sync_quietly(tmp_path) == {"error": "bad"}
+
+
+def test_a_held_check_is_reported_but_opens_no_pack(tmp_path: Path, caps) -> None:
+    report = {"repos": {"a": {"dev_sha": SHA, "checks": [_check(c, FAIL) for c in
+                                                       ("ci_type_check", "coverage_threshold", "linter")]}}}
+    p = rp.plan(report, {}, max_active=10, max_per_repo=10, held=("ci_type_check", "coverage_threshold"))
+    assert p["open"] == [rp.pack_id("a", "linter")]
+    assert p["held"] == sorted(rp.pack_id("a", c) for c in ("ci_type_check", "coverage_threshold"))
+    # the checked-in default holds what #545 task 5 settles, and names real checks
+    held = tuple(limits.load()["readiness.pack_checks_held"])  # the checked-in file, not the fixture
+    assert set(held) == {"type_checker", "ci_type_check", "coverage_threshold"} <= {c.id for c in rr.CHECKS}
+    # a held check's existing pack still resolves when the check passes
+    _write_report(tmp_path, {"demo": {"ci_type_check": FAIL}})
+    write_pack(rp.build_pack("demo", _check("ci_type_check", FAIL), SHA), tmp_path)
+    caps["readiness.pack_checks_held"] = held
+    _write_report(tmp_path, {"demo": {"ci_type_check": PASS}})
+    assert rp.sync_packs(tmp_path)["resolve"] == 1 and _status(tmp_path, "demo", "ci_type_check") == "resolved"

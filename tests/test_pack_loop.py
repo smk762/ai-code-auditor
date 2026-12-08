@@ -824,3 +824,19 @@ def test_a_timed_out_session_takes_its_tool_processes_with_it(tmp_path):
     else:
         os.kill(pid, 9)
         pytest.fail("the session's tool process outlived the timeout")
+
+
+def test_readiness_packs_stay_out_of_the_loop_unless_eligible_or_named(tmp_path, monkeypatch):
+    """They edit a scanned repo's CI (#545): a person or an interactive agent picks them, by default."""
+    from auditor import limits
+
+    out = tmp_path / "out"
+    _index(out, [_e("ready", kind="readiness", file_path="/host/r/pkg/m.py"), _e("ok")])
+    cos = _checkout(tmp_path)
+    picks, skipped = _select(out, cos)
+    assert [p.id for p in picks] == ["ok"]
+    assert "readiness.pack_loop_eligible" in {s["id"]: s["why"] for s in skipped}["ready"]
+    assert {p.id for p in _select(out, cos, ids=["ready"])[0]} == {"ready"}  # a person named it
+    real = limits.flag
+    monkeypatch.setattr(limits, "flag", lambda k: True if k == "readiness.pack_loop_eligible" else real(k))
+    assert {p.id for p in _select(out, cos)[0]} == {"ready", "ok"}
