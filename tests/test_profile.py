@@ -150,7 +150,8 @@ def test_activation_moves_every_state_path_and_blanks_every_outbound_target(
         assert Path(loc).is_relative_to(p.state_dir)
 
 
-def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      local_semgrep_rules) -> None:
     """The whole nightly repo audit in a profile: findings in the profile's DB, every file under its state dir,
     nothing in the working directory (where the default profile's relative paths point), none of the suite's
     overview in a prompt."""

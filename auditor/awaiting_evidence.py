@@ -53,7 +53,6 @@ REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
 PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
 PR_FILES_CAP = 3000  # nor more of its files than this
-DEFAULT_TIMEOUT_S = 600  # the validator's per-run maximum (audit_api clamps to it)
 _PACK_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*[a-z0-9]\b")
 # What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
 # other skip ("no recognised project type", #405) is the same on every run, so it goes to a person at once.
@@ -142,6 +141,12 @@ def _comment(o: Outcome) -> str:
             f"a new head), or re-run validate_patch by hand, then put the `{LABEL}` label back or mark the PR ready.")
 
 
+def _client_timeout(exc: BaseException) -> bool:
+    """Whether a POST failed by waiting too long for the answer (the server may still be running it)."""
+    reason = getattr(exc, "reason", None)
+    return isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(exc).lower()
+
+
 def _http_detail(exc: urllib.error.HTTPError) -> str:
     try:
         return exc.read().decode("utf-8", errors="replace")[:300]
@@ -150,8 +155,12 @@ def _http_detail(exc: urllib.error.HTTPError) -> str:
 
 
 def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *,
-            timeout_s: int = DEFAULT_TIMEOUT_S, dry_run: bool = False) -> Outcome:
-    """Re-validate one labelled PR and act on the result. *state* is its saved record (count, head)."""
+            timeout_s: int | None = None, dry_run: bool = False) -> Outcome:
+    """Re-validate one labelled PR and act on the result. *state* is its saved record (count, head). *timeout_s* is
+    per test run (default ``validate.test_timeout_s``)."""
+    from auditor.validate_client import test_timeout_s
+
+    timeout_s = timeout_s or test_timeout_s()
     o = Outcome(pr["url"], pr["repo"], int(pr["number"]), pr.get("head") or "")
     o.packs = pack_ids(pr)
     prev = state if state.get("head") == o.head else {}
@@ -180,8 +189,14 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                     o.result, o.detail = "error", f"validate_patch answered {exc.code}"
                     return o
             except Exception as exc:  # noqa: BLE001 — the API being down retries next night, uncounted
-                o.result, o.detail = "error", f"validate_patch failed: {exc}"[:300]
-                return o
+                if not _client_timeout(exc):
+                    o.result, o.detail = "error", f"validate_patch failed: {exc}"[:300]
+                    return o
+                # no answer in time: counted like a run that timed out, so it can't retry this commit every night
+                o.result, o.detail = "env", f"validate_patch didn't answer in time: {exc}"[:300]
+                o.env_failures += 1
+                if o.env_failures >= MAX_ENV_FAILURES:
+                    o.result = "escalated"
             else:
                 o.result, o.detail, o.evidence = classify(body, o.packs)
                 if o.result == "env":
@@ -205,8 +220,11 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
 
 
 def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None = None, owner: str = "smk762",
-        repos: set[str] | None = None, limit: int = 0, timeout_s: int = DEFAULT_TIMEOUT_S,
+        repos: set[str] | None = None, limit: int = 0, timeout_s: int | None = None,
         dry_run: bool = False) -> dict[str, Any]:
+    from auditor.validate_client import test_timeout_s
+
+    timeout_s = timeout_s or test_timeout_s()
     out = Path(output_dir)
     try:
         saved = dict(json.loads((out / REPORT_NAME).read_text()).get("prs") or {})
@@ -219,10 +237,9 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
 
         repos = set(mirror_paths()) or None
     if post is None:
-        from auditor.validate_client import api_poster
+        from auditor.validate_client import api_poster, request_timeout_s
 
-        # base and patched runs, plus setup
-        post = api_poster(timeout_s=timeout_s * 2 + 600, origin="awaiting-evidence")
+        post = api_poster(timeout_s=request_timeout_s(timeout_s), origin="awaiting-evidence")
     prs = [p for p in hub.open_prs(owner, LABEL) if repos is None or p.get("repo") in repos]
     prs = [p for p in prs if NEEDS_HUMAN not in (p.get("labels") or [])]
     if limit:
@@ -249,8 +266,8 @@ def enabled() -> bool:
 
 
 def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
-    """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night (config/limits.yaml; each run of a
-    slow suite takes about 15 minutes). Never raises."""
+    """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night (config/limits.yaml; each validation can
+    take up to three test runs of ``validate.test_timeout_s``). Never raises."""
     if not enabled():
         return {"skipped": "AI_AUDIT_AWAITING_EVIDENCE=0"}
     try:

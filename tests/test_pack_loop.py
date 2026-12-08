@@ -227,7 +227,8 @@ def test_a_session_by_the_rules_has_no_breach(tmp_path):
 
 
 def test_prompts_format():
-    pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3)
+    pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3,
+                                  validate_max_time=4200)
     assert "Never run the whole suite" in pre and "Don't watch CI" in pre and "/tmp/vp-p.json" in pre
     fix = pack_loop.CI_FIX.format(repo="r", branch="b", pr_url="u", pack_id="p", attempt=1, max_fixes=3,
                                   problem="x", detail="{not a field}")
@@ -253,7 +254,7 @@ def test_the_loop_prompt_says_dont_watch_ci_and_nothing_else(tmp_path, monkeypat
     hand = work.handoff(tmp_path, "r", ["p1"], base_url="http://h", loop=True)
     for model in (pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU):
         prompt = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p1", agent=pack_loop.agent_for(model),
-                                           max_validates=3) + hand["prompt"]
+                                           max_validates=3, validate_max_time=4200) + hand["prompt"]
         assert "Don't watch CI" in prompt and trailers.LOOP_PR_STEP in prompt
         for contradiction in (trailers.PR_STEP, "watch CI,", "GET /audit/house-rules", "overrides"):
             assert contradiction not in prompt
@@ -853,3 +854,15 @@ def test_readiness_packs_stay_out_of_the_loop_unless_eligible_or_named(tmp_path,
     real = limits.flag
     monkeypatch.setattr(limits, "flag", lambda k: True if k == "readiness.pack_loop_eligible" else real(k))
     assert {p.id for p in _select(out, cos)[0]} == {"ready", "ok"}
+
+
+def test_the_session_waits_as_long_as_a_validation_can_take(set_limits) -> None:
+    """The prompt's curl --max-time follows validate.test_timeout_s: shorter, the agent gives up on a run the server
+    is still doing, and a resend is a duplicate."""
+    from auditor.validate_client import request_timeout_s
+
+    set_limits({"validate.test_timeout_s": 1200})
+    assert request_timeout_s() == 4200
+    pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3,
+                                    validate_max_time=request_timeout_s())
+    assert "--max-time 4200" in pre and "don't validate again" in pre

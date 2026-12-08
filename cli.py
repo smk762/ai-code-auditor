@@ -393,7 +393,8 @@ def _build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--limit", type=int, default=0, help="At most this many packs (0: all)")
     rv.add_argument("--dry-run", action="store_true", help="Find each pack's fix and base, send nothing")
     rv.add_argument("--refresh-prs", action="store_true", help="Re-list agent PRs from GitHub first")
-    rv.add_argument("--timeout", type=int, default=300, help="validate_patch timeout per pack, seconds")
+    rv.add_argument("--timeout", type=int, default=None,
+                    help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
     rv.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
     ae = sub.add_parser(
@@ -403,8 +404,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ae.add_argument("--limit", type=int, default=0, help="At most this many PRs (0: all)")
     ae.add_argument("--dry-run", action="store_true", help="Find each PR's diff and packs, send nothing, change no PR")
-    ae.add_argument("--timeout", type=int, default=600, help="validate_patch timeout per test run, seconds")
+    ae.add_argument("--timeout", type=int, default=None,
+                    help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
     ae.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
+    vc = sub.add_parser("validate-circuit", help="The timeout circuit: repos validate_patch refuses on a base commit "
+                        "whose tests kept timing out; --clear closes a repo's (a person's call)")
+    vc.add_argument("--clear", default="", metavar="REPO", help="Close this repo's circuits (every base commit)")
+    vc.add_argument("--json", action="store_true", help="Print as JSON")
 
     pg = sub.add_parser("prompt-gate", help="Prompt promotion gate (#224): decide a model_eval --compare run "
                         "again, waiving MEDIUM+ losses a reviewer accepts")
@@ -1460,6 +1467,27 @@ def _run_awaiting_evidence(args: argparse.Namespace) -> None:
           + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['url']}  {o['detail'][:140]}")
+
+
+def _run_validate_circuit(args: argparse.Namespace) -> None:
+    from auditor import validate_circuit
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if args.clear:
+        cleared = validate_circuit.clear(out, args.clear.strip(), by="cli")
+        print(json.dumps(cleared, indent=2) if args.json else
+              f"cleared {len(cleared)} timeout circuit(s) for {args.clear.strip()}")
+        return
+    rows = validate_circuit.entries(out)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        print("no timed-out validate_patch runs counted")
+    for e in rows:
+        state = "OPEN    " if e.get("opened_at") else "counting"
+        print(f"{state} {e['repo']}@{str(e['sha'])[:12]}  {e.get('timeouts')} timeout(s) at "
+              f"{e.get('timeout_s')} s, last {e.get('last_at')}")
 
 
 def _run_revalidate(args: argparse.Namespace) -> None:
@@ -2793,6 +2821,8 @@ def main() -> None:
         _run_revalidate(args)
     elif args.command == "awaiting-evidence":
         _run_awaiting_evidence(args)
+    elif args.command == "validate-circuit":
+        _run_validate_circuit(args)
     elif args.command == "prompt-gate":
         from auditor import prompt_gate
 
