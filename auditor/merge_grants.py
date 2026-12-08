@@ -49,7 +49,7 @@ def _read(output_dir: str | Path | None) -> list[dict[str, Any]]:
     p = _out(output_dir) / LOG_NAME
     try:
         text = p.read_text(encoding="utf-8")
-    except FileNotFoundError:
+    except (OSError, UnicodeDecodeError):  # no record, or one that can't be read: no grant, never a wider one
         return []
     rows = []
     for line in text.splitlines():

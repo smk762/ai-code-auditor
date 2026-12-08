@@ -69,6 +69,8 @@ ActionType = Literal[
     "claim", "release", "resolve", "unverified", "wontfix", "obsolete", "status",
     # the rest of the pack loop's requests
     "validate", "feedback", "guard",
+    # the server merging an agent's PR on its request (#546 task 5), merged or refused
+    "merge",
     # model sessions: a pack-loop session, a CI fix session
     "session", "ci_fix",
     # model calls of the server's own jobs, by ledger lane
@@ -115,6 +117,9 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/repro-labels": "label",
     "POST /audit/recurrence-labels": "label",
     "POST /audit/agents/tokens": "admin",
+    "POST /audit/autonomy/merge": "merge",
+    "POST /audit/autonomy/grants": "admin",
+    "POST /audit/autonomy/grants/{grant_id}/revoke": "admin",
     "POST /audit/agents/tokens/revoke": "admin",
     "POST /audit/agents/tokens/{sha_prefix}/rotate": "admin",
     "POST /audit/usage/credit": "admin",
