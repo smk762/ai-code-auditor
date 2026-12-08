@@ -1,0 +1,156 @@
+"""The pack loop's pre-flight (auditor/pack_preflight.py): a pick whose finding can't hold on dev any more is skipped
+without a session; anything the mirror can't prove runs as before."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+
+import yaml
+
+from auditor import pack_feedback, pack_loop, pack_preflight
+from auditor.trust_metrics import PRS_CACHE_NAME
+
+SEEN = "2026-12-02T00:00:00+00:00"
+OLD = ["def handler(req):", "    key = req.headers['x-api-key']", "    return forward(req, key)", ""]
+SNIPPET = "\n".join(f"{i:>4}| {t}" for i, t in enumerate(OLD, start=10))
+
+
+def _git(cwd: Path, *args: str, at: str = "2026-12-01T00:00:00+00:00") -> None:
+    env = {**os.environ, "GIT_AUTHOR_DATE": at, "GIT_COMMITTER_DATE": at, "GIT_AUTHOR_NAME": "t",
+           "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+
+
+def _mirror(tmp_path: Path, *, after: dict[str, str | None], at: str = "2026-12-03T00:00:00+00:00") -> Path:
+    """A repo with app.py holding the cited code before the finding was seen, then *after* (path -> new text, or
+    None to delete it) committed at *at*."""
+    m = tmp_path / "mirror" / "r"
+    m.mkdir(parents=True)
+    _git(m, "init", "-q", "-b", "dev")
+    (m / "app.py").write_text("\n".join(OLD) + "\n")
+    _git(m, "add", "-A")
+    _git(m, "commit", "-q", "-m", "first")
+    for path, text in after.items():
+        if text is None:
+            (m / path).unlink()
+        else:
+            (m / path).write_text(text)
+    _git(m, "add", "-A")
+    _git(m, "commit", "-q", "--allow-empty", "-m", "later", at=at)
+    return m
+
+
+def _pack(out: Path, pid: str, *, status: str = "open", path: str = "app.py", kind: str = "nightly",
+          seen: str = SEEN) -> None:
+    d = out / "agent_packs"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{pid}.yaml").write_text(yaml.safe_dump({
+        "work_item_id": pid, "kind": kind, "status": status, "repo": {"name": "r"},
+        "narrative": {"title": "client key forwarded"},
+        "location": {"file_path": f"/home/x/mirrors/r/{path}", "line": 11, "code_snippet": SNIPPET},
+        "provenance": {"detected_at": seen}}))
+
+
+def _check(out: Path, mirror: Path, pid: str, status: str = "open") -> str:
+    return pack_preflight.Preflight(out, mirror_dirs={"r": mirror})(pid, status)
+
+
+def test_cited_code_gone_since_the_finding_is_skipped(tmp_path):
+    out = tmp_path / "out"
+    m = _mirror(tmp_path, after={"app.py": "def handler(req):\n    return forward(req, KEY)\n"})
+    _pack(out, "p")
+    assert _check(out, m, "p").startswith("code_gone: the cited lines around L11 of app.py")
+
+
+def test_file_deleted_since_the_finding_is_skipped(tmp_path):
+    out = tmp_path / "out"
+    m = _mirror(tmp_path, after={"app.py": None, "other.py": "x = 1\n"})
+    _pack(out, "p")
+    assert _check(out, m, "p").startswith("file_gone: app.py")
+
+
+def test_what_the_mirror_cant_prove_runs(tmp_path):
+    out = tmp_path / "out"
+    moved = "import os\n\n\n" + "\n".join(OLD) + "\n"
+    m = _mirror(tmp_path, after={"app.py": moved})
+    _pack(out, "moved")
+    assert _check(out, m, "moved") == ""  # the cited lines moved, still there
+
+    gone = _mirror(tmp_path / "b", after={"app.py": "def handler(req):\n    return None\n"})
+    _pack(out, "unverified", status="unverified")  # a fix in hand may be what changed it
+    _pack(out, "changed-before", seen="2026-12-04T00:00:00+00:00")  # the finding was seen on the new code
+    _pack(out, "ask", kind="ask")  # filed by a person: only a deleted file counts
+    _pack(out, "elsewhere", path="new.py")  # a file the mirror never had: it lags dev, not a deletion
+    _pack(out, "fixed-by-pr")  # a merged PR names it: the session proves the fix
+    (out / PRS_CACHE_NAME).write_text(json.dumps({"prs": [{"pack_ids": ["fixed-by-pr"], "merge_sha": "abc",
+                                                           "merged_at": "2026-12-03T00:00:00Z"}]}))
+    for pid, status in [("unverified", "unverified"), ("changed-before", "open"), ("ask", "open"),
+                        ("elsewhere", "open"), ("fixed-by-pr", "open")]:
+        assert _check(out, gone, pid, status) == "", pid
+    assert pack_preflight.Preflight(out, mirror_dirs={})("fixed-by-pr", "open") == ""  # no mirror
+    assert pack_preflight.Preflight(out, mirror_dirs={"r": gone})("no-such-pack", "open") == ""
+
+
+def test_a_check_that_fails_runs_the_session(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    pf = pack_preflight.Preflight(out, mirror_dirs={})
+
+    def boom(*_a):
+        raise RuntimeError("git exploded")
+    monkeypatch.setattr(pf, "why_skip", boom)
+    assert pf("p", "open") == ""
+
+
+def test_the_loop_skips_a_pick_that_fails_pre_flight_without_a_session(tmp_path):
+    """Seeded: p1's cited code is gone from dev since the finding. It gets no session, costs nothing, isn't counted
+    toward the limit or the misses, is in the run log and report with its reason, and the pack gets feedback once."""
+    out = tmp_path / "out"
+    m = _mirror(tmp_path, after={"app.py": "def handler(req):\n    return forward(req, KEY)\n"})
+    for pid in ("p0", "p1", "p2"):
+        _pack(out, pid)
+    entries = [{"id": f"p{i}", "repo": "r", "kind": "nightly", "status": "open", "severity": "MEDIUM",
+                "score": 1 - i / 10, "file_path": "/home/x/mirrors/r/pkg/m.py"} for i in range(3)]
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": entries}))
+    co = tmp_path / "co"
+    (co / "pkg").mkdir(parents=True)
+    (co / "pyproject.toml").write_text("")
+    worked: list[str] = []
+
+    def worker(pick, **_kw):
+        worked.append(pick.id)
+        return pack_loop.Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(), cost_usd=1.0,
+                                 status_after="resolved")
+
+    preflight = pack_preflight.Preflight(out, mirror_dirs={"r": m})
+
+    def holds(pid: str, status: str) -> str:  # p0 and p2: the code holds
+        return preflight(pid, status) if pid == "p1" else ""
+
+    orig = pack_loop.checkouts
+    pack_loop.checkouts = lambda: {"r": co}
+    try:
+        for _ in range(2):  # a second night: the skip repeats, the feedback doesn't
+            worked.clear()
+            rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=2, budget_usd=100,
+                                per_pack_usd=5, ci=lambda *_a, **_k: [], worker=worker, holds=holds,
+                                month_left=lambda: 100.0)
+            assert worked == ["p0", "p2"] and rep.stopped == "no packs left to try"
+            assert [o.pick.id for o in rep.preflight] == ["p1"] and rep.spent == 2.0
+    finally:
+        pack_loop.checkouts = orig
+    lines = [json.loads(x) for f in sorted((out / "pack_loop").glob("*.jsonl")) for x in f.read_text().splitlines()]
+    skipped = [x for x in lines if x["preflight"]]
+    assert len(skipped) == 2 and all(x["pick"]["id"] == "p1" and x["cost_usd"] == 0 for x in skipped)
+    assert skipped[0]["preflight"].startswith("code_gone")
+    latest = json.loads((out / "pack_loop" / "LATEST.json").read_text())
+    assert [o["pick"]["id"] for o in latest["preflight"]] == ["p1"]
+    fb = pack_feedback.for_pack(out, "p1")
+    assert len(fb) == 1 and fb[0]["category"] == "other" and "code_gone" in fb[0]["message"]
+    assert yaml.safe_load((out / "agent_packs" / "p1.yaml").read_text())["status"] == "open"  # never closed here
+    days = pack_loop.status(out)["days"]
+    assert sum(d["preflight_skipped"] for d in days) == 2
+    assert all(d["by_billing"].get("api", {}).get("attempts", 0) == 4 for d in days if d["sessions"])
+    assert "Pre-flight skipped 1" in pack_loop.render(rep)
