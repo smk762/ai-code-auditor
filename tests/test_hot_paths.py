@@ -212,3 +212,43 @@ def _decision_reads(tmp_path: Path, monkeypatch, n_other: int) -> list[int]:
 def test_a_decision_costs_the_same_at_any_pack_count(tmp_path: Path, monkeypatch) -> None:
     few, many = (_decision_reads(tmp_path, monkeypatch, n) for n in (2, 40))
     assert few == many
+
+
+def test_action_records_and_agent_usage_are_served_never_built_in_the_api_process(monkeypatch, tmp_path: Path) -> None:
+    """Both read every changed pack's YAML (seconds at 8,000 packs): the GETs serve what the nightly run, the pack
+    loop or the refresh route's child process stored, and filter it in memory."""
+    from auditor import action_record, agent_usage, usage_store
+
+    write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
+    rebuild_index(tmp_path)
+    usage_store.refresh(tmp_path)
+    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+
+    def built(*_a, **_k):
+        raise AssertionError("built in the API process")
+
+    for mod, name in ((action_record, "records"), (action_record, "build"), (action_record, "query"),
+                      (agent_usage, "usage"), (agent_usage, "compute"), (agent_usage, "load_pack_records"),
+                      (usage_store, "refresh")):
+        monkeypatch.setattr(mod, name, built)
+    client = TestClient(audit_api.app)
+    for url in ("/audit/actions/records.json", "/audit/actions/summary.json", "/audit/agents/usage.json",
+                "/audit/actions/records.json?action_type=claim&group_by=agent"):
+        assert client.get(url).status_code == 200, url
+    # a window the stored file doesn't hold is refused, never built here
+    r = client.get("/audit/actions/records.json", params={"since": "2020-01-01"})
+    assert r.status_code == 400 and "ai-audit actions" in r.json()["detail"]
+    calls = []
+    monkeypatch.setattr(usage_store, "refresh_isolated", lambda out: calls.append(out) or {})
+    monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+    monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
+    assert client.post("/audit/actions/refresh").status_code == 200 and calls == [str(tmp_path)]
+
+
+def test_the_refresh_builds_in_a_child_process(tmp_path: Path) -> None:
+    from auditor import usage_store
+
+    write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
+    rebuild_index(tmp_path)
+    head = usage_store.refresh_isolated(tmp_path)
+    assert head["generated_at"] and usage_store.load_records(tmp_path) and usage_store.load_usage(tmp_path)

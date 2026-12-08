@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_record, audit_api, limits, pack_loop
+from auditor import action_record, audit_api, limits, pack_loop, usage_store
 from auditor.action_record import ActionRecord, build, risk_tier
 from auditor.agent_pack import rebuild_index, write_pack
 from auditor.spend_ledger import SpendLedger
@@ -219,7 +219,14 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     rebuild_index(tmp_path)
     monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
+    monkeypatch.setattr(usage_store, "refresh_isolated", lambda out: usage_store.refresh(out))
     return TestClient(audit_api.app, raise_server_exceptions=False)
+
+
+def _refresh(api: TestClient) -> None:
+    """What the nightly run and the pack loop do, through the route (its child process run in this one here)."""
+    r = api.post("/audit/actions/refresh", headers={"X-API-Token": TOKEN})
+    assert r.status_code == 200, r.text
 
 
 def test_no_secret_body_or_query_lands_in_a_record(api: TestClient) -> None:
@@ -231,6 +238,8 @@ def test_no_secret_body_or_query_lands_in_a_record(api: TestClient) -> None:
              json={"status": "claimed", "note": "NOTE_SECRET"})
     api.post("/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN},
              json={"category": "other", "message": "MESSAGE_SECRET"})
+    assert api.get("/audit/actions/records.json").status_code == 404  # nothing stored yet: never built here
+    _refresh(api)
     r = api.get("/audit/actions/records.json")
     assert r.status_code == 200, r.text
     body = r.text
@@ -244,6 +253,7 @@ def test_no_secret_body_or_query_lands_in_a_record(api: TestClient) -> None:
 def test_the_api_filters_groups_and_refuses_an_unknown_type(api: TestClient) -> None:
     api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN}, json={"status": "claimed"})
     api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN}, json={"status": "wontfix"})
+    _refresh(api)
     rows = api.get("/audit/actions/records.json", params={"action_type": "claim"}).json()["records"]
     assert [r["action_type"] for r in rows] == ["claim"]
     g = api.get("/audit/actions/summary.json", params={"group_by": "action_type"}).json()["groups"]

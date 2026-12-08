@@ -189,6 +189,10 @@ def test_through_the_api_each_token_counts_for_its_own_caller(tmp_path: Path, mo
     assert _row(rep, f"agent:{GROK}")["api_calls"] == 0  # idle, from the token store
     page = api.get("/audit/agents/usage")
     assert page.status_code == 200 and 'aria-current="page">Agents</a>' in page.text
+    assert api.get("/audit/agents/usage.json").status_code == 404  # nothing stored yet: never built in the API
+    from auditor import usage_store
+
+    usage_store.refresh(tmp_path)  # what the nightly run, the pack loop and POST /audit/actions/refresh do
     got = api.get("/audit/agents/usage.json").json()
     assert [r["key"] for r in got["rows"]][:3] == [f"agent:{a}" for a in sorted((OPUS, SONNET, GROK))]
     assert set(got["windows"]) == {"month", "7d"}
