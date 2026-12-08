@@ -16,8 +16,9 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
 - **Its own agent.** A session authenticates as ``fix-loop:<model>`` with that agent's work-scoped token
   (``agent_tokens.session_token``), so ``validate_patch`` credits the model that wrote the fix, and autonomy
   measures it from the same ``default`` level and by the same rules as any Claude agent.
-- **A dollar cap it enforces itself.** Before each turn the loop prices the turn's worst case (the prompt so far and
-  a full reply) and stops if that would pass the session's cap; the ledger's ``pack_loop`` lane and the provider's
+- **A dollar cap it enforces itself.** Before each turn the loop prices the turn's worst case (the prompt so far, at
+  the full rate, and a full reply) and stops if that would pass the session's cap. A turn is then charged what the
+  provider bills: the part of the prompt it read from its cache at the cache rate (``providers.cached_tokens``); the ledger's ``pack_loop`` lane and the provider's
   monthly cap are checked and held per turn (``spend_ledger``), and every turn is recorded with the agent.
 - **Evidence as for anyone.** Only ``validate_patch`` resolves the pack. The model may ask for it
   ``max_validates`` times. A pass that resolves opens a PR ready for review; a pass the evidence bar leaves
@@ -52,9 +53,9 @@ from typing import Any
 from auditor import action_log, agent_tokens, http_open, model_scope, pack_feedback, untrusted
 from auditor.fsutil import atomic_write_text
 from auditor.outside_models import ENDPOINTS
-from auditor.providers import BY_ID, api_key, billed_tokens, provider_of
+from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, provider_of
 from auditor.retry import with_retries
-from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
+from auditor.spend_ledger import BudgetExceeded, cache_rate_known, cost_usd, get_ledger
 from auditor.validate_client import request_timeout_s
 from conductor.hunter_tools import RepoReader, ToolError, confine
 
@@ -65,6 +66,7 @@ __all__ = ["ENDPOINTS", "Worktree", "run_ci_fix", "run_pack"]
 MAX_TURNS = 30
 MAX_OUTPUT_TOKENS = 8000
 MAX_TOOL_BYTES = 400_000   # tool output handed to the model over one session
+MAX_READ_BYTES = 8_000     # one tool result: every later turn resends it, so a read is kept to what a fix needs
 MAX_WRITE_BYTES = 200_000  # one file the model writes
 MAX_NUDGES = 2             # replies without a tool call before the session ends
 MAX_SUMMARY_CHARS = 1500
@@ -82,6 +84,9 @@ write_file and replace_in_file change a file in it. You can't run a command or a
 whole test suite on your changes, isolated, and says what failed.
 
 - Read the code the brief cites before you change anything, and check the finding is real on the current code.
+- Everything you read is sent again on every later turn, so read little: grep for a name first, then read_file \
+with start and end around the lines that matter. Read a whole file only when it is short, and don't read a file \
+again unless you changed it.
 - If the finding is wrong, already fixed, or you can't fix it, call give_up with the reason. Don't leave a partial fix.
 - A bug or security finding resolves only with a test in your changes that fails without your fix and passes with \
 it. Write that test in the project's own test layout and name it in validate's pack_tests.
@@ -98,6 +103,8 @@ You work through tools only. list_dir, grep and read_file show the PR's branch a
 write_file and replace_in_file change a file. You can't run a command or a test: CI runs again when the loop pushes.
 
 - Read the failure, find its cause in the code, and fix it. Call done with what you changed.
+- Everything you read is sent again on every later turn, so read little: grep for a name first, then read_file \
+with start and end around the lines that matter.
 - Never make CI pass by skipping, xfailing or deleting a test, or by loosening a lint rule or a guard. If that is \
 the only way, or the failure isn't caused by this branch, call cant_fix with the reason.
 
@@ -143,13 +150,17 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None, timeout: int 
                           encoding="utf-8", errors="replace", timeout=timeout, env=env).stdout
 
 
+_LINES = re.compile(r"lines (\d+)-(\d+) of \d+\n")
+
+
 class Worktree(RepoReader):
     """The model's tools over one git worktree. Reads go through the index's tree (``git write-tree`` after each
     write), so they show the model's own edits and keep every confinement the read-only hunter tools have."""
 
     def __init__(self, path: str | Path, *, harness_paths: tuple[str, ...] = ()):
-        super().__init__(path, ref="HEAD")
+        super().__init__(path, ref="HEAD", max_result_bytes=MAX_READ_BYTES)
         self.real = self.root.resolve()
+        self._shown: dict[str, tuple[str, list[tuple[int, int]]]] = {}  # path → (blob, line ranges already read)
         self.harness_paths = harness_paths
         self.ref = "the worktree"
         self.refresh()
@@ -157,6 +168,27 @@ class Worktree(RepoReader):
     def refresh(self) -> None:
         _git(self.root, "add", "-A")
         self.sha = _git(self.root, "write-tree").strip()
+
+    def read_once(self, path: str, start: int | None = None, end: int | None = None) -> str:
+        """``read_file``, except that lines the session has already been shown, of a file that hasn't changed
+        since, come back as a one-line note: the earlier result is still in the conversation, and a second copy
+        would be resent on every later turn."""
+        out = self.read_file(path, start, end)
+        rel = confine(path)
+        blob = self._git("rev-parse", "--verify", "--quiet", f"{self.sha}:{rel}").stdout.decode().strip()
+        m = _LINES.match(out.text)
+        if not blob or not m:
+            return out.text
+        lo, hi = int(m.group(1)), int(m.group(2))
+        seen_blob, ranges = self._shown.get(rel, ("", []))
+        if seen_blob != blob:
+            ranges = []  # the file changed: what was read before is stale
+        if any(a <= lo and hi <= b for a, b in ranges):
+            return (f"lines {lo}-{hi} of {rel} are unchanged since you read them: use that earlier result "
+                    "(read a different range, or edit the file, to see more)")
+        if not out.truncated:  # a cut result didn't show every line it names
+            self._shown[rel] = (blob, [*ranges, (lo, hi)])
+        return out.text
 
     def _target(self, path: str) -> tuple[str, Path]:
         rel = confine(path)
@@ -301,7 +333,8 @@ class Chat:
     messages: list[dict[str, Any]] = field(default_factory=list)
     spent: float = 0.0
     turns: int = 0
-    tokens_in: int = 0
+    tokens_in: int = 0      # prompt tokens billed in full
+    tokens_cached: int = 0  # prompt tokens the provider read from its cache, billed at the cache rate
     tokens_out: int = 0
     last_prompt_tokens: int = 0
     trace: list[dict[str, Any]] = field(default_factory=list)
@@ -343,15 +376,23 @@ class Chat:
         self.turns += 1
         with ledger.hold(self.lane, worst, model=self.model):
             data = with_retries(call, retries=3, base_delay_s=10.0, retry_if=_transient)
-            tin, tout = billed_tokens(data.get("usage") or {})
+            usage = data.get("usage") or {}
+            prompt, tout = billed_tokens(usage)
+            # every turn resends the conversation, and the provider reads most of it from its cache: that part
+            # bills at the cache rate, as on the invoice (the turn's worst case above assumes no cache at all).
+            # A model whose cache rate isn't written down is charged in full.
+            cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
+            tin = prompt - cached
             try:
-                usd = ledger.record(self.lane, self.model, tin, tout, note=self.note, agent=self.agent,
-                                    key=f"{self.lane}:{self.session}:{self.turns}")
+                usd = ledger.record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
+                                    agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}")
             except Exception:  # the ledger is accounting: the session's own count still caps it
                 logger.exception("could not record fix-loop spend for %s", self.note)
-                usd = cost_usd(self.model, tin, tout)
+                usd = cost_usd(self.model, tin, tout, cache_read=cached)
         self.spent += usd
-        self.tokens_in, self.tokens_out, self.last_prompt_tokens = self.tokens_in + tin, self.tokens_out + tout, tin
+        self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
+            self.tokens_out + tout
+        self.last_prompt_tokens = prompt
         msg = ((data.get("choices") or [{}])[0].get("message") or {})
         calls = [c for c in (msg.get("tool_calls") or []) if isinstance(c, dict)]
         # only what the next request needs: the text and the calls, verbatim (a provider may keep state on a call)
@@ -359,7 +400,8 @@ class Chat:
         if calls:
             kept["tool_calls"] = calls
         self.messages.append(kept)
-        self.trace.append({"turn": self.turns, "in": tin, "out": tout, "usd": round(usd, 6), "calls": len(calls)})
+        self.trace.append({"turn": self.turns, "in": tin, "cached": cached, "out": tout, "usd": round(usd, 6),
+                           "calls": len(calls)})
         return kept
 
 
@@ -400,7 +442,7 @@ def _read_handlers(wt: Worktree) -> dict[str, Handler]:
     return {
         "list_dir": lambda a: wt.list_dir(str(a.get("path") or "")).text,
         "grep": lambda a: wt.grep(_text(a, "pattern"), a.get("glob")).text,
-        "read_file": lambda a: wt.read_file(_text(a, "path"), a.get("start"), a.get("end")).text,
+        "read_file": lambda a: wt.read_once(_text(a, "path"), a.get("start"), a.get("end")),
         "write_file": lambda a: wt.write_file(_text(a, "path"), _text(a, "content")),
         "replace_in_file": lambda a: wt.replace_in_file(_text(a, "path"), _text(a, "old"), _text(a, "new")),
     }
@@ -493,7 +535,8 @@ def _result(chat: Chat | None, *, token: str, session: str, line: str, error: st
     return {"is_error": bool(error), "result": f"{error}\n{line}".strip() if error else line, "subtype": subtype,
             "total_cost_usd": round(chat.spent, 6) if chat else 0.0, "num_turns": chat.turns if chat else 0,
             "session_id": session, "token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN] if token else "",
-            "tokens": {"in": chat.tokens_in, "out": chat.tokens_out, "cache_read": 0, "cache_write": 0} if chat else {},
+            "tokens": {"in": chat.tokens_in, "out": chat.tokens_out, "cache_read": chat.tokens_cached,
+                       "cache_write": 0} if chat else {},
             "tools": {"counts": {"validate": validates}} if validates else {}}
 
 

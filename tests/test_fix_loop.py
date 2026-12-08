@@ -59,8 +59,8 @@ def _call(name: str, **args) -> dict:
 class Provider:
     """A scripted outside model: each turn answers with the next list of tool calls (or text)."""
 
-    def __init__(self, *turns, usage=(1000, 200)):
-        self.turns, self.usage, self.bodies = list(turns), usage, []
+    def __init__(self, *turns, usage=(1000, 200), cached=0):
+        self.turns, self.usage, self.cached, self.bodies = list(turns), usage, cached, []
 
     def __call__(self, url, *, json, headers, timeout):
         self.bodies.append({"url": url, "body": __import__("json").dumps(json), "auth": headers["Authorization"]})
@@ -68,6 +68,8 @@ class Provider:
         msg = {"role": "assistant", "content": turn} if isinstance(turn, str) else \
             {"role": "assistant", "content": "", "tool_calls": turn}
         usage = {"prompt_tokens": self.usage[0], "completion_tokens": self.usage[1]}
+        if self.cached:
+            usage["prompt_tokens_details"] = {"cached_tokens": self.cached}
 
         class Resp:
             def raise_for_status(self):
@@ -385,3 +387,45 @@ def test_scope_is_checked_by_the_real_rule(monkeypatch) -> None:
     token, session = fix_loop._start("gemini/gemini-4-neon", "r", "fix-loop:gemini-4-neon")
     assert seen == [("r", "gemini/gemini-4-neon")] and session.startswith("fl-")
     assert agent_tokens.resolve(token) == agent_tokens.Grant("fix-loop:gemini-4-neon", "work")
+
+
+def test_cached_prompt_tokens_are_charged_at_the_providers_cache_rate(tree: Path, tmp_path: Path, keys,
+                                                                      outside_models_allowed) -> None:
+    # xAI's own figures for two live replies on 2026-12-09 (cost_in_usd_ticks / 1e10): the ledger's price must match
+    from auditor.providers import cached_tokens
+    from auditor.spend_ledger import cost_usd
+
+    for prompt, cached, out, billed in ((5489, 1152, 37, 0.009472), (5489, 5376, 36, 0.003130)):
+        assert cost_usd(GROK, prompt - cached, out, cache_read=cached) == pytest.approx(billed, abs=5e-7)
+    assert cost_usd("gemini/gemini-4-neon", 0, 0, cache_read=1_000_000) == pytest.approx(0.15)
+    assert cached_tokens({"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 900}}) == 100  # never more
+    assert cached_tokens({"prompt_tokens": 100}) == 0 and cached_tokens({"prompt_tokens_details": "x"}) == 0
+    res, _ = _run(tree, Provider(FIX, VALIDATE, usage=(1000, 200), cached=800), Api(RESOLVED), tmp_path)
+    assert res["tokens"] == {"in": 400, "out": 400, "cache_read": 1600, "cache_write": 0}
+    assert res["total_cost_usd"] == pytest.approx(2 * (200 * 2 + 800 * 0.5 + 200 * 6) / 1e6)
+
+
+def test_a_model_with_no_cache_rate_on_file_pays_the_full_rate(tree: Path, tmp_path: Path, keys, outside_models_allowed,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import spend_ledger
+
+    monkeypatch.delitem(spend_ledger.CACHE_READ_MULT, "grok-4.7")  # the 0.1x default is Anthropic's rate
+    res, _ = _run(tree, Provider(FIX, VALIDATE, usage=(1000, 200), cached=800), Api(RESOLVED), tmp_path)
+    assert res["tokens"]["cache_read"] == 0 and res["tokens"]["in"] == 2000
+    assert res["total_cost_usd"] == pytest.approx(2 * (1000 * 2 + 200 * 6) / 1e6)
+
+
+def test_lines_already_read_of_an_unchanged_file_are_not_sent_again(tree: Path) -> None:
+    wt = fix_loop.Worktree(tree)
+    first = wt.read_once("pkg/m.py")
+    assert "return n // size" in first
+    again = wt.read_once("pkg/m.py", 1, 2)
+    assert "unchanged since you read them" in again and "return" not in again and len(again) < 200
+    wt.replace_in_file("pkg/m.py", "n // size", "-(-n // size)")
+    assert "-(-n // size)" in wt.read_once("pkg/m.py")  # it changed: the read is real again
+    (tree / "pkg" / "long.py").write_text("".join(f"x{i} = {i}\n" for i in range(900)))
+    wt.refresh()
+    assert "x10 = 10" in wt.read_once("pkg/long.py", 1, 50)
+    assert "x70 = 70" in wt.read_once("pkg/long.py", 40, 90)  # only part of it was shown before
+    assert "unchanged" in wt.read_once("pkg/long.py", 10, 20)
+    assert len(wt.read_once("pkg/long.py", 400, 800).encode()) < fix_loop.MAX_READ_BYTES + 300  # a read is capped

@@ -85,6 +85,11 @@ CACHE_READ_MULT: dict[str, float] = {
     "claude-sonnet-5-5": 0.05,
     "claude-opus-5-5": 0.05,
     "claude-fable-5-2": 0.025,
+    # xAI's /v1/language-models listing (cached 0.50 of 2.00 per 1M): checked on 2026-12-09 against the
+    # cost_in_usd_ticks two live replies carried, to the tick.
+    "grok-4.7": 0.25,
+    # Google's pricing page, read 2026-12-08: context caching 0.15 of 3.00 per 1M.
+    "gemini-4-neon": 0.05,
 }
 # Providers with their own monthly cap; spend on anything else (Anthropic, manual entries) counts
 # toward the total cap. The caps' defaults are in auditor/limits.py, their values in config/limits.yaml.
@@ -149,6 +154,12 @@ def model_rates(model: str, today: date | None = None) -> tuple[float, float]:
         logger.warning("no price for model %r; charging the highest known rate — add it to "
                        "auditor/spend_ledger.PRICES", model)
     return max(PRICES.values(), key=lambda p: (p[1], p[0]))
+
+
+def cache_rate_known(model: str) -> bool:
+    """Whether *model*'s cache-read rate is written down (``CACHE_READ_MULT``) rather than the 0.1x default, which
+    is Anthropic's and would undercharge another provider's model."""
+    return (_priced_name(model) or bare_model(model)) in CACHE_READ_MULT
 
 
 def cost_usd(model: str, input_tokens: int, output_tokens: int, *, cache_write: int = 0,
