@@ -5,7 +5,7 @@ description = "Local-first multi-repo AI code auditor with governance and copilo
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
   "packaging>=23",  # requires-python matching for per-project test interpreters (#141)
   "pyyaml>=6.0",
@@ -74,7 +74,7 @@ requires = ["setuptools>=77.0"]  # SPDX license string
 build-backend = "setuptools.build_meta"
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 files = ["auditor", "conductor", "pipelines", "patterns", "semantic", "wiki", "ecosystem", "copilot", "cli.py"]
 ignore_missing_imports = true
 # `pack.status == "resolvd"` is an error: a Literal status compared with a value it can never be
