@@ -459,6 +459,29 @@ def test_an_unpriced_model_used_or_configured_is_a_notice_naming_it(tmp_path: Pa
     assert [c.status for c in watchdog.check_prices(ledger_path=db, now=NOW, configured=lambda: [])] == ["warn"]
 
 
+def test_a_model_only_an_agent_id_names_is_a_notice_too(tmp_path: Path, lim, monkeypatch) -> None:
+    """An interactive agent's spend is in no ledger row: its model is seen through its agent id, from the token
+    store and the action log, and flagged when PRICES has no rate for it. No price is added."""
+    from auditor import action_log, agent_tokens
+
+    agent_tokens.add("grok-cli:grok-4", "work")
+    agent_tokens.add("claude-code:claude-opus-5.5", "work")  # priced: no notice
+    when = datetime.fromtimestamp(NOW - DAY, timezone.utc)
+    action_log.append({"at": when.isoformat(timespec="seconds"), "caller": "agent:mystery-cli:mystery-7",
+                       "method": "POST", "route": "/audit/packs/{pack_id}/status", "status": 200})
+    action_log.append({"at": datetime.fromtimestamp(NOW - 40 * DAY, timezone.utc).isoformat(timespec="seconds"),
+                       "caller": "agent:old-cli:old-1", "method": "POST", "route": "/x", "status": 200})
+    checks = watchdog.check_prices(ledger_path=tmp_path / "none.db", now=NOW, configured=lambda: [])
+    by = {c.name: c for c in checks}
+    assert sorted(by) == ["prices:grok-4", "prices:mystery-7"]  # older than 30 days: not in use
+    assert "named by agent token grok-cli:grok-4" in by["prices:grok-4"].detail
+    assert "named by requests by mystery-cli:mystery-7" in by["prices:mystery-7"].detail
+    assert all(c.status == "warn" and c.alert_key == "unpriced" for c in checks)
+    from auditor.spend_ledger import is_priced
+
+    assert not is_priced("grok-4")
+
+
 def test_a_price_change_is_reminded_only_within_its_notice_window(tmp_path: Path, lim) -> None:
     def changes(day: datetime) -> list[watchdog.Check]:
         return [c for c in watchdog.check_prices(ledger_path=tmp_path / "none.db", now=day.timestamp(),

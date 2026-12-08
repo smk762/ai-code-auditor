@@ -1163,6 +1163,10 @@ def _run_pack_loop(args, out: str) -> None:
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
                         ci_only=args.ci_only, model=args.model or None)
     print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep))
+    if not args.dry_run and (rep.outcomes or rep.ci):  # the API serves these files: show tonight's sessions
+        from auditor.usage_store import refresh_quietly
+
+        print(f"action record: {refresh_quietly(out)}", file=sys.stderr)
 
 def _run_watchdog(args, out: str) -> None:
     from dataclasses import asdict

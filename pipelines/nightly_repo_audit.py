@@ -241,6 +241,10 @@ def run() -> None:
     from auditor.autonomy import refresh_quietly as refresh_autonomy
 
     logger.info("autonomy: %s", refresh_autonomy(cfg.output_dir))
+    # The stored action record and per-agent usage (#546): the API serves these files, never builds them.
+    from auditor.usage_store import refresh_quietly as refresh_usage_store
+
+    logger.info("action record: %s", refresh_usage_store(cfg.output_dir))
     # Gates last: they read the fresh metrics. The seeded-defect eval re-runs when it's a week old (#63).
     from auditor.trust_eval import evaluate_quietly
 
