@@ -57,6 +57,9 @@ GET  /audit/actions/records.json     The action record (#546): each agent action
                                      backed cost (agent, model, tier, action_type, repo, since, until, limit, offset;
                                      group_by= for summary rows)
 GET  /audit/actions/summary.json     The action record grouped (group_by=, default action_type,model,tier)
+GET  /ui/cost                         Cost efficiency (#546): cost per successful outcome, waste, cheaper-model cells
+                                     (data: /audit/cost/efficiency.json, the stored last 30 days; cost never moves a rank)
+POST /audit/cost/refresh             Rebuild that report now, in a child process (auth; 409 while one runs)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
 GET  /audit/prose-rules.json          Rules in each repo's agent docs and the check enforcing each (#59; report-only)
@@ -89,6 +92,7 @@ GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvec
                                      Each match has area_recurrence (same file, close, resolved before; #336)
 GET  /audit/area-recurrence.json      Active packs in a file where a close finding was resolved before, plus the gate
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
+GET  /ui/mcp                         MCP tools page: how to connect a client, the loop, each tool's arguments
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
@@ -105,6 +109,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import html
 import json
 import logging
 import os
@@ -159,7 +164,8 @@ mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), callin
 # reports the counts, so a hot path that degrades shows up without someone noticing a stall.
 # Routes that are slow by design (they run test suites, start jobs or stream) are exempt.
 # /mcp wraps those routes (its tool calls are timed again under their own route), so it is exempt too.
-SLOW_BY_DESIGN = frozenset({"/audit/validate_patch", "/audit/runs/{run_id}/stream", "/mcp"})
+# /audit/cost/refresh waits on the child process that builds the cost report: none of that time is in this process.
+SLOW_BY_DESIGN = frozenset({"/audit/validate_patch", "/audit/runs/{run_id}/stream", "/mcp", "/audit/cost/refresh"})
 _slow_lock = threading.Lock()
 _slow_requests: dict[str, dict[str, Any]] = {}
 
@@ -1241,6 +1247,21 @@ def get_architecture_page() -> HTMLResponse:
     return HTMLResponse(render_page("architecture.html", "/ui/architecture"))
 
 
+@app.get("/ui/mcp", response_class=HTMLResponse)
+def get_mcp_page(request: Request) -> HTMLResponse:
+    """The MCP server's tools and how to connect a client, from docs/mcp.md and the registered tools."""
+    from conductor.publish import public_base_url
+
+    from auditor import mcp_server
+    from auditor.ui import render_markdown
+    from auditor.ui_mcp import page_markdown
+
+    # The base this request reached the API on, when no public base is set: the URL a client on this network uses.
+    base = public_base_url() or str(request.base_url).rstrip("/")
+    return HTMLResponse(render_page("mcp.html", "/ui/mcp", {
+        "endpoint": html.escape(base + mcp_server.PATH), "content": render_markdown(page_markdown(base))}))
+
+
 @app.get("/audit/night.json")
 def get_night_json(run: str = Query(default="", description="rest session id; default: newest")) -> JSONResponse:
     """One rest session in detail (missions, problems, decisions, spend) plus recent sessions."""
@@ -1444,6 +1465,12 @@ def get_trust_page() -> HTMLResponse:
 def get_trust_policy_page() -> HTMLResponse:
     """The trust policy on one page (#546): what defines trust, how it is earned, what it unlocks, what overrides it."""
     return HTMLResponse(render_page("trust_policy.html", "/ui/trust"))
+
+
+@app.get("/ui/cost", response_class=HTMLResponse)
+def get_cost_efficiency_page() -> HTMLResponse:
+    """Cost efficiency (#546 task 7): where token use could be cut without losing accuracy."""
+    return HTMLResponse(render_page("cost_efficiency.html", "/audit/usage"))
 
 
 @app.get("/ui/outcome-labels", response_class=HTMLResponse)
@@ -2029,6 +2056,46 @@ def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str
     backed USD, tokens. Same as ``/audit/actions/records.json?group_by=``."""
     return get_action_records_json(agent=agent, model=model, tier=tier, action_type=action_type, repo=repo,
                                    since=since, until=until, group_by=group_by or "action_type")
+
+
+_cost_refresh_lock = threading.Lock()
+
+
+@app.get("/audit/cost/efficiency.json")
+def get_cost_efficiency_json(since: str | None = None, until: str | None = None) -> JSONResponse:
+    """Cost efficiency (#546 task 7): cost per successful outcome by action type, model and tier, the spend that
+    achieved nothing by cause, cheaper-model cells with their verdicts, lanes that spend with no outcome measure, and
+    estimates for unpriced work (``auditor/cost_efficiency.py``). Serves the report the nightly tail and
+    ``POST /audit/cost/refresh`` write (the last 30 days, with ``generated_at``): building one is seconds of CPU, which
+    never runs in this process. Another window is the CLI's: ``ai-audit cost-efficiency --since … --until …``.
+    Read-only and display only: cost never moves a rank."""
+    from auditor import cost_efficiency
+
+    if since or until:
+        raise HTTPException(status_code=400, detail=(
+            "The API serves the stored report for the last 30 days only: building another window is seconds of CPU "
+            "the API doesn't run. Use `ai-audit cost-efficiency --since <date> --until <date>` on the host."))
+    rep = cost_efficiency.load_report(_output_dir())
+    if rep is None:
+        raise HTTPException(status_code=404, detail=(
+            "No cost efficiency report yet: it is written after each nightly audit, or POST /audit/cost/refresh."))
+    return JSONResponse(rep)
+
+
+@app.post("/audit/cost/refresh", dependencies=[Depends(_require_mutating_auth)])
+def post_cost_refresh() -> JSONResponse:
+    """Rebuild the stored cost efficiency report now, in a child process (never this one); one at a time (409 while
+    one runs). Answers its headline."""
+    from auditor import cost_efficiency
+
+    if not _cost_refresh_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A cost efficiency refresh is already running.")
+    try:
+        return JSONResponse(cost_efficiency.refresh_isolated(_output_dir()))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        _cost_refresh_lock.release()
 
 
 @app.get("/audit/repro-labels.json")

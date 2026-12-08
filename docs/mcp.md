@@ -35,7 +35,8 @@ Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp
 
 ## Tools
 
-Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it.
+Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
+`/ui/mcp` page shows the same tools with each argument's type and default.
 
 ### `pack_brief(pack_id)`
 

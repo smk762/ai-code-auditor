@@ -786,7 +786,8 @@ def requires_python(root: Path) -> str:
 def test_python(root: Path, here: str = "") -> tuple[str, str]:
     """``(minor, "")`` for the interpreter *root*'s tests should run on, or ``("", error)``.
 
-    The one Python version every ``python-version`` in the project's own CI workflows names
+    With ``validate.use_ci_python`` on (off by default: ai-code-auditor's suite on 3.12 passed the 600 s
+    per-run limit), the one Python version every ``python-version`` in the project's own CI workflows names
     (:func:`ci_python`), when it satisfies ``requires-python``: a check that passes in CI must not fail
     here for the interpreter alone (ai-code-auditor's CI runs 3.12, the image 3.11, and its review-key
     test reads 3.12's f-string tokens). Else the image's own interpreter when it satisfies the
@@ -799,8 +800,9 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
 
     here = here or f"{sys.version_info[0]}.{sys.version_info[1]}"
     spec_text = requires_python(root)
+    use_ci = _use_ci_python()
     if not spec_text:
-        ci = ci_python(root)
+        ci = ci_python(root) if use_ci else ""
         return (ci if ci in TEST_PYTHONS else here), ""
     try:
         spec = SpecifierSet(spec_text)
@@ -814,7 +816,7 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
         probes = {f"{minor}.{patch}" for patch in range(100)} | {v for v in named if v.startswith(f"{minor}.")}
         return any(spec.contains(v) for v in probes)
 
-    ci = ci_python(root)
+    ci = ci_python(root) if use_ci else ""
     if ci and ci != here and ci in TEST_PYTHONS and fits(ci):
         return ci, ""  # what the project's CI tests on: the image's interpreter can fail what CI passes
     if fits(here):
@@ -826,6 +828,13 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
 
 
 _CI_PYTHON_RE = re.compile(r"^\s*-?\s*python-version\s*:\s*(.+?)\s*(?:#.*)?$", re.M)
+
+
+def _use_ci_python() -> bool:
+    """``validate.use_ci_python`` in config/limits.yaml: off unless set (see that file for why)."""
+    from auditor import limits
+
+    return limits.flag("validate.use_ci_python")
 
 
 def ci_python(root: Path) -> str:
