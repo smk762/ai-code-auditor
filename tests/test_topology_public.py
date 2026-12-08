@@ -162,6 +162,15 @@ def test_a_transient_failure_is_not_read_as_private(monkeypatch, exc: Exception 
         tp.github_info("argus-lens")
 
 
+def test_the_lookup_opens_through_the_http_only_helper(monkeypatch) -> None:
+    # urllib's own urlopen also opens file:/ftp:/data: URLs; the lookup must go through http_open,
+    # which refuses any scheme outside its allowlist. Narrow the allowlist to prove the check runs.
+    _github_answers(monkeypatch, None, b'{"visibility": "public"}')
+    monkeypatch.setattr("auditor.http_open.SCHEMES", ("http",))
+    with pytest.raises(tp.LookupFailed, match="only http"):
+        tp.github_info("argus-lens")
+
+
 def test_a_rate_limited_lookup_stops_the_export_and_writes_nothing(tmp_path: Path, repos, monkeypatch) -> None:
     import io
     import json as _json
