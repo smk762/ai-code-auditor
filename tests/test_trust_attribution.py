@@ -41,7 +41,7 @@ def _pr(n: int, merged: datetime, *, claimed: tuple[str, ...] = (CC,), repo: str
 
 def _attribute(prs: list[dict], *runs: dict, fps: dict | None = None) -> dict:
     fps = fps if fps is not None else {}
-    return tm.attribute(prs, _records(*runs), BEGAN, lambda pr: fps.get(pr["url"], [f"fp{pr['number']}"]))
+    return tm.attribute(prs, _records(*runs), BEGAN, lambda pr: fps.get(pr["url"], {"fingerprint": f"fp{pr['number']}"}))
 
 
 def _pack() -> tm.PackView:
@@ -184,7 +184,7 @@ def test_old_unverified_history_is_labelled_not_merged_in() -> None:
 def test_a_pr_the_mirror_lacks_is_pending_and_nothing_without_a_record_is_verified() -> None:
     pr = _pr(10, BEGAN + timedelta(days=1))
     assert _attribute([pr], fps={pr["url"]: None})[pr["url"]]["attribution"] == "pending"
-    assert tm.attribute([pr], {}, None, lambda p: ["x"])[pr["url"]]["attribution"] == "before_record"
+    assert tm.attribute([pr], {}, None, lambda p: {"fingerprint": "x"})[pr["url"]]["attribution"] == "before_record"
 
 
 # ── the merged diff, from the mirror ─────────────────────────────────────────
@@ -205,13 +205,14 @@ def _repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _branch(repo: Path, name: str, *, binary: bool = False) -> str:
+def _branch(repo: Path, name: str, *, binary: bool = False, text: str = "",
+            blob: bytes = bytes(range(255, -1, -1))) -> str:
     """A PR branch off dev; returns the patch an agent would validate (dev...branch, as GitHub shows the PR)."""
     _git(repo, "checkout", "-q", "-b", name, "dev")
-    text = (repo / "x.py").read_text().replace("line 5\n", f"line 5 {name}\n")
-    (repo / "x.py").write_text(text)
+    changed = (repo / "x.py").read_text().replace("line 5\n", f"line 5 {text or name}\n")
+    (repo / "x.py").write_text(changed)
     if binary:
-        (repo / "blob.bin").write_bytes(bytes(range(255, -1, -1)))
+        (repo / "blob.bin").write_bytes(blob)
     _git(repo, "commit", "-qam", f"fix {name}")
     patch = _git(repo, "diff", *(["--binary"] if binary else []), f"dev...{name}")
     _git(repo, "checkout", "-q", "dev")
@@ -225,7 +226,8 @@ def test_a_merge_commits_fingerprint_is_the_prs_diff(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     patch = _branch(repo, "pr1")
     _git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #1", "pr1")
-    assert tm.merged_fingerprints(repo, _git(repo, "rev-parse", "HEAD").strip()) == [merge_trust.fingerprint(patch)]
+    assert tm.merged_fingerprints(repo, _git(repo, "rev-parse", "HEAD").strip()) == {
+        "fingerprint": merge_trust.fingerprint(patch)}
 
 
 def test_a_squash_merges_fingerprint_is_the_prs_diff(tmp_path: Path) -> None:
@@ -233,17 +235,55 @@ def test_a_squash_merges_fingerprint_is_the_prs_diff(tmp_path: Path) -> None:
     patch = _branch(repo, "pr2")
     _git(repo, "merge", "-q", "--squash", "pr2")
     _git(repo, "commit", "-qm", "Fix (#2)")
-    assert tm.merged_fingerprints(repo, _git(repo, "rev-parse", "HEAD").strip()) == [merge_trust.fingerprint(patch)]
+    assert tm.merged_fingerprints(repo, _git(repo, "rev-parse", "HEAD").strip()) == {
+        "fingerprint": merge_trust.fingerprint(patch)}
 
 
-def test_a_binary_change_matches_in_either_form_an_agent_validated(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
-    patch = _branch(repo, "pr3", binary=True)
-    plain = _git(repo, "diff", "dev...pr3")
-    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #3", "pr3")
-    fps = tm.merged_fingerprints(repo, _git(repo, "rev-parse", "HEAD").strip())
-    assert fps is not None and set(fps) == {merge_trust.fingerprint(plain), merge_trust.fingerprint(patch)}
-    assert len(fps) == 2
+def _merged_binary_pr(tmp_path: Path, name: str, blob: bytes) -> tuple[Path, str, str]:
+    """A repo where a PR changing x.py (the same text each time) and blob.bin (to *blob*) merged: (repo, its
+    --binary patch as the agent validated it, the merge sha)."""
+    (tmp_path / name).mkdir()
+    repo = _repo(tmp_path / name)
+    patch = _branch(repo, "pr", binary=True, text="same", blob=blob)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #3", "pr")
+    return repo, patch, _git(repo, "rev-parse", "HEAD").strip()
+
+
+def test_a_binary_change_matches_only_the_same_bytes(tmp_path: Path) -> None:
+    repo, patch, sha = _merged_binary_pr(tmp_path, "one", b"\x00first" * 40)
+    got = tm.merged_fingerprints(repo, sha)
+    assert got is not None and got["fingerprint"] == merge_trust.fingerprint(_git(repo, "diff", f"{sha}^1...{sha}^2"))
+    assert got["binary_fingerprint"] == merge_trust.binary_fingerprint(patch)
+    assert got["binary_blobs"] == merge_trust.binary_blobs(patch) == {
+        "blob.bin": _git(repo, "rev-parse", f"{sha}^2:blob.bin").strip()}
+    out = tmp_path / "out"
+    out.mkdir()
+    assert merge_trust.record(out, repo="a", patch=patch, agent=CC, base_sha="0" * 12,
+                              packs=[{"id": "p1", "class": ""}])
+    merged = datetime.now(UTC) + timedelta(minutes=5)
+    same = {**_pr(3, merged), "merge_sha": sha}
+    assert tm.attribute_prs(out, [same], {"a": repo})[same["url"]]["attribution"] == "verified"
+    # the same text change with other bytes in the binary file: the run never made that change
+    other_repo, _, other_sha = _merged_binary_pr(tmp_path, "two", b"\x00other" * 40)
+    other = {**_pr(4, merged), "merge_sha": other_sha}
+    assert tm.merged_fingerprints(other_repo, other_sha)["binary_fingerprint"] == got["binary_fingerprint"]
+    got_other = tm.attribute_prs(out, [other], {"a": other_repo})[other["url"]]
+    assert (got_other["attribution"], got_other["agent"]) == ("unverified", "unknown")
+
+
+def test_a_binary_run_recorded_without_blobs_matches_nothing(tmp_path: Path) -> None:
+    """A record from before blob shas (or one whose patch had none) can't show the bytes: the PR stays unverified."""
+    repo, patch, sha = _merged_binary_pr(tmp_path, "one", b"\x00first" * 40)
+    out = tmp_path / "out"
+    out.mkdir()
+    merged = datetime.now(UTC) + timedelta(minutes=5)
+    for rec in ({"fingerprint": merge_trust.fingerprint(patch)},  # the plain fingerprint alone (before #553)
+                {"fingerprint": merge_trust.fingerprint(patch),
+                 "binary_fingerprint": merge_trust.binary_fingerprint(patch)}):
+        (out / merge_trust.RECORD_NAME).write_text(json.dumps(
+            {**rec, "at": _iso(datetime.now(UTC)), "repo": "a", "agent": CC, "packs": [{"id": "p1"}]}) + "\n")
+        pr = {**_pr(3, merged), "merge_sha": sha}
+        assert tm.attribute_prs(out, [pr], {"a": repo})[pr["url"]]["attribution"] == "unverified"
 
 
 def test_a_commit_the_mirror_lacks_is_none_and_the_cache_spares_the_mirror(tmp_path: Path) -> None:
@@ -254,10 +294,12 @@ def test_a_commit_the_mirror_lacks_is_none_and_the_cache_spares_the_mirror(tmp_p
     pr = {"repo": "a", "url": "u4", "merge_sha": sha}
     assert tm.mirror_fingerprints({"a": repo})({**pr, "merge_sha": "f" * 40}) is None
     fps = tm.mirror_fingerprints({"a": repo})(pr)
-    assert fps == [merge_trust.fingerprint(patch)]
+    assert fps == {"fingerprint": merge_trust.fingerprint(patch)}
     gone = tmp_path / "gone"
-    assert tm.mirror_fingerprints({"a": gone}, {"u4": {"merge_sha": sha, "fingerprints": fps}})(pr) == fps
-    assert tm.mirror_fingerprints({"a": gone}, {"u4": {"merge_sha": "0" * 40, "fingerprints": fps}})(pr) is None
+    assert tm.mirror_fingerprints({"a": gone}, {"u4": {"merge_sha": sha, "merged": fps}})(pr) == fps
+    assert tm.mirror_fingerprints({"a": gone}, {"u4": {"merge_sha": "0" * 40, "merged": fps}})(pr) is None
+    # a cache entry from before this format is read again, not trusted
+    assert tm.mirror_fingerprints({"a": gone}, {"u4": {"merge_sha": sha, "fingerprints": ["x"]}})(pr) is None
 
 
 def test_attribution_is_kept_and_read_back(tmp_path: Path) -> None:
