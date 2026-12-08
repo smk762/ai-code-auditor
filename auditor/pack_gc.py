@@ -21,7 +21,8 @@ Rule                        Closes a wontfix pack when
 ``wontfix_file_gone``       (Not a duplicate.) As ``file_gone``.
 ``wontfix_code_changed``    (Not a duplicate, not ``ask``.) As ``code_changed``: the cited lines
                             are gone, and a scanned file has had a silent nightly scan since.
-``wontfix_reason_changed``  (Not a duplicate, not ``ask``.) **Reopens** the pack as ``open``
+``wontfix_reason_changed``  (Not a duplicate, not ``ask``, not from an excluded semgrep rule.) **Reopens** the
+                            pack as ``open``
                             instead: the decision's note cites another non-test file of the repo
                             (``x.py`` or ``src/x.py:12``) that changed on the ref since the decision
                             (first-parent: when it landed), and isn't "duplicate of …", so the
@@ -49,7 +50,18 @@ Rule                    Closes an open finding pack when
                         seen reports it. For files it doesn't cover (docs, config), the change is
                         enough.
 ``expired``             (diff_audit packs.) Open for more than ``ttl_days`` since last seen.
+``rule_excluded``       (semgrep packs.) The semgrep rule the pack records (``provenance``:
+                        :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is in
+                        ``config/semgrep_exclude.yaml``: cut as noise, it is never run again, so the
+                        pack can only wait for ``not_rescanned`` or ``expired``. The reason names the
+                        rule and its exclude entry's reason.
 ======================  ======================================================================
+
+A wontfix pack from an excluded rule is never reopened by ``wontfix_reason_changed``: its decision
+stands, and the rule that produced it no longer runs. If a rule leaves the exclude list, the next scan
+that reports one of its findings re-emits the same pack, and ``agent_pack._carry_over_lifecycle``
+reopens an ``obsolete`` pack on a re-report (noting ``gc (rule_excluded)``, which ``gc.reopen_rate``
+counts as this rule's false closes).
 
 Packs filed by a person (``ask``) are only closed by ``file_gone``. A nightly scan not reporting
 a diff_audit finding is never enough on its own, because it is a different detector that may
@@ -263,8 +275,10 @@ def _broken_latest_scan(seq: list[Scan]) -> bool:
 
 def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *, now: datetime,
          misses: int = 3, ttl_days: int = 30, force: bool = False,
-         repo: str = "") -> dict[str, Any]:
-    """Which open finding packs to close and why, plus what was held back. Changes nothing."""
+         repo: str = "", excluded: dict[str, str] | None = None) -> dict[str, Any]:
+    """Which open finding packs to close and why, plus what was held back. Changes nothing. *excluded* maps each
+    excluded semgrep rule id to its reason (:func:`static_tools.semgrep_exclude_reasons`); None excludes none."""
+    excluded = excluded or {}
     scans_by_repo: dict[str, list[Scan]] = defaultdict(list)
     for s in scans:
         scans_by_repo[s.repo].append(s)
@@ -284,9 +298,9 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
         m = mirrors.get(p.repo)
         seq = seq if p.repo not in skipped else []
         if p.status == "wontfix":
-            c = _judge_wontfix(p, seq, m, keeper_status=status_of.get(p.duplicate_of, ""))
+            c = _judge_wontfix(p, seq, m, keeper_status=status_of.get(p.duplicate_of, ""), excluded=excluded)
         else:
-            c = _judge(p, seq, m, now=now, misses=misses, ttl_days=ttl_days)
+            c = _judge(p, seq, m, now=now, misses=misses, ttl_days=ttl_days, excluded=excluded)
         if c:
             closures.append(c)
     held: dict[str, str] = {}
@@ -387,7 +401,16 @@ def _reason_changed(p: PackView, m: Mirror | None) -> str:
             f"{note[:600]}")
 
 
-def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_status: str) -> Closure | None:
+def excluded_rule(p: PackView, excluded: dict[str, str]) -> str:
+    """The excluded semgrep rule *p*'s finding came from, as the pack records it, or ""."""
+    from auditor.static_tools import recorded_rule
+
+    rule = recorded_rule(p.source, p.finding_id, p.title)
+    return rule if rule in excluded else ""
+
+
+def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_status: str,
+                   excluded: dict[str, str] | None = None) -> Closure | None:
     def close(rule: str, reason: str) -> Closure:
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason, from_status="wontfix")
 
@@ -401,6 +424,8 @@ def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_sta
         return None
     if why := _code_changed(p, seq, m):
         return close("wontfix_code_changed", why)
+    if excluded_rule(p, excluded or {}):
+        return None  # the decision stands: the rule that produced the finding no longer runs
     if why := _reason_changed(p, m):
         c = close("wontfix_reason_changed", why)
         c.to_status = "open"
@@ -409,7 +434,7 @@ def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_sta
 
 
 def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, misses: int,
-           ttl_days: int) -> Closure | None:
+           ttl_days: int, excluded: dict[str, str] | None = None) -> Closure | None:
     def close(rule: str, reason: str) -> Closure:
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
@@ -417,6 +442,9 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         return close("file_gone", f"{p.path} is not on {m.ref}")
     if p.kind in HUMAN_KINDS:
         return None
+    if rule := excluded_rule(p, excluded or {}):
+        return close("rule_excluded", f"semgrep rule {rule} is in config/semgrep_exclude.yaml, so no scan runs it "
+                     f"again (its reason: {(excluded or {})[rule]})")
     # The scanner no longer reads a vendored copy (#303): its finding belongs to the source repo.
     if m is not None and p.path_anchored and (why := m.vendored_why(p.path)):
         return close("vendored", f"{p.path} is {why}")
@@ -504,7 +532,10 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
     mirrors = {name: Mirror(path) for name, path in mirror_paths(mirrors_path).items()}
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
     ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
-    p = plan(packs, scans, mirrors, now=now, misses=misses, ttl_days=ttl, force=force, repo=repo)
+    from auditor.static_tools import semgrep_exclude_reasons
+
+    p = plan(packs, scans, mirrors, now=now, misses=misses, ttl_days=ttl, force=force, repo=repo,
+             excluded=semgrep_exclude_reasons())
     closed = 0 if dry_run else apply(out, p["closures"], public_base_url=public_base_url)
     by_rule: dict[str, int] = defaultdict(int)
     by_repo: dict[str, int] = defaultdict(int)
