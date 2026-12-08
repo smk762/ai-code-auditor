@@ -50,6 +50,9 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - A profile's name or repo in a commit message or PR text.
 - dragonhound-site (another repo): no deploy hooks and no docs committed there. Docs go live only by a
   `docs.lock.json` pin bump on its `dev`.
+- The fix loop (`auditor/fix_loop.py`) talks to xAI and Gemini only through fakes in the tests. A provider that
+  changes its tool-call format shows up as sessions ending in an error (three in a row end that provider's night),
+  not as a failing check.
 - A direct push to `main` is caught after the fact (`scripts/check_branch_rules.py`), not refused.
 - Merge trust: `/audit/autonomy/decide` and the nightly scope metrics both credit the agent whose token validated
   the PR's exact diff (`auditor/merge_trust.py`, `trust_metrics.attribute`), but the merge is the agent's own

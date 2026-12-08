@@ -1,0 +1,273 @@
+"""Spend forecast (auditor/spend_forecast.py): a day before a scheduled paid run, warn that a cap it draws on won't
+cover it. The regression is 2026-12-08's nightly: pack classification was refused mid-run with $1.50 left in the
+classes lane against the $2.48 it needed, and the owner found out afterwards."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from auditor import action_record, limits, spend_forecast, watchdog
+from auditor.spend_ledger import SpendLedger
+
+DAY = 86400.0
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _t(day: int, hour: float = 0.0) -> float:
+    """A UTC timestamp in December 2026, mid budget month (Dec 1 to Jan 1), whatever the host's zone."""
+    return datetime(2026, 12, day, tzinfo=UTC).timestamp() + hour * 3600
+
+
+def _iso(t: float) -> str:
+    return datetime.fromtimestamp(t, UTC).isoformat(timespec="seconds")
+
+
+NOW = _t(8, 11.5)  # 30 h before the 2026-12-09 17:30 UTC batch review
+BATCH_NEXT = _t(9, 17.5)
+
+
+@pytest.fixture
+def lim(tmp_path: Path, monkeypatch):
+    """A limits file of the test's own, so every cap and threshold comes from limits.yaml, not this host's."""
+    def write(lanes: dict | None = None, **spend: object) -> None:
+        body = {"spend": {"total_usd": 1000, "providers": {"gemini_usd": 30, "xai_usd": 30, "openai_usd": 10},
+                          "lanes": {"classes_usd": 5, "audit_batch_usd": 200, "wiki_usd": 150, **(lanes or {})},
+                          "pack_loop_night_usd": {"anthropic": 10, "xai": 1, "gemini": 1, "openai": None},
+                          "warn_hours_before": 36, "warn_margin_pct": 0, **spend}}
+        p = tmp_path / "limits.yaml"
+        p.write_text(json.dumps(body), encoding="utf-8")  # JSON is YAML
+        monkeypatch.setattr(limits, "SHARED", p)
+        limits._cache = None
+
+    write()
+    yield write
+    limits._cache = None
+
+
+def _ledger(tmp_path: Path, rows: list[tuple[float, str, str, float]], name: str = "spend.db") -> Path:
+    """The real schema, (ts, lane, model, usd) rows in the default profile."""
+    path = tmp_path / name
+    SpendLedger(path)
+    conn = sqlite3.connect(path)
+    conn.executemany("INSERT INTO spend (ts, lane, model, input_tokens, output_tokens, cost_usd, profile) "
+                     "VALUES (?, ?, ?, 1, 1, ?, '')", rows)
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _unit(name: str, *, next_run: float | None = None, schedule: str = "", runs: list[tuple[float, float]] = (),
+          started_by: str = "", median_s: float | None = None) -> dict:
+    return {"unit": name, "enabled": True, "schedule": schedule, "started_by": started_by,
+            "next_run": _iso(next_run) if next_run else "", "median_s": median_s,
+            "runs": [{"started_at": _iso(a), "ended_at": _iso(b), "result": "success"} for a, b in runs]}
+
+
+def _snapshot(*units: dict, at: float = NOW) -> dict:
+    return {"generated_at": _iso(at - 600), "units": list(units)}
+
+
+def _batch(runs: list[tuple[float, float]], next_run: float = BATCH_NEXT) -> dict:
+    return _unit("ai-audit-batch-review", next_run=next_run, schedule="*-*-* 01:30:00", runs=runs)
+
+
+def _warns(checks: list[watchdog.Check]) -> dict[str, watchdog.Check]:
+    return {c.name: c for c in checks if c.status == "warn"}
+
+
+# ── the regression ───────────────────────────────────────────────────────────
+
+def test_last_nights_classes_shortfall_warns_the_day_before_once_per_run(tmp_path: Path, lim) -> None:
+    run = (_t(5, 17.5), _t(5, 19))
+    db = _ledger(tmp_path, [(_t(5, 18), "classes", "claude-sonnet-5-5", 2.48),
+                            (_t(5, 18.2), "audit_batch", "claude-opus-5-5", 6.0),
+                            (_t(6, 18), "classes", "claude-sonnet-5-5", 1.02)])  # $3.50 of $5: $1.50 left
+    snap = _snapshot(_batch([run, (_t(6, 17.5), _t(6, 19))]))
+    checks = watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    w = _warns(checks)
+    assert list(w) == ["forecast:ai-audit-batch-review:spend.lanes.classes_usd"]
+    c = w["forecast:ai-audit-batch-review:spend.lanes.classes_usd"]
+    assert "pack classification (classes lane) in the nightly batch review" in c.detail
+    assert "2026-12-09 17:30 UTC" in c.detail and "in 30h" in c.detail  # a day ahead, with UTC and local time
+    assert "~$2.48, the most of its last 2 run(s): $2.48 on 2026-12-05" in c.detail  # the estimate and its basis
+    assert "has $1.50 left, $0.98 short" in c.detail
+    assert "Raise spend.lanes.classes_usd in config/limits.yaml to at least $6.00" in c.next_step
+    assert c.alert_key == _iso(BATCH_NEXT)
+    # A notice: sent once for this run, not every hour, and again for the next night's run if still short.
+    sent: list[dict] = []
+    assert watchdog.alert(checks, tmp_path, notify=sent.append, now=NOW)["notices"] == list(w)
+    later = watchdog.check_forecast(output_dir=tmp_path, now=NOW + 3600, ledger_path=db, snapshot=snap)
+    assert watchdog.alert(later, tmp_path, notify=sent.append, now=NOW + 3600)["notices"] == []
+    nxt = _snapshot(_batch([run], next_run=BATCH_NEXT + DAY), at=NOW + DAY)
+    again = watchdog.check_forecast(output_dir=tmp_path, now=NOW + DAY, ledger_path=db, snapshot=nxt)
+    assert watchdog.alert(again, tmp_path, notify=sent.append, now=NOW + DAY)["notices"] == list(w)
+    assert len(sent) == 2 and "NOTE forecast:ai-audit-batch-review" in sent[0]["summary"]
+    lim(lanes={"classes_usd": 15})  # the open PR's raise: the warning goes away
+    assert not _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+
+
+# ── the caps ─────────────────────────────────────────────────────────────────
+
+def test_a_near_limit_lane_warns_and_two_runs_that_only_fit_alone_warn_at_the_second(tmp_path: Path, lim) -> None:
+    lim(lanes={"audit_batch_usd": 20})
+    db = _ledger(tmp_path, [(_t(5, 18), "audit_batch", "claude-opus-5-5", 8.0),
+                            (_t(2, 18), "audit_batch", "claude-opus-5-5", 4.0)])  # $12 of $20: $8 left
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))], next_run=_t(8, 17.5)))  # due 6 h and 30 h from now
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    first, second = [r for r in f["runs"] if r["unit"] == "ai-audit-batch-review"][:2]
+    assert first["warn"] and not first["hits"]  # $8 needed, $8 left
+    assert second["warn"] and [h["key"] for h in second["hits"]] == ["spend.lanes.audit_batch_usd"]
+    c = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    assert "after $8.00 for the runs due before it" in c["forecast:ai-audit-batch-review:spend.lanes.audit_batch_usd"].detail
+
+
+def test_a_near_limit_provider_total_warns_naming_the_key_and_the_burning_lanes(tmp_path: Path, lim) -> None:
+    lim(total_usd=100, warn_margin_pct=25)
+    db = _ledger(tmp_path, [(_t(3, 1), "wiki", "claude-sonnet-5-5", 60.0),
+                            (_t(5, 18), "audit_batch", "claude-opus-5-5", 8.0),
+                            (_t(1, 1), "audit", "claude-haiku-5-5", 27.0)])  # $95 of $100, none in the last 7 days
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]))
+    c = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    total = c["forecast:ai-audit-batch-review:spend.total_usd"]
+    assert "needs $10.00" in total.detail and "Anthropic (Claude)'s monthly total (spend.total_usd) has $5.00 left, $5.00 short" in total.detail
+    assert "Console workspace limit" in total.next_step and "wiki $60.00" in total.next_step
+    assert "forecast:ai-audit-batch-review:spend.lanes.audit_batch_usd" not in c  # its own lane has room
+
+
+def test_recorded_credit_short_of_a_run_warns(tmp_path: Path, lim) -> None:
+    db = _ledger(tmp_path, [(_t(5, 18), "audit_batch", "claude-opus-5-5", 8.0)])
+    SpendLedger(db).record_credit("anthropic", 3.0, ts=_t(7))
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]))
+    c = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    assert "ai-audit credit set anthropic" in c["forecast:ai-audit-batch-review:credit:anthropic"].next_step
+
+
+# ── what is and isn't forecast ───────────────────────────────────────────────
+
+def test_a_job_with_no_history_says_so_and_never_guesses(tmp_path: Path, lim) -> None:
+    db = _ledger(tmp_path, [(_t(3), "classes", "claude-sonnet-5-5", 1.0)])
+    snap = _snapshot(_batch([]))
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    (run,) = [r for r in f["runs"] if r["warn"]]
+    assert run["no_history"] == ["audit_batch", "classes"] and not run["hits"]
+    assert all(s["expected_usd"] is None and s["basis"].startswith("no history") for s in run["stages"])
+    assert not _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    # ...but a lane already spent is refused at once, history or not.
+    lim(lanes={"classes_usd": 1})
+    w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    c = w["forecast:ai-audit-batch-review:spend.lanes.classes_usd"]
+    assert "is spent" in c.detail and "no history to size it" in c.detail
+
+
+def test_a_run_beyond_the_warning_window_does_not_warn(tmp_path: Path, lim) -> None:
+    db = _ledger(tmp_path, [(_t(5, 18), "classes", "claude-sonnet-5-5", 2.48),
+                            (_t(6, 18), "classes", "claude-sonnet-5-5", 1.02)])
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))], next_run=NOW + 40 * 3600))
+    checks = watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    assert not _warns(checks)
+    assert [c.status for c in checks] == ["ok"] and "later in the week would not be" in checks[0].detail
+    lim(warn_hours_before=48)  # the window comes from limits.yaml
+    assert _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+
+
+def test_a_run_after_the_reset_sees_a_fresh_month(tmp_path: Path, lim) -> None:
+    db = _ledger(tmp_path, [(_t(5, 18), "classes", "claude-sonnet-5-5", 4.9)])
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))], next_run=_t(31, 17.5)))
+    f = spend_forecast.forecast(tmp_path, now=_t(31, 12), ledger_path=db, snapshot=snap, horizon_days=2)
+    assert [r["hits"] for r in f["runs"]][-1] == []  # Jan 1's run: a new budget month
+
+
+def test_the_pack_loop_follows_its_starter_and_never_counts_past_its_night_budget(tmp_path: Path, lim) -> None:
+    db = _ledger(tmp_path, [(_t(6, 20), "pack_loop", "claude-opus-5-5", 14.0)])
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
+                     _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(6, 19), _t(6, 23))]))
+    snap["units"][0]["median_s"] = 3600
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    loop = [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
+    assert loop[0]["at"] == _iso(BATCH_NEXT + 3600) and loop[0]["timer_at"] == _iso(BATCH_NEXT)
+    assert loop[0]["stages"][0]["expected_usd"] == 10.0 and "pack_loop_night_usd" in loop[0]["stages"][0]["basis"]
+    lim(pack_loop_night_usd=dict.fromkeys(("anthropic", "xai", "gemini", "openai"), None))  # none: the loop doesn't run
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    assert not [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
+
+
+def test_per_provider_night_budgets_cap_each_providers_share(tmp_path: Path, lim) -> None:
+    """spend.pack_loop_night_usd is one budget per provider (#573): each provider's share is capped at its own."""
+    db = _ledger(tmp_path, [(_t(6, 20), "pack_loop", "claude-opus-5-5", 14.0),
+                            (_t(6, 21), "pack_loop", "xai/grok-4.7", 9.0)])
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
+                     _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(6, 19), _t(6, 23))]))
+    lim(pack_loop_night_usd={"anthropic": 10, "xai": 5, "gemini": 5, "openai": None})
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    loop = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop")
+    assert loop["stages"][0]["expected_usd"] == 15.0  # $10 Claude + $5 xAI, not the $23 the night spent
+    lim(pack_loop_night_usd=dict.fromkeys(("anthropic", "xai", "gemini", "openai"), None))
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    assert not [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
+
+
+def test_only_each_jobs_own_past_cost_counts_never_the_accounts_burn(tmp_path: Path, lim) -> None:
+    """The owner: the 7-day burn is inflated by one early large wiki run, so it must not move a warning."""
+    lim(total_usd=200)
+    db = _ledger(tmp_path, [(_t(5, 18), "audit_batch", "claude-opus-5-5", 8.0),
+                            (_t(7, 3), "eval", "claude-opus-5-5", 150.0)])  # $158 spent, $42 left; a big week
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]))
+    assert not _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+
+
+def test_daily_and_weekly_calendars_repeat_and_others_run_once() -> None:
+    assert spend_forecast.period_s("*-*-* 01:30:00") == DAY
+    assert spend_forecast.period_s("Sun *-*-* 04:30:00") == 7 * DAY
+    assert spend_forecast.period_s("*-*-* *:00:00") is None and spend_forecast.period_s("") is None
+    u = _unit("x", next_run=NOW + 3600, schedule="*-*-* 01:30:00")
+    assert [a for a, _ in spend_forecast.occurrences(u, {}, NOW, 3 * DAY)] == [NOW + 3600 + i * DAY for i in range(3)]
+    assert spend_forecast.occurrences(u | {"enabled": False}, {}, NOW, 3 * DAY) == []
+
+
+def test_missing_or_stale_inputs_are_a_notice_not_a_silence(tmp_path: Path, lim) -> None:
+    db = _ledger(tmp_path, [])
+    w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db))  # no timers.json in the output dir
+    assert "no timers snapshot" in w["forecast:inputs"].detail
+    w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=_snapshot(at=NOW - DAY)))
+    assert "out of date" in w["forecast:inputs"].detail
+
+
+# ── the lane map ─────────────────────────────────────────────────────────────
+
+def test_every_ledger_lane_is_a_jobs_or_listed_unscheduled() -> None:
+    """Every lane the code charges (action_record.LANE_TYPES, itself held to the code's LANE constants and the
+    caps) is a scheduled job's stage or listed unscheduled with why; never both."""
+    sched = spend_forecast.scheduled_lanes()
+    assert set(action_record.LANE_TYPES) == set(sched) | set(spend_forecast.UNSCHEDULED)
+    assert not set(sched) & set(spend_forecast.UNSCHEDULED)
+    assert set(sched) <= set(limits.LANE_DEFAULTS) and set(sched) <= set(spend_forecast.ON_SHORT)
+    for job in spend_forecast.JOBS:
+        assert (ROOT / "contrib/systemd/user" / f"{job.unit}.service").is_file(), job.unit
+
+
+def test_a_lane_the_ledger_charged_that_no_job_names_is_a_notice(tmp_path: Path, lim) -> None:
+    db = _ledger(tmp_path, [(NOW - DAY, "brand_new", "claude-haiku-5-5", 0.1)])
+    w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=_snapshot(_batch([]))))
+    assert w["forecast:unmapped:brand_new"].alert_key == "unmapped"
+
+
+def test_the_watchdog_runs_it_and_the_route_and_page_show_it(tmp_path: Path, lim, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor import audit_api
+
+    assert "forecast" in watchdog.CHECKS and watchdog.RUNNERS["forecast"] is watchdog.check_forecast
+    db = _ledger(tmp_path, [(_t(5, 18), "classes", "claude-sonnet-5-5", 4.0)])
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(db))
+    (tmp_path / "timers.json").write_text(json.dumps(_snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
+                                                               at=datetime.now(UTC).timestamp())))
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    body = TestClient(audit_api.app).get("/audit/usage/forecast.json").json()
+    assert body["problems"] == [] and "caps" in body and body["warn_hours_before"] == 36
+    page = (ROOT / "auditor/static/usage_dashboard.html").read_text(encoding="utf-8")
+    assert re.search(r"fetch\(`?\"?usage/forecast\.json", page)

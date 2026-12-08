@@ -132,6 +132,8 @@ def test_the_tier_is_the_mapping_the_pack_loop_routes_by() -> None:
 def test_the_model_is_the_one_the_agent_id_names() -> None:
     for model in (pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU):
         assert action_record.model_of_agent(pack_loop.agent_for(model)) == model
+    for model in ("xai/grok-4.7", "gemini/gemini-4-neon"):  # an outside model's own dots stay: the ledger's name
+        assert action_record.model_of_agent(pack_loop.agent_for(model)) == model.split("/")[1]
     assert action_record.model_of_agent("token") is None
 
 

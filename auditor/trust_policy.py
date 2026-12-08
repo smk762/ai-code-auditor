@@ -275,7 +275,7 @@ def _limits_files() -> str:
 
 
 def _model_tiers() -> dict[str, Any]:
-    from auditor import agent_tokens, pack_loop
+    from auditor import agent_tokens, limits, pack_loop
 
     def row(when: str, models: tuple[str, ...], tier: str, source: str) -> dict[str, Any]:
         agents = [pack_loop.agent_for(m) for m in models]
@@ -283,6 +283,17 @@ def _model_tiers() -> dict[str, Any]:
                 "max_token_scope": [agent_tokens.max_scope(a) for a in agents],
                 "source": f"auditor/pack_loop.py: route, {source}"}
 
+    budgets = limits.pack_loop_night_usd()
+    outside = []
+    for model, cfg in limits.outside_models().items():
+        provider = pack_loop.provider_of(model)
+        r = row(f"{cfg['share_pct']:g}% of the remaining packs of severity "
+                f"{' or '.join(pack_loop.OUTSIDE_TIER_SEVERITIES[cfg['tier']])} (the {cfg['tier']} tier's), by "
+                f"sha256(salt:pack id), in repos that set allow_outside_models; ${budgets.get(provider) or 0:g} a "
+                f"night for {provider}. Held for Claude when the repo hasn't opted in, the provider's key or night "
+                "budget is missing", (model,), "outside", "outside_arm, OUTSIDE_SALT")
+        r["source"] = f"{_limits_files()}: pack_loop.outside; {r['source']}"
+        outside.append(r)
     return {
         "rules": [
             row(f"Severity {' or '.join(pack_loop.OPUS_SEVERITIES)}", (pack_loop.MODEL,), "opus",
@@ -290,6 +301,7 @@ def _model_tiers() -> dict[str, Any]:
             row("A security pack: a security class (" + ", ".join(sorted(pack_loop.SECURITY_CLASSES))
                 + "), an autonomy sensitive area, or a security word in the title", (pack_loop.MODEL,), "opus",
                 "security_reason, SECURITY_CLASSES, SECURITY_TITLE"),
+            *outside,
             row(f"Severity {' or '.join(pack_loop.SONNET_SEVERITIES)}", (pack_loop.SONNET,), "sonnet",
                 "SONNET_SEVERITIES, SONNET"),
             row(f"Severity {' or '.join(pack_loop.LOW_TRIAL_SEVERITIES)}: split by sha256(salt:pack id) mod "
@@ -298,11 +310,14 @@ def _model_tiers() -> dict[str, Any]:
             row("Any other or unknown severity", (pack_loop.MODEL,), "opus", "MODEL"),
         ],
         "low_trial_salt": pack_loop.LOW_TRIAL_SALT,
+        "outside_salt": pack_loop.OUTSIDE_SALT,
         "security_title_pattern": pack_loop.SECURITY_TITLE.pattern,
         "note": "First match wins. Each session signs as its own model's agent, so autonomy measures each model "
                 "separately, and gets a work-scoped token of its own (agent_tokens.session_token); a PR's CI fixes "
                 "run on the model that opened it; --model overrides. max_token_scope is the cap "
-                "tokens.max_scope_by_model allows the model, not the scope its sessions get.",
+                "tokens.max_scope_by_model allows the model, not the scope its sessions get. An outside model "
+                "(tier outside) works in the fix loop (auditor/fix_loop.py), with file tools and no shell; its "
+                "agent starts at autonomy's default level and moves by the same rules as any Claude agent.",
     }
 
 
