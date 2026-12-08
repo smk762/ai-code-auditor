@@ -63,7 +63,7 @@ def env_identity(python: Path) -> str:
     try:
         cfg = (venv / "pyvenv.cfg").read_text(encoding="utf-8")
         dists = sorted(p.name for p in venv.glob("lib/*/site-packages/*.dist-info"))
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ""
     if not dists:
         return ""
