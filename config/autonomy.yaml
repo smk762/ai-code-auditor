@@ -3,7 +3,7 @@
 # Every change is recorded with `ai-audit harness-change add`.
 #
 # THE UNIT is an agent × risk tier. The agent is the one whose own token ran validate_patch on the PR's exact diff
-# (the server's record, never an Agent: trailer). The tier is the highest severity among the packs the PR resolved:
+# (the server's record, never an Agent: trailer). A pack's tier comes from its severity, a PR's is its highest pack's:
 #   LOW = LOW or INFO    MEDIUM = MEDIUM    HIGH = HIGH or CRITICAL (and any unknown severity)
 # the same tiers the pack loop routes models by (auditor/risk.py). Repo and finding class are shown beside each
 # unit on the trust pages; they don't gate anything.
@@ -11,38 +11,55 @@
 # THE RANKS, lowest first:
 #   report  findings only, no PR. Reached only by an override below or a suspension (`ai-audit autonomy suspend`).
 #   pr      opens PRs; a person merges them. Every agent starts here.
-#   merge   merges its own PR when CI is green.
+#   merge   merges its own PR when CI is green (never a sensitive change, below).
 #
-# EARNING `merge`: `earn[tier]` consecutive clean, mature PRs in the tier, counted only from PRs the server verified
-# (attribution "verified"). A PR is MATURE `mature_days` after it merged. It is CLEAN when:
-#   - it was never reverted (at any date: reverts are looked for over the PR's whole life),
-#   - no pack it resolved came back, by the `recurrence_breaks` rule below,
-#   - every pack it resolved has validate_patch evidence (no lint-only, no waiver). A PR without it never earns;
-#     with `unproven_breaks_run: false` it doesn't break the run either.
-# Fix-forwards are reported, never counted.
+# TWO SIGNALS decide `merge`, kept apart because they fail differently (the backtests on PR #558):
 #
-# FAILING: a revert or a pack coming back, whenever it shows (mature or not), breaks the run: the count restarts
-# after the failing PR and the unit drops one rank (merge -> pr). Never below `floor`.
+# 1. HARM: the change broke something. It gates the rank as a RUN.
+#    Harm is (a) the PR was reverted, at any date after its merge, or (b) a later fix-forward commit that a PERSON
+#    labelled "harmful" (broke something that worked) on /ui/harm-labels or with `ai-audit harm-label`. The matcher
+#    only finds fix-forward CANDIDATES (1 in 4 was real harm in the backtest): one no one has labelled yet holds a
+#    promotion back while it waits and never demotes; "incomplete" or "false_match" count for nothing.
+#    `merge` in a tier needs `earn[tier]` consecutive MATURE PRs with no harm. A PR counts when the server verified it
+#    (attribution "verified": the agent's own token ran validate_patch on the merged diff), it merged `mature_days`
+#    ago or more, and every pack it resolved has validate_patch evidence (no lint-only, no waiver). It counts in the
+#    tier of its highest pack. One harm event restarts the run after that PR and drops the unit one rank.
+#    A run of N with no harm bounds the harm rate, at 95% confidence, below about 3/N: 30 -> 9.5%, 60 -> 4.9%,
+#    150 -> 2.0%.
 #
-# N and what it means: a clean run of N PRs bounds the agent's failure rate in that tier, at 95% confidence, below
-# about 3/N: 30 -> 9.5%, 60 -> 4.9%, 150 -> 2.0%. The trust policy page (/ui/trust/policy) shows the exact bound.
+# 2. EFFECTIVENESS: the fix didn't hold. It is a RATE, never a run-breaker.
+#    Per pack, in the pack's own tier, over the agent's last `effectiveness.window` packs in that tier (verified PRs,
+#    merged `mature_days` ago or more, packs with evidence only): the share that came back under
+#    `effectiveness.signal`. Promotion to `merge` also needs the rate's one-sided 95% UPPER bound below
+#    `effectiveness.tolerance`. At `merge`, the unit is demoted only when the LOWER bound is above the tolerance: the
+#    rate has to be clearly bad, not unlucky. Under `effectiveness.min_sample` packs the verdict is "short": it holds
+#    a promotion back and never demotes.
+#
+# FRESH START: only verified PRs count, for both signals. PRs from before the server's record (before_record,
+# unverified) are shown per unit as a labelled prior ("before records: n PRs, k reverted; raw rate x%"), never added.
+#
+# A PR may merge only if the agent's rank allows it in EVERY tier present in its packs; an override or a suspension
+# on any of them wins.
 #
 # NOTHING READS COST. Spend never moves a rank.
 default: pr
 floor: pr
-ceiling: pr            # no agent merges until the server-side merge (#546 task 5) lands and a person raises this
+ceiling: pr            # no agent merges until a person raises this, by their own commit
 mature_days: 7
-earn:                  # consecutive clean mature verified PRs that earn `merge`, per tier
+earn:                  # HARM: consecutive mature verified PRs with no harm that `merge` needs, per tier
   LOW: 30
   MEDIUM: 60
   HIGH: 150
-# What counts as a pack coming back (backtest in PR #558):
-#   any                the recurrence metric's "regressed": a later linked pack, a same-file pack with a matching
-#                      title, or a later scan's matching finding
-#   linked             a later pack linked to it by governance.recurrence_of
-#   linked_undisputed  linked, unless disputed (the re-report closed wontfix, or the pack closed as already handled)
-recurrence_breaks: linked_undisputed
-unproven_breaks_run: false
+effectiveness:
+  # Which packs coming back count against the rate:
+  #   any                the recurrence metric's "regressed": a later linked pack, a same-file pack with a matching
+  #                      title, or a later scan's matching finding
+  #   linked             a later pack linked to it by governance.recurrence_of
+  #   linked_undisputed  linked, unless disputed (the re-report closed wontfix, or the pack closed as already handled)
+  signal: linked_undisputed
+  window: 300          # the agent's last N packs in the tier
+  min_sample: 150      # fewer packs than this: "short" (holds promotion back, never demotes)
+  tolerance: 0.06      # one rate for every tier, or per tier: {LOW: 0.06, MEDIUM: 0.06, HIGH: 0.04}
 
 # SENSITIVE changes need a person's sign-off at every rank: they never reach `merge`. On top of these lists, every
 # security pack is sensitive whatever this file says: the classes injection, path_traversal, ssrf, info_leak,
@@ -70,7 +87,7 @@ sensitive:
 
 # MODEL UPGRADE: new agent id -> the agent id it replaces. The new agent starts, per tier, one rank below the
 # predecessor's current rank (never below `floor`), marked provisional until a run of its own earns the rank; its
-# first failure ends that. An agent with no line here starts at `default`. Only a person's commit changes this.
+# first harm ends that. An agent with no line here starts at `default`. Only a person's commit changes this.
 #   claude-code:claude-opus-6: claude-code:claude-opus-5.5
 predecessors: {}
 

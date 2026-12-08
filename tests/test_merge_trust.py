@@ -250,6 +250,28 @@ def test_the_tier_is_the_highest_of_the_validated_packs(client, tmp_path: Path, 
     assert (body["unit"], body["may_merge"]) == (f"{CC}/MEDIUM", False), body
 
 
+def test_a_pr_merges_only_where_the_agent_may_merge_in_every_tier_present(client, tmp_path: Path, merge_ceiling,
+                                                                           monkeypatch) -> None:
+    """A HIGH pack with a LOW one: the unit is HIGH, but the LOW tier must permit merge as well (#546 rule 5)."""
+    def pack(pid: str, sev: str) -> None:
+        write_pack(AgentCodingPack.from_dict({"work_item_id": pid, "kind": "nightly", "repo": {"name": "demo"},
+                                              "priority": {"severity": sev}, "narrative": {"title": "Off by one"}}),
+                   tmp_path)
+
+    _pr(monkeypatch)
+    pack("pack-demo-1", "LOW")
+    pack("pack-demo-2", "HIGH")
+    assert merge_trust.record(tmp_path, repo="demo", patch=FIX, agent=CC, base_sha="0123456789abcdef",
+                              packs=[{"id": "pack-demo-1", "class": ""}, {"id": "pack-demo-2", "class": ""}])
+    _state(tmp_path, CC, tiers=("HIGH",))
+    _state(tmp_path, CC, rank="pr", tiers=("LOW",))
+    body = _ask(client)
+    assert (body["unit"], body["rank"], body["may_merge"]) == (f"{CC}/HIGH", "pr", False), body
+    assert body["tiers"] == {"LOW": "pr", "HIGH": "merge"} and "held by LOW" in body["reason"], body
+    _state(tmp_path, CC, tiers=("LOW",))
+    assert _ask(client)["may_merge"] is True
+
+
 def test_a_draft_pr_never_gets_auto_merge(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
     _pr(monkeypatch, draft=True)
     _validated(tmp_path)

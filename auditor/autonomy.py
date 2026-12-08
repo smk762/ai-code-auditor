@@ -2,30 +2,37 @@
 
 **Unit.** An agent × risk tier. The agent is the one whose own token ran validate_patch on a PR's exact diff
 (``merge_trust.credited_agent``, the same rule for the nightly metrics and for ``decide_pr``), never an ``Agent:``
-trailer. The tier is the highest of the PR's packs' (``auditor/risk.py``: LOW = LOW and INFO, MEDIUM, HIGH = HIGH and
-CRITICAL; an unknown severity counts as HIGH), the same mapping the pack loop routes models by. Repo and finding class
-are reported beside each unit (``by_repo``, ``by_class``) and gate nothing.
+trailer. Tiers come from ``auditor/risk.py`` (LOW = LOW and INFO, MEDIUM, HIGH = HIGH and CRITICAL; an unknown
+severity counts as HIGH), the same mapping the pack loop routes models by. Repo and finding class are reported beside
+each unit (``by_repo``, ``by_class``) and gate nothing.
 
 **Ranks**, lowest first: ``report`` (findings only, no PR: reached only by an override or a suspension), ``pr`` (opens
 PRs a person merges: where every agent starts) and ``merge`` (merges its own PR on green CI). The config's ``ceiling``
-caps every rank; it ships at ``pr``, so no agent merges until the server-side merge (#546 task 5) lands and a person
-raises it by their own commit. A run that would earn ``merge`` above the ceiling is still shown (``eligible_for``).
+caps every rank; it ships at ``pr``, so no agent merges until a person raises it by their own commit. A record that
+would earn ``merge`` above the ceiling is still shown (``eligible_for``).
 
-**Earning.** A unit earns ``merge`` with ``earn[tier]`` consecutive clean mature PRs, counted only from PRs whose
-attribution is ``verified`` (``trust_metrics.attribute``): unverified, before_record and pending PRs, and every PR
-credited to ``unknown``, never earn. A PR is **mature** ``mature_days`` after its merge. It is **clean** when it was
-never reverted, no pack in it came back by the ``recurrence_breaks`` rule, and every pack it resolved has
-validate_patch evidence (no lint-only, no waiver). A PR without that evidence is not clean: it never earns, and it
-breaks the run only when ``unproven_breaks_run`` is true. Fix-forwards are reported, never counted.
+Two signals, kept apart because they fail differently (the backtests on #558):
 
-**Failing.** A revert, or a pack coming back, at any date after the merge, mature or not: the run restarts after the
-failing PR and the unit drops one rank (``merge`` → ``pr``; never below ``floor``). So the rank is what the unit's
-run since its last failure earns: ``merge`` at ``earn[tier]`` or more, else the default.
+**Harm gates the rank as a run.** Harm is the change breaking something: the PR was reverted, at any date, or a
+fix-forward a person labelled ``harmful`` (``auditor/harm_labels.py``; the matcher only finds candidates). ``merge``
+needs ``earn[tier]`` consecutive mature (``mature_days`` after merge) verified PRs in the tier with no harm. A PR
+counts in its highest pack's tier, and only when every pack in it has validate_patch evidence. One harm event, whenever
+it shows, restarts the run after that PR and drops the unit one rank. A fix-forward no one has labelled yet is
+pending: it blocks promotion and never demotes; ``incomplete`` and ``false_match`` labels count for nothing.
+
+**Effectiveness is a rate.** The fix not holding: a pack coming back under ``effectiveness_signal`` (by default
+linked by ``recurrence_of`` and undisputed), per pack, over the agent's last ``effectiveness_window`` packs in the
+tier (each pack in its own tier; unproven packs left out). Promotion to ``merge`` also needs the one-sided 95% upper
+bound of that rate below ``effectiveness_tolerance[tier]``; at ``merge``, it demotes only when the lower bound is above
+it. Under ``effectiveness_min_sample`` packs the verdict is ``short``: it blocks promotion and never demotes.
+
+**Fresh start.** Only ``verified`` PRs count, for both signals. What came before the server's record (before_record,
+unverified, credited by trailer) is shown per unit as a labelled ``prior`` and never added in.
 
 **Model upgrade.** ``predecessors`` maps a new agent id to the one it replaces, and only a person's commit changes it.
-Until it has a run of its own long enough, the new agent starts, per tier, one rank below its predecessor's current
-rank (never below ``floor``), marked ``provisional``; its first failure ends that. An agent with no mapping starts
-at ``default``.
+Until its own record earns a rank, the new agent starts, per tier, one rank below its predecessor's current rank
+(never below ``floor``), marked ``provisional``; its first harm ends that. An agent with no mapping starts at
+``default``.
 
 **Sensitive changes** need a person's sign-off at every rank, so they never reach ``merge``: the config's
 ``sensitive`` classes, path globs (auth, secrets, migrations, SQL, ``.env``, payments) and data-deletion title
@@ -38,16 +45,18 @@ list lives here, not in the config, so editing the config can't drop it.
 
 ``decide`` is what the conductor and ``ai-audit repair-pack --push`` ask before opening a PR; the kill switch
 (``auditor/suspension.py``) wins over everything, then an override (by agent, tier and, to narrow it, repo: a release
-freeze on one repo), then the unit's rank. ``decide_pr`` is what an agent asks before merging its own PR
+freeze on one repo), then the unit's rank. A change may act only at the lowest rank its agent holds in any tier
+present in its packs. ``decide_pr`` is what an agent asks before merging its own PR
 (``GET /audit/autonomy/decide?repo=&pr=``). It takes nothing from the caller but the repo and the PR number: paths,
-title and draft state come from GitHub, the packs, their tier, class and the agent from what validate_patch resolved
-on that exact diff and the token that called it (``auditor/merge_trust.py``). Whatever it can't derive fails closed:
-never ``merge`` when the PR can't be read, no validate_patch run backs the diff, or the PR is a draft. Answers carry
-the rank and, until the house rules move to ranks (#546 task 9), the old ``level`` (:data:`LEVEL_OF_RANK`).
+title and draft state come from GitHub, the packs, their tiers, classes and the agent from what validate_patch
+resolved on that exact diff and the token that called it (``auditor/merge_trust.py``). Whatever it can't derive fails
+closed: never ``merge`` when the PR can't be read, no validate_patch run backs the diff, or the PR is a draft. Answers
+carry the rank and, until the house rules move to ranks (#546 task 9), the old ``level`` (:data:`LEVEL_OF_RANK`).
 
-State is ``reports/autonomy.json`` (per unit: rank, since, run, N, what broke the last run, provisional, eligible
-for). ``refresh`` runs nightly after the trust metrics and appends one line to ``reports/autonomy_history.jsonl``,
-which is never rewritten; a (repo, class, agent) scope from before ranks is retired there with its reason.
+State is ``reports/autonomy.json`` (per unit: rank, earned rank, since, harm run and N, what restarted it, pending
+harm candidates, the effectiveness verdict with its counts and bounds, the prior, provisional, eligible for).
+``refresh`` runs nightly after the trust metrics and appends one line to ``reports/autonomy_history.jsonl``, which is
+never rewritten; a (repo, class, agent) scope from before ranks is retired there with its reason.
 """
 from __future__ import annotations
 
@@ -96,7 +105,10 @@ UNCLASSIFIED = "unclassified"
 UNKNOWN_AGENT = "unknown"  # trailers.UNKNOWN_AGENT
 ANY = "*"
 DEFAULT_EARN: dict[Tier, int] = {"LOW": 30, "MEDIUM": 60, "HIGH": 150}
-RETIRED_KEYS = {"window_prs": "earn", "min_days_at_level": "earn", "thresholds": "recurrence_breaks and earn"}
+RETIRED_KEYS = {"window_prs": "earn", "min_days_at_level": "earn", "thresholds": "earn and effectiveness",
+                "recurrence_breaks": "effectiveness.signal (a recurrence is a rate now, never a run-breaker)",
+                "unproven_breaks_run": "nothing: unproven packs count toward neither signal"}
+DEFAULT_TOLERANCE = 0.06
 # A level-era value (a profile's own autonomy.yaml is laid by its owner, and may be older than ranks) read as the rank
 # that permits no more than it did: draft_pr opened only drafts, which no rank does, so it reads as report.
 RANK_OF_OLD_LEVEL: dict[str, Rank] = {"draft_pr": "report", "ready_pr": "pr", "auto_merge": "merge"}
@@ -128,8 +140,11 @@ class Config:
     ceiling: Rank = "pr"
     mature_days: int = 7
     earn: Mapping[Tier, int] = field(default_factory=lambda: dict(DEFAULT_EARN))
-    recurrence_breaks: RecurrenceRule = "linked_undisputed"
-    unproven_breaks_run: bool = False
+    effectiveness_signal: RecurrenceRule = "linked_undisputed"
+    effectiveness_window: int = 300
+    effectiveness_min_sample: int = 150
+    effectiveness_tolerance: Mapping[Tier, float] = field(
+        default_factory=lambda: {t: DEFAULT_TOLERANCE for t in risk.TIERS})
     sensitive_classes: frozenset[str] = frozenset()
     sensitive_paths: tuple[str, ...] = ()
     sensitive_titles: tuple[re.Pattern[str], ...] = ()
@@ -163,7 +178,7 @@ def load_config(path: str | Path | None = None) -> Config:
     errors: list[str] = []
     for k, new in RETIRED_KEYS.items():
         if k in raw:
-            _retired(path, f"{k}: retired with the levels (#546) and ignored; see {new}")
+            _retired(path, f"{k}: retired (#546) and ignored; see {new}")
 
     def rank(key: str, fallback: Rank) -> Rank:
         v = str(raw.get(key, fallback))
@@ -194,14 +209,7 @@ def load_config(path: str | Path | None = None) -> Config:
             errors.append(f"earn.{t}: must be a positive integer")
         else:
             earn[t] = n
-    rule = raw.get("recurrence_breaks", base.recurrence_breaks)
-    if rule not in RECURRENCE_RULES:
-        errors.append(f"recurrence_breaks: {rule!r} is not one of {RECURRENCE_RULES}")
-        rule = base.recurrence_breaks
-    unproven = raw.get("unproven_breaks_run", base.unproven_breaks_run)
-    if not isinstance(unproven, bool):
-        errors.append("unproven_breaks_run: must be true or false")
-        unproven = base.unproven_breaks_run
+    eff = _effectiveness(raw.get("effectiveness"), base, errors)
     sens = _sensitive_lists(raw, "", errors)
     if in_profile:
         # The sensitive list is a safety rule, not a repo-set one: a profile keeps the suite's whole, and its own
@@ -221,14 +229,55 @@ def load_config(path: str | Path | None = None) -> Config:
     if errors:
         raise ValueError(f"{path}: " + "; ".join(errors))
     return Config(
-        default=default, floor=floor, ceiling=ceiling, mature_days=int(mature), earn=earn,
-        recurrence_breaks=rule, unproven_breaks_run=bool(unproven),
+        default=default, floor=floor, ceiling=ceiling, mature_days=int(mature), earn=earn, **eff,
         sensitive_classes=frozenset(str(c) for c in sens.get("classes") or []),
         sensitive_paths=tuple(str(p) for p in sens.get("paths") or []),
         sensitive_titles=tuple(titles), predecessors=preds, overrides=tuple(overrides))
 
 
 _SENSITIVE_KEYS = ("classes", "paths", "title_patterns")
+_EFFECTIVENESS_KEYS = ("signal", "window", "min_sample", "tolerance")
+
+
+def _effectiveness(raw: Any, base: Config, errors: list[str]) -> dict[str, Any]:
+    """The ``effectiveness`` section: which recurrences count, the rolling window of packs, its minimum sample and
+    the tolerance (one number for every tier, or one per tier)."""
+    out: dict[str, Any] = {"effectiveness_signal": base.effectiveness_signal,
+                           "effectiveness_window": base.effectiveness_window,
+                           "effectiveness_min_sample": base.effectiveness_min_sample,
+                           "effectiveness_tolerance": dict(base.effectiveness_tolerance)}
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        errors.append("effectiveness: must be a mapping")
+        return out
+    for k in raw:
+        if k not in _EFFECTIVENESS_KEYS:
+            errors.append(f"effectiveness.{k}: unknown key (known: {_EFFECTIVENESS_KEYS})")
+    sig = raw.get("signal", base.effectiveness_signal)
+    if sig in RECURRENCE_RULES:
+        out["effectiveness_signal"] = sig
+    else:
+        errors.append(f"effectiveness.signal: {sig!r} is not one of {RECURRENCE_RULES}")
+    for key in ("window", "min_sample"):
+        v = raw.get(key, out[f"effectiveness_{key}"])
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            errors.append(f"effectiveness.{key}: must be a positive integer")
+        else:
+            out[f"effectiveness_{key}"] = v
+    if out["effectiveness_min_sample"] > out["effectiveness_window"]:
+        errors.append("effectiveness.min_sample: can't exceed the window")
+    tol = raw.get("tolerance", None)
+    if tol is not None:
+        per = tol if isinstance(tol, dict) else {t: tol for t in risk.TIERS}
+        for t, v in per.items():
+            if not risk.is_tier(t):
+                errors.append(f"effectiveness.tolerance: unknown tier {t!r} (known: {risk.TIERS})")
+            elif isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1:
+                errors.append(f"effectiveness.tolerance.{t}: must be a rate between 0 and 1")
+            else:
+                out["effectiveness_tolerance"][t] = float(v)
+    return out
 
 
 def _sensitive_lists(raw: dict, where: str, errors: list[str]) -> dict[str, list[str]]:
@@ -375,37 +424,59 @@ def _parse(ts: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-def failure(pr: Mapping[str, Any], cfg: Config) -> str:
-    """Why *pr* failed, or "": a revert at any date, or a pack that came back by ``cfg.recurrence_breaks``."""
+def came_back_counts(c: Mapping[str, Any], signal: RecurrenceRule) -> bool:
+    """Whether a pack's coming back (``trust_metrics.recurrence_metric``'s ``came_back`` entry) counts under
+    *signal* (:data:`RECURRENCE_RULE_MEANING`)."""
+    return {"any": c.get("kind") == "regressed",
+            "linked": c.get("source") == "link",
+            "linked_undisputed": c.get("source") == "link" and c.get("kind") == "regressed"}[signal]
+
+
+def _fix_candidates(pr: Mapping[str, Any]) -> list[str]:
+    """The PR's fix-forwards as harm-candidate ids (``harm_labels.candidate_id``)."""
+    from auditor.harm_labels import candidate_id
+
+    fcs = pr.get("fix_commits") or [{"sha": s} for s in pr.get("fixes") or []]
+    return [candidate_id(str(pr.get("url") or ""), str(fc.get("sha") or "")) for fc in fcs if isinstance(fc, dict)]
+
+
+def harm(pr: Mapping[str, Any], labels: Mapping[str, str]) -> tuple[str, list[str]]:
+    """``(why it harmed, or "", its unlabelled fix-forward candidates)``: harm is a revert at any date, or a
+    fix-forward a person labelled ``harmful``. A candidate labelled ``incomplete`` or ``false_match`` is nothing."""
+    pending = []
     if pr.get("reverts"):
-        return f"reverted ({', '.join(str(s)[:9] for s in pr['reverts'][:3])})"
-    for c in pr.get("came_back") or []:
-        hit = {"any": c.get("kind") == "regressed",
-               "linked": c.get("source") == "link",
-               "linked_undisputed": c.get("source") == "link" and c.get("kind") == "regressed"}[cfg.recurrence_breaks]
-        if hit:
-            return f"pack {c.get('pack')} came back ({c.get('source')}, {c.get('kind')})"
-    return ""
+        return f"reverted ({', '.join(str(s)[:9] for s in pr['reverts'][:3])})", []
+    for cid in _fix_candidates(pr):
+        lab = labels.get(cid)
+        if lab == "harmful":
+            return f"fix-forward {cid.rsplit('@', 1)[-1][:9]} labelled harmful by a person", []
+        if lab is None:
+            pending.append(cid)
+    return "", pending
 
 
 @dataclass
 class Run:
-    """A unit's record from its PRs (:func:`assess`)."""
-    run: int = 0  # consecutive clean mature verified PRs since the last break
-    last_break: dict[str, Any] | None = None  # {pr, why, at}: what broke the last run
-    failures: int = 0
+    """A unit's harm record from its PRs (:func:`assess`)."""
+    run: int = 0  # consecutive mature verified PRs with no harm, since the last harm
+    last_harm: dict[str, Any] | None = None  # {pr, why, at}: what restarted the run
+    harms: int = 0
     prs: int = 0  # verified, observed PRs
-    pending: int = 0  # since the last break: not mature yet
-    unproven: int = 0  # since the last break: no validate_patch evidence (never earn)
+    pending: int = 0  # since the last harm: not mature yet
+    unproven: int = 0  # since the last harm: a pack without validate_patch evidence (the PR doesn't count)
     fixed_forward: int = 0
-    not_counted: int = 0  # PRs in the unit that never earn: not verified, or no mirror to look for reverts in
+    candidates: list[str] = field(default_factory=list)  # since the last harm: fix-forwards no person has labelled
+    not_counted: int = 0  # PRs in the unit that never count: not verified, or no mirror to look for reverts in
 
     def as_dict(self) -> dict[str, Any]:
-        return dict(self.__dict__)
+        return {**self.__dict__, "candidates": list(self.candidates)}
 
 
-def assess(prs: Iterable[Mapping[str, Any]], cfg: Config, now: datetime) -> Run:
-    """Walk a unit's PRs oldest first. Only ``verified`` PRs count; a failure resets the run whenever it shows."""
+def assess(prs: Iterable[Mapping[str, Any]], cfg: Config, now: datetime,
+           labels: Mapping[str, str] | None = None) -> Run:
+    """Walk a unit's PRs oldest first. Only ``verified``, observed PRs count; harm restarts the run whenever it
+    shows (a revert a month on still counts)."""
+    labels = labels or {}
     r = Run()
     for pr in sorted(prs, key=lambda p: str(p.get("merged_at") or "")):
         merged = _parse(pr.get("merged_at"))
@@ -414,16 +485,14 @@ def assess(prs: Iterable[Mapping[str, Any]], cfg: Config, now: datetime) -> Run:
             continue
         r.prs += 1
         r.fixed_forward += bool(pr.get("fixes"))
-        mature = now - merged >= timedelta(days=cfg.mature_days)
-        why = failure(pr, cfg)
+        why, cands = harm(pr, labels)
         if why:
-            r.failures += 1
-        elif pr.get("unproven") and cfg.unproven_breaks_run and mature:
-            why = f"{len(pr['unproven'])} pack(s) resolved without validate_patch evidence"
-        if why:
-            r.run, r.pending, r.unproven = 0, 0, 0
-            r.last_break = {"pr": pr.get("url"), "why": why, "at": pr.get("merged_at")}
-        elif not mature:
+            r.harms += 1
+            r.run, r.pending, r.unproven, r.candidates = 0, 0, 0, []
+            r.last_harm = {"pr": pr.get("url"), "why": why, "at": pr.get("merged_at")}
+            continue
+        r.candidates += cands
+        if now - merged < timedelta(days=cfg.mature_days):
             r.pending += 1
         elif pr.get("unproven"):
             r.unproven += 1
@@ -432,33 +501,82 @@ def assess(prs: Iterable[Mapping[str, Any]], cfg: Config, now: datetime) -> Run:
     return r
 
 
+Verdict = Literal["short", "below", "unclear", "above"]
+
+
+def effectiveness(prs: Iterable[Mapping[str, Any]], tier: Tier, cfg: Config, now: datetime) -> dict[str, Any]:
+    """The tier's fix-didn't-hold rate over the agent's last ``effectiveness_window`` packs in it: packs (in their
+    own tier, whatever PR carried them) from verified, observed PRs merged ``mature_days`` ago or more, each with
+    validate_patch evidence; a pack counts as failed when it came back under ``effectiveness_signal``. The verdict:
+    ``short`` under ``effectiveness_min_sample`` packs (blocks promotion, never demotes), ``below`` when the one-sided
+    95% upper bound is under the tolerance (may promote), ``above`` when the lower bound is over it (demotes from
+    merge), ``unclear`` otherwise (holds whatever rank the unit has)."""
+    from auditor.binomial import interval
+
+    packs: list[tuple[str, bool]] = []
+    for pr in sorted(prs, key=lambda p: str(p.get("merged_at") or "")):
+        merged = _parse(pr.get("merged_at"))
+        if (pr.get("attribution") != VERIFIED or not pr.get("observed") or merged is None
+                or now - merged < timedelta(days=cfg.mature_days)):
+            continue
+        back = {str(c.get("pack")) for c in pr.get("came_back") or []
+                if came_back_counts(c, cfg.effectiveness_signal)}
+        unproven = set(pr.get("unproven") or [])
+        for pid, t in (pr.get("pack_tiers") or {}).items():
+            if t == tier and pid not in unproven:
+                packs.append((pid, pid in back))
+    window = packs[-cfg.effectiveness_window:]
+    n, k = len(window), sum(1 for _p, b in window if b)
+    tol = cfg.effectiveness_tolerance[tier]
+    lo, hi = interval(k, n, 0.95) if n else (0.0, 1.0)
+    verdict: Verdict = ("short" if n < cfg.effectiveness_min_sample else "below" if hi < tol
+                        else "above" if lo > tol else "unclear")
+    return {"verdict": verdict, "came_back": k, "packs": n, "rate": round(k / n, 4) if n else None,
+            "lower": round(lo, 4), "upper": round(hi, 4), "tolerance": tol, "window": cfg.effectiveness_window,
+            "min_sample": cfg.effectiveness_min_sample, "signal": cfg.effectiveness_signal}
+
+
 def upper_bound(run: int) -> float:
-    """The 95% upper bound on a failure rate that *run* clean PRs in a row show (``auditor/binomial.py``)."""
+    """The 95% upper bound on a harm rate that *run* PRs in a row with no harm show (``auditor/binomial.py``)."""
     from auditor.binomial import interval
 
     return round(interval(0, run)[1], 4) if run else 1.0
 
 
-def _place(cfg: Config, agent: str, tier: Tier, run: Run, pred: dict[str, Any] | None) -> dict[str, Any]:
-    """A unit's rank from its run (and its predecessor's rank in the tier), before any override or the ceiling."""
+def _place(cfg: Config, agent: str, tier: Tier, run: Run, eff: Mapping[str, Any], was: Rank | None,
+           pred: dict[str, Any] | None) -> dict[str, Any]:
+    """A unit's earned rank (before any override or the ceiling): ``merge`` needs a harm run of ``earn[tier]``, no
+    pending harm candidate and the effectiveness verdict ``below``; once there it stays until harm or ``above``
+    (hysteresis: *was* is the earned rank last night). Else the default, or one below a predecessor."""
     n = cfg.earn[tier]
-    own: Rank = "merge" if run.run >= n else cfg.default
-    out: dict[str, Any] = {"rank": own, "provisional": False, "inherited_from": None,
-                           "reason": f"run {run.run} of {n}"}
+    out: dict[str, Any] = {"rank": cfg.default, "provisional": False, "inherited_from": None}
     if agent == UNKNOWN_AGENT:
-        out.update(rank=cfg.default,
-                   reason="PRs credited to no agent earn nothing (validate_patch with your own agent token)")
+        out["reason"] = "PRs credited to no agent earn nothing (validate_patch with your own agent token)"
         return out
-    if run.last_break:
-        out["reason"] += f"; the last run broke on {run.last_break['pr']}: {run.last_break['why']}"
-    if own == "merge":
-        out["reason"] = f"earned: {run.run} clean mature PRs in a row (needs {n})"
-    elif pred is not None and not run.failures:
-        inherited = RANKS[max(_rank(cfg.floor), _rank(pred["rank"]) - 1)]
-        if _rank(inherited) >= _rank(own):
-            out.update(rank=inherited, provisional=True, inherited_from=pred["agent"],
-                       reason=f"provisional: one rank below {pred['agent']} ({pred['rank']}) until a run of {n} "
-                              f"earns it (run {run.run})")
+    harm_ok = run.run >= n
+    verdict = eff["verdict"]
+    rate = (f"effectiveness {verdict} ({eff['came_back']}/{eff['packs']} came back, 95% bounds "
+            f"{eff['lower']:.1%}–{eff['upper']:.1%} vs tolerance {eff['tolerance']:.0%})")
+    if was == "merge" and harm_ok and verdict != "above":
+        out.update(rank="merge", reason=f"holds merge: harm run {run.run} of {n}; {rate}")
+    elif harm_ok and not run.candidates and verdict == "below":
+        out.update(rank="merge", reason=f"earned: {run.run} mature verified PRs with no harm (needs {n}); {rate}")
+    else:
+        why = [f"harm run {run.run} of {n}"]
+        if run.last_harm:
+            why.append(f"restarted after {run.last_harm['pr']}: {run.last_harm['why']}")
+        if run.candidates:
+            why.append(f"{len(run.candidates)} fix-forward(s) waiting for a person's harm label")
+        why.append(rate)
+        if was == "merge":
+            why.insert(0, "demoted: " + ("harm" if not harm_ok else "effectiveness above tolerance"))
+        out["reason"] = "; ".join(why)
+        if pred is not None and not run.harms:
+            inherited = RANKS[max(_rank(cfg.floor), _rank(pred["rank"]) - 1)]
+            if _rank(pred["rank"]) > _rank(cfg.default) and _rank(inherited) >= _rank(out["rank"]):
+                out.update(rank=inherited, provisional=True, inherited_from=pred["agent"],
+                           reason=f"provisional: one rank below {pred['agent']} ({pred['rank']}) until its own "
+                                  f"record earns it; {out['reason']}")
     return out
 
 
@@ -475,35 +593,61 @@ def load_state(output_dir: str | Path) -> dict[str, Any]:
     return data
 
 
+def _prior(u: Mapping[str, Any], cfg: Config) -> dict[str, Any] | None:
+    """The before-records prior (``trust_metrics.unit_metric``): trailer-attributed, shown, never added in."""
+    p = u.get("prior")
+    if not isinstance(p, dict):
+        return None
+    back = (p.get("came_back") or {}).get(cfg.effectiveness_signal, 0)
+    packs = int(p.get("packs") or 0)
+    rate = back / packs if packs else None
+    text = (f"before records (by trailer, never added in): {p.get('prs', 0)} PRs, {p.get('reverted', 0)} reverted, "
+            f"{p.get('fixed_forward', 0)} fixed forward; " + (f"raw rate {rate:.1%} ({back}/{packs} packs)"
+                                                              if rate is not None else "no packs"))
+    return {**p, "rate": round(rate, 4) if rate is not None else None, "text": text}
+
+
 def compute(by_unit: Mapping[str, Mapping[str, Any]], cfg: Config, now: datetime,
-            prev: Mapping[str, Any] | None = None) -> dict[str, dict[str, Any]]:
-    """Every unit's state from ``trust_metrics.unit_metric``'s PR facts. *prev* (the last state's ``units``) keeps
-    each unchanged rank's ``since``. Writes nothing."""
+            prev: Mapping[str, Any] | None = None, labels: Mapping[str, str] | None = None) -> dict[str, dict[str, Any]]:
+    """Every unit's state from ``trust_metrics.unit_metric``'s PR facts and the harm labels. *prev* (the last
+    state's ``units``) keeps each unchanged rank's ``since`` and the earned rank effectiveness holds against.
+    Writes nothing."""
     prev = prev or {}
-    runs: dict[str, tuple[str, Tier, Run, Mapping[str, Any]]] = {}
+    labels = labels or {}
+    by_agent: dict[str, list[Mapping[str, Any]]] = {}
+    facts: dict[str, Mapping[str, Any]] = {}
     for u in by_unit.values():
         agent, tier = _agent(str(u.get("agent") or "")), u.get("tier")
         if not risk.is_tier(tier):
             continue
-        runs[unit_key(agent, tier)] = (agent, tier, assess(u.get("prs") or [], cfg, now), u)
-    # an agent with a predecessor but no PRs in a tier yet still has a rank there
-    for new, old in cfg.predecessors.items():
-        for tier in risk.TIERS:
-            if unit_key(old, tier) in runs and unit_key(new, tier) not in runs:
-                runs[unit_key(new, tier)] = (new, tier, Run(), {})
+        facts[unit_key(agent, tier)] = u
+        by_agent.setdefault(agent, []).extend(u.get("prs") or [])
+    keys = set(facts)
+    for agent, prs in by_agent.items():  # a tier the agent has packs in but no PR of its own yet
+        keys |= {unit_key(agent, t) for pr in prs for t in (pr.get("pack_tiers") or {}).values() if risk.is_tier(t)}
+    for new, old in cfg.predecessors.items():  # a successor with no PRs yet still has a rank
+        keys |= {unit_key(new, t) for t in risk.TIERS if unit_key(old, t) in keys}
+    runs: dict[str, tuple[str, Tier, Run, dict[str, Any]]] = {}
+    for key in keys:
+        agent, tier_s = key.rsplit("/", 1)
+        tier: Tier = tier_s if risk.is_tier(tier_s) else risk.UNKNOWN_SEVERITY_TIER
+        u = facts.get(key) or {}
+        runs[key] = (agent, tier, assess(u.get("prs") or [], cfg, now, labels),
+                     effectiveness(by_agent.get(agent, []), tier, cfg, now))
     placed: dict[str, dict[str, Any]] = {}
 
     def place(key: str) -> dict[str, Any]:  # predecessors first; load_config refuses a cycle
         if key not in placed:
-            agent, tier, run, _u = runs[key]
+            agent, tier, run, eff = runs[key]
             pk = unit_key(cfg.predecessors[agent], tier) if agent in cfg.predecessors else ""
             pred = {**place(pk), "agent": cfg.predecessors[agent]} if pk in runs else None
-            placed[key] = _place(cfg, agent, tier, run, pred)
+            was = (prev.get(key) or {}).get("earned")
+            placed[key] = _place(cfg, agent, tier, run, eff, was if is_rank(was) else None, pred)
         return placed[key]
 
     out: dict[str, dict[str, Any]] = {}
     for key in sorted(runs):
-        agent, tier, run, u = runs[key]
+        agent, tier, run, eff = runs[key]
         p = place(key)
         rank: Rank = p["rank"]
         earned, reason = rank, p["reason"]
@@ -514,21 +658,26 @@ def compute(by_unit: Mapping[str, Mapping[str, Any]], cfg: Config, now: datetime
         was = prev.get(key) or {}
         since = was.get("since") if was.get("rank") == rank and was.get("since") else now.isoformat()
         n = cfg.earn[tier]
+        u = facts.get(key) or {}
         out[key] = {
-            "agent": agent, "tier": tier, "rank": rank, "since": since, "reason": reason,
+            "agent": agent, "tier": tier, "rank": rank, "since": since, "reason": reason, "earned": earned,
             "eligible_for": earned if _rank(earned) > _rank(rank) else None,
             "provisional": p["provisional"], "inherited_from": p["inherited_from"],
             "n": n, "run": run.run, "to_go": max(0, n - run.run),
-            "run_bounds_failure_below": upper_bound(run.run), "n_bounds_failure_below": upper_bound(n),
+            "run_bounds_harm_below": upper_bound(run.run), "n_bounds_harm_below": upper_bound(n),
             **{k: v for k, v in run.as_dict().items() if k != "run"},
+            "effectiveness": eff, "prior": _prior(u, cfg),
             "by_repo": dict(u.get("by_repo") or {}), "by_class": dict(u.get("by_class") or {}),
         }
     return out
 
 
 def refresh(output_dir: str | Path, *, trust_report: dict[str, Any] | None = None, cfg: Config | None = None,
-            now: datetime | None = None) -> dict[str, Any]:
-    """Recompute every unit from the trust report's ``by_unit``, write ``autonomy.json`` and append to the history."""
+            now: datetime | None = None, labels: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Recompute every unit from the trust report's ``by_unit`` and the harm labels, write ``autonomy.json`` and
+    append to the history."""
+    from auditor import harm_labels
+
     out = Path(output_dir)
     cfg = cfg or load_config()
     now = now or datetime.now(UTC)
@@ -540,18 +689,22 @@ def refresh(output_dir: str | Path, *, trust_report: dict[str, Any] | None = Non
     report = trust_report if isinstance(trust_report, dict) else {}
     if not isinstance(report.get("by_unit"), dict):
         raise ValueError("the trust report has no by_unit (from before ranks): refresh the trust metrics first")
+    labels = harm_labels.harm_map(out) if labels is None else labels
     prev_state = load_state(out)
     prev = prev_state["units"]
-    units = compute(report["by_unit"], cfg, now, prev)
+    units = compute(report["by_unit"], cfg, now, prev, labels)
     changes = [{"scope": key, "from": (s or {}).get("level"), "to": None, "reason": RETIRED_SCOPE}
                for key, s in sorted((prev_state.get("scopes") or {}).items())]
     for key, u in units.items():
         was = (prev.get(key) or {}).get("rank")
         if was != u["rank"]:
             changes.append({"unit": key, "from": was, "to": u["rank"], "reason": u["reason"]})
-    state = {"generated_at": now.isoformat(), "model": "ranks", "default": cfg.default, "floor": cfg.floor,
-             "ceiling": cfg.ceiling, "mature_days": cfg.mature_days, "earn": dict(cfg.earn),
-             "recurrence_breaks": cfg.recurrence_breaks, "unproven_breaks_run": cfg.unproven_breaks_run,
+    state = {"generated_at": now.isoformat(), "model": "ranks: harm run + effectiveness rate", "default": cfg.default,
+             "floor": cfg.floor, "ceiling": cfg.ceiling, "mature_days": cfg.mature_days, "earn": dict(cfg.earn),
+             "effectiveness": {"signal": cfg.effectiveness_signal, "window": cfg.effectiveness_window,
+                               "min_sample": cfg.effectiveness_min_sample,
+                               "tolerance": dict(cfg.effectiveness_tolerance)},
+             "pending_harm_candidates": sorted({c for u in units.values() for c in u["candidates"]}),
              "units": units}
     atomic_write_text(out / STATE_NAME, json.dumps(state, indent=1))
     with (out / HISTORY_NAME).open("a", encoding="utf-8") as fh:
@@ -581,6 +734,7 @@ class Decision:
     sensitive: bool = False
     eligible_for: Rank | None = None
     provisional: bool = False
+    tiers: tuple[tuple[str, str], ...] = ()  # every tier present in the change, with the rank it allows there
 
     @property
     def level(self) -> Level:
@@ -607,7 +761,8 @@ class Decision:
     def as_dict(self) -> dict[str, Any]:
         return {"rank": self.rank, "level": self.level, "may_open_pr": self.may_open_pr, "may_merge": self.may_merge,
                 "reason": self.reason, "unit": self.unit, "scope": self.unit, "sensitive": self.sensitive,
-                "irreversible": self.sensitive, "eligible_for": self.eligible_for, "provisional": self.provisional}
+                "irreversible": self.sensitive, "eligible_for": self.eligible_for, "provisional": self.provisional,
+                "tiers": dict(self.tiers)}
 
 
 # The rules that decide whether an agent may merge (fnmatch globs, any repo): a PR touching one waits for a person.
@@ -615,6 +770,8 @@ POLICY_PATHS: tuple[str, ...] = (
     "autonomy.yaml", "*/autonomy.yaml", "guard_seeds.yaml", "*/guard_seeds.yaml",
     "auditor/autonomy.py", "auditor/evidence.py", "auditor/reland.py", "auditor/suspension.py",
     "auditor/house_rules.md", "auditor/merge_trust.py",
+    # a person's harm labels move ranks (#546): the module and its store
+    "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
 )
 
 
@@ -656,14 +813,35 @@ def _classes(finding_class: str | Sequence[str]) -> list[str]:
     return [c for c in got if c] or [""]
 
 
+def _unit_rank(cfg: Config, agent: str, tier: Tier, repo: str,
+               units: Mapping[str, Any]) -> tuple[Rank, str, Rank | None, bool]:
+    """``(rank, why, eligible for, provisional)`` for *agent* in *tier*: an override first, else the unit's state
+    (``default`` when it has none), held to the ceiling."""
+    if pin := _override(cfg, agent, tier, repo):
+        return pin["rank"], f"pinned: {pin['reason']}", None, False
+    cur = units.get(unit_key(agent, tier)) or {}
+    rank = rk if is_rank(rk := cur.get("rank")) else cfg.default
+    why = str(cur.get("reason") or f"{cfg.default} (default: no measured history yet)")
+    eligible = el if is_rank(el := cur.get("eligible_for")) else None
+    if _rank(rank) > _rank(cfg.ceiling):  # the ceiling was lowered since the last refresh
+        rank, why = cfg.ceiling, f"capped at the ceiling ({cfg.ceiling})"
+    return rank, why, eligible, bool(cur.get("provisional"))
+
+
 def decide(repo: str, finding_class: str | Sequence[str] = "", *, agent: str = "", severity: str = "",
-           tier: Tier | None = None, paths: Sequence[str] = (), title: str = "", pack_titles: Sequence[str] = (),
-           output_dir: str | Path | None = None, cfg: Config | None = None) -> Decision:
-    """The rank *agent* may act at for this change in *repo*, and why. The tier is *tier*, else *severity*'s
-    (``risk.tier_of``: an unknown one is HIGH). Without an agent the answer is ``unknown``'s, which never earns."""
+           tier: Tier | None = None, tiers: Sequence[Tier] = (), paths: Sequence[str] = (), title: str = "",
+           pack_titles: Sequence[str] = (), output_dir: str | Path | None = None,
+           cfg: Config | None = None) -> Decision:
+    """The rank *agent* may act at for this change in *repo*, and why. The change's tier is *tier*, else
+    *severity*'s (``risk.tier_of``: an unknown one is HIGH); *tiers* are every other tier present in it. The rank is
+    the lowest the agent holds in any tier present, an override on any of them included: a PR with one MEDIUM pack
+    merges only where the agent may merge in MEDIUM as well. Without an agent the answer is ``unknown``'s, which
+    never earns."""
     cfg = cfg or load_config()
     ag = _agent(agent)
     t: Tier = tier if tier is not None and risk.is_tier(tier) else risk.tier_of(severity)
+    present: list[Tier] = sorted({t, *(x for x in tiers if risk.is_tier(x))}, key=risk.TIERS.index)
+    t = present[-1]  # the unit is the highest tier present
     key = unit_key(ag, t)
     classes = _classes(finding_class)
     # The kill switch (#273) wins over everything: a suspended scope opens nothing.
@@ -672,33 +850,29 @@ def decide(repo: str, finding_class: str | Sequence[str] = "", *, agent: str = "
     for cls in classes:
         if sus := suspension.covering(repo, cls or UNCLASSIFIED, ag, output_dir=output_dir):
             return Decision("report", f"suspended ({sus['id']}): {sus['reason']}", key)
-    eligible: Rank | None = None
-    provisional = False
-    if pin := _override(cfg, ag, t, repo):
-        rank, why = pin["rank"], f"pinned: {pin['reason']}"
-    else:
-        cur = load_state(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")["units"].get(key) or {}
-        rank = rk if is_rank(rk := cur.get("rank")) else cfg.default
-        why = str(cur.get("reason") or f"{cfg.default} (default: no measured history yet)")
-        eligible = el if is_rank(el := cur.get("eligible_for")) else None
-        provisional = bool(cur.get("provisional"))
-        if _rank(rank) > _rank(cfg.ceiling):  # the ceiling was lowered since the last refresh
-            rank, why = cfg.ceiling, f"capped at the ceiling ({cfg.ceiling})"
+    units = load_state(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")["units"]
+    per = {x: _unit_rank(cfg, ag, x, repo, units) for x in present}
+    low = min(present, key=lambda x: (_rank(per[x][0]), -risk.TIERS.index(x)))
+    rank, why, eligible, provisional = per[low]
+    if low != t:
+        why = f"held by {low}, a tier this change also touches ({rank} there): {why}"
+    shown = tuple((x, per[x][0]) for x in present)
     sens = sensitive_reason(cfg, classes, paths, title, pack_titles=pack_titles)
     if sens and rank == "merge":
         return Decision("pr", f"sensitive ({sens}): a person signs it off at every rank", key, True, "merge",
-                        provisional)
+                        provisional, shown)
     if (pol := policy_reason(paths)) and rank == "merge":
-        return Decision("pr", f"merge policy ({pol}): a person merges it", key, bool(sens), "merge", provisional)
-    return Decision(rank, why, key, bool(sens), eligible, provisional)
+        return Decision("pr", f"merge policy ({pol}): a person merges it", key, bool(sens), "merge", provisional,
+                        shown)
+    return Decision(rank, why, key, bool(sens), eligible, provisional, shown)
 
 
 def _capped(d: Decision, rank: Rank, why: str) -> Decision:
     """*d*, held to at most *rank*, with *why* in front of its reason."""
     if _rank(d.rank) <= _rank(rank):
-        return Decision(d.rank, f"{why}; {d.reason}", d.unit, d.sensitive, d.eligible_for, d.provisional)
+        return Decision(d.rank, f"{why}; {d.reason}", d.unit, d.sensitive, d.eligible_for, d.provisional, d.tiers)
     return Decision(rank, f"{why}: never above {rank}", d.unit, d.sensitive, d.eligible_for or d.rank,
-                    d.provisional)
+                    d.provisional, d.tiers)
 
 
 def _pack_facts(output_dir: str | Path | None, pack_ids: Sequence[str]) -> tuple[list[Tier], list[str]]:
@@ -728,12 +902,12 @@ def decide_pr(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: 
     got = merge_trust.derive(repo, pr, output_dir, fetch=fetch)
     if got.paths is None:  # nothing is known about the change, not even whether it is sensitive
         d = decide(repo, output_dir=output_dir, cfg=cfg)
-        d = Decision(d.rank, d.reason, d.unit, True, d.eligible_for, d.provisional)
+        d = Decision(d.rank, d.reason, d.unit, True, d.eligible_for, d.provisional, d.tiers)
         return _capped(d, "pr", f"fail closed (the PR couldn't be read: {got.problem})"), got
     tiers, titles = _pack_facts(output_dir, got.packs)
     tier = risk.highest(tiers) or risk.UNKNOWN_SEVERITY_TIER
-    d = decide(repo, got.classes, agent=got.agent, tier=tier, paths=got.paths, title=got.title, pack_titles=titles,
-               output_dir=output_dir, cfg=cfg)
+    d = decide(repo, got.classes, agent=got.agent, tier=tier, tiers=tiers, paths=got.paths, title=got.title,
+               pack_titles=titles, output_dir=output_dir, cfg=cfg)
     if got.problem:
         d = _capped(d, "pr", f"human review ({got.problem})")
     if got.draft:

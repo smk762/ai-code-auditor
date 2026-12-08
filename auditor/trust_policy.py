@@ -9,9 +9,11 @@ the pack-loop model tiers (``auditor/pack_loop.py``), the evidence kinds (``audi
 Every item carries its ``source``: where to change it.
 
 What the code holds only as behaviour (what a rank permits, what a config key means) is a line here, keyed by
-the code's own names, and ``tests/test_trust_policy.py`` fails when a rank, tier, N, config field, run-breaking
-rule, sensitive entry, predecessor, policy path, scope, evidence kind or gate has none or is missing from the
-document. This module reads; it changes nothing.
+the code's own names, and ``tests/test_trust_policy.py`` fails when a rank, tier, N, tolerance, config field, harm
+rule, effectiveness signal, harm label, sensitive entry, predecessor, policy path, scope, evidence kind or gate has
+none or is missing from the document. The current state of every unit (rank, harm run, effectiveness verdict with
+its counts and bounds, the before-records prior) and the harm candidates waiting for a person are read from
+``autonomy.json`` and the trust report. This module reads; it changes nothing.
 """
 from __future__ import annotations
 
@@ -33,12 +35,17 @@ RANK_PERMITS = {
 # What each autonomy.Config field decides. A new field without a line here fails test_trust_policy.
 CONFIG_MEANING = {
     "default": "The rank every agent starts at in every tier.",
-    "floor": "The lowest rank a failure can drop a unit to. Below it only by an override or a suspension.",
-    "ceiling": "The highest rank any unit can hold. A run that earns more is shown as eligible, not granted.",
-    "mature_days": "Days after its merge a PR counts toward a run. A failure counts whenever it shows.",
-    "earn": "Per tier: consecutive clean mature verified PRs that earn merge.",
-    "recurrence_breaks": "Which packs coming back fail a PR (break the run and drop the unit one rank).",
-    "unproven_breaks_run": "Whether a PR resolved without validate_patch evidence breaks the run. It never earns.",
+    "floor": "The lowest rank a unit can hold. Below it only by an override or a suspension.",
+    "ceiling": "The highest rank any unit can hold. A unit that earns more is shown as eligible, not granted.",
+    "mature_days": "Days after its merge a PR counts toward the harm run, and its packs toward effectiveness. Harm "
+                   "counts whenever it shows.",
+    "earn": "Harm, per tier: N consecutive mature verified PRs with no harm that merge needs.",
+    "effectiveness_signal": "Effectiveness: which packs coming back count as a fix that didn't hold.",
+    "effectiveness_window": "Effectiveness: the rate is over the agent's last this-many packs in the tier.",
+    "effectiveness_min_sample": "Effectiveness: below this many packs the verdict is short: it blocks promotion and "
+                                "never demotes.",
+    "effectiveness_tolerance": "Effectiveness, per tier: T. Promotion needs the 95% upper bound of the rate below T; "
+                               "a unit at merge is demoted only when the lower bound is above T.",
     "sensitive_classes": "Finding classes a person signs off at every rank (never merge), besides the security classes.",
     "sensitive_paths": "Path globs (repo-relative, fnmatch, case-insensitive) whose change a person signs off at every "
                        "rank.",
@@ -49,7 +56,9 @@ CONFIG_MEANING = {
 
 # The YAML key a Config field is read from, where it differs from the field name.
 _CONFIG_KEY = {"sensitive_classes": "sensitive.classes", "sensitive_paths": "sensitive.paths",
-               "sensitive_titles": "sensitive.title_patterns"}
+               "sensitive_titles": "sensitive.title_patterns", "effectiveness_signal": "effectiveness.signal",
+               "effectiveness_window": "effectiveness.window", "effectiveness_min_sample": "effectiveness.min_sample",
+               "effectiveness_tolerance": "effectiveness.tolerance"}
 
 
 def _jsonable(v: Any) -> Any:
@@ -85,9 +94,11 @@ def _ranks(cfg: Any) -> list[dict[str, Any]]:
         elif rank(rk) < rank(cfg.floor):
             reached = "Only by an override or a suspension: below the floor."
         elif rk == cfg.default:
-            reached = "Where every agent starts in every tier; where a failure drops a unit to."
+            reached = "Where every agent starts in every tier; where harm or an effectiveness rate above tolerance "\
+                      "drops a unit to."
         else:
-            reached = "By a run of earn[tier] clean mature verified PRs in the tier."
+            reached = ("By a harm run of earn[tier] mature verified PRs in the tier with no harm and no fix-forward "
+                       "waiting for a label, and an effectiveness upper bound below the tier's tolerance.")
         out.append({"rank": rk, "order": rank(rk), "level": autonomy.LEVEL_OF_RANK[rk],
                     "permits": RANK_PERMITS.get(rk, ""), "marks": marks, "reached": reached,
                     "source": "auditor/autonomy.py: RANKS, LEVEL_OF_RANK"})
@@ -103,31 +114,69 @@ def _tiers(cfg: Any, path: str) -> list[dict[str, Any]]:
     from auditor import autonomy, risk
 
     return [{"tier": t, "severities": list(risk.SEVERITIES[t]), "n": cfg.earn[t],
-             "failure_rate_bound": autonomy.upper_bound(cfg.earn[t]),
-             "meaning": f"{cfg.earn[t]} clean PRs in a row show, at 95% confidence, a failure rate below "
-                        f"{autonomy.upper_bound(cfg.earn[t]) * 100:.1f}% in this tier.",
-             "source": f"auditor/risk.py: SEVERITIES; {path}: earn.{t}"} for t in risk.TIERS] + [
+             "failure_rate_bound": autonomy.upper_bound(cfg.earn[t]), "tolerance": cfg.effectiveness_tolerance[t],
+             "meaning": f"{cfg.earn[t]} PRs in a row with no harm show, at 95% confidence, a harm rate below "
+                        f"{autonomy.upper_bound(cfg.earn[t]) * 100:.1f}% in this tier. Effectiveness tolerance "
+                        f"{cfg.effectiveness_tolerance[t]:.0%}.",
+             "source": f"auditor/risk.py: SEVERITIES; {path}: earn.{t}, effectiveness.tolerance"} for t in risk.TIERS] + [
         {"tier": risk.UNKNOWN_SEVERITY_TIER, "severities": ["any other or none"], "n": cfg.earn[risk.UNKNOWN_SEVERITY_TIER],
          "failure_rate_bound": autonomy.upper_bound(cfg.earn[risk.UNKNOWN_SEVERITY_TIER]),
          "meaning": "A pack whose severity names no tier counts in the highest. A PR counts in the highest tier "
                     "among its packs.", "source": "auditor/risk.py: UNKNOWN_SEVERITY_TIER, highest"}]
 
 
-def _run_breaks(cfg: Any, path: str) -> list[dict[str, Any]]:
+def _harm(cfg: Any, path: str) -> list[dict[str, Any]]:
+    from auditor import harm_labels
+
+    n = ", ".join(f"{t} {k}" for t, k in cfg.earn.items())
+    return [
+        {"rule": "Reverted, at any date after the merge (a revert commit, a commit naming the PR as reverted, or "
+                 "Revert \"<PR title>\"). Harm.", "applies": True,
+         "source": "auditor/trust_metrics.py: classify_followups; auditor/autonomy.py: harm"},
+        {"rule": "A fix-forward (a later commit naming the PR that starts with fix) is only a candidate: harm when a "
+                 "person labels it harmful (the PR broke something that worked). In the #558 backtest one "
+                 "candidate in four was real harm.", "applies": True,
+         "source": "auditor/harm_labels.py; auditor/autonomy.py: harm"},
+        *({"rule": f"Label {k}: {v}." + (" Harm: demotes one rank and restarts the run." if k == harm_labels.HARMFUL
+                                          else " Counts for nothing under harm."),
+           "applies": True, "key": k, "source": "auditor/harm_labels.py: LABELS, LABEL_TEXT"}
+          for k, v in harm_labels.LABEL_TEXT.items()),
+        {"rule": "An unlabelled candidate on a verified PR inside the run blocks promotion while it waits; it never "
+                 "demotes.", "applies": True, "source": "auditor/autonomy.py: _place"},
+        {"rule": f"One harm event, at any date, demotes the unit one rank and restarts the run after that PR. Merge "
+                 f"needs N mature verified PRs in a row with no harm: {n}.", "applies": True,
+         "source": f"{path}: earn; auditor/autonomy.py: assess"},
+        {"rule": "A PR with a pack resolved without validate_patch evidence (lint only, a waiver) doesn't count "
+                 "toward the run. Harm on it still restarts the run.", "applies": True,
+         "source": "auditor/autonomy.py: assess"},
+        {"rule": "A recurrence never breaks the run: it is effectiveness, a rate.", "applies": True,
+         "source": "auditor/autonomy.py: effectiveness"},
+    ]
+
+
+def _effectiveness(cfg: Any, path: str) -> list[dict[str, Any]]:
     from auditor import autonomy
 
-    rows = [{"rule": "Reverted, at any date after the merge (a revert commit, a commit naming the PR as reverted, or "
-                     "Revert \"<PR title>\"). Breaks the run and drops the unit one rank.",
-             "applies": True, "source": "auditor/trust_metrics.py: classify_followups; auditor/autonomy.py: failure"}]
-    rows += [{"rule": f"recurrence_breaks: {r}: a pack in the PR came back: {m}. Breaks the run and drops the unit "
-                      "one rank.", "applies": r == cfg.recurrence_breaks, "key": r,
-              "source": f"{path}: recurrence_breaks; auditor/autonomy.py: RECURRENCE_RULE_MEANING"}
-             for r, m in autonomy.RECURRENCE_RULE_MEANING.items()]
-    rows += [{"rule": "A pack resolved without validate_patch evidence (lint only, a waiver, or none): the PR never "
-                      "earns" + (", and it breaks the run." if cfg.unproven_breaks_run else "; it doesn't break the run."),
-              "applies": True, "source": f"{path}: unproven_breaks_run"},
-             {"rule": "A fix-forward (a later commit naming the PR that starts with fix): reported, never counted.",
-              "applies": True, "source": "auditor/trust_metrics.py: classify_followups"}]
+    tol = sorted(set(cfg.effectiveness_tolerance.values()))
+    tols = (f"{tol[0]:.0%} in every tier" if len(tol) == 1
+            else ", ".join(f"{t} {v:.0%}" for t, v in cfg.effectiveness_tolerance.items()))
+    rows = [{"rule": f"signal {r}: a pack counts as a fix that didn't hold when {m}.",
+             "applies": r == cfg.effectiveness_signal, "key": r,
+             "source": f"{path}: effectiveness.signal; auditor/autonomy.py: RECURRENCE_RULE_MEANING"}
+            for r, m in autonomy.RECURRENCE_RULE_MEANING.items()]
+    rows += [
+        {"rule": f"The rate: packs that came back over the agent's last {cfg.effectiveness_window} packs in the tier "
+                 f"(each pack in its own tier, from verified PRs merged {cfg.mature_days}+ days ago). Packs "
+                 "without validate_patch evidence are left out and shown.", "applies": True,
+         "source": f"{path}: effectiveness.window; auditor/autonomy.py: effectiveness"},
+        {"rule": f"Tolerance T: {tols}. Promotion to merge needs the one-sided 95% upper bound of the rate below T "
+                 "(verdict below).", "applies": True, "source": f"{path}: effectiveness.tolerance"},
+        {"rule": "At merge, effectiveness demotes only when the one-sided 95% lower bound is above T (verdict above); "
+                 "between the bounds (unclear) the unit keeps whichever rank it has.", "applies": True,
+         "source": "auditor/autonomy.py: _place"},
+        {"rule": f"Under {cfg.effectiveness_min_sample} packs the verdict is short: it blocks promotion and never "
+                 "demotes.", "applies": True, "source": f"{path}: effectiveness.min_sample"},
+    ]
     return rows
 
 
@@ -137,9 +186,10 @@ def _identity() -> list[dict[str, str]]:
          "how": "The agent of the per-agent token that called validate_patch on that exact diff. Trailers and "
                 "anything the caller sends are ignored.",
          "source": "auditor/merge_trust.py: derive, credited_agent"},
-        {"where": "Nightly ranks (what earns and breaks a run)",
-         "how": "The same rule on the merged diff: a PR counts only when its attribution is verified (#546). "
-                "Unverified, before_record and pending PRs never earn; Agent: trailers are display only.",
+        {"where": "Nightly ranks (the harm run and the effectiveness rate)",
+         "how": "The same rule on the merged diff: a PR counts only when its attribution is verified (#546), for "
+                "both signals. Unverified, before_record and pending PRs never earn; Agent: trailers are display "
+                "only, and the older history by trailer is shown as a prior, never added in.",
          "source": "auditor/trust_metrics.py: attribute, credited; auditor/autonomy.py: assess"},
         {"where": "A PR no agent is credited with",
          "how": "Counted for the unknown agent, which is measured but never earns.",
@@ -149,26 +199,34 @@ def _identity() -> list[dict[str, str]]:
 
 def _earning(cfg: Any, path: str) -> dict[str, Any]:
     earn = [
-        {"rule": "Per tier, " + ", ".join(f"{t} {n}" for t, n in cfg.earn.items())
-                 + " consecutive clean, mature PRs earn merge (within the ceiling).", "source": f"{path}: earn"},
-        {"rule": "Only PRs whose attribution is verified: one agent's own token ran validate_patch on the merged "
-                 "diff before the merge.", "source": "auditor/autonomy.py: assess; auditor/trust_metrics.py: attribute"},
+        {"rule": "Harm: per tier, " + ", ".join(f"{t} {n}" for t, n in cfg.earn.items())
+                 + " consecutive mature verified PRs with no harm, and no fix-forward in the run waiting for a "
+                   "person's label.", "source": f"{path}: earn"},
+        {"rule": "Effectiveness: the verdict below (the 95% upper bound of the recurrence rate under the tier's "
+                 "tolerance), on at least effectiveness.min_sample packs.",
+         "source": f"{path}: effectiveness; auditor/autonomy.py: effectiveness"},
+        {"rule": "Fresh start: only PRs whose attribution is verified (one agent's own token ran validate_patch on "
+                 "the merged diff before the merge). The older history is shown per unit as a prior, never added in.",
+         "source": "auditor/autonomy.py: assess, _prior; auditor/trust_metrics.py: attribute, unit_metric"},
         {"rule": f"Mature: merged at least {cfg.mature_days} days ago, with its repo's mirror readable for reverts.",
          "source": f"{path}: mature_days"},
-        {"rule": "Clean: never reverted, no pack came back (the run-breaking rules), every pack resolved with "
-                 "validate_patch evidence.", "source": "auditor/autonomy.py: assess, failure"},
-        {"rule": "Unit: the agent and the PR's highest pack tier. Repo and finding class are shown, never gated on.",
+        {"rule": "Unit: the agent and a tier. A PR counts toward the harm run in its highest pack's tier; each pack "
+                 "counts toward effectiveness in its own tier. Repo and finding class are shown, never gated on.",
          "source": "auditor/trust_metrics.py: unit_metric"},
-        {"rule": f"The ceiling ({cfg.ceiling}) caps every rank; a longer run is shown as eligible.",
+        {"rule": "Every tier present: a PR may merge only where the rank permits merge in every tier its packs are "
+                 "in, and an override or suspension on any of them wins.", "source": "auditor/autonomy.py: decide"},
+        {"rule": f"The ceiling ({cfg.ceiling}) caps every rank; a unit that earns more is shown as eligible.",
          "source": f"{path}: ceiling"},
     ]
     demote = [
-        {"rule": "A failure (a revert or a pack coming back) at any date restarts the run after the failing PR and "
-                 "drops the unit one rank.", "source": "auditor/autonomy.py: assess, _place"},
+        {"rule": "Harm (a revert, or a fix-forward a person labelled harmful) at any date restarts the run after "
+                 "that PR and demotes the unit one rank.", "source": "auditor/autonomy.py: assess, _place"},
+        {"rule": "At merge, an effectiveness verdict above (the 95% lower bound over the tolerance) demotes the unit "
+                 "one rank. Short or unclear never demotes.", "source": "auditor/autonomy.py: _place"},
         {"rule": f"Never below the floor ({cfg.floor}).", "source": f"{path}: floor"},
     ]
     preds = [{"new": n, "replaces": o, "rule": "Starts one rank below its predecessor's rank in each tier (never below "
-              "the floor), provisional until its own run earns the rank; its first failure ends that.",
+              "the floor), provisional until its own record earns the rank; its first harm ends that.",
               "source": f"{path}: predecessors"} for n, o in cfg.predecessors.items()]
     return {"start": {"rank": cfg.default, "source": f"{path}: default"}, "earn": earn, "demote": demote,
             "predecessors": preds,
@@ -307,6 +365,33 @@ def _gates(output_dir: str | Path) -> dict[str, Any]:
             "source": f"auditor/trust_eval.py: build_gates; latest {trust_eval.REPORT_NAME}"}
 
 
+def _units(output_dir: str | Path) -> dict[str, Any]:
+    """Every unit's state from the last refresh (``autonomy.json``), and the harm candidates waiting for a person."""
+    from auditor import autonomy, harm_labels
+
+    state = autonomy.load_state(output_dir)
+    rows = []
+    for key, u in sorted((state.get("units") or {}).items()):
+        if not isinstance(u, dict):
+            continue
+        e = u.get("effectiveness") if isinstance(u.get("effectiveness"), dict) else {}
+        rows.append({"unit": key, "agent": u.get("agent"), "tier": u.get("tier"), "rank": u.get("rank"),
+                     "earned": u.get("earned"), "eligible_for": u.get("eligible_for"),
+                     "provisional": u.get("provisional"), "reason": u.get("reason"),
+                     "run": u.get("run"), "n": u.get("n"), "harms": u.get("harms"), "last_harm": u.get("last_harm"),
+                     "candidates": len(u.get("candidates") or []), "unproven": u.get("unproven"),
+                     "pending": u.get("pending"), "verdict": e.get("verdict"), "came_back": e.get("came_back"),
+                     "packs": e.get("packs"), "rate": e.get("rate"), "lower": e.get("lower"), "upper": e.get("upper"),
+                     "tolerance": e.get("tolerance"),
+                     "prior": (u.get("prior") or {}).get("text") if isinstance(u.get("prior"), dict) else None})
+    waiting = harm_labels.pending(output_dir)
+    return {"refreshed_at": state.get("generated_at"), "units": rows,
+            "pending_harm_candidates": len(waiting),
+            "pending_harm_candidates_verified": sum(1 for c in waiting if c.get("counts")),
+            "label_page": "/ui/harm-labels",
+            "source": f"auditor/autonomy.py: refresh ({autonomy.STATE_NAME}); auditor/harm_labels.py: pending"}
+
+
 def build(output_dir: str | Path) -> dict[str, Any]:
     """The policy document. Raises ValueError when the autonomy config is invalid, as every caller of it would."""
     from auditor import autonomy, profile
@@ -323,11 +408,13 @@ def build(output_dir: str | Path) -> dict[str, Any]:
                      "source": "auditor/autonomy.py; auditor/risk.py"},
             "tiers": _tiers(cfg, path),
             "identity": _identity(),
-            "run_breaks": _run_breaks(cfg, path),
+            "harm": _harm(cfg, path),
+            "effectiveness": _effectiveness(cfg, path),
             "evidence_kinds": _evidence(),
             "settings": _settings(cfg, path),
         },
         "earned": _earning(cfg, path),
+        "state": _units(output_dir),
         "unlocks": {"ranks": _ranks(cfg), "tokens": _tokens(), "model_tiers": _model_tiers()},
         "overrides": _overrides(cfg, path, output_dir),
         "gates": _gates(output_dir),

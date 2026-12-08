@@ -23,8 +23,8 @@ semantic match is allowed to count (#336, #337):
    interval, split into moved/split (other file) and reworded (same file). It also gives precision by
    distance threshold, the loosest threshold that keeps ≥ 90% precision, the kill-line verdict against
    ``KILL_SHARE``, and the labelling time (the real cost). :func:`what_if` puts it in the gate's terms:
-   rebuild the trust metrics with the labelled misses linked, and compare every trust unit's failures,
-   run and rank.
+   rebuild the trust metrics with the labelled misses linked, and compare every trust unit's
+   effectiveness (packs that came back, the verdict), harm run and rank.
 
 Taking only the top-1 candidate per pack makes the share a lower bound. The queue
 (``reports/recurrence_pairs.json``) and the labels (``AI_AUDIT_EVAL_DIR/recurrence_labels.json``) quote
@@ -365,8 +365,8 @@ def missed_links(output_dir: str | Path, labels: dict[str, dict[str, str]] | Non
 def what_if(output_dir: str | Path, links: dict[str, str] | None = None, *, build: Any = None,
             now: datetime | None = None) -> dict[str, Any]:
     """Would the labelled misses move a trust rank? Rebuild the trust metrics twice, as they are and with each miss
-    linked by ``recurrence_of``, and compare every (agent, tier) unit's failures, run and rank under the autonomy
-    policy (``autonomy.compute``). Writes nothing.
+    linked by ``recurrence_of``, and compare every (agent, tier) unit's effectiveness (packs that came back and the
+    verdict), harm run and rank under the autonomy policy (``autonomy.compute``). Writes nothing.
 
     *build* is ``trust_metrics.build`` (injectable for tests); it is called with ``packs_hook``."""
     import dataclasses
@@ -388,13 +388,16 @@ def what_if(output_dir: str | Path, links: dict[str, str] | None = None, *, buil
     changed = []
     for key in sorted(set(ub) | set(ua)):
         b, a = ub.get(key) or {}, ua.get(key) or {}
-        pair = {k: [b.get(k), a.get(k)] for k in ("failures", "run", "rank", "eligible_for")}
+        eb, ea = b.get("effectiveness") or {}, a.get("effectiveness") or {}
+        pair = {"came_back": [eb.get("came_back"), ea.get("came_back")],
+                "verdict": [eb.get("verdict"), ea.get("verdict")],
+                **{k: [b.get(k), a.get(k)] for k in ("run", "rank", "eligible_for")}}
         if all(x == y for x, y in pair.values()):
             continue
         changed.append({"unit": key, **pair,
                         "verdict_flips": (b.get("rank"), b.get("eligible_for")) != (a.get("rank"), a.get("eligible_for"))})
     rec_b, rec_a = before.get("recurrence") or {}, after.get("recurrence") or {}
-    return {"links": len(links), "recurrence_breaks": cfg.recurrence_breaks,
+    return {"links": len(links), "effectiveness_signal": cfg.effectiveness_signal,
             "overall_rate": [rec_b.get("rate"), rec_a.get("rate")],
             "overall_regressed": [rec_b.get("regressed"), rec_a.get("regressed")],
             "units_changed": changed,

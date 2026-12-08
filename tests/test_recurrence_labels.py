@@ -137,7 +137,7 @@ def _fake_build(packs: list[_P]):
         resolved = [p for p in ps if p.status == "resolved"]
         back = {p.id for p in resolved if any(q.recurrence_of == p.id for q in ps)}
         prs = [{"url": f"u/{p.id}", "merged_at": f"2026-11-{1 + i // 4:02d}T00:00:00+00:00", "attribution": "verified",
-                "observed": True, "packs": [p.id], "reverts": [], "fixes": [], "unproven": [],
+                "observed": True, "packs": [p.id], "pack_tiers": {p.id: "LOW"}, "reverts": [], "fixes": [], "unproven": [],
                 "came_back": [{"pack": p.id, "kind": "regressed", "source": "link", "at": "2026-11-20T00:00:00+00:00"}]
                 if p.id in back else []} for i, p in enumerate(resolved)]
         return {"by_unit": {"claude-code:test/LOW": {"agent": "claude-code:test", "tier": "LOW", "prs": prs}},
@@ -151,17 +151,19 @@ def test_what_if_links_the_misses_and_reports_each_units_run_and_rank(tmp_path: 
     from auditor import autonomy
 
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: autonomy.Config(ceiling="merge", earn={
-        "LOW": 30, "MEDIUM": 60, "HIGH": 150}))
+        "LOW": 30, "MEDIUM": 60, "HIGH": 150}, effectiveness_min_sample=20,
+        effectiveness_tolerance={"LOW": 0.12, "MEDIUM": 0.12, "HIGH": 0.12}))
     packs = [_P(f"r{i:02d}", "resolved") for i in range(40)] + [_P("n1", "open"), _P("n2", "open"),
                                                                  _P("n3", "open", recurrence_of="r09")]
     res = rl.what_if(tmp_path, {"n1": "r01", "n2": "r32", "n3": "r03"}, build=_fake_build(packs),
                      now=datetime(2026, 12, 8, tzinfo=UTC))
     (unit,) = res["units_changed"]
     assert unit["unit"] == "claude-code:test/LOW"
-    assert unit["failures"] == [1, 3]  # n3 already links r09: its link is kept, not replaced
+    assert unit["came_back"] == [1, 3]  # n3 already links r09: its link is kept, not replaced
     assert res["overall_regressed"] == [1, 3]
-    # r09 breaks the run at PR 10 (30 clean after it: merge); linking r32 breaks it again (7 after it: pr)
-    assert unit["run"] == [30, 7] and unit["rank"] == ["merge", "pr"]
+    # a recurrence never breaks the harm run (40 of 30 both ways); 1/40 has a 95% upper bound of 11.3%, under the
+    # 12% tolerance (merge), 3/40 one of 18.3% (unclear: pr)
+    assert unit["verdict"] == ["below", "unclear"] and unit["run"] == [40, 40] and unit["rank"] == ["merge", "pr"]
     assert res["verdict_flips"] == ["claude-code:test/LOW"]
     assert not list(tmp_path.iterdir())  # writes nothing
 
