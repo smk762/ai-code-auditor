@@ -535,22 +535,26 @@ def record_spend(res: dict[str, Any], model: str, note: str) -> None:
 
     One row per model from the JSON's ``modelUsage`` (tokens, cache included, priced by the ledger like every
     other lane), else the session's own ``total_cost_usd`` as one manual row. On a subscription that figure is
-    Claude Code's estimate, not an invoice. Every row names the agent the session ran as (:func:`agent_for`
-    *model*, the agent whose work token it was given), never one a trailer or the session's output claims, and
-    carries the session id as its idempotency key, so recording the same session twice charges once (#501). A
-    ledger failure is logged, never fatal: the session's work stands."""
+    Claude Code's estimate, not an invoice. Cache writes are priced at the TTL the session ran with
+    (:data:`CACHE_TTL`, 1 hour unless the host set another), as ``total_cost_usd`` prices them. Every row names
+    the agent the session ran as (:func:`agent_for` *model*, the agent whose work token it was given), never one a
+    trailer or the session's output claims, and carries the session id as its idempotency key, so recording the
+    same session twice charges once (#501). A ledger failure is logged, never fatal: the session's work stands."""
     from auditor.spend_ledger import get_ledger
 
     agent = agent_for(model)
     sid = str(res.get("session_id") or "").strip()
+    # the session wrote its cache with the TTL session_env gave it: at 1 hour every write bills at 2x input, not 1.25x
+    one_hour = (os.getenv(CACHE_TTL_VAR) or CACHE_TTL) == "1h"
     try:
         led = get_ledger()
         usage = res.get("modelUsage") if isinstance(res.get("modelUsage"), dict) else {}
         rows = [(m, u) for m, u in usage.items() if isinstance(u, dict)]
         if rows:
             for m, u in rows:
+                written = int(u.get("cacheCreationInputTokens") or 0)
                 led.record(LANE, m, int(u.get("inputTokens") or 0), int(u.get("outputTokens") or 0),
-                           cache_write=int(u.get("cacheCreationInputTokens") or 0),
+                           cache_write=written, cache_write_1h=written if one_hour else 0,
                            cache_read=int(u.get("cacheReadInputTokens") or 0), note=note,
                            key=f"{LANE}:{sid}:{m}" if sid else None, agent=agent)
         elif res.get("total_cost_usd"):
