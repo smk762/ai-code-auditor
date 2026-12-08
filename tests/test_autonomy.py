@@ -326,11 +326,44 @@ def test_an_override_wins_and_the_most_specific_one_applies(tmp_path: Path) -> N
     assert units[f"{CUR}/HIGH"]["rank"] == "report" and units[f"{CUR}/HIGH"]["reason"] == "pinned: cursor trial"
 
 
-def test_an_override_above_the_ceiling_or_keyed_by_class_is_refused() -> None:
+def test_an_override_above_the_ceiling_is_refused() -> None:
     with pytest.raises(ValueError, match="above the ceiling"):
         _load({"ceiling": "pr", "overrides": [{"rank": "merge", "reason": "r"}]})
-    with pytest.raises(ValueError, match="no longer key"):
-        _load({"overrides": [{"repo": "a", "class": "ssrf", "rank": "report", "reason": "r"}]})
+    with pytest.raises(ValueError, match="rank, not level"):
+        _load({"overrides": [{"rank": "report", "level": "auto_merge", "reason": "r"}]})
+
+
+def test_what_the_levels_left_is_ignored_or_narrowed_with_a_warning_never_widened(caplog) -> None:
+    """A level-era file (a profile lays its own) must not stop the process or widen anything (#546): a retired key
+    is ignored, a level reads as the rank that permits no more, and a class-keyed pin holds unit-wide or not at all."""
+    with caplog.at_level("WARNING", logger="auditor.autonomy"):
+        c = _load({"window_prs": 20, "min_days_at_level": 30, "thresholds": {"revert_rate": 0.02},
+                   "default": "draft_pr", "floor": "report", "ceiling": "ready_pr",
+                   "overrides": [{"repo": "a", "class": "*", "level": "report", "reason": "freeze"},
+                                 {"repo": "b", "class": "ssrf", "level": "draft_pr", "reason": "hold ssrf"},
+                                 {"repo": "c", "class": "style", "level": "auto_merge", "reason": "trusted"},
+                                 {"repo": "d", "level": "auto_merge", "reason": "trusted"},
+                                 {"repo": "e", "class": "ssrf", "rank": "report", "reason": "new style"}]})
+    assert (c.floor, c.default, c.ceiling) == ("report", "report", "pr")  # draft_pr opened no ready PR
+    assert [(o["repo"], o["rank"]) for o in c.overrides] == [("a", "report"), ("b", "report"), ("d", "pr"),
+                                                             ("e", "report")]
+    said = caplog.text
+    for word in ("window_prs", "min_days_at_level", "thresholds", "'draft_pr'", "'ready_pr'", "class 'ssrf'",
+                 "class 'style'", "capped at the ceiling"):
+        assert word in said, word
+
+
+def test_a_profiles_level_era_file_still_loads_and_stays_report_only(tmp_path: Path, monkeypatch) -> None:
+    from tests.test_profile import activate, make_profile
+
+    p = activate(monkeypatch, make_profile(tmp_path))
+    (p.dir / "autonomy.yaml").write_text("window_prs: 10\nthresholds: {revert_rate: 0.5}\n"
+                                         "overrides:\n  - {repo: x, class: '*', level: auto_merge, reason: old}\n")
+    c = au.load_config()
+    assert (c.floor, c.default, c.ceiling) == ("report", "report", "report")
+    assert [o["rank"] for o in c.overrides] == ["report"]  # capped at the profile's ceiling, never above it
+    d = au.decide("x", "bug", agent=CC, severity="LOW", paths=["app.py"], title="fix", output_dir=tmp_path, cfg=c)
+    assert d.rank == "report" and not d.may_open_pr
 
 
 @pytest.mark.parametrize("raw", [{"ceiling": "yolo"}, {"default": "merge", "ceiling": "pr"}, {"floor": "merge"},
@@ -340,8 +373,7 @@ def test_an_override_above_the_ceiling_or_keyed_by_class_is_refused() -> None:
                                  {"sensitive": {"globs": ["*x*"]}},
                                  {"overrides": [{"agent": "Cursor Agent", "rank": "report", "reason": "r"}]},
                                  {"overrides": [{"tier": "URGENT", "rank": "report", "reason": "r"}]},
-                                 # the keys the levels had are refused, not silently ignored
-                                 {"window_prs": 20}, {"thresholds": {"revert_rate": 0.02}}, {"min_days_at_level": 30}])
+                                 {"overrides": [{"level": "sometimes", "reason": "r"}]}])
 def test_a_bad_config_is_refused(raw: dict) -> None:
     with pytest.raises(ValueError):
         _load(raw)
