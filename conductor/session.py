@@ -239,6 +239,7 @@ def run_rest_session(
         max_workers=max_workers,
         dry_run=dry_run,
         should_cancel=_cancel,
+        grace_s=rest.inflight_grace_s,
     )
     by_id = {r.task_id: r for r in results}
     if not dry_run:

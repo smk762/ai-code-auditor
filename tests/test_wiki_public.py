@@ -436,3 +436,25 @@ def test_a_nested_manifest_json_is_covered_by_the_bundle_hash(wiki: Path, tmp_pa
     assert public.bundle_hash_of(b) != rep.bundle_sha256
     with pytest.raises(RuntimeError, match="bundle hash mismatch"):
         pub.publish(b, repo=_bare(tmp_path), checkout=tmp_path / "co", denylist_path=deny, visibility=VIS.get)
+
+
+def test_github_visibility_opens_through_the_http_only_helper(monkeypatch):
+    """The lookup goes through auditor.http_open (http(s) only), never urllib's bare urlopen."""
+    import io
+    import urllib.request
+
+    from auditor import http_open
+
+    def bare_urlopen(*_a, **_k):
+        raise AssertionError("github_visibility called urllib.request.urlopen directly")
+
+    seen = []
+
+    def checked_urlopen(req, *, timeout):
+        seen.append(req.full_url)
+        return io.BytesIO(b'{"visibility": "public"}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", bare_urlopen)
+    monkeypatch.setattr(http_open, "urlopen", checked_urlopen)
+    assert public.github_visibility("some-repo") == "public"
+    assert seen == [f"https://api.github.com/repos/{public.OWNER}/some-repo"]

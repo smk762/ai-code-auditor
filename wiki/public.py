@@ -217,11 +217,13 @@ def github_visibility(repo: str, token: str = "") -> str | None:
     import urllib.error
     import urllib.request
 
+    from auditor import http_open
+
     req = urllib.request.Request(f"https://api.github.com/repos/{OWNER}/{repo}",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "ai-code-auditor",
                                           **({"Authorization": f"Bearer {token}"} if token else {})})
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with http_open.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8")).get("visibility")
     except (urllib.error.URLError, OSError, ValueError):
         return None

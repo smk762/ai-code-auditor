@@ -7,13 +7,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_the_images_semgrep_is_the_rules_extras_pin() -> None:
-    # The rules extra's pin matches argus-ci's catalogue; the image's must match it, or suite-rule hits
-    # in the container would differ from the host's and from CI's.
-    extra = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]["rules"]
-    pin = next(s.split("==", 1)[1] for s in extra if s.startswith("semgrep=="))
+def test_the_scanners_semgrep_is_the_images_pin() -> None:
+    # The image's pin matches argus-ci's suite-rules/catalogue.toml; the night scanners must run the same one, or
+    # suite-rule hits in the container would differ from the host's and from CI's. semgrep stays out of the
+    # project's dependencies: it pins old mcp/wcmatch/opentelemetry releases that would drag the lock down with it.
     image = re.search(r"^ARG SEMGREP_VERSION=(\S+)$", (ROOT / "Dockerfile").read_text(), re.M)
-    assert image and image.group(1) == pin
+    scanners = re.search(r"semgrep (\d[\w.]*)", (ROOT / "scripts/security/run-scanners.sh").read_text())
+    assert image and scanners and image.group(1) == scanners.group(1)
+    deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    every = [*deps["dependencies"], *(r for rs in deps.get("optional-dependencies", {}).values() for r in rs)]
+    assert not [r for r in every if re.match(r"semgrep\b", r)]
 
 
 def test_semgrep_runs_with_an_unwritable_home(tmp_path: Path) -> None:
