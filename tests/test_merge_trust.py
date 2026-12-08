@@ -37,14 +37,17 @@ TRAILERS = f"Fix x\n\nPack: pack-demo-1\nClass: style\nAgent: {CC}\nCo-Authored-
 
 @pytest.fixture
 def merge_ceiling(monkeypatch: pytest.MonkeyPatch) -> autonomy.Config:
-    cfg = autonomy.Config(**{**autonomy.load_config().__dict__, "ceiling": "auto_merge"})
+    cfg = autonomy.Config(**{**autonomy.load_config().__dict__, "ceiling": "merge"})
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: cfg)
     return cfg
 
 
-def _state(tmp_path: Path, agent: str, level: str = "auto_merge", cls: str = "") -> None:
-    scope = autonomy.scope_key("demo", cls, agent)
-    (tmp_path / autonomy.STATE_NAME).write_text(json.dumps({"scopes": {scope: {"level": level, "reason": "test"}}}))
+def _state(tmp_path: Path, agent: str, rank: str = "merge", tiers: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH")) -> None:
+    """*agent* at *rank* in *tiers*, added to what the state already holds."""
+    path = tmp_path / autonomy.STATE_NAME
+    units = json.loads(path.read_text())["units"] if path.exists() else {}
+    units.update({autonomy.unit_key(agent, t): {"rank": rank, "reason": "test"} for t in tiers})
+    path.write_text(json.dumps({"units": units}))
 
 
 def _pr(monkeypatch: pytest.MonkeyPatch, diff: str = FIX, *, title: str = "Fix x", draft: bool = False,
@@ -163,7 +166,7 @@ def test_a_trailer_claiming_a_pack_or_agent_validate_never_recorded_cant_reach_a
     # validated, but with the shared token: the run names no agent, so the trailer's agent counts for nothing
     _validated(tmp_path, agent="")
     body = _ask(client, agent=CC)
-    assert body["may_merge"] is False and body["scope"] == "demo/unclassified/unknown", body
+    assert body["may_merge"] is False and body["unit"] == "unknown/HIGH", body
     # validated by the agent, but a different change from the one the PR carries
     (tmp_path / merge_trust.RECORD_NAME).unlink()
     _validated(tmp_path, diff=_diff("app/x.py", line="harmless"))
@@ -178,34 +181,36 @@ def test_caller_supplied_paths_and_class_cant_hide_an_irreversible_path(client, 
     _validated(tmp_path, real)
     _state(tmp_path, CC)
     body = _ask(client, paths="app/x.py", **{"class": "style"}, title="Tidy")
-    assert body["level"] == "draft_pr" and body["irreversible"] and body["may_merge"] is False, body
+    assert (body["rank"], body["level"]) == ("pr", "ready_pr") and body["sensitive"] and body["irreversible"], body
+    assert body["may_merge"] is False and body["eligible_for"] == "merge", body
     assert set(body["ignored"]["params"]) == {"paths", "class", "title"}
     assert "alembic/versions/0042_drop.py" in body["derived"]["paths"]
 
 
 def test_the_class_is_the_validated_packs_not_the_callers(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
     _pr(monkeypatch)
-    _validated(tmp_path, cls="sql_injection")
-    _state(tmp_path, CC, cls="style")  # the class the caller would like to be judged in
-    body = _ask(client, **{"class": "style"})
-    assert body["scope"] == "demo/sql_injection/" + CC and body["may_merge"] is False, body
+    _validated(tmp_path, cls="injection")  # a security class: a person signs it off at every rank
+    _state(tmp_path, CC)
+    body = _ask(client, **{"class": "style"})  # the class the caller would like to be judged in
+    assert body["sensitive"] and "security class injection" in body["reason"] and body["may_merge"] is False, body
 
 
 def test_a_github_failure_fails_closed(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
     _validated(tmp_path)
     _state(tmp_path, CC)
-    _state(tmp_path, "unknown")  # even a scope at auto_merge
+    _state(tmp_path, "unknown")  # even a unit at merge
 
     def down(repo: str, n: int) -> dict:
         raise merge_trust.PrUnavailable("GitHub: URLError: timed out")
 
     monkeypatch.setattr("auditor.merge_trust.fetch_pr", down)
     body = _ask(client)
-    assert body["level"] == "draft_pr" and body["may_merge"] is False and "fail closed" in body["reason"], body
+    assert body["rank"] == "pr" and body["may_merge"] is False and "fail closed" in body["reason"], body
+    assert body["sensitive"]  # nothing is known about the change, so it is treated as sensitive
     assert body["derived"]["paths"] is None
     # an old-style call with no PR number can't be derived either
     old = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": CC, "paths": "app/x.py"}).json()
-    assert old["level"] == "draft_pr" and old["may_merge"] is False and "no pr=" in old["reason"], old
+    assert old["rank"] == "pr" and old["may_merge"] is False and "no pr=" in old["reason"], old
     assert set(old["ignored"]["params"]) == {"agent", "paths"}
 
 
@@ -222,6 +227,27 @@ def test_a_github_error_inside_the_client_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "")
     with pytest.raises(merge_trust.PrUnavailable):
         merge_trust.fetch_pr("demo", 7)
+
+
+def test_the_tier_is_the_highest_of_the_validated_packs(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
+    """A PR counts in its highest pack's tier: the agent at merge in LOW only may merge a PR whose packs are all LOW,
+    and an unreadable pack counts as HIGH."""
+    def pack(pid: str, sev: str) -> None:
+        write_pack(AgentCodingPack.from_dict({"work_item_id": pid, "kind": "nightly", "repo": {"name": "demo"},
+                                              "priority": {"severity": sev}, "narrative": {"title": "Off by one"}}),
+                   tmp_path)
+
+    _pr(monkeypatch)
+    _state(tmp_path, CC, tiers=("LOW",))
+    pack("pack-demo-1", "LOW")
+    _validated(tmp_path)
+    body = _ask(client)
+    assert (body["unit"], body["may_merge"]) == (f"{CC}/LOW", True), body
+    pack("pack-demo-2", "MEDIUM")
+    assert merge_trust.record(tmp_path, repo="demo", patch=FIX, agent=CC, base_sha="0123456789abcdef",
+                              packs=[{"id": "pack-demo-2", "class": ""}])
+    body = _ask(client)
+    assert (body["unit"], body["may_merge"]) == (f"{CC}/MEDIUM", False), body
 
 
 def test_a_draft_pr_never_gets_auto_merge(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
