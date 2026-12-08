@@ -1,0 +1,364 @@
+"""The cost efficiency report (#546 task 7): every cost beside an outcome, waste only where nothing was achieved, no
+verdict off a thin sample, estimates kept apart from money, and cost never read by trust or autonomy code."""
+from __future__ import annotations
+
+import ast
+import random
+from dataclasses import fields
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import action_record, audit_api, cost_efficiency
+from auditor.action_record import ActionRecord
+from auditor.cost_efficiency import Work
+
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+SINCE = NOW - timedelta(days=30)
+OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+RULE = "trailofbits.python.pickles-in-pytorch.pickles-in-pytorch"
+
+
+def _rec(**kw) -> ActionRecord:
+    base = {f.name: None for f in fields(ActionRecord)}
+    base.update(at=NOW.isoformat(timespec="seconds"), id="x", agent="claude-code:claude-opus-5.5",
+                action_type="session", billing="api", source="pack_loop")
+    base.update(kw)
+    return ActionRecord(**base)
+
+
+def _session(n: int, *, pid: str, after: str, usd: float | None = 0.5, model: str = OPUS, tier: str = "MEDIUM",
+             billing: str = "api", minutes: int = 0, **kw) -> ActionRecord:
+    at = (NOW - timedelta(days=1, minutes=-minutes - n)).isoformat(timespec="seconds")
+    return _rec(id=f"session:s{n}", at=at, session_id=f"s{n}", pack_id=pid, repo="r", tier=tier, model=model,
+                outcome=after, success=after == "resolved", usd=usd, cost_basis="ledger" if usd is not None else None,
+                billing=billing, **kw)
+
+
+def _row(n: int, *, pid: str, result: str = "", cost: float = 0.0, pr: str = "", tier: str = "sonnet",
+         billing: str = "api") -> dict:
+    return {"session_id": f"s{n}", "pick": {"id": pid}, "result_line": result, "cost_usd": cost, "pr_url": pr,
+            "tier": tier, "billing": billing}
+
+
+def _index(**status: str) -> dict:
+    return {pid: {"id": pid, "repo": "r", "severity": "MEDIUM", "status": st, "title": "a swallowed error"}
+            for pid, st in status.items()}
+
+
+def _work(recs, loop=(), index=None, feedback=None, packs=()) -> list[Work]:
+    work, _ = cost_efficiency.collect(list(recs), loop_runs=list(loop), index=index or {}, feedback=feedback or {},
+                                      packs=packs)
+    return work
+
+
+# ── outcomes ─────────────────────────────────────────────────────────────────
+
+def test_a_stood_wontfix_is_not_waste() -> None:
+    """A finding judged wrong, and the verdict still standing, is a correct outcome; only work that achieved nothing
+    (handed back, blocked, a verdict reopened later) is waste."""
+    recs = [_session(1, pid="p-stood", after="wontfix"), _session(2, pid="p-reopened", after="wontfix"),
+            _session(3, pid="p-fixed", after="resolved"), _session(4, pid="p-back", after="open"),
+            _session(5, pid="p-blocked", after="open")]
+    loop = [_row(1, pid="p-stood", result="RESULT: gave_up"), _row(2, pid="p-reopened", result="RESULT: gave_up"),
+            _row(3, pid="p-fixed", result="RESULT: resolved"), _row(4, pid="p-back", result="RESULT: gave_up"),
+            _row(5, pid="p-blocked", result="RESULT: blocked")]
+    index = _index(**{"p-stood": "wontfix", "p-reopened": "open", "p-fixed": "resolved", "p-back": "open",
+                      "p-blocked": "open"})
+    fb = {"p-blocked": [{"category": "blocked_by_env", "at": NOW.isoformat()}]}
+    by = {w.pack_id: w for w in _work(recs, loop, index, fb)}
+    assert (by["p-stood"].bucket, by["p-stood"].success) == ("correct_verdict", True)
+    assert (by["p-reopened"].bucket, by["p-reopened"].cause) == ("nothing", "verdict reopened")
+    assert by["p-fixed"].bucket == "resolved"
+    assert (by["p-back"].bucket, by["p-back"].cause) == ("nothing", "gave up, pack left open")
+    assert by["p-blocked"].cause == "blocked: blocked_by_env"
+    waste = cost_efficiency.waste(list(by.values()))
+    assert waste["wasted_sessions"] == 3 and waste["wasted_usd"] == 1.5 and waste["session_usd"] == 2.5
+    assert "p-stood" not in {w.pack_id for w in by.values() if w.bucket == "nothing"}
+    (row,) = cost_efficiency.efficiency_rows(list(by.values()))
+    assert (row["resolved"], row["correct_verdict"], row["nothing"], row["success_share"]) == (1, 1, 3, 0.4)
+    # a PR opened by the session whose pack resolved later (the awaiting-evidence pass) is the session's resolution
+    (late,) = _work([_session(6, pid="p-late", after="open")], [_row(6, pid="p-late", pr="u/1")],
+                    _index(**{"p-late": "resolved"}))
+    assert late.bucket == "resolved"
+
+
+def test_interactive_work_is_one_unit_per_agent_and_pack_and_reads_what_each_request_wrote() -> None:
+    """One validate_patch run that resolves two packs resolves both units; the shared token is never a unit."""
+    t = lambda m: (NOW - timedelta(hours=5, minutes=-m)).isoformat(timespec="seconds")
+    me = "claude-code:claude-opus-5.5"
+    recs = [_rec(id="request:c1", at=t(0), action_type="claim", source="action_log", billing="unknown", model=OPUS,
+                 pack_id="p1", request_id="c1"),
+            _rec(id="request:c2", at=t(1), action_type="claim", source="action_log", billing="unknown", model=OPUS,
+                 pack_id="p2", request_id="c2"),
+            _rec(id="request:v", at=t(30), action_type="validate", source="action_log", billing="unknown",
+                 model=OPUS, pack_id="p1", request_id="v", outcome="resolved"),
+            _rec(id="request:w", at=t(40), action_type="wontfix", source="action_log", billing="unknown", model=OPUS,
+                 pack_id="p3", request_id="w"),
+            _rec(id="request:tok", at=t(2), agent="token", action_type="wontfix", source="action_log",
+                 billing="unknown", pack_id="p4", request_id="tok")]
+    packs = [{"id": "p1", "history": [{"status": "claimed", "request": "c1"}, {"status": "resolved", "request": "v"}],
+              "attempts": [{"outcome": "resolved", "request": "v"}]},
+             {"id": "p2", "history": [{"status": "claimed", "request": "c2"}, {"status": "resolved", "request": "v"}],
+              "attempts": [{"outcome": "resolved", "request": "v"}]},
+             {"id": "p3", "history": [{"status": "wontfix", "request": "w"}], "attempts": []}]
+    units = {w.pack_id: w for w in _work(recs, index=_index(p1="resolved", p2="resolved", p3="wontfix",
+                                                            p4="wontfix"), packs=packs)}
+    assert set(units) == {"p1", "p2", "p3"}
+    assert all(w.kind == "interactive" and w.agent == me and w.usd is None for w in units.values())
+    assert units["p1"].bucket == units["p2"].bucket == "resolved"
+    assert units["p3"].bucket == "correct_verdict"
+
+
+# ── cost ─────────────────────────────────────────────────────────────────────
+
+def test_the_run_log_cost_corrects_an_under_priced_ledger_row_and_lists_it() -> None:
+    rec = _session(1, pid="p", after="resolved", usd=0.71)
+    work, corr = cost_efficiency.collect([rec], loop_runs=[_row(1, pid="p", cost=0.9)], index=_index(p="resolved"),
+                                         feedback={})
+    assert (work[0].usd, work[0].cost_basis) == (0.9, "run_log")
+    assert corr == [{"session_id": "s1", "pack_id": "p", "at": rec.at, "ledger_usd": 0.71, "run_log_usd": 0.9}]
+    assert rec.usd == 0.71, "the action record itself is untouched"
+
+
+def test_an_estimate_is_never_backed_money_and_never_in_a_verdict() -> None:
+    """Plan sessions and interactive units get an estimate in its own field: never in usd, the backed totals, the
+    waste's backed column or a cheaper-model cell."""
+    recs = [_session(i, pid=f"p{i}", after="resolved", usd=0.4 + i / 100) for i in range(4)]
+    recs.append(_session(9, pid="p9", after="resolved", usd=None, billing="plan"))
+    recs.append(_rec(id="request:c", at=(NOW - timedelta(hours=2)).isoformat(timespec="seconds"), action_type="wontfix",
+                     source="action_log", billing="unknown", model=SONNET, agent="claude-code:claude-sonnet-5.5",
+                     pack_id="px", request_id="c", tier="MEDIUM"))
+    loop = [_row(i, pid=f"p{i}") for i in range(4)] + [_row(9, pid="p9", cost=1.7, billing="plan")]
+    index = _index(**{f"p{i}": "resolved" for i in (*range(4), 9)}, px="open")
+    packs = [{"id": "px", "history": [{"status": "wontfix", "request": "c"}], "attempts": []}]
+    work = _work(recs, loop, index, packs=packs)
+    cost_efficiency.apply_estimates(work)
+    by = {w.pack_id: w for w in work}
+    assert (by["p9"].usd, by["p9"].usd_estimate) == (None, 1.7)
+    unit = by["px"]
+    assert unit.usd is None and unit.usd_estimate is not None and unit.estimate_n == 4
+    assert unit.estimate_basis.endswith("by list input price")  # no Sonnet session: Opus's, scaled
+    assert unit.usd_estimate == pytest.approx(0.415 * 2.0 / 4.0, abs=1e-4)
+    rows = {(r["action_type"], r["model"]): r for r in cost_efficiency.efficiency_rows(work)}
+    assert rows[("session", OPUS)]["usd"] == pytest.approx(sum(0.4 + i / 100 for i in range(4)))
+    assert rows[("interactive", SONNET)]["usd"] is None and rows[("interactive", SONNET)]["usd_estimate"] > 0
+    weeks = cost_efficiency.estimates_by_agent_week(work, recs)
+    assert sum(g["usd"] for g in weeks) == pytest.approx(sum(w.usd or 0 for w in work))
+    assert all(c["cheaper_side"]["n"] == 0 for c in cost_efficiency.cheaper_model_cells(work)
+               if c["cheaper"] == SONNET), "an interactive unit is never compared"
+
+
+# ── cheaper-model cells ──────────────────────────────────────────────────────
+
+def test_an_underpowered_cell_says_insufficient_with_the_n_it_needs() -> None:
+    need = cost_efficiency.n_needed(0.5)
+    assert 380 <= need <= 400  # two proportions, 10 points apart around 50%, 5% two-sided, 80% power
+    work = _work([*(_session(i, pid=f"a{i}", after="resolved", model=SONNET) for i in range(20)),
+                  *(_session(100 + i, pid=f"b{i}", after="open") for i in range(20))],
+                 index=_index(**{f"a{i}": "resolved" for i in range(20)}, **{f"b{i}": "open" for i in range(20)}))
+    (cell,) = [c for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"]
+    assert (cell["cheaper"], cell["dearer"], cell["design"]) == (SONNET, OPUS, "observational")
+    assert cell["cheaper_side"]["success_share"] == 1.0 and cell["dearer_side"]["success_share"] == 0.0
+    assert cell["verdict"].startswith("insufficient (n=20 vs 20, need ")  # 100% vs 0% on 20 each is still too few
+    assert cell["success_diff_interval"] is None
+    # every tier the loop routes to two models has a cell even with no data at all
+    low = [c for c in cost_efficiency.cheaper_model_cells([]) if c["tier"] == "LOW"]
+    assert {(c["cheaper"], c["dearer"]) for c in low} == {(HAIKU, SONNET)}
+    assert low[0]["design"].startswith("randomised") and low[0]["verdict"].startswith("insufficient (n=0 vs 0")
+
+
+def _arm_packs(arm: str, n: int) -> list[str]:
+    out, i = [], 0
+    while len(out) < n:
+        pid = f"pack-r-{i:05d}"
+        if cost_efficiency._arm(pid) == arm:
+            out.append(pid)
+        i += 1
+    return out
+
+
+@pytest.mark.parametrize(("haiku_ok", "verdict"), [(0.80, "cheaper model holds accuracy"),
+                                                   (0.55, "cheaper model loses accuracy")])
+def test_the_low_trial_gives_a_verdict_once_both_arms_have_enough(haiku_ok: float, verdict: str) -> None:
+    """With the n it needs on each arm, the verdict follows the difference's interval; a session outside the trial
+    (forced onto a model, or on the other arm's pack) never counts."""
+    rng = random.Random(7)
+    n = 900
+    recs, loop, index = [], [], {}
+    for model, ok in ((HAIKU, haiku_ok), (SONNET, 0.80)):
+        for j, pid in enumerate(_arm_packs(model, n)):
+            k = len(recs)
+            after = "resolved" if rng.random() < ok else "open"
+            recs.append(_session(k, pid=pid, after=after, model=model, tier="LOW", usd=0.1))
+            loop.append(_row(k, pid=pid, tier="low_trial"))
+            index[pid] = {"id": pid, "status": after, "severity": "LOW", "title": "t"}
+    # outside the trial: Haiku forced onto a Sonnet-arm pack, failing; must not drag the Haiku arm down
+    for pid in _arm_packs(SONNET, n + 50)[n:]:
+        k = len(recs)
+        recs.append(_session(k, pid=pid, after="open", model=HAIKU, tier="LOW"))
+        loop.append(_row(k, pid=pid, tier="forced"))
+        index[pid] = {"id": pid, "status": "open", "severity": "LOW", "title": "t"}
+    work = _work(recs, loop, index)
+    (cell,) = [c for c in cost_efficiency.cheaper_model_cells(work) if (c["cheaper"], c["dearer"]) == (HAIKU, SONNET)]
+    assert cell["cheaper_side"]["n"] == n and cell["dearer_side"]["n"] == n
+    assert cell["verdict"] == verdict, cell
+
+
+# ── lanes with no outcome measure ────────────────────────────────────────────
+
+def test_cost_without_outcome_lanes_are_listed() -> None:
+    recs = [_rec(id=f"ledger:{i}", action_type=t, source="ledger", agent="system", model=OPUS, usd=1.0,
+                 cost_basis="ledger") for i, t in enumerate(("wiki", "wiki", "scan"))]
+    rows = {r["action_type"]: r for r in cost_efficiency.lanes_without_outcome(recs)}
+    assert set(rows) == {"wiki", "scan"}
+    assert (rows["wiki"]["calls"], rows["wiki"]["usd"], rows["wiki"]["measure"]) == (2, 2.0, "none today")
+    assert rows["scan"]["lanes"] == ["audit", "audit_batch"] and rows["scan"]["could_serve"]
+    # every lane the ledger types, but the pack loop's own (it has outcomes), says what could measure it
+    assert set(action_record.LANE_TYPES.values()) - {"session"} <= set(cost_efficiency.LANE_MEASURES)
+
+
+# ── scanner rules worked again ───────────────────────────────────────────────
+
+def test_a_rule_worked_again_after_a_sibling_wontfix_is_listed() -> None:
+    earlier = (NOW - timedelta(days=3)).isoformat()
+    index = {"p-old": {"repo": "r", "title": RULE, "status": "wontfix", "status_updated_at": earlier},
+             "p-new": {"repo": "r", "title": RULE, "status": "wontfix", "status_updated_at": NOW.isoformat()},
+             "p-other-repo": {"repo": "q", "title": RULE, "status": "wontfix", "status_updated_at": NOW.isoformat()},
+             "p-model": {"repo": "r", "title": "A model finding title", "status": "wontfix",
+                         "status_updated_at": NOW.isoformat()}}
+    work = _work([_session(1, pid="p-new", after="wontfix"), _session(2, pid="p-other-repo", after="wontfix"),
+                  _session(3, pid="p-model", after="wontfix")], index=index)
+    (row,) = cost_efficiency.repeat_offenders(work, index, excluded=[("trailofbits.python.pickles-in-pytorch."
+                                                                     "pickles-in-pytorch")])
+    assert (row["rule"], row["repo"], row["sessions"], row["wontfix"], row["usd"]) == (RULE, "r", 1, 1, 0.5)
+    assert row["excluded_now"] and (row["packs_wontfix"], row["packs"]) == (2, 2)
+
+
+# ── isolation, API ───────────────────────────────────────────────────────────
+
+FORBIDDEN_DIRECT = ("cost_efficiency", "action_record", "agent_usage", "usage_dashboard", "provider_spend",
+                    "provider_credit", "harness_spend", "spend_ledger")
+FORBIDDEN_ANYWHERE = ("cost_efficiency", "action_record", "agent_usage", "usage_dashboard", "provider_spend",
+                      "provider_credit")
+
+
+def _imports(path: Path) -> set[str]:
+    """Every auditor module *path* imports, at the top or inside a function."""
+    out = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "auditor":
+            out |= {a.name for a in node.names} if node.module == "auditor" else {node.module.split(".")[1]}
+        elif isinstance(node, ast.Import):
+            out |= {a.name.split(".")[1] for a in node.names if a.name.startswith("auditor.")}
+    return out
+
+
+def test_no_trust_or_autonomy_code_reads_cost() -> None:
+    """Cost never moves a rank: the trust metrics, autonomy and merge trust import no cost or spend report, directly
+    or through anything they import. (The spend ledger is reachable only as the model calls' budget guard.)"""
+    root = Path(cost_efficiency.__file__).resolve().parent
+    mods = {p.stem: p for p in root.glob("*.py")}
+    for name in ("autonomy", "merge_trust", "trust_metrics"):
+        direct = _imports(mods[name]) & set(FORBIDDEN_DIRECT)
+        assert not direct, f"auditor/{name}.py imports {sorted(direct)}"
+        seen, todo = set(), [name]
+        while todo:
+            for dep in _imports(mods[todo.pop()]) & set(mods):
+                if dep not in seen:
+                    seen.add(dep)
+                    todo.append(dep)
+        assert not seen & set(FORBIDDEN_ANYWHERE), f"auditor/{name}.py reaches {sorted(seen & set(FORBIDDEN_ANYWHERE))}"
+
+
+@pytest.fixture
+def api(tmp_path: Path, monkeypatch) -> TestClient:
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "missing.db"))
+    return TestClient(audit_api.app, raise_server_exceptions=False)
+
+
+TOKEN = "tok-" + "c" * 28
+
+
+def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(api: TestClient, tmp_path: Path,
+                                                                              monkeypatch) -> None:
+    """Building the report is seconds of CPU (INVARIANTS: none inside the API process): the GET serves the file the
+    nightly tail writes, refuses another window with the CLI command, and the refresh route builds in a child."""
+    assert api.get("/audit/cost/efficiency.json").status_code == 404  # nothing written yet: never built here
+    cost_efficiency.refresh(tmp_path, now=NOW)
+    monkeypatch.setattr(cost_efficiency, "report", lambda *a, **kw: pytest.fail("the API built a report"))
+    r = api.get("/audit/cost/efficiency.json")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["generated_at"] == NOW.isoformat(timespec="seconds") and body["since"].startswith("2026-11-08")
+    assert body["ledger_readable"] is False and body["definitions"]["session"]
+    assert {c["tier"] for c in body["cheaper_model"]} >= {"LOW"}
+    for params in ({"since": "2026-11-01"}, {"until": "2026-12-01"}):
+        refused = api.get("/audit/cost/efficiency.json", params=params)
+        assert refused.status_code == 400 and "ai-audit cost-efficiency --since" in refused.json()["detail"]
+    # the refresh is authenticated, and builds in a child process
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
+    assert api.post("/audit/cost/refresh").status_code == 401
+    called = []
+    monkeypatch.setattr(cost_efficiency, "refresh_isolated", lambda out: called.append(out) or {"sessions": 0})
+    assert api.post("/audit/cost/refresh", headers={"X-API-Token": TOKEN}).json() == {"sessions": 0}
+    assert called == [str(tmp_path)]
+    assert audit_api._cost_refresh_lock.acquire(blocking=False)
+    try:  # one at a time
+        assert api.post("/audit/cost/refresh", headers={"X-API-Token": TOKEN}).status_code == 409
+    finally:
+        audit_api._cost_refresh_lock.release()
+    page = api.get("/ui/cost")
+    assert page.status_code == 200 and "/audit/cost/efficiency.json" in page.text and "<!--#nav-->" not in page.text
+    assert "generated_at" in page.text
+    for linked in ("trust.html", "usage_dashboard.html"):
+        assert 'href="/ui/cost"' in (Path(audit_api.__file__).parent / "static" / linked).read_text(encoding="utf-8")
+
+
+def test_the_isolated_refresh_writes_the_report_from_a_child_process(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "missing.db"))
+    head = cost_efficiency.refresh_isolated(tmp_path)
+    assert head["sessions"] == 0 and head["generated_at"]
+    assert cost_efficiency.load_report(tmp_path)["generated_at"] == head["generated_at"]
+
+
+def test_the_nightly_tail_never_fails_over_the_report(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(cost_efficiency, "report", lambda *a, **kw: 1 / 0)
+    assert "error" in cost_efficiency.refresh_quietly(tmp_path)
+    src = (Path(audit_api.__file__).resolve().parents[1] / "pipelines" / "nightly_repo_audit.py").read_text()
+    assert src.index("refresh_trust(cfg.output_dir)") < src.index("refresh_cost(cfg.output_dir)")
+
+
+def test_an_unpriced_model_in_use_is_named_not_silently_unestimated() -> None:
+    recs = [_session(i, pid=f"p{i}", after="resolved") for i in range(3)]
+    recs.append(_rec(id="request:g", at=(NOW - timedelta(hours=1)).isoformat(timespec="seconds"),
+                     action_type="wontfix", source="action_log", billing="unknown", model="grok-4",
+                     agent="grok-cli:grok-4", pack_id="pg", request_id="g", tier="MEDIUM"))
+    packs = [{"id": "pg", "history": [{"status": "wontfix", "request": "g"}], "attempts": []}]
+    rep = cost_efficiency.build(recs, loop_runs=[], index=_index(p0="resolved", p1="resolved", p2="resolved",
+                                                                  pg="wontfix"),
+                                feedback={}, excluded_rules=[], since=SINCE, until=NOW, packs=packs)
+    assert rep["unpriced_models"] == [{"model": "grok-4", "agents": ["grok-cli:grok-4"], "items": 1,
+                                       "kinds": ["interactive"]}]
+    assert "Unpriced model in use: grok-4" in cost_efficiency.render(rep)
+
+
+def test_render_reads_as_text() -> None:
+    rep = cost_efficiency.build([], loop_runs=[], index={}, feedback={}, excluded_rules=[], since=SINCE, until=NOW)
+    text = cost_efficiency.render(rep)
+    assert "Cost never moves a rank" in text and "insufficient" in text
+
+
+def test_rule_outcomes_list_only_rules_still_scanned_with_enough_closed_packs() -> None:
+    index = {f"p{i}": {"repo": "r", "title": "hardcoded_sql_expressions", "status": "wontfix" if i < 9 else "resolved"}
+             for i in range(10)}
+    index |= {f"q{i}": {"repo": "r", "title": RULE, "status": "wontfix"} for i in range(10)}  # excluded already
+    index |= {f"s{i}": {"repo": "r", "title": "rare-rule", "status": "wontfix"} for i in range(4)}  # too few
+    index |= {"m": {"repo": "r", "title": "A model's finding title", "status": "wontfix"}}
+    (row,) = cost_efficiency.rule_outcomes(index, [RULE])
+    assert (row["rule"], row["closed"], row["wontfix"], row["resolved"], row["wontfix_share"]) == (
+        "hardcoded_sql_expressions", 10, 9, 1, 0.9)
+    assert row["wontfix_interval"][0] < 0.9 < row["wontfix_interval"][1]
