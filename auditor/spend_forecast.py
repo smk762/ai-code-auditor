@@ -16,8 +16,8 @@ turns each shortfall due within ``spend.warn_hours_before`` into a notice (a war
   in the journal (each run's start-to-end window from the snapshot, summed from the ledger). The max, not a mean:
   a refused stage mid-run costs a night, a notice a glance, and a stage that was refused last time (as classes was)
   spent less than it needed, which a mean would believe. No finished run: "no history", never a guess. The pack
-  loop never spends past its night budget (``spend.pack_loop_night_usd``: one figure, Claude's, or one per provider),
-  so each provider's share is capped there (none set: the loop doesn't run).
+  loop never spends past each provider's night budget (``spend.pack_loop_night_usd.<provider>``), so each
+  provider's share is capped there (none set: the loop doesn't run).
 - **Caps**: each lane's monthly cap (this profile's spend, less live reservations), the provider account's monthly
   cap (Anthropic's is ``spend.total_usd``; every profile's spend), and a recorded credit reading. Runs due before a
   cap are walked in time order, so two runs that each fit but not together are caught at the second. Only the
@@ -169,7 +169,7 @@ def _runs(unit: dict[str, Any]) -> list[tuple[float, float]]:
 def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, float, str]],
               *, profile: str = "") -> dict[str, Estimate]:
     """Per lane of *job*: the most one of its last finished runs spent in it (*rows*: ts, lane, model, usd,
-    profile). The pack loop's is capped at ``spend.pack_loop_night_usd``."""
+    profile). The pack loop's is capped per provider at ``spend.pack_loop_night_usd.<provider>``."""
     from auditor.provider_credit import account_of
 
     runs = _runs(unit)
@@ -190,23 +190,13 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
         basis = (f"the most of its last {len(runs)} run(s): ${top:.2f} on {day}" if len(runs) > 1
                  else f"its only run in the journal window: ${top:.2f} on {day}")
         if lane == "pack_loop":
-            nights = night_budgets()
+            nights = limits.pack_loop_night_usd()
             capped = {k: min(v, nights.get(k) or 0.0) for k, v in acc.items()}
             if capped != acc:
                 acc, top = capped, sum(capped.values())
                 basis += ", capped at each provider's spend.pack_loop_night_usd"
         out[lane] = Estimate(lane, top, acc or {"anthropic": top}, len(runs), basis)
     return out
-
-
-def night_budgets() -> dict[str, float | None]:
-    """The pack loop's night budget per provider: ``spend.pack_loop_night_usd`` as a mapping (one per provider), or
-    on a config where it is still one figure, that figure for Anthropic (every session was Claude's) and none for
-    the rest. None or 0: the loop runs no session on that provider."""
-    per = getattr(limits, "pack_loop_night_usd", None)
-    if callable(per):
-        return dict(per())
-    return {"anthropic": limits.usd("spend.pack_loop_night_usd")}
 
 
 # ── what is left ─────────────────────────────────────────────────────────────
@@ -365,7 +355,7 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
         unit = units.get(job.unit)
         if unit is None:
             continue
-        if job.unit == "ai-audit-pack-loop" and not any(night_budgets().values()):
+        if job.unit == "ai-audit-pack-loop" and not any(limits.pack_loop_night_usd().values()):
             continue  # no night budget anywhere: the loop doesn't run
         est = estimates(job, unit, led.rows, profile=profile)
         for at, anchor in occurrences(unit, units, now, horizon_days * DAY):

@@ -37,7 +37,8 @@ def lim(tmp_path: Path, monkeypatch):
     def write(lanes: dict | None = None, **spend: object) -> None:
         body = {"spend": {"total_usd": 1000, "providers": {"gemini_usd": 30, "xai_usd": 30, "openai_usd": 10},
                           "lanes": {"classes_usd": 5, "audit_batch_usd": 200, "wiki_usd": 150, **(lanes or {})},
-                          "pack_loop_night_usd": 10, "warn_hours_before": 36, "warn_margin_pct": 0, **spend}}
+                          "pack_loop_night_usd": {"anthropic": 10, "xai": 1, "gemini": 1, "openai": None},
+                          "warn_hours_before": 36, "warn_margin_pct": 0, **spend}}
         p = tmp_path / "limits.yaml"
         p.write_text(json.dumps(body), encoding="utf-8")  # JSON is YAML
         monkeypatch.setattr(limits, "SHARED", p)
@@ -190,24 +191,22 @@ def test_the_pack_loop_follows_its_starter_and_never_counts_past_its_night_budge
     loop = [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
     assert loop[0]["at"] == _iso(BATCH_NEXT + 3600) and loop[0]["timer_at"] == _iso(BATCH_NEXT)
     assert loop[0]["stages"][0]["expected_usd"] == 10.0 and "pack_loop_night_usd" in loop[0]["stages"][0]["basis"]
-    lim(pack_loop_night_usd=None)  # null: the loop doesn't run
+    lim(pack_loop_night_usd=dict.fromkeys(("anthropic", "xai", "gemini", "openai"), None))  # none: the loop doesn't run
     f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
     assert not [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
 
 
-def test_per_provider_night_budgets_cap_each_providers_share(tmp_path: Path, lim, monkeypatch) -> None:
-    """#573/#580 make spend.pack_loop_night_usd one budget per provider; dev's single figure is Claude's."""
+def test_per_provider_night_budgets_cap_each_providers_share(tmp_path: Path, lim) -> None:
+    """spend.pack_loop_night_usd is one budget per provider (#573): each provider's share is capped at its own."""
     db = _ledger(tmp_path, [(_t(6, 20), "pack_loop", "claude-opus-5-5", 14.0),
                             (_t(6, 21), "pack_loop", "xai/grok-4.7", 9.0)])
     snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
                      _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(6, 19), _t(6, 23))]))
-    monkeypatch.setattr(limits, "pack_loop_night_usd", lambda: {"anthropic": 10.0, "xai": 5.0, "gemini": 5.0,
-                                                                "openai": None}, raising=False)
+    lim(pack_loop_night_usd={"anthropic": 10, "xai": 5, "gemini": 5, "openai": None})
     f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
     loop = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop")
     assert loop["stages"][0]["expected_usd"] == 15.0  # $10 Claude + $5 xAI, not the $23 the night spent
-    monkeypatch.setattr(limits, "pack_loop_night_usd", lambda: dict.fromkeys(("anthropic", "xai"), None),
-                        raising=False)
+    lim(pack_loop_night_usd=dict.fromkeys(("anthropic", "xai", "gemini", "openai"), None))
     f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
     assert not [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
 
