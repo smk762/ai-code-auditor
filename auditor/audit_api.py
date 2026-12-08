@@ -17,6 +17,7 @@ GET  /audit/topology.json             Return the latest service topology JSON si
 GET  /                               Web UI landing page (also /ui); shared nav + /audit/static assets
 GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend)
 GET  /audit/usage                    Model API usage dashboard, every provider (+ /audit/usage.json)
+GET  /audit/usage/forecast.json      Scheduled paid runs in the next 7 days against the caps they draw on
 POST /audit/usage/credit             Record a provider account's prepaid-credit reading (auth, admin scope)
 GET  /audit/agents/tokens            Agent token page (#512; data: /audit/agents/tokens.json, admin only)
 POST /audit/agents/tokens            Issue an agent token, shown once with its suite file line (admin)
@@ -73,6 +74,9 @@ GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth)
 GET  /ui/recurrence-labels            Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)
 GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label.
                                      ?round=recheck (both): the #336 blind recheck, its own pairs and labels file
+GET  /ui/harm-labels                  Harm review (#546): a person says whether a fix-forward means the PR broke something
+GET  /audit/trust/harm-candidates.json Its list (?all=1 includes labelled ones; the commit diff as untrusted data);
+                                     POST /audit/trust/harm-labels (a person only: every agent token is refused)
 GET  /ui/class-review                 What pack neighbourhoods say about the class taxonomy (#360); JSON at /audit/class-review.json
 GET  /ui/class-relabel                Relabelling class-gold rows a taxonomy change may have moved (#360)
 GET  /audit/class-relabel.json        Its queue; POST /audit/class-relabel (auth) saves one relabel
@@ -105,6 +109,8 @@ GET  /audit/autonomy/grants.json      Live merge grants: a person's standing per
 POST /audit/autonomy/grants           Record a merge grant (a person only: no agent token, admin included)
 POST /audit/autonomy/grants/{id}/revoke  End a live merge grant (a person only)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
+GET  /audit/validate/circuits.json    The timeout circuit: (repo, base commit)s whose validate_patch runs keep timing out
+POST /audit/validate/circuits/clear   A person (admin) closes a repo's timeout circuits
 GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
 
@@ -137,7 +143,7 @@ from urllib.parse import urlsplit
 from dataclasses import asdict
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select, update
@@ -605,6 +611,16 @@ def _run_pipeline(run_id: str) -> None:
 # Endpoints
 # ---------------------------------------------------------------------------
 
+def _open_circuits() -> list[str]:
+    from auditor import validate_circuit
+
+    try:
+        return [f"{e['repo']}@{e['sha'][:12]}" for e in validate_circuit.open_circuits(_output_dir())]
+    except Exception as exc:  # noqa: BLE001 — liveness never fails on a report
+        logger.warning("health: timeout circuit state unreadable: %s", exc)
+        return []
+
+
 @app.get("/audit/health")
 def health() -> JSONResponse:
     """Liveness (the compose healthcheck), the active run and slow requests. GPU capacity is argus-iris's."""
@@ -616,6 +632,8 @@ def health() -> JSONResponse:
         "active_run_id": active,
         # Requests over AI_AUDIT_SLOW_REQUEST_MS since start; should stay empty (see _time_requests)
         "slow_requests": slow_requests(),
+        # (repo, base commit)s validate_patch refuses at once: their tests timed out run after run
+        "validate_circuits_open": _open_circuits(),
     }
     return JSONResponse(body)
 
@@ -911,8 +929,6 @@ def get_topology_page() -> HTMLResponse:
 @app.get("/audit/brand/packages/{package}.svg")
 def get_brand_mark(package: str, variant: Literal["light", "dark", "mono"] = "light"):
     """An Argus package mark (argus-cortex brand/), served from this origin for the UI."""
-    from fastapi.responses import Response
-
     from auditor.brand import mark_svg
 
     svg = mark_svg(_output_dir(), package, variant)
@@ -1493,6 +1509,12 @@ def get_recurrence_labels_page() -> HTMLResponse:
     return HTMLResponse(render_page("recurrence_labels.html", "/ui/recurrence-labels"))
 
 
+@app.get("/ui/harm-labels", response_class=HTMLResponse)
+def get_harm_labels_page() -> HTMLResponse:
+    """Harm review (#546): a person labels each fix-forward candidate harmful, incomplete or a false match."""
+    return HTMLResponse(render_page("harm_labels.html", "/ui/harm-labels"))
+
+
 @app.get("/ui/class-review", response_class=HTMLResponse)
 def get_class_review_page() -> HTMLResponse:
     """What active packs' neighbourhoods say about the class taxonomy (#360)."""
@@ -1690,13 +1712,24 @@ def get_findings_json(
 
 
 @app.get("/audit/usage.json")
-def get_usage_json(range: str = "month") -> JSONResponse:
-    """Spend-ledger aggregates for the usage dashboard. range: month | 7d | 14d | 30d."""
-    from auditor.usage_dashboard import usage_data
+def get_usage_json(range: str = "month") -> Response:
+    """Spend-ledger aggregates for the usage dashboard. range: month | 7d | 14d | 30d | 90d. Rebuilt when the ledger
+    changes, else served from memory for up to 30 s (``usage_dashboard.usage_json``)."""
+    from auditor.usage_dashboard import usage_json
 
     if range not in {"month", "7d", "14d", "30d", "90d"}:
         raise HTTPException(status_code=400, detail="range must be month, 7d, 14d, 30d or 90d")
-    return JSONResponse(usage_data(range))
+    return Response(usage_json(range), media_type="application/json")
+
+
+@app.get("/audit/usage/forecast.json")
+def get_usage_forecast() -> JSONResponse:
+    """Each scheduled paid run in the next 7 days, its expected cost per stage and basis, and the caps it would
+    breach (``auditor/spend_forecast.py``); the watchdog warns of those within ``spend.warn_hours_before``.
+    Read-only, like usage.json."""
+    from auditor.spend_forecast import forecast
+
+    return JSONResponse(forecast(_output_dir()))
 
 
 @app.get("/audit/agents/usage", response_class=HTMLResponse)
@@ -2199,6 +2232,58 @@ def post_recurrence_label(body: _PairLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 
 
+@app.get("/audit/trust/harm-candidates.json")
+def get_harm_candidates_json(all: bool = Query(False)) -> JSONResponse:
+    """Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later
+    commit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data."""
+    from auditor import harm_labels, untrusted
+
+    items = harm_labels.candidates(_output_dir())
+    if not all:
+        items = [c for c in items if not c["label"]]
+    for c in items[:harm_labels.DIFF_ITEMS]:
+        c["diff"] = untrusted.block(harm_labels.diff(str(c.get("repo") or ""), str(c.get("sha") or "")))
+    return JSONResponse({"items": items, "labels": [{"id": k, "text": v} for k, v in harm_labels.LABEL_TEXT.items()],
+                         "pending": sum(1 for c in items if not c["label"]), "untrusted": ["subject", "diff"],
+                         "note": untrusted.NOTE})
+
+
+def _require_person_auth(
+    _auth: None = Depends(_require_mutating_auth),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
+) -> None:
+    """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
+    included: an agent never labels harm, its own or another's (#546). Builds on ``_require_mutating_auth``."""
+    from auditor import agent_tokens
+
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None:
+        raise HTTPException(status_code=403, detail=f"{grant.agent}'s token can't label harm: only a person does")
+
+
+class _HarmLabel(BaseModel):
+    id: str = Field(min_length=3, max_length=600)
+    label: str = Field(max_length=40)
+    note: str = Field(default="", max_length=500)
+
+
+@app.post("/audit/trust/harm-labels", dependencies=[Depends(_require_person_auth)])
+def post_harm_label(body: _HarmLabel) -> JSONResponse:
+    """Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``)."""
+    from auditor import harm_labels
+
+    by = action_log.caller() or "person"
+    try:
+        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, output_dir=_output_dir()))
+    except harm_labels.LabelError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc
+
+
 @app.get("/audit/trust/eval.json")
 def get_trust_eval_json() -> JSONResponse:
     """Reliability gates (#63): pass / fail / insufficient data / not built, plus the epic's exit criteria."""
@@ -2317,7 +2402,7 @@ def validate_repo(request: _ValidateRequest) -> JSONResponse:
         )
 
     try:
-        result = _validate(repo, timeout_s=max(10, min(request.timeout_s, 600)))
+        result = _validate(repo, timeout_s=max(10, min(request.timeout_s, test_timeout_s())))
     except Exception as exc:
         logger.exception("validate failed for repo %r", request.repo)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -2620,9 +2705,9 @@ def _request_pack_ids(request: "_ValidatePatchRequest") -> list[str]:
 class _ValidatePatchRequest(BaseModel):
     repo: str
     patch: str
-    # per test run, clamped to 600. ai-code-auditor's own suite passed 300 s in 2026-12 (about 315 s locally),
-    # so 300 timed every one of its packs out; a timeout leaves a PR labelled awaiting-evidence (house rules §2)
-    timeout_s: int = 600
+    # seconds per test run; unset or above it, validate.test_timeout_s (config/limits.yaml, 1200). A timeout leaves a
+    # PR labelled awaiting-evidence (house rules §2), and repeated ones on a commit open the timeout circuit
+    timeout_s: int | None = None
     pack_id: str | None = None  # when set and validation passes with evidence, the pack is marked resolved
     # more packs one patch fixes: the suite runs once and each pack is judged on its own evidence
     pack_ids: list[str] = Field(default_factory=list, max_length=MAX_PACKS_PER_VALIDATION)
@@ -2976,6 +3061,13 @@ def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d:
     return {"pack": out, "evidence": evidence_for_response(d.evidence)}
 
 
+def test_timeout_s() -> int:
+    """The validator's per-run test limit in seconds (``validate.test_timeout_s``): a request asks for less, never more."""
+    from auditor import limits
+
+    return limits.count("validate.test_timeout_s")
+
+
 def keep_base_runs() -> bool:
     """Whether validate_patch keeps a commit's complete base run for the next patch on it
     (``auditor/validate_base_cache.py``). On unless ``AI_AUDIT_VALIDATE_KEEP_BASE_RUNS=0``."""
@@ -3039,7 +3131,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     import shutil
     import tempfile
 
-    from auditor import validate_base_cache
+    from auditor import validate_base_cache, validate_circuit
     from auditor.validator import extract_failure_summary, validate_patch_tree
     from auditor.repo_resolver import resolve_repo_path
 
@@ -3064,7 +3156,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Cannot resolve repo path: {exc}") from exc
 
-    timeout_s = max(10, min(request.timeout_s, 600))
+    timeout_s = max(10, min(request.timeout_s or test_timeout_s(), test_timeout_s()))
     tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
     patch_applied = False
     patch_error = ""
@@ -3127,6 +3219,26 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             action_log.note(outcome="not_applied")
             return JSONResponse({**not_applied, "attribution": _attribution()})
         patch_applied = True
+        if refused := validate_circuit.refusal(cfg.output_dir, request.repo, base.sha):
+            # this commit's suite timed out run after run: refuse now rather than hold a slot for another timeout
+            circuit = {
+                "repo":            request.repo,
+                "patch_applied":   True,
+                "patch_error":     "",
+                **base_info,
+                "passed":          False,
+                "skipped":         True,
+                "tool":            "skipped",
+                "duration_ms":     0,
+                "errors":          [],
+                "failure_summary": [],
+                "raw_output":      "",
+                "skipped_reason":  refused,
+                "circuit":         "open",
+            }
+            _record_attempts(request, circuit, [])
+            action_log.note(outcome="circuit_open")
+            return JSONResponse({**circuit, "attribution": _attribution()})
         changed = _patch_paths(patch_file, repo_copy)
         action_log.note(files=len(changed), test_files=sum(1 for f in changed if _is_test_path(f)),
                         kinds=sorted({Path(f).suffix.lstrip(".") or "none" for f in changed}))
@@ -3147,6 +3259,16 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         if base_runs is not None:
             action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
                             base_kept_stored=base_runs.stored)
+        if validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
+                                                             and not val_result.skipped_reason):
+            # a timeout counts toward this commit's circuit; a run that finished resets the count
+            hit = validate_circuit.timed_out(val_result.errors)
+            if validate_circuit.record(cfg.output_dir, request.repo, base.sha, timed_out_run=hit, timeout_s=timeout_s,
+                                       pinned=bool(request.base_ref), patch_sha=action_log.patch_sha(request.patch)):
+                action_log.note(circuit="opened")
+                logger.warning("validate_patch: timeout circuit opened for %s on %s", request.repo, base.sha[:12])
+            elif hit:
+                action_log.note(circuit="timeout_counted")
         action_log.note(tool=val_result.tool, ms_tests=val_result.duration_ms,
                         base_failures=len(val_result.base_failures or []),
                         **{f"tests_{k}": v for k, v in (val_result.tests or {}).items() if isinstance(v, int)})
@@ -3773,6 +3895,36 @@ def get_watchdog() -> JSONResponse:
         return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         raise HTTPException(status_code=404, detail="no watchdog run yet (ai-audit watchdog writes it)") from None
+
+
+class _CircuitClear(BaseModel):
+    repo: str = Field(min_length=1, max_length=200)
+    reason: str = Field(default="", max_length=300)
+
+
+@app.get("/audit/validate/circuits.json")
+def get_validate_circuits() -> JSONResponse:
+    """The timeout circuit (``auditor/validate_circuit.py``): each (repo, base commit) with timed-out validate_patch
+    runs counted, and which are open (refused at once). Read-only, no auth."""
+    from auditor import validate_circuit
+
+    rows = validate_circuit.entries(_output_dir())
+    return JSONResponse({"threshold": validate_circuit.threshold(), "test_timeout_s": test_timeout_s(),
+                         "open": [r for r in rows if r.get("opened_at")], "counting": [r for r in rows
+                                                                                       if not r.get("opened_at")]})
+
+
+@app.post("/audit/validate/circuits/clear", dependencies=[Depends(_require_admin_auth)])
+def post_validate_circuit_clear(body: _CircuitClear) -> JSONResponse:
+    """A person closes a repo's timeout circuits (every base commit) after fixing the slow suite or raising
+    ``validate.test_timeout_s``. Admin only: an agent never reopens validation it timed out. Same as
+    ``ai-audit validate-circuit --clear <repo>``."""
+    from auditor import validate_circuit
+
+    who = action_log.agent() or "person"
+    cleared = validate_circuit.clear(_output_dir(), body.repo.strip(), by=who)
+    action_log.note(repo=body.repo.strip(), circuit="cleared", cleared=len(cleared))
+    return JSONResponse({"repo": body.repo.strip(), "cleared": cleared, "reason": body.reason.strip()})
 
 
 @app.get("/audit/timers.json")

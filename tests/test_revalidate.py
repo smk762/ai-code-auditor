@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -189,6 +190,39 @@ def test_an_error_is_not_an_attempt(tmp_path) -> None:
     kw = {"post": post, "git_dirs": {"r": repo / ".git"}, "retry_days": 7}
     assert rv.run(out, **kw)["counts"] == {"error": 1}
     assert rv.run(out, **kw)["skipped_recent"] == 0  # retried on the next run
+
+
+@pytest.mark.parametrize("fail", [TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))])
+def test_no_answer_in_time_is_an_attempt_not_a_nightly_retry(tmp_path, fail) -> None:
+    """A client timeout was an error, retried every night while the server ran the same slow suite again."""
+    repo, pr, _ = _repo(tmp_path)
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    (out / "trust_prs.json").write_text(__import__("json").dumps({"prs": [pr]}))
+
+    def post(body):
+        raise fail
+
+    kw = {"post": post, "git_dirs": {"r": repo / ".git"}, "retry_days": 7}
+    assert rv.run(out, **kw)["counts"] == {"timeout": 1}
+    again = rv.run(out, **kw)
+    assert again["skipped_recent"] == 1 and again["counts"] == {}  # waits retry_days like a judged run
+
+
+def test_the_per_run_timeout_and_the_http_wait_follow_the_validator_limit(tmp_path, set_limits) -> None:
+    from auditor import validate_client
+
+    set_limits({"validate.test_timeout_s": 1000})
+    assert validate_client.request_timeout_s() == 3 * 1000 + 600
+    assert validate_client.request_timeout_s(200) == 3 * 200 + 600
+    repo, pr, _ = _repo(tmp_path)
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    (out / "trust_prs.json").write_text(__import__("json").dumps({"prs": [pr]}))
+    sent: list = []
+    rv.run(out, post=lambda body: sent.append(body) or {"passed": False, "errors": ["tests timed out after 1000s"]},
+           git_dirs={"r": repo / ".git"})
+    assert sent[0]["timeout_s"] is None  # the route applies validate.test_timeout_s
 
 
 def test_api_poster_refuses_without_an_audit_api_base(monkeypatch) -> None:

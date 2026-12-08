@@ -52,3 +52,14 @@ def test_the_rate_rule_promotes_below_demotes_above_and_holds_between() -> None:
     # a confirmed rate can't be called below T until labels narrow the real share
     assert bt.rate_verdict(3, 300, 300, 0.02, mode="confirmed") == "unclear"
     assert bt.rate_verdict(3, 300, 300, 0.02, mode="confirmed", r=10, m=60) == "below"
+
+
+@pytest.mark.parametrize(("argv", "ran"), [([], "separated"), (["--rule", "compare"], "compare"),
+                                           (["--separated"], "separated")])
+def test_the_default_is_the_shipped_rule_and_the_others_stay_options(monkeypatch, argv: list[str], ran: str) -> None:
+    seen = []
+    monkeypatch.setattr(bt, "gather", lambda *a, **k: {})
+    monkeypatch.setattr(bt, "separated", lambda *a, **k: seen.append("separated") or {})
+    monkeypatch.setattr(bt, "report", lambda *a, **k: seen.append("compare") or {})
+    assert bt.main(["out", "--json", *argv]) == 0
+    assert seen == [ran]

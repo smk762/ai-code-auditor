@@ -96,7 +96,7 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 |---|---|---|
 | `ai-audit-rest` | daily 00:30 | `rest-run`: mirror sync, then the night conductor's missions until the window closes |
 | `ai-audit-batch-review` | daily 01:30 | `repo-run --batch`: the nightly repo audit of changed code (Batch API), then GC, trust and gates |
-| `ai-audit-pack-loop` | after a successful batch review | `ai-audit pack-loop` (`auditor/pack_loop.py`): one headless Claude Code session per resolvable pack, most severe first, under the night budget, session cap and pack count in `config/limits.yaml` (`spend.pack_loop_night_usd`, `spend.pack_loop_session_usd`, `pack_loop.night_packs`), or 08:00. Skipped while the night budget is null. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
+| `ai-audit-pack-loop` | after a successful batch review | `ai-audit pack-loop` (`auditor/pack_loop.py`): one headless Claude Code session per resolvable pack, most severe first, under the night budget, session cap and each provider's per-severity pack count in `config/limits.yaml` (`spend.pack_loop_night_usd` per model provider, `spend.pack_loop_session_usd`, `pack_loop.night_packs_per_severity`), or 08:00. Skipped while Anthropic's night budget is null. Grok and Gemini take the share of MEDIUM and LOW packs that `pack_loop.outside` gives them, in the fix loop (`auditor/fix_loop.py`: file tools, no shell), each under its own provider's night budget; they need `XAI_API_KEY` and `GEMINI_API_KEY` in the unit's environment. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
 | `ai-audit-docker-ecosystem` | daily 02:00 | the ecosystem run, in Docker |
 | `ai-audit-merge-poll` | hourly | the merge refresh of packs and RAG |
 | `ai-audit-wiki-refresh` | Sunday 04:30 | stale wiki pages, then the gated publish |
@@ -118,7 +118,7 @@ review, so check them again before changing a timer.
 |---|---|---|
 | Merge refresh | hourly | A finding reaches an agent while the change is still fresh. Its packs are worked: 1,414 resolved with evidence, 205 of them HIGH. The nightly scan re-reported none of them, so this lane is not a preview of the nightly one |
 | Batch review | nightly | Reviews are cached by the code's content (`auditor/llm_cache.py`), so cost follows churn, not how often the timer fires: a second run the same night would cost nothing and find nothing. 74% of its packs end resolved, 13% wontfix. Files still churning wait up to 3 days (`auditor/batch_review.py`) |
-| Pack loop | after the batch review | It works the packs that scan just ranked. It stops on its night budget (`spend.pack_loop_night_usd`), long before 08:00, so its clearance rate is set by that cap and by how many sessions end without a fix, not by the timer |
+| Pack loop | after the batch review | It works the packs that scan just ranked. It stops on its night budget (`spend.pack_loop_night_usd.anthropic`), long before 08:00, so its clearance rate is set by that cap and by how many sessions end without a fix, not by the timer |
 | Ecosystem run | nightly | No paid model; it needs the night's mirror sync |
 | Readiness, trust metrics | nightly, inside the batch review | No paid model; they read the mirrors the rest run just synced |
 | Wiki refresh, weekly hunt, replay | weekly | Each rereads whole repos, so a week of merges is the smallest change worth its cost. Wiki pages also wait `wiki.min_interval_days` |

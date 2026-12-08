@@ -38,7 +38,7 @@ import yaml
 from auditor import limits
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths, rel_path
-from auditor.validate_client import Poster, api_poster  # moved out to break an import cycle (#546)
+from auditor.validate_client import Poster, api_poster, request_timeout_s  # moved out to break an import cycle (#546)
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +233,7 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
 
 
 def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir: Path | None, post: Poster, *,
-                   timeout_s: int = 300, dry_run: bool = False) -> Outcome:
+                   timeout_s: int | None = None, dry_run: bool = False) -> Outcome:
     if not prs:
         return Outcome(c.pack_id, c.repo, "no_pr", "no merged agent PR names this pack or followed it in its repo")
     if git_dir is None:
@@ -251,12 +251,16 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
                          "revalidate": True, "timeout_s": timeout_s})
         except (urllib.error.URLError, OSError, ValueError) as exc:
             detail = exc.read().decode(errors="replace")[:300] if isinstance(exc, urllib.error.HTTPError) else str(exc)
-            o.result, o.detail = "error", detail
+            # no answer in time is an attempt like a run that timed out: it waits retry_days, never every night
+            timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            o.result, o.detail = ("timeout" if timed_out else "error"), detail
             return o
         pk = body.get("pack") or {}
         o.evidence = str(pk.get("evidence") or "")
         if not body.get("passed"):
-            o.detail = "validation did not pass: " + "; ".join((body.get("failure_summary") or [])[:3])
+            why = (body.get("failure_summary") or [])[:3] or (body.get("errors") or [])[:2] or \
+                [str(body.get("skipped_reason") or "")]
+            o.detail = "validation did not pass: " + "; ".join(str(w) for w in why)
         elif pk.get("updated"):
             o.result, o.detail = "upgraded", str(pk.get("reason") or "")
         else:
@@ -267,7 +271,7 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
 
 
 def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool = False,
-        refresh_prs: bool = False, post: Poster | None = None, timeout_s: int = 300,
+        refresh_prs: bool = False, post: Poster | None = None, timeout_s: int | None = None,
         mirrors_path: str | Path | None = None,
         git_dirs: dict[str, Path | None] | None = None, retry_days: float = 0) -> dict[str, Any]:
     """Re-check every candidate (or *limit*). With *retry_days*, skip packs whose PR was sent less
@@ -296,7 +300,7 @@ def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool
         skipped, cands = len(cands) - len(keep), keep
     if limit:
         cands = cands[:limit]
-    post = post or api_poster(timeout_s=timeout_s + 300)
+    post = post or api_poster(timeout_s=request_timeout_s(timeout_s))
     dirs = git_dirs if git_dirs is not None else {}
     if git_dirs is None:
         paths = mirror_paths(mirrors_path)
@@ -316,7 +320,7 @@ def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool
         counts[o.result] = counts.get(o.result, 0) + 1
     now = datetime.now(UTC).isoformat()
     for o in outcomes:
-        if o.result == "unchanged":  # sent and judged: don't resend before retry_days (an error retries next run)
+        if o.result in ("unchanged", "timeout"):  # sent: don't resend before retry_days (an error retries next run)
             attempts[o.pack_id] = now
         else:
             attempts.pop(o.pack_id, None)

@@ -23,6 +23,12 @@ each only logged a warning. So these checks look for a signal that should be the
   within ``watchdog.price_change_notice_days``. Both are warnings sent once (a notice), not daily failures.
 - ``tokens`` (#512): a live agent token expiring within ``tokens.expiry_notice_days``, and one with no write
   request for ``tokens.unused_days`` (a candidate to revoke). Notices, once per token; never the token itself.
+- ``forecast``: a scheduled paid run (the nightly batch review and its pack classification, the pack loop, the
+  night conductor, the weekly wiki refresh and bughunt) due within ``spend.warn_hours_before`` whose expected cost
+  (the most its recent runs spent, plus ``spend.warn_margin_pct``) a cap it draws on won't cover: its lane's, its
+  provider's monthly total, or recorded credit (``auditor/spend_forecast.py``). A notice, once per run and cap.
+- ``circuits``: an open timeout circuit (``auditor/validate_circuit.py``): a repo whose tests timed out
+  ``validate.timeout_breaker_runs`` times in a row on one base commit, so validate_patch refuses it there.
 - ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). A merge into dev
   by the merge identity that the route's log doesn't hold is a failure (its credential was used elsewhere); one by
   anyone but the identity and the owner, or whose merger couldn't be read, a notice once per set of merge shas. The
@@ -59,7 +65,8 @@ logger = logging.getLogger(__name__)
 REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
-CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "merges")
+CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
+          "merges")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 
@@ -436,6 +443,8 @@ def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
             out.append(("outside models", m.strip(), True))
     for tier, model in (("opus", pack_loop.MODEL), ("sonnet", pack_loop.SONNET), ("haiku", pack_loop.HAIKU)):
         out.append((f"pack loop {tier}", model, True))
+    for model in limits.outside_models():  # an unpriced one is charged the dearest rate: its night budget buys less
+        out.append(("pack loop outside", model, True))
     from auditor.spend_ledger import LOCAL_PROVIDERS
 
     return [(w, m, u) for w, m, u in out if not m.startswith(LOCAL_PROVIDERS)]
@@ -789,6 +798,29 @@ def check_container(name: str, *, runner: Callable[[list[str]], subprocess.Compl
     return out
 
 
+# ── the timeout circuit ─────────────────────────────────────────────────────
+
+def check_circuits(*, output_dir: str | Path | None = None) -> list[Check]:
+    from auditor import validate_circuit
+
+    out_dir = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    out = [Check(f"circuits:{e['repo']}", "fail",
+                 f"validate_patch refuses {e['repo']} on base commit {str(e['sha'])[:12]}: its tests timed out "
+                 f"{e.get('timeouts')} run(s) in a row there (limit {e.get('timeout_s')} s), since {e.get('opened_at')}",
+                 validate_circuit.CLEAR_HINT, alert_key=f"{e['repo']}@{e['sha']}")
+           for e in validate_circuit.open_circuits(out_dir)]
+    return out or [Check("circuits", "ok", "no open timeout circuit")]
+
+
+# ── scheduled runs against the caps ─────────────────────────────────────────
+
+def check_forecast(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]:
+    from auditor import spend_forecast
+
+    return [Check(**c) for c in spend_forecast.checks(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
+                                                      **kw)]
+
+
 # ── running and alerting ───────────────────────────────────────────────────
 
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
@@ -800,6 +832,8 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "spend": check_spend,
     "prices": check_prices,
     "tokens": check_tokens,
+    "circuits": check_circuits,
+    "forecast": check_forecast,
     "merges": check_merges,
 }
 

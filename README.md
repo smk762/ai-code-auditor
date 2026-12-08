@@ -96,7 +96,7 @@ A pack resolves only when none of its members is in any cycle, so a partial fix 
 ## Quick start
 
 This scans one small repo with no model, no API key and no services: results go to SQLite and files. It needs git and
-Python 3.11 or newer. Installing uses PyPI; the scan makes no network calls other than one attempt to reach Redis on
+Python 3.12 or newer. Installing uses PyPI; the scan makes no network calls other than one attempt to reach Redis on
 localhost. Two things on your machine would change that: semgrep on
 your `PATH` (the scan runs it), and a `GITHUB_TOKEN` or `GH_TOKEN` (the scan lists pull requests with it).
 
@@ -289,8 +289,10 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit pr-intel` | Blocked-PR intel across mirrors: blockers, resolution path, spoken brief (read-only) |
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
 | `ai-audit autonomy` | Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them |
+| `ai-audit harm-label` | Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person) |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit awaiting-evidence` | Re-validate open PRs labelled awaiting-evidence (drafts only for want of validate_patch evidence); marks a proven one ready, hands a failing one to a person |
+| `ai-audit validate-circuit` | The timeout circuit: repos validate_patch refuses on a base commit whose tests kept timing out; --clear closes a repo's (a person's call) |
 | `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
 | `ai-audit embeddings` | Finding-pack embeddings in the audit DB (pgvector, #335): set up, backfill, and find similar past findings |
 | `ai-audit embeddings init` | Create the vector extension and finding_embeddings table (idempotent; Postgres with pgvector only, a hypertable where TimescaleDB is loaded) |

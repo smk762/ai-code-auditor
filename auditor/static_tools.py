@@ -11,7 +11,9 @@ wrap the call in :func:`recording_warnings` and the list it yields holds ``{"too
 which the nightly run (``static_warnings``) and the merge refresh carry into their records for a person to triage.
 
 Semgrep runs its ruleset less the rules and paths ``config/semgrep_exclude.yaml`` lists, each with its reason
-(:func:`semgrep_excludes`); bandit runs the curated :data:`DEFAULT_BANDIT_TESTS`.
+(:func:`semgrep_excludes`); bandit runs the curated :data:`DEFAULT_BANDIT_TESTS`, and :data:`BANDIT_LEFT_OUT` says why
+each mapped test it leaves out isn't run. :func:`dropped_rules` is both lists, which pack GC and the pack loop's
+pre-flight read.
 """
 from __future__ import annotations
 
@@ -171,17 +173,33 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
     return findings
 
 
-# The bandit rules the finding classes map (config/finding_classes.yaml), less B603 (subprocess without a shell: low
-# severity and about half of every hit across the suite) and B110/B112 (ruff's S110/S112 in the suite rules already
-# report them, so they would be twin packs). Measured on the 33 mirrors (tests excluded): about 130 findings, against
-# about 6,400 in ai-code-auditor alone with bandit's defaults.
-DEFAULT_BANDIT_TESTS = "B105,B106,B107,B108,B113,B602,B608"
+# The bandit rules the finding classes map (config/finding_classes.yaml), less those :data:`BANDIT_LEFT_OUT` lists.
+# Measured on the 33 mirrors (tests excluded): about 130 findings, against about 6,400 in ai-code-auditor alone with
+# bandit's defaults.
+DEFAULT_BANDIT_TESTS = "B105,B106,B107,B108,B113,B602"
+# Each mapped bandit test the scans leave out, with why: bandit's counterpart of config/semgrep_exclude.yaml. Pack GC
+# closes open packs from a test listed here that isn't run (``rule_excluded``), and the pack loop skips them, so a test
+# goes in here only with its packs' record, never to quieten a scan. Changing it is a guard change: record it with
+# `ai-audit harness-change add`. AI_AUDIT_BANDIT_TESTS turning a test back on brings its packs back on the next report.
+BANDIT_LEFT_OUT: dict[str, str] = {
+    "B603": "subprocess without a shell: low severity and about half of every hit across the suite",
+    "B110": "ruff's S110 in the suite rules already reports it, so its packs would be twins",
+    "B112": "ruff's S112 in the suite rules already reports it, so its packs would be twins",
+    "B608": ("0 of 88 packs was a real injection path (64 wontfix, 2 hardening-only fixes, 22 open; 2026-12-08): it "
+             "flags any SQL-looking f-string, HTML included; semgrep's formatted-sql-query still flags formatted SQL"),
+}
 _BANDIT_SKIP_DIRS = "*/node_modules/*,*/.venv/*,*/venv/*,*/.git/*"
 
 
 def bandit_tests() -> str:
     """The bandit rule ids to run (``AI_AUDIT_BANDIT_TESTS``, comma-separated), default :data:`DEFAULT_BANDIT_TESTS`."""
     return os.getenv("AI_AUDIT_BANDIT_TESTS", "").replace(" ", "").strip(",") or DEFAULT_BANDIT_TESTS
+
+
+def bandit_left_out() -> dict[str, str]:
+    """Each test :data:`BANDIT_LEFT_OUT` lists that :func:`bandit_tests` doesn't run, with its reason."""
+    running = set(bandit_tests().split(","))
+    return {t: why for t, why in BANDIT_LEFT_OUT.items() if t not in running}
 
 
 def _is_test_path(path: str) -> bool:
@@ -272,6 +290,53 @@ def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
     if override:
         rules = [] if override.lower() == "none" else override.split(",")
     return [r for r in rules if r], [p for p in paths if p]
+
+
+def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
+    """Each excluded semgrep rule id (:func:`semgrep_excludes`) with the one-line reason its entry in
+    ``config/semgrep_exclude.yaml`` gives, or a note that the env override excluded it."""
+    import yaml
+
+    rules, _ = semgrep_excludes(path)
+    try:
+        data = _dict(yaml.safe_load((path or SEMGREP_EXCLUDE_FILE).read_text(encoding="utf-8")) or {})
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        data = {}
+    why = {str(_dict(r).get("id") or "").strip(): str(_dict(r).get("reason") or "").strip()
+           for r in data.get("rules") or []}
+    return {r: why.get(r) or "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES" for r in rules}
+
+
+def dropped_rules(path: Path | None = None) -> dict[str, str]:
+    """Every scanner rule the scans no longer run, with its reason: the semgrep rules
+    ``config/semgrep_exclude.yaml`` excludes (:func:`semgrep_exclude_reasons`) and the bandit tests
+    :data:`BANDIT_LEFT_OUT` lists that aren't run (:func:`bandit_left_out`). Keyed by rule id as
+    :func:`recorded_rule` reads it; the two id spaces don't meet (bandit's are ``B`` and three digits)."""
+    return {**semgrep_exclude_reasons(path), **bandit_left_out()}
+
+
+# Where each scanner's dropped rules are listed, for a note that says why a pack's rule no longer runs.
+DROPPED_WHERE = {"semgrep": ("semgrep rule", "is in config/semgrep_exclude.yaml"),
+                 "bandit": ("bandit test", "is left out of the bandit tests the scans run (static_tools.BANDIT_LEFT_OUT)")}
+
+
+def dropped_note(source: str, rule: str) -> str:
+    """``"<scanner> rule <id> <where it is dropped>"``, e.g. ``semgrep rule x is in config/semgrep_exclude.yaml``."""
+    noun, where = DROPPED_WHERE.get(source, (f"{source} rule", "is no longer run"))
+    return f"{noun} {rule} {where}"
+
+
+def recorded_rule(source: str, finding_id: str, title: str) -> str:
+    """The scanner rule id a pack's finding came from, from what the pack records. For ``provenance.source``
+    ``semgrep``, the id in its ``finding_id`` (``semgrep:<rule id>:<path>:<line>``, as :func:`_run_semgrep` builds
+    it), else its title (a semgrep finding's title is its rule id). For ``bandit``, the test id in its
+    ``finding_id`` (``bandit:<test>:<path>:<line>``, :func:`_run_bandit`); a bandit title is the test's name, not
+    its id, so without one it gives "". Never a rule id quoted in prose: any other source gives ""."""
+    if source not in ("semgrep", "bandit"):
+        return ""
+    if finding_id.startswith(f"{source}:"):
+        return finding_id.split(":", 2)[1] if finding_id.count(":") >= 2 else ""
+    return title.strip() if source == "semgrep" else ""
 
 
 def semgrep_command(exe: str, target_args: list[str]) -> list[str]:

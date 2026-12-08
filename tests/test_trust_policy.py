@@ -1,7 +1,8 @@
 """The trust policy page (#546 task 1): built from what the code loads, so it can't drift from it.
 
 The drift tests read each policy source themselves and fail when policy.json leaves something out: a new
-autonomy.Config field, rank, tier, sensitive entry, policy path, token scope, work route, evidence kind, gate or model tier.
+autonomy.Config field, rank, tier, tolerance, harm label, effectiveness signal, sensitive entry, policy path, token
+scope, work route, evidence kind, gate or model tier.
 """
 from __future__ import annotations
 
@@ -61,12 +62,46 @@ def test_every_tier_is_shown_with_its_severities_n_and_bound(policy: dict) -> No
         assert t["severities"] == list(risk.SEVERITIES[tier]), tier
         assert t["n"] == cfg.earn[tier] and t["meaning"], tier
         assert t["failure_rate_bound"] == round(binomial.interval(0, cfg.earn[tier])[1], 4), tier
+        assert t["tolerance"] == cfg.effectiveness_tolerance[tier], tier
 
 
-def test_what_breaks_a_run_is_shown_from_the_config(policy: dict) -> None:
+def test_both_signals_are_shown_from_the_config_with_every_number(policy: dict) -> None:
+    from auditor import harm_labels
+
     cfg = autonomy.load_config()
-    text = _flat(policy["defines"]["run_breaks"])
-    assert "any date" in text and autonomy.RECURRENCE_RULE_MEANING[cfg.recurrence_breaks] in text
+    harm = _flat(policy["defines"]["harm"])
+    assert "any date" in harm and "blocks promotion" in harm and "never demotes" in harm
+    assert {r["key"] for r in policy["defines"]["harm"] if "key" in r} == set(harm_labels.LABELS)
+    for t, n in cfg.earn.items():
+        assert f"{t} {n}" in harm, t
+    eff = policy["defines"]["effectiveness"]
+    applies = [r for r in eff if "key" in r and r["applies"]]
+    assert [r["key"] for r in applies] == [cfg.effectiveness_signal]
+    assert {r["key"] for r in eff if "key" in r} == set(autonomy.RECURRENCE_RULE_MEANING)
+    text = _flat(eff)
+    assert f"last {cfg.effectiveness_window} packs" in text and f"Under {cfg.effectiveness_min_sample} packs" in text
+    assert "upper bound" in text and "lower bound" in text and "short" in text
+    for tol in cfg.effectiveness_tolerance.values():
+        assert f"{tol:.0%}" in text
+
+
+def test_the_state_shows_each_units_verdict_prior_and_the_pending_harm_candidates(tmp_path: Path) -> None:
+    unit = {"agent": "claude-code:x", "tier": "LOW", "rank": "pr", "earned": "pr", "run": 4, "n": 30, "harms": 0,
+            "candidates": ["u@abc"], "effectiveness": {"verdict": "short", "came_back": 1, "packs": 12, "rate": 0.0833,
+                                                       "lower": 0.004, "upper": 0.34, "tolerance": 0.06},
+            "prior": {"text": "before records (by trailer, never added in): 9 PRs, 1 reverted"}}
+    (tmp_path / autonomy.STATE_NAME).write_text(json.dumps({"generated_at": "2026-12-08T00:00:00+00:00",
+                                                            "units": {"claude-code:x/LOW": unit}}))
+    (tmp_path / "trust.json").write_text(json.dumps({"by_unit": {"claude-code:x/LOW": {
+        "agent": "claude-code:x", "tier": "LOW", "prs": [
+            {"url": "u", "attribution": "verified", "fix_commits": [{"sha": "abc", "at": "2026-12-01", "subject": "fix"}]},
+            {"url": "v", "attribution": "before_record", "fix_commits": [{"sha": "def", "at": "2026-11-01"}]}]}}}))
+    st = trust_policy.build(tmp_path)["state"]
+    (row,) = st["units"]
+    assert (row["verdict"], row["came_back"], row["packs"], row["upper"], row["candidates"]) == ("short", 1, 12, 0.34, 1)
+    assert row["prior"].startswith("before records")
+    assert (st["pending_harm_candidates"], st["pending_harm_candidates_verified"]) == (2, 1)
+    assert st["refreshed_at"] == "2026-12-08T00:00:00+00:00"
 
 
 def test_every_policy_path_and_sensitive_entry_is_shown(policy: dict) -> None:
@@ -143,7 +178,8 @@ def test_maturity_earning_and_identity_are_stated_with_their_sources(policy: dic
     cfg = autonomy.load_config()
     text = _flat(policy["earned"])
     assert f"{cfg.mature_days} days" in text and "mature_days" in text
-    assert "verified" in text and "never below the floor" in text.lower()
+    assert "verified" in text and "never below the floor" in text.lower() and "every tier" in text.lower()
+    assert "prior, never added in" in text
     assert "Cost never moves a rank" in text
     identity = _flat(policy["defines"]["identity"])
     assert "merge_trust" in identity and "trailers" in identity and "#546" in identity
@@ -243,3 +279,18 @@ def test_a_seeded_new_policy_item_shows_up_without_a_description(tmp_path: Path,
     assert kinds["seeded_kind"] == "" and scopes["seeded_scope"] == ""
     assert "seeded/policy.py" in p["overrides"]["policy_paths"]["paths"]
     assert set(trailers.EVIDENCE_NEEDS) != set(trailers.EVIDENCE_KINDS)  # what the drift test asserts fails
+
+
+def test_each_outside_models_share_tier_and_agent_are_shown(set_limits) -> None:
+    from auditor import trust_policy
+
+    set_limits({"pack_loop.outside.xai/grok-4.7.tier": "sonnet", "pack_loop.outside.xai/grok-4.7.share_pct": 10,
+                "spend.pack_loop_night_usd.xai": 1})
+    tiers = trust_policy._model_tiers()
+    rows = [r for r in tiers["rules"] if r["tier"] == "outside"]
+    assert [(r["models"], r["agents"]) for r in rows] == [(["xai/grok-4.7"], ["fix-loop:grok-4.7"])]
+    assert rows[0]["when"].startswith("10% of the remaining packs of severity MEDIUM or LOW or INFO")
+    assert "$1 a night for xai" in rows[0]["when"] and "pack_loop.outside" in rows[0]["source"]
+    assert tiers["outside_salt"] == pack_loop.OUTSIDE_SALT
+    order = [r["tier"] for r in tiers["rules"]]
+    assert order.index("outside") > order.index("opus") and order.index("outside") < order.index("sonnet")

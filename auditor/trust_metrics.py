@@ -159,6 +159,8 @@ class PackView:
     evidence: dict[str, Any] = field(default_factory=dict)  # verification.evidence: the last validate_patch decision
     description: str = ""  # narrative.description: what a repro-fidelity labeller reads (#251)
     severity: str = ""  # priority.severity: the pack's risk tier (auditor/risk.py) for trust ranks (#546)
+    source: str = ""  # provenance.source: the detector ("semgrep", "llm", ...)
+    finding_id: str = ""  # provenance.finding_id: a scanner's own id, e.g. semgrep:<rule id>:<path>:<line>
 
     @property
     def is_finding(self) -> bool:
@@ -187,6 +189,8 @@ def pack_view(data: dict[str, Any]) -> PackView:
         title=str((data.get("narrative") or {}).get("title") or ""),
         description=str((data.get("narrative") or {}).get("description") or ""),
         severity=str((data.get("priority") or {}).get("severity") or "") if isinstance(data.get("priority"), dict) else "",
+        source=str(prov.get("source") or ""),
+        finding_id=str(prov.get("finding_id") or ""),
         status=str(data.get("status") or "open"),
         detected_at=_parse_ts(prov.get("detected_at")),
         run_id=str(prov.get("run_id") or ""),
@@ -916,6 +920,11 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
         else:
             row["observed"] = True
             row.update(classify_followups(pr, commits))
+            # each fix-forward with its date and subject: a candidate for harm until a person labels it
+            # (auditor/harm_labels.py)
+            info = {sha: (date, (msg.strip().splitlines() or [""])[0][:200]) for sha, date, msg in commits}
+            row["fix_commits"] = [{"sha": sha, "at": info.get(sha, ("", ""))[0], "subject": info.get(sha, ("", ""))[1]}
+                                  for sha in row.get("fixes") or []]
         rows.append(row)
     obs = [r for r in rows if r["observed"]]
     mature = [r for r in obs if r["mature"]]
@@ -1387,6 +1396,11 @@ def _unproven(pid: str, last_event: dict[str, dict[str, Any]]) -> bool:
     return e is None or e["evidence"] in ("", "waiver") or _no_tests(e)
 
 
+def _new_prior() -> dict[str, Any]:
+    return {"prs": 0, "reverted": 0, "fixed_forward": 0, "packs": 0, "by": "trailer", "attributions": Counter(),
+            "came_back": {"any": 0, "linked": 0, "linked_undisputed": 0}}
+
+
 def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: dict[str, dict[str, Any]],
                 pr_rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Every merged agent PR's facts per trust unit, (agent, risk tier), oldest first: what ``autonomy`` computes
@@ -1394,7 +1408,12 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
     :func:`scoped_packs`; the tier is the highest of those packs' (``risk.highest``, an unknown pack or severity
     counting as HIGH). Per PR: ``reverts`` and ``fixes`` over its whole life, the packs that ``came_back`` (with
     the evidence's kind, source and time) and the ``unproven`` ones. ``by_repo`` and ``by_class`` count the
-    unit's PRs and packs for display: they gate nothing."""
+    unit's PRs and packs for display: they gate nothing.
+
+    Per PR also: each pack's own tier (``pack_tiers``, for the per-tier effectiveness rate and for "every tier
+    present") and each fix-forward (``fix_commits``, a harm candidate). A PR the server didn't verify goes to the
+    ``unknown`` unit and also, by its single trailer-named agent, to that agent's unit's ``prior``: shown, labelled,
+    never added in."""
     from auditor import risk
 
     by_id = {p.id: p for p in packs}
@@ -1402,10 +1421,13 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
     for e in events:
         last_event[e["pack_id"]] = e
     units: dict[str, dict[str, Any]] = {}
+
+    def tier_of(pid: str) -> str:
+        return risk.tier_of(by_id[pid].severity) if pid in by_id else risk.UNKNOWN_SEVERITY_TIER
+
     for r in sorted(pr_rows, key=lambda r: str(r.get("merged_at") or "")):
         agent, pids = credited(r), scoped_packs(r)
-        tier = risk.highest(risk.tier_of(by_id[pid].severity) if pid in by_id else risk.UNKNOWN_SEVERITY_TIER
-                            for pid in pids) or risk.UNKNOWN_SEVERITY_TIER
+        tier = risk.highest(tier_of(pid) for pid in pids) or risk.UNKNOWN_SEVERITY_TIER
         classes = sorted({by_id[pid].finding_class or "unclassified" for pid in pids if pid in by_id})
         u = units.setdefault(unit_key(agent, tier), {"agent": agent, "tier": tier, "prs": [],
                                                     "by_repo": Counter(), "by_class": Counter()})
@@ -1418,8 +1440,34 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
             "classes": classes, "reverts": list(r.get("reverts") or []), "fixes": list(r.get("fixes") or []),
             "came_back": [{"pack": pid, **came_back[pid]} for pid in pids if pid in came_back],
             "unproven": [pid for pid in pids if _unproven(pid, last_event)],
+            "pack_tiers": {pid: tier_of(pid) for pid in pids},
+            "fix_commits": list(r.get("fix_commits") or []),
         })
-    return {k: {**u, "by_repo": dict(u["by_repo"]), "by_class": dict(u["by_class"])} for k, u in sorted(units.items())}
+        claimed = list(r.get("claimed_agents") or [])
+        if agent == UNKNOWN_AGENT and len(claimed) == 1:  # the before-records prior, by trailer: never added in
+            pv = units.setdefault(unit_key(claimed[0], tier), {"agent": claimed[0], "tier": tier, "prs": [],
+                                                               "by_repo": Counter(), "by_class": Counter()})
+            pr_ = pv.setdefault("prior", _new_prior())
+            pr_["prs"] += 1
+            pr_["reverted"] += bool(r.get("reverts"))
+            pr_["fixed_forward"] += bool(r.get("fixes"))
+            pr_["attributions"][str(r.get("attribution"))] += 1
+            back = {pid for pid in pids if pid in came_back}
+            for pid in pids:  # the per-pack rate in each pack's own tier, as effectiveness counts it
+                if _unproven(pid, last_event):
+                    continue
+                pt = units.setdefault(unit_key(claimed[0], tier_of(pid)), {
+                    "agent": claimed[0], "tier": tier_of(pid), "prs": [], "by_repo": Counter(), "by_class": Counter()})
+                pp = pt.setdefault("prior", _new_prior())
+                pp["packs"] += 1
+                if pid in back:
+                    c = came_back[pid]
+                    pp["came_back"]["any"] += c.get("kind") == "regressed"
+                    pp["came_back"]["linked"] += c.get("source") == "link"
+                    pp["came_back"]["linked_undisputed"] += c.get("source") == "link" and c.get("kind") == "regressed"
+    return {k: {**u, "by_repo": dict(u["by_repo"]), "by_class": dict(u["by_class"]),
+                **({"prior": {**u["prior"], "attributions": dict(u["prior"]["attributions"])}} if "prior" in u else {})}
+            for k, u in sorted(units.items())}
 
 
 def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] | None,

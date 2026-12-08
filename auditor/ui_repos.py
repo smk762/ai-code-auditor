@@ -227,6 +227,9 @@ def _autonomy_by_repo(out_dir: Path) -> dict[str, Any]:
         for repo, n in (u.get("by_repo") or {}).items():
             by_repo[repo].append({"unit": key, "agent": u.get("agent"), "tier": u.get("tier"), "rank": u.get("rank"),
                                   "run": u.get("run", 0), "n": u.get("n"), "eligible_for": u.get("eligible_for"),
+                                  "harms": u.get("harms", 0), "waiting": len(u.get("candidates") or []),
+                                  "verdict": (u.get("effectiveness") or {}).get("verdict"),
+                                  "prior": (u.get("prior") or {}).get("text"),
                                   "reason": u.get("reason"), "prs_here": n})
     pins = {o["repo"]: o for o in cfg.overrides if o["repo"] != ANY and o["agent"] == ANY and o["tier"] == ANY}
     return {"default": cfg.default, "ceiling": cfg.ceiling, "earn": dict(cfg.earn), "by_repo": dict(by_repo),

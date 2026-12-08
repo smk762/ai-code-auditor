@@ -789,10 +789,10 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
     With ``validate.use_ci_python`` on (off by default: ai-code-auditor's suite on 3.12 passed the 600 s
     per-run limit), the one Python version every ``python-version`` in the project's own CI workflows names
     (:func:`ci_python`), when it satisfies ``requires-python``: a check that passes in CI must not fail
-    here for the interpreter alone (ai-code-auditor's CI runs 3.12, the image 3.11, and its review-key
-    test reads 3.12's f-string tokens). Else the image's own interpreter when it satisfies the
-    project's ``requires-python`` (or the project declares none): nothing to download, and envs keep
-    their cache keys. Otherwise the oldest minor version that satisfies it, which is what a project's
+    here for the interpreter alone (ai-code-auditor's CI ran 3.12 while the image ran 3.11, and its
+    review-key test reads 3.12's f-string tokens; the image is on CI's 3.12 since #557). Else the
+    image's own interpreter when it satisfies the project's ``requires-python`` (or the project declares
+    none): nothing to download, and envs keep their cache keys. Otherwise the oldest minor version that satisfies it, which is what a project's
     CI most often tests first (#141)."""
     import sys
 

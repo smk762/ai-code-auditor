@@ -7,7 +7,7 @@ these settings from the environment any more.
 
 - **Missing or unreadable file** (no file, a permission error): the code defaults in ``SPEC``, with one warning.
   A spend cap never becomes uncapped that way: every cap's default is a number, except the pack loop's night
-  budget, whose default (null) means the loop doesn't run.
+  budgets (one per model provider), whose default (null) means that provider runs no session.
 - **Bad file** (not YAML, not a mapping, an unknown key, a wrong type, a value out of range): ``LimitsError`` at
   load, like ``config/ecosystem.yaml``'s validation. Nothing falls back to a default for a value that is there.
 - **Uncapped**: a ``usd`` entry set to ``null`` has no cap, as an empty ``AI_AUDIT_BUDGET_*`` variable used to.
@@ -18,6 +18,10 @@ these settings from the environment any more.
 - **Scope policy** (``tokens.max_scope_by_model``, #512): the one mapping of names to words, not numbers. Each key is
   a model (``claude-haiku-5.5``), each value the highest agent-token scope it may hold (``read``, ``work`` or
   ``admin``); a model not listed may hold any. :func:`max_scope_by_model` reads it.
+- **Outside models** (``pack_loop.outside``): the other mapping keyed by names. Each key is an outside model
+  (``xai/grok-4.7``) with a ``tier`` (the Claude tier it stands beside: ``sonnet`` or ``haiku``) and a ``share_pct``
+  (the percent of that tier's pack-loop packs it is given). :func:`outside_models` reads it; the shares may not pass
+  100 together.
 - **Retired variables** (``RETIRED_ENV``): if one is still set (a host ``.env`` from before), the first load logs
   one warning naming it, never its value, and the key that replaces it. The value is ignored.
 
@@ -82,13 +86,17 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "spend.total_usd": (USD, 190.0),
     **{f"spend.providers.{p}_usd": (USD, PROVIDER_DEFAULT) for p in OUTSIDE_PROVIDERS},
     **{f"spend.lanes.{lane}_usd": (USD, usd) for lane, usd in LANE_DEFAULTS.items()},
-    "spend.pack_loop_night_usd": (USD, None),
+    **{f"spend.pack_loop_night_usd.{p.id}": (USD, None) for p in PROVIDERS},
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
-    "pack_loop.night_packs": (COUNT, 20),
+    "spend.warn_hours_before": (Kind(False, 0.0, lo_open=True), 36.0),
+    "spend.warn_margin_pct": (Kind(False, 0.0, 1000.0), 25.0),
+    **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in PROVIDERS},
     "validate.max_concurrent": (COUNT, 3),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
     "validate.use_ci_python": (FLAG, False),
+    "validate.test_timeout_s": (Kind(True, 60, 7200), 1200),
+    "validate.timeout_breaker_runs": (COUNT, 2),
     "nightly.revalidate_packs": (COUNT0, 20),
     "nightly.awaiting_evidence_prs": (COUNT0, 5),
     "nightly.merge_retry_max": (COUNT, 3),
@@ -124,6 +132,11 @@ SPEC: dict[str, tuple[Kind, Any]] = {
 # Mappings whose keys are names (a model) and whose values are one of a set of words, not a number.
 SCOPE_POLICY = "tokens.max_scope_by_model."
 TOKEN_SCOPES = ("read", "work", "admin")
+# The outside models that take a share of the pack loop's packs: ``pack_loop.outside.<provider>/<model>.tier`` (the
+# Claude tier it stands beside) and ``.share_pct`` (percent of that tier's packs it is given).
+OUTSIDE_MODELS = "pack_loop.outside."
+OUTSIDE_FIELDS = ("tier", "share_pct")
+OUTSIDE_TIERS = ("sonnet", "haiku")
 SHARED_ONLY = ("spend.total_usd", "spend.reset_day", "spend.providers.")
 
 # The environment variables these keys replaced. Set, each is ignored with a warning naming it.
@@ -132,7 +145,7 @@ RETIRED_ENV: dict[str, str] = {
     "AI_AUDIT_BUDGET_RESET_DAY": "spend.reset_day",
     **{f"AI_AUDIT_BUDGET_{p.upper()}_USD": f"spend.providers.{p}_usd" for p in OUTSIDE_PROVIDERS},
     **{f"AI_AUDIT_BUDGET_{lane.upper()}_USD": f"spend.lanes.{lane}_usd" for lane in LANE_DEFAULTS},
-    "AI_AUDIT_PACK_LOOP_BUDGET_USD": "spend.pack_loop_night_usd",
+    "AI_AUDIT_PACK_LOOP_BUDGET_USD": "spend.pack_loop_night_usd.anthropic",
     "AI_AUDIT_VALIDATE_MAX_CONCURRENT": "validate.max_concurrent",
     "AI_AUDIT_VALIDATE_CACHE_MAX_GB": "validate.cache_max_gb",
     "AI_AUDIT_VALIDATE_CACHE_MAX_AGE_DAYS": "validate.cache_max_age_days",
@@ -185,6 +198,8 @@ def _check(key: str, value: Any, where: Path) -> Any:
         if value not in TOKEN_SCOPES:
             raise LimitsError(f"{where}: {key} must be one of {', '.join(TOKEN_SCOPES)}, got {value!r}")
         return value
+    if key.startswith(OUTSIDE_MODELS):
+        return _check_outside(key, value, where)
     if key not in SPEC:
         raise LimitsError(f"{where}: unknown key {key!r} (the keys are in auditor/limits.py SPEC)")
     kind, _ = SPEC[key]
@@ -209,6 +224,33 @@ def _check(key: str, value: Any, where: Path) -> Any:
         bound += f" and at most {kind.hi:g}" if math.isfinite(kind.hi) else ""
         raise LimitsError(f"{where}: {key} must be {bound}, got {value!r}")
     return int(value) if kind.integer else float(value)
+
+
+def _check_outside(key: str, value: Any, where: Path) -> Any:
+    model, _, name = key.removeprefix(OUTSIDE_MODELS).rpartition(".")
+    provider, _, bare = model.partition("/")
+    if name not in OUTSIDE_FIELDS or provider not in OUTSIDE_PROVIDERS or not bare:
+        raise LimitsError(f"{where}: {key}: want pack_loop.outside.<provider>/<model>.<{'|'.join(OUTSIDE_FIELDS)}> "
+                          f"with a provider of {', '.join(OUTSIDE_PROVIDERS)}")
+    if name == "tier":
+        if value not in OUTSIDE_TIERS:
+            raise LimitsError(f"{where}: {key} must be one of {', '.join(OUTSIDE_TIERS)}, got {value!r}")
+        return value
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
+        raise LimitsError(f"{where}: {key} must be a percentage, 0 to 100, got {value!r}")
+    return float(value)
+
+
+def _check_outside_whole(values: dict[str, Any], where: str) -> None:
+    """Every outside model has both fields, and the shares together leave Claude something."""
+    models = outside_models(values)
+    for model, got in models.items():
+        missing = [f for f in OUTSIDE_FIELDS if f not in got]
+        if missing:
+            raise LimitsError(f"{where}: pack_loop.outside.{model} lacks {', '.join(missing)}")
+    total = sum(m["share_pct"] for m in models.values())
+    if total > 100:
+        raise LimitsError(f"{where}: the pack_loop.outside shares add up to {total:g}%, more than every pack")
 
 
 def _read(path: Path, *, profile_copy: bool) -> dict[str, Any] | None:
@@ -275,6 +317,7 @@ def load() -> dict[str, Any]:
             got = _read(p, profile_copy=i > 0)
             if got:
                 values.update(got)
+        _check_outside_whole(values, " + ".join(str(p) for p in files))
         _cache = (stamp, values)
         return values
 
@@ -325,6 +368,27 @@ def usd(key: str) -> float | None:
 def max_scope_by_model() -> dict[str, str]:
     """``tokens.max_scope_by_model``: each listed model's highest agent-token scope."""
     return {k.removeprefix(SCOPE_POLICY): v for k, v in load().items() if k.startswith(SCOPE_POLICY)}
+
+
+def outside_models(values: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """``pack_loop.outside``: ``{"xai/grok-4.7": {"tier": "sonnet", "share_pct": 10.0}}``, by model id."""
+    out: dict[str, dict[str, Any]] = {}
+    for k, v in (load() if values is None else values).items():
+        if k.startswith(OUTSIDE_MODELS):
+            model, _, name = k.removeprefix(OUTSIDE_MODELS).rpartition(".")
+            out.setdefault(model, {})[name] = v
+    return dict(sorted(out.items()))
+
+
+def pack_loop_night_usd() -> dict[str, float | None]:
+    """``spend.pack_loop_night_usd``: the dollars one night of the pack loop may spend on each model provider's
+    sessions; None = that provider runs none."""
+    return {p.id: usd(f"spend.pack_loop_night_usd.{p.id}") for p in PROVIDERS}
+
+
+def night_packs_per_severity() -> dict[str, int]:
+    """``pack_loop.night_packs_per_severity``: the packs of one severity each model provider works a night at most."""
+    return {p.id: count(f"pack_loop.night_packs_per_severity.{p.id}") for p in PROVIDERS}
 
 
 def lane_caps() -> dict[str, float | None]:

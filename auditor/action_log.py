@@ -185,6 +185,12 @@ def record_change(change: dict[str, Any], *, by: str = "cli") -> None:
     append({**row, "client": "local"})
 
 
+def caller() -> str:
+    """How this request authenticated (``token``, ``auth_code``, ``jwt``, ``agent:<id>``, ``open``), or ""."""
+    cur = _request.get()
+    return str((cur or {}).get("caller") or "")
+
+
 def agent() -> str:
     """The agent the server resolved from the request's token (#270), or "": never the request's own claim."""
     cur = _request.get()

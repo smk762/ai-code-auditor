@@ -116,6 +116,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/outcome-labels": "label",
     "POST /audit/repro-labels": "label",
     "POST /audit/recurrence-labels": "label",
+    "POST /audit/trust/harm-labels": "label",
     "POST /audit/agents/tokens": "admin",
     "POST /audit/autonomy/merge": "merge",
     "POST /audit/autonomy/grants": "admin",
@@ -128,6 +129,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/packs/gc": "admin",
     "POST /audit/trust/refresh": "admin",
     "POST /audit/cost/refresh": "admin",
+    "POST /audit/validate/circuits/clear": "admin",
     "POST /audit/merge": "merge_refresh",
     "POST /audit/hooks/github": "merge_refresh",
     "POST /audit/git/diff": "git",
@@ -212,11 +214,12 @@ def risk_tier(severity: str | None) -> Tier | None:
 
 def model_of_agent(agent: str) -> str | None:
     """The model an agent id names (``claude-code:claude-opus-5.5`` → ``claude-opus-5-5``, the inverse of
-    ``pack_loop.agent_for``), or None for a caller that isn't an agent."""
+    ``pack_loop.agent_for``), or None for a caller that isn't an agent. Only a Claude id's version was dotted: an
+    outside model's keeps its own (``fix-loop:grok-4.7`` → ``grok-4.7``, the name the ledger prices)."""
     _, sep, model = agent.partition(":")
     if not sep or not model:
         return None
-    return re.sub(r"-(\d+)\.(\d+)$", r"-\1-\2", model)
+    return re.sub(r"-(\d+)\.(\d+)$", r"-\1-\2", model) if model.startswith("claude") else model
 
 
 # ── loading ──────────────────────────────────────────────────────────────────

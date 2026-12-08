@@ -36,6 +36,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from auditor import agent_tokens, trailers, untrusted
+from auditor.validate_client import request_timeout_s
 from auditor.pack_feedback import Category as FeedbackCategory
 
 logger = logging.getLogger(__name__)
@@ -44,7 +45,6 @@ PATH = "/mcp"
 FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization",
                      "x-audit-origin", "x-audit-session", "user-agent")  # the last three: the action log's origin
 CALL_TIMEOUT_S = 60.0
-VALIDATE_TIMEOUT_S = 1800.0  # validate_patch runs a repo's tests on both trees, plus a flake rerun
 
 Risk = Literal["read", "write"]
 ANNOTATIONS: dict[Risk, ToolAnnotations] = {
@@ -231,7 +231,8 @@ async def validate_patch(ctx: Context, repo: str, patch: str, pack_id: str = "",
                        ("evidence_waiver", evidence_waiver), ("base_ref", base_ref), ("agent", agent)):
         if value:
             body[key] = value
-    return (await _call(ctx, "POST", "/audit/validate_patch", body=body, timeout_s=VALIDATE_TIMEOUT_S)).json()
+    return (await _call(ctx, "POST", "/audit/validate_patch", body=body,
+                        timeout_s=float(request_timeout_s()))).json()
 
 
 @_tool("read")

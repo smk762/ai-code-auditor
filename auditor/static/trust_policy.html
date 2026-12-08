@@ -13,7 +13,7 @@
   <header class="page">
     <h1>Trust policy</h1>
     <div class="sub" id="sub">Loading…</div>
-    <p class="hint">What an agent may do and why, built when the page loads from the config and code that enforce it, so it can't drift from them. Every row names its source: where to change it. Measured trust is on <a href="/ui/trust">Agent trust</a>; each unit's rank and run: <span class="mono">ai-audit autonomy</span>.</p>
+    <p class="hint">What an agent may do and why, built when the page loads from the config and code that enforce it, so it can't drift from them. Every row names its source: where to change it. Measured trust is on <a href="/ui/trust">Agent trust</a>; fix-forwards waiting for a person's harm label are on <a href="/ui/harm-labels">Harm review</a>.</p>
   </header>
 
   <section class="grid" id="defines">
@@ -23,10 +23,12 @@
       <h3>Who the agent is</h3>
       <div class="table-wrap"><table id="identity"><thead><tr><th>Where</th><th>How the agent is identified</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <h3>Risk tiers and N</h3>
-      <p class="hint">A PR counts in the highest tier among the packs it resolved. N is the run of clean PRs that earns merge in the tier.</p>
-      <div class="table-wrap"><table id="tiers-n"><thead><tr><th>Tier</th><th>Pack severities</th><th class="num">N</th><th>What a run of N shows</th><th>Source</th></tr></thead><tbody></tbody></table></div>
-      <h3>What breaks a run</h3>
-      <div class="table-wrap"><table id="run-breaks"><thead><tr><th>Rule</th><th>In force</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <p class="hint">A PR counts toward the harm run in the highest tier among the packs it resolved; each pack counts toward effectiveness in its own tier. N is the harm run that merge needs in the tier; T is the effectiveness tolerance.</p>
+      <div class="table-wrap"><table id="tiers-n"><thead><tr><th>Tier</th><th>Pack severities</th><th class="num">N</th><th class="num">T</th><th>What it shows</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Harm: a run, broken by one event</h3>
+      <div class="table-wrap"><table id="harm"><thead><tr><th>Rule</th><th>In force</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Effectiveness: a rate, with hysteresis</h3>
+      <div class="table-wrap"><table id="effectiveness"><thead><tr><th>Rule</th><th>In force</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <h3>Evidence</h3>
       <p class="hint">What validate_patch must show before a pack counts as resolved. A waiver resolves a pack but never earns toward a rank.</p>
       <div class="table-wrap"><table id="evidence"><thead><tr><th>Kind</th><th>Needs</th><th>Source</th></tr></thead><tbody></tbody></table></div>
@@ -41,11 +43,19 @@
       <p class="hint" id="start"></p>
       <h3>Earning merge</h3>
       <div class="table-wrap"><table id="earn"><thead><tr><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
-      <h3>Failing</h3>
+      <h3>Demotion</h3>
       <div class="table-wrap"><table id="demote"><thead><tr><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <h3>Model upgrades</h3>
       <p class="hint" id="predecessor-rule"></p>
       <div class="table-wrap"><table id="predecessors"><thead><tr><th>New agent</th><th>Replaces</th><th>Rule</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="grid" id="state">
+    <div class="card span-12">
+      <h2>Where each unit stands</h2>
+      <p class="hint" id="state-sub"></p>
+      <div class="table-wrap"><table id="units"><thead><tr><th>Unit</th><th>Rank</th><th class="num">Harm run</th><th class="num">Harms</th><th class="num">Waiting labels</th><th>Effectiveness</th><th class="num">Came back / packs</th><th>95% bounds vs T</th><th>Before records (prior)</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
 
@@ -133,8 +143,10 @@ function render(p) {
   const d = p.defines;
   document.getElementById("unit").innerHTML = `${esc(d.unit.text)} ${src(d.unit.source)}`;
   fill("identity", d.identity, (r) => [esc(r.where), esc(r.how), src(r.source)]);
-  fill("tiers-n", d.tiers, (r) => [code(r.tier), list(r.severities), int(r.n), esc(r.meaning), src(r.source)]);
-  fill("run-breaks", d.run_breaks, (r) => [esc(r.rule), r.applies ? "yes" : `<span class="muted">no</span>`, src(r.source)]);
+  fill("tiers-n", d.tiers, (r) => [code(r.tier), list(r.severities), int(r.n), r.tolerance == null ? "—" : pct(r.tolerance), esc(r.meaning), src(r.source)]);
+  const inForce = (r) => [esc(r.rule), r.applies ? "yes" : `<span class="muted">no</span>`, src(r.source)];
+  fill("harm", d.harm, inForce);
+  fill("effectiveness", d.effectiveness, inForce);
   fill("evidence", d.evidence_kinds, (r) => [code(r.kind), esc(r.needs), src(r.source)]);
   fill("settings", d.settings, (r) => [code(r.key), value(r.value), esc(r.meaning), src(r.source)]);
 
@@ -145,13 +157,24 @@ function render(p) {
   document.getElementById("predecessor-rule").innerHTML = `${esc(e.predecessor_rule.rule)} ${src(e.predecessor_rule.source)}`;
   fill("predecessors", e.predecessors, (r) => [code(r.new), code(r.replaces), esc(r.rule), src(r.source)], "no predecessor is listed");
 
+  const st = p.state;
+  document.getElementById("state-sub").innerHTML = `Last refresh ${st.refreshed_at ? UI.ago(st.refreshed_at) : "never"}. ${int(st.pending_harm_candidates)} fix-forward candidate(s) wait for a person's label (${int(st.pending_harm_candidates_verified)} on verified PRs, which hold a promotion back): <a href="${esc(st.label_page)}">label them</a>. ${src(st.source)}`;
+  fill("units", st.units, (r) => [
+    `${code(r.unit)}${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ""}`,
+    `${code(r.rank)}${r.eligible_for ? ` <span class="muted">eligible ${esc(r.eligible_for)}</span>` : ""}${r.provisional ? ` <span class="tag">provisional</span>` : ""}`,
+    r.run == null ? "—" : `${int(r.run)} / ${int(r.n)}`, r.harms == null ? "—" : int(r.harms), int(r.candidates),
+    r.verdict ? code(r.verdict) : "—",
+    r.packs == null ? "—" : `${int(r.came_back)} / ${int(r.packs)}`,
+    r.lower == null ? "—" : `${pct(r.lower)}–${pct(r.upper)} vs ${pct(r.tolerance)}`,
+    r.prior ? esc(r.prior) : `<span class="muted">none</span>`], "no unit yet: the nightly refresh writes them");
+
   const u = p.unlocks;
   fill("ranks", u.ranks, (r) => [`${code(r.rank)}${r.marks.map((m) => ` <span class="tag">${esc(m)}</span>`).join("")}`, code(r.level), esc(r.permits), esc(r.reached), src(r.source)]);
   fill("scopes", u.tokens.scopes, (r) => [code(r.scope), esc(r.permits), src(r.source)]);
   fill("work-routes", u.tokens.work_routes, (r) => [code(r.method), code(r.route), src(r.source)]);
   document.getElementById("unlisted-model").textContent = `The highest scope a model's agent token may hold. ${u.tokens.unlisted_model}`;
   fill("max-scope", u.tokens.max_scope_by_model, (r) => [code(r.model), code(r.max_scope), src(r.source)], "no model is capped");
-  document.getElementById("tiers-note").innerHTML = `${esc(u.model_tiers.note)} LOW trial salt ${code(u.model_tiers.low_trial_salt)}.`;
+  document.getElementById("tiers-note").innerHTML = `${esc(u.model_tiers.note)} LOW trial salt ${code(u.model_tiers.low_trial_salt)}; outside share salt ${code(u.model_tiers.outside_salt)}.`;
   fill("tiers", u.model_tiers.rules, (r) => [esc(r.when), code(r.tier),
     r.models.map((m, i) => `${code(m)} <span class="muted">(${esc(r.agents[i])})</span>`).join("<br>"),
     r.max_token_scope.map(code).join("<br>"), src(r.source)]);

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harm review</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-trust page-harm-labels">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Did the PR break something that worked?</h1>
+    <div class="sub" id="sub">Loading…</div>
+    <p class="hint">Each item is a merged agent PR and a later <span class="mono">fix:</span> commit naming it: a fix-forward. The matcher only finds candidates (in the #558 backtest one in four was real harm), so a person decides. <b>Harmful</b>: the PR broke something that worked, and the later commit repairs it. This demotes the agent's unit one rank and restarts its harm run. <b>Incomplete</b>: the PR only partly fixed its own bug and the later commit finishes the job. Counts for nothing under harm. <b>False match</b>: the later commit isn't about this PR. Counts for nothing. An unlabelled candidate on a verified PR holds a promotion back and never demotes. The latest label wins; every label is kept. The rule: <a href="/ui/trust/policy">Trust policy</a>. Without the page: <span class="mono">ai-audit harm-label list</span> and <span class="mono">ai-audit harm-label add &lt;id&gt; &lt;label&gt;</span>, or <span class="mono">GET /audit/trust/harm-candidates.json</span> and <span class="mono">POST /audit/trust/harm-labels</span> with a person's credentials (no agent token may label).</p>
+    <label class="muted"><input type="checkbox" id="show-all"> show labelled candidates too</label>
+  </header>
+
+  <section class="grid" id="items"></section>
+</main>
+
+<script>
+const { esc } = UI;
+let data = null;
+
+function card(c, k) {
+  const labels = data.labels.map((l) => `<button type="button" class="choice${c.label === l.id ? " picked" : ""}" data-k="${k}" data-id="${esc(l.id)}" aria-pressed="${c.label === l.id}">${esc(l.text)}</button>`).join("");
+  return `<div class="card span-12 item" id="c${k}">
+    <div class="meta">
+      <span class="mono">${esc(c.repo || "")}</span>
+      <a href="${esc(c.pr || "#")}" target="_blank" rel="noopener">PR #${esc(c.number ?? "")}</a>
+      <span class="muted">merged ${esc((c.merged_at || "").slice(0, 10))} · ${esc(c.agent || "")} · ${esc(c.tier || "")} · ${esc(c.attribution || "")}${c.counts ? "" : " (not verified: can't move a rank)"}</span>
+    </div>
+    <h2>Later commit <span class="mono">${esc(String(c.sha || "").slice(0, 12))}</span> <span class="muted">${esc((c.at || "").slice(0, 10))}</span></h2>
+    <p class="muted">Untrusted repo data below: the commit's own text, shown as written.</p>
+    <pre class="mono untrusted" data-field="subject"></pre>
+    <pre class="mono untrusted" data-field="diff"></pre>
+    ${c.label ? `<p class="muted">Labelled ${esc(c.label)} by ${esc(c.by || "")} ${c.labelled_at ? UI.ago(c.labelled_at) : ""}${c.note ? `: ${esc(c.note)}` : ""}</p>` : ""}
+    <input type="text" maxlength="500" placeholder="Note (optional)" data-note="${k}" aria-label="Note">
+    <div class="choices" role="group" aria-label="Label">${labels}</div>
+    <span class="muted" data-status="${k}" aria-live="polite"></span>
+  </div>`;
+}
+
+function render() {
+  document.getElementById("sub").textContent = `${data.pending} waiting for a label, ${data.items.length} shown.`;
+  const box = document.getElementById("items");
+  box.innerHTML = data.items.length ? data.items.map(card).join("")
+    : `<div class="card span-12 muted">Nothing waits for a label.</div>`;
+  data.items.forEach((c, k) => {  // repo text goes in as text, never as markup
+    const el = document.getElementById(`c${k}`);
+    el.querySelector('[data-field="subject"]').textContent = c.subject || "(no subject)";
+    el.querySelector('[data-field="diff"]').textContent = c.diff || "(no diff: the repo's mirror doesn't have this commit)";
+  });
+}
+
+async function load() {
+  const all = document.getElementById("show-all").checked ? "?all=1" : "";
+  try {
+    data = await (await fetch(`/audit/trust/harm-candidates.json${all}`)).json();
+    render();
+  } catch (e) {
+    document.getElementById("sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+}
+
+document.getElementById("items").addEventListener("click", async (e) => {
+  const b = e.target.closest("button.choice");
+  if (!b) return;
+  const k = Number(b.dataset.k), c = data.items[k];
+  const note = document.querySelector(`[data-note="${k}"]`).value;
+  const status = document.querySelector(`[data-status="${k}"]`);
+  status.textContent = "Saving…";
+  try {
+    const saved = await UI.send("POST", "/audit/trust/harm-labels", { id: c.id, label: b.dataset.id, note });
+    Object.assign(c, { label: saved.label, by: saved.by, note: saved.note, labelled_at: saved.at });
+    render();
+    document.querySelector(`[data-status="${k}"]`).textContent = "Saved. The next ranks refresh reads it.";
+  } catch (err) {
+    status.innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  }
+});
+document.getElementById("show-all").addEventListener("change", load);
+load();
+</script>
+</body>
+</html>

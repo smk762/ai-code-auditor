@@ -69,7 +69,7 @@ def test_ci_and_the_image_install_only_from_the_lock() -> None:
            for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
            if _UNLOCKED.search(line) and not line.lstrip().startswith("#")]
     assert not bad, "install through scripts/install_locked.sh:\n" + "\n".join(bad)
-    assert "scripts/install_locked.sh image" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "scripts/install_locked.sh --editable image" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 
 def test_the_installer_and_the_image_pin_one_uv() -> None:
@@ -85,3 +85,13 @@ def test_ci_runs_the_suite_in_parallel_workers() -> None:
     assert re.search(r"^\s*run: pytest\b.*\s-n auto\b", workflow, re.M), "tests.yml must run `pytest -n auto`"
     dev = PYPROJECT["project"]["optional-dependencies"]["dev"]
     assert any(canonicalize_name(Requirement(r).name) == "pytest-xdist" for r in dev)
+
+
+def test_the_image_imports_auditor_from_app_whatever_the_cwd() -> None:
+    """A copy in site-packages has no config/ beside it: limits read there fall back to the code defaults, so the
+    `ai-audit` console script (`docker exec audit-api ai-audit ...`) ran on other limits than the API. The image
+    installs editable, and its build imports from / and fails unless limits and cli resolve to /app."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    [run] = [b for b in re.split(r"\n(?=[A-Z]+ )", text) if "install_locked.sh" in b and b.startswith("RUN")]
+    assert "--editable image" in run
+    assert "cd / &&" in run and "m.SHARED.is_file()" in run and "'/app/cli.py'" in run

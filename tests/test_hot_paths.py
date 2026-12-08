@@ -252,3 +252,82 @@ def test_the_refresh_builds_in_a_child_process(tmp_path: Path) -> None:
     rebuild_index(tmp_path)
     head = usage_store.refresh_isolated(tmp_path)
     assert head["generated_at"] and usage_store.load_records(tmp_path) and usage_store.load_usage(tmp_path)
+
+
+def test_a_prs_github_reads_go_out_together(monkeypatch) -> None:
+    """/audit/autonomy/decide reads the PR, its commits, its diff and its files from GitHub on every call (#61):
+    one after another, each paying its own connection and lookup, they took 19 s. The barrier lets no read finish
+    until all four are in flight, so reads made one at a time break it."""
+    import threading
+
+    from auditor import awaiting_evidence as ae
+
+    hub = ae.GitHubHub(token="t")
+    together = threading.Barrier(4, timeout=10)
+    sha = "b" * 40
+    diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        together.wait()
+        if "diff" in accept:
+            return diff
+        if "/commits" in path:
+            return [{"commit": {"message": "fix\n\nPack: pack-a"}}]
+        if "/files" in path:
+            return [{"filename": "x.py", "status": "modified", "sha": sha}]
+        return {"title": "t", "draft": True, "state": "open", "head": {"sha": "c" * 40}, "body": "b"}
+
+    monkeypatch.setattr(hub, "_call", call)
+    # the same answer the serial reads gave
+    assert hub.pull("o/r", 7) == {"title": "t", "draft": True, "state": "open", "head": "c" * 40, "body": "b",
+                                  "messages": ["fix\n\nPack: pack-a"], "diff": diff,
+                                  "files": [{"filename": "x.py", "status": "modified", "sha": sha}]}
+
+
+def test_a_failed_read_still_fails_the_pull(monkeypatch) -> None:
+    """Reading in parallel must not swallow an error: a PR that can't be read derives nothing (merge_trust)."""
+    from auditor import awaiting_evidence as ae
+
+    hub = ae.GitHubHub(token="t")
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        if "diff" in accept:
+            raise OSError("GitHub is down")
+        return [] if "/commits" in path or "/files" in path else {"title": "t"}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(OSError, match="GitHub is down"):
+        hub.pull("o/r", 7)
+
+
+def test_usage_json_is_built_once_until_the_ledger_changes(monkeypatch) -> None:
+    """Pages poll /audit/usage.json every few seconds; each build is ~0.3 s of CPU in the API process. A poll with
+    nothing new in the ledger serves the last build; any spend written rebuilds it, so it is never behind the
+    ledger."""
+    from auditor import usage_dashboard
+    from auditor.spend_ledger import get_ledger
+
+    builds = []
+    real = usage_dashboard.usage_data
+    monkeypatch.setattr(usage_dashboard, "usage_data", lambda r="month": builds.append(r) or real(r))
+    client = TestClient(audit_api.app)
+    first = client.get("/audit/usage.json", params={"range": "month"})
+    assert first.status_code == 200 and first.headers["content-type"] == "application/json"
+    assert client.get("/audit/usage.json", params={"range": "month"}).content == first.content
+    assert client.get("/audit/usage.json").content == first.content  # no range is the month
+    assert builds == ["month"]
+    client.get("/audit/usage.json", params={"range": "7d"})
+    assert builds == ["month", "7d"]  # each range has its own
+
+    get_ledger().record("audit", "claude-haiku-5-5", 1_000_000, 0, note="argus-cortex")  # $0.10
+    after = client.get("/audit/usage.json", params={"range": "month"}).json()
+    assert builds == ["month", "7d", "month"]
+    assert after["month"]["spent"] == pytest.approx(first.json()["month"]["spent"] + 0.1)
+    # the same answer as building it directly
+    fresh = real("month")
+    assert {k: v for k, v in after.items() if k != "generated_at"} == \
+        {k: v for k, v in fresh.items() if k != "generated_at"}
+
+    monkeypatch.setattr(usage_dashboard, "MEMO_TTL_S", 0.0)  # past its age it is rebuilt even with no new spend
+    client.get("/audit/usage.json", params={"range": "month"})
+    assert builds[-1] == "month" and len(builds) == 4
