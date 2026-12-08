@@ -80,6 +80,7 @@ import yaml
 from auditor import action_log, agent_tokens, http_open, limits, pack_feedback, pack_preflight, untrusted, work
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
+from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
 
@@ -142,9 +143,10 @@ with nothing changed since its last run. A pack you judge wrong or blocked needs
 validate_patch: once for each fix you believe complete (rules 1 and 2 pass), at most {max_validates} times.
 - Name your repro test in "pack_tests" and say "agent" on the first call.
 - Save the whole response to a file and read it from there:
-  curl -s --max-time 1800 -o /tmp/vp-{pack_id}.json ... (Bash timeout 600000). Read passed, the pack's status, reason
-  and failures. Never send it again to see its output. If the call times out on your side or moves to the
-  background, the run is still going: wait for the file, don't resend.
+  curl -s --max-time {validate_max_time} -o /tmp/vp-{pack_id}.json ... (Bash timeout 600000). Read passed, the pack's
+  status, reason and failures. Never send it again to see its output. If the call times out on your side or moves to
+  the background, the run is still going: wait for the file, don't resend. If it says the tests timed out, or that
+  the timeout circuit refuses the commit, don't validate again: that is the environment, not your fix.
 - 429: wait Retry-After seconds and resend. A fail: read why, fix, and only then validate again.
 The loop records every test and validate_patch command you run."""
 
@@ -850,7 +852,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         wt, branch = make_worktree(pick.checkout, pick.id)
         o.worktree, o.branch = str(wt), branch
         prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=agent_for(o.model),
-                                 max_validates=MAX_VALIDATES) + str(hand.get("prompt") or "")
+                                 max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
+            str(hand.get("prompt") or "")
         res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
                           billing=o.billing)
         o.pr_url = pr_for(wt, branch)

@@ -507,3 +507,14 @@ def test_every_configured_default_model_is_priced(monkeypatch) -> None:
     assert {"conductor", "workers", "pr_review", "hunter loop", "outside models", "pack loop haiku"} <= wheres
     unpriced = sorted({f"{m} ({w})" for w, m, in_use in configured if in_use and not is_priced(m)})
     assert unpriced == [], "a model the defaults run is missing from auditor/spend_ledger.PRICES"
+
+
+def test_an_open_timeout_circuit_fails_the_watchdog_once_per_commit(tmp_path) -> None:
+    from auditor import validate_circuit
+
+    assert [c.status for c in watchdog.check_circuits(output_dir=tmp_path)] == ["ok"]
+    for _ in range(2):
+        validate_circuit.record(tmp_path, "r", "a" * 40, timed_out_run=True, timeout_s=1200)
+    [c] = watchdog.check_circuits(output_dir=tmp_path)
+    assert c.status == "fail" and c.name == "circuits:r" and "aaaaaaaaaaaa" in c.detail
+    assert c.alert_key == "r@" + "a" * 40 and "circuits/clear" in c.next_step
