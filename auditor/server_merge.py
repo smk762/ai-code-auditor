@@ -55,6 +55,34 @@ MERGE_METHOD = "merge"  # a merge commit, as the house rules merge
 API = "https://api.github.com"
 REASON_MAX = 400
 
+# Every refusal the route gives, by its code (the action log keeps the codes; the policy page lists these).
+# test_server_merge checks each code the route can give is here.
+CONDITIONS: dict[str, str] = {
+    "no_agent_token": "The caller sends an agent's own token: a person merges on GitHub, not here.",
+    "no_merge_credential": "The server has its own merge identity (AI_AUDIT_MERGE_TOKEN); never the read token.",
+    "no_github_mirror": "The repo has a GitHub mirror in the mirror config.",
+    "pr_unreadable": "The PR can be read from GitHub, by decide and by the merge identity.",
+    "no_credited_agent": "Decide credits one agent: a validate_patch run by that agent's own token resolved packs on "
+                         "this exact diff.",
+    "agent_mismatch": "The caller is the agent decide credits.",
+    "decide": "Decide answers may_merge (rank merge in the PR's tier, under the ceiling, not sensitive, no policy "
+              "path, not suspended, not a draft), or a live merge grant covers the agent, repo and tier and decide "
+              "asked again with it allows the merge.",
+    "not_open": "The PR is open (not closed or already merged).",
+    "draft": "The PR is not a draft.",
+    "base_not_dev": "The PR is based on dev, never main.",
+    "head_moved": "The PR's head on GitHub is the commit decide judged.",
+    "not_mergeable": "GitHub says the PR merges cleanly (mergeable true).",
+    "mergeable_unknown": "GitHub has worked out whether it merges (mergeable not still null).",
+    "ci_not_green": "The check rollup on that exact head sha reads SUCCESS; pending, missing or unreadable is not "
+                    "green.",
+    "no_merge_signal": "The repo's CI counts as a merge signal (repo_readiness.ci_merge_signal: CI runs the tests and "
+                       "is green on dev, in a fresh readiness report).",
+    "merge_refused": "GitHub accepts the merge pinned to the checked head (a push after the checks is a 409).",
+    "merge_error": "The merge call answers; one that fails is recorded as error and settled nightly by merge sha.",
+    "internal_error": "Nothing unexpected happens on the way; anything that does refuses.",
+}
+
 
 class MergeHub(Protocol):
     """The GitHub calls the merge route makes with its own identity; :class:`GitHubMergeHub` is the real one."""

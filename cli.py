@@ -543,6 +543,33 @@ def _build_parser() -> argparse.ArgumentParser:
     atl = at_sub.add_parser("list", help="Every token: agent, scope, label, dates and a hash prefix")
     atl.add_argument("--json", action="store_true", help="Print the rows as JSON")
 
+    mg = sub.add_parser("merge-grant", help="Merge grants (#546 task 5): a person's standing permission for the "
+                        "server's merge route, with a required expiry; same as /audit/autonomy/grants")
+    mg_sub = mg.add_subparsers(dest="mg_command", required=True)
+    mga = mg_sub.add_parser("add", help="Let the merge route merge for an agent in named repos while its rank is pr "
+                            "(never past the sensitive list, policy paths, a suspension, an unvalidated diff, red CI "
+                            "or a repo whose CI isn't a merge signal)")
+    mga.add_argument("--agent", required=True, help="<tool>[:<model>], or * for any agent")
+    mga.add_argument("--repo", action="append", required=True, help="A repo it covers (repeat for more)")
+    mga.add_argument("--tier-ceiling", default="", choices=["", "LOW", "MEDIUM", "HIGH"],
+                     help="Only PRs up to this risk tier (default: any tier)")
+    mga.add_argument("--reason", required=True, help="Why (20+ characters)")
+    mga.add_argument("--by", required=True, help="Who gives it (your name)")
+    mga.add_argument("--expires-days", type=float, required=True, help="Days until it ends (at most 30)")
+    mgr = mg_sub.add_parser("revoke", help="End a live grant now")
+    mgr.add_argument("--id", required=True, help="The grant id (mg-…)")
+    mgr.add_argument("--reason", required=True, help="Why (20+ characters)")
+    mgr.add_argument("--by", required=True, help="Who revokes it")
+    mgl = mg_sub.add_parser("list", help="The live grants")
+    mgl.add_argument("--json", action="store_true", help="Print them as JSON")
+
+    me = sub.add_parser("merge-enforcement", help="Is the merge route the only thing merging into dev? Read-only: "
+                        "branch protection per repo (check), merges the route's log doesn't account for (reconcile)")
+    me.add_argument("action", choices=["check", "reconcile"])
+    me.add_argument("--repo", action="append", default=None, help="Only this repo (repeat for more)")
+    me.add_argument("--days", type=int, default=14, help="reconcile: how far back to look")
+    me.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     ag = sub.add_parser("agents", help="Per-agent reports (#501)")
     ag_sub = ag.add_subparsers(dest="agents_command", required=True)
     agu = ag_sub.add_parser("usage", help="Per agent token (and the shared token): API calls, claims, validate_patch "
@@ -1523,6 +1550,66 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
 
 
+def _run_merge_grant(args: argparse.Namespace) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from auditor import merge_grants
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    try:
+        if args.mg_command == "add":
+            now = datetime.now(UTC)
+            row = merge_grants.add(agent=args.agent, repos=args.repo, reason=args.reason, by=args.by,
+                                   expires=now + timedelta(days=args.expires_days), tier_ceiling=args.tier_ceiling,
+                                   output_dir=out, now=now, recorded_by="cli")
+            print(f"{row['id']}: {row['agent']} may be merged by the route in {', '.join(row['repos'])}"
+                  f"{' up to ' + row['tier_ceiling'] if row['tier_ceiling'] else ''} until {row['expires']}")
+            return
+        if args.mg_command == "revoke":
+            row = merge_grants.revoke(args.id, reason=args.reason, by=args.by, output_dir=out, recorded_by="cli")
+            print(f"{row['grant']}: revoked")
+            return
+    except merge_grants.GrantError as exc:
+        raise SystemExit(f"merge-grant {args.mg_command}: {exc}") from exc
+    rows = merge_grants.live(out)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return
+    for g in rows:
+        print(f"{g['id']}  {g['agent']}  {','.join(g['repos'])}  tier<={g.get('tier_ceiling') or 'any'}  "
+              f"until {g['expires']}  by {g['by']}: {g['reason']}")
+    if not rows:
+        print("no live merge grants")
+
+
+def _run_merge_enforcement(args: argparse.Namespace) -> None:
+    from auditor import merge_enforcement as me
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if args.action == "check":
+        rep = me.check(args.repo, output_dir=out)
+        if args.json:
+            print(json.dumps(rep, indent=1))
+            return
+        print(f"dev on {len(rep['repos'])} repo(s): " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
+        for r in rep["repos"]:
+            who = f"  who: {', '.join(r['who'])}" if r.get("who") else ""
+            print(f"  {r['status']:10s} {r['repo']}: {r['detail']}{who}")
+        return
+    rep = me.reconcile(out, repos=args.repo, days=args.days)
+    if args.json:
+        print(json.dumps(rep, indent=1))
+        return
+    share = "n/a" if rep["share_by_route"] is None else f"{rep['share_by_route'] * 100:.0f}%"
+    print(f"{rep['merged']} merge(s) into dev in {rep['days']} days, {rep['by_route']} by the merge route ({share}); "
+          f"{rep['unaccounted']} not in its log")
+    for name, r in sorted(rep["repos"].items()):
+        for u in r["unaccounted"]:
+            print(f"  {name}#{u['pr']}  {u['merge_sha'][:12]}  {u['merged_at']}  {u['url']}")
+        if r["error"]:
+            print(f"  {name}: {r['error']}")
+
+
 def _run_embeddings(args: argparse.Namespace) -> None:
     from datetime import datetime
 
@@ -2374,7 +2461,8 @@ def main() -> None:
     # the same admin gate as the runs (listing suspensions only reads)
     if args.command in {"repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
             args.command == "autonomy" and (getattr(args, "refresh", False)
-                                            or getattr(args, "action", None) in {"suspend", "resume"})):
+                                            or getattr(args, "action", None) in {"suspend", "resume"})) or (
+            args.command == "merge-grant" and getattr(args, "mg_command", None) in {"add", "revoke"}):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
         _budget(args)
@@ -2800,6 +2888,10 @@ def main() -> None:
         _run_embeddings(args)
     elif args.command == "agent-token":
         _run_agent_token(args)
+    elif args.command == "merge-grant":
+        _run_merge_grant(args)
+    elif args.command == "merge-enforcement":
+        _run_merge_enforcement(args)
     elif args.command == "agents":
         from auditor import agent_usage
 

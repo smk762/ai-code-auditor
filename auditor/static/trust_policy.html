@@ -60,6 +60,16 @@
       <div class="table-wrap"><table id="work-routes"><thead><tr><th>Method</th><th>Route</th><th>Source</th></tr></thead><tbody></tbody></table></div>
       <p class="hint" id="unlisted-model"></p>
       <div class="table-wrap"><table id="max-scope"><thead><tr><th>Model</th><th>Highest scope</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Server-side merge</h3>
+      <p class="hint" id="merge-rule"></p>
+      <div class="table-wrap"><table id="merge-conditions"><thead><tr><th>Refusal code</th><th>Must hold</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <form id="merge-form" class="token-form">
+        <label>Repo <input type="text" name="repo" required placeholder="argus-cortex"></label>
+        <label>PR <input type="number" name="pr" min="1" required></label>
+        <div><button class="secondary" type="submit">Copy the agent's line</button> <span class="flash" id="merge-flash" role="status"></span></div>
+      </form>
+      <p class="hint">An agent asks the server to merge its own green PR with its own token (MCP: <span class="mono">merge_pr</span>; whether it may: <span class="mono">merge_decide</span>):</p>
+      <textarea id="merge-line" class="mono" rows="3" readonly></textarea>
       <h3>Pack-loop model tiers</h3>
       <p class="hint" id="tiers-note"></p>
       <div class="table-wrap"><table id="tiers"><thead><tr><th>When</th><th>Tier</th><th>Model (agent)</th><th>Max token scope</th><th>Source</th></tr></thead><tbody></tbody></table></div>
@@ -75,6 +85,19 @@
       <h3>Pinned ranks</h3>
       <p class="hint" id="pins-rule"></p>
       <div class="table-wrap"><table id="pins"><thead><tr><th>Agent</th><th>Tier</th><th>Repo</th><th>Rank</th><th>Reason</th></tr></thead><tbody></tbody></table></div>
+      <h3>Merge grants</h3>
+      <p class="hint" id="grants-rule"></p>
+      <div class="table-wrap"><table id="grants"><thead><tr><th>Id</th><th>Agent</th><th>Repos</th><th>Tier up to</th><th>Reason</th><th>By</th><th>Expires</th><th></th></tr></thead><tbody></tbody></table></div>
+      <form id="grant-form" class="token-form">
+        <label>Agent <input type="text" name="agent" required placeholder="claude-code:claude-opus-5.5 or *"></label>
+        <label>Repos <input type="text" name="repos" required placeholder="comma-separated"></label>
+        <label>Tier up to <select name="tier_ceiling"><option value="">any</option><option>LOW</option><option>MEDIUM</option><option>HIGH</option></select></label>
+        <label>Expires in (days) <input type="number" name="days" min="1" max="30" value="7" required></label>
+        <label>Reason <input type="text" name="reason" minlength="20" maxlength="1000" required></label>
+        <label>Given by <input type="text" name="by" maxlength="80" required></label>
+        <div><button class="primary" type="submit">Grant</button> <span class="flash" id="grant-flash" role="status"></span></div>
+      </form>
+      <p class="hint">A person's credential only (the shared token or an admin JWT): every agent token is refused, admin included. Same request: <span class="mono" id="cmd-grant"></span></p>
       <h3>Caps on a change</h3>
       <div class="table-wrap"><table id="caps"><thead><tr><th>When</th><th>Never above</th><th>Source</th></tr></thead><tbody></tbody></table></div>
     </div>
@@ -157,7 +180,68 @@ function render(p) {
     `<a href="https://github.com/smk762/ai-code-auditor/issues/${int(r.issue)}">${esc(r.component)} #${int(r.issue)}</a>`]);
 }
 
-UI.load("/audit/trust/policy.json", render, document.getElementById("sub"));
+const BASE = location.origin;
+const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+function mergeLine() {
+  const fd = new FormData(document.getElementById("merge-form"));
+  const body = JSON.stringify({ repo: String(fd.get("repo") || "<repo>").trim() || "<repo>", pr: Number(fd.get("pr")) || 0 });
+  return `curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' ` +
+    `-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d ${sq(body)}`;
+}
+function grantBody() {
+  const fd = new FormData(document.getElementById("grant-form"));
+  const days = Number(fd.get("days")) || 0;
+  return { agent: String(fd.get("agent") || "").trim(), repos: String(fd.get("repos") || "").split(",").map((r) => r.trim()).filter(Boolean),
+           tier_ceiling: fd.get("tier_ceiling") || "", reason: String(fd.get("reason") || "").trim(), by: String(fd.get("by") || "").trim(),
+           expires: new Date(Date.now() + days * 86400000).toISOString() };
+}
+function updateLines() {
+  document.getElementById("merge-line").value = mergeLine();
+  document.getElementById("cmd-grant").textContent =
+    `curl -s -X POST -H "X-API-Token: $AI_AUDIT_API_TOKEN" -H 'Content-Type: application/json' -d ${sq(JSON.stringify(grantBody()))} "${BASE}/audit/autonomy/grants"`;
+}
+function renderMerge(p) {
+  const m = p.unlocks.merge_route, g = p.overrides.merge_grants;
+  document.getElementById("merge-rule").innerHTML = `${esc(m.rule)} ${code(m.route)}, method ${code(m.method)} into ${code(m.base)}. ` +
+    `Merge identity ${code(m.credential.setting)}: ${m.credential.set ? "set" : "<strong>not set, so nothing merges</strong>"}. ${src(m.credential.source)}`;
+  fill("merge-conditions", m.conditions, (r) => [code(r.code), esc(r.rule), src(r.source)]);
+  document.getElementById("grants-rule").innerHTML = `${esc(g.rule)} ${src(g.source)}`;
+  fill("grants", g.live, (r) => [code(r.id), code(r.agent), list(r.repos), code(r.tier_ceiling || "any"), esc(r.reason), esc(r.by),
+    UI.ago(r.expires), `<button class="secondary" data-revoke="${esc(r.id)}" type="button">Revoke</button>`], "no live grant");
+  updateLines();
+}
+document.getElementById("merge-form").addEventListener("input", updateLines);
+document.getElementById("grant-form").addEventListener("input", updateLines);
+document.getElementById("merge-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  updateLines();
+  const ok = await UI.copyText(document.getElementById("merge-line"));
+  document.getElementById("merge-flash").textContent = ok ? "Copied" : "Select the line and copy it";
+});
+document.getElementById("grant-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fl = document.getElementById("grant-flash");
+  try {
+    const res = await UI.send("POST", "/audit/autonomy/grants", grantBody());
+    fl.className = "flash"; fl.textContent = `Granted ${res.id} until ${res.expires}`;
+    UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); }, document.getElementById("sub"));
+  } catch (err) { fl.className = "flash err"; fl.textContent = `Not granted: ${err.message}`; }
+});
+document.querySelector("#grants tbody").addEventListener("click", async (e) => {
+  const id = e.target.dataset.revoke;
+  if (!id) return;
+  const reason = prompt(`Why revoke ${id}? (20+ characters)`);
+  const by = reason && prompt("Your name:");
+  if (!reason || !by) return;
+  const fl = document.getElementById("grant-flash");
+  try {
+    await UI.send("POST", `/audit/autonomy/grants/${encodeURIComponent(id)}/revoke`, { reason, by });
+    fl.className = "flash"; fl.textContent = `Revoked ${id}`;
+    UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); }, document.getElementById("sub"));
+  } catch (err) { fl.className = "flash err"; fl.textContent = `Not revoked: ${err.message}`; }
+});
+
+UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); }, document.getElementById("sub"));
 </script>
 </body>
 </html>

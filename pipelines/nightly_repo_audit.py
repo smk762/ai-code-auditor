@@ -232,6 +232,11 @@ def run() -> None:
     from auditor.awaiting_evidence import run_quietly as awaiting_evidence
 
     logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir))
+    # Merges into dev the server's merge route didn't make (#546 task 5): caught the next morning where the
+    # forge doesn't refuse them. Read-only on GitHub.
+    from auditor.merge_enforcement import reconcile_quietly as reconcile_merges
+
+    logger.info("merge reconciliation: %s", reconcile_merges(cfg.output_dir))
     logger.info("trust metrics: %s", refresh_trust(cfg.output_dir))
     # Trust-gated autonomy (#61): each (repo, class) moves at most one level on the fresh metrics.
     from auditor.autonomy import refresh_quietly as refresh_autonomy

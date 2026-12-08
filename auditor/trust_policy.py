@@ -4,7 +4,8 @@ unlocks, what overrides it, and the reliability gates. ``GET /audit/trust/policy
 Built at request time from what the code loads, never from copied text: the autonomy config and ranks
 (``auditor/autonomy.py``), the risk tiers and security classes (``auditor/risk.py``), the merge-policy paths, the active suspensions (``auditor/suspension.py``), the token
 scopes and work routes (``auditor/agent_tokens.py``) with ``tokens.max_scope_by_model`` (``config/limits.yaml``),
-the pack-loop model tiers (``auditor/pack_loop.py``), the evidence kinds (``auditor/trailers.py``), the gates
+the pack-loop model tiers (``auditor/pack_loop.py``), the merge route's conditions and the live merge grants
+(``auditor/server_merge.py``, ``auditor/merge_grants.py``), the evidence kinds (``auditor/trailers.py``), the gates
 (``auditor/trust_eval.py`` and the latest ``trust_eval.json``).
 Every item carries its ``source``: where to change it.
 
@@ -27,7 +28,8 @@ RANK_PERMITS = {
     "report": "Findings only: no PR. The conductor opens nothing, and decide answers report.",
     "pr": "Opens PRs; a person reviews and merges them. Opened ready for review, a draft only for a sensitive change "
           "or work that waits on something (house rules).",
-    "merge": "Merges its own PR when CI is green, where /audit/autonomy/decide says may_merge.",
+    "merge": "The server merges its PR when CI is green (POST /audit/autonomy/merge), where /audit/autonomy/decide "
+             "says may_merge.",
 }
 
 # What each autonomy.Config field decides. A new field without a line here fails test_trust_policy.
@@ -249,7 +251,7 @@ def _model_tiers() -> dict[str, Any]:
 
 
 def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
-    from auditor import autonomy, risk, suspension
+    from auditor import autonomy, merge_grants, risk, suspension
 
     return {
         "suspensions": {"active": suspension.active(output_dir),
@@ -269,6 +271,14 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
                               "security classes and a security word in a resolved pack's title count whatever the "
                               "config says; a profile's list can only add to the suite's.",
                       "source": f"{path}: sensitive; auditor/risk.py: SECURITY_CLASSES, SECURITY_TITLE"},
+        "merge_grants": {"live": merge_grants.live(output_dir),
+                         "rule": "A person's standing permission, with an expiry of at most "
+                                 f"{merge_grants.MAX_DAYS} days: while live, the merge route may merge a PR of the "
+                                 "named agent (or any) in the named repos, up to its tier ceiling, when the agent's "
+                                 "rank is pr. It never beats the sensitive list, the policy paths, a suspension, a "
+                                 "pinned rank, the validated-diff match, green CI or the repo's merge signal. Only a "
+                                 "person adds or revokes one.",
+                         "source": f"auditor/merge_grants.py: live ({merge_grants.LOG_NAME})"},
         "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "pr",
                          "rule": "A PR touching the merge policy itself never reaches merge: a person merges it.",
                          "source": "auditor/autonomy.py: POLICY_PATHS"},
@@ -280,6 +290,21 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
             {"when": "The PR is a draft", "cap": "pr", "source": "auditor/autonomy.py: decide_pr"},
         ],
     }
+
+
+def _merge_route() -> dict[str, Any]:
+    from auditor import github_auth, server_merge
+
+    return {"route": "POST /audit/autonomy/merge",
+            "conditions": [{"code": c, "rule": r, "source": "auditor/server_merge.py: CONDITIONS"}
+                           for c, r in server_merge.CONDITIONS.items()],
+            "credential": {"setting": github_auth.MERGE_TOKEN_ENV, "set": bool(github_auth.merge_token()),
+                           "source": "auditor/github_auth.py: merge_token"},
+            "method": server_merge.MERGE_METHOD, "base": server_merge.BASE_BRANCH,
+            "rule": "The server merges an agent's PR itself, with its own GitHub identity, only when every condition "
+                    "holds at call time on the PR's current head; the merge is pinned to that head. Every call is "
+                    "logged, merged or refused.",
+            "source": "auditor/server_merge.py"}
 
 
 def _gates(output_dir: str | Path) -> dict[str, Any]:
@@ -328,7 +353,8 @@ def build(output_dir: str | Path) -> dict[str, Any]:
             "settings": _settings(cfg, path),
         },
         "earned": _earning(cfg, path),
-        "unlocks": {"ranks": _ranks(cfg), "tokens": _tokens(), "model_tiers": _model_tiers()},
+        "unlocks": {"ranks": _ranks(cfg), "tokens": _tokens(), "model_tiers": _model_tiers(),
+                    "merge_route": _merge_route()},
         "overrides": _overrides(cfg, path, output_dir),
         "gates": _gates(output_dir),
     }

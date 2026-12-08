@@ -23,6 +23,9 @@ each only logged a warning. So these checks look for a signal that should be the
   within ``watchdog.price_change_notice_days``. Both are warnings sent once (a notice), not daily failures.
 - ``tokens`` (#512): a live agent token expiring within ``tokens.expiry_notice_days``, and one with no write
   request for ``tokens.unused_days`` (a candidate to revoke). Notices, once per token; never the token itself.
+- ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). Once the server's
+  merge route has merged anything, a merge into dev after that which its log doesn't account for is a notice, once
+  per set of merge shas; a reconciliation over two days old, or one that couldn't read a repo, is a warning.
 
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
 with its own env and its own semgrep), so a container whose env drifted from ``.env`` is caught too. A failure is sent
@@ -54,7 +57,7 @@ logger = logging.getLogger(__name__)
 REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
-CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens")
+CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "merges")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 
@@ -565,6 +568,43 @@ def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict
     return out
 
 
+# ── merges into dev the merge route didn't make (#546 task 5) ───────────────
+
+def check_merges(*, report: dict[str, Any] | None = None, now: float | None = None) -> list[Check]:
+    """The last merge reconciliation: an out-of-band merge into dev once the merge route is live, or a stale or
+    partial reconciliation. Reads the report; never calls GitHub."""
+    from auditor import merge_enforcement
+
+    now = time.time() if now is None else now
+    rep = merge_enforcement.load_reconciliation() if report is None else report
+    if not rep:
+        return [Check("merges", "ok", "no merge reconciliation yet (the nightly run writes it)")]
+    age = _age_s(str(rep.get("at") or ""), now)
+    if age is None or age > 2 * DAY:
+        return [Check("merges:stale", "warn", f"the merge reconciliation is from {rep.get('at') or 'an unknown time'}",
+                      "Run ai-audit merge-enforcement reconcile; the nightly repo audit runs it")]
+    out: list[Check] = []
+    late = [u for r in (rep.get("repos") or {}).values() if isinstance(r, dict)
+            for u in r.get("unaccounted") or [] if isinstance(u, dict) and u.get("after_route_live")]
+    if late:
+        shas = sorted(str(u.get("merge_sha") or "")[:12] for u in late)
+        out.append(Check("merges:unaccounted", "warn",
+                         f"{len(late)} merge(s) into dev since the merge route went live that it didn't make: "
+                         + ", ".join(f"{u.get('repo')}#{u.get('pr')}" for u in late[:8]),
+                         "A person's own merge is expected; anything else bypassed the route: see "
+                         "reports/merge_reconciliation.json and restrict dev (docs/deployment.md)",
+                         alert_key="unaccounted:" + ",".join(shas)))
+    if rep.get("errors"):
+        out.append(Check("merges:unread", "warn", f"the reconciliation couldn't read {', '.join(rep['errors'])}",
+                         "A 404 is a read token that can't see the repo"))
+    if not out:
+        share = rep.get("share_by_route")
+        out.append(Check("merges", "ok", f"{rep.get('merged', 0)} merge(s) into dev in {rep.get('days')} days, "
+                         f"{rep.get('by_route', 0)} by the merge route"
+                         + (f" ({share * 100:.0f}%)" if isinstance(share, int | float) else "")))
+    return out
+
+
 # ── merge retries and the poll ─────────────────────────────────────────────
 
 def _age_s(stamp: str, now: float) -> float | None:
@@ -714,6 +754,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "spend": check_spend,
     "prices": check_prices,
     "tokens": check_tokens,
+    "merges": check_merges,
 }
 
 
