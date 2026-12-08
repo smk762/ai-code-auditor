@@ -592,14 +592,21 @@ def test_a_profile_takes_its_own_pipeline_lock(tmp_path: Path, monkeypatch: pyte
 
 # ── outside git ──────────────────────────────────────────────────────────────
 
-def _real_profiles_root() -> Path:
-    home = Path(pwd.getpwuid(os.getuid()).pw_dir)  # the real home: conftest points AI_AUDIT_HOST_HOME elsewhere
-    return Path(os.environ.get(profile.PROFILES_ROOT_ENV) or home / ".config" / "ai-code-auditor" / "profiles")
+def _real_profiles_root() -> Path | None:
+    """Where this machine's profiles live, or None when it has none to look in: the uid has no passwd entry (the
+    validation container runs as a bare uid) and no profiles root is set, so there is no real home to read."""
+    if root := os.environ.get(profile.PROFILES_ROOT_ENV):
+        return Path(root)
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)  # the real home: conftest points AI_AUDIT_HOST_HOME elsewhere
+    except KeyError:
+        return None
+    return home / ".config" / "ai-code-auditor" / "profiles"
 
 
-def _profile_terms(root: Path) -> set[str]:
+def _profile_terms(root: Path | None) -> set[str]:
     terms: set[str] = set()
-    for d in sorted(p for p in root.glob("*") if p.is_dir()) if root.is_dir() else []:
+    for d in sorted(p for p in root.glob("*") if p.is_dir()) if root is not None and root.is_dir() else []:
         terms.add(d.name)
         for f, key in (("ecosystem.yaml", "repos"), ("repo_mirrors.yaml", "mirrors")):
             try:
@@ -693,3 +700,17 @@ def test_a_gpu_window_in_minutes_is_read(tmp_path: Path) -> None:
         {"name": "x", "start": "14:00", "duration": "soon"}]}))
     with pytest.raises(ProfileError, match="duration"):
         profile.busy_windows(tmp_path)
+
+
+def test_a_uid_with_no_passwd_entry_still_runs_the_check(monkeypatch) -> None:
+    # validate_patch's container runs as a bare uid with no passwd entry: getpwuid raised KeyError there, so this
+    # check failed on every dev commit and each ai-code-auditor validation reran the whole suite on the base (#545).
+    def no_entry(uid: int):
+        raise KeyError(f"getpwuid(): uid not found: {uid}")
+
+    monkeypatch.setattr(pwd, "getpwuid", no_entry)
+    monkeypatch.delenv(profile.PROFILES_ROOT_ENV, raising=False)
+    assert _real_profiles_root() is None and _profile_terms(None) == set()
+    test_the_checked_in_tree_names_no_profile_repo()
+    monkeypatch.setenv(profile.PROFILES_ROOT_ENV, "/somewhere/profiles")
+    assert _real_profiles_root() == Path("/somewhere/profiles")  # a set root is still read

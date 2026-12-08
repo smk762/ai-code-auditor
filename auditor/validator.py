@@ -783,9 +783,13 @@ def requires_python(root: Path) -> str:
 def test_python(root: Path, here: str = "") -> tuple[str, str]:
     """``(minor, "")`` for the interpreter *root*'s tests should run on, or ``("", error)``.
 
-    The image's own interpreter when it satisfies the project's ``requires-python`` (or the project
-    declares none): nothing to download, and envs keep their cache keys. Otherwise the oldest
-    minor version that satisfies it, which is what a project's CI most often tests first (#141)."""
+    The one Python version every ``python-version`` in the project's own CI workflows names
+    (:func:`ci_python`), when it satisfies ``requires-python``: a check that passes in CI must not fail
+    here for the interpreter alone (ai-code-auditor's CI runs 3.12, the image 3.11, and its review-key
+    test reads 3.12's f-string tokens). Else the image's own interpreter when it satisfies the
+    project's ``requires-python`` (or the project declares none): nothing to download, and envs keep
+    their cache keys. Otherwise the oldest minor version that satisfies it, which is what a project's
+    CI most often tests first (#141)."""
     import sys
 
     from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -793,7 +797,8 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
     here = here or f"{sys.version_info[0]}.{sys.version_info[1]}"
     spec_text = requires_python(root)
     if not spec_text:
-        return here, ""
+        ci = ci_python(root)
+        return (ci if ci in TEST_PYTHONS else here), ""
     try:
         spec = SpecifierSet(spec_text)
     except InvalidSpecifier:
@@ -806,12 +811,31 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
         probes = {f"{minor}.{patch}" for patch in range(100)} | {v for v in named if v.startswith(f"{minor}.")}
         return any(spec.contains(v) for v in probes)
 
+    ci = ci_python(root)
+    if ci and ci != here and ci in TEST_PYTHONS and fits(ci):
+        return ci, ""  # what the project's CI tests on: the image's interpreter can fail what CI passes
     if fits(here):
         return here, ""
     for minor in TEST_PYTHONS:
         if fits(minor):
             return minor, ""
     return "", f"no supported Python satisfies requires-python {spec_text!r} (tried {', '.join(TEST_PYTHONS)})"
+
+
+_CI_PYTHON_RE = re.compile(r"^\s*-?\s*python-version\s*:\s*(.+?)\s*(?:#.*)?$", re.M)
+
+
+def ci_python(root: Path) -> str:
+    """The minor version (``3.12``) every ``python-version:`` in *root*'s CI workflows names, or "" when they
+    name none, disagree, or use anything but a plain version (a matrix, an expression, a list)."""
+    found: set[str] = set()
+    for text in _workflow_texts(root):
+        for raw in _CI_PYTHON_RE.findall(text):
+            m = re.fullmatch(r"""["']?(\d+)\.(\d+)(?:\.\d+)?["']?""", raw.strip())
+            if not m:
+                return ""
+            found.add(f"{m.group(1)}.{m.group(2)}")
+    return found.pop() if len(found) == 1 else ""
 
 
 def _uv() -> str:
