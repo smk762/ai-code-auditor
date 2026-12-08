@@ -26,14 +26,16 @@ def test_the_pr_step_points_every_surface_at_the_house_rules() -> None:
     assert "/audit/house-rules" in trailers.PR_STEP and "/audit/autonomy/decide" in trailers.PR_STEP
 
 
-def _state(tmp_path: Path, scope: str, level: str) -> None:
-    (tmp_path / autonomy.STATE_NAME).write_text(json.dumps({"scopes": {scope: {"level": level, "reason": "test"}}}))
+def _state(tmp_path: Path, agent: str, rank: str) -> None:
+    """*agent* at *rank* in every tier."""
+    units = {autonomy.unit_key(agent, t): {"rank": rank, "reason": "test"} for t in ("LOW", "MEDIUM", "HIGH")}
+    (tmp_path / autonomy.STATE_NAME).write_text(json.dumps({"units": units}))
 
 
 @pytest.fixture
 def merge_ceiling(monkeypatch: pytest.MonkeyPatch) -> autonomy.Config:
     real = autonomy.load_config()
-    cfg = autonomy.Config(**{**real.__dict__, "ceiling": "auto_merge"})
+    cfg = autonomy.Config(**{**real.__dict__, "ceiling": "merge"})
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: cfg)
     return cfg
 
@@ -51,13 +53,12 @@ def _ask(client, tmp_path: Path, monkeypatch, files: tuple[str, ...], *, title: 
 
 def test_an_agent_may_merge_only_at_auto_merge(client, tmp_path: Path, merge_ceiling, monkeypatch) -> None:
     agent = "claude-code:claude-opus-5.5"
-    scope = autonomy.scope_key("demo", "", agent)
 
-    _state(tmp_path, scope, "ready_pr")
+    _state(tmp_path, agent, "pr")
     body = _ask(client, tmp_path, monkeypatch, ("app/x.py",))
     assert body["level"] == "ready_pr" and body["may_merge"] is False
 
-    _state(tmp_path, scope, "auto_merge")
+    _state(tmp_path, agent, "merge")
     assert _ask(client, tmp_path, monkeypatch, ("app/x.py",))["may_merge"] is True
     # another agent's level is its own: it starts at the default and may not merge
     assert _ask(client, tmp_path, monkeypatch, ("app/y.py",), agent="cursor")["may_merge"] is False
@@ -66,11 +67,11 @@ def test_an_agent_may_merge_only_at_auto_merge(client, tmp_path: Path, merge_cei
 def test_an_irreversible_change_is_never_mergeable_by_an_agent(client, tmp_path: Path, merge_ceiling,
                                                                 monkeypatch) -> None:
     agent = "claude-code:claude-opus-5.5"
-    _state(tmp_path, autonomy.scope_key("demo", "", agent), "auto_merge")
+    _state(tmp_path, agent, "merge")
     for files, title in ((("alembic/versions/0042_x.py",), "Fix x"), (("app/auth.py",), "Fix x"),
                          (("app/x.py",), "Drop old rows")):
         body = _ask(client, tmp_path, monkeypatch, files, title=title)
-        assert body["level"] == "draft_pr" and body["may_merge"] is False and body["irreversible"], files
+        assert body["rank"] == "pr" and body["may_merge"] is False and body["sensitive"], files
 
 
 def test_the_brief_links_the_pack_at_the_apis_current_base(client, tmp_path: Path, monkeypatch) -> None:
@@ -97,7 +98,7 @@ def test_a_change_to_the_merge_policy_is_never_mergeable_by_an_agent(client, tmp
                                                                      monkeypatch, path: str) -> None:
     # A conflict an agent resolves in autonomy.yaml must not loosen the rules that then let it merge (house rules §4).
     agent = "claude-code:claude-opus-5.5"
-    _state(tmp_path, autonomy.scope_key("demo", "", agent), "auto_merge")
+    _state(tmp_path, agent, "merge")
     body = _ask(client, tmp_path, monkeypatch, ("app/x.py", path.removeprefix("./")))
     assert body["level"] == "ready_pr" and body["may_merge"] is False and "merge policy" in body["reason"], body
 
@@ -124,7 +125,7 @@ def test_the_decide_command_lets_curl_encode_its_query(doc: str) -> None:
 def test_a_self_declared_agent_never_earns_auto_merge(client, tmp_path: Path, merge_ceiling) -> None:
     # pack-ai-code-auditor-c37fa2ac16: the agent comes from the token that ran validate_patch, never from the caller
     agent = "claude-code:claude-opus-5.5"
-    _state(tmp_path, autonomy.scope_key("demo", "", agent), "auto_merge")
+    _state(tmp_path, agent, "merge")
     body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent}).json()
     assert body["may_merge"] is False and body["level"] != "auto_merge", body
 
@@ -132,7 +133,7 @@ def test_a_self_declared_agent_never_earns_auto_merge(client, tmp_path: Path, me
 def test_caller_supplied_class_and_paths_never_earn_auto_merge(client, tmp_path: Path, merge_ceiling) -> None:
     # pack-ai-code-auditor-29591d0eb7: class and paths come from the PR's diff and validate_patch's record
     agent = "claude-code:claude-opus-5.5"
-    _state(tmp_path, autonomy.scope_key("demo", "style", agent), "auto_merge")
+    _state(tmp_path, agent, "merge")
     body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent, "class": "style",
                                                          "paths": "app/x.py", "title": "Tidy"}).json()
     assert body["may_merge"] is False and body["level"] != "auto_merge", body
