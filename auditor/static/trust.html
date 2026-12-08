@@ -103,7 +103,7 @@
   <section class="grid">
     <div class="card span-12">
       <h2>Recurrences</h2>
-      <p class="hint">Resolved packs whose issue came back. <b>Disputed</b>: the pack was closed without a patch as already handled, and the scanner still reports it. <b>Regressed</b>: a fix that didn't hold. Matching is by file and title wording, so some pairs are two different issues in one file.</p>
+      <p class="hint">Resolved packs whose issue came back. <b>Disputed</b>: the pack was closed without a patch as already handled and the scanner still reports it, or the re-report was itself closed wontfix (already fixed, duplicate, false positive). <b>Regressed</b>: a fix that didn't hold. Matching is by file and title wording, so some pairs are two different issues in one file.</p>
       <div class="table-wrap"><table id="recur"><thead><tr><th>Kind</th><th>Repo</th><th>Resolved pack</th><th>Came back as</th><th>Resolved</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
@@ -160,10 +160,11 @@ function render() {
         ` · ${int(report.headline.unverified_packs || 0)} unverified now` + (fr.waiver_rate != null ? ` · waived ${pct(fr.waiver_rate)}` : ""), "<b>goal</b> ≤ 5% (#58)") :
     tile("Resolved on lint alone", pct(fr.rate), `${int(fr.lint_only)} of ${int(fr.validator)} validator resolutions ran no tests · ${int(fr.manual)} closed by hand` +
       ` · ${int(report.headline.unverified_packs || 0)} unverified now` + (fr.waiver_rate != null ? ` · waived ${pct(fr.waiver_rate)} under the evidence bar` : ""), "<b>goal</b> ≤ 5% (#58)"),
-    tile("Regressed after a fix", pct(rc.rate), `${int(rc.regressed)} of ${int(rc.observed)} resolved packs came back · ${int(rc.disputed)} disputed · ${int(rc.pending)} awaiting a rescan${rc.unlanded ? ` · ${int(rc.unlanded)} fixes not yet on the scanned dev` : ""}`, "<b>goal</b> ≤ 5%"),
+    tile("Regressed after a fix", pct(rc.rate), `${int(rc.regressed)} of ${int(rc.observed)} resolved packs came back · ${int(rc.disputed)} disputed${rc.disputed_rereports ? ` (${int(rc.disputed_rereports)} by closing the re-report wontfix)` : ""} · ${int(rc.pending)} awaiting a rescan${rc.unlanded ? ` · ${int(rc.unlanded)} fixes not yet on the scanned dev` : ""}`, "<b>goal</b> ≤ 5%"),
     tile("Agent PRs reverted", prs ? pct(prs.rate) : "—", prs ? `${int(prs.reverted)} of ${int(prs.observed)} merged fix PRs · ${int(prs.fixed_forward)} fixed forward · ${int(prs.mature)} past ${prs.window_days} days` : "No PR list yet: run <code>ai-audit trust --github</code>", "<b>goal</b> ≤ 2%"),
     tile("Scan persistence", pct(sp.rate), `${int(sp.refound)} of ${int(sp.findings)} findings re-reported by the next scan · reopened packs ${pct(ro.rate)}` +
-      (report.gc && report.gc.closed ? ` · pack GC closed ${int(report.gc.closed)}, ${pct(report.gc.rate)} came back` : ""), "the scanner's stability, read recurrence against it"),
+      (report.gc && report.gc.closed ? ` · pack GC closed ${int(report.gc.closed)}, ${pct(report.gc.rate)} came back` : "") +
+      (report.gc && report.gc.not_gc && report.gc.not_gc.closed ? ` · closed as obsolete by hand ${int(report.gc.not_gc.closed)}, ${int(report.gc.not_gc.reopened)} reported again (not GC's record)` : ""), "the scanner's stability, read recurrence against it"),
   ].join("");
 
   const repos = new Set([...Object.keys(fr.by_repo), ...Object.keys(rc.by_repo), ...Object.keys(sp.by_repo)]);

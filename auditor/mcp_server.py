@@ -41,7 +41,8 @@ from auditor.pack_feedback import Category as FeedbackCategory
 logger = logging.getLogger(__name__)
 
 PATH = "/mcp"
-FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization")
+FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization",
+                     "x-audit-origin", "x-audit-session", "user-agent")  # the last three: the action log's origin
 CALL_TIMEOUT_S = 60.0
 VALIDATE_TIMEOUT_S = 1800.0  # validate_patch runs a repo's tests on both trees, plus a flake rerun
 
@@ -145,6 +146,8 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
     request = ctx.request_context.request
     if request is not None:
         headers = {h: v for h in FORWARDED_HEADERS if (v := request.headers.get(h))}
+    # The action log's origin: the MCP client's own label when it sent one, else that it came through MCP.
+    headers.setdefault("x-audit-origin", "mcp")
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     transport = httpx.ASGITransport(app=_State.app)
     # ASGITransport calls the app in-process and enforces none of httpx's timeouts, so the deadline is ours

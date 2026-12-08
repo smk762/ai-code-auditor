@@ -236,7 +236,7 @@ Poster = Callable[[dict[str, Any]], dict[str, Any]]
 
 
 def api_poster(api_base: str = "", timeout_s: int = 900, busy_wait_s: float | None = None,
-               sleep: Callable[[float], None] = time.sleep) -> Poster:
+               sleep: Callable[[float], None] = time.sleep, origin: str = "revalidate") -> Poster:
     """POST to validate_patch. When every validation slot is taken (429), wait as long as the API's
     ``Retry-After`` says and try again, for up to *busy_wait_s* in all (``AI_AUDIT_REVALIDATE_BUSY_WAIT_S``,
     default 1800): agents' own validations come first, and a refusal says nothing about the fix."""
@@ -245,7 +245,11 @@ def api_poster(api_base: str = "", timeout_s: int = 900, busy_wait_s: float | No
     budget = busy_wait_s if busy_wait_s is not None else float(os.getenv("AI_AUDIT_REVALIDATE_BUSY_WAIT_S", "1800"))
 
     base = (api_base or public_base_url()).rstrip("/")
-    headers = {"Content-Type": "application/json"}
+    from auditor import action_log
+
+    # *origin* and one session id per run, so the action log tells this job's validations from agents'
+    run = f"{origin}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
+    headers = {"Content-Type": "application/json", **action_log.origin_headers(origin, run)}
     if tok := os.getenv("AI_AUDIT_API_TOKEN", "").strip():
         headers["X-API-Token"] = tok
 

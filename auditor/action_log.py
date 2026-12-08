@@ -14,19 +14,42 @@ the agent token store carries ``changes``: what was done to which token (its sha
 A change made outside a request (the host CLI, the pack loop minting its session token) is a line of its own,
 method ``CLI`` and caller ``cli`` or ``pack-loop``.
 
-Never written: the token or any header, the request body (a patch, an issued token), the query string. The file is only ever
-opened for append.
+**Origin**. ``caller`` says how a request authenticated, not what sent it: the nightly revalidation, the
+pack loop, the CLI and an agent on the shared token all read ``token``. Three more fields say where a request
+came from. Each is a label the client chose, so nothing that gates, resolves or attributes work may read them
+(``test_action_log::test_no_gate_reads_the_origin``): merge trust still takes the agent from the token alone.
+
+- ``origin``: the ``X-Audit-Origin`` header, set by this repo's own clients (``ORIGINS``) and by the MCP server.
+- ``session``: the ``X-Audit-Session`` header, one opaque id per agent session or job run.
+- ``ua``: the product name at the start of ``User-Agent`` (``curl``, ``python-httpx``), never the whole header.
+
+A value that isn't a short label (``LABEL_RE``) is dropped whole, never truncated or cleaned, so no other header
+text can ride in on one.
+
+**Detail.** A handler adds what it learned about its own request with :func:`note`: for ``validate_patch`` the
+repo, the packs, the patch's size, file count and sha256 prefix, the base commit, the outcome and evidence, the
+test counts and the time each phase took (:func:`phase`). Values are numbers, booleans, short labels and short
+lists of them (``_fact``); anything else is dropped. A sha256 prefix says two requests carried the same patch
+without saying what was in it.
+
+Never written: the token, any header but the three labels above, the request body (a patch, an issued token), the
+query string. The file is only ever opened for append.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import hashlib
 import ipaddress
 import json
 import logging
 import os
+import re
 import threading
+import time
 import uuid
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,10 +59,19 @@ logger = logging.getLogger(__name__)
 LOG_NAME = "api_actions.jsonl"
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
+ORIGIN_HEADER = "X-Audit-Origin"
+SESSION_HEADER = "X-Audit-Session"
+# What this repo's own clients send as their origin. Another client may send any label: it is a claim either way.
+ORIGINS = ("cli", "pack-loop", "revalidate", "awaiting-evidence", "mcp")
+LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,79}\Z")
+_UA_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,39}")
+DETAIL_KEYS_MAX = 40
+DETAIL_LIST_MAX = 25
+
 # The current request's id and a holder the auth dependency fills in with how the caller authenticated.
 # The holder is a dict, not a value: FastAPI runs sync dependencies in a copied context, so only a mutation
 # of an object the middleware created reaches back to it.
-_request: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar("api_action", default=None)
+_request: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("api_action", default=None)
 _write_lock = threading.Lock()
 
 
@@ -52,7 +84,7 @@ def end_request(token: contextvars.Token) -> None:
     _request.reset(token)
 
 
-def current() -> dict[str, str] | None:
+def current() -> dict[str, Any] | None:
     return _request.get()
 
 
@@ -60,6 +92,77 @@ def request_id() -> str:
     """The id of the write request being served, or "" outside one (CLI, nightly jobs)."""
     cur = _request.get()
     return cur["id"] if cur else ""
+
+
+def label(value: object) -> str:
+    """*value* when it is a short label (``LABEL_RE``), else "": a header that is anything else is dropped whole."""
+    text = value if isinstance(value, str) else ""
+    return text if LABEL_RE.match(text) else ""
+
+
+def user_agent(value: object) -> str:
+    """The product name a ``User-Agent`` starts with (``curl/8.5.0`` → ``curl``), or ""."""
+    m = _UA_RE.match(value) if isinstance(value, str) else None
+    return m.group(0) if m else ""
+
+
+def origin_headers(origin: str, session: str = "") -> dict[str, str]:
+    """The headers one of this repo's clients sends so its requests can be told apart in the log."""
+    out = {ORIGIN_HEADER: origin}
+    if session := label(session):
+        out[SESSION_HEADER] = session
+    return out
+
+
+def patch_sha(patch: str) -> str:
+    """12 hex of a patch's sha256: the same patch sent twice reads the same, and nothing of it is kept."""
+    return hashlib.sha256(patch.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def _fact(value: object) -> object:
+    """*value* as the log keeps it, or None to drop it: a number, a boolean, a short label, or a short list of
+    labels. Free text (an error message, a path with spaces, a note) is never kept: it could quote the request."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return round(value, 1) if isinstance(value, float) else value
+    if isinstance(value, str):
+        return label(value) or None
+    if isinstance(value, list | tuple | set | frozenset):
+        items = [v for v in (label(x) for x in sorted(value, key=str)) if v]
+        return items[:DETAIL_LIST_MAX] or None
+    return None
+
+
+def note(**facts: object) -> None:
+    """Add facts about the request being served to its line's ``detail``. Outside a request, or with a value the
+    log doesn't keep (``_fact``), nothing happens: a handler never has to check, and this never raises."""
+    cur = _request.get()
+    if cur is None:
+        return
+    detail: dict[str, object] = cur.setdefault("detail", {})
+    for key, value in facts.items():
+        kept = _fact(value)
+        if kept is not None and label(key) and (key in detail or len(detail) < DETAIL_KEYS_MAX):
+            detail[key] = kept
+
+
+@contextlib.contextmanager
+def phase(name: str) -> Iterator[None]:
+    """Time a step of the request into ``detail["ms_<name>"]``, added up when the step runs more than once and
+    recorded when it raises too, so a slow request says where its time went."""
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        cur = _request.get()
+        if cur is not None and label(name):
+            detail: dict[str, object] = cur.setdefault("detail", {})
+            key = f"ms_{name}"
+            if key in detail or len(detail) < DETAIL_KEYS_MAX:
+                before = detail.get(key)
+                detail[key] = round((before if isinstance(before, int | float) else 0)
+                                    + (time.perf_counter() - started) * 1000)
 
 
 def set_caller(caller: str, *, agent: str = "", scope: str = "", token_sha: str = "") -> None:
@@ -75,7 +178,7 @@ def record_change(change: dict[str, Any], *, by: str = "cli") -> None:
     its own whose caller is *by*. *change* holds a sha256 prefix and metadata, never a token."""
     cur = _request.get()
     if cur is not None:
-        cur.setdefault("changes", []).append(change)  # type: ignore[arg-type]
+        cur.setdefault("changes", []).append(change)
         return
     row = entry(method="CLI", route="ai-audit agent-token", path_params={}, caller=by, client_host=None, status=0,
                 ms=0, rid=uuid.uuid4().hex[:16], changes=[change])
@@ -126,7 +229,8 @@ def append(entry: dict[str, Any], output_dir: str | Path | None = None) -> None:
 
 def entry(*, method: str, route: str, path_params: dict[str, Any], caller: str, client_host: str | None,
           status: int, ms: float, rid: str, at: datetime | None = None, token_sha: str = "",
-          changes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+          changes: list[dict[str, Any]] | None = None, origin: object = "", session: object = "",
+          ua: object = "", detail: dict[str, Any] | None = None) -> dict[str, Any]:
     out = {
         "at": (at or datetime.now(UTC)).isoformat(timespec="seconds"),
         "id": rid,
@@ -142,6 +246,11 @@ def entry(*, method: str, route: str, path_params: dict[str, Any], caller: str, 
         out["token_sha"] = token_sha
     if changes:
         out["changes"] = changes
+    for key, value in (("origin", label(origin)), ("session", label(session)), ("ua", user_agent(ua))):
+        if value:
+            out[key] = value
+    if detail:
+        out["detail"] = dict(sorted(detail.items()))
     return out
 
 
@@ -184,6 +293,7 @@ def summary(output_dir: str | Path | None = None, *, days: int = 14, now: dateti
     total: dict[str, int] = defaultdict(int)
     refused: dict[tuple[str, str], int] = defaultdict(int)
     by_caller: dict[str, int] = defaultdict(int)
+    by_origin: dict[str, int] = defaultdict(int)
     n = 0
     for row in read(output_dir):
         try:
@@ -198,6 +308,7 @@ def summary(output_dir: str | Path | None = None, *, days: int = 14, now: dateti
         route = f"{row.get('method')} {row.get('route')}"
         total[route] += 1
         by_caller[str(row.get("caller"))] += 1
+        by_origin[str(row.get("origin") or "unlabelled")] += 1
         try:
             status = int(row.get("status") or 0)
         except (TypeError, ValueError):  # a hand-written status such as "403 Forbidden" isn't counted as a refusal
@@ -206,5 +317,6 @@ def summary(output_dir: str | Path | None = None, *, days: int = 14, now: dateti
             refused[(at.date().isoformat(), route)] += 1
     return {
         "days": days, "requests": n, "by_route": dict(sorted(total.items())), "by_caller": dict(sorted(by_caller.items())),
+        "by_origin": dict(sorted(by_origin.items())),
         "refused": [{"day": d, "route": r, "count": c} for (d, r), c in sorted(refused.items(), reverse=True)],
     }

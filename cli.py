@@ -2217,7 +2217,9 @@ def _post_merge_refresh(api_base: str, payload: dict) -> dict:
         or os.getenv("AI_AUDIT_PUBLIC_BASE_URL")
         or "http://127.0.0.1:8765"
     ).rstrip("/")
-    headers = {"Content-Type": "application/json"}
+    from auditor import action_log
+
+    headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
     tok = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
     if tok:
         headers["X-API-Token"] = tok

@@ -66,9 +66,12 @@ SAMPLE = 25  # diff examples kept per list
 # Status changes that the system made, not an agent or a person. The replay doesn't apply them: emission
 # reopens (it makes its own), pack GC and the class/extraction/structure syncs (they judge current dev).
 _SYSTEM_NOTE = re.compile(
-    r"^(gc \(|reported again after pack GC|duplicate of pack-|class_guard \(|every child closed|guard recorded for"
+    r"^(gc \(|reported again after |duplicate of pack-|class_guard \(|every child closed|guard recorded for"
     r"|extraction approved|every copy is gone|not approved: )")
 _GC_REOPEN = "reported again after pack GC"
+# Until 2026-12-08 a pack closed as obsolete by a person or a script reopened with this note too, "(gc)" standing
+# in for the rule it never had. GC's own closures always name their rule.
+_NOT_GC_REOPEN = "reported again after pack GC closed it (gc)"
 # Finding kinds a nightly repeat can merge into (agent_pack._NO_TITLE_MATCH_KINDS are never targets)
 _NOT_FINDING = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
                           "module_cycle", "private_import"})
@@ -482,7 +485,7 @@ def recurrence(runs: list[ReplayRun], real: list[dict[str, Any]], replayed: list
     for p in real:
         if _run_of(p) not in run_ids or str(p.get("kind") or "") != EMIT_KIND:
             continue
-        gc_reopens += any(str(h.get("note") or "").startswith(_GC_REOPEN)
+        gc_reopens += any((note := str(h.get("note") or "")).startswith(_GC_REOPEN) and note != _NOT_GC_REOPEN
                           for h in p.get("status_history") or [] if isinstance(h, dict))
         q = rep_by_id.get(str(p["work_item_id"]))
         if q is None:
