@@ -98,12 +98,19 @@ def test_unknown_or_an_unread_repo_opens_resolves_and_closes_nothing(tmp_path: P
     assert _status(tmp_path, "demo", "ci_green") is None
 
 
-def test_a_pack_whose_check_or_repo_left_the_report_is_obsolete(tmp_path: Path, caps) -> None:
+def test_a_pack_whose_check_left_a_read_repo_is_obsolete(tmp_path: Path, caps) -> None:
     _write_report(tmp_path, {"demo": {"ci_tests": FAIL}, "gone": {"linter": FAIL}})
     rp.sync_packs(tmp_path)
     _write_report(tmp_path, {"demo": {"readme": PASS}})
-    assert rp.sync_packs(tmp_path)["obsolete"] == 2
-    assert _status(tmp_path, "demo", "ci_tests") == _status(tmp_path, "gone", "linter") == "obsolete"
+    assert rp.sync_packs(tmp_path)["obsolete"] == 1
+    assert _status(tmp_path, "demo", "ci_tests") == "obsolete"
+    assert _status(tmp_path, "gone", "linter") == "open"  # absent from the report reads as unread
+
+
+def test_a_missing_empty_or_partial_report_closes_nothing() -> None:
+    existing = {rp.pack_id(repo, "ci_tests"): {"status": "open", "repo": {"name": repo}} for repo in ("a", "b")}
+    for report in (None, {}, {"repos": {}}, {"repos": {"c": {"dev_sha": SHA, "checks": [_check("ci_tests", FAIL)]}}}):
+        assert rp.plan(report, existing, max_active=30, max_per_repo=5)["obsolete"] == [], report
 
 
 def test_failing_again_reopens_a_resolved_pack_but_never_a_wontfix(tmp_path: Path, caps) -> None:

@@ -220,3 +220,18 @@ def test_a_seeded_new_policy_item_shows_up_without_a_description(tmp_path: Path,
     assert kinds["seeded_kind"] == "" and scopes["seeded_scope"] == ""
     assert "seeded/policy.py" in p["overrides"]["policy_paths"]["paths"]
     assert set(trailers.EVIDENCE_NEEDS) != set(trailers.EVIDENCE_KINDS)  # what the drift test asserts fails
+
+
+def test_each_outside_models_share_tier_and_agent_are_shown(set_limits) -> None:
+    from auditor import trust_policy
+
+    set_limits({"pack_loop.outside.xai/grok-4.7.tier": "sonnet", "pack_loop.outside.xai/grok-4.7.share_pct": 10,
+                "spend.pack_loop_night_usd.xai": 1})
+    tiers = trust_policy._model_tiers()
+    rows = [r for r in tiers["rules"] if r["tier"] == "outside"]
+    assert [(r["models"], r["agents"]) for r in rows] == [(["xai/grok-4.7"], ["fix-loop:grok-4.7"])]
+    assert rows[0]["when"].startswith("10% of the remaining packs of severity MEDIUM or LOW or INFO")
+    assert "$1 a night for xai" in rows[0]["when"] and "pack_loop.outside" in rows[0]["source"]
+    assert tiers["outside_salt"] == pack_loop.OUTSIDE_SALT
+    order = [r["tier"] for r in tiers["rules"]]
+    assert order.index("outside") > order.index("opus") and order.index("outside") < order.index("sonnet")
