@@ -164,6 +164,17 @@ def test_a_mixed_tier_pr_counts_in_its_highest_tier() -> None:
     assert risk.tier_of("INFO") == "LOW" and risk.tier_of("CRITICAL") == "HIGH" and risk.tier_of("") == "HIGH"
 
 
+def test_one_tier_definition_serves_the_ranks_the_model_routing_and_the_action_record() -> None:
+    from auditor import action_record, pack_loop
+
+    assert (pack_loop.LOW_TRIAL_SEVERITIES, pack_loop.SONNET_SEVERITIES, pack_loop.OPUS_SEVERITIES) == tuple(
+        risk.SEVERITIES[t] for t in risk.TIERS)
+    assert action_record.TIERS == risk.TIERS
+    for tier, sevs in risk.SEVERITIES.items():
+        for sev in sevs:
+            assert risk.tier_of(sev) == action_record.risk_tier(sev) == tier, sev
+
+
 # ── predecessors ─────────────────────────────────────────────────────────────
 
 def test_a_successor_starts_one_rank_below_its_predecessor_provisionally() -> None:
