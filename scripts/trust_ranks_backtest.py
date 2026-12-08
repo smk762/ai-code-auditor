@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Backtest the trust-rank rules (#546 task 4) on an audit output dir: what each rule would have done.
 
-It compares two rules side by side, per risk tier:
+By default it runs the rule #558 ships (``--rule separated``): harm gates ``merge`` as a run, effectiveness as a
+rate (``auditor/autonomy.py``). Per tier it simulates harm alone, effectiveness alone and the two together, and
+replays the real history. ``--rule compare`` runs the two earlier candidates side by side instead:
 
-- ``pr``: the rule on #558. The unit is a merged agent PR, counted in its highest pack's tier. A PR with an
+- ``pr``: the first rule on #558. The unit is a merged agent PR, counted in its highest pack's tier. A PR with an
   unproven pack (lint-only, waiver or no evidence) is skipped. Breaks are a revert or a linked, undisputed
   recurrence, and the first break demotes.
 - ``pack``: packs, confirmed, two strikes. The unit is a pack resolved with evidence, counted in its own tier.
@@ -30,7 +32,7 @@ It reads the output dir (``agent_packs/``, ``trust_prs.json`` and the ``validate
 mirrors (git log only) and, unless ``--no-db``, the findings DB's scans, all read-only. It writes nothing and
 calls no model::
 
-    python scripts/trust_ranks_backtest.py reports --trials 400 [--json]
+    python scripts/trust_ranks_backtest.py reports --trials 400 [--rule compare] [--json]
 """
 from __future__ import annotations
 
@@ -597,12 +599,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--label-days", type=float, default=3.0, help="Days from a recurrence to a person's label")
     ap.add_argument("--block", choices=("run", "any"), default="run",
                     help="Pending recurrences that hold promotion: on mature units in the run, or on any unit")
-    ap.add_argument("--separated", action="store_true",
-                    help="Only the separated rule (harm as a run, effectiveness as a rate) and its replay")
+    ap.add_argument("--rule", choices=("separated", "compare"), default="separated",
+                    help="separated (default): the shipped rule, harm as a run and effectiveness as a rate, with its "
+                         "replay; compare: the earlier pr and pack rules side by side")
+    ap.add_argument("--separated", action="store_const", const="separated", dest="rule", help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     data = gather(a.output_dir, attribution=a.attribution, use_db=not a.no_db)
-    if a.separated:
+    if a.rule == "separated":
         sep = separated(data, trials=a.trials)
         if a.json:
             print(json.dumps(sep, indent=1, default=str))
