@@ -11,6 +11,13 @@ Only a change that landed on the mirror's ``origin/dev`` (else ``HEAD``) after t
   the file, and no merged PR names the pack. With such a PR the session still runs: its work is then to prove the
   fix already merged, and on past nights those sessions resolved their packs.
 
+Before any of that, a pick is skipped as ``rule_excluded`` when its finding came from a semgrep rule that is now
+in ``config/semgrep_exclude.yaml`` (:func:`static_tools.semgrep_excludes`): the scans no longer run that rule, which
+was cut because its packs were closed as noise, so packs made before the cut are what is left of it. The rule id is
+the one the pack records (``provenance.finding_id``, ``semgrep:<rule id>:<path>:<line>``, from a ``semgrep``
+source), never a rule id quoted in a narrative: an LLM finding *about* an exclusion still runs. ``ask`` packs (filed
+by a person) run whatever their rule.
+
 The landed-after rule matters because a mirror can lag ``dev``: a merge audit reads newer code than the nightly
 sync, and without it a file added since the sync reads as deleted.
 
@@ -33,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_feedback, pack_gc
+from auditor import pack_feedback, pack_gc, static_tools
 from auditor.repo_paths import mirror_paths
 from auditor.trust_metrics import load_prs_cache, pack_view
 
@@ -50,6 +57,7 @@ class Preflight:
     mirror_dirs: dict[str, Path] | None = None  # repo -> mirror path; None: the configured mirrors
     _mirrors: dict[str, pack_gc.Mirror] = field(default_factory=dict)
     _fixed: set[str] | None = None
+    excluded_rules: frozenset[str] | None = None  # None: config/semgrep_exclude.yaml's rules
 
     def _mirror(self, repo: str) -> pack_gc.Mirror | None:
         if self.mirror_dirs is None:
@@ -66,6 +74,13 @@ class Preflight:
                            if pr.get("merge_sha") or pr.get("merged_at") for pid in pr.get("pack_ids") or []}
         return pack_id in self._fixed
 
+    def _excluded(self, data: dict[str, Any]) -> str:
+        """The excluded semgrep rule this pack's finding came from, or ""."""
+        if self.excluded_rules is None:
+            self.excluded_rules = frozenset(static_tools.semgrep_excludes()[0])
+        rule = scanner_rule(data)
+        return rule if rule in self.excluded_rules else ""
+
     def why_skip(self, pack_id: str, status: str) -> str:
         """Why the finding can't hold on dev any more, or "" to run the session."""
         if status != "open":
@@ -76,7 +91,12 @@ class Preflight:
         if not isinstance(data, dict):
             return ""
         p = pack_view(data)
-        if not p.is_finding or not p.path:
+        if not p.is_finding:
+            return ""
+        if p.kind not in pack_gc.HUMAN_KINDS and (rule := self._excluded(data)):
+            return (f"rule_excluded: semgrep rule {rule} is in config/semgrep_exclude.yaml, so the scans no longer "
+                    "run it; this pack predates the exclusion")
+        if not p.path:
             return ""
         m = self._mirror(p.repo)
         if m is None or p.detected_at is None:
@@ -108,11 +128,24 @@ class Preflight:
             return ""
 
 
+def scanner_rule(data: dict[str, Any]) -> str:
+    """The semgrep rule id a pack's finding came from, from its own record (``provenance``), or ""."""
+    prov = data.get("provenance") if isinstance(data.get("provenance"), dict) else {}
+    if str(prov.get("source") or "") != "semgrep":
+        return ""
+    fid = str(prov.get("finding_id") or "")
+    if fid.startswith("semgrep:"):
+        return fid.split(":", 2)[1] if fid.count(":") >= 2 else ""
+    narrative = data.get("narrative") if isinstance(data.get("narrative"), dict) else {}
+    return str(narrative.get("title") or "").strip()  # a semgrep pack's title is its rule id (static_tools)
+
+
 def feed_back(output_dir: str | Path, pack_id: str, why: str) -> dict[str, Any] | None:
     """Tell the pack's next reader why the loop skipped it, as ``other`` feedback (never a blocking category: the
     check runs again each night). Not repeated while the last entry already says the same."""
-    message = (FEEDBACK_PREFIX + why + ". The pack stays as it is: pack GC closes it by its own rules, "
-               "and a re-report with a new snippet passes the next pre-flight.")[:pack_feedback.MAX_MESSAGE]
+    tail = (" Only pack GC closes packs." if why.startswith("rule_excluded") else
+            " pack GC closes it by its own rules, and a re-report with a new snippet passes the next pre-flight.")
+    message = (FEEDBACK_PREFIX + why + ". The pack stays as it is." + tail)[:pack_feedback.MAX_MESSAGE]
     last = (pack_feedback.for_pack(output_dir, pack_id) or [{}])[-1]
     if last.get("agent") == AGENT and last.get("message") == message:
         return None
