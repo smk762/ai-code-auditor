@@ -90,22 +90,22 @@ SUCCESS_DEFINITIONS = {
 # whose entry says "none today" has no measure to set its cost against.
 LANE_MEASURES: dict[str, tuple[str, str]] = {
     "scan": ("exists, not joined",
-             "The outcome of the packs a scan emits: the share that end resolved with evidence against wontfix, per "
+             ("The outcome of the packs a scan emits: the share that end resolved with evidence against wontfix, per "
              "scanning model. Packs record their source (llm, semgrep …) but not the scan model or its ledger rows, "
-             "so it can't be set against this spend yet."),
+             "so it can't be set against this spend yet.")),
     "wiki": ("none today", "No quality measure is recorded for wiki pages."),
     "eval": ("indirect",
-             "An eval is the cost of measuring something else: its gain is the harness change it judges (Agent "
-             "trust, Spend vs gain), not an accuracy of its own."),
+             ("An eval is the cost of measuring something else: its gain is the harness change it judges (Agent "
+             "trust, Spend vs gain), not an accuracy of its own.")),
     "judge": ("partly",
-              "classes: the class gold set scores each model (eval_classes.json); recurrence: the #336 judge was "
-              "scored against hand labels; prose_rules: none. None is joined to this spend."),
+              ("classes: the class gold set scores each model (eval_classes.json); recurrence: the #336 judge was "
+              "scored against hand labels; prose_rules: none. None is joined to this spend.")),
     "hunt": ("exists, not joined",
-             "The hunter eval's paired comparison (reports/hunter_eval) for the loop, and for both the share of its "
-             "findings that end resolved with evidence. Not joined to this spend."),
+             ("The hunter eval's paired comparison (reports/hunter_eval) for the loop, and for both the share of its "
+             "findings that end resolved with evidence. Not joined to this spend.")),
     "conductor": ("exists, not joined",
-                  "The night conductor's findings become packs: their resolved vs wontfix share would serve. Not "
-                  "joined per model."),
+                  ("The night conductor's findings become packs: their resolved vs wontfix share would serve. Not "
+                  "joined per model.")),
     "ask": ("none today", "No measure of answer quality is recorded."),
 }
 
@@ -254,19 +254,22 @@ def classify_ci(rec: ActionRecord) -> tuple[str, str | None]:
                        else "can't fix")
 
 
-def classify_unit(reqs: list[ActionRecord], now_status: str) -> tuple[str, str | None]:
-    """(bucket, cause) of a unit of interactive work from the statuses and validate outcomes its requests wrote."""
-    cause, outcome = _validate_cause(reqs)
-    statuses = [r.action_type for r in reqs if r.action_type in ("resolve", "wontfix", "obsolete", "unverified",
-                                                                 "release") and (r.success is not False)]
+def classify_unit(statuses: list[str], attempts: list[tuple[str, str | None]], now_status: str
+                  ) -> tuple[str, str | None]:
+    """(bucket, cause) of a unit of interactive work on one pack: the statuses its requests wrote on that pack, in
+    order, and its validate_patch attempts there as (outcome, cause)."""
+    outs = [o for o, _ in attempts]
     last = statuses[-1] if statuses else ""
-    if outcome == "resolved" or last == "resolve":
+    if "resolved" in statuses or "resolved" in outs:
         return ("resolved", None) if now_status in STOOD_RESOLVED else ("nothing", "resolution reopened")
     if last in STOOD_VERDICT:
         return ("correct_verdict", None) if now_status in STOOD_VERDICT else ("nothing", "verdict reopened")
-    if cause:
-        return "nothing", cause
-    if last == "release":
+    if "unverified" in outs or last == "unverified":
+        cause = next((c for o, c in reversed(attempts) if o == "unverified" and c), None)
+        return "nothing", f"unverified: {cause or 'unknown'}"
+    if any(o in ("failed", "not_applied", "tripwire") for o in outs):
+        return "nothing", "validate failed"
+    if last == "open":
         return "nothing", "handed back"
     return "nothing", "no verdict recorded"
 
@@ -281,7 +284,8 @@ def _at(rec: ActionRecord) -> datetime:
 
 
 def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: dict[str, dict[str, Any]],
-            feedback: dict[str, list[dict[str, Any]]]) -> tuple[list[Work], list[dict[str, Any]]]:
+            feedback: dict[str, list[dict[str, Any]]], packs: Iterable[dict[str, Any]] = ()
+            ) -> tuple[list[Work], list[dict[str, Any]]]:
     """Every session and unit of interactive work in *recs*, classified, with backed cost (run log preferred over
     the ledger); and the sessions whose ledger figure the run log corrected."""
     by_sid: dict[str, dict[str, Any]] = {}
@@ -325,27 +329,46 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
             w.usd_estimate, w.estimate_basis, w.estimate_n = round(run_usd, 6), "run log (Claude Code's figure)", 1
         out.append(w)
 
-    # interactive units: an agent's own-token requests on a pack, outside every pack-loop session
+    # interactive units: an agent's own-token requests on a pack, outside every pack-loop session. A request may
+    # touch several packs (one validate_patch run resolves each pack it names): the packs' history and attempts,
+    # by request id, say which and what it wrote on each.
+    wrote: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    tried: dict[str, list[tuple[str, str, str | None]]] = defaultdict(list)
+    for p in packs:
+        pid = str(p.get("id") or "")
+        for h in p.get("history") or []:
+            if rid := str(h.get("request") or ""):
+                wrote[rid].append((pid, str(h.get("status") or "")))
+        for a in p.get("attempts") or []:
+            if rid := str(a.get("request") or ""):
+                outcome, cause = action_record._validate_outcome([a], {})
+                tried[rid].append((pid, str(outcome or ""), cause))
     chains: dict[tuple[str, str], list[ActionRecord]] = defaultdict(list)
     for r in recs:
-        if r.source != "action_log" or r.model is None or not r.pack_id or r.session_id in loop_sids:
+        if r.source != "action_log" or r.model is None or r.session_id in loop_sids:
             continue
-        chains[(r.agent, r.pack_id)].append(r)
+        rid = r.request_id or ""
+        for pid in dict.fromkeys([*([r.pack_id] if r.pack_id else []), *(p for p, _ in wrote.get(rid, [])),
+                                  *(p for p, _, _ in tried.get(rid, []))]):
+            chains[(r.agent, pid)].append(r)
     for (agent, pid), rs in chains.items():
         rs.sort(key=lambda x: x.at)
         unit: list[ActionRecord] = []
-        for r in [*rs, None]:
-            if unit and (r is None or _at(r) - _at(unit[-1]) > UNIT_GAP):
+        for nxt in [*rs, None]:
+            if unit and (nxt is None or _at(nxt) - _at(unit[-1]) > UNIT_GAP):
                 e = index.get(pid) or {}
-                bucket, cause = classify_unit(unit, str(e.get("status") or ""))
+                rids = [x.request_id or "" for x in unit]
+                statuses = [st for rid in rids for p, st in wrote.get(rid, []) if p == pid]
+                attempts = [(o, c) for rid in rids for p, o, c in tried.get(rid, []) if p == pid]
+                bucket, cause = classify_unit(statuses, attempts, str(e.get("status") or ""))
                 first = unit[0]
                 out.append(Work(kind=INTERACTIVE, id=f"unit:{agent}:{pid}:{first.at}", at=_at(first), agent=agent,
-                                model=first.model, tier=first.tier, repo=first.repo, pack_id=pid, bucket=bucket,
-                                cause=cause, billing="unknown", title=str(e.get("title") or ""),
-                                requests=[x.request_id or "" for x in unit]))
+                                model=first.model, tier=action_record.risk_tier(e.get("severity")) if e else first.tier,
+                                repo=str(e.get("repo") or "") or first.repo, pack_id=pid, bucket=bucket, cause=cause,
+                                billing="unknown", title=str(e.get("title") or ""), requests=rids))
                 unit = []
-            if r is not None:
-                unit.append(r)
+            if nxt is not None:
+                unit.append(nxt)
     out.sort(key=lambda w: (w.at, w.id))
     return out, corrections
 
@@ -418,7 +441,7 @@ def efficiency_rows(work: list[Work]) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str | None, str | None], list[Work]] = defaultdict(list)
     for w in work:
         groups[(w.kind, w.model, w.tier)].append(w)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for (kind, model, tier), ws in groups.items():
         n = len(ws)
         k = sum(w.success for w in ws)
@@ -531,9 +554,9 @@ def tier_models() -> dict[str, list[str]]:
     from auditor.pack_loop import LOW_TRIAL_ARMS, Pick, route
 
     sev: dict[str, str] = {}
-    for s, tier in action_record.SEVERITY_TIERS.items():  # a severity of each tier, by the record's own mapping
-        sev.setdefault(tier, s)
-    out = {}
+    for severity, risk in action_record.SEVERITY_TIERS.items():  # a severity of each tier, by the record's mapping
+        sev.setdefault(risk, severity)
+    out: dict[str, list[str]] = {}
     for tier, s in sev.items():
         r = route(Pick(id="pack-cost-efficiency-0", repo="", severity=s, score=0.0, status="open", checkout=""))
         out[tier] = sorted({*LOW_TRIAL_ARMS} if r.tier == "low_trial" else {r.model})
@@ -612,8 +635,8 @@ def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
 def lanes_without_outcome(recs: list[ActionRecord]) -> list[dict[str, Any]]:
     """Every ledger action type that spends with no outcome measure here: its spend, models and what could serve."""
     lanes: dict[str, list[str]] = defaultdict(list)
-    for lane, t in action_record.LANE_TYPES.items():
-        lanes[t].append(lane)
+    for lane, kind in action_record.LANE_TYPES.items():
+        lanes[kind].append(lane)
     by: dict[str, dict[str, Any]] = {}
     for r in recs:
         if r.source != "ledger" or r.action_type in SESSION_TYPES:
@@ -698,9 +721,9 @@ def preflight_skips(loop_runs: list[dict[str, Any]], since: datetime, until: dat
 
 def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: dict[str, dict[str, Any]],
           feedback: dict[str, list[dict[str, Any]]], excluded_rules: list[str], since: datetime,
-          until: datetime) -> dict[str, Any]:
+          until: datetime, packs: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
     """The report from already-loaded sources."""
-    work, corrections = collect(recs, loop_runs=loop_runs, index=index, feedback=feedback)
+    work, corrections = collect(recs, loop_runs=loop_runs, index=index, feedback=feedback, packs=packs)
     comp = apply_estimates(work)
     led = sum(c["ledger_usd"] or 0 for c in corrections)
     run = sum(c["run_log_usd"] for c in corrections)
@@ -766,7 +789,7 @@ def report(output_dir: str | Path | None = None, *, since: datetime | None = Non
     worked = {r.pack_id for r in recs if r.pack_id and r.action_type in (*SESSION_TYPES, "claim", "validate")}
     feedback = {pid: pack_feedback.for_pack(out, pid) for pid in worked}
     rep = build(recs, loop_runs=loop, index=index, feedback=feedback, excluded_rules=semgrep_excludes()[0],
-                since=since, until=until)
+                since=since, until=until, packs=packs)
     return {**rep, "ledger_readable": led is not None, "unmapped": unmapped}
 
 
@@ -800,12 +823,12 @@ def _table(head: list[str], body: list[list[str]]) -> list[str]:
 
 def render(rep: dict[str, Any]) -> str:
     """Plain text for ``ai-audit cost-efficiency``."""
-    lines = [f"Cost efficiency {rep['since'][:10]} to {rep['until'][:10]} UTC. Cost never moves a rank: this is for "
-             "cutting tokens without losing accuracy."]
+    lines = [(f"Cost efficiency {rep['since'][:10]} to {rep['until'][:10]} UTC. Cost never moves a rank: this is for "
+             "cutting tokens without losing accuracy.")]
     if not rep.get("ledger_readable", True):
         lines.append("spend ledger unreadable: only run-log figures are priced")
-    lines += ["", "Cost per successful outcome (success = resolved + correct verdict; 90% intervals; est. = "
-              "estimated, never backed)"]
+    lines += ["", ("Cost per successful outcome (success = resolved + correct verdict; 90% intervals; est. = "
+              "estimated, never backed)")]
     lines += _table(["type", "model", "tier", "n", "res", "verd", "none", "ok%", "priced", "usd", "$/success",
                      "tok/success", "est. usd"],
                     [[r["action_type"], r["model"] or "-", r["tier"] or "-", str(r["n"]), str(r["resolved"]),
@@ -815,8 +838,8 @@ def render(rep: dict[str, Any]) -> str:
                       f"{r['tokens_per_success']:,}" if r["tokens_per_success"] else "-", _usd(r["usd_estimate"])]
                      for r in rep["efficiency"]])
     w = rep["waste"]
-    lines += ["", f"Waste: {w['wasted_sessions']} of {w['sessions']} sessions resolved nothing, "
-              f"{_usd(w['wasted_usd'])} of {_usd(w['session_usd'])} backed ({_pct(w['wasted_share'])})"]
+    lines += ["", (f"Waste: {w['wasted_sessions']} of {w['sessions']} sessions resolved nothing, "
+              f"{_usd(w['wasted_usd'])} of {_usd(w['session_usd'])} backed ({_pct(w['wasted_share'])})")]
     lines += _table(["cause", "sessions", "units", "usd", "est. usd"],
                     [[g["cause"], str(g["sessions"]), str(g["units"]), _usd(g["usd"]), _usd(g["usd_estimate"])]
                      for g in w["by_cause"]])
@@ -840,8 +863,8 @@ def render(rep: dict[str, Any]) -> str:
                     [[g["action_type"], ",".join(g["lanes"]), f"{g['calls']:,}", _usd(g["usd"]), g["measure"]]
                      for g in rep["lanes_without_outcome"]])
     e = rep["estimates"]
-    lines += ["", f"Estimated API cost of unpriced work ({e['units_estimated']} of {e['units']} interactive units "
-              "estimated; never added to backed spend)"]
+    lines += ["", (f"Estimated API cost of unpriced work ({e['units_estimated']} of {e['units']} interactive units "
+              "estimated; never added to backed spend)")]
     lines += _table(["week", "agent", "backed usd", "plan est.", "interactive est.", "units"],
                     [[g["week"], g["agent"], _usd(g["usd"]), _usd(g["plan_estimate_usd"] or None),
                       (_usd(g["interactive_estimate_usd"]) + _ci([g["interactive_low"], g["interactive_high"]]))

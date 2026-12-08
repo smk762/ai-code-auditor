@@ -57,6 +57,8 @@ GET  /audit/actions/records.json     The action record (#546): each agent action
                                      backed cost (agent, model, tier, action_type, repo, since, until, limit, offset;
                                      group_by= for summary rows)
 GET  /audit/actions/summary.json     The action record grouped (group_by=, default action_type,model,tier)
+GET  /ui/cost                         Cost efficiency (#546): cost per successful outcome, waste, cheaper-model cells
+                                     (data: /audit/cost/efficiency.json?since=&until=; cost never moves a rank)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
 GET  /audit/prose-rules.json          Rules in each repo's agent docs and the check enforcing each (#59; report-only)
@@ -1446,6 +1448,12 @@ def get_trust_policy_page() -> HTMLResponse:
     return HTMLResponse(render_page("trust_policy.html", "/ui/trust"))
 
 
+@app.get("/ui/cost", response_class=HTMLResponse)
+def get_cost_efficiency_page() -> HTMLResponse:
+    """Cost efficiency (#546 task 7): where token use could be cut without losing accuracy."""
+    return HTMLResponse(render_page("cost_efficiency.html", "/audit/usage"))
+
+
 @app.get("/ui/outcome-labels", response_class=HTMLResponse)
 def get_outcome_labels_page() -> HTMLResponse:
     """Blind hand labels for the causes of unverified and waived packs (#165)."""
@@ -2029,6 +2037,21 @@ def get_action_summary_json(group_by: str = "action_type,model,tier", agent: str
     backed USD, tokens. Same as ``/audit/actions/records.json?group_by=``."""
     return get_action_records_json(agent=agent, model=model, tier=tier, action_type=action_type, repo=repo,
                                    since=since, until=until, group_by=group_by or "action_type")
+
+
+@app.get("/audit/cost/efficiency.json")
+def get_cost_efficiency_json(since: str | None = None, until: str | None = None) -> JSONResponse:
+    """Cost efficiency (#546 task 7): cost per successful outcome by action type, model and tier, the spend that
+    achieved nothing by cause, cheaper-model cells with their verdicts, lanes that spend with no outcome measure, and
+    estimates for unpriced work (``auditor/cost_efficiency.py``). Default window: the last 30 days. Read-only and
+    display only: cost never moves a rank. Same as ``ai-audit cost-efficiency --json``."""
+    from auditor import cost_efficiency
+
+    try:
+        start, end = cost_efficiency.parse_when(since), cost_efficiency.parse_when(until, end=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(cost_efficiency.report(_output_dir(), since=start, until=end))
 
 
 @app.get("/audit/repro-labels.json")
