@@ -1,6 +1,9 @@
 # The interpreter validate_patch runs patches under. The test-env check reads this line to make sure
-# its report describes the same interpreter (auditor/test_env_readiness.py, #136).
-ARG PYTHON_VERSION=3.11
+# its report describes the same interpreter (auditor/test_env_readiness.py, #136). The API reviews code with
+# it too, sharing index/llm_review_cache.db with the host's nightly scan: the review key tokenises Python, and
+# 3.11 tokenises f-strings differently from 3.12+ (#557), so CI's pinned version, never below 3.12
+# (tests/test_review_key_python.py).
+ARG PYTHON_VERSION=3.12
 
 # GDAL, PDAL and PROJ: without them validate_patch skips every argus-atlas and argus-survey test that
 # runs a geo tool (docker/geo/geo.yml). Pinned by exact URL and md5; the datum grids by sha256.
@@ -28,7 +31,7 @@ RUN MAMBA_ROOT_PREFIX=/opt/mamba micromamba create -y -q -p /opt/geo -f /tmp/geo
 # The digest decides the image and Docker ignores the tag beside it, so the tag is written out, not
 # ${PYTHON_VERSION}, and tests/test_test_env_interpreter.py holds it to ARG PYTHON_VERSION: change the ARG, this
 # tag and the digest together (scripts/check_pinned_refs.py wants the digest).
-FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 ARG PYTHON_VERSION
 ENV AI_AUDIT_VALIDATOR_PYTHON=${PYTHON_VERSION}
 
@@ -81,8 +84,14 @@ COPY gpu-tenant.yaml /app/gpu-tenant.yaml
 # ruff: fatal-only lint of patched files in validate_patch (per-project test venvs are built at runtime)
 # uv: builds a test env on the interpreter a project's requires-python asks for when the image's
 # doesn't satisfy it (validator.test_python, #141); its interpreters live in the venv cache.
+# Editable: the installed `auditor` and `cli` are /app's. A copy in site-packages had no config/ beside it, so the
+# `ai-audit` console script (sys.path[0] is /usr/local/bin: `docker exec audit-api ai-audit ...`, the watchdog's
+# in-container checks, `ai-audit test-env` in the image) read limits from site-packages/config/limits.yaml, found
+# none, and ran on the code defaults. The check after it imports from / and fails the build if that comes back.
 COPY uv.lock /app/uv.lock
-RUN scripts/install_locked.sh image
+RUN scripts/install_locked.sh --editable image \
+    && cd / && python -c "import importlib.util as u, auditor.limits as m; c = u.find_spec('cli').origin; \
+        assert m.SHARED.is_file() and c == '/app/cli.py', (m.SHARED, c)"
 
 # semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
 # skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's

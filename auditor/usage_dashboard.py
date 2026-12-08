@@ -12,9 +12,18 @@ uses the dashboard's thresholds: ``notice`` at 85% of a cap (projected total, or
 ``warning`` when the total is projected over its cap or a lane has hit its cap (that lane's calls
 are refused) or a provider's recorded credit runs out before the month resets, ``critical`` when the total cap is
 reached (every capped call is refused).
+
+``GET /audit/usage.json`` serves :func:`usage_json`, which keeps each range's rendered answer in memory until the
+ledger changes. Building one is about 0.3 s of Python with the GIL held, and pages poll it every few seconds from
+several clients; while a merge refresh ran in the same process, one poll took 8 s. The answer is rebuilt when the
+ledger's files change (any spend, reservation or credit reading written by any process), when the local day turns,
+and at most :data:`MEMO_TTL_S` after it was built (the clock-derived fields, a ``limits.yaml`` edit, a new provider
+key). So it is never older than the last write to the ledger, and never more than that long behind anything else.
 """
 from __future__ import annotations
 
+import threading
+import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -37,6 +46,43 @@ _next_reset = next_reset
 
 def _recurring(row: tuple) -> bool:
     return row[2] != "manual" and not str(row[3]).startswith(ONE_OFF_PREFIX)
+
+
+MEMO_TTL_S = 30.0
+_memo_lock = threading.Lock()
+_memo: dict[tuple[str, str, str], tuple[tuple[Any, ...], float, bytes]] = {}
+
+
+def _ledger_version(path: Path) -> tuple[Any, ...]:
+    """The ledger's files as they stand (SQLite in WAL mode writes the ``-wal`` file first, the db on checkpoint)."""
+    out: list[tuple[int, int] | None] = []
+    for p in (path, path.with_name(path.name + "-wal")):
+        try:
+            st = p.stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def usage_json(range_key: str = "month") -> bytes:
+    """:func:`usage_data` rendered as JSON, rebuilt only when the ledger, the day or :data:`MEMO_TTL_S` says so
+    (module docstring)."""
+    from fastapi.responses import JSONResponse
+
+    ledger = get_ledger()
+    key = (range_key, str(ledger.path), ledger.scope())
+    # stat before building: a write that lands during the build changes the version, so the next call rebuilds
+    version = (_ledger_version(ledger.path), date.today())
+    with _memo_lock:
+        hit = _memo.get(key)
+        if hit and hit[0] == version and time.monotonic() - hit[1] < MEMO_TTL_S:
+            return hit[2]
+        # built under the lock: pollers that miss together wait for one build instead of each running their own
+        started = time.monotonic()
+        body = bytes(JSONResponse(usage_data(range_key)).body)
+        _memo[key] = (version, started, body)
+        return body
 
 
 def usage_data(range_key: str = "month") -> dict[str, Any]:

@@ -17,6 +17,7 @@ GET  /audit/topology.json             Return the latest service topology JSON si
 GET  /                               Web UI landing page (also /ui); shared nav + /audit/static assets
 GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend)
 GET  /audit/usage                    Model API usage dashboard, every provider (+ /audit/usage.json)
+GET  /audit/usage/forecast.json      Scheduled paid runs in the next 7 days against the caps they draw on
 POST /audit/usage/credit             Record a provider account's prepaid-credit reading (auth, admin scope)
 GET  /audit/agents/tokens            Agent token page (#512; data: /audit/agents/tokens.json, admin only)
 POST /audit/agents/tokens            Issue an agent token, shown once with its suite file line (admin)
@@ -135,7 +136,7 @@ from urllib.parse import urlsplit
 from dataclasses import asdict
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select, update
@@ -921,8 +922,6 @@ def get_topology_page() -> HTMLResponse:
 @app.get("/audit/brand/packages/{package}.svg")
 def get_brand_mark(package: str, variant: Literal["light", "dark", "mono"] = "light"):
     """An Argus package mark (argus-cortex brand/), served from this origin for the UI."""
-    from fastapi.responses import Response
-
     from auditor.brand import mark_svg
 
     svg = mark_svg(_output_dir(), package, variant)
@@ -1700,13 +1699,24 @@ def get_findings_json(
 
 
 @app.get("/audit/usage.json")
-def get_usage_json(range: str = "month") -> JSONResponse:
-    """Spend-ledger aggregates for the usage dashboard. range: month | 7d | 14d | 30d."""
-    from auditor.usage_dashboard import usage_data
+def get_usage_json(range: str = "month") -> Response:
+    """Spend-ledger aggregates for the usage dashboard. range: month | 7d | 14d | 30d | 90d. Rebuilt when the ledger
+    changes, else served from memory for up to 30 s (``usage_dashboard.usage_json``)."""
+    from auditor.usage_dashboard import usage_json
 
     if range not in {"month", "7d", "14d", "30d", "90d"}:
         raise HTTPException(status_code=400, detail="range must be month, 7d, 14d, 30d or 90d")
-    return JSONResponse(usage_data(range))
+    return Response(usage_json(range), media_type="application/json")
+
+
+@app.get("/audit/usage/forecast.json")
+def get_usage_forecast() -> JSONResponse:
+    """Each scheduled paid run in the next 7 days, its expected cost per stage and basis, and the caps it would
+    breach (``auditor/spend_forecast.py``); the watchdog warns of those within ``spend.warn_hours_before``.
+    Read-only, like usage.json."""
+    from auditor.spend_forecast import forecast
+
+    return JSONResponse(forecast(_output_dir()))
 
 
 @app.get("/audit/agents/usage", response_class=HTMLResponse)
