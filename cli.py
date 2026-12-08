@@ -1192,18 +1192,21 @@ def _run_watchdog(args, out: str) -> None:
     if unknown:
         raise SystemExit(f"unknown check(s): {', '.join(unknown)} (have: {', '.join(watchdog.CHECKS)})")
     container = "" if args.no_container else watchdog.container_name()
-    checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
-        watchdog.write_report(checks, out)
-        watchdog.alert(checks, out)
         import subprocess
 
         from auditor import timers
 
-        try:  # the hourly timer keeps /ui/timers fresh; a failure here must not hide the checks
+        # First, so the forecast check reads this hour's next runs. The hourly timer also keeps /ui/timers fresh;
+        # a failure here must not hide the checks.
+        try:
             timers.write(out)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
+    checks = watchdog.run_checks(only, container=container)
+    if not args.no_alert:
+        watchdog.write_report(checks, out)
+        watchdog.alert(checks, out)
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)

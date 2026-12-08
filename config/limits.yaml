@@ -45,6 +45,11 @@ spend:
     openai: null    # no OpenAI model takes packs
   # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
   pack_loop_session_usd: 3
+  # Hours before a scheduled paid run (auditor/spend_forecast.py) the watchdog starts warning that a cap it draws on
+  # won't cover it. Over 24, so the hourly watchdog always warns at least a day ahead.
+  warn_hours_before: 36
+  # % added to a run's expected cost (the most its recent runs spent) before it is compared with what is left.
+  warn_margin_pct: 25
 
 pack_loop:
   # Packs of each severity one night of the pack loop works at most, per model provider (the provider of the

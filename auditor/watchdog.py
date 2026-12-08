@@ -23,6 +23,10 @@ each only logged a warning. So these checks look for a signal that should be the
   within ``watchdog.price_change_notice_days``. Both are warnings sent once (a notice), not daily failures.
 - ``tokens`` (#512): a live agent token expiring within ``tokens.expiry_notice_days``, and one with no write
   request for ``tokens.unused_days`` (a candidate to revoke). Notices, once per token; never the token itself.
+- ``forecast``: a scheduled paid run (the nightly batch review and its pack classification, the pack loop, the
+  night conductor, the weekly wiki refresh and bughunt) due within ``spend.warn_hours_before`` whose expected cost
+  (the most its recent runs spent, plus ``spend.warn_margin_pct``) a cap it draws on won't cover: its lane's, its
+  provider's monthly total, or recorded credit (``auditor/spend_forecast.py``). A notice, once per run and cap.
 - ``circuits``: an open timeout circuit (``auditor/validate_circuit.py``): a repo whose tests timed out
   ``validate.timeout_breaker_runs`` times in a row on one base commit, so validate_patch refuses it there.
 
@@ -56,7 +60,7 @@ logger = logging.getLogger(__name__)
 REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
-CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits")
+CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 
@@ -755,6 +759,15 @@ def check_circuits(*, output_dir: str | Path | None = None) -> list[Check]:
     return out or [Check("circuits", "ok", "no open timeout circuit")]
 
 
+# ── scheduled runs against the caps ─────────────────────────────────────────
+
+def check_forecast(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]:
+    from auditor import spend_forecast
+
+    return [Check(**c) for c in spend_forecast.checks(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
+                                                      **kw)]
+
+
 # ── running and alerting ───────────────────────────────────────────────────
 
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
@@ -767,6 +780,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "prices": check_prices,
     "tokens": check_tokens,
     "circuits": check_circuits,
+    "forecast": check_forecast,
 }
 
 
