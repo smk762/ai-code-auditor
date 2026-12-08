@@ -74,7 +74,7 @@ _GC_REOPEN = "reported again after pack GC"
 _NOT_GC_REOPEN = "reported again after pack GC closed it (gc)"
 # Finding kinds a nightly repeat can merge into (agent_pack._NO_TITLE_MATCH_KINDS are never targets)
 _NOT_FINDING = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-                          "module_cycle", "private_import"})
+                          "module_cycle", "private_import", "readiness"})
 _RUN_STAMP = re.compile(r"-(\d{20})$")      # repo-audit-20261113051906258825
 _EPOCH = re.compile(r"-(\d{10})$")          # merge-<repo>-1794935833
 

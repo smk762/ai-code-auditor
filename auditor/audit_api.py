@@ -1887,7 +1887,8 @@ def get_dropped_findings_json() -> JSONResponse:
 @app.get("/audit/readiness.json")
 def get_readiness_json() -> JSONResponse:
     """Last agent-readiness report (#164): each repo's level, its checks, and level beside waived and unverified
-    rates (``ai-audit readiness``, nightly). Report-only: served for people, read by no gate or autonomy."""
+    rates (``ai-audit readiness``, nightly). Served for people; read by no gate or autonomy. Its failed checks open
+    readiness packs nightly (#545), which come to agents as packs, not through this route."""
     from auditor.repo_readiness import load_report
 
     rep = load_report(_output_dir())
@@ -2675,6 +2676,11 @@ def _judge_evidence(
         # nightly sync finds no copy left on dev (auditor.extraction.sync_packs), not on a first pass.
         status = "in_progress"
         note = f"{note}; extraction stays in progress until no copy is left on dev"
+    elif pack.get("kind") == "readiness":
+        # A readiness pack (#545) is done when its check passes on dev, which only the nightly readiness run
+        # sees (auditor.readiness_packs.sync_packs): CI green, or a workflow that runs, can't be shown by a patch.
+        status = "in_progress"
+        note = f"{note}; readiness stays in progress until its check passes on dev"
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status=status,
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
