@@ -423,12 +423,10 @@ def model_choices() -> list[str]:
     """Models to offer when issuing: the priced models (the pack-loop tiers among them), as agent ids name them
     (``claude-opus-5-5`` → ``claude-opus-5.5``), and every model the store already holds."""
     from auditor.spend_ledger import PRICES
+    from auditor.trailers import canonical_model
 
-    def as_id(m: str) -> str:
-        return re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", m)
-
-    held = {model_of(str(r.get("agent") or "")) for r in _rows_for_edit()}
-    return sorted({as_id(m) for m in PRICES} | {m for m in held if m})
+    held = {canonical_model(model_of(str(r.get("agent") or ""))) for r in _rows_for_edit()}
+    return sorted({canonical_model(m) for m in PRICES} | {m for m in held if m})
 
 
 # ── tokens for the agent sessions this host launches (the pack loop) ────────

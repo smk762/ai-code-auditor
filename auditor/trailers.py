@@ -98,20 +98,35 @@ def _slug(text: str) -> str:
     return re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9._-]+", "-", text)).strip("-.")
 
 
+# A Claude model id writes its version with a dash (``claude-opus-5-5``), its display name with a dot (``Claude Opus
+# 5.5``). Both are one agent: the dotted form is the reference (the token store's ids, the Co-Authored-By line).
+_CLAUDE_VERSION_RE = re.compile(r"^(claude-[a-z]+-\d+)-(\d{1,2})$")
+
+
+def canonical_model(model: str) -> str:
+    """The canonical model segment: slugged, provider dropped, a Claude version dotted (``claude-opus-5-5`` →
+    ``claude-opus-5.5``). A dated snapshot id (``claude-sonnet-4-20250514``) is left as it is."""
+    m = _slug(str(model or "").rsplit("/", 1)[-1])
+    return _CLAUDE_VERSION_RE.sub(r"\1.\2", m)
+
+
 def agent_id(tool: str, model: str = "") -> str:
     """The canonical ``<tool>:<model>`` (or ``<tool>``). Raises ValueError for an id that can't be
     one: it is a scope-key segment, so a bad one would split or merge scopes. A LiteLLM model id
-    drops its provider (``anthropic/claude-opus-4-5`` → ``claude-opus-4-5``)."""
+    drops its provider, and a Claude model id's version is dotted (``anthropic/claude-opus-4-5`` →
+    ``claude-opus-4.5``), so a model id and its display name are one agent."""
     if "/" in str(tool):
         raise ValueError(f"not an agent id: {tool!r} (a tool name has no '/')")
-    t, m = _slug(tool), _slug(str(model or "").rsplit("/", 1)[-1])
+    t, m = _slug(tool), canonical_model(model)
     if not _AGENT_PART_RE.match(t) or (m and not _AGENT_PART_RE.match(m)):
         raise ValueError(f"not an agent id: {tool!r} {model!r} (want <tool>[:<model>], letters, digits, . _ -)")
     return f"{t}:{m}" if m else t
 
 
 def parse_agent(value: str) -> str:
-    """An ``Agent:`` trailer value as an agent id, or "" when it can't be one."""
+    """An ``Agent:`` trailer value (or any stored agent id) as the canonical agent id, or "" when it can't be one.
+    Every place that compares agent ids reads them through this, so ids stored before :func:`agent_id` dotted
+    Claude versions (``claude-code:claude-opus-5-5``) are the same agent as the reference form."""
     if "/" in str(value or ""):
         return ""
     tool, _, model = str(value or "").strip().partition(":")
