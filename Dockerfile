@@ -83,8 +83,8 @@ COPY uv.lock /app/uv.lock
 RUN scripts/install_locked.sh image
 
 # semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
-# skip without it). Its own venv, so its pins can't move ours; the version is the `rules` extra's, which
-# matches argus-ci's catalogue (test_image_tools keeps the two in step).
+# skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's
+# catalogue (test_image_tools keeps it in step with scripts/security/run-scanners.sh).
 ARG SEMGREP_VERSION=1.188.0
 RUN uv venv --no-cache /opt/semgrep \
     && uv pip install --no-cache --python /opt/semgrep/bin/python semgrep==${SEMGREP_VERSION} \

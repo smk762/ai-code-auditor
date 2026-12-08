@@ -58,7 +58,7 @@ def test_ruff_is_one_version_everywhere() -> None:
 
 
 # Allowed: the locked install itself, the installer's pinned uv, pip's own upgrade, and semgrep in its own venv at
-# the rules extra's pin (test_image_tools keeps them in step; its own dependencies aren't locked, a known gap).
+# the Dockerfile's pin (test_image_tools; its own dependencies aren't locked, a known gap).
 _UNLOCKED = re.compile(r"pip install\b(?![^\n]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
 
 
