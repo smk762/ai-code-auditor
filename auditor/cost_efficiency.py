@@ -46,6 +46,7 @@ are the randomised case; every other pair is observational.
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -60,6 +61,7 @@ from typing import Any
 
 from auditor import action_record, binomial
 from auditor.action_record import ActionRecord
+from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -743,6 +745,20 @@ def preflight_skips(loop_runs: list[dict[str, Any]], since: datetime, until: dat
     return [{"reason": k, "skipped": v} for k, v in sorted(by.items(), key=lambda x: -x[1])]
 
 
+def unpriced_models(work: list[Work]) -> list[dict[str, Any]]:
+    """Models doing work here that ``spend_ledger.PRICES`` has no rate for: their work gets no estimate, and this
+    says so rather than showing nothing. A price is added to PRICES by a person, never guessed here."""
+    by: dict[str, dict[str, Any]] = {}
+    for w in work:
+        if w.model and input_price(w.model) is None:
+            g = by.setdefault(w.model, {"model": w.model, "agents": set(), "items": 0, "kinds": set()})
+            g["agents"].add(w.agent)
+            g["items"] += 1
+            g["kinds"].add(w.kind)
+    return [{**g, "agents": sorted(g["agents"]), "kinds": sorted(g["kinds"])}
+            for g in sorted(by.values(), key=lambda g: -g["items"])]
+
+
 # ── the report ───────────────────────────────────────────────────────────────
 
 def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: dict[str, dict[str, Any]],
@@ -762,6 +778,7 @@ def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: d
                   "preflight_skips": preflight_skips(loop_runs, since, until)},
         "cheaper_model": cheaper_model_cells(work),
         "lanes_without_outcome": lanes_without_outcome(recs),
+        "unpriced_models": unpriced_models(work),
         "estimates": {"by_agent_week": estimates_by_agent_week(work, recs), "comparables": comparable_table(comp),
                       "min_n": MIN_ESTIMATE_N,
                       "units": sum(w.kind == INTERACTIVE for w in work),
@@ -823,6 +840,72 @@ def report(output_dir: str | Path | None = None, *, since: datetime | None = Non
 def parse_when(value: str | None, *, end: bool = False) -> datetime | None:
     """An ISO date or time (UTC without an offset); a bare date as an end means the end of that day."""
     return action_record._parse_when(value, end=end)
+
+
+# ── the stored report: what the API serves ───────────────────────────────────
+
+REPORT_NAME = "cost_efficiency.json"
+REFRESH_TIMEOUT_S = 600
+
+
+def refresh(output_dir: str | Path | None = None, *, ledger_path: str | Path | None = None,
+            now: datetime | None = None) -> dict[str, Any]:
+    """Build the default window's report (the last :data:`DEFAULT_DAYS` days) and write it to
+    ``<output_dir>/cost_efficiency.json`` with ``generated_at``. Building it is seconds of pure-Python work (every
+    pack changed in the window is parsed), so the API serves this file and never builds it in its own process."""
+    out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    now = now or datetime.now(UTC)
+    rep = {"generated_at": now.isoformat(timespec="seconds"), "window_days": DEFAULT_DAYS,
+           **report(out, until=now, ledger_path=ledger_path)}
+    atomic_write_text(out / REPORT_NAME, json.dumps(rep, default=str) + "\n")
+    return rep
+
+
+def headline(rep: dict[str, Any]) -> dict[str, Any]:
+    w = rep["waste"]
+    return {"generated_at": rep.get("generated_at"), "sessions": w["sessions"], "wasted_sessions": w["wasted_sessions"],
+            "session_usd": w["session_usd"], "wasted_usd": w["wasted_usd"]}
+
+
+def refresh_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
+    """Pipeline tail (after the trust metrics): never fail the caller over a report."""
+    try:
+        return headline(refresh(output_dir))
+    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over a report
+        logger.warning("cost efficiency refresh failed: %s", exc)
+        return {"error": str(exc)[:300]}
+
+
+def refresh_isolated(output_dir: str | Path) -> dict[str, Any]:
+    """:func:`refresh` in a child process, for the API: the build never runs in the server's own process.
+    Raises TimeoutError past :data:`REFRESH_TIMEOUT_S` (the child is killed)."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures import TimeoutError as FutureTimeout
+
+    from auditor.ui_topology import _reap
+
+    ex = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+    try:
+        # the child sees the env it inherits (the ledger path, the profile), and the output dir as an argument
+        rep = ex.submit(refresh, str(output_dir)).result(timeout=REFRESH_TIMEOUT_S)
+    except FutureTimeout:
+        _reap(ex)
+        raise TimeoutError(f"the cost efficiency build took over {REFRESH_TIMEOUT_S}s") from None
+    except BaseException:
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
+    ex.shutdown(wait=True)
+    return headline(rep)
+
+
+def load_report(output_dir: str | Path) -> dict[str, Any] | None:
+    """The stored report, or None when there is none (or it can't be read)."""
+    try:
+        data = json.loads((Path(output_dir) / REPORT_NAME).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 # ── text ─────────────────────────────────────────────────────────────────────
@@ -905,5 +988,8 @@ def render(rep: dict[str, Any]) -> str:
     lines += ["", f"Cost basis: {cb['corrected_sessions']} sessions costed from the run log instead of the ledger "
               f"({_usd(cb['ledger_usd'])} -> {_usd(cb['run_log_usd'])}; the ledger was {_pct(cb['ledger_low_by'])} "
               "low). " + cb["rule"]]
+    for u in rep.get("unpriced_models") or []:
+        lines.append(f"Unpriced model in use: {u['model']} ({u['items']} items by {', '.join(u['agents'])}): no rate in "
+                     "spend_ledger.PRICES, so its work has no estimate")
     lines += ["", "Estimate method: " + rep["method"]["estimate"], "Weakness: " + rep["method"]["estimate_weakness"]]
     return "\n".join(lines)

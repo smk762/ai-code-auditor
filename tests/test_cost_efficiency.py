@@ -280,18 +280,70 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     return TestClient(audit_api.app, raise_server_exceptions=False)
 
 
-def test_the_route_and_the_page(api: TestClient) -> None:
-    r = api.get("/audit/cost/efficiency.json", params={"since": "2026-11-01", "until": "2026-12-01"})
+TOKEN = "tok-" + "c" * 28
+
+
+def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(api: TestClient, tmp_path: Path,
+                                                                              monkeypatch) -> None:
+    """Building the report is seconds of CPU (INVARIANTS: none inside the API process): the GET serves the file the
+    nightly tail writes, refuses another window with the CLI command, and the refresh route builds in a child."""
+    assert api.get("/audit/cost/efficiency.json").status_code == 404  # nothing written yet: never built here
+    cost_efficiency.refresh(tmp_path, now=NOW)
+    monkeypatch.setattr(cost_efficiency, "report", lambda *a, **kw: pytest.fail("the API built a report"))
+    r = api.get("/audit/cost/efficiency.json")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["since"].startswith("2026-11-01") and body["until"].startswith("2026-12-02")
+    assert body["generated_at"] == NOW.isoformat(timespec="seconds") and body["since"].startswith("2026-11-08")
     assert body["ledger_readable"] is False and body["definitions"]["session"]
     assert {c["tier"] for c in body["cheaper_model"]} >= {"LOW"}
-    assert api.get("/audit/cost/efficiency.json", params={"since": "last week"}).status_code == 400
+    for params in ({"since": "2026-11-01"}, {"until": "2026-12-01"}):
+        refused = api.get("/audit/cost/efficiency.json", params=params)
+        assert refused.status_code == 400 and "ai-audit cost-efficiency --since" in refused.json()["detail"]
+    # the refresh is authenticated, and builds in a child process
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
+    assert api.post("/audit/cost/refresh").status_code == 401
+    called = []
+    monkeypatch.setattr(cost_efficiency, "refresh_isolated", lambda out: called.append(out) or {"sessions": 0})
+    assert api.post("/audit/cost/refresh", headers={"X-API-Token": TOKEN}).json() == {"sessions": 0}
+    assert called == [str(tmp_path)]
+    assert audit_api._cost_refresh_lock.acquire(blocking=False)
+    try:  # one at a time
+        assert api.post("/audit/cost/refresh", headers={"X-API-Token": TOKEN}).status_code == 409
+    finally:
+        audit_api._cost_refresh_lock.release()
     page = api.get("/ui/cost")
     assert page.status_code == 200 and "/audit/cost/efficiency.json" in page.text and "<!--#nav-->" not in page.text
+    assert "generated_at" in page.text
     for linked in ("trust.html", "usage_dashboard.html"):
         assert 'href="/ui/cost"' in (Path(audit_api.__file__).parent / "static" / linked).read_text(encoding="utf-8")
+
+
+def test_the_isolated_refresh_writes_the_report_from_a_child_process(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "missing.db"))
+    head = cost_efficiency.refresh_isolated(tmp_path)
+    assert head["sessions"] == 0 and head["generated_at"]
+    assert cost_efficiency.load_report(tmp_path)["generated_at"] == head["generated_at"]
+
+
+def test_the_nightly_tail_never_fails_over_the_report(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(cost_efficiency, "report", lambda *a, **kw: 1 / 0)
+    assert "error" in cost_efficiency.refresh_quietly(tmp_path)
+    src = (Path(audit_api.__file__).resolve().parents[1] / "pipelines" / "nightly_repo_audit.py").read_text()
+    assert src.index("refresh_trust(cfg.output_dir)") < src.index("refresh_cost(cfg.output_dir)")
+
+
+def test_an_unpriced_model_in_use_is_named_not_silently_unestimated() -> None:
+    recs = [_session(i, pid=f"p{i}", after="resolved") for i in range(3)]
+    recs.append(_rec(id="request:g", at=(NOW - timedelta(hours=1)).isoformat(timespec="seconds"),
+                     action_type="wontfix", source="action_log", billing="unknown", model="grok-4",
+                     agent="grok-cli:grok-4", pack_id="pg", request_id="g", tier="MEDIUM"))
+    packs = [{"id": "pg", "history": [{"status": "wontfix", "request": "g"}], "attempts": []}]
+    rep = cost_efficiency.build(recs, loop_runs=[], index=_index(p0="resolved", p1="resolved", p2="resolved",
+                                                                  pg="wontfix"),
+                                feedback={}, excluded_rules=[], since=SINCE, until=NOW, packs=packs)
+    assert rep["unpriced_models"] == [{"model": "grok-4", "agents": ["grok-cli:grok-4"], "items": 1,
+                                       "kinds": ["interactive"]}]
+    assert "Unpriced model in use: grok-4" in cost_efficiency.render(rep)
 
 
 def test_render_reads_as_text() -> None:
