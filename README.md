@@ -96,7 +96,7 @@ A pack resolves only when none of its members is in any cycle, so a partial fix 
 ## Quick start
 
 This scans one small repo with no model, no API key and no services: results go to SQLite and files. It needs git and
-Python 3.11 or newer. Installing uses PyPI; the scan makes no network calls other than one attempt to reach Redis on
+Python 3.12 or newer. Installing uses PyPI; the scan makes no network calls other than one attempt to reach Redis on
 localhost. Two things on your machine would change that: semgrep on
 your `PATH` (the scan runs it), and a `GITHUB_TOKEN` or `GH_TOKEN` (the scan lists pull requests with it).
 
