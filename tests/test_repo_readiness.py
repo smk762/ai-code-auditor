@@ -26,11 +26,21 @@ TEST_ENV_READY = {"repos": {"demo": {"projects": [{"project": ".", "kind": "pyth
                   "stale_interpreter": ""}
 TEST_ENV_BAD = {"repos": {"demo": {"projects": [{"project": ".", "kind": "python", "status": "import_errors"}]}},
                 "stale_interpreter": ""}
+# The ci_green fixtures say what GitHub's rollup reads (the fake below); the test-env report is the same.
+CI_GREEN, CI_RED = {**TEST_ENV_READY, "_ci": "SUCCESS"}, {**TEST_ENV_READY, "_ci": "FAILURE"}
+
+
+def _rollup(state: str | None, failed: tuple[str, ...] = ()) -> rr.CiStatus:
+    nodes = [{"__typename": "CheckRun", "name": n, "conclusion": "FAILURE"} for n in failed]
+    obj = {"statusCheckRollup": None if state is None else {"state": state, "contexts": {"nodes": nodes}}}
+    return lambda repo, sha: rr.rollup_result(obj, sha)
 
 
 def ctx(test_env=TEST_ENV_READY, trees=None) -> rr.Ctx:
     trees = {"argus-ci": ARGUS_CI, "argus-cortex": CORTEX} if trees is None else trees
-    return rr.Ctx("demo", Mirrors({}, {"argus-core": "argus-cortex"}, trees), test_env)
+    state = (test_env or {}).get("_ci")
+    return rr.Ctx("demo", Mirrors({}, {"argus-core": "argus-cortex"}, trees), test_env,
+                  ci_status=_rollup(state, ("tests",)) if state else None)
 
 
 # (check id, passing tree, failing tree, test-env report for each)
@@ -57,6 +67,15 @@ FIXTURES = [
      {"pyproject.toml": "", "uv.lock": "", "web/package.json": "{}", "tools/requirements.txt": "ruff>=0.15\n"}, None),
     ("branch_rules", {".github/workflows/x.yml": "name: Branch rules\njobs: {}\n"}, {".github/workflows/ci.yml": PY_CI},
      None),
+    ("ci_green", {".github/workflows/ci.yml": PY_CI}, {".github/workflows/ci.yml": PY_CI}, (CI_GREEN, CI_RED)),
+    ("ci_type_check", {"app/a.py": "", ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n"
+                       "      - run: pip install mypy && mypy app\n"},
+     {"app/a.py": "", ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: pip install mypy\n"
+      "      - run: pytest  # mypy later\n"}, None),
+    ("coverage_threshold", {"app/a.py": "", "pyproject.toml": "[tool.coverage.report]\nfail_under = 80\n",
+                            ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: pytest --cov=app\n"},
+     {"app/a.py": "", "pyproject.toml": "[tool.coverage.report]\nfail_under = 80\n",
+      ".github/workflows/ci.yml": PY_CI}, None),
 ]
 
 
@@ -130,6 +149,107 @@ def test_a_check_that_crashes_is_unknown(monkeypatch) -> None:
     monkeypatch.setattr(rr, "CHECKS", (rr.Check("readme", 1, "README", boom),))
     (row,) = rr.run_checks(DictTree({}), ctx())
     assert row["status"] == UNKNOWN and "crashed" in row["detail"]
+
+
+# ── CI as a guard (#545) ─────────────────────────────────────────────────────
+
+def _ci_green(tree: dict, status) -> rr.Result:
+    c = rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY, ci_status=status)
+    return rr.check_ci_green(DictTree(tree, sha="a" * 40), c)
+
+
+def test_ci_state_that_cant_be_read_is_unknown_never_green() -> None:
+    wf = {".github/workflows/ci.yml": PY_CI}
+
+    def boom(repo, sha):
+        raise OSError("GitHub unreachable")
+
+    for status in (None, boom, _rollup(None), _rollup("PENDING"), _rollup("EXPECTED"), lambda r, s: "green"):
+        got = _ci_green(wf, status)
+        assert got.status == UNKNOWN, got
+    assert rr.rollup_result(None, "a" * 40).status == UNKNOWN  # GitHub doesn't have the commit
+    red = _ci_green(wf, _rollup("FAILURE", ("bake", "lint")))
+    assert red.status == FAIL and "bake, lint" in red.detail
+    assert _ci_green(wf, _rollup("SUCCESS")).status == PASS
+    assert _ci_green({"README.md": "x"}, _rollup("SUCCESS")).status == FAIL  # no CI at all is red, not green
+
+
+def test_github_ci_status_reads_the_rollup_and_without_a_token_or_remote_is_unknown(monkeypatch) -> None:
+    from auditor import merge_poll
+
+    monkeypatch.setattr(merge_poll, "list_poll_targets", lambda path=None: [("demo", "o/demo")])
+    asked = []
+
+    def graphql(query, variables):
+        asked.append(variables)
+        return {"repository": {"object": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}}}
+
+    got = rr.github_ci_status(token="t", graphql=graphql)("demo", "b" * 40)
+    assert got.status == PASS and asked == [{"owner": "o", "name": "demo", "sha": "b" * 40}]
+    assert rr.github_ci_status(token="t", graphql=graphql)("other", "b" * 40).status == UNKNOWN
+    assert rr.github_ci_status(token="")("demo", "b" * 40).status == UNKNOWN
+    assert len(asked) == 1  # neither unknown asked GitHub
+
+
+def test_type_check_and_coverage_need_code_to_guard_and_a_ci_step_that_runs() -> None:
+    def run(cid: str, files: dict) -> rr.Result:
+        return _run_one(cid, files, TEST_ENV_READY)
+
+    # nothing for them to guard
+    assert run("ci_type_check", {"main.tf": "", ".github/workflows/ci.yml": PY_CI}).status == PASS
+    assert run("coverage_threshold", {"README.md": "x"}).status == PASS
+    # an npm script that runs tsc counts, a comment or an install doesn't
+    npm = {"web/a.ts": "", "package.json": json.dumps({"scripts": {"check": "tsc --noEmit"}}),
+           ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: npm ci && npm run check\n"}
+    assert run("ci_type_check", npm).status == PASS
+    assert run("ci_type_check", {"a.py": "", ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n"
+                                 "      - run: uv pip install pyright\n"}).status == FAIL
+    # a threshold on the command line; a pytest addopts threshold that CI's pytest runs; one no run measures
+    flag = {"a.py": "", ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n"
+                                                    "      - run: pytest --cov=a --cov-fail-under=70\n"}
+    assert run("coverage_threshold", flag).status == PASS
+    addopts = {"a.py": "", "pytest.ini": "[pytest]\naddopts = --cov=a --cov-fail-under=60\n",
+               ".github/workflows/ci.yml": PY_CI}
+    assert run("coverage_threshold", addopts).status == PASS
+    jest = {"a.ts": "", "package.json": json.dumps({"jest": {"coverageThreshold": {"global": {"lines": 80}}}}),
+            ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: npx jest\n"}
+    assert run("coverage_threshold", jest).status == FAIL  # jest without --coverage measures nothing
+    assert run("coverage_threshold", {**jest, ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n"
+                                      "      - run: npx jest --coverage\n"}).status == PASS
+    zero = {"a.py": "", "pyproject.toml": "[tool.coverage.report]\nfail_under = 0\n",
+            ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: pytest --cov\n"}
+    assert run("coverage_threshold", zero).status == FAIL
+    # an unreadable config or workflow with no hit is unknown
+    assert run("coverage_threshold", {"a.py": "", "pyproject.toml": None,
+                                      ".github/workflows/ci.yml": PY_CI}).status == UNKNOWN
+    assert run("ci_type_check", {"a.py": "", ".github/workflows/ci.yml": None}).status == UNKNOWN
+
+
+def _report(tmp_path: Path, checks: dict[str, str], *, at: str | None = None) -> Path:
+    from datetime import UTC, datetime
+
+    rows = [{"id": cid, "level": 2, "label": cid, "status": st, "detail": f"{cid} detail"} for cid, st in checks.items()]
+    rep = {"generated_at": at or datetime.now(UTC).isoformat(),
+           "repos": {"demo": {"dev_sha": "c" * 40, "checks": rows}}}
+    (tmp_path / rr.REPORT_NAME).write_text(json.dumps(rep))
+    return tmp_path
+
+
+def test_ci_counts_as_a_merge_signal_only_when_it_runs_the_tests_green_on_a_fresh_report(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    assert not rr.ci_merge_signal("demo", tmp_path) and "no readiness report" in rr.ci_merge_signal("demo", tmp_path).reason
+    out = _report(tmp_path, {"ci_tests": PASS, "ci_green": PASS})
+    yes = rr.ci_merge_signal("demo", out)
+    assert yes and yes.dev_sha == "c" * 40
+    assert not rr.ci_merge_signal("other", out)  # a repo the report doesn't have
+    later = datetime.now(UTC) + timedelta(hours=37)
+    stale = rr.ci_merge_signal("demo", out, now=later)
+    assert not stale and "old" in stale.reason
+    for checks in ({"ci_tests": PASS, "ci_green": UNKNOWN}, {"ci_tests": PASS, "ci_green": FAIL},
+                   {"ci_tests": FAIL, "ci_green": PASS}, {"ci_tests": PASS}):
+        no = rr.ci_merge_signal("demo", _report(tmp_path, checks))
+        assert not no and no.reason, checks
 
 
 # ── the mirror ───────────────────────────────────────────────────────────────
