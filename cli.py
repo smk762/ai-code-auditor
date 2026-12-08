@@ -602,8 +602,9 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
                          "from config/limits.yaml (spend.pack_loop_night_usd, spend.pack_loop_session_usd, "
-                         "pack_loop.night_packs) unless given here; a null night budget skips the run")
-    pl.add_argument("--limit", type=int, default=None, help="Packs to work at most (default 3)")
+                         "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run")
+    pl.add_argument("--limit", type=int, default=None,
+                    help="Packs to work at most (default 3; --nightly: no total, a cap per severity instead)")
     pl.add_argument("--budget-usd", type=float, required=False, default=None,
                     help="The run's dollar cap; no session starts whose cap would pass it (required unless --dry-run "
                          "or --nightly)")
@@ -1144,8 +1145,10 @@ def _run_pack_loop(args, out: str) -> None:
                 print("pack-loop: skipped: spend.pack_loop_night_usd is null in config/limits.yaml")
                 return
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
-        args.limit = args.limit or limits.count("pack_loop.night_packs")
-    args.limit = 3 if args.limit is None else args.limit
+        per_severity = limits.count("pack_loop.night_packs_per_severity")
+    else:
+        per_severity = None
+        args.limit = 3 if args.limit is None else args.limit
     args.per_pack_usd = 5.0 if args.per_pack_usd is None else args.per_pack_usd
     args.budget_usd = args.budget_usd or 0.0
     if not args.dry_run and args.budget_usd <= 0:
@@ -1164,7 +1167,7 @@ def _run_pack_loop(args, out: str) -> None:
             print(f"Claude Code: {pack_loop.preflight(binary)}")
         except RuntimeError as exc:
             raise SystemExit(str(exc)) from exc
-    rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit,
+    rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
                         budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,

@@ -84,7 +84,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     **{f"spend.lanes.{lane}_usd": (USD, usd) for lane, usd in LANE_DEFAULTS.items()},
     "spend.pack_loop_night_usd": (USD, None),
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
-    "pack_loop.night_packs": (COUNT, 20),
+    "pack_loop.night_packs_per_severity": (COUNT, 20),
     "validate.max_concurrent": (COUNT, 3),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),

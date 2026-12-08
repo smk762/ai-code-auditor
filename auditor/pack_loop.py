@@ -31,7 +31,8 @@ session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page
 step stops at the open PR instead of watching CI), with a 1-hour prompt cache (:func:`session_env`), under
 ``--max-budget-usd``. A session authenticates as its own agent, with a work-scoped token
 (``AI_AUDIT_AGENT_TOKEN``, :func:`session_settings`); the shared ``AI_AUDIT_API_TOKEN`` is the loop's own, for
-the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs, the
+the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs (the nightly
+run has no total: it works at most ``pack_loop.night_packs_per_severity`` packs of each severity instead), the
 night's ``budget_usd`` (it never starts a session whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended
 without a decision (an error, the session's cap, no RESULT line): that is the environment failing, where a pack
 the agent judged wrong or blocked is a result. A session that leaves its pack claimed without a PR has the claim
@@ -69,6 +70,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -1112,13 +1114,17 @@ def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
         logger.warning("pack-loop: couldn't record pre-flight feedback on %s: %s", pick.id, exc)
 
 
-def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd: float, per_pack_usd: float,
+def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, budget_usd: float, per_pack_usd: float,
+        per_severity: int | None = None,
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str | None = None,
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
         month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None) -> Report:
-    """*holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
+    """*limit* caps the sessions of the whole run and *per_severity* those of each severity (None: no such cap). A
+    pick whose severity is at its cap is passed over, so the run goes on to the next severity.
+
+    *holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
     :class:`pack_preflight.Preflight` on the configured mirrors unless given."""
     out = Path(output_dir)
     rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
@@ -1148,10 +1154,15 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
         misses = 0
         plan_limited = False
         check = holds if holds is not None else pack_preflight.Preflight(out)
+        worked: Counter[str] = Counter()  # sessions per severity
+        capped: set[str] = set()
         for pick in ([] if ci_only else rep.picks):
-            if len(rep.outcomes) >= limit:
+            if limit is not None and len(rep.outcomes) >= limit:
                 rep.stopped = f"limit of {limit} packs"
                 break
+            if per_severity is not None and worked[pick.severity] >= per_severity:
+                capped.add(pick.severity or "unknown")
+                continue  # this severity has had its share tonight: on to the next
             if rep.spent + per_pack_usd > budget_usd:
                 rep.stopped = f"budget: ${rep.spent:.2f} spent, the next session's ${per_pack_usd:.2f} cap would pass ${budget_usd:.2f}"
                 break
@@ -1171,6 +1182,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
             o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=per_pack_usd,
                        stale_days=stale_days, model=model)
             rep.outcomes.append(o)
+            worked[pick.severity] += 1
             _append(out, o)
             if o.limited:
                 plan_limited = True
@@ -1180,7 +1192,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int, budget_usd
                 rep.stopped = f"{misses} sessions in a row ended without a decision"
                 break
         else:
-            rep.stopped = rep.stopped or ("CI pass only" if ci_only else "no packs left to try")
+            rep.stopped = rep.stopped or ("CI pass only" if ci_only else
+                                          f"limit of {per_severity} packs per severity ({', '.join(sorted(capped))})"
+                                          if capped else "no packs left to try")
         if any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
             late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s)
             rep.ci += late
