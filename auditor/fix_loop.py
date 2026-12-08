@@ -56,6 +56,7 @@ from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import BudgetExceeded, cache_rate_known, cost_usd, get_ledger
+from auditor.validate_circuit import TIMEOUT_MARK
 from auditor.validate_client import request_timeout_s
 from conductor.hunter_tools import RepoReader, ToolError, confine
 
@@ -130,6 +131,7 @@ WRITE_TOOLS = [
     _fn("replace_in_file", "Replace one exact piece of text in a file. old must occur exactly once.",
         {"path": _PATH, "old": {"type": "string"}, "new": {"type": "string"}}, ["path", "old", "new"]),
 ]
+FILE_TOOLS = frozenset(t["function"]["name"] for t in (*READ_TOOLS, *WRITE_TOOLS))
 _SUMMARY = {"type": "string", "description": "what you changed and why, in a few plain sentences"}
 PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
               _fn("validate", "Run the project's tests on your changes. A pass with evidence resolves the finding.",
@@ -146,7 +148,11 @@ CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
 # ── the worktree: reads of its current tree, confined writes ──────────────────
 
 def _git(cwd: Path, *args: str, env: dict[str, str] | None = None, timeout: int = 300) -> str:
-    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
+    """Run git in *cwd*, with the checkout's hooks off: a hook is a command, and the model can write the files a
+    hook manager runs (``.pre-commit-config.yaml``, ``.husky/``), so the loop's own commit, merge and push must
+    never run one."""
+    return subprocess.run(["git", "-C", str(cwd), "-c", f"core.hooksPath={os.devnull}", *args], check=True,
+                          capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout, env=env).stdout
 
 
@@ -473,7 +479,8 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
             row: dict[str, Any] = {"turn": chat.turns, "tool": name}
             if end is not None:
                 text = "not run: the session has ended"
-            elif tool_bytes >= MAX_TOOL_BYTES:
+            elif tool_bytes >= MAX_TOOL_BYTES and name in FILE_TOOLS:
+                # only the file tools: the tools that end the session (validate, give_up, done, cant_fix) still run
                 text = "not run: this session's tool output is used up; end it with the tool that fits"
             else:
                 try:
@@ -491,6 +498,12 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
                     text, row["error"] = f"error: {exc}", str(exc)[:200]
                 except (TypeError, AttributeError) as exc:  # a missing or mistyped argument
                     text, row["error"] = f"error: bad arguments ({exc})", "bad arguments"
+                except (OSError, subprocess.SubprocessError) as exc:
+                    # a path the filesystem refuses (a file where a directory is needed, a name too long) or a
+                    # git call that failed: the model's to work around, not the end of a paid session. The
+                    # message leaves out the exception's text, which names the worktree's absolute path.
+                    why = (exc.strerror if isinstance(exc, OSError) else "") or type(exc).__name__
+                    text, row["error"] = f"error: {name} failed ({why})", f"{type(exc).__name__}"[:200]
             row["bytes"] = len(text.encode("utf-8", "replace"))
             tool_bytes += row["bytes"]
             chat.trace.append(row)
@@ -560,7 +573,11 @@ def _start(model: str, repo: str, agent: str) -> tuple[str, str]:
 
 
 def _commit_env() -> dict[str, str]:
-    return {**os.environ, "TZ": "UTC", "GIT_TERMINAL_PROMPT": "0"}
+    """The environment of the loop's commit, merge and push: this process's, without the provider keys and the
+    audit tokens (every ``AI_AUDIT_*`` variable), which git never needs."""
+    secret = {p.key_env for p in BY_ID.values()}
+    return {**{k: v for k, v in os.environ.items() if k not in secret and not k.startswith("AI_AUDIT_")},
+            "TZ": "UTC", "GIT_TERMINAL_PROMPT": "0"}
 
 
 def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, label: str = "") -> str:
@@ -643,6 +660,10 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         try:
             res = api.validate(body)
         except urllib.error.HTTPError as exc:
+            if exc.code >= 500 or exc.code == 408:
+                # a proxy's 502/504 or a server error: like no answer, the run may still be going. Never resend.
+                state.waits = f"validate_patch gave no verdict (HTTP {exc.code}), so the fix has no evidence yet"
+                return End("unverified", state.waits)
             detail = exc.read().decode("utf-8", "replace")[:600] if exc.fp else ""
             raise ToolError(f"validate_patch refused the request ({exc.code}): {detail}") from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -656,11 +677,27 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         status, reason = str(pack.get("status") or ""), str(pack.get("reason") or "")
         if status == "resolved":
             return End("resolved")
-        if res.get("skipped_reason") or "timed out" in reason.lower() or "circuit" in reason.lower():
-            state.waits = ("validate_patch could not run the tests: "
-                           + _one_line(str(res.get("skipped_reason") or reason), 300))
-            return End("unverified", state.waits)
         passed = bool(res.get("passed"))
+        if passed and status == "in_progress" and state.evidence not in ("", "none"):
+            # an extraction or readiness pack: validate_patch never resolves one (a nightly sync does, from dev),
+            # so a pass with evidence is all this session can reach. Its PR opens as a resolved pack's does.
+            return End("resolved")
+        left = max_validates - state.validates
+        if res.get("patch_applied") is False:
+            # nothing was tested (the answer also carries skipped_reason): the model's to fix, and never a PR
+            if left <= 0:
+                return End("fail", "the patch did not apply")
+            return (f"The patch did not apply to the repository's dev branch, so no test ran. {left} "
+                    f"validation{'s' if left != 1 else ''} left.\n"
+                    + untrusted.block(str(res.get("patch_error") or "no reason given")[:600]))
+        errs = res.get("errors")
+        late = next((str(e) for e in (errs if isinstance(errs, list) else [])
+                     if TIMEOUT_MARK in str(e)), "")
+        if res.get("skipped_reason") or late or "timed out" in reason.lower() or "circuit" in reason.lower():
+            # a suite that ran out of time says nothing about the fix, and another run would time out the same way
+            state.waits = ("validate_patch could not run the tests: "
+                           + _one_line(str(res.get("skipped_reason") or late or reason), 300))
+            return End("unverified", state.waits)
         if passed:
             state.waits = "the tests pass, but the evidence bar wants more: " + _one_line(reason, 300)
         else:
@@ -670,7 +707,6 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         seen = {"passed": passed, "patch_applied": res.get("patch_applied"), "patch_error": res.get("patch_error"),
                 "pack_status": status, "why_not_resolved": reason,
                 "failures": [str(x)[:400] for x in (res.get("failure_summary") or [])[:20]]}
-        left = max_validates - state.validates
         return (f"Not resolved yet. {left} validation{'s' if left != 1 else ''} left.\n"
                 + untrusted.block(json.dumps(seen, indent=1, ensure_ascii=False)))
 

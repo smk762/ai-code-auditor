@@ -147,6 +147,9 @@ OUTSIDE_SALT = "outside-1"
 # The severities an outside model of each tier draws from: those its Claude tier works.
 OUTSIDE_TIER_SEVERITIES = {"sonnet": SONNET_SEVERITIES + LOW_TRIAL_SEVERITIES, "haiku": LOW_TRIAL_SEVERITIES}
 OUTSIDE_TOOL = "fix-loop"  # the tool part of an outside session's agent id: auditor/fix_loop.py runs it
+# The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
+# case is a full reply), so what a provider has left below it is left unspent tonight.
+OUTSIDE_MIN_SESSION_USD = 0.25
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
@@ -236,7 +239,9 @@ class Pick:
     title: str = ""
     finding_class: str = ""
     file_path: str = ""
-    outside_failed: int = 0  # validate_patch runs a fix-loop session made on it that didn't resolve it
+    # fix-loop sessions that already had the pack and left it unresolved: their failed validate_patch runs, or the
+    # paid sessions that ended without one (a cap, a silent model, a provider error, a give_up)
+    outside_failed: int = 0
 
 
 @dataclass(frozen=True)
@@ -266,8 +271,8 @@ def outside_arm(pick: Pick) -> tuple[str, float, str]:
     may go). ("", 0, "") when the pick is in no outside model's band, or its severity isn't one that model's tier
     draws from.
 
-    Held: a fix-loop session already tried the pack and didn't resolve it (an outside model gets one session a
-    pack), the repo hasn't opted in to outside models (``auditor/model_scope.py``), the provider's key isn't set,
+    Held: a fix-loop session already had the pack and didn't resolve it (an outside model gets one session a
+    pack, whether it ended on failed validations or without one: ``Pick.outside_failed``), the repo hasn't opted in to outside models (``auditor/model_scope.py``), the provider's key isn't set,
     it has no night budget, or the fix loop can't reach it. A held pick goes to its Claude tier."""
     models = limits.outside_models()
     if not models:
@@ -435,6 +440,32 @@ def _attempts_failed(pack: dict[str, Any], *, outside: bool) -> int:
                and str(a.get("agent") or "").startswith(f"{OUTSIDE_TOOL}:") == outside)
 
 
+def _outside_sessions(out: Path) -> Counter[str]:
+    """Per pack id, the paid fix-loop sessions the run log holds. A session that ended without a validation (its
+    budget, the turn cap, a silent model, a provider error after some turns, a ``give_up`` that doesn't block)
+    leaves no attempt on the pack, so the log is the only record that an outside model has had its one session.
+    A session that cost nothing (the provider refused the first turn, the claim was taken) isn't counted."""
+    seen: Counter[str] = Counter()
+    for f in sorted((out / REPORT_DIR).glob("*.jsonl")):
+        if f.name.startswith("ci-"):
+            continue  # CI fix sessions: a PR is open, so the pack isn't picked anyway
+        try:
+            lines = read_text_lenient(f).splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or not row.get("cost_usd") or not is_outside(str(row.get("model") or MODEL)):
+                continue
+            pick = row.get("pick")
+            if isinstance(pick, dict) and pick.get("id"):
+                seen[str(pick["id"])] += 1
+    return seen
+
+
 def _validatable(checkout: Path, repo: str, file_path: str) -> bool:
     """A Python or TS/JS project holds the pack's file: a marker in its directory or one above it, up to the
     checkout (monorepos keep theirs in subprojects). Without a file, the checkout or one directory down."""
@@ -474,6 +505,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
     stale_before = now - timedelta(days=stale_days)
     sevs = {s.upper() for s in severities} if severities else None
     cos = checkout_map if checkout_map is not None else checkouts()
+    outside_sessions = _outside_sessions(out)
     picks: list[Pick] = []
     skipped: list[dict[str, str]] = []
 
@@ -529,7 +561,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         picks.append(Pick(id=pid, repo=repo, severity=sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
-                          outside_failed=_attempts_failed(load_pack(out, pid) or {}, outside=True)))
+                          outside_failed=_attempts_failed(load_pack(out, pid) or {}, outside=True)
+                          or outside_sessions[pid]))
     picks.sort(key=lambda p: (work._SEV_RANK.get(p.severity, 5), -p.score, p.id))
     if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
         order = {pid: i for i, pid in enumerate(ids)}
@@ -1002,6 +1035,19 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
 
 _RED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
 _RUN_ID = re.compile(r"/actions/runs/(\d+)")
+# A PR's head branch comes from its author: it names a git argument, a worktree path and a line of a session prompt,
+# so it must be a plain ref name (no leading dash, no "..", no spaces or control characters).
+_PLAIN_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
+DETAIL_LINE_CHARS = 400
+DETAIL_MAX_CHARS = 12_000
+
+
+def plain_branch(branch: str) -> str:
+    """*branch* if it is a plain ref name, else :class:`ValueError`."""
+    if (not _PLAIN_BRANCH.fullmatch(branch) or ".." in branch or "//" in branch or "/." in branch
+            or branch.endswith((".", "/", ".lock"))):
+        raise ValueError(f"not a plain branch name: {branch[:80]!r}")
+    return branch
 
 
 def ci_state(view: dict[str, Any]) -> str:
@@ -1043,8 +1089,10 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
                                  **LENIENT_TEXT, timeout=120, check=False).stdout
         except (subprocess.SubprocessError, OSError):
             continue
-        lines += ["", f"run {run_id}, last {tail} lines of the failed steps:", *log.splitlines()[-tail:]]
-    return untrusted.NOTE + "\n\n" + untrusted.block("\n".join(lines) or "(no failed check found)")
+        lines += ["", f"run {run_id}, last {tail} lines of the failed steps:",
+                  *(ln[:DETAIL_LINE_CHARS] for ln in log.splitlines()[-tail:])]
+    text = "\n".join(lines)[-DETAIL_MAX_CHARS:]
+    return untrusted.NOTE + "\n\n" + untrusted.block(text or "(no failed check found)")
 
 
 def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
@@ -1076,7 +1124,7 @@ def _save_prs(out: Path, prs: dict[str, dict[str, Any]]) -> None:
 
 def branch_worktree(checkout: str | Path, branch: str) -> Path:
     """The PR branch's worktree beside *checkout*: the one the pick used, or a new one from ``origin/<branch>``."""
-    checkout = Path(checkout)
+    checkout, branch = Path(checkout), plain_branch(branch)
     path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
     _git(checkout, "fetch", "-q", "origin", branch)
     if not path.exists():
@@ -1095,7 +1143,7 @@ def needs_human(url: str, cwd: Path, why: str) -> None:
         subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=False)
 
 
-def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[[], float],
+def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[..., float],
             wait_s: int = 0, model: str | None = None, view: Callable[[str], dict[str, Any]] = gh_view,
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
             max_fixes: int = MAX_CI_FIXES) -> list[CiResult]:
@@ -1121,6 +1169,11 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             break
         sleep(60)
     results = []
+    paid: dict[str, float] = {}  # provider → this pass's own fix sessions, which budget_left can't see yet
+
+    def room(*provider: str) -> float:
+        return budget_left(*provider) - paid.get(provider[0] if provider else ANTHROPIC, 0.0)
+
     for url, (state, v) in states.items():
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
@@ -1130,7 +1183,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.action = "needs_human"
                 needs_human(url, Path(str(p.get("checkout"))), f"still {state} after {p.get('fixes')} fix sessions")
                 p["needs_human"] = True
-            elif (cap := _fix_cap(model or str(p.get("model") or "") or MODEL, per_pack_usd, budget_left)) is None:
+            elif (cap := _fix_cap(model or str(p.get("model") or "") or MODEL, per_pack_usd, room)) is None:
                 r.error = "budget: no fix session"
             else:
                 p["fixes"] = int(p.get("fixes") or 0) + 1
@@ -1143,6 +1196,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 except Exception as exc:  # one PR's crash must not end the pass for the others
                     logger.exception("pack-loop: CI fix session for %s failed", url)
                     r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
+                spent_on = provider_of(r.model or MODEL)
+                paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                 if r.result_line.startswith("RESULT: cant_fix"):
                     needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
                     p["needs_human"] = True
@@ -1155,11 +1210,12 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
 
 def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float]) -> float | None:
     """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one. A Claude
-    session needs the whole session cap; an outside model's is capped at what its provider has left tonight."""
+    session needs the whole session cap; an outside model's is capped at what its provider has left tonight, and
+    needs :data:`OUTSIDE_MIN_SESSION_USD` of it."""
     if not is_outside(model):
         return per_pack_usd if budget_left() >= per_pack_usd else None
     left = min(per_pack_usd, budget_left(provider_of(model)))
-    return left if left > 0 else None
+    return left if left >= OUTSIDE_MIN_SESSION_USD else None
 
 
 def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
@@ -1170,7 +1226,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     r.started_at = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.monotonic()
     try:
-        branch = str(p.get("branch") or v.get("headRefName") or "")
+        branch = plain_branch(str(p.get("branch") or v.get("headRefName") or ""))
         wt = branch_worktree(str(p.get("checkout")), branch)
         problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
         detail = "" if r.state == "conflict" else failure_detail(v, wt)
@@ -1256,9 +1312,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     over, so the run goes on to the next severity. The provider is that of the model the pick is routed to.
 
     Money is per provider too. *budget_usd* is what Claude sessions may spend in this run; *provider_budgets* gives
-    each outside provider its own (``{"xai": 1.0}``; one not named, or None, runs no session), and a session's cap
-    is never above its provider's budget. A provider that reaches its budget, or has *max_misses* sessions in a row
-    end without a decision, runs no more sessions in this run; the others go on.
+    each outside provider its own (``{"xai": 1.0}``; one not named, or None, runs no session). An outside session's
+    cap is what its provider has left tonight (at most *per_pack_usd*), so the provider works packs until less than
+    :data:`OUTSIDE_MIN_SESSION_USD` is left and never passes its budget. A provider that reaches its budget, or has
+    *max_misses* sessions in a row end without a decision, runs no more sessions in this run; the others go on.
 
     *holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
     :class:`pack_preflight.Preflight` on the configured mirrors unless given."""
@@ -1295,8 +1352,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             room = budgets.get(provider, 0.0) - spent_by(provider)
             return min(room, month_left()) if provider == ANTHROPIC else room
 
-        def session_cap(provider: str) -> float:  # an outside provider's night budget may be under the session cap
-            return per_pack_usd if provider == ANTHROPIC else min(per_pack_usd, budgets.get(provider, 0.0))
+        def session_cap(provider: str) -> float:
+            """The next session's dollar cap: an outside provider's is what it has left tonight, so several
+            sessions share a night budget that is under one session's cap, and none can pass it."""
+            return per_pack_usd if provider == ANTHROPIC else min(per_pack_usd, left(provider))
 
         # last run's PRs first: a red PR is closer to done than a new pack
         rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model)
@@ -1322,6 +1381,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 capped.add(f"{provider} {pick.severity or 'unknown'}")
                 continue  # this provider has had its share of this severity tonight: on to the next
             session_usd, spent = session_cap(provider), spent_by(provider)
+            if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
+                ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
+                                   f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
+                continue
             if spent + session_usd > budgets[provider]:
                 ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
                                    f"${budgets[provider]:.2f}")
