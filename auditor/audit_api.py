@@ -219,7 +219,9 @@ async def _log_actions(request: Request, call_next):
             path_params=dict(request.path_params or {}), caller=cur.get("caller", ""),
             client_host=request.client.host if request.client else None, status=status,
             ms=(time.perf_counter() - started) * 1000, rid=rid, token_sha=cur.get("token_sha", ""),
-            changes=cur.get("changes")), _output_dir())
+            changes=cur.get("changes"), origin=request.headers.get(action_log.ORIGIN_HEADER),
+            session=request.headers.get(action_log.SESSION_HEADER), ua=request.headers.get("user-agent"),
+            detail=cur.get("detail")), _output_dir())
 
 
 def slow_requests() -> dict[str, dict[str, Any]]:
@@ -2212,6 +2214,8 @@ def schedule_merge_refresh(request: _MergeRefreshRequest) -> JSONResponse:
     if not merge_hook_enabled():
         raise HTTPException(status_code=503, detail="Merge hook disabled (AI_AUDIT_MERGE_HOOK_ENABLED=0)")
 
+    action_log.note(repo=request.repo.strip(), before=(request.before or "")[:12], after=(request.after or "")[:12],
+                    force=bool(request.force))
     event = MergeEvent(
         repo=request.repo.strip(),
         before=request.before,
@@ -2658,6 +2662,24 @@ def _judge_evidence(
     return {"pack": out, "evidence": evidence.for_response(d.evidence)}
 
 
+def _is_test_path(path: str) -> bool:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return "/tests/" in f"/{path}" or name.startswith("test_") or ".test." in name or ".spec." in name
+
+
+def _note_validation(response: dict[str, Any], results: list[dict[str, Any]]) -> None:
+    """What a validate_patch run came to, on its action-log line: the outcome, and per pack the status it
+    moved to and the evidence kind. Telemetry only: nothing reads it back."""
+    outcome = ("tripwire" if response.get("tripwire") else "skipped" if response.get("skipped")
+               else "passed" if response.get("passed") else "failed")
+    packs = [r.get("pack") or {} for r in results]
+    kinds = [str(r["evidence"].get("kind") or "") for r in results if isinstance(r.get("evidence"), dict)]
+    action_log.note(outcome=outcome, evidence=sorted(set(kinds)),
+                    moved=sorted({str(p.get("status") or "") for p in packs if p.get("updated")}),
+                    packs_moved=sum(1 for p in packs if p.get("updated")),
+                    semantic=bool(response.get("semantic")))
+
+
 def _attempt_outcome(response: dict[str, Any], pack_result: dict[str, Any]) -> str:
     """What became of one pack in one validate_patch run, as the next agent needs it."""
     if not response.get("patch_applied"):
@@ -2841,6 +2863,10 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          entry per pack (plus its ``evidence_record``), each judged on its own evidence
                          from the one suite run; ``pack`` / ``evidence`` describe the first.
     """
+    # First, so a refused or failed run still says what it was asked. Facts about the request, never its text.
+    action_log.note(repo=request.repo, packs=_request_pack_ids(request), patch_sha=action_log.patch_sha(request.patch),
+                    patch_bytes=len(request.patch), pinned=bool(request.base_ref), revalidate=bool(request.revalidate),
+                    waiver=bool(request.evidence_waiver))
     _refuse_if_suspended(request.repo)  # the repo is in the body, so the auth step couldn't check it (#273)
     import shutil
     import tempfile
@@ -2890,14 +2916,16 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # The dev tip is fetched first (bounded, TTL-cached), since mirrors only sync nightly.
         from auditor.validate_base import BaseRefError, pin_base, resolve_base
 
-        base = resolve_base(Path(repo_path), output_dir=cfg.output_dir)
-        if request.base_ref:
-            try:
-                base = pin_base(base, request.base_ref.strip(), Path(repo_path))
-            except BaseRefError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-        base_info = _base_fields(base, request.repo, cfg.output_dir)
-        _export_clean_tree(Path(repo_path), repo_copy, base)
+        with action_log.phase("base"):
+            base = resolve_base(Path(repo_path), output_dir=cfg.output_dir)
+            if request.base_ref:
+                try:
+                    base = pin_base(base, request.base_ref.strip(), Path(repo_path))
+                except BaseRefError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            base_info = _base_fields(base, request.repo, cfg.output_dir)
+            _export_clean_tree(Path(repo_path), repo_copy, base)
+        action_log.note(base_sha=base.sha[:12])
 
         patch_file = tmp_root / "changes.patch"
         patch_file.write_text(request.patch, encoding="utf-8")
@@ -2927,9 +2955,12 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 "skipped_reason":  "patch did not apply",
             }
             _record_attempts(request, not_applied, [])
+            action_log.note(outcome="not_applied")
             return JSONResponse({**not_applied, "attribution": _attribution()})
         patch_applied = True
         changed = _patch_paths(patch_file, repo_copy)
+        action_log.note(files=len(changed), test_files=sum(1 for f in changed if _is_test_path(f)),
+                        kinds=sorted({Path(f).suffix.lstrip(".") or "none" for f in changed}))
 
         # The same tree without the patch, exported once when a test failure needs comparing.
         # Without a base, failures simply count.
@@ -2937,10 +2968,14 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
         venv_cache = Path(os.getenv("AI_AUDIT_VALIDATE_VENV_DIR") or Path(cfg.output_dir) / "_validate_venvs")
         node_cache = Path(os.getenv("AI_AUDIT_VALIDATE_NODE_DIR") or Path(cfg.output_dir) / "_validate_node")
-        val_result = validate_patch_tree(
-            repo_cfg, repo_copy, changed, timeout_s=timeout_s,
-            cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache,
-        )
+        with action_log.phase("suite"):
+            val_result = validate_patch_tree(
+                repo_cfg, repo_copy, changed, timeout_s=timeout_s,
+                cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache,
+            )
+        action_log.note(tool=val_result.tool, ms_tests=val_result.duration_ms,
+                        base_failures=len(val_result.base_failures or []),
+                        **{f"tests_{k}": v for k, v in (val_result.tests or {}).items() if isinstance(v, int)})
 
         # A second clean dev tree that the patch's tests are copied onto (never the shared base).
         # No dev tree, no repro evidence.
@@ -3014,6 +3049,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         pack_ids = _request_pack_ids(request)
         repro_cache: dict[str, Any] = {}
         results: list[dict[str, Any]] = []
+        evidence_started = time.perf_counter()
         for pid in pack_ids:
             res: dict[str, Any]
             if wire.tripped:
@@ -3054,6 +3090,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     reland_scan=lambda: _reland_scan(request.patch, base),
                 )
             results.append(res)
+        if pack_ids:
+            action_log.note(ms_evidence=round((time.perf_counter() - evidence_started) * 1000))
         if results:
             response.update(results[0])  # ``pack`` / ``evidence`` for the first pack, as before
         if len(results) > 1:
@@ -3066,6 +3104,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             response.pop("semantic", None)
         _record_attempts(request, response, results)
         _record_validated_change(request, response, results)
+        _note_validation(response, results)
         return JSONResponse({**response, "attribution": _attribution()})
     except HTTPException:
         raise
@@ -3727,6 +3766,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     )
     from conductor.publish import public_base_url
 
+    action_log.note(to=request.status, force=bool(request.force), override=bool(request.override_reason))
     if action_log.scope() == "work" and (request.force or request.override_reason):
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
                                                     "override_reason; ask a person (admin)")
@@ -3779,6 +3819,7 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
     from auditor import pack_feedback
     from auditor.agent_pack import pack_file_path
 
+    action_log.note(category=request.category)
     if not pack_file_path(_output_dir(), pack_id).exists():
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
     try:

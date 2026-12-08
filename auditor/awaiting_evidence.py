@@ -220,7 +220,8 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     if post is None:
         from auditor.revalidate import api_poster
 
-        post = api_poster(timeout_s=timeout_s * 2 + 600)  # base and patched runs, plus setup
+        # base and patched runs, plus setup
+        post = api_poster(timeout_s=timeout_s * 2 + 600, origin="awaiting-evidence")
     prs = [p for p in hub.open_prs(owner, LABEL) if repos is None or p.get("repo") in repos]
     prs = [p for p in prs if NEEDS_HUMAN not in (p.get("labels") or [])]
     if limit:

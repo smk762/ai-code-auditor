@@ -15,7 +15,6 @@ api = pytest.importorskip("mypy.api", reason="mypy is in .[dev]")
 ROOT = Path(__file__).resolve().parents[1]
 
 KNOWN = frozenset({
-    "auditor/action_log.py",
     "auditor/agent_usage.py",
     "auditor/area_recurrence.py",
     "auditor/audit_api.py",
