@@ -298,3 +298,15 @@ def test_render_reads_as_text() -> None:
     rep = cost_efficiency.build([], loop_runs=[], index={}, feedback={}, excluded_rules=[], since=SINCE, until=NOW)
     text = cost_efficiency.render(rep)
     assert "Cost never moves a rank" in text and "insufficient" in text
+
+
+def test_rule_outcomes_list_only_rules_still_scanned_with_enough_closed_packs() -> None:
+    index = {f"p{i}": {"repo": "r", "title": "hardcoded_sql_expressions", "status": "wontfix" if i < 9 else "resolved"}
+             for i in range(10)}
+    index |= {f"q{i}": {"repo": "r", "title": RULE, "status": "wontfix"} for i in range(10)}  # excluded already
+    index |= {f"s{i}": {"repo": "r", "title": "rare-rule", "status": "wontfix"} for i in range(4)}  # too few
+    index |= {"m": {"repo": "r", "title": "A model's finding title", "status": "wontfix"}}
+    (row,) = cost_efficiency.rule_outcomes(index, [RULE])
+    assert (row["rule"], row["closed"], row["wontfix"], row["resolved"], row["wontfix_share"]) == (
+        "hardcoded_sql_expressions", 10, 9, 1, 0.9)
+    assert row["wontfix_interval"][0] < 0.9 < row["wontfix_interval"][1]

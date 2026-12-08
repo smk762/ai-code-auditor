@@ -72,6 +72,7 @@ STOOD_RESOLVED = frozenset({"resolved", "obsolete"})
 DEFAULT_DAYS = 30
 UNIT_GAP = timedelta(hours=12)
 MIN_ESTIMATE_N = 3
+RULE_MIN_CLOSED = 5
 MARGIN = 0.10  # the accuracy difference a cheaper model may not lose
 ALPHA, POWER = 0.05, 0.80
 SUCCESS_DEFINITIONS = {
@@ -540,6 +541,31 @@ def repeat_offenders(work: list[Work], index: dict[str, dict[str, Any]], exclude
     return sorted(rows.values(), key=lambda g: (-(g["sessions"] + g["units"]), -(g["usd"] or 0), g["rule"]))
 
 
+def rule_outcomes(index: dict[str, dict[str, Any]], excluded: list[str], *, min_closed: int = RULE_MIN_CLOSED
+                  ) -> list[dict[str, Any]]:
+    """Every scanner rule still in the scans with at least *min_closed* packs closed (all time, every repo): how
+    many were judged wrong (wontfix) against resolved, with the interval on the wontfix share, and how many are still
+    open. A rule agents almost always close wontfix is a scanner curation question, and its open packs are spend to
+    come. Ordered by the lower bound of the wontfix share: an accuracy measure, not cost."""
+    from auditor.finding_match import is_rule_id
+
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for e in index.values():
+        title = str(e.get("title") or "")
+        if is_rule_id(title) and not _excluded(title, excluded):
+            counts[title][str(e.get("status") or "")] += 1
+    out = []
+    for rule, c in counts.items():
+        closed = c["wontfix"] + c["resolved"]
+        if closed < min_closed:
+            continue
+        ci = share_interval(c["wontfix"], closed)
+        out.append({"rule": rule, "closed": closed, "wontfix": c["wontfix"], "resolved": c["resolved"],
+                    "open": c["open"] + c["unverified"], "wontfix_share": round(c["wontfix"] / closed, 4),
+                    "wontfix_interval": ci})
+    return sorted(out, key=lambda r: (-(r["wontfix_interval"] or [0])[0], -r["closed"], r["rule"]))
+
+
 def _arm(pack_id: str) -> str:
     """The LOW trial arm a pack hashes to (``pack_loop.route``'s split)."""
     import hashlib
@@ -612,13 +638,12 @@ def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
                                                              and _arm(w.pack_id) == w.model)]
                     a = _side([w for w in pick if w.model == cheap])
                     b = _side([w for w in pick if w.model == dear])
-                    pooled = (a["successes"] + b["successes"]) / (a["n"] + b["n"]) if a["n"] + b["n"] else None
-                    need = n_needed(pooled)
+                    total = a["n"] + b["n"]
+                    need = max(n_needed((a["successes"] + b["successes"]) / total if total else None),
+                               n_needed((a["resolved"] + b["resolved"]) / total if total else None))
                     v_success, ci = _verdict(a, b, need)
-                    pooled_r = (a["resolved"] + b["resolved"]) / (a["n"] + b["n"]) if a["n"] + b["n"] else None
-                    need_r = n_needed(pooled_r)
                     v_res, ci_r = _verdict({**a, "successes": a["resolved"]}, {**b, "successes": b["resolved"]},
-                                           need_r)
+                                           need)
                     # the worse of the two measures: a cheap model that only says wontfix must not "hold"
                     both = (v_success, v_res)
                     verdict = ("cheaper model loses accuracy" if any("loses" in v for v in both)
@@ -626,7 +651,7 @@ def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
                                else next(v for v in both if v.startswith("insufficient")))
                     out.append({"action_type": kind, "tier": tier, "cheaper": cheap, "dearer": dear,
                                 "design": "randomised (LOW trial, pack-id hash)" if trial else "observational",
-                                "cheaper_side": a, "dearer_side": b, "n_needed": max(need, need_r),
+                                "cheaper_side": a, "dearer_side": b, "n_needed": need,
                                 "success_diff_interval": ci, "resolved_diff_interval": ci_r,
                                 "verdict_success": v_success, "verdict_resolved": v_res, "verdict": verdict,
                                 "price_ratio": round(pc / pd, 4)})
@@ -733,6 +758,7 @@ def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: d
         "definitions": SUCCESS_DEFINITIONS, "buckets": list(BUCKETS),
         "efficiency": efficiency_rows(work),
         "waste": {**waste(work), "repeat_offenders": repeat_offenders(work, index, excluded_rules),
+                  "rule_outcomes": rule_outcomes(index, excluded_rules),
                   "preflight_skips": preflight_skips(loop_runs, since, until)},
         "cheaper_model": cheaper_model_cells(work),
         "lanes_without_outcome": lanes_without_outcome(recs),
@@ -748,9 +774,9 @@ def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: d
         "method": {
             "intervals": "90% two-sided (each bound one-sided at 95%, auditor.binomial). Cost per success holds "
                          "the mean cost per action fixed and carries the success share's interval.",
-            "verdict": f"Holds: the whole interval of (cheaper - dearer) success share above -{MARGIN:.0%}. Loses: "
-                       f"the whole interval below 0. Otherwise, or below the n per model that detects a "
-                       f"{MARGIN:.0%} difference (two-sided {ALPHA:.0%}, {POWER:.0%} power), insufficient. "
+            "verdict": f"Holds: the whole interval of (cheaper - dearer) success share above -{MARGIN * 100:.0f} "
+                       f"points. Loses: the whole interval below 0. Otherwise, or below the n per model that detects "
+                       f"a {MARGIN * 100:.0f}-point difference (two-sided {ALPHA:.0%}, {POWER:.0%} power), insufficient. "
                        "Judged on the success share and on the resolved share alone; the worse of the two stands.",
             "estimate": "Plan-billed sessions: the run log's own figure (Claude Code's estimate at API prices). "
                         "Interactive units: the mean backed pack-loop session cost of the same model, tier and "
@@ -851,6 +877,10 @@ def render(rep: dict[str, Any]) -> str:
                       str(g["resolved"]), _usd(g["usd"]), _usd(g["usd_estimate"]),
                       f"{g['packs_wontfix']}/{g['packs']}", "yes" if g["excluded_now"] else "no"]
                      for g in w["repeat_offenders"][:20]])
+    lines += ["", "Scanner rules still in the scans, by the share of their closed packs judged wrong (all time)"]
+    lines += _table(["rule", "closed", "wontfix", "resolved", "open now", "wontfix share"],
+                    [[g["rule"], str(g["closed"]), str(g["wontfix"]), str(g["resolved"]), str(g["open"]),
+                      _pct(g["wontfix_share"]) + _ci(g["wontfix_interval"], _pct)] for g in w["rule_outcomes"][:15]])
     lines += ["", "Cheaper-model cells (never a recommendation off an underpowered sample)"]
     lines += _table(["type", "tier", "cheaper vs dearer", "design", "ok% cheap", "ok% dear", "$/success",
                      "verdict"],

@@ -42,6 +42,9 @@
       <h3>Scanner rules worked again after a sibling was closed wontfix</h3>
       <p class="hint">A pack on a scanner rule worked after another pack of the same rule in the same repo had already been closed <span class="mono">wontfix</span>. Most of this ends as a correct verdict, so it isn't waste above, but it is avoidable spend: the lever is scanner curation (<span class="mono">config/semgrep_exclude.yaml</span>), not the agent. <b>Excluded now</b> says whether the rule is already cut from the scans. A rule whose repeats also resolved packs is not a safe skip. Ordered by how often.</p>
       <div class="table-wrap"><table id="offenders"><thead><tr><th>Rule</th><th>Repo</th><th class="num">Sessions</th><th class="num">Units</th><th class="num">Wontfix</th><th class="num">Resolved</th><th class="num">Nothing</th><th class="num">Backed $</th><th class="num">Estimated $</th><th class="num">Packs wontfix</th><th>Excluded now</th></tr></thead><tbody></tbody></table></div>
+      <h3>Scanner rules still in the scans, by how often their packs were judged wrong</h3>
+      <p class="hint">All time, every repo: packs of each rule closed <span class="mono">wontfix</span> against resolved, with a 90% interval, for rules with at least 5 closed. A rule whose packs are almost always judged wrong costs an agent session per pack and gains nothing; its <b>open now</b> packs are that spend to come. Ordered by the interval's lower bound (an accuracy measure, not cost). Curate in <span class="mono">config/semgrep_exclude.yaml</span>, or for bandit in <span class="mono">static_tools.DEFAULT_BANDIT_TESTS</span>.</p>
+      <div class="table-wrap"><table id="rules"><thead><tr><th>Rule</th><th class="num">Closed</th><th class="num">Wontfix</th><th class="num">Resolved</th><th class="num">Open now</th><th class="num">Wontfix share (90%)</th></tr></thead><tbody></tbody></table></div>
       <h3>Skipped by the pre-flight ($0)</h3>
       <div class="table-wrap"><table id="preflight"><thead><tr><th>Reason</th><th class="num">Picks skipped</th></tr></thead><tbody></tbody></table></div>
     </div>
@@ -133,6 +136,7 @@ function render(r) {
   fill("waste", w.by_cause, (g) => [esc(g.cause), int(g.sessions), usd(g.usd), int(g.units), g.usd_estimate == null ? dash : `${money(g.usd_estimate)} <span class="muted">est.</span>`], "no work ended in nothing");
   fill("offenders", w.repeat_offenders, (g) => [code(g.rule), esc(g.repo || "—"), int(g.sessions), int(g.units), int(g.wontfix), int(g.resolved), int(g.nothing), usd(g.usd),
     g.usd_estimate == null ? dash : `${money(g.usd_estimate)} <span class="muted">est.</span>`, `${int(g.packs_wontfix)} of ${int(g.packs)}`, g.excluded_now ? "yes" : "<b>no</b>"], "no rule was worked again after a wontfix");
+  fill("rules", w.rule_outcomes, (g) => [code(g.rule), int(g.closed), int(g.wontfix), int(g.resolved), int(g.open), pct(g.wontfix_share) + range(g.wontfix_interval, pct)], "no rule has 5 closed packs");
   fill("preflight", w.preflight_skips, (g) => [esc(g.reason), int(g.skipped)], "the pre-flight skipped nothing in this window");
 
   document.getElementById("cheap-note").innerHTML = `${esc(r.method.verdict)} The LOW trial's two arms (split by a hash of the pack id) are the randomised comparison; every other pair is observational: the same tier and kind of work, but not the same packs, and at different times. Interactive work and estimates are never compared.`;
