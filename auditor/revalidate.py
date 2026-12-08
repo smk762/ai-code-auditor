@@ -36,7 +36,7 @@ from typing import Any, Callable
 
 import yaml
 
-from auditor import limits
+from auditor import http_open, limits
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths, rel_path
 
@@ -257,7 +257,7 @@ def api_poster(api_base: str = "", timeout_s: int = 900, busy_wait_s: float | No
             req = urllib.request.Request(f"{base}/audit/validate_patch", data=json.dumps(body).encode(),
                                          headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                with http_open.urlopen(req, timeout=timeout_s) as resp:  # http(s) only: the base comes from env
                     return json.loads(resp.read().decode())
             except urllib.error.HTTPError as exc:
                 if exc.code != 429 or waited >= budget:
