@@ -762,7 +762,8 @@ def check_circuits(*, output_dir: str | Path | None = None) -> list[Check]:
 def check_forecast(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]:
     from auditor import spend_forecast
 
-    return spend_forecast.checks(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", **kw)
+    return [Check(**c) for c in spend_forecast.checks(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
+                                                      **kw)]
 
 
 # ── running and alerting ───────────────────────────────────────────────────

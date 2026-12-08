@@ -16,12 +16,13 @@ turns each shortfall due within ``spend.warn_hours_before`` into a notice (a war
   in the journal (each run's start-to-end window from the snapshot, summed from the ledger). The max, not a mean:
   a refused stage mid-run costs a night, a notice a glance, and a stage that was refused last time (as classes was)
   spent less than it needed, which a mean would believe. No finished run: "no history", never a guess. The pack
-  loop never spends past ``spend.pack_loop_night_usd``, so its figure is capped there (null: the loop doesn't run).
+  loop never spends past its night budget (``spend.pack_loop_night_usd``: one figure, Claude's, or one per provider),
+  so each provider's share is capped there (none set: the loop doesn't run).
 - **Caps**: each lane's monthly cap (this profile's spend, less live reservations), the provider account's monthly
   cap (Anthropic's is ``spend.total_usd``; every profile's spend), and a recorded credit reading. Runs due before a
-  cap are walked in time order, so two runs that each fit but not together are caught at the second. An account
-  cap also loses the unscheduled lanes' spend at their 7-day rate until the run. A run after the budget month's
-  reset is checked against a fresh month.
+  cap are walked in time order, so two runs that each fit but not together are caught at the second. Only the
+  jobs' own past costs count: never the account's overall burn rate, which one large early run (the first wiki
+  build) inflates for a week. A run after the budget month's reset is checked against a fresh month.
 - **Margin**: the expected cost times ``1 + spend.warn_margin_pct / 100``.
 
 Read-only: the ledger opens ``mode=ro``, nothing calls a model, and nothing here runs a job's ``--dry-run``.
@@ -189,13 +190,23 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
         basis = (f"the most of its last {len(runs)} run(s): ${top:.2f} on {day}" if len(runs) > 1
                  else f"its only run in the journal window: ${top:.2f} on {day}")
         if lane == "pack_loop":
-            night = limits.usd("spend.pack_loop_night_usd")
-            if night is not None and top > night:
-                acc = {k: v * night / top for k, v in acc.items()} if top else {}
-                top = night
-                basis += f", capped at spend.pack_loop_night_usd ${night:.2f}"
+            nights = night_budgets()
+            capped = {k: min(v, nights.get(k) or 0.0) for k, v in acc.items()}
+            if capped != acc:
+                acc, top = capped, sum(capped.values())
+                basis += ", capped at each provider's spend.pack_loop_night_usd"
         out[lane] = Estimate(lane, top, acc or {"anthropic": top}, len(runs), basis)
     return out
+
+
+def night_budgets() -> dict[str, float | None]:
+    """The pack loop's night budget per provider: ``spend.pack_loop_night_usd`` as a mapping (one per provider), or
+    on a config where it is still one figure, that figure for Anthropic (every session was Claude's) and none for
+    the rest. None or 0: the loop runs no session on that provider."""
+    per = getattr(limits, "pack_loop_night_usd", None)
+    if callable(per):
+        return dict(per())
+    return {"anthropic": limits.usd("spend.pack_loop_night_usd")}
 
 
 # ── what is left ─────────────────────────────────────────────────────────────
@@ -208,13 +219,11 @@ class Cap:
     spent: float
     left: float  # after live reservations
     reset: date | None  # a run on or after this date sees a fresh month (None: a credit balance never resets)
-    other_per_day: float = 0.0  # spend outside the scheduled lanes, per day
 
 
 @dataclass(slots=True)
 class Ledger:
     rows: list[tuple[float, str, str, float, str]]  # ts, lane, model, usd, profile
-    recurring: list[tuple[float, str, str, float, str]]  # rows less manual entries and baseline: one-offs
     month_rows: list[tuple[float, str, str, float, str, str]]  # + note
     reserved: dict[tuple[str, str, str], float]  # (lane, provider, profile) -> usd
     readings: dict[str, tuple[float, float]]  # provider -> (ts, usd)
@@ -246,11 +255,7 @@ def read_ledger(db: Path, now: float, month_start_ts: float) -> Ledger | None:
                 readings[pv] = (float(ts), float(usd))  # the latest wins
     finally:
         conn.close()
-    from auditor.provider_credit import ONE_OFF_PREFIX
-
     return Ledger(rows=[(t, ln, m, c, p) for t, ln, m, c, p, _ in raw],
-                  recurring=[(t, ln, m, c, p) for t, ln, m, c, p, n in raw
-                             if m != "manual" and not n.startswith(ONE_OFF_PREFIX)],
                   month_rows=[r for r in raw if r[0] >= month_start_ts], reserved=reserved, readings=readings,
                   lanes_30d={r[1] for r in raw if r[0] >= now - 30 * DAY})
 
@@ -270,23 +275,21 @@ def caps_left(led: Ledger, now: float, *, profile: str = "") -> dict[str, Cap]:
         spent = sum(c for _, ln, _, c, p, _ in led.month_rows if ln == lane and p == profile)
         held = sum(v for (ln, _, pf), v in led.reserved.items() if ln == lane and pf == profile)
         out[f"lane:{lane}"] = Cap(f"spend.lanes.{lane}_usd", f"the {lane} lane", cap, spent, cap - spent - held, reset)
-    week = [r for r in led.recurring if r[0] >= now - provider_credit.BURN_DAYS * DAY and r[1] not in sched]
     accounts = {"anthropic": ("spend.total_usd", limits.usd("spend.total_usd")),
                 **{p: (f"spend.providers.{p}_usd", c) for p, c in limits.provider_caps().items()}}
     for acc, (key, cap) in accounts.items():
-        other = sum(c for _, _, m, c, _ in week if provider_credit.account_of(m) == acc) / provider_credit.BURN_DAYS
         if cap is not None:
             spent = sum(c for _, _, m, c, _, _ in led.month_rows if provider_credit.account_of(m) == acc)
             held = sum(v for (_, pv, _), v in led.reserved.items()
                        if (pv if pv in limits.OUTSIDE_PROVIDERS else "anthropic") == acc)
             label = f"{BY_ID[acc].label if acc in BY_ID else acc}'s monthly total"
-            out[f"account:{acc}"] = Cap(key, label, cap, spent, cap - spent - held, reset, other)
+            out[f"account:{acc}"] = Cap(key, label, cap, spent, cap - spent - held, reset)
         if acc in led.readings:
             at, usd = led.readings[acc]
             since = sum(c for t, _, m, c, _ in led.rows if t > at and provider_credit.account_of(m) == acc)
             read = datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d")
             out[f"credit:{acc}"] = Cap(f"credit:{acc}", f"{BY_ID[acc].label if acc in BY_ID else acc}'s credit "
-                                       f"(${usd:.2f} read {read})", None, since, usd - since, None, other)
+                                       f"(${usd:.2f} read {read})", None, since, usd - since, None)
     return out
 
 
@@ -299,19 +302,9 @@ class Hit:
     label: str
     left: float
     need: float  # this run's share, with margin
-    before: float  # earlier runs' and other spend's, with margin
+    before: float  # earlier runs' in the window, with margin
     spent: float
     cap_usd: float | None
-
-
-@dataclass(slots=True)
-class Run:
-    unit: str
-    job: str
-    at: float
-    stages: list[dict[str, Any]]
-    hits: list[Hit]
-    no_history: list[str]
 
 
 def _fmt_when(at: float, now: float) -> str:
@@ -372,8 +365,8 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
         unit = units.get(job.unit)
         if unit is None:
             continue
-        if job.unit == "ai-audit-pack-loop" and limits.usd("spend.pack_loop_night_usd") is None:
-            continue  # null night budget: the loop doesn't run
+        if job.unit == "ai-audit-pack-loop" and not any(night_budgets().values()):
+            continue  # no night budget anywhere: the loop doesn't run
         est = estimates(job, unit, led.rows, profile=profile)
         for at, anchor in occurrences(unit, units, now, horizon_days * DAY):
             due.append((at, anchor, job, est))
@@ -402,9 +395,8 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
             if c.reset is not None and run_day >= c.reset:
                 continue  # a fresh month by then
             mine = need.get(k, 0.0)
-            other = c.other_per_day * max(0.0, at - now) / DAY
-            if mine and used[k] + other + mine > c.left:
-                hits.append(Hit(k, c.key, c.label, c.left, mine, used[k] + other, c.spent, c.cap))
+            if mine and used[k] + mine > c.left:
+                hits.append(Hit(k, c.key, c.label, c.left, mine, used[k], c.spent, c.cap))
             elif not mine and c.left <= 0 and any(k == f"lane:{ln}" for ln in no_hist):
                 hits.append(Hit(k, c.key, c.label, c.left, 0.0, 0.0, c.spent, c.cap))  # spent, and no figure needed
             used[k] += mine
@@ -426,18 +418,20 @@ def _top_lanes(f: dict[str, Any]) -> str:
     return ", ".join(f"{ln} {_usd(s)}" for ln, s in list((f.get("month_by_lane") or {}).items())[:3] if s > 0)
 
 
-def checks(output_dir: str | Path, **kw: Any) -> list[Any]:
-    """The watchdog's ``forecast`` check: one notice per (run, cap) that won't cover a run due within
-    ``spend.warn_hours_before``, keyed on the run's time so it is sent once per run, not every hour."""
-    from auditor.watchdog import Check
+def _check(name: str, status: str, detail: str, next_step: str = "", alert_key: str = "") -> dict[str, str]:
+    return {"name": name, "status": status, "detail": detail, "next_step": next_step, "alert_key": alert_key}
 
+
+def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
+    """The watchdog's ``forecast`` check, as its ``Check`` fields: one notice per (run, cap) that won't cover a run
+    due within ``spend.warn_hours_before``, keyed on the run's timer time so it is sent once per run, not hourly."""
     f = forecast(output_dir, **kw)
-    out: list[Check] = []
+    out: list[dict[str, str]] = []
     for p in f["problems"]:
-        out.append(Check("forecast:inputs", "warn", p, "Run ai-audit timers on the host, then ai-audit watchdog",
+        out.append(_check("forecast:inputs", "warn", p, "Run ai-audit timers on the host, then ai-audit watchdog",
                          alert_key="inputs"))
     for lane in f["unmapped_lanes"]:
-        out.append(Check(f"forecast:unmapped:{lane}", "warn",
+        out.append(_check(f"forecast:unmapped:{lane}", "warn",
                          f"the ledger charged the {lane} lane in the last 30 days, but no scheduled job in "
                          "auditor/spend_forecast.py JOBS names it and UNSCHEDULED doesn't list it, so no run of it "
                          "is forecast", "Add it to the job whose stage spends it, or to UNSCHEDULED with why",
@@ -463,7 +457,7 @@ def checks(output_dir: str | Path, **kw: Any) -> list[Any]:
                 exp = "; ".join(f"{s['stage']} ({s['lane']}) ~{_usd(s['expected_usd'])}, {s['basis']}"
                                 for s in stages)
                 gap = h["before"] + h["need"] - h["left"]
-                earlier = (f", after {_usd(h['before'])} for earlier runs and other spend before it"
+                earlier = (f", after {_usd(h['before'])} for the runs due before it"
                            if h["before"] > 0.005 else "")
                 what = f"{stages[0]['stage']} ({lane} lane) in the {r['job']}" if lane and stages else f"the {r['job']}"
                 detail = (f"{what} is due {r['when']}: expected {exp}; with the {f['margin_pct']:g}% margin it "
@@ -482,11 +476,11 @@ def checks(output_dir: str | Path, **kw: Any) -> list[Any]:
                             f"{_usd(math.ceil((h['cap_usd'] or 0) + gap))}"
                             + (" (and the Console workspace limit it mirrors)" if h["key"] == "spend.total_usd" else "")
                             + (f", or cut the lane that is burning (this month: {burning})" if burning else ""))
-            out.append(Check(f"forecast:{r['unit']}:{h['key']}", "warn", detail, step, alert_key=r["timer_at"]))
+            out.append(_check(f"forecast:{r['unit']}:{h['key']}", "warn", detail, step, alert_key=r["timer_at"]))
     if not warned:
         soon = [r for r in f["runs"] if r["warn"]]
         later = sum(1 for r in f["runs"] if not r["warn"] and r["hits"])
-        out.append(Check("forecast", "ok",
+        out.append(_check("forecast", "ok",
                          f"{len(soon)} scheduled paid run(s) due within {f['warn_hours_before']:g}h, each within "
                          "its caps" + (f"; {later} later in the week would not be (/audit/usage)" if later else "")))
     return out

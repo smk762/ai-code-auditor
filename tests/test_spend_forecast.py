@@ -87,7 +87,7 @@ def test_last_nights_classes_shortfall_warns_the_day_before_once_per_run(tmp_pat
                             (_t(5, 18.2), "audit_batch", "claude-opus-5-5", 6.0),
                             (_t(6, 18), "classes", "claude-sonnet-5-5", 1.02)])  # $3.50 of $5: $1.50 left
     snap = _snapshot(_batch([run, (_t(6, 17.5), _t(6, 19))]))
-    checks = spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    checks = watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap)
     w = _warns(checks)
     assert list(w) == ["forecast:ai-audit-batch-review:spend.lanes.classes_usd"]
     c = w["forecast:ai-audit-batch-review:spend.lanes.classes_usd"]
@@ -100,14 +100,14 @@ def test_last_nights_classes_shortfall_warns_the_day_before_once_per_run(tmp_pat
     # A notice: sent once for this run, not every hour, and again for the next night's run if still short.
     sent: list[dict] = []
     assert watchdog.alert(checks, tmp_path, notify=sent.append, now=NOW)["notices"] == list(w)
-    later = spend_forecast.checks(tmp_path, now=NOW + 3600, ledger_path=db, snapshot=snap)
+    later = watchdog.check_forecast(output_dir=tmp_path, now=NOW + 3600, ledger_path=db, snapshot=snap)
     assert watchdog.alert(later, tmp_path, notify=sent.append, now=NOW + 3600)["notices"] == []
     nxt = _snapshot(_batch([run], next_run=BATCH_NEXT + DAY), at=NOW + DAY)
-    again = spend_forecast.checks(tmp_path, now=NOW + DAY, ledger_path=db, snapshot=nxt)
+    again = watchdog.check_forecast(output_dir=tmp_path, now=NOW + DAY, ledger_path=db, snapshot=nxt)
     assert watchdog.alert(again, tmp_path, notify=sent.append, now=NOW + DAY)["notices"] == list(w)
     assert len(sent) == 2 and "NOTE forecast:ai-audit-batch-review" in sent[0]["summary"]
     lim(lanes={"classes_usd": 15})  # the open PR's raise: the warning goes away
-    assert not _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    assert not _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
 
 
 # ── the caps ─────────────────────────────────────────────────────────────────
@@ -121,8 +121,8 @@ def test_a_near_limit_lane_warns_and_two_runs_that_only_fit_alone_warn_at_the_se
     first, second = [r for r in f["runs"] if r["unit"] == "ai-audit-batch-review"][:2]
     assert first["warn"] and not first["hits"]  # $8 needed, $8 left
     assert second["warn"] and [h["key"] for h in second["hits"]] == ["spend.lanes.audit_batch_usd"]
-    c = _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap))
-    assert "after $8.00 for earlier runs" in c["forecast:ai-audit-batch-review:spend.lanes.audit_batch_usd"].detail
+    c = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    assert "after $8.00 for the runs due before it" in c["forecast:ai-audit-batch-review:spend.lanes.audit_batch_usd"].detail
 
 
 def test_a_near_limit_provider_total_warns_naming_the_key_and_the_burning_lanes(tmp_path: Path, lim) -> None:
@@ -131,7 +131,7 @@ def test_a_near_limit_provider_total_warns_naming_the_key_and_the_burning_lanes(
                             (_t(5, 18), "audit_batch", "claude-opus-5-5", 8.0),
                             (_t(1, 1), "audit", "claude-haiku-5-5", 27.0)])  # $95 of $100, none in the last 7 days
     snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]))
-    c = _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    c = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
     total = c["forecast:ai-audit-batch-review:spend.total_usd"]
     assert "needs $10.00" in total.detail and "Anthropic (Claude)'s monthly total (spend.total_usd) has $5.00 left, $5.00 short" in total.detail
     assert "Console workspace limit" in total.next_step and "wiki $60.00" in total.next_step
@@ -142,7 +142,7 @@ def test_recorded_credit_short_of_a_run_warns(tmp_path: Path, lim) -> None:
     db = _ledger(tmp_path, [(_t(5, 18), "audit_batch", "claude-opus-5-5", 8.0)])
     SpendLedger(db).record_credit("anthropic", 3.0, ts=_t(7))
     snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]))
-    c = _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    c = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
     assert "ai-audit credit set anthropic" in c["forecast:ai-audit-batch-review:credit:anthropic"].next_step
 
 
@@ -155,10 +155,10 @@ def test_a_job_with_no_history_says_so_and_never_guesses(tmp_path: Path, lim) ->
     (run,) = [r for r in f["runs"] if r["warn"]]
     assert run["no_history"] == ["audit_batch", "classes"] and not run["hits"]
     assert all(s["expected_usd"] is None and s["basis"].startswith("no history") for s in run["stages"])
-    assert not _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    assert not _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
     # ...but a lane already spent is refused at once, history or not.
     lim(lanes={"classes_usd": 1})
-    w = _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
     c = w["forecast:ai-audit-batch-review:spend.lanes.classes_usd"]
     assert "is spent" in c.detail and "no history to size it" in c.detail
 
@@ -167,11 +167,11 @@ def test_a_run_beyond_the_warning_window_does_not_warn(tmp_path: Path, lim) -> N
     db = _ledger(tmp_path, [(_t(5, 18), "classes", "claude-sonnet-5-5", 2.48),
                             (_t(6, 18), "classes", "claude-sonnet-5-5", 1.02)])
     snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))], next_run=NOW + 40 * 3600))
-    checks = spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    checks = watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap)
     assert not _warns(checks)
     assert [c.status for c in checks] == ["ok"] and "later in the week would not be" in checks[0].detail
     lim(warn_hours_before=48)  # the window comes from limits.yaml
-    assert _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+    assert _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
 
 
 def test_a_run_after_the_reset_sees_a_fresh_month(tmp_path: Path, lim) -> None:
@@ -195,6 +195,32 @@ def test_the_pack_loop_follows_its_starter_and_never_counts_past_its_night_budge
     assert not [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
 
 
+def test_per_provider_night_budgets_cap_each_providers_share(tmp_path: Path, lim, monkeypatch) -> None:
+    """#573/#580 make spend.pack_loop_night_usd one budget per provider; dev's single figure is Claude's."""
+    db = _ledger(tmp_path, [(_t(6, 20), "pack_loop", "claude-opus-5-5", 14.0),
+                            (_t(6, 21), "pack_loop", "xai/grok-4.7", 9.0)])
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
+                     _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(6, 19), _t(6, 23))]))
+    monkeypatch.setattr(limits, "pack_loop_night_usd", lambda: {"anthropic": 10.0, "xai": 5.0, "gemini": 5.0,
+                                                                "openai": None}, raising=False)
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    loop = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop")
+    assert loop["stages"][0]["expected_usd"] == 15.0  # $10 Claude + $5 xAI, not the $23 the night spent
+    monkeypatch.setattr(limits, "pack_loop_night_usd", lambda: dict.fromkeys(("anthropic", "xai"), None),
+                        raising=False)
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    assert not [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
+
+
+def test_only_each_jobs_own_past_cost_counts_never_the_accounts_burn(tmp_path: Path, lim) -> None:
+    """The owner: the 7-day burn is inflated by one early large wiki run, so it must not move a warning."""
+    lim(total_usd=200)
+    db = _ledger(tmp_path, [(_t(5, 18), "audit_batch", "claude-opus-5-5", 8.0),
+                            (_t(7, 3), "eval", "claude-opus-5-5", 150.0)])  # $158 spent, $42 left; a big week
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]))
+    assert not _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
+
+
 def test_daily_and_weekly_calendars_repeat_and_others_run_once() -> None:
     assert spend_forecast.period_s("*-*-* 01:30:00") == DAY
     assert spend_forecast.period_s("Sun *-*-* 04:30:00") == 7 * DAY
@@ -206,9 +232,9 @@ def test_daily_and_weekly_calendars_repeat_and_others_run_once() -> None:
 
 def test_missing_or_stale_inputs_are_a_notice_not_a_silence(tmp_path: Path, lim) -> None:
     db = _ledger(tmp_path, [])
-    w = _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db))  # no timers.json in the output dir
+    w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db))  # no timers.json in the output dir
     assert "no timers snapshot" in w["forecast:inputs"].detail
-    w = _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=_snapshot(at=NOW - DAY)))
+    w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=_snapshot(at=NOW - DAY)))
     assert "out of date" in w["forecast:inputs"].detail
 
 
@@ -227,7 +253,7 @@ def test_every_ledger_lane_is_a_jobs_or_listed_unscheduled() -> None:
 
 def test_a_lane_the_ledger_charged_that_no_job_names_is_a_notice(tmp_path: Path, lim) -> None:
     db = _ledger(tmp_path, [(NOW - DAY, "brand_new", "claude-haiku-5-5", 0.1)])
-    w = _warns(spend_forecast.checks(tmp_path, now=NOW, ledger_path=db, snapshot=_snapshot(_batch([]))))
+    w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=_snapshot(_batch([]))))
     assert w["forecast:unmapped:brand_new"].alert_key == "unmapped"
 
 
