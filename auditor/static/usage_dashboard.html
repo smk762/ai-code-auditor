@@ -340,7 +340,7 @@ function processes() {
     datasets: [{ data: ps.map((p) => p.cost), backgroundColor: ps.map((p) => laneColor(p.lane)), borderRadius: 4, borderSkipped: "start", maxBarThickness: 18 }],
   }, opts);
   document.querySelector("#proc-table tbody").innerHTML = ps.length ? ps.map((p) =>
-    `<tr><td><span class="dot" style="background:${laneColor(p.lane)}"></span>${p.name}</td><td class="num">${int(p.calls)}</td>
+    `<tr><td><span class="dot" style="background:${laneColor(p.lane)}"></span>${esc(p.name)}</td><td class="num">${int(p.calls)}</td>
      <td class="num">${int(p.input_tokens)}</td><td class="num">${int(p.output_tokens)}</td><td class="num">${money(p.cost)}</td>
      <td class="num">${money(p.calls ? p.cost / p.calls : 0)}</td></tr>`).join("")
     : `<tr><td colspan="6" class="empty">No spend recorded in this range yet.</td></tr>`;
