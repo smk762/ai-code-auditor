@@ -130,14 +130,16 @@ class Preflight:
 
 def scanner_rule(data: dict[str, Any]) -> str:
     """The semgrep rule id a pack's finding came from, from its own record (``provenance``), or ""."""
-    prov = data.get("provenance") if isinstance(data.get("provenance"), dict) else {}
+    prov = data.get("provenance")
+    if not isinstance(prov, dict):
+        return ""
     if str(prov.get("source") or "") != "semgrep":
         return ""
     fid = str(prov.get("finding_id") or "")
     if fid.startswith("semgrep:"):
         return fid.split(":", 2)[1] if fid.count(":") >= 2 else ""
-    narrative = data.get("narrative") if isinstance(data.get("narrative"), dict) else {}
-    return str(narrative.get("title") or "").strip()  # a semgrep pack's title is its rule id (static_tools)
+    narrative = data.get("narrative")
+    return str(narrative.get("title") or "").strip() if isinstance(narrative, dict) else ""  # a semgrep pack's title is its rule id (static_tools)
 
 
 def feed_back(output_dir: str | Path, pack_id: str, why: str) -> dict[str, Any] | None:
