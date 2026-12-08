@@ -370,6 +370,19 @@ def test_a_binary_run_recorded_without_shas_matches_nothing(tmp_path: Path) -> N
     assert d.agent == "" and d.packs == []
 
 
+def test_a_record_from_553_matches_no_binary_pr_on_the_marker_alone(tmp_path: Path) -> None:
+    """Records written between #553 and the exact match have a binary_fingerprint and no blob shas: they fail
+    closed, whatever GitHub says the blobs are."""
+    patch = _bin_diff("b", binary_patch=True)
+    rec = {"at": "2026-12-08T12:30:00+00:00", "repo": "demo", "fingerprint": merge_trust.fingerprint(patch),
+           "binary_fingerprint": merge_trust.binary_fingerprint(patch), "agent": CC, "base_sha": "0" * 12,
+           "packs": [{"id": "pack-demo-1", "class": ""}]}
+    (tmp_path / merge_trust.RECORD_NAME).write_text(json.dumps(rec) + "\n")
+    for diff in (_bin_diff("b", binary_patch=False), patch):
+        d = merge_trust.derive("demo", 7, tmp_path, fetch=_github(diff, FILES))
+        assert d.agent == "" and d.packs == []
+
+
 def test_a_text_only_diff_has_no_binary_fingerprint_and_old_records_still_match(tmp_path: Path) -> None:
     assert merge_trust.binary_fingerprint(FIX) == "" and merge_trust.binary_blobs(FIX) == {}
     _validated(tmp_path, FIX)
