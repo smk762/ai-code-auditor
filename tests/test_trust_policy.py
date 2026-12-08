@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, autonomy, limits, pack_loop, suspension, trailers, trust_eval, trust_metrics
+from auditor import agent_tokens, autonomy, limits, pack_loop, suspension, trailers, trust_eval
 from auditor import trust_policy, ui
 
 
