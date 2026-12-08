@@ -25,7 +25,6 @@ KNOWN = frozenset({
     "auditor/db.py",
     "auditor/demo_tape.py",
     "auditor/diff_auditor.py",
-    "auditor/diff_parser.py",
     "auditor/eval_seeded.py",
     "auditor/extraction.py",
     "auditor/finding_class_council.py",
