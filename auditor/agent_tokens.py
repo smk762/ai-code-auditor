@@ -63,6 +63,13 @@ import yaml
 from auditor.fsutil import atomic_write_text, host_path
 
 SCOPES = ("read", "work", "admin")  # in rising order
+# What each scope may do, in a line; shown on the trust policy page (test_trust_policy checks every scope has one).
+SCOPE_PERMITS = {
+    "read": "Reads only: no write route.",
+    "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal. "
+            "Never force, an override reason or a reland review.",
+    "admin": "Every route: decisions, overrides and token management included.",
+}
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _LEGACY_HOST_RE = re.compile(r"(?:^|[\s,;(])host=([A-Za-z0-9][A-Za-z0-9._-]{0,63})")

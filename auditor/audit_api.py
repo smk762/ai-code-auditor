@@ -28,6 +28,7 @@ GET  /audit/dropped-findings.json    Candidates the newest scan dropped, per rep
 GET  /ui/reports/{name}               A markdown report from output_dir, rendered server-side
 GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack-savings.json)
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
+GET  /ui/trust/policy                 Trust policy: what defines trust, how it is earned, what it unlocks (data: /audit/trust/policy.json)
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
@@ -50,6 +51,7 @@ GET  /audit/runs/{run_id}/summary.json  Run summary with findings delta vs the p
 GET  /audit/findings.json             Filtered findings + severity × repo matrix for a run
 POST /audit/packs/gc                 Close stale finding packs as obsolete (auth; dry run unless ?dry_run=0)
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
+GET  /audit/trust/policy.json         The trust policy, built from what the code loads (#546); each item names its source
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
@@ -1434,6 +1436,12 @@ def get_trust_page() -> HTMLResponse:
     return HTMLResponse(render_page("trust.html", "/ui/trust"))
 
 
+@app.get("/ui/trust/policy", response_class=HTMLResponse)
+def get_trust_policy_page() -> HTMLResponse:
+    """The trust policy on one page (#546): what defines trust, how it is earned, what it unlocks, what overrides it."""
+    return HTMLResponse(render_page("trust_policy.html", "/ui/trust"))
+
+
 @app.get("/ui/outcome-labels", response_class=HTMLResponse)
 def get_outcome_labels_page() -> HTMLResponse:
     """Blind hand labels for the causes of unverified and waived packs (#165)."""
@@ -1879,7 +1887,8 @@ def get_dropped_findings_json() -> JSONResponse:
 @app.get("/audit/readiness.json")
 def get_readiness_json() -> JSONResponse:
     """Last agent-readiness report (#164): each repo's level, its checks, and level beside waived and unverified
-    rates (``ai-audit readiness``, nightly). Report-only: served for people, read by no gate or autonomy."""
+    rates (``ai-audit readiness``, nightly). Served for people; read by no gate or autonomy. Its failed checks open
+    readiness packs nightly (#545), which come to agents as packs, not through this route."""
     from auditor.repo_readiness import load_report
 
     rep = load_report(_output_dir())
@@ -2063,6 +2072,18 @@ def get_trust_eval_json() -> JSONResponse:
     if not path.exists():
         raise HTTPException(status_code=404, detail="No trust eval yet: run `ai-audit eval trust`.")
     return JSONResponse(json.loads(path.read_text()))
+
+
+@app.get("/audit/trust/policy.json")
+def get_trust_policy_json() -> JSONResponse:
+    """The trust policy (#546), assembled now from the config, constants and reports the code loads. Read-only.
+    500 when the autonomy config is invalid: then nothing that decides autonomy can run either."""
+    from auditor import trust_policy
+
+    try:
+        return JSONResponse(trust_policy.build(_output_dir()))
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
 
 
 @app.get("/audit/trust/harness-changes.json")
@@ -2655,6 +2676,11 @@ def _judge_evidence(
         # nightly sync finds no copy left on dev (auditor.extraction.sync_packs), not on a first pass.
         status = "in_progress"
         note = f"{note}; extraction stays in progress until no copy is left on dev"
+    elif pack.get("kind") == "readiness":
+        # A readiness pack (#545) is done when its check passes on dev, which only the nightly readiness run
+        # sees (auditor.readiness_packs.sync_packs): CI green, or a workflow that runs, can't be shown by a patch.
+        status = "in_progress"
+        note = f"{note}; readiness stays in progress until its check passes on dev"
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status=status,
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
@@ -2814,6 +2840,12 @@ def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d:
     return {"pack": out, "evidence": evidence_for_response(d.evidence)}
 
 
+def keep_base_runs() -> bool:
+    """Whether validate_patch keeps a commit's complete base run for the next patch on it
+    (``auditor/validate_base_cache.py``). On unless ``AI_AUDIT_VALIDATE_KEEP_BASE_RUNS=0``."""
+    return os.getenv("AI_AUDIT_VALIDATE_KEEP_BASE_RUNS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def evidence_bar_enabled() -> bool:
     from auditor.evidence import enabled
 
@@ -2871,6 +2903,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     import shutil
     import tempfile
 
+    from auditor import validate_base_cache
     from auditor.validator import extract_failure_summary, validate_patch_tree
     from auditor.repo_resolver import resolve_repo_path
 
@@ -2968,11 +3001,16 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
         venv_cache = Path(os.getenv("AI_AUDIT_VALIDATE_VENV_DIR") or Path(cfg.output_dir) / "_validate_venvs")
         node_cache = Path(os.getenv("AI_AUDIT_VALIDATE_NODE_DIR") or Path(cfg.output_dir) / "_validate_node")
+        # A complete base run of this commit, kept for the next patch on it (auditor/validate_base_cache.py).
+        base_runs = validate_base_cache.for_request(cfg.output_dir, request.repo, base) if keep_base_runs() else None
         with action_log.phase("suite"):
             val_result = validate_patch_tree(
                 repo_cfg, repo_copy, changed, timeout_s=timeout_s,
-                cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache,
+                cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache, base_runs=base_runs,
             )
+        if base_runs is not None:
+            action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
+                            base_kept_stored=base_runs.stored)
         action_log.note(tool=val_result.tool, ms_tests=val_result.duration_ms,
                         base_failures=len(val_result.base_failures or []),
                         **{f"tests_{k}": v for k, v in (val_result.tests or {}).items() if isinstance(v, int)})

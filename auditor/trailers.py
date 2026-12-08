@@ -47,6 +47,21 @@ LOOP_PR_STEP = (_PR_OPEN + " Then stop: don't watch CI or wait for it. The pack 
 
 KEYS = ("Pack", "Evidence", "Class", "Waiver", "Agent", "Co-Authored-By")
 EVIDENCE_KINDS = ("repro", "tests", "test_only", "non_code", "structure", "waiver")
+# What each kind needs before validate_patch resolves a pack on it, in a line (the full rules: auditor/evidence.py).
+# Shown on the trust policy page; test_trust_policy checks every kind has one.
+EVIDENCE_NEEDS = {
+    "repro": "Bug and security packs that change code: a test in the patch that fails on dev and passes with the fix "
+             "(not one that only fails for a name the patch adds).",
+    "tests": "Other packs that change code: the project's tests ran and passed (lint alone, or all skipped, is not "
+             "enough).",
+    "test_only": "The patch changes only tests, and they ran and passed. Not for a bug or security pack that cites "
+                 "code.",
+    "non_code": "The patch changes only docs or config.",
+    "structure": "Structural packs (module cycles, private imports): the violation is on dev and gone with the patch, "
+                 "and the tests ran.",
+    "waiver": "A reason of 20+ characters why it can't be proven here (hardware, a live service). Recorded and "
+              "counted: it never earns a promotion.",
+}
 _TRAILER_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)\s*:\s*(.*)$")
 _PACK_RE = re.compile(r"^pack-[a-z0-9][a-z0-9-]*$")
 UNKNOWN_AGENT = "unknown"

@@ -606,10 +606,13 @@ def _build_parser() -> argparse.ArgumentParser:
     tm.add_argument("--json", action="store_true", help="Print the snapshot as JSON")
 
     rd = sub.add_parser("readiness", help="Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, "
-                        "Documented, Guarded, beside its waived and unverified rates (report-only, no LLM)")
+                        "Documented, Guarded, beside its waived and unverified rates; --packs opens readiness packs (no LLM)")
     rd.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
     rd.add_argument("--json", action="store_true", help="Print the full report as JSON")
     rd.add_argument("--cached", action="store_true", help="Show the last report instead of re-checking")
+    rd.add_argument("--packs", action="store_true",
+                    help="Then open, resolve or close readiness packs from the report, within the caps (#545)")
+    rd.add_argument("--dry-run", action="store_true", help="With --packs: say what would change, write no pack")
 
     rp = sub.add_parser("replay", help="History replay (#63): re-emit the stored repo-audit runs' findings into a "
                         "scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and "
@@ -1192,8 +1195,15 @@ def _run_readiness(args) -> None:
         raise SystemExit(str(exc)) from exc
     if rep is None:
         raise SystemExit("No readiness report yet; run `ai-audit readiness` first.")
+    packs = None
+    if args.packs:
+        from auditor.readiness_packs import sync_packs
+
+        packs = sync_packs(out, dry_run=args.dry_run)
+    elif args.dry_run:
+        raise SystemExit("--dry-run goes with --packs.")
     if args.json:
-        print(json.dumps(rep, indent=2, default=str))
+        print(json.dumps(rep if packs is None else {**rep, "packs": packs}, indent=2, default=str))
         return
 
     def rate(v: float | None, n: int) -> str:
@@ -1214,7 +1224,12 @@ def _run_readiness(args) -> None:
     for g in rep["comparison"]["by_level"]:
         print(f"  {g['level']:>7} {g['name']:10} {len(g['repos']):3} repos  waived {rate(g['waived_rate'], g['waived_n']):12} "
               f"unverified {rate(g['unverified_rate'], g['unverified_n'])}")
-    print("Report-only: no gate or autonomy decision reads it (#164).")
+    print("No gate or autonomy decision reads it (#164); its failed checks open readiness packs nightly (#545).")
+    if packs is not None:
+        print(f"readiness packs{' (dry run)' if args.dry_run else ''}: "
+              + json.dumps({k: v for k, v in packs.items() if k != "would_open"}, default=str))
+        for pid in packs.get("would_open") or []:
+            print(f"    would open {pid}")
 
 
 def _run_prose_rules(args) -> None:
