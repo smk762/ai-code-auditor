@@ -636,6 +636,27 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="Required: this command only prices; the pack loop runs the sample")
     cs.add_argument("--json", action="store_true", help="Print it as JSON")
 
+    cd_ = cmp_sub.add_parser("draw", help="Draw a comparison's fixed sample from the packs the loop would pick, "
+                             "balanced over repos, each arm from the same packs (auditor/comparison_sample.py)")
+    cd_.add_argument("comparison", help="Comparison name")
+    cd_.add_argument("--per-arm", type=int, default=40, help="Packs per arm (default 40)")
+    cd_.add_argument("--write", nargs="?", const="", default=None, metavar="PATH",
+                     help="Write the sample file (default: the comparison's sample: path, else "
+                          "config/samples/<name>.json); without it, only print")
+    cd_.add_argument("--json", action="store_true", help="Print it as JSON")
+    crun = cmp_sub.add_parser("run", help="Work what is left of a comparison's fixed sample, each pack once, within "
+                              "tonight's budgets; stops and says why (sample done, budgets, a failing provider)")
+    crun.add_argument("comparison", help="Comparison name")
+    crun.add_argument("--budget-usd", type=float, default=None,
+                      help="The most Claude sessions may spend in this run (capped by what Anthropic's night budget "
+                           "has left); required unless --dry-run or --nightly")
+    crun.add_argument("--nightly", action="store_true",
+                      help="Before the nightly loop (ai-audit-pack-loop.service): the Claude budget is "
+                           "spend.compare_night_usd in config/limits.yaml (null: no Claude session)")
+    crun.add_argument("--until", default="", help="Start no session after this local time (HH:MM)")
+    crun.add_argument("--dry-run", action="store_true", help="Say what would run and price it; spends nothing")
+    crun.add_argument("--json", action="store_true", help="Print it as JSON")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -1197,21 +1218,26 @@ def _run_pack_loop(args, out: str) -> None:
     from conductor.publish import public_base_url
 
     if args.nightly:
-        from auditor import limits
+        from auditor import comparison_sample, limits
 
-        if args.budget_usd is None:
-            args.budget_usd = limits.pack_loop_night_usd()["anthropic"]
-            if args.budget_usd is None:
-                print("pack-loop: skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml")
-                return
+        # `ai-audit compare run` (a comparison's fixed sample) shares tonight's budgets: take off what it spent
+        night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
+        if night.get("anthropic") is None:
+            print("pack-loop: skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml")
+            return
+        if (ran := comparison_sample.spent_tonight(out)):
+            print(f"pack-loop: tonight's compare runs spent {ran}: night budgets left {night}", file=sys.stderr)
+        args.budget_usd = night["anthropic"]
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
         per_severity = limits.night_packs_per_severity()
+        provider_budgets = dict(night)  # anthropic: run takes budget_usd for it
     else:
         per_severity = None
+        provider_budgets = None
         args.limit = 3 if args.limit is None else args.limit
     args.per_pack_usd = 5.0 if args.per_pack_usd is None else args.per_pack_usd
     args.budget_usd = args.budget_usd or 0.0
-    if not args.dry_run and args.budget_usd <= 0:
+    if not args.dry_run and args.budget_usd <= 0 and not args.nightly:  # nightly: 0 left tonight runs no Claude session
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
     deadline = None
     if args.until:
@@ -1230,7 +1256,8 @@ def _run_pack_loop(args, out: str) -> None:
     from auditor import limits as _limits
 
     rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
-                        provider_budgets=_limits.pack_loop_night_usd(),  # --budget-usd is Claude's; these, the others'
+                        # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
+                        provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
                         budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
@@ -1687,6 +1714,8 @@ def _run_compare(args: argparse.Namespace) -> None:
         elif args.compare_cmd == "report":
             rep = comparison_report.refresh(out)  # and the API serves what this wrote
             print(json.dumps(rep, indent=2) if args.json else comparison_report.render(rep))
+        elif args.compare_cmd in ("draw", "run"):
+            _run_compare_sample(args, out)
         else:
             if args.per_arm < 1:
                 sys.exit("ai-audit compare sample: --per-arm must be at least 1")
@@ -1697,6 +1726,72 @@ def _run_compare(args: argparse.Namespace) -> None:
             print(json.dumps(got, indent=2) if args.json else comparison_report.render_sample(got))
     except ComparisonsError as exc:
         sys.exit(f"ai-audit compare: {exc}")
+
+
+def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
+    """``ai-audit compare draw|run``: a comparison's fixed sample (auditor/comparison_sample.py)."""
+    from datetime import datetime
+    from datetime import time as dtime
+
+    from auditor import comparison_report, comparison_sample, comparisons
+
+    c = comparisons.by_name(args.comparison)
+    if c is None:
+        sys.exit(f"ai-audit compare {args.compare_cmd}: no comparison {args.comparison!r} in config/comparisons.yaml")
+    if args.compare_cmd == "draw":
+        try:
+            doc = comparison_sample.draw(out, c.name, args.per_arm)
+        except ValueError as exc:
+            sys.exit(f"ai-audit compare draw: {exc}")
+        path = ""
+        if args.write is not None:
+            dest = args.write or (str(comparison_sample.sample_path(c)) if c.sample
+                                  else str(comparisons.config_file().parent / "samples" / f"{c.name}.json"))
+            path = str(comparison_sample.write(doc, dest))
+        print(json.dumps(doc, indent=2) if args.json else comparison_sample.render_draw(doc, path))
+        if doc["short"]:
+            sys.exit(1)
+        return
+    try:
+        pl = comparison_sample.plan(out, c.name)
+    except ValueError as exc:
+        sys.exit(f"ai-audit compare run: {exc}")
+    if args.dry_run:
+        price = comparison_report.sample(out, c.name, max(1, len(c.sample_ids)))
+        night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
+        print(json.dumps({"plan": pl, "price": price, "night_budgets_left": night}, indent=2, default=str)
+              if args.json else "\n".join([comparison_sample.render_plan(pl), comparison_report.render_sample(price),
+                                           f"night budgets left for this run: {night}"]))
+        return
+    if pl["complete"]:
+        print(comparison_sample.render_plan({**pl, "stopped": "the sample is done: nothing to run"}))
+        return
+    if args.nightly and args.budget_usd is None:
+        from auditor import limits
+
+        args.budget_usd = limits.usd("spend.compare_night_usd") or 0.0  # 0: outside arms only
+    elif args.budget_usd is None or args.budget_usd <= 0:
+        sys.exit("ai-audit compare run: --budget-usd is required (run --dry-run first to see the plan and price)")
+    deadline = None
+    if args.until:
+        hh, mm = (int(x) for x in args.until.split(":"))
+        deadline = datetime.combine(datetime.now().date(), dtime(hh, mm)).astimezone()
+    from auditor import pack_loop
+    from conductor.publish import public_base_url
+
+    base = public_base_url()
+    if not base:
+        sys.exit("ai-audit compare run: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    binary = pack_loop.default_binary()
+    try:
+        print(f"Claude Code: {pack_loop.preflight(binary)}")
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+    got = comparison_sample.run(out, c.name, budget_usd=args.budget_usd, deadline=deadline,
+                                api=pack_loop.Api(base, os.getenv("AI_AUDIT_API_TOKEN", "")), binary=binary)
+    print(json.dumps(got, indent=2, default=str) if args.json else comparison_sample.render_plan(got))
+    if got.get("sessions"):
+        print(f"comparisons: {comparison_report.refresh_quietly(out)}", file=sys.stderr)
 
 
 def _run_merge_grant(args: argparse.Namespace) -> None:

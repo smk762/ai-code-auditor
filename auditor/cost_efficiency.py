@@ -594,10 +594,12 @@ def tier_models() -> dict[str, list[str]]:
 
 
 def _randomised(tier: str, cheap: str, dear: str) -> Any:
-    """The first comparison of *tier* with both models as arms, or None: its sessions are a randomised pair."""
+    """The first comparison of *tier* with both models as arms, or None: its sessions are a randomised pair. A
+    standing split comes before a fixed-sample test (``sample:``), which ``ai-audit compare report`` reads on its own."""
     from auditor import comparisons
 
-    return next((c for c in comparisons.for_tier(tier) if {cheap, dear} <= {a.model for a in c.arms}), None)
+    both = [c for c in comparisons.for_tier(tier) if {cheap, dear} <= {a.model for a in c.arms}]
+    return next((c for c in both if not c.sample), both[0] if both else None)
 
 
 def _dealt(c: Any, w: Work) -> bool:

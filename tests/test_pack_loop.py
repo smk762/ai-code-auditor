@@ -439,6 +439,9 @@ def test_the_nightly_unit_follows_the_batch_review_and_spends_nothing_unbudgeted
     assert "OnSuccess=ai-audit-pack-loop.service" in (units / "ai-audit-batch-review.service").read_text()
     svc = (units / "ai-audit-pack-loop.service").read_text()
     assert "ai-audit pack-loop --nightly " in svc and "--budget-usd" not in svc  # the budget is config/limits.yaml's
+    # a comparison's fixed sample runs first, inside the same night budgets, and never stops the nightly
+    pre = [ln for ln in svc.splitlines() if ln.startswith("ExecStartPre=")]
+    assert all(ln.startswith("ExecStartPre=-") and " compare run " in ln and " --nightly" in ln for ln in pre)
     assert not (units / "ai-audit-pack-loop.timer").exists()  # started by the batch review, not on its own clock
     installer = (root / "scripts/install_overnight_timers.sh").read_text()
     assert 'contrib/systemd/user/ai-audit-pack-loop.service"' in installer

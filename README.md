@@ -328,6 +328,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit compare assign` | Which comparison and arm a pack falls in, and why |
 | `ai-audit compare report` | Per comparison and arm: assigned, attempted, resolved (credited), wontfix, errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect |
 | `ai-audit compare sample` | A fixed sample of a comparison's open packs per arm, priced from the run logs; spends nothing (run it with the pack-loop line it prints) |
+| `ai-audit compare draw` | Draw a comparison's fixed sample from the packs the loop would pick, balanced over repos, each arm from the same packs (auditor/comparison_sample.py) |
+| `ai-audit compare run` | Work what is left of a comparison's fixed sample, each pack once, within tonight's budgets; stops and says why (sample done, budgets, a failing provider) |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |
