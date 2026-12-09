@@ -1483,12 +1483,10 @@ _MEDIUM_PLUS = ("CRITICAL", "HIGH", "MEDIUM")
 
 def load_merge_audits(output_dir: str | Path) -> list[dict[str, Any]]:
     """The merge hook's ``merge_audits.jsonl`` rows; a missing file is none, a bad line is skipped."""
+    from auditor.textio import read_text_lenient
+
     rows: list[dict[str, Any]] = []
-    try:
-        lines = (Path(output_dir) / "merge_audits.jsonl").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return rows
-    for ln in lines:
+    for ln in read_text_lenient(Path(output_dir) / "merge_audits.jsonl", default="").splitlines():
         try:
             row = json.loads(ln)
         except ValueError:
