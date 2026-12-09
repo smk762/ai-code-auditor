@@ -60,6 +60,7 @@ _FULL_INDEX_RE = re.compile(r"^index (?:[0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 DELETED = "deleted"
 _HEADER_RE = re.compile(r'^diff --git "?a/(.+?)"? "?b/(.+?)"?$')
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
 class DiffError(ValueError):
@@ -83,7 +84,16 @@ def _sections(diff: str) -> list[tuple[str, list[str]]]:
 def _paths(header: str, lines: list[str]) -> list[str]:
     """Every repo path one file section changes (both sides of a rename). Raises DiffError when none."""
     found: list[str] = []
+    old = new = 0  # hunk lines still to come on each side: body lines are content, never headers
     for ln in lines:
+        if old > 0 or new > 0:
+            tag = ln[:1]
+            old -= tag in (" ", "-", "")
+            new -= tag in (" ", "+", "")
+            continue
+        if m := _HUNK_RE.match(ln):
+            old, new = int(m.group(1) or 1), int(m.group(2) or 1)
+            continue
         for prefix in ("rename from ", "rename to ", "copy from ", "copy to "):
             if ln.startswith(prefix):
                 found.append(ln[len(prefix):].strip().strip('"'))
