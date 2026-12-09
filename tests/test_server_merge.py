@@ -317,6 +317,82 @@ def test_a_live_grant_merges_while_the_rank_is_pr(world) -> None:
     assert world["hub"].merges[0]["sha"] == HEAD
 
 
+def _decide(w: dict, token: str | None = None) -> dict:
+    headers = {"X-API-Token": token} if token else {}
+    r = w["client"].get("/audit/autonomy/decide", params={"repo": "demo", "pr": 7}, headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_decide_says_a_grant_lets_the_route_merge_while_may_merge_stays_the_ranks(world, monkeypatch) -> None:
+    """A grant authorises the route, not the agent's own gh pr merge: may_merge and level stay the rank's, and the
+    route block, worked out by the route's own steps, says the route would merge, without merging or logging."""
+    _rank(world["out"], CC, "pr")
+    body = _decide(world)
+    assert (body["may_merge"], body["rank"], body["level"]) == (False, "pr", "ready_pr")
+    assert body["route"]["would_merge"] is False and "decide" in body["route"]["codes"] and body["route"]["grant"] is None
+    g = _grant(world)
+    reads: list[int] = []
+    real = merge_trust.fetch_pr
+    monkeypatch.setattr(merge_trust, "fetch_pr", lambda repo, n: reads.append(n) or real(repo, n))
+    body = _decide(world)
+    assert (body["may_merge"], body["rank"], body["level"]) == (False, "pr", "ready_pr")
+    route = body["route"]
+    assert route["would_merge"] is True and route["grant"] == g["id"] and route["agent"] == CC, route
+    assert route["codes"] == [] and route["rank"] == "merge"
+    assert set(route["not_checked"]) == set(server_merge.NOT_PREVIEWED) and "ci_not_green" in route["not_checked"]
+    assert reads == [7]  # decide and the route's answer share one read of the PR
+    assert world["hub"].merges == [] and server_merge.read_log(world["out"]) == []  # a read: nothing merged or logged
+    status, merged = _merge(world)
+    assert status == 200 and merged["grant"] == g["id"]  # and the route agrees
+
+
+@pytest.mark.parametrize("breaks, code", [
+    ("sensitive", "decide"), ("policy", "decide"), ("suspended", "decide"), ("unvalidated", "no_credited_agent"),
+    ("no_signal", "no_merge_signal"), ("draft", "decide"), ("no_credential", "no_merge_credential"),
+])
+def test_decides_route_answer_refuses_as_the_route_does(world, monkeypatch, breaks: str, code: str) -> None:
+    _rank(world["out"], CC, "pr")
+    _grant(world)
+    if breaks in ("sensitive", "policy"):
+        world["diff"] = _diff("app/auth.py" if breaks == "sensitive" else "auditor/merge_grants.py")
+        _validated(world["out"], world["diff"], CC)
+    elif breaks == "suspended":
+        suspension.suspend(reason="a reason of at least twenty characters", repo="demo", agent=CC,
+                           output_dir=world["out"])
+    elif breaks == "unvalidated":
+        world["diff"] = _diff("app/z.py")
+    elif breaks == "no_signal":
+        world["signal"] = repo_readiness.MergeSignal(False, "no readiness report")
+    elif breaks == "draft":
+        world["draft"] = True
+        world["hub"].state["draft"] = True
+    elif breaks == "no_credential":
+        monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    route = _decide(world)["route"]
+    assert route["would_merge"] is False and code in route["codes"], route
+    assert code in _refused(world, code)["codes"]
+
+
+def test_decides_route_answer_is_for_the_credited_agent_only(world) -> None:
+    """decide takes no token: its route answer names the agent whose token validated the diff, the only caller the
+    route merges for; anyone else asking the route is refused."""
+    _rank(world["out"], CC, "pr")
+    _grant(world)
+    other = agent_tokens.add(OTHER, "work", note="test")
+    assert _decide(world, other)["route"]["agent"] == CC
+    _refused(world, "agent_mismatch", token=other)
+
+
+def test_what_only_the_route_checks_on_github_is_listed_not_judged(world) -> None:
+    _rank(world["out"], CC, "pr")
+    _grant(world)
+    world["hub"].ci = {"statusCheckRollup": {"state": "FAILURE"}}
+    route = _decide(world)["route"]
+    assert route["would_merge"] is True and "ci_not_green" in route["not_checked"]
+    _refused(world, "ci_not_green")  # the route itself still checks it
+
+
 def test_a_grant_merges_with_the_checked_in_ceiling_at_pr(world, monkeypatch) -> None:
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: autonomy.Config(
         **{**world["cfg"].__dict__, "ceiling": "pr"}))

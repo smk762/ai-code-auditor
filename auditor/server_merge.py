@@ -35,7 +35,13 @@ not have merged; the nightly reconciliation in ``auditor/merge_enforcement.py`` 
 
 Every call, merged or refused, is written twice: onto the request's action-log line (``action_log.note``: repo, pr,
 head, outcome, refusal codes, grant, merge sha; labels only) and as one line of ``reports/server_merges.jsonl`` with
-the reasons in words, which the reconciliation reads. Neither holds a token; any reason text is scrubbed of the
+the reasons in words, which the reconciliation reads.
+
+:func:`preview` answers ahead of time for ``GET /audit/autonomy/decide``'s ``route`` block, by the same steps
+(the credential from its settings, :func:`_decide` with any grant, the merge signal) for the agent decide credits,
+on decide's own read of the PR: it merges, mints and logs nothing, and lists what only the route reads on GitHub
+(steps 5 and 6, and the App's mint) as not checked (:data:`NOT_PREVIEWED`). Decide's own ``may_merge`` stays the
+rank's: a grant lets the route merge, never an agent's own ``gh pr merge``. Neither holds a token; any reason text is scrubbed of the
 read token, the static merge token and every App token minted in this process before it is kept or returned. This file is merge policy (``autonomy.POLICY_PATHS``).
 """
 from __future__ import annotations
@@ -293,13 +299,16 @@ def _grants_for(d: Any, cfg: Any, agent: str, repo: str, output_dir: str | Path 
 
 
 def _decide(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, cfg: Any,
-            fetch: Callable[[str, int], dict[str, Any]], now: datetime) -> bool:
+            fetch: Callable[[str, int], dict[str, Any]], now: datetime, as_credited: bool = False) -> bool:
     """Steps 3 and 4: decide's answer (with a grant where one applies) for this PR. Fills *o*; True when it allows
-    the merge."""
+    the merge. *as_credited* (:func:`preview`, which has no caller): the caller is taken to be the agent decide
+    credits, the only one the route would merge for."""
     from auditor import autonomy
 
     d, got = autonomy.decide_pr(repo, pr, output_dir=output_dir, cfg=cfg, fetch=fetch)
     o.head, o.credited = got.head, _canon(got.agent)
+    if as_credited:
+        o.agent = o.credited
     if got.paths is not None and o.credited and o.credited == o.agent and not d.may_merge and d.rank == "pr":
         grants = _grants_for(d, cfg, o.credited, repo, output_dir, now)
         if grants:
@@ -432,37 +441,109 @@ def _source(o: Outcome, cred: Any, slug: str) -> str | TokenSource | None:
     return source
 
 
+def _credential(o: Outcome, repo: str) -> tuple[Any, str] | None:
+    """Step 2 from the settings alone (nothing minted) and the repo's GitHub slug: ``(credential, slug)``, or None
+    with the refusal on *o*."""
+    from auditor import github_auth, merge_trust
+
+    cred = github_auth.merge_credential()
+    if cred.kind == github_auth.MISCONFIGURED:
+        o.refuse("merge_credential_misconfigured", f"the merge credential is misconfigured: {cred.problem}; "
+                                                   "nothing merges: a person merges this PR")
+        return None
+    if cred.kind == github_auth.NONE:
+        o.refuse("no_merge_credential", "the server has no merge identity (neither AI_AUDIT_MERGE_TOKEN nor a "
+                                        "GitHub App is set), so nothing merges: a person merges this PR")
+        return None
+    slug = merge_trust.github_slug(repo)
+    if not slug:
+        o.refuse("no_github_mirror", f"{repo} has no GitHub mirror in the mirror config")
+        return None
+    return cred, slug
+
+
+def _signal(o: Outcome, repo: str, output_dir: str | Path | None, now: datetime) -> None:
+    """Step 7: the repo's CI counts as a merge signal (a local readiness report: no GitHub read)."""
+    from auditor import repo_readiness
+
+    signal = repo_readiness.ci_merge_signal(repo, output_dir, now=now)
+    if not signal:
+        o.refuse("no_merge_signal", f"{repo}'s CI doesn't count as a merge signal: {signal.reason}")
+
+
+def cached_fetch(fetch: Callable[[str, int], dict[str, Any]] | None) -> Callable[[str, int], dict[str, Any]]:
+    """*fetch* (default ``merge_trust.fetch_pr``) reading each PR from GitHub once, however often decide asks; a
+    read that failed fails the same way again, unread."""
+    from auditor import merge_trust
+
+    cache: dict[tuple[str, int], dict[str, Any] | Exception] = {}
+
+    def once(r: str, n: int) -> dict[str, Any]:
+        if (r, n) not in cache:
+            try:
+                cache[(r, n)] = (fetch or merge_trust.fetch_pr)(r, n)
+            except merge_trust.PrUnavailable as exc:
+                cache[(r, n)] = exc
+        got = cache[(r, n)]
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    return once
+
+
+# What :func:`preview` leaves to the route itself: read on GitHub with the merge identity at call time, so decide
+# would need a token minted and four more reads (PR state, the pinned compare twice, the CI rollup) to say them.
+NOT_PREVIEWED: dict[str, str] = {
+    code: CONDITIONS[code] for code in ("merge_credential_failed", "not_open", "base_not_dev", "head_moved",
+                                        "diff_not_head", "not_mergeable", "mergeable_unknown", "ci_not_green")}
+
+
+def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: Any = None,
+            fetch: Callable[[str, int], dict[str, Any]] | None = None, now: datetime | None = None) -> dict[str, Any]:
+    """Whether the merge route would merge PR *pr* now, by the route's own steps (:func:`_credential`,
+    :func:`_decide` with its grants, :func:`_signal`), without merging, minting or reading GitHub beyond decide's
+    own read of the PR (pass decide's *fetch* and it isn't read again). For ``/audit/autonomy/decide``'s ``route``
+    block, which takes no token: the answer is for the agent decide credits (``agent``), the only one whose own
+    token the route merges for. What only the route checks, on GitHub at call time, is listed in ``not_checked``
+    (:data:`NOT_PREVIEWED`): ``would_merge`` true means every other condition holds, and the route still checks
+    those. Nothing is logged: it is a read. Never raises."""
+    from auditor import autonomy
+
+    now = now or datetime.now(UTC)
+    o = Outcome(repo=repo, pr=int(pr))
+    try:
+        if _credential(o, repo) is not None:
+            _decide(o, repo, int(pr), output_dir=output_dir, cfg=cfg or autonomy.load_config(), fetch=cached_fetch(fetch),
+                    now=now, as_credited=True)
+            if "pr_unreadable" not in o.codes:
+                _signal(o, repo, output_dir, now)
+    except Exception as exc:  # noqa: BLE001 — a preview that can't be worked out says it wouldn't merge
+        logger.exception("merge route preview: %s#%s", repo, pr)
+        o.refuse("internal_error", f"the merge route's answer couldn't be worked out ({type(exc).__name__})")
+    return {"would_merge": not o.codes, "agent": o.agent or None, "grant": o.grant, "rank": o.rank or None,
+            "codes": list(o.codes), "reasons": list(o.reasons), "not_checked": dict(NOT_PREVIEWED),
+            "how": "would_merge true: the agent named here asks the route (POST /audit/autonomy/merge, MCP merge_pr) "
+                   "with its own token; the route merges as the server and checks the not_checked conditions "
+                   "itself. A grant lets the route merge, never your own gh pr merge: that still needs may_merge."}
+
+
 def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: MergeHub | None,
          fetch: Callable[[str, int], dict[str, Any]] | None, cfg: Any, now: datetime) -> None:
-    from auditor import autonomy, github_auth, merge_trust, repo_readiness
+    from auditor import autonomy
 
     if not o.agent:
         o.refuse("no_agent_token", "the merge route merges for an agent: send your own AI_AUDIT_AGENT_TOKEN as "
                                    "X-API-Token (a person merges on GitHub, not here)")
         return
-    cred = github_auth.merge_credential()
-    if cred.kind == github_auth.MISCONFIGURED:
-        o.refuse("merge_credential_misconfigured", f"the merge credential is misconfigured: {cred.problem}; "
-                                                   "nothing merges: a person merges this PR")
+    checked = _credential(o, repo)
+    if checked is None:
         return
-    if cred.kind == github_auth.NONE:
-        o.refuse("no_merge_credential", "the server has no merge identity (neither AI_AUDIT_MERGE_TOKEN nor a "
-                                        "GitHub App is set), so nothing merges: a person merges this PR")
-        return
-    slug = merge_trust.github_slug(repo)
-    if not slug:
-        o.refuse("no_github_mirror", f"{repo} has no GitHub mirror in the mirror config")
-        return
+    cred, slug = checked
     credential = _source(o, cred, slug)
     if credential is None:
         return
-    cache: dict[tuple[str, int], dict[str, Any]] = {}
-
-    def once(r: str, n: int) -> dict[str, Any]:  # one GitHub read of the PR for every decide this call makes
-        if (r, n) not in cache:
-            cache[(r, n)] = (fetch or merge_trust.fetch_pr)(r, n)
-        return cache[(r, n)]
-
+    once = cached_fetch(fetch)  # one GitHub read of the PR for every decide this call makes
     _decide(o, repo, pr, output_dir=output_dir, cfg=cfg or autonomy.load_config(), fetch=once, now=now)
     if "pr_unreadable" in o.codes:
         return
@@ -470,9 +551,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     _github(o, hub, slug, pr)
     if not o.codes:
         _pinned(o, hub, slug, once(repo, pr))
-    signal = repo_readiness.ci_merge_signal(repo, output_dir, now=now)
-    if not signal:
-        o.refuse("no_merge_signal", f"{repo}'s CI doesn't count as a merge signal: {signal.reason}")
+    _signal(o, repo, output_dir, now)
     if o.codes:
         return
     title = str(once(repo, pr).get("title") or f"PR #{pr}")

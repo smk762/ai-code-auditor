@@ -339,6 +339,91 @@ def test_the_check_says_per_repo_whether_the_app_is_installed_and_on_the_bypass_
     assert rep["app"]["identity"] == "audit-merge[bot]" and app["fake"].mints() == []  # nothing minted
 
 
+def _ruleset_world(slug: str, actors: list[dict], *, classic: tuple[int, object] = (403, {}),
+                   ruleset: tuple[int, object] | None = None) -> dict:
+    """dev as GitHub serves it under one "restrict updates" ruleset: protected (the ruleset makes it so), the rules
+    on dev naming the ruleset, its bypass list, and classic protection behind admin read (403)."""
+    return {f"/repos/{slug}/branches/dev": (200, {"protected": True}),
+            f"/repos/{slug}/rules/branches/dev": (200, [
+                {"type": t, "ruleset_source_type": "Repository", "ruleset_source": slug, "ruleset_id": 29078553}
+                for t in ("deletion", "non_fast_forward", "update")]),
+            f"/repos/{slug}/rulesets/29078553": ruleset or (200, {
+                "id": 29078553, "target": "branch", "enforcement": "active",
+                "conditions": {"ref_name": {"exclude": [], "include": ["refs/heads/dev"]}},
+                "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "update"}],
+                "bypass_actors": actors, "current_user_can_bypass": "never"}),
+            f"/repos/{slug}/branches/dev/protection": classic}
+
+
+def test_a_ruleset_naming_the_app_is_yes_though_classic_protection_is_unreadable(app, tmp_path) -> None:
+    """The first real ruleset: bypass list = the App only, classic protection behind admin read. The 403 on classic
+    protection used to make the whole answer unknown."""
+    hub = ReadHub(_ruleset_world(SLUG, [{"actor_id": 777, "actor_type": "Integration", "bypass_mode": "always"}]))
+    [row] = merge_enforcement.check(hub=hub, output_dir=tmp_path, app=app["tokens"], targets=[("demo", SLUG)])["repos"]
+    assert row["status"] == "restricted" and row["app_bypass"] is True
+    assert row["rulesets_read"] is True and row["classic_read"] is False and "classic branch protection" in row["detail"]
+    assert [a["text"] for a in row["bypass"]] == ["the merge App (audit-merge[bot]) (always)"]
+    assert row["person_can_merge"] is False and "only the merge route can merge" in row["warning"]
+    assert "Dependabot" in row["warning"]
+
+
+def test_rulesets_read_without_the_app_is_no_and_people_on_the_list_are_named(app, tmp_path) -> None:
+    hub = ReadHub(_ruleset_world(SLUG, [{"actor_id": 999, "actor_type": "Integration", "bypass_mode": "always"},
+                                        {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"},
+                                        {"actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "always"}]))
+    [row] = merge_enforcement.check(hub=hub, output_dir=tmp_path, app=app["tokens"], targets=[("demo", SLUG)])["repos"]
+    assert row["app_bypass"] is False and row["classic_read"] is False  # classic unread can't make it a yes
+    assert [a["text"] for a in row["bypass"]] == ["GitHub App #999 (always)",
+                                                  "Repository admin role (pull requests only)",
+                                                  "Organization admins (always)"]
+    assert row["warning"] is None and row["person_can_merge"] is not False
+
+
+def test_the_app_answer_is_unknown_only_when_the_rulesets_cant_be_read(app, tmp_path) -> None:
+    unread_list = ReadHub(_ruleset_world(SLUG, [], ruleset=(403, {})))
+    unread_rules = ReadHub({f"/repos/{SLUG}/branches/dev": (200, {"protected": True}),
+                            f"/repos/{SLUG}/rules/branches/dev": (500, {})})
+    for hub in (unread_list, unread_rules):
+        [row] = merge_enforcement.check(hub=hub, output_dir=tmp_path, app=app["tokens"],
+                                        targets=[("demo", SLUG)])["repos"]
+        assert row["app_bypass"] is None and row["rulesets_read"] is False
+
+
+def test_the_apps_numeric_id_comes_from_get_app_and_a_numeric_setting_is_the_fallback(app) -> None:
+    client_id = merge_app.AppTokens(merge_app.AppSettings("Iv1abcdef", str(app["key"])), hub=app["fake"],
+                                    clock=app["clock"])
+    assert client_id.app_id_number() == 777  # the client ID setting isn't the id a ruleset names
+    before = len(app["fake"].calls)
+    assert client_id.app_id_number() == 777 and len(app["fake"].calls) == before  # read once
+    app["fake"].jwt_status = 401
+    assert app["tokens"].app_id_number() == 12345  # GET /app refused: the numeric setting
+    offline = merge_app.AppTokens(merge_app.AppSettings("Iv1abcdef", str(app["key"])), hub=app["fake"],
+                                  clock=app["clock"])
+    assert offline.app_id_number() is None
+
+
+def test_the_check_reads_repos_concurrently(app, tmp_path) -> None:
+    import threading
+    import time
+
+    seen, lock = set(), threading.Lock()
+
+    class Slow(ReadHub):
+        def get(self, path: str):
+            with lock:
+                seen.add(threading.get_ident())
+            time.sleep(0.05)
+            return super().get(path)
+
+    targets = [(f"r{i}", f"owner/r{i}") for i in range(8)]
+    hub = Slow({k: v for i in range(8) for k, v in _ruleset_world(f"owner/r{i}", []).items()})
+    start = time.monotonic()
+    rep = merge_enforcement.check(hub=hub, output_dir=tmp_path, targets=targets)
+    took = time.monotonic() - start
+    assert [r["repo"] for r in rep["repos"]] == [n for n, _ in targets]  # in order
+    assert len(seen) > 1 and took < 8 * 4 * 0.05  # serial would be 8 repos x 4 reads x 50 ms
+
+
 def test_the_credential_command_mints_once_per_repo_and_never_prints_a_token(app, monkeypatch) -> None:
     _app_env(monkeypatch, app["key"])
     monkeypatch.delenv(github_auth.MERGE_IDENTITY_ENV, raising=False)

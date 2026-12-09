@@ -1698,12 +1698,18 @@ def _run_merge_enforcement(args: argparse.Namespace) -> None:
             print(f"merge credential: GitHub App {app['identity'] or '(identity unread)'}"
                   + (f": {app['problem']}" if app.get("problem") else ""))
         for r in rep["repos"]:
-            who = f"  who: {', '.join(r['who'])}" if r.get("who") else ""
+            bypass = r.get("bypass")
+            who = (f"\n      may bypass: {'; '.join(a['text'] for a in bypass)}" if bypass
+                   else f"  who: {', '.join(r['who'])}" if r.get("who") else "")
             app_bits = ""
             if "app_installed" in r:
                 yes = {True: "yes", False: "NO", None: "unknown"}
-                app_bits = f"  app installed: {yes[r['app_installed']]}, on dev's bypass list: {yes[r['app_bypass']]}"
-            print(f"  {r['status']:10s} {r['repo']}: {r['detail']}{who}{app_bits}")
+                app_bits = (f"\n      app installed: {yes[r['app_installed']]}, on dev's bypass list: "
+                            f"{yes[r['app_bypass']]}")
+                if r["app_bypass"] is not None and r.get("classic_read") is False:
+                    app_bits += " (from the rulesets; classic protection wasn't read)"
+            warn = f"\n      WARNING: {r['warning']}" if r.get("warning") else ""
+            print(f"  {r['status']:10s} {r['repo']}: {r['detail']}{who}{app_bits}{warn}")
         return
     if args.action == "credential":
         rep = me.credential(args.repo)

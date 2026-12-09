@@ -207,6 +207,7 @@ class AppTokens:
         self._tokens: dict[tuple[str, str, str], tuple[str, float]] = {}
         self._installations: dict[str, str] = {}
         self._identity = ""
+        self._app_id: int | None = None
 
     # ── the App's JWT ──
     def _jwt(self) -> str:
@@ -281,12 +282,20 @@ class AppTokens:
             return self._identity
 
     def app_id_number(self) -> int | None:
-        """The App's numeric id from ``GET /app`` (a ruleset's bypass actor names it), or None."""
-        try:
-            code, got = self._app_call("GET", "/app")
-        except MintError:
-            return None
-        return int(got["id"]) if code == 200 and isinstance(got, dict) and str(got.get("id", "")).isdigit() else None
+        """The App's numeric id, the one a ruleset's bypass list names it by (an ``Integration`` actor's
+        ``actor_id``): ``GET /app``'s ``id`` (read once), else the setting where it is that number rather than the
+        client ID; None when neither says."""
+        with self._lock:
+            if self._app_id is None:
+                try:
+                    code, got = self._app_call("GET", "/app")
+                except MintError:
+                    code, got = 0, None
+                if code == 200 and isinstance(got, dict) and str(got.get("id", "")).isdigit():
+                    self._app_id = int(got["id"])
+            if self._app_id is not None:
+                return self._app_id
+        return int(self.settings.app_id) if self.settings.app_id.isdigit() else None
 
     # ── tokens ──
     def token(self, slug: str, permissions: dict[str, str] | None = None) -> str:

@@ -350,7 +350,11 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
                                  "named agent (or any) in the named repos, up to its tier ceiling, when the agent's "
                                  "rank is pr. It never beats the sensitive list, the policy paths, a suspension, a "
                                  "pinned rank, the validated-diff match, green CI or the repo's merge signal. Only a "
-                                 "person adds or revokes one.",
+                                 "person adds or revokes one. GET /audit/autonomy/decide shows whether one applies "
+                                 "before the merge is asked for: its route block (route.would_merge, route.grant), "
+                                 "worked out by the route's own steps; may_merge stays the rank's. An agent calls "
+                                 "the merge route (MCP merge_pr) when route.would_merge is true, and never runs "
+                                 "gh pr merge on the strength of a grant.",
                          "source": f"auditor/merge_grants.py: live ({merge_grants.LOG_NAME})"},
         "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "pr",
                          "rule": "A PR touching the merge policy itself never reaches merge: a person merges it.",
@@ -402,7 +406,10 @@ def _merge_route() -> dict[str, Any]:
             "method": server_merge.MERGE_METHOD, "base": server_merge.BASE_BRANCH,
             "rule": "The server merges an agent's PR itself, with its own GitHub identity, only when every condition "
                     "holds at call time on the PR's current head; the merge is pinned to that head. Every call is "
-                    "logged, merged or refused.",
+                    "logged, merged or refused. GET /audit/autonomy/decide answers ahead of time in its route block "
+                    "(would_merge, the grant that applies, the refusal codes), by the same steps without merging; "
+                    "the conditions read on GitHub with the merge identity are listed there as not checked.",
+            "not_previewed": sorted(server_merge.NOT_PREVIEWED),
             "source": "auditor/server_merge.py"}
 
 

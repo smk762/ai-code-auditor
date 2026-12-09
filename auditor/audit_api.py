@@ -103,7 +103,7 @@ GET|POST /mcp                         MCP server (streamable HTTP): the agent pa
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
-GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR (repo, pr; the rest is derived)
+GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
 POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
 GET  /audit/autonomy/grants.json      Live merge grants: a person's standing permission, with an expiry
 POST /audit/autonomy/grants           Record a merge grant (a person only: no agent token, admin included)
@@ -3968,8 +3968,14 @@ def get_autonomy_decide(
     agent from the validate_patch run that resolved packs on that exact diff and the token that called it. ``agent``,
     ``class``, ``paths`` and ``title`` are accepted from older callers and ignored (listed in ``ignored``); without
     ``pr`` nothing can be derived and the answer fails closed. Read-only, no auth: the answer grants nothing the
-    merge itself doesn't still need."""
-    from auditor import autonomy
+    merge itself doesn't still need.
+
+    ``route`` is apart from all that: whether the merge route (``POST /audit/autonomy/merge``) would merge this PR
+    now, worked out by the route's own steps (``server_merge.preview``), a person's live merge grant included, on
+    the same read of the PR, for the agent decide credits: nothing is merged or minted. ``may_merge`` and ``level`` stay the rank's alone: a grant
+    lets the route merge, never the agent's own ``gh pr merge``. What only the route checks on GitHub (PR state,
+    mergeable, CI on the head) is listed under ``route.not_checked``."""
+    from auditor import autonomy, server_merge
 
     sent = {"agent": agent, "class": finding_class, "paths": paths, "title": title}
     ignored = sorted(k for k, v in sent.items() if v)
@@ -3977,10 +3983,15 @@ def get_autonomy_decide(
         d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir()), "pr",
                              "fail closed (no pr= given: the server derives the change from the PR)")
         derived: dict[str, Any] | None = None
+        route: dict[str, Any] = {"would_merge": False, "agent": None, "grant": None, "rank": None, "codes": [],
+                                 "reasons": ["no pr= given: the merge route merges one PR"], "not_checked": {}}
     else:
-        d, got = autonomy.decide_pr(repo, pr, output_dir=_output_dir())
+        cfg = autonomy.load_config()
+        fetch = server_merge.cached_fetch(None)  # one GitHub read of the PR for decide and the route's answer
+        d, got = autonomy.decide_pr(repo, pr, output_dir=_output_dir(), cfg=cfg, fetch=fetch)
         derived = got.as_dict()
-    body: dict[str, Any] = {**d.as_dict(), "derived": derived}
+        route = server_merge.preview(repo, pr, output_dir=_output_dir(), cfg=cfg, fetch=fetch)
+    body: dict[str, Any] = {**d.as_dict(), "derived": derived, "route": route}
     if ignored:
         body["ignored"] = {"params": ignored, "why": "class, paths, title and agent are derived on the server from "
                            "the PR and validate_patch's record; the values sent were not used"}
