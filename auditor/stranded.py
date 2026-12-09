@@ -108,8 +108,22 @@ def default_branch(path: Path) -> str:
 
 
 def _dirty(path: Path, *, untracked: bool) -> list[str]:
-    out = _git(path, "status", "--porcelain", f"--untracked-files={'normal' if untracked else 'no'}")
-    return [ln[3:] for ln in out.splitlines() if ln.strip()]
+    """The paths ``git status`` reports in *path*, as they are on disk (a rename's new path). ``-z``: without it
+    git C-quotes a non-ASCII or odd name (``"caf\\303\\251.py"``), which names no file."""
+    r = subprocess.run(["git", "-C", str(path), "status", "--porcelain", "-z",
+                        f"--untracked-files={'normal' if untracked else 'no'}"], capture_output=True,
+                       encoding="utf-8", errors="surrogateescape", timeout=_GIT_TIMEOUT_S, check=True)
+    fields = r.stdout.split("\0")
+    out, i = [], 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        out.append(entry[3:])
+        if entry[0] in "RC" or entry[1] in "RC":  # a rename or copy: its source is the next field
+            i += 1
+    return out
 
 
 def _unpushed(path: Path) -> int:
@@ -212,7 +226,6 @@ def _attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str],
                              and any(_names(t, wt.branch) for t in inputs))
     mine = []
     for rel in _dirty(wt.path, untracked=wt.branch not in (base, "main", "master")):
-        rel = rel.split(" -> ")[-1].strip('"')
         absolute = str(wt.path / rel)
         if any(_names(t, absolute.rstrip("/")) or (_names(t, rel.rstrip("/")) and _runs_in_main(t, main, others))
                for t in inputs):
@@ -225,8 +238,12 @@ def _touched_since(wt: Worktree, since: float) -> bool:
     an I/O error) answers True: a worktree we can't read may hold work, so it is never taken for idle and pruned."""
     try:
         for rel in _dirty(wt.path, untracked=True):
-            p = wt.path / rel.split(" -> ")[-1].strip('"')
-            if p.exists() and p.stat().st_mtime >= since:
+            p = wt.path / rel
+            # A deleted path has no mtime of its own: deleting it stamped the directory it was in (or, when
+            # that went too, the nearest one left).
+            while not os.path.lexists(p) and p != wt.path:
+                p = p.parent
+            if p.lstat().st_mtime >= since:
                 return True
         git_dir = Path(_git(wt.path, "rev-parse", "--absolute-git-dir").strip())
         log = git_dir / "logs" / "HEAD"

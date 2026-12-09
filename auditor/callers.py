@@ -156,6 +156,33 @@ def _def_pattern(symbol: str) -> re.Pattern[str]:
                       rf"|\b(?:const|let|var)\s+{s}\b\s*[:=]|^\s*(?:export\s+)?(?:default\s+)?class\s+{s}\b")
 
 
+# A line of names and commas only (``    foo,`` / ``  foo as bar,``): what a multi-line import's body looks like.
+_NAMES_ONLY = re.compile(r"^[\w$\s,]*(?:(?:#|//).*)?$")
+# The line that opens one: ``from x import (``, ``import {``, ``import type {``, ``export {``, not yet closed.
+_IMPORT_OPEN = re.compile(r"^\s*(?:from\b[^#]*\bimport\s*\([^)]*$"
+                          r"|(?:import|export)(?:\s+type)?\s*(?:[\w$]+\s*,\s*)?\{[^}]*$)")
+IMPORT_LOOKBACK = 200  # lines searched upwards for the opening line
+
+
+def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str, list[str]]) -> bool:
+    """Whether line *num* of *path* (a grep hit, *src*) is a name inside a multi-line import: every line between
+    it and an import's opening line holds names only, no bracket that would make it a call or a literal."""
+    if not _NAMES_ONLY.match(src):
+        return False
+    if path not in files:
+        try:
+            files[path] = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            files[path] = []
+    lines = files[path]
+    for i in range(min(num - 2, len(lines) - 1), max(-1, num - 2 - IMPORT_LOOKBACK), -1):
+        if _IMPORT_OPEN.match(lines[i]):
+            return True
+        if not _NAMES_ONLY.match(lines[i]):
+            return False
+    return False
+
+
 def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
     """Uses of *symbol* outside tests (not its definition, an import or a comment) and the test files that name it. {} when the name
     is unusable, too generic or too common, or the search failed."""
@@ -168,6 +195,7 @@ def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
     defn = _def_pattern(sym)
     callers: list[str] = []
     tests: list[str] = []
+    files: dict[str, list[str]] = {}
     for path, num, src in hits:
         stripped = src.strip()
         if stripped.startswith(("#", "//", "*", "/*")) or defn.search(src):
@@ -175,7 +203,8 @@ def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
         if is_test_path(path):
             if path not in tests:
                 tests.append(path)
-        elif not re.match(r"^\s*(?:(?:import|from)\b|export\s*[{*])", src):
+        elif (not re.match(r"^\s*(?:(?:import|from)\b|export\s*[{*])", src)
+              and not _in_import_block(Path(root), path, num, src, files)):
             # Any use, not only a call: a class is subclassed or annotated, a function passed as a callback.
             callers.append(f"{path}:{num}: {stripped[:160]}")
     return {"symbol": sym, "callers": callers[:CALLERS_SHOWN], "callers_total": len(callers),

@@ -450,3 +450,14 @@ def test_an_except_hit_is_attributed_through_its_try_body() -> None:
     text = "Unreadable state file is silently reset: read_state(state_path) errors are swallowed"
     assert cp.rule_attributed(cp.RuleHit(4, "S110", lines[3]), lines, text) == {"read_state", "state_path"}
     assert cp.rule_attributed(cp.RuleHit(9, "S110", lines[8]), lines, text) == set()   # another try entirely
+
+
+def test_a_fixture_that_flips_does_not_prove_a_proof_test_that_passes_either_way(mirror) -> None:
+    """pack-ai-code-auditor-8bb559b061: the runner is given the fixtures too, and any repro it reported counted,
+    so a fixture's test flipping proved a guard whose own proof test passes with or without it."""
+    def run(tree: Path, base, tests):
+        return SimpleNamespace(patched={"tests/test_guard.py::test_fires": "passed", "tests/bad.py::test_x": "passed"},
+                               repro=["tests/bad.py::test_x"], notes=[])
+
+    got = cp.prove(rec(mirror.guard), mirror.path, run)
+    assert got["status"] == "failed" and "without the guard" in got["note"] and got["repro"] == [], got

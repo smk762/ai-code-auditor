@@ -277,6 +277,7 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
         h.update(data)
     cache_dir = cache_dir.resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
+    validate_cache.register_root(cache_dir)  # a confined run may read node_modules links into this cache only
     entry = cache_dir / f"{root.name or 'repo'}-{h.hexdigest()[:16]}"
     modules = entry / "node_modules"
     with open(cache_dir / f".{entry.name}.lock", "w") as fh:

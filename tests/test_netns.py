@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import netns
+from auditor import netns, validate_cache
 
 
 @pytest.mark.parametrize("target", ["home/.ssh", "home/proj/node_modules", "elsewhere/secrets"])
@@ -31,6 +31,7 @@ def cache_entry(cache_dir):
     modules.mkdir(parents=True)
     (modules.parent / ".ready").write_text("package-lock.json")
     (cache_dir / ".proj-abc.lock").write_text("")
+    validate_cache.register_root(cache_dir)  # as ensure_node_modules does for the cache it installs into
     return modules
 
 

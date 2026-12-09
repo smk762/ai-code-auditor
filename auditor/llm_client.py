@@ -251,6 +251,13 @@ class LLMClient:
             self._lease_blocked = exc.detail
             self._note_lease(caller, kind, "unavailable", exc.detail)
             return
+        except Exception as exc:  # noqa: BLE001 - ollama_lease fails open on what it foresaw; so does anything else
+            # Not a refusal: as in ollama_lease, an error taking the lease never fails the run. The call goes to
+            # the configured endpoint unleased, and the run's lease record says so.
+            detail = f"GPU lease error for {kind} ({type(exc).__name__}: {exc})"
+            logger.error("%s; calling Ollama unleased for %s", detail, caller)
+            self._note_lease(caller, kind, "unleased", detail)
+            return
         self._grant = grant
         if grant.state != "off":
             self._note_lease(caller, kind, grant.state, grant.detail, grant.node)

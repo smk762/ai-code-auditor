@@ -142,9 +142,10 @@ def targets(root: Path, test: Path) -> list[tuple[Path, str]]:
             continue
         rel = node.module.replace(".", "/")
         mod = next((p for p in (root / "src" / f"{rel}.py", root / f"{rel}.py") if p.is_file()), None)
-        if mod is None or not mod.resolve().is_relative_to(root.resolve()):
-            # a symlink out of the tree: the mutant would be written through it, onto the clean tree or anything
-            # else on disk the repo chose to point at
+        if mod is None or mod.resolve() != root.resolve() / mod.relative_to(root):
+            # a symlink, the file or a directory above it: the mutant would be written through it, onto anything
+            # on disk the repo chose to point at. One that stays in the tree is no safer: an absolute link is
+            # copied as it is (copytree(symlinks=True)), so a mutant tree's write lands back in the clean tree.
             continue
         try:
             defined = {n.name for n in ast.parse(mod.read_text(encoding="utf-8")).body

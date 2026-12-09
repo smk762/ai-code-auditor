@@ -25,6 +25,7 @@ Writes reports/model_eval/<timestamp>-overflow/{prompts.json, raw.jsonl, summary
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -282,6 +283,7 @@ def step_judge(args: argparse.Namespace) -> int:
 
     judgements: dict[str, dict] = {}
     labels: dict[str, dict[str, str]] = {}
+    shown: dict[str, str] = {}  # unit -> hash of the findings its judge saw
     # judgements an earlier run paid for, reused when the findings shown to the judge are unchanged
     done: dict[str, dict] = {}
     if (out / "judgements.jsonl").exists():
@@ -294,8 +296,11 @@ def step_judge(args: argparse.Namespace) -> int:
         random.Random(uid).shuffle(pooled)
         labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
         unit_labels = {f["id"]: f["arm"] for f in labelled}
-        if uid in done and done[uid].get("labels") == unit_labels:
-            prior = {k: v for k, v in done[uid].items() if k != "labels"}
+        # The labels alone depend only on the uid and each arm's finding count: an arm re-run to other findings,
+        # as many, would keep them. The hash is of what the judge was shown.
+        shown[uid] = hashlib.sha256(json.dumps(labelled, sort_keys=True).encode()).hexdigest()
+        if uid in done and done[uid].get("shown") == shown[uid] and done[uid].get("labels") == unit_labels:
+            prior = {k: v for k, v in done[uid].items() if k not in ("labels", "shown")}
             with lock:
                 labels[uid], judgements[uid] = unit_labels, prior
             return
@@ -323,7 +328,7 @@ def step_judge(args: argparse.Namespace) -> int:
     finally:
         with (out / "judgements.jsonl").open("w") as fh:
             for uid, r in judgements.items():
-                fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **r}) + "\n")
+                fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), "shown": shown.get(uid), **r}) + "\n")
 
     verdicts: dict[str, Counter] = {a: Counter() for a in arms}
     found: dict[str, set] = defaultdict(set)

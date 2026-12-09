@@ -427,3 +427,17 @@ def test_a_judge_timeout_removes_its_container_and_returns_an_error(setup, monke
     assert out["correct"] is None and "timed out" in out["judge_error"]
     name = docker[0][docker[0].index("--name") + 1]
     assert ["docker", "rm", "-f", name] in docker
+
+
+def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
+    """pack-ai-code-auditor-71b29a23f1: git C-quotes such a path in the header ("a/.../caf\\303\\251.py"), the
+    rewrite to the repo path never matched it, and the patch named the scratch directory."""
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d in (base, tree):
+        (d / "pkg").mkdir(parents=True)
+    (base / "pkg/café.py").write_text("x = 1\n", encoding="utf-8")
+    (tree / "pkg/café.py").write_text("x = 2\n", encoding="utf-8")
+    patch = fe.diff_trees(base, tree)
+    assert "diff --git a/pkg/café.py b/pkg/café.py" in patch and str(tmp_path) not in patch, patch
+    fe.apply_patch(base, patch)
+    assert (base / "pkg/café.py").read_text(encoding="utf-8") == "x = 2\n"

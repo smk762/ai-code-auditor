@@ -151,3 +151,14 @@ def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
             assert name not in src, f"{mod}.py reads the fixer eval: its results are a report, never evidence"
     cli = (SRC / "cli.py").read_text(encoding="utf-8")
     assert "fixer_eval" not in cli and "fixer-eval" not in cli
+
+
+def test_a_line_torn_inside_a_character_costs_that_line_only(tmp_path):
+    # pack-ai-code-auditor-420b3487bd: the whole file was decoded at once, so a tail cut mid-character (or one
+    # stray byte anywhere) raised UnicodeDecodeError and lost every run
+    log = tmp_path / "results.jsonl"
+    rows_ = [json.dumps({"run": "r1", "note": "caf\u00e9 \u2028 next"}, ensure_ascii=False).encode(),
+             b'{"run": "bad \xff byte"}', json.dumps({"run": "r2"}).encode(),
+             '{"run": "r3", "note": "caf\u00e9'.encode()[:-1]]
+    log.write_bytes(b"\n".join(rows_))
+    assert [r["run"] for r in st.load(log)] == ["r1", "r2"]

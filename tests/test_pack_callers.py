@@ -163,3 +163,18 @@ def test_no_callers_no_section(repo: Path) -> None:
     pack = build_pack_from_finding(_finding("lib.py", 1), repo_path=repo)
     assert "callers" not in pack.impact
     assert "## Callers" not in pack.to_brief_md()
+
+
+def test_a_name_inside_a_multi_line_import_is_not_a_caller(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-dd95b35471: the hit is the continuation line ("    resolve_target,"), which doesn't
+    start with import/from, so a module that only imported the symbol counted as using it."""
+    (tmp_path / "lib.py").write_text("def resolve_target(name):\n    return name\n")
+    (tmp_path / "only_imports.py").write_text(
+        "from lib import (\n    Store,\n    resolve_target,  # re-exported\n)\n")
+    (tmp_path / "only_imports.ts").write_text(
+        "import {\n  resolve_target,\n  other as o,\n} from './lib'\nimport type {\n  resolve_target\n} from './t'\n")
+    (tmp_path / "uses.py").write_text(
+        "from lib import (\n    resolve_target,\n)\n\nHANDLERS = [\n    resolve_target,\n]\n"
+        "run(\n    resolve_target,\n)\n")
+    refs = callers.find_references(tmp_path, "resolve_target")
+    assert refs["callers"] == ["uses.py:6: resolve_target,", "uses.py:9: resolve_target,"], refs

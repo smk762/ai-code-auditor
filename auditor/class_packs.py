@@ -375,10 +375,12 @@ def prove(rec: dict[str, Any], mirror: Path | None, runner: ProofRunner) -> dict
     patched = getattr(res, "patched", {}) or {}
     # only a test that passed on dev shows the guard working: a skipped one proves nothing, even when
     # the runner lists it as a repro
-    repro = [t for t in getattr(res, "repro", []) or [] if patched.get(t) == "passed"]
-    failing = sorted(t for t, s in patched.items() if s != "passed" and s != "skipped")
     proof_passed = [t for t, s in patched.items()
                     if s == "passed" and t.split("::", 1)[0] == rec["proof_test"]]
+    # ... and only the proof test's own: a fixture that flips while the proof test passes either way proves
+    # nothing about the guard
+    repro = [t for t in getattr(res, "repro", []) or [] if t in proof_passed]
+    failing = sorted(t for t, s in patched.items() if s != "passed" and s != "skipped")
     proof = {"at": now, "dev_sha": dev_sha, "merged_at": merged_at, "tests": sorted(patched),
              "repro": repro, "notes": list(getattr(res, "notes", []) or [])[:5]}
     if not patched:
