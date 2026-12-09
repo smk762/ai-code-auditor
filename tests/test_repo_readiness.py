@@ -349,7 +349,8 @@ def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> No
     for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
                 "trust_metrics", "autonomy", "suspension", "extraction", "structure_packs", "outcome_causes",
                 "harness_changes", "pack_classes", "work", "mcp_server"):
-        src = (root / f"{mod}.py").read_text(encoding="utf-8")
+        # autonomy's POLICY_PATHS names the file as a glob a PR may touch (#546 task 5): a path, not a read
+        src = (root / f"{mod}.py").read_text(encoding="utf-8").replace('"auditor/repo_readiness.py"', "")
         assert "repo_readiness" not in src, f"{mod}.py reads repo readiness: it is report-only until it predicts outcomes"
     for f in (root.parent / "conductor").rglob("*.py"):
         assert "repo_readiness" not in f.read_text(encoding="utf-8"), f"{f.name} reads repo readiness"

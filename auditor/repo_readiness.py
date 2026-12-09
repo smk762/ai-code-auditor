@@ -45,7 +45,8 @@ per repo and per level: whether a level predicts fix outcomes is what this repor
 shown to, no gate and no autonomy decision reads it, and nothing that resolves or closes finding packs
 does (``test_repo_readiness``). What reads it: ``auditor.readiness_packs`` turns its failed checks into
 readiness packs and resolves them when the check passes (#545), and :func:`ci_merge_signal` says whether a
-repo's CI counts as a merge signal, for a merge gate to call (#546; nothing calls it yet).
+repo's CI counts as a merge signal: the merge route (``auditor/server_merge.py``, #546 task 5) refuses to merge in a
+repo where it doesn't, and reads a PR head's rollup with :func:`rollup_result`.
 ``reports/repo_readiness.json`` is what the API and the Repos page serve.
 """
 from __future__ import annotations
@@ -742,6 +743,7 @@ query($owner: String!, $name: String!, $sha: GitObjectID!) {
   }
 }
 """
+ROLLUP_QUERY = _ROLLUP_QUERY  # the merge route (auditor/server_merge.py) reads a PR head's rollup with it
 _RED = frozenset({"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"})
 
 

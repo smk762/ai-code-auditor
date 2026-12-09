@@ -770,6 +770,10 @@ POLICY_PATHS: tuple[str, ...] = (
     "autonomy.yaml", "*/autonomy.yaml", "guard_seeds.yaml", "*/guard_seeds.yaml",
     "auditor/autonomy.py", "auditor/evidence.py", "auditor/reland.py", "auditor/suspension.py",
     "auditor/house_rules.md", "auditor/merge_trust.py",
+    # the server-side merge (#546 task 5): the route's gate and the grants it honours
+    "auditor/server_merge.py", "auditor/merge_grants.py",
+    # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
+    "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_enforcement.py",
     # a person's harm labels move ranks (#546): the module and its store
     "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
 )
