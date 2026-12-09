@@ -41,8 +41,9 @@ never written into an action record and never used in a verdict:
 and cost per success for each, the Newcombe interval of the difference, and one of ``cheaper model holds
 accuracy`` (the whole interval above -10 points), ``cheaper model loses accuracy`` (the whole interval below 0) or
 ``insufficient``. Below the n per model that detects a 10-point difference (two-sided 5%, 80% power, at the observed
-share) it is always ``insufficient``. The LOW trial's arms (hash of the pack id, :data:`pack_loop.LOW_TRIAL_SALT`)
-are the randomised case; every other pair is observational.
+share) it is always ``insufficient``. Two arms of one hash-split comparison (``config/comparisons.yaml``, each pack
+dealt by a hash of its id) are the randomised case, compared on that comparison's sessions only; every other pair is
+observational. The paired report per comparison is ``auditor/comparison_report.py``.
 """
 from __future__ import annotations
 
@@ -199,7 +200,8 @@ class Work:
     estimate_interval: list[float] | None = None
     tokens_in: int | None = None
     tokens_out: int | None = None
-    route_tier: str = ""  # the run log's own tier word (opus | sonnet | low_trial | forced)
+    route_tier: str = ""  # the run log's own tier word (opus | sonnet | compare | forced)
+    comparison: str = ""  # the hash-split comparison that dealt the session's pack (auditor/comparisons.py)
     title: str = ""
     requests: list[str] = field(default_factory=list)
 
@@ -331,6 +333,7 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
                  repo=str((index.get(r.pack_id or "") or {}).get("repo") or "") or r.repo,
                  pack_id=r.pack_id, bucket=bucket, cause=cause, billing=r.billing, usd=usd, cost_basis=basis,
                  tokens_in=r.tokens_in, tokens_out=r.tokens_out, route_tier=str(row.get("tier") or ""),
+                 comparison=str(row.get("comparison") or ""),
                  title=str((index.get(r.pack_id or "") or {}).get("title") or ""))
         if r.billing == "plan" and run_usd > 0:
             w.usd_estimate, w.estimate_basis, w.estimate_n = round(run_usd, 6), "run log (Claude Code's figure)", 1
@@ -573,28 +576,38 @@ def rule_outcomes(index: dict[str, dict[str, Any]], excluded: list[str], *, min_
     return sorted(out, key=lambda r: (-(r["wontfix_interval"] or [0])[0], -r["closed"], r["rule"]))
 
 
-def _arm(pack_id: str) -> str:
-    """The LOW trial arm a pack hashes to (``pack_loop.route``'s split)."""
-    import hashlib
-
-    from auditor.pack_loop import LOW_TRIAL_ARMS, LOW_TRIAL_SALT
-
-    h = int(hashlib.sha256(f"{LOW_TRIAL_SALT}:{pack_id}".encode()).hexdigest(), 16)
-    return LOW_TRIAL_ARMS[h % len(LOW_TRIAL_ARMS)]
-
-
 def tier_models() -> dict[str, list[str]]:
-    """The models the pack loop routes each tier to (``pack_loop.route``; the LOW trial's two arms)."""
-    from auditor.pack_loop import LOW_TRIAL_ARMS, Pick, route
+    """The models the pack loop routes each tier to: ``pack_loop.route``'s for HIGH, and for a split tier its
+    comparisons' arms and the tier's model (``config/comparisons.yaml``)."""
+    from auditor import comparisons
+    from auditor.pack_loop import TIER_MODEL, Pick, route
 
     sev: dict[str, str] = {}
     for severity, risk in action_record.SEVERITY_TIERS.items():  # a severity of each tier, by the record's mapping
         sev.setdefault(risk, severity)
     out: dict[str, list[str]] = {}
     for tier, s in sev.items():
-        r = route(Pick(id="pack-cost-efficiency-0", repo="", severity=s, score=0.0, status="open", checkout=""))
-        out[tier] = sorted({*LOW_TRIAL_ARMS} if r.tier == "low_trial" else {r.model})
+        if tier in TIER_MODEL:
+            out[tier] = sorted({TIER_MODEL[tier], *(a.model for c in comparisons.for_tier(tier) for a in c.arms)})
+        else:
+            out[tier] = [route(Pick(id="pack-cost-efficiency-0", repo="", severity=s, score=0.0, status="open",
+                                    checkout="")).model]
     return out
+
+
+def _randomised(tier: str, cheap: str, dear: str) -> Any:
+    """The first comparison of *tier* with both models as arms, or None: its sessions are a randomised pair."""
+    from auditor import comparisons
+
+    return next((c for c in comparisons.for_tier(tier) if {cheap, dear} <= {a.model for a in c.arms}), None)
+
+
+def _dealt(c: Any, w: Work) -> bool:
+    """*w* is a session of comparison *c* on a pack *c* dealt to *w*'s own model."""
+    from auditor import comparisons
+
+    arm = comparisons.deal(c, w.pack_id or "")
+    return w.comparison == c.name and arm is not None and arm.model == w.model
 
 
 def _side(ws: list[Work]) -> dict[str, Any]:
@@ -623,8 +636,9 @@ def _verdict(cheap: dict[str, Any], dear: dict[str, Any], need: int) -> tuple[st
 
 def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
     """Every (action type, tier, cheaper model, dearer model) the pack loop routes or has data for: both sides'
-    success share and cost per success, and the verdict. The LOW trial's arms are compared on trial sessions only
-    (randomised by pack-id hash); every other pair is observational. Interactive work is never compared."""
+    success share and cost per success, and the verdict. Two arms of one comparison are compared on that
+    comparison's sessions only (randomised by pack-id hash); every other pair is observational. Interactive work is
+    never compared."""
     routed = tier_models()
     out = []
     for kind in SESSION_TYPES:
@@ -640,10 +654,8 @@ def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
                     pc, pd = input_price(cheap), input_price(dear)
                     if pc is None or pd is None or pc >= pd:
                         continue
-                    trial = (kind == "session" and tier == "LOW" and {cheap, dear} <= set(routed.get("LOW", []))
-                             and len(routed.get("LOW", [])) == 2)
-                    pick = [w for w in here if not trial or (w.route_tier == "low_trial" and w.pack_id
-                                                             and _arm(w.pack_id) == w.model)]
+                    trial = _randomised(tier, cheap, dear) if kind == "session" else None
+                    pick = [w for w in here if trial is None or _dealt(trial, w)]
                     a = _side([w for w in pick if w.model == cheap])
                     b = _side([w for w in pick if w.model == dear])
                     total = a["n"] + b["n"]
@@ -658,7 +670,7 @@ def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
                                else "cheaper model holds accuracy" if all("holds" in v for v in both)
                                else next(v for v in both if v.startswith("insufficient")))
                     out.append({"action_type": kind, "tier": tier, "cheaper": cheap, "dearer": dear,
-                                "design": "randomised (LOW trial, pack-id hash)" if trial else "observational",
+                                "design": f"randomised ({trial.name}, pack-id hash)" if trial else "observational",
                                 "cheaper_side": a, "dearer_side": b, "n_needed": need,
                                 "success_diff_interval": ci, "resolved_diff_interval": ci_r,
                                 "verdict_success": v_success, "verdict_resolved": v_res, "verdict": verdict,

@@ -1,0 +1,400 @@
+"""Hash-split comparisons (#546 task 6): one declared deal per tier, deterministic, never over a sensitive pack, a
+report that counts only what the server credits, and no rank moved by any of it."""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from auditor import comparison_report, comparisons, pack_loop
+
+HAIKU_AGENT, SONNET_AGENT = "claude-code:claude-haiku-5.5", "claude-code:claude-sonnet-5.5"
+TRIAL = "low-haiku-vs-sonnet-1"
+TRIAL_ONLY = f"""comparisons:
+  - name: {TRIAL}
+    tier: LOW
+    arms:
+      - {{agent: "{HAIKU_AGENT}", model: claude-haiku-5-5}}
+      - {{agent: "{SONNET_AGENT}", model: claude-sonnet-5-5}}
+"""
+NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+PLAIN = "Off-by-one in the page count"
+
+
+def _p(pid: str, severity: str = "LOW", **kw) -> pack_loop.Pick:
+    return pack_loop.Pick(id=pid, repo="r", severity=severity, score=0.5, status="open", checkout="/x/r",
+                          title=kw.pop("title", PLAIN), **kw)
+
+
+def _e(pid: str, **kw) -> dict:
+    return {"id": pid, "repo": "r", "kind": "nightly", "status": "open", "severity": "LOW", "score": 0.5,
+            "title": PLAIN, "file_path": "/host/r/pkg/m.py", **kw}
+
+
+def _index(out: Path, entries: list[dict]) -> None:
+    (out / "agent_packs").mkdir(parents=True, exist_ok=True)
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": entries}))
+
+
+def _h(salt: str, pid: str) -> int:
+    return int(hashlib.sha256(f"{salt}:{pid}".encode()).hexdigest(), 16)
+
+
+def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
+    """The pack loop's split before #546 task 6, copied as the oracle: pack_loop.outside (Gemini and Grok, tier
+    sonnet, 10% each, model-id order, salt outside-1), then the LOW trial (salt low-haiku-vs-sonnet-1, mod 2)."""
+    point = _h("outside-1", pid) % 10000 / 100
+    edge = 0.0
+    for model in ("gemini/gemini-4-neon", "xai/grok-4.7"):
+        lo, edge = edge, edge + 10.0
+        if lo <= point < edge and outside_may:
+            return model
+    if severity == "MEDIUM":
+        return pack_loop.SONNET
+    return (pack_loop.HAIKU, pack_loop.SONNET)[_h("low-haiku-vs-sonnet-1", pid) % 2]
+
+
+# ── the deal ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("opted_in", [True, False])
+def test_the_checked_in_comparisons_deal_every_pack_as_the_old_split_did(monkeypatch, set_limits, opted_in):
+    """Moving the LOW trial and the outside shares into config/comparisons.yaml changed no pack's model: the
+    checked-in file deals 3000 ids of each split severity exactly as the old code did, with outside models allowed
+    and with them held."""
+    from auditor import model_scope
+
+    monkeypatch.setenv("XAI_API_KEY", "xk")
+    monkeypatch.setenv("GEMINI_API_KEY", "gk")
+    set_limits({"spend.pack_loop_night_usd.xai": 5, "spend.pack_loop_night_usd.gemini": 5})
+    monkeypatch.setattr(model_scope, "opted_in", lambda repo, **kw: opted_in)
+    for severity in ("MEDIUM", "LOW", "INFO"):
+        for i in range(3000):
+            pid = f"pack-r-{i:05x}"
+            assert pack_loop.route(_p(pid, severity)).model == _old_route_model(pid, severity, opted_in), (severity, pid)
+
+
+def test_the_deal_is_the_salt_and_the_id_alone():
+    c = comparisons.parse(json.loads(json.dumps({"comparisons": [
+        {"name": "x", "tier": "LOW", "salt": "s-1", "arms": [{"agent": HAIKU_AGENT, "model": "claude-haiku-5-5"},
+                                                             {"agent": SONNET_AGENT, "model": "claude-sonnet-5-5"}]}]})))[0]
+    ids = [f"pack-{i}" for i in range(400)]
+    first = [comparisons.deal(c, pid) for pid in ids]
+    assert first == [comparisons.deal(c, pid) for pid in reversed(ids)][::-1]  # order of packs plays no part
+    assert all(a.model == c.arms[_h("s-1", pid) % 2].model for pid, a in zip(ids, first, strict=True))
+    assert 150 < sum(a.agent == HAIKU_AGENT for a in first) < 250
+    other = comparisons.Comparison(**{**c.__dict__, "salt": "s-2"})
+    assert [comparisons.deal(other, pid) for pid in ids] != first  # a new salt deals again: a new trial
+
+
+def test_a_comparison_before_its_start_deals_nothing(set_comparisons):
+    set_comparisons(TRIAL_ONLY.replace("    tier: LOW\n", "    tier: LOW\n    start: 2026-12-10\n"))
+    before = comparisons.walk("pack-1", "LOW", today=datetime(2026, 12, 9).date())
+    after = comparisons.walk("pack-1", "LOW", today=datetime(2026, 12, 10).date())
+    assert before.arm is None and before.steps[0].outcome == "not_started"
+    assert after.arm is not None and after.comparison.name == TRIAL
+
+
+@pytest.mark.parametrize("bad, says", [
+    ("  - {name: x, tier: HIGH, arms: [{agent: 'claude-code:claude-opus-5.5', model: claude-opus-5-5}, "
+     "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}", "never split"),
+    ("  - {name: x, tier: LOW, arms: [{agent: 'fix-loop:grok-4.7', model: xai/grok-4.7, share_pct: 101}]}",
+     "percentage"),
+    ("  - {name: x, tier: LOW, arms: [{agent: 'fix-loop:grok-4.7', model: xai/grok-4.7, share_pct: 10}, "
+     "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}", "every arm or on none"),
+    ("  - {name: x, tier: LOW, arms: [{agent: 'claude-code:claude-opus-5.5', model: claude-haiku-5-5}, "
+     "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}", "is not the agent"),
+    ("  - {name: x, tier: LOW, arms: [{agent: 'fix-loop:grok-4.7', model: xai/grok-4.7, share_pct: 60}, "
+     "{agent: 'fix-loop:gemini-4-neon', model: gemini/gemini-4-neon, share_pct: 60}]}", "more than every pack"),
+    ("  - {name: x, tier: LOW, arms: [{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}",
+     "two or more arms"),
+    ("  - {name: x, tier: LOW, arms: [{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}, "
+     "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}", "listed twice"),
+    ("  - {name: X Y, tier: LOW, arms: []}", "name must be"),
+    ("  - {name: x, tier: LOW, start: soon, arms: [{agent: 'claude-code:claude-haiku-5.5', model: claude-haiku-5-5}, "
+     "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}", "must be a date"),
+])
+def test_a_bad_comparison_is_refused_on_load(set_comparisons, bad, says):
+    set_comparisons("comparisons:\n" + bad + "\n")
+    with pytest.raises(comparisons.ComparisonsError, match=says):
+        comparisons.load()
+
+
+def test_a_name_used_twice_is_refused(set_comparisons):
+    set_comparisons(TRIAL_ONLY + TRIAL_ONLY.split("\n", 1)[1])
+    with pytest.raises(comparisons.ComparisonsError, match="used twice"):
+        comparisons.load()
+
+
+# ── sensitive packs never split ──────────────────────────────────────────────
+
+SENSITIVE = ({"finding_class": "injection"}, {"finding_class": "secret_exposure"},
+             {"file_path": "/host/r/app/auth.py"}, {"file_path": "/host/r/db/migrations/0001.py"},
+             {"file_path": "/host/r/billing/charge.py"}, {"title": "Purge old rows before the copy lands"},
+             {"title": "Token leak in logs"})
+
+
+def test_a_sensitive_or_high_pack_is_never_dealt_by_any_comparison(tmp_path, set_comparisons):
+    """Whatever the config holds, the tiers rule takes HIGH and every security or sensitive pack to Opus before a
+    comparison sees it, and assign says so."""
+    set_comparisons(TRIAL_ONLY + TRIAL_ONLY.split("\n", 1)[1].replace(TRIAL, "second").replace("LOW", "MEDIUM"))
+    entries = [_e(f"s{i}-{sev}", severity=sev, **kw) for i, kw in enumerate(SENSITIVE) for sev in ("LOW", "MEDIUM")]
+    entries += [_e(f"h-{sev}", severity=sev) for sev in ("HIGH", "CRITICAL", "")]
+    _index(tmp_path, entries)
+    for e in entries:
+        r = pack_loop.route(comparison_report._pick(e))
+        assert (r.model, r.tier, r.comparison) == (pack_loop.MODEL, "opus", ""), e
+        got = comparison_report.assign(tmp_path, e["id"])
+        assert got["excluded"] and got["comparison"] is None and got["steps"] == [], e
+    d = comparison_report.dealt(entries, comparisons.load())
+    assert d["arm"] == {} and sum(d["eligible"].values()) == 0
+
+
+# ── where a pack falls: function, route, CLI ─────────────────────────────────
+
+def test_assign_says_which_arm_and_why_and_the_route_and_cli_say_the_same(tmp_path, client, set_comparisons,
+                                                                            monkeypatch, capsys):
+    import cli
+
+    set_comparisons(TRIAL_ONLY)
+    _index(tmp_path, [_e("pack-r-1"), _e("pack-r-2", severity="MEDIUM")])
+    got = comparison_report.assign(tmp_path, "pack-r-1")
+    arm = comparisons.by_name(TRIAL).arms[_h(TRIAL, "pack-r-1") % 2]
+    assert (got["comparison"], got["agent"], got["model"]) == (TRIAL, arm.agent, arm.model)
+    (step,) = got["steps"]
+    assert step["outcome"] == "dealt" and f"sha256({TRIAL}:pack-r-1) mod 2 = {_h(TRIAL, 'pack-r-1') % 2}" in step["why"]
+    assert got["loop_route"]["comparison"] == TRIAL and got["loop_route"]["model"] == arm.model
+    medium = comparison_report.assign(tmp_path, "pack-r-2")
+    assert medium["comparison"] is None and medium["model"] == pack_loop.SONNET  # no MEDIUM comparison: the tier's
+
+    r = client.get("/audit/trust/comparisons/assign", params={"pack": "pack-r-1"})
+    assert r.status_code == 200 and r.json()["agent"] == arm.agent
+    assert client.get("/audit/trust/comparisons/assign", params={"pack": "nope"}).status_code == 404
+
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda *a, **k: argparse.Namespace(output_dir=str(tmp_path)))
+    cli._run_compare(argparse.Namespace(compare_cmd="assign", pack="pack-r-1", json=True))
+    assert json.loads(capsys.readouterr().out)["agent"] == arm.agent
+    cli._run_compare(argparse.Namespace(compare_cmd="assign", pack="pack-r-1", json=False))
+    assert f"-> {arm.agent}" in capsys.readouterr().out
+
+
+# ── the report ───────────────────────────────────────────────────────────────
+
+def _packs_of(agent: str, n: int, salt: str = TRIAL) -> list[str]:
+    arms = [HAIKU_AGENT, SONNET_AGENT]
+    out, i = [], 0
+    while len(out) < n:
+        pid = f"pack-r-{i:04d}"
+        if arms[_h(salt, pid) % 2] == agent:
+            out.append(pid)
+        i += 1
+    return out
+
+
+def _session(pid: str, model: str, *, after: str = "open", cost: float = 0.1, comparison: str = TRIAL,
+             **kw) -> dict:
+    return {"pick": {"id": pid, "repo": "r"}, "model": model, "comparison": comparison, "tier": "compare",
+            "started_at": "2026-12-08T01:00:00+00:00", "status_after": after, "cost_usd": cost, "billing": "api",
+            "tokens": {"in": 1000, "out": 100}, **kw}
+
+
+def _write(out: Path, sessions: list[dict], validated: list[dict], skips: list[dict] = ()) -> None:
+    d = out / "pack_loop"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "2026-12-08.jsonl").write_text("".join(json.dumps(r) + "\n" for r in sessions))
+    if skips:
+        (d / "skips-2026-12-08.jsonl").write_text("".join(json.dumps(r) + "\n" for r in skips))
+    (out / "validated_changes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in validated))
+
+
+def _credit(pid: str, agent: str) -> dict:
+    return {"at": "2026-12-08T01:10:00+00:00", "repo": "r", "fingerprint": f"fp-{pid}", "agent": agent,
+            "packs": [{"id": pid, "class": ""}]}
+
+
+def test_only_a_resolution_the_server_credits_to_the_arms_agent_counts(tmp_path, set_comparisons):
+    """A pack the arm's session left resolved counts only when validate_patch credited the arm's own agent token:
+    the shared token, or another agent's token, is shown as not credited and never counts, as for ranks."""
+    set_comparisons(TRIAL_ONLY)
+    mine = _packs_of(HAIKU_AGENT, 5)
+    _index(tmp_path, [_e(p, status="resolved" if i < 3 else "wontfix" if i == 3 else "open")
+                      for i, p in enumerate(mine)])
+    _write(tmp_path, [_session(p, pack_loop.HAIKU, after="resolved") for p in mine[:3]]
+           + [_session(mine[3], pack_loop.HAIKU, after="wontfix"),
+              _session(mine[4], pack_loop.HAIKU, is_error=True, subtype="error_max_budget_usd", error="cap"),
+              # a session forced onto Haiku, or under another comparison, isn't this comparison's
+              _session(mine[0], pack_loop.HAIKU, comparison="", tier="forced")],
+           [_credit(mine[0], HAIKU_AGENT), _credit(mine[1], ""), _credit(mine[2], "claude-code:claude-opus-5.5")])
+    rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+    (c,) = rep["comparisons"]
+    haiku = next(a for a in c["arms"] if a["agent"] == HAIKU_AGENT)
+    assert (haiku["attempted"], haiku["sessions"], haiku["resolved"]) == (5, 5, 1)
+    assert haiku["outcomes"] == {"resolved": 1, "resolved_not_credited": 2, "wontfix": 1, "unverified": 0,
+                                 "error": 1, "no_verdict": 0}
+    assert haiku["errors"] == {"cap": 1}
+    assert haiku["resolve_rate"] == 0.2 and haiku["assigned"] == 5
+    assert haiku["cost"]["usd"] == pytest.approx(0.5) and haiku["cost"]["usd_per_resolved"] == pytest.approx(0.5)
+    assert haiku["cost"]["tokens_per_resolved"] == 5500
+
+
+def test_skips_the_loop_logs_show_in_the_report_so_an_uneven_split_is_visible(tmp_path, monkeypatch,
+                                                                             set_comparisons):
+    """The run passes over a comparison's picks once the provider has worked its per-severity cap: each is written
+    with why, and the report counts them against the arm."""
+    set_comparisons(TRIAL_ONLY)
+    out = tmp_path / "out"
+    _index(out, [_e(f"pack-r-{i}", score=1 - i / 100) for i in range(6)])
+    co = tmp_path / "r"
+    (co / "pkg").mkdir(parents=True)
+    (co / "pyproject.toml").write_text("")
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": co})
+
+    def worker(pick, **_kw):
+        r = pack_loop.route(pick)
+        return pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), model=r.model, tier=r.tier,
+                                 comparison=r.comparison, cost_usd=0.1, result_line="RESULT: gave_up")
+
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
+                        per_pack_usd=3, per_severity={"anthropic": 2}, ci=lambda *_a, **_k: [], worker=worker,
+                        holds=lambda *_a: "", month_left=lambda: 100.0)
+    assert len(rep.outcomes) == 2
+    (line,) = [json.loads(x) for x in (out / "pack_loop" / f"skips-{rep.started_at[:10]}.jsonl").read_text().splitlines()]
+    groups = {(g["agent"], g["reason"]): g for g in line["skips"]}
+    assert {r for _a, r in groups} == {"severity_cap"} and sum(g["n"] for g in groups.values()) == 4
+    skipped = {p for g in groups.values() for p in g["packs"]}
+    assert skipped == {f"pack-r-{i}" for i in range(6)} - {o.pick.id for o in rep.outcomes}
+    report = comparison_report.build(out, trust={}, labels={})
+    arms = {a["agent"]: a for a in report["comparisons"][0]["arms"]}
+    assert sum(a["skipped_for_budget"] for a in arms.values()) == 4
+    assert all(s["text"] for a in arms.values() for s in a["skipped"].values())
+
+
+def test_later_outcomes_use_the_ranks_definitions(tmp_path, set_comparisons):
+    set_comparisons(TRIAL_ONLY)
+    mine = _packs_of(SONNET_AGENT, 3)
+    _index(tmp_path, [_e(p, status="resolved") for p in mine])
+    _write(tmp_path, [_session(p, pack_loop.SONNET, after="resolved") for p in mine],
+           [_credit(p, SONNET_AGENT) for p in mine])
+    pr = lambda url, pid, **kw: {"url": url, "attribution": "verified", "merged_at": "2026-11-20T00:00:00+00:00",  # noqa: E731
+                                 "pack_tiers": {pid: "LOW"}, **kw}
+    trust = {"by_unit": {f"{SONNET_AGENT}/LOW": {"prs": [
+        pr("u0", mine[0], reverts=["abc123"]),
+        pr("u1", mine[1], fix_commits=[{"sha": "def456"}],
+           came_back=[{"pack": mine[1], "source": "link", "kind": "regressed"}]),
+        pr("u2", mine[2], fix_commits=[{"sha": "0a1b2c"}]),
+        {**pr("u3", mine[2]), "attribution": "unverified", "reverts": ["fff"]},  # never counted: not verified
+    ]}}}
+    from auditor.harm_labels import candidate_id
+
+    labels = {candidate_id("u2", "0a1b2c"): "harmful"}
+    rep = comparison_report.build(tmp_path, now=NOW, trust=trust, labels=labels)
+    sonnet = next(a for a in rep["comparisons"][0]["arms"] if a["agent"] == SONNET_AGENT)
+    assert sonnet["later"] == {"known": True, "prs": 3, "mature": 3, "reverted": 1, "harm_labelled": 1,
+                               "harm_pending_label": 1, "came_back": 1, "signal": "linked_undisputed",
+                               "packs_without_pr": 0}
+    no_units = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+    assert no_units["comparisons"][0]["arms"][0]["later"]["known"] is False
+
+
+def test_a_pair_says_not_enough_data_until_both_arms_have_the_minimum_and_never_names_a_winner():
+    def arm(agent: str, n: int, k: int) -> dict:
+        return {"agent": agent, "attempted": n, "resolved": k, "resolve_rate": k / n if n else None}
+
+    small = comparison_report.pair(arm("a", 8, 7), arm("b", 40, 4))
+    assert small["state"] == "not_enough_data" and small["gap_interval"] is None
+    assert small["text"].startswith("Not enough data")
+    even = comparison_report.pair(arm("a", 40, 20), arm("b", 40, 20))
+    assert even["state"] == "no_gap_shown" and even["gap_interval"][0] < 0 < even["gap_interval"][1]
+    assert "With 40 and 40 packs attempted, only a gap over ~31 points" in even["text"]
+    wide = comparison_report.pair(arm("a", 40, 36), arm("b", 40, 8))
+    assert wide["state"] == "gap_shown" and wide["gap_interval"][0] > 0 and "moves no rank" in wide["text"]
+    for p in (small, even, wide):
+        assert "winner" not in json.dumps(p) and "better" not in p["text"]
+    assert comparison_report.detectable_gap(40, 40) == pytest.approx(0.3132, abs=1e-3)
+    assert comparison_report.detectable_gap(0, 40) is None
+
+
+def test_a_sample_is_priced_from_the_run_logs_and_spends_nothing(tmp_path, set_comparisons, monkeypatch):
+    set_comparisons(TRIAL_ONLY)
+    _index(tmp_path, [_e(f"pack-r-{i:04d}", score=1 - i / 1000) for i in range(30)])
+    _write(tmp_path, [_session(f"old-{i}", pack_loop.SONNET, cost=0.8) for i in range(4)], [])
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("a dry run reached the network"))
+    unpickable = {f"pack-r-{i:04d}" for i in range(0, 30, 3)}  # the loop wouldn't take these (stale, no checkout...)
+
+    def select(out, **kw):
+        assert set(kw["severities"]) == {"LOW", "INFO"}
+        return [SimpleNamespace(id=f"pack-r-{i:04d}") for i in range(30) if f"pack-r-{i:04d}" not in unpickable], []
+
+    monkeypatch.setattr(pack_loop, "select", select)
+    s = comparison_report.sample(tmp_path, TRIAL, 5)
+    by = {a["agent"]: a for a in s["arms"]}
+    assert all(len(a["packs"]) == 5 for a in by.values())
+    assert not unpickable & {p for a in by.values() for p in a["packs"]}  # --ids runs every pack it names
+    assert by[SONNET_AGENT]["estimate_per_session"]["usd"] == 0.8
+    haiku = by[HAIKU_AGENT]["estimate_per_session"]  # no Haiku session yet: Sonnet's mean scaled by input price
+    assert haiku["usd"] == pytest.approx(0.8 * 0.10 / 2.00) and "scaled" in haiku["basis"]
+    assert s["worst_usd"] == 10 * 3.0 and s["run"].startswith("ai-audit pack-loop --ids ")
+    assert not list((tmp_path / "pack_loop").glob("skips-*"))  # nothing ran
+    with pytest.raises(KeyError):
+        comparison_report.sample(tmp_path, "nope", 5)
+
+
+def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(client, tmp_path, set_comparisons,
+                                                                                 monkeypatch):
+    from auditor import ui
+
+    set_comparisons(TRIAL_ONLY)
+    _index(tmp_path, [_e("pack-r-1")])
+    assert client.get("/audit/trust/comparisons.json").status_code == 404  # nothing stored yet: says how to build
+    comparison_report.refresh(tmp_path)
+    build = comparison_report.build
+    monkeypatch.setattr(comparison_report, "build", lambda *a, **k: pytest.fail("built in the API process"))
+    r = client.get("/audit/trust/comparisons.json")
+    assert r.status_code == 200 and [c["name"] for c in r.json()["comparisons"]] == [TRIAL]
+    calls = []
+    monkeypatch.setattr(comparison_report, "refresh_isolated", lambda out: calls.append(out) or {"generated_at": "x"})
+    assert client.post("/audit/trust/comparisons/refresh").status_code == 200 and calls == [str(tmp_path)]
+    page = client.get("/ui/trust/comparisons").text
+    assert '<a href="/ui/trust/comparisons" aria-current="page">Comparisons</a>' in page
+    assert "/audit/trust/comparisons.json" in page and "/audit/trust/comparisons/assign" in page
+    assert "no rank moves" in page.lower() or "moves no rank" in page
+    assert "/ui/trust/comparisons" in [p for p, _ in ui.NAV_ITEMS]
+    monkeypatch.setattr(comparison_report, "build", build)
+    (tmp_path / "empty").mkdir()
+    assert comparison_report.refresh_quietly(tmp_path / "empty")["comparisons"] == {TRIAL: {
+        HAIKU_AGENT: "0/0", SONNET_AGENT: "0/0"}}
+    set_comparisons("comparisons:\n  - {name: x, tier: HIGH, arms: []}\n")
+    assert "error" in comparison_report.refresh_quietly(tmp_path)  # a bad config never fails the night
+
+
+# ── no rank moves on a comparison ────────────────────────────────────────────
+
+def _imports(path: Path) -> set[str]:
+    out = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "auditor":
+            out |= {a.name for a in node.names} if node.module == "auditor" else {node.module.split(".")[1]}
+        elif isinstance(node, ast.Import):
+            out |= {a.name.split(".")[1] for a in node.names if a.name.startswith("auditor.")}
+    return out
+
+
+def test_no_trust_or_autonomy_code_reads_a_comparison():
+    """A comparison informs a person: autonomy, merge trust, the merge route, the suspensions and the trust metrics
+    import neither the comparisons nor their report, directly or through anything they import."""
+    root = Path(comparisons.__file__).resolve().parent
+    mods = {p.stem: p for p in root.glob("*.py")}
+    for name in ("autonomy", "merge_trust", "trust_metrics", "server_merge", "suspension", "harm_labels",
+                 "merge_grants"):
+        seen, todo = set(), [name]
+        while todo:
+            for dep in _imports(mods[todo.pop()]) & set(mods):
+                if dep not in seen:
+                    seen.add(dep)
+                    todo.append(dep)
+        assert not seen & {"comparisons", "comparison_report"}, f"auditor/{name}.py reaches a comparison"

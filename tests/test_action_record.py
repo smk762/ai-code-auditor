@@ -121,9 +121,13 @@ def test_the_tier_is_the_mapping_the_pack_loop_routes_by() -> None:
     def pick(sev: str) -> pack_loop.Pick:
         return pack_loop.Pick(id="pack-x-1", repo="r", severity=sev, score=0.5, status="open", checkout="",
                               title="tidy a loop")
-    by_route = {"opus": "HIGH", "sonnet": "MEDIUM", "low_trial": "LOW"}
+    from auditor import comparisons
+
+    by_route = {"opus": "HIGH", "sonnet": "MEDIUM"}
     for sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"):
-        assert risk_tier(sev) == by_route[pack_loop.route(pick(sev)).tier], sev
+        r = pack_loop.route(pick(sev))
+        tier = comparisons.by_name(r.comparison).tier if r.tier == "compare" else by_route[r.tier]
+        assert risk_tier(sev) == tier, sev
     assert risk_tier("") is None and risk_tier("BOGUS") is None
     with pytest.raises(ValueError, match="unknown tier"):
         _rec(tier="SECURITY")  # security is a flag beside the tier, never a tier
@@ -142,6 +146,8 @@ def test_the_model_is_the_one_the_agent_id_names() -> None:
 def test_usd_is_null_unless_a_record_backs_it() -> None:
     with pytest.raises(ValueError):
         _rec(usd=0.5, billing="api")  # money with nothing behind it
+    with pytest.raises(ValueError):
+        _rec(usd=0.5, cost_basis="", billing="api")  # an empty basis backs nothing either
     with pytest.raises(ValueError, match="only API billing"):
         _rec(usd=0.5, cost_basis="run_log", billing="plan")
     fx = _fixture()

@@ -51,7 +51,8 @@ present in its packs. ``decide_pr`` is what an agent asks before merging its own
 title and draft state come from GitHub, the packs, their tiers, classes and the agent from what validate_patch
 resolved on that exact diff and the token that called it (``auditor/merge_trust.py``). Whatever it can't derive fails
 closed: never ``merge`` when the PR can't be read, no validate_patch run backs the diff, or the PR is a draft. Answers
-carry the rank and, until the house rules move to ranks (#546 task 9), the old ``level`` (:data:`LEVEL_OF_RANK`).
+carry the rank and, for older callers, the old ``level`` (:data:`LEVEL_OF_RANK`). An agent merges only through the
+merge route (``auditor/server_merge.py``), when decide's ``route`` block says it would (the house rules).
 
 State is ``reports/autonomy.json`` (per unit: rank, earned rank, since, harm run and N, what restarted it and how,
 the PRs still maturing, pending harm candidates, the effectiveness verdict with its counts and bounds, the prior,

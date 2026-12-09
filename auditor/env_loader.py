@@ -5,7 +5,9 @@ Argus suite file, the one place the suite's shared keys live (provider API keys,
 The suite file is the first that exists of ``$ARGUS_ENV_FILE``, ``$XDG_CONFIG_HOME/argus/suite.env`` (or
 ``~/.config/argus/suite.env``) and ``/etc/argus/suite.env``, as ``argus_cortex.settings`` looks it up;
 ``ARGUS_ENV_FILE=off`` (or ``none``) reads none. A name set differently in ``.env`` and the suite file is logged
-by name, never value: the ``.env`` copy is the stale one once keys move to the suite file.
+by name, never value: the ``.env`` copy is the stale one once keys move to the suite file. A blank ``NAME=`` in
+``.env`` never shadows a value the suite file sets: an example line copied unedited means "unset", not "clear the
+suite's key".
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ def load_env_file() -> None:
     local = read_env(dotenv) if dotenv else {}
     suite_path = suite_file()
     suite = read_env(suite_path) if suite_path else {}
+    local = {k: v for k, v in local.items() if v or not suite.get(k)}  # a blank .env line doesn't clear a suite key
     for name in sorted(n for n in local.keys() & suite.keys() if local[n] != suite[n]):
         logger.warning("%s is set in both %s and %s with different values; %s wins", name, dotenv, suite_path,
                        dotenv)

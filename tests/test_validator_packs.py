@@ -195,6 +195,15 @@ def test_non_table_pyproject_values_do_not_crash(tmp_path: Path, toml: str) -> N
     assert validator.stub_version_files(tmp_path) == []
 
 
+@pytest.mark.parametrize("version", ["1/../../../outside", "../x", "/abs"])
+def test_dist_info_stub_stays_inside_the_root(tmp_path: Path, version: str) -> None:  # 8b53170dbc
+    root = tmp_path / "a" / "b" / "repo"
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text(f'[project]\nname = "p"\nversion = "{version}"\n', encoding="utf-8")
+    assert validator.stub_version_files(root) == ["p-0.0.0+validate.dist-info"]
+    assert [d for d in tmp_path.rglob("*.dist-info") if d.parent != root] == []
+
+
 def test_write_probe_never_deletes_an_existing_file(tmp_path: Path) -> None:  # 833ebdfbd9
     keep = tmp_path / ".ai_audit_write_probe"
     keep.write_text("someone else's\n", encoding="utf-8")

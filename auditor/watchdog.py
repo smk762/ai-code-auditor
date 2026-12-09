@@ -443,8 +443,10 @@ def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
             out.append(("outside models", m.strip(), True))
     for tier, model in (("opus", pack_loop.MODEL), ("sonnet", pack_loop.SONNET), ("haiku", pack_loop.HAIKU)):
         out.append((f"pack loop {tier}", model, True))
-    for model in limits.outside_models():  # an unpriced one is charged the dearest rate: its night budget buys less
-        out.append(("pack loop outside", model, True))
+    from auditor import comparisons
+
+    for model in comparisons.models():  # every arm; an unpriced one is charged the dearest rate: its budget buys less
+        out.append(("pack loop comparison arm", model, True))
     from auditor.spend_ledger import LOCAL_PROVIDERS
 
     return [(w, m, u) for w, m, u in out if not m.startswith(LOCAL_PROVIDERS)]

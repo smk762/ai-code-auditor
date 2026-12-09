@@ -413,6 +413,8 @@ def test_the_page_escapes_what_it_shows_and_links_only_https() -> None:
 def test_comparisons_are_loaded_if_the_route_exists_and_a_404_is_none_configured() -> None:
     js = _ranks_script()
     assert "doc.comparisons.json" in js and "No comparison configured" in js and "r.ok" in js
+    # the report's shape (auditor/comparison_report.py): arms with resolved/attempted, pairs with their text
+    assert "j.comparisons" in js and "a.resolved" in js and "a.attempted" in js and "esc(pr.text)" in js
     assert trust_status.COMPARISONS_JSON == "/audit/trust/comparisons.json"
     assert trust_status.COMPARISONS_PAGE == "/ui/trust/comparisons"
 

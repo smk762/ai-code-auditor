@@ -4,7 +4,8 @@ unlocks, what overrides it, and the reliability gates. ``GET /audit/trust/policy
 Built at request time from what the code loads, never from copied text: the autonomy config and ranks
 (``auditor/autonomy.py``), the risk tiers and security classes (``auditor/risk.py``), the merge-policy paths, the active suspensions (``auditor/suspension.py``), the token
 scopes and work routes (``auditor/agent_tokens.py``) with ``tokens.max_scope_by_model`` (``config/limits.yaml``),
-the pack-loop model tiers (``auditor/pack_loop.py``), the merge route's conditions and the live merge grants
+the pack-loop model tiers (``auditor/pack_loop.py``) and the hash-split comparisons they deal by
+(``config/comparisons.yaml``, ``auditor/comparisons.py``), the merge route's conditions and the live merge grants
 (``auditor/server_merge.py``, ``auditor/merge_grants.py``), the evidence kinds (``auditor/trailers.py``), the gates
 (``auditor/trust_eval.py`` and the latest ``trust_eval.json``).
 Every item carries its ``source``: where to change it.
@@ -277,7 +278,7 @@ def _limits_files() -> str:
 
 
 def _model_tiers() -> dict[str, Any]:
-    from auditor import agent_tokens, limits, pack_loop
+    from auditor import agent_tokens, comparisons, limits, pack_loop
 
     def row(when: str, models: tuple[str, ...], tier: str, source: str) -> dict[str, Any]:
         agents = [pack_loop.agent_for(m) for m in models]
@@ -286,16 +287,25 @@ def _model_tiers() -> dict[str, Any]:
                 "source": f"auditor/pack_loop.py: route, {source}"}
 
     budgets = limits.pack_loop_night_usd()
-    outside = []
-    for model, cfg in limits.outside_models().items():
-        provider = pack_loop.provider_of(model)
-        r = row(f"{cfg['share_pct']:g}% of the remaining packs of severity "
-                f"{' or '.join(pack_loop.OUTSIDE_TIER_SEVERITIES[cfg['tier']])} (the {cfg['tier']} tier's), by "
-                f"sha256(salt:pack id), in repos that set allow_outside_models; ${budgets.get(provider) or 0:g} a "
-                f"night for {provider}. Held for Claude when the repo hasn't opted in, the provider's key or night "
-                "budget is missing", (model,), "outside", "outside_arm, OUTSIDE_SALT")
-        r["source"] = f"{_limits_files()}: pack_loop.outside; {r['source']}"
-        outside.append(r)
+    split: list[dict[str, Any]] = []
+    shown: list[dict[str, Any]] = []
+    for c in comparisons.load():
+        d = c.as_dict()
+        for arm in d["arms"]:
+            provider = pack_loop.provider_of(arm["model"])
+            arm["night_budget_usd"] = budgets.get(provider)
+            arm["max_token_scope"] = agent_tokens.max_scope(arm["agent"])
+            arm["outside"] = pack_loop.is_outside(arm["model"])
+        shown.append(d)
+        r = row(f"{c.tier} (severity {' or '.join(risk_severities(c.tier))}), not a security pack: comparison "
+                f"{c.name}, {c.rule_text()}" + (f", from {c.start}" if c.start else "")
+                + (". An outside model's arm is held for the next comparison when the repo hasn't set "
+                   "allow_outside_models, or the provider's key or night budget is missing"
+                   if any(a["outside"] for a in d["arms"]) else ""),
+                tuple(a.model for a in c.arms), "compare", "arm_hold; auditor/comparisons.py: walk, deal")
+        r["source"] = f"{d['source']}; {r['source']}"
+        r["comparison"] = c.name
+        split.append(r)
     return {
         "rules": [
             row(f"Severity {' or '.join(pack_loop.OPUS_SEVERITIES)}", (pack_loop.MODEL,), "opus",
@@ -303,24 +313,31 @@ def _model_tiers() -> dict[str, Any]:
             row("A security pack: a security class (" + ", ".join(sorted(pack_loop.SECURITY_CLASSES))
                 + "), an autonomy sensitive area, or a security word in the title", (pack_loop.MODEL,), "opus",
                 "security_reason, SECURITY_CLASSES, SECURITY_TITLE"),
-            *outside,
-            row(f"Severity {' or '.join(pack_loop.SONNET_SEVERITIES)}", (pack_loop.SONNET,), "sonnet",
-                "SONNET_SEVERITIES, SONNET"),
-            row(f"Severity {' or '.join(pack_loop.LOW_TRIAL_SEVERITIES)}: split by sha256(salt:pack id) mod "
-                f"{len(pack_loop.LOW_TRIAL_ARMS)}, so a pack keeps its arm on a retry",
-                pack_loop.LOW_TRIAL_ARMS, "low_trial", "LOW_TRIAL_SEVERITIES, LOW_TRIAL_ARMS, LOW_TRIAL_SALT"),
+            *split,
+            *(row(f"{t} (severity {' or '.join(risk_severities(t))}) that no comparison deals", (m,),
+                  "sonnet" if m == pack_loop.SONNET else t.lower(), "TIER_MODEL")
+              for t, m in pack_loop.TIER_MODEL.items()),
             row("Any other or unknown severity", (pack_loop.MODEL,), "opus", "MODEL"),
         ],
-        "low_trial_salt": pack_loop.LOW_TRIAL_SALT,
-        "outside_salt": pack_loop.OUTSIDE_SALT,
+        "comparisons": shown,
+        "comparisons_source": str(comparisons.config_file()),
+        "comparisons_page": "/ui/trust/comparisons",
         "security_title_pattern": pack_loop.SECURITY_TITLE.pattern,
-        "note": "First match wins. Each session signs as its own model's agent, so autonomy measures each model "
-                "separately, and gets a work-scoped token of its own (agent_tokens.session_token); a PR's CI fixes "
-                "run on the model that opened it; --model overrides. max_token_scope is the cap "
-                "tokens.max_scope_by_model allows the model, not the scope its sessions get. An outside model "
-                "(tier outside) works in the fix loop (auditor/fix_loop.py), with file tools and no shell; its "
-                "agent starts at autonomy's default level and moves by the same rules as any Claude agent.",
+        "note": "First match wins; within a tier, the first comparison that deals a pack an arm it may go to. Each "
+                "session signs as its own model's agent, so autonomy measures each model separately, and gets a "
+                "work-scoped token of its own (agent_tokens.session_token); a PR's CI fixes run on the model that "
+                "opened it; --model overrides. max_token_scope is the cap tokens.max_scope_by_model allows the "
+                "model, not the scope its sessions get. An outside model works in the fix loop "
+                "(auditor/fix_loop.py), with file tools and no shell; its agent starts at autonomy's default rank "
+                "and moves by the same rules as any Claude agent. A comparison never moves a rank: its report "
+                "(/ui/trust/comparisons) informs a person.",
     }
+
+
+def risk_severities(tier: str) -> tuple[str, ...]:
+    from auditor import risk
+
+    return risk.SEVERITIES[tier]  # type: ignore[index]
 
 
 def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
@@ -353,8 +370,8 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
                                  "person adds or revokes one. GET /audit/autonomy/decide shows whether one applies "
                                  "before the merge is asked for: its route block (route.would_merge, route.grant), "
                                  "worked out by the route's own steps; may_merge stays the rank's. An agent calls "
-                                 "the merge route (MCP merge_pr) when route.would_merge is true, and never runs "
-                                 "gh pr merge on the strength of a grant.",
+                                 "the merge route (MCP merge_pr) when route.would_merge is true, and never merges "
+                                 "any other way.",
                          "source": f"auditor/merge_grants.py: live ({merge_grants.LOG_NAME})"},
         "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "pr",
                          "rule": "A PR touching the merge policy itself never reaches merge: a person merges it.",

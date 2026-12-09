@@ -145,33 +145,58 @@ def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict)
 
 
 def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
+    from auditor import comparisons
+
     tiers = policy["unlocks"]["model_tiers"]
     models = {m for r in tiers["rules"] for m in r["models"]}
     assert {pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU} <= models
-    assert set(pack_loop.LOW_TRIAL_ARMS) <= models
-    assert tiers["low_trial_salt"] == pack_loop.LOW_TRIAL_SALT
+    assert set(comparisons.models()) <= models
     text = _flat(tiers)
-    for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES, *pack_loop.LOW_TRIAL_SEVERITIES,
+    for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES, *pack_loop.LOW_SEVERITIES,
                 *pack_loop.SECURITY_CLASSES):
         assert sev in text, sev
 
 
+def test_every_comparison_is_a_policy_source_on_the_page(policy: dict) -> None:
+    """config/comparisons.yaml decides which model works which pack: each comparison is on the page with its tier,
+    salt, deal, start and every arm, and names its source."""
+    from auditor import comparisons
+
+    loaded = comparisons.load()
+    assert loaded, "the checked-in comparisons file declares the LOW trial and the outside shares"
+    tiers = policy["unlocks"]["model_tiers"]
+    shown = {c["name"]: c for c in tiers["comparisons"]}
+    assert list(shown) == [c.name for c in loaded]
+    for c in loaded:
+        s = shown[c.name]
+        assert (s["tier"], s["salt"], s["deal"], s["start"]) == (c.tier, c.salt, c.deal_rule,
+                                                                 c.start.isoformat() if c.start else None)
+        assert [(a["agent"], a["model"], a["share_pct"]) for a in s["arms"]] == [
+            (a.agent, a.model, a.share_pct) for a in c.arms]
+        assert s["source"].endswith(f"comparisons.yaml: comparisons[{c.name}]")
+    rules = [r for r in tiers["rules"] if r["tier"] == "compare"]
+    assert [r["comparison"] for r in rules] == [c.name for c in loaded]
+    assert all("comparisons.yaml" in r["source"] for r in rules)
+    assert tiers["comparisons_source"].endswith("comparisons.yaml")
+
+
 def test_the_tier_data_is_what_route_does() -> None:
     """The constants the page shows are the ones route() follows: a non-security pick of each severity goes where
-    the data says, and a LOW pick's arm is the one its hash picks."""
+    the data says, and a LOW pick's arm is the one its comparisons' hashes pick."""
+    from auditor import comparisons
+
     def pick(pid: str, sev: str) -> pack_loop.Pick:
         return pack_loop.Pick(id=pid, repo="r", severity=sev, score=0.5, status="open", checkout="/x/r",
                               title="Typo in a log line")
 
     for sev in pack_loop.OPUS_SEVERITIES:
         assert pack_loop.route(pick("p", sev)).model == pack_loop.MODEL
-    for sev in pack_loop.SONNET_SEVERITIES:
-        assert pack_loop.route(pick("p", sev)).model == pack_loop.SONNET
-    for sev in pack_loop.LOW_TRIAL_SEVERITIES:
+    trial = comparisons.by_name("low-haiku-vs-sonnet-1")
+    for sev in pack_loop.LOW_SEVERITIES:
         for i in range(20):
-            pid = f"pack-r-{i}"
-            h = int(hashlib.sha256(f"{pack_loop.LOW_TRIAL_SALT}:{pid}".encode()).hexdigest(), 16)
-            assert pack_loop.route(pick(pid, sev)).model == pack_loop.LOW_TRIAL_ARMS[h % len(pack_loop.LOW_TRIAL_ARMS)]
+            pid = f"pack-r-{i}"  # repo r never opted in to outside models: every LOW pick falls to the trial
+            h = int(hashlib.sha256(f"{trial.salt}:{pid}".encode()).hexdigest(), 16)
+            assert pack_loop.route(pick(pid, sev)).model == trial.arms[h % len(trial.arms)].model
 
 
 def test_maturity_earning_and_identity_are_stated_with_their_sources(policy: dict) -> None:
@@ -291,6 +316,8 @@ def test_the_routes_are_in_the_api_docstring() -> None:
 
     doc = audit_api.__doc__ or ""
     assert "GET  /ui/trust/policy " in doc and "GET  /audit/trust/policy.json " in doc
+    assert "GET  /ui/trust/comparisons " in doc and "GET  /audit/trust/comparisons.json " in doc
+    assert "GET  /audit/trust/comparisons/assign " in doc
 
 
 def test_a_seeded_new_policy_item_shows_up_without_a_description(tmp_path: Path, monkeypatch) -> None:
@@ -307,16 +334,25 @@ def test_a_seeded_new_policy_item_shows_up_without_a_description(tmp_path: Path,
     assert set(trailers.EVIDENCE_NEEDS) != set(trailers.EVIDENCE_KINDS)  # what the drift test asserts fails
 
 
-def test_each_outside_models_share_tier_and_agent_are_shown(set_limits) -> None:
+def test_each_outside_models_share_tier_and_agent_are_shown(set_limits, set_comparisons) -> None:
     from auditor import trust_policy
 
-    set_limits({"pack_loop.outside.xai/grok-4.7.tier": "sonnet", "pack_loop.outside.xai/grok-4.7.share_pct": 10,
-                "spend.pack_loop_night_usd.xai": 1})
+    set_comparisons('comparisons:\n  - name: outside-medium\n    tier: MEDIUM\n    salt: outside-1\n    arms:\n'
+                    '      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}\n')
+    set_limits({"spend.pack_loop_night_usd.xai": 1})
     tiers = trust_policy._model_tiers()
-    rows = [r for r in tiers["rules"] if r["tier"] == "outside"]
+    rows = [r for r in tiers["rules"] if r["tier"] == "compare"]
     assert [(r["models"], r["agents"]) for r in rows] == [(["xai/grok-4.7"], ["fix-loop:grok-4.7"])]
-    assert rows[0]["when"].startswith("10% of the remaining packs of severity MEDIUM or LOW or INFO")
-    assert "$1 a night for xai" in rows[0]["when"] and "pack_loop.outside" in rows[0]["source"]
-    assert tiers["outside_salt"] == pack_loop.OUTSIDE_SALT
+    assert "outside-medium" in rows[0]["when"] and "past 10% the pack falls through" in rows[0]["when"]
+    assert "comparisons.yaml: comparisons[outside-medium]" in rows[0]["source"]
+    (c,) = tiers["comparisons"]
+    assert c["arms"][0]["night_budget_usd"] == 1 and c["arms"][0]["outside"] and c["salt"] == "outside-1"
     order = [r["tier"] for r in tiers["rules"]]
-    assert order.index("outside") > order.index("opus") and order.index("outside") < order.index("sonnet")
+    assert order.index("compare") > order.index("opus") and order.index("compare") < order.index("sonnet")
+
+
+def test_the_policy_page_links_the_comparisons_page_and_the_nav_lists_it(client: TestClient) -> None:
+    text = client.get("/ui/trust/policy").text
+    assert 'href="/ui/trust/comparisons"' in text and 'id="comparisons"' in text
+    paths = [p for p, _ in ui.NAV_ITEMS]
+    assert paths[paths.index("/ui/trust/policy") + 1] == "/ui/trust/comparisons"

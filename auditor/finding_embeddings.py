@@ -21,7 +21,7 @@ an HNSW index is worth it only at far more rows than the thousands of packs here
 * **The embedder** is local Ollama (``nomic-embed-text``, 768 dims) under an argus-iris GPU lease
   (:data:`auditor.gpu_lease.KIND_EMBED`); never a cloud call. It fails open: a refused lease or a
   down node leaves the packs unembedded, and the next backfill picks them up. It never blocks a scan.
-* **Embedder identity per row** (``provider/model/dim``). A query compares only rows written by the
+* **Embedder identity per row** (``provider/model/dim``, then ``/<prefix>`` when the embedder has a task prefix). A query compares only rows written by the
   same embedder, and a ``local-hash`` row (the default in tests and CI, sha256 bytes, no meaning) is
   never used for matching.
 * **Profiles.** Rows carry the profile's name and are never read across profiles (a profile also has
@@ -117,7 +117,10 @@ class Embedder:
 
     @property
     def identity(self) -> str:
-        return f"{self.provider}/{self.model}/{self.dim}"
+        """``provider/model/dim``, plus the task prefix when there is one: the prefix changes the vector space
+        (asymmetric vs symmetric similarity), so rows written under another prefix are never compared."""
+        base = f"{self.provider}/{self.model}/{self.dim}"
+        return f"{base}/{self.prefix.strip()}" if self.prefix.strip() else base
 
     @property
     def matchable(self) -> bool:

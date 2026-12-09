@@ -470,7 +470,7 @@ def test_security_packs_go_to_the_most_capable_model_whatever_their_severity():
 def test_low_packs_split_between_haiku_and_sonnet_and_keep_their_arm():
     routes = {pid: pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) for pid in
               (f"pack-r-{i:04x}" for i in range(200))}
-    assert {r.tier for r in routes.values()} == {"low_trial"}
+    assert {(r.tier, r.comparison) for r in routes.values()} == {("compare", "low-haiku-vs-sonnet-1")}
     haiku = sum(r.model == pack_loop.HAIKU for r in routes.values())
     assert sum(r.model == pack_loop.SONNET for r in routes.values()) == 200 - haiku
     assert 70 < haiku < 130  # about half each
@@ -962,19 +962,38 @@ def test_an_outside_models_ci_fix_gets_the_same_branch_check_and_log_cap(tmp_pat
 # ── outside models: their share, their budget, their own sessions ────────────
 
 GROK, NEON = "xai/grok-4.7", "gemini/gemini-4-neon"
-OUTSIDE = {f"pack_loop.outside.{GROK}.tier": "sonnet", f"pack_loop.outside.{GROK}.share_pct": 10,
-           f"pack_loop.outside.{NEON}.tier": "haiku", f"pack_loop.outside.{NEON}.share_pct": 10,
-           "spend.pack_loop_night_usd.xai": 1, "spend.pack_loop_night_usd.gemini": 1}
+# Grok beside Sonnet (MEDIUM and LOW), Neon beside Haiku (LOW only), 10% each, then the LOW trial
+OUTSIDE_COMPARISONS = """comparisons:
+  - name: outside-medium
+    tier: MEDIUM
+    salt: outside-1
+    arms:
+      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}
+  - name: outside-low
+    tier: LOW
+    salt: outside-1
+    arms:
+      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}
+      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}
+  - name: low-haiku-vs-sonnet-1
+    tier: LOW
+    arms:
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
+      - {agent: "claude-code:claude-sonnet-5.5", model: claude-sonnet-5-5}
+"""
+LOW_TRIAL_ONLY = "comparisons:\n" + OUTSIDE_COMPARISONS[OUTSIDE_COMPARISONS.index("  - name: low-haiku"):]
+OUTSIDE = {"spend.pack_loop_night_usd.xai": 1, "spend.pack_loop_night_usd.gemini": 1}
 PLAIN = "Off-by-one in the page count"
 
 
 @pytest.fixture
-def outside(set_limits, monkeypatch, outside_models_allowed):
-    """Grok (sonnet tier) and Neon (haiku tier) at 10% each, with keys, budgets and every repo opted in."""
+def outside(set_limits, set_comparisons, monkeypatch, outside_models_allowed):
+    """Grok (MEDIUM and LOW) and Neon (LOW) at 10% each, with keys, budgets and every repo opted in."""
     monkeypatch.setenv("XAI_API_KEY", "xk")
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
     set_limits(OUTSIDE)
-    return set_limits
+    set_comparisons(OUTSIDE_COMPARISONS)
+    return set_comparisons
 
 
 def _routes(severity: str, n: int = 1000, **kw) -> list[pack_loop.Route]:
@@ -984,8 +1003,8 @@ def _routes(severity: str, n: int = 1000, **kw) -> list[pack_loop.Route]:
 def test_each_outside_model_gets_its_share_of_its_tiers_packs_and_no_other(outside):
     for severity, models in (("MEDIUM", {GROK}), ("LOW", {GROK, NEON}), ("INFO", {GROK, NEON})):
         routes = _routes(severity)
-        got = Counter(r.model for r in routes if r.tier == "outside")
-        assert set(got) == models, severity  # a haiku-tier model never takes a MEDIUM pack
+        got = Counter(r.model for r in routes if pack_loop.is_outside(r.model))
+        assert set(got) == models, severity  # a model no MEDIUM comparison names never takes a MEDIUM pack
         assert all(65 <= got[m] <= 135 for m in models), (severity, got)  # 10% of 1000, by a hash
         assert routes[:100] == _routes(severity, 100)  # a pack keeps its model on a retry
     for severity in ("CRITICAL", "HIGH", ""):
@@ -996,25 +1015,27 @@ def test_each_outside_model_gets_its_share_of_its_tiers_packs_and_no_other(outsi
                               for i in range(100)]} == {pack_loop.MODEL}
 
 
-def test_the_outside_share_leaves_every_other_packs_claude_tier_as_it_was(outside, set_limits):
+def test_the_outside_share_leaves_every_other_packs_claude_tier_as_it_was(outside):
     with_share = {f"pack-{i}": r for i, r in enumerate(_routes("LOW", 300))}
-    set_limits({k: 0 for k in OUTSIDE if k.endswith("share_pct")})
+    outside(LOW_TRIAL_ONLY)
     without = {f"pack-{i}": r for i, r in enumerate(_routes("LOW", 300))}
-    assert all(r.tier == "low_trial" for r in without.values())
-    kept = {pid: r for pid, r in with_share.items() if r.tier != "outside"}
+    assert all(r.comparison == "low-haiku-vs-sonnet-1" for r in without.values())
+    kept = {pid: r for pid, r in with_share.items() if not pack_loop.is_outside(r.model)}
     assert len(kept) < 300 and all(without[pid] == r for pid, r in kept.items())  # the LOW trial's arms hold
 
 
-def test_a_share_is_held_for_claude_when_the_outside_model_may_not_have_the_pack(set_limits, monkeypatch):
+def test_a_share_is_held_for_claude_when_the_outside_model_may_not_have_the_pack(set_limits, set_comparisons,
+                                                                                    monkeypatch):
     from auditor import model_scope
 
     monkeypatch.setenv("XAI_API_KEY", "xk")
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
     set_limits(OUTSIDE)
+    set_comparisons(OUTSIDE_COMPARISONS)
 
     def held() -> set[str]:
         routes = _routes("LOW", 200)
-        assert all(r.tier == "low_trial" for r in routes)  # every pack is Claude's
+        assert all(r.comparison == "low-haiku-vs-sonnet-1" for r in routes)  # every pack is Claude's
         return {r.why.split("held: ")[1] for r in routes if "held: " in r.why}
 
     assert held() == {"r hasn't set allow_outside_models"}  # the repo's owner decides, and "r" never did
@@ -1028,20 +1049,11 @@ def test_a_share_is_held_for_claude_when_the_outside_model_may_not_have_the_pack
     assert held() == {"no night budget for xai", "no night budget for gemini"}
 
 
-@pytest.mark.parametrize("bad, says", [
-    ({"pack_loop.outside.xai/grok-4.7.tier": "opus", "pack_loop.outside.xai/grok-4.7.share_pct": 10}, "must be one of"),
-    ({"pack_loop.outside.xai/grok-4.7.tier": "sonnet", "pack_loop.outside.xai/grok-4.7.share_pct": 101}, "percentage"),
-    ({"pack_loop.outside.xai/grok-4.7.tier": "sonnet"}, "lacks share_pct"),
-    ({"pack_loop.outside.anthropic/claude-opus-5-5.tier": "sonnet"}, "with a provider of"),
-    ({"pack_loop.outside.grok-4.7.share_pct": 10}, "with a provider of"),
-    ({f"pack_loop.outside.{GROK}.tier": "sonnet", f"pack_loop.outside.{GROK}.share_pct": 60,
-      f"pack_loop.outside.{NEON}.tier": "sonnet", f"pack_loop.outside.{NEON}.share_pct": 60}, "more than every pack"),
-])
-def test_a_bad_outside_share_is_a_config_error(set_limits, bad, says):
+def test_an_outside_share_left_in_limits_yaml_is_refused_naming_where_it_moved(set_limits):
     from auditor import limits
 
-    set_limits(bad)
-    with pytest.raises(limits.LimitsError, match=says):
+    set_limits({"pack_loop.outside.xai/grok-4.7.tier": "sonnet", "pack_loop.outside.xai/grok-4.7.share_pct": 10})
+    with pytest.raises(limits.LimitsError, match="moved to config/comparisons.yaml"):
         limits.load()
 
 
@@ -1066,7 +1078,8 @@ def test_an_outside_pack_runs_in_the_fix_loop_never_claude_code(tmp_path, monkey
     pid = next(f"pack-{i}" for i in range(500)
                if pack_loop.route(_p(f"pack-{i}", severity="MEDIUM", title=PLAIN)).model == GROK)
     o, claude = _work_one(tmp_path, monkeypatch, _p(pid, severity="MEDIUM", title=PLAIN))
-    assert claude == {} and (o.model, o.tier, o.billing) == (GROK, "outside", "api")
+    assert claude == {} and (o.model, o.tier, o.billing) == (GROK, "compare", "api")
+    assert o.comparison == "outside-medium"
     assert seen["model"] == GROK and seen["pack_id"] == pid and seen["repo"] == "r" and seen["budget_usd"] == 1
     assert seen["worktree"] == tmp_path / pid and seen["title"] == PLAIN
     assert (seen["agent"], seen["lane"]) == ("fix-loop:grok-4.7", "pack_loop")
@@ -1111,6 +1124,16 @@ def test_each_provider_spends_its_own_night_budget(tmp_path, monkeypatch):
                      provider_budgets={"xai": 5.0})
     assert [o.pick.id for o in rep.outcomes] == ["m0", "m1", "m2", "m3", "m4"]  # m5, Sonnet's third, never starts
     assert rep.stopped == "budget: $2.00 spent, the next session's $3.00 cap would pass $4.00"
+
+
+def test_an_outcome_without_a_model_is_charged_to_the_provider_its_slot_routed_to(tmp_path, monkeypatch):
+    def work(pick, **_kw):  # a worker that never set the model: its Grok spend must still count against xai's budget
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.6)
+        o.status_after = "resolved"
+        return o
+    rep = _mixed_run(tmp_path, monkeypatch, work, provider_budgets={"xai": 1.0})
+    assert [o.pick.id for o in rep.outcomes] == ["m0", "m1", "m2", "m3", "m5"]  # m4 would pass Grok's $1
+    assert [o.model for o in rep.outcomes if o.pick.id in {"m1", "m3"}] == [GROK, GROK]
 
 
 def test_a_provider_without_a_budget_runs_no_session(tmp_path, monkeypatch):

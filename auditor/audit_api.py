@@ -30,6 +30,7 @@ GET  /ui/reports/{name}               A markdown report from output_dir, rendere
 GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack-savings.json)
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
 GET  /ui/trust/policy                 Trust policy: what defines trust, how it is earned, what it unlocks (data: /audit/trust/policy.json)
+GET  /ui/trust/comparisons            Hash-split comparisons: each arm's packs and the paired gaps (data: /audit/trust/comparisons.json)
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
@@ -55,6 +56,9 @@ GET  /audit/trust/eval.json           Reliability gates and the epic's exit crit
 GET  /audit/trust/policy.json         The trust policy, built from what the code loads (#546); each item names its source
 GET  /audit/trust/ranks.json          Where each agent stands per tier (#546): rank and why, the run toward the next, what
                                      broke the last, unlocks, prior, cost beside it, recent merges (?agent=&tier=)
+GET  /audit/trust/comparisons.json    The hash-split comparisons' paired report (#546 task 6); informs a person, moves no rank
+GET  /audit/trust/comparisons/assign  Which comparison and arm a pack falls in, and why (?pack=)
+POST /audit/trust/comparisons/refresh  Rebuild the stored comparisons report in a child process (auth; 409 while one runs)
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
 GET  /audit/actions/records.json     The action record (#546): each agent action with model, tier, outcome, tokens,
                                      backed cost (agent, model, tier, action_type, repo, since, until, limit, offset;
@@ -1493,6 +1497,13 @@ def get_trust_policy_page() -> HTMLResponse:
     return HTMLResponse(render_page("trust_policy.html", "/ui/trust/policy"))
 
 
+@app.get("/ui/trust/comparisons", response_class=HTMLResponse)
+def get_trust_comparisons_page() -> HTMLResponse:
+    """The hash-split comparisons (#546 task 6): each arm's packs and the paired gaps, from
+    /audit/trust/comparisons.json. Informs a person; moves no rank."""
+    return HTMLResponse(render_page("trust_comparisons.html", "/ui/trust/comparisons"))
+
+
 @app.get("/ui/cost", response_class=HTMLResponse)
 def get_cost_efficiency_page() -> HTMLResponse:
     """Cost efficiency (#546 task 7): where token use could be cut without losing accuracy."""
@@ -2302,9 +2313,12 @@ def get_trust_policy_json() -> JSONResponse:
     """The trust policy (#546), assembled now from the config, constants and reports the code loads. Read-only.
     500 when the autonomy config is invalid: then nothing that decides autonomy can run either."""
     from auditor import trust_policy
+    from auditor.comparisons import ComparisonsError
 
     try:
         return JSONResponse(trust_policy.build(_output_dir()))
+    except ComparisonsError as exc:
+        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
 
@@ -2321,6 +2335,60 @@ def get_trust_ranks_json(agent: str = "", tier: str = "") -> JSONResponse:
         return JSONResponse(trust_status.build(_output_dir(), agent=agent.strip(), tier=tier))
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+
+
+@app.get("/audit/trust/comparisons.json")
+def get_trust_comparisons_json() -> JSONResponse:
+    """The hash-split comparisons' paired report (#546 task 6, ``auditor/comparison_report.py``): per comparison
+    and arm, packs assigned, attempted, resolved with credited evidence, wontfix, errors, skipped and why, later
+    outcomes and cost per resolved pack; per pair, the gap with its interval and what the n can detect. Serves the
+    report the nightly tail, the pack loop and ``POST /audit/trust/comparisons/refresh`` write: building one walks
+    the whole pack index, which never runs in this process. It informs a person: nothing reads it to move a rank."""
+    from auditor import comparison_report
+
+    rep = comparison_report.load_report(_output_dir())
+    if rep is None:
+        raise HTTPException(status_code=404, detail=(
+            "No comparisons report yet: it is written after each nightly audit and pack-loop run, or POST "
+            "/audit/trust/comparisons/refresh, or `ai-audit compare report` on the host."))
+    return JSONResponse(rep)
+
+
+_comparisons_refresh_lock = threading.Lock()
+
+
+@app.post("/audit/trust/comparisons/refresh", dependencies=[Depends(_require_mutating_auth)])
+def post_trust_comparisons_refresh() -> JSONResponse:
+    """Rebuild the stored comparisons report now, in a child process (never this one); one at a time (409 while one
+    runs). Answers its headline: resolved/attempted per arm."""
+    from auditor import comparison_report
+    from auditor.comparisons import ComparisonsError
+
+    if not _comparisons_refresh_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A comparisons refresh is already running.")
+    try:
+        return JSONResponse(comparison_report.refresh_isolated(_output_dir()))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ComparisonsError as exc:
+        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
+    finally:
+        _comparisons_refresh_lock.release()
+
+
+@app.get("/audit/trust/comparisons/assign")
+def get_trust_comparison_assign(pack: str = Query(..., min_length=1, max_length=200)) -> JSONResponse:
+    """Which comparison and arm *pack* falls in, and why: each comparison of its tier in order with the hash it
+    computed, and the route the pack loop would give it now. Read-only; 404 for a pack the index doesn't hold."""
+    from auditor import comparison_report
+    from auditor.comparisons import ComparisonsError
+
+    try:
+        return JSONResponse(comparison_report.assign(_output_dir(), pack))
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"no pack {pack!r} in the pack index") from None
+    except ComparisonsError as exc:
+        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
 
 
 @app.get("/audit/trust/harness-changes.json")
@@ -3979,7 +4047,7 @@ def get_autonomy_decide(
 ) -> JSONResponse:
     """The rank the agent behind PR *pr* may act at (#546), so it knows whether it may merge its own green PR: only
     at ``merge`` (``may_merge``). ``level`` repeats the answer in the four levels before ranks (``pr`` is
-    ``ready_pr``, ``merge`` is ``auto_merge``) for agents on today's house rules. Derived on the server
+    ``ready_pr``, ``merge`` is ``auto_merge``) for older callers. Derived on the server
     (``auditor/merge_trust.py``): the paths, title and draft state from GitHub, the packs, their tier and class and the
     agent from the validate_patch run that resolved packs on that exact diff and the token that called it. ``agent``,
     ``class``, ``paths`` and ``title`` are accepted from older callers and ignored (listed in ``ignored``); without
@@ -3989,7 +4057,8 @@ def get_autonomy_decide(
     ``route`` is apart from all that: whether the merge route (``POST /audit/autonomy/merge``) would merge this PR
     now, worked out by the route's own steps (``server_merge.preview``), a person's live merge grant included, on
     the same read of the PR, for the agent decide credits: nothing is merged or minted. ``may_merge`` and ``level`` stay the rank's alone: a grant
-    lets the route merge, never the agent's own ``gh pr merge``. What only the route checks on GitHub (PR state,
+    lets the route merge. Either way the route is the only way an agent merges (the house rules): ``route.would_merge``
+    true means ask it. What only the route checks on GitHub (PR state,
     mergeable, CI on the head) is listed under ``route.not_checked``."""
     from auditor import autonomy, server_merge
 

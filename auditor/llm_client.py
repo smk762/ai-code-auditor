@@ -664,7 +664,7 @@ def _parse_findings_json(raw: str, unit: CodeUnit) -> list[Finding] | None:
 # `todos`), and a bare print( call (not pprint/fingerprint/blueprint/obj.print).
 _HEURISTIC_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
     ("hardcoded_secret", "HIGH", "Potential hardcoded secret", re.compile(
-        r"""\b\w*(?:password|passwd|secret|api_?key|token)\w*['"]?\s*(?::\s*[\w\[\], .]+?\s*=|[:=])\s*[rbuf]?(['"])[^'"\s]{4,}\1""",
+        r"""\b\w*(?:password|passwd|secret|api_?key|token)\w*['"]?\s*(?::\s*[\w\[\], .]+?\s*=|[:=])\s*[rbuf]?(['"])(?P<secret>[^'"\s]{4,})\1""",
         re.IGNORECASE)),
     ("todo_tech_debt", "LOW", "TODO marker found", re.compile(
         r"(?:#|//|/\*|^\s*\*)\s*(?:TODO|FIXME)\b", re.IGNORECASE | re.MULTILINE)),
@@ -683,8 +683,10 @@ def _heuristic_findings(unit: CodeUnit) -> list[Finding]:
         line = source_line(unit, offset)  # a module unit's text isn't contiguous in the file
         shown = text
         if kind == "hardcoded_secret":
-            # Findings are stored and served: never copy the secret literal itself.
-            shown = text[: m.end(1)] + "***" + text[m.end() - 1 :]
+            # Findings are stored and served: never copy the secret literal itself. Mask the rule's
+            # `secret` group, or the whole match for a rule without one.
+            start, end = m.span("secret") if "secret" in pattern.groupindex else m.span()
+            shown = text[:start] + "***" + text[end:]
         evidence = shown.split("\n")[offset].strip()[:200] if text else unit.symbol
         findings.append(
             Finding(

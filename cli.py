@@ -619,6 +619,23 @@ def _build_parser() -> argparse.ArgumentParser:
     costeff.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
     costeff.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    cmp_ = sub.add_parser("compare", help="Hash-split comparisons of agents within a tier (config/comparisons.yaml, "
+                          "#546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank")
+    cmp_sub = cmp_.add_subparsers(dest="compare_cmd", required=True)
+    ca = cmp_sub.add_parser("assign", help="Which comparison and arm a pack falls in, and why")
+    ca.add_argument("pack", help="Pack id")
+    ca.add_argument("--json", action="store_true", help="Print it as JSON")
+    cr = cmp_sub.add_parser("report", help="Per comparison and arm: assigned, attempted, resolved (credited), wontfix, "
+                            "errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect")
+    cr.add_argument("--json", action="store_true", help="Print the report as JSON")
+    cs = cmp_sub.add_parser("sample", help="A fixed sample of a comparison's open packs per arm, priced from the run "
+                            "logs; spends nothing (run it with the pack-loop line it prints)")
+    cs.add_argument("comparison", help="Comparison name")
+    cs.add_argument("--per-arm", type=int, default=40, help="Packs per arm (default 40)")
+    cs.add_argument("--dry-run", action="store_true", required=True,
+                    help="Required: this command only prices; the pack loop runs the sample")
+    cs.add_argument("--json", action="store_true", help="Print it as JSON")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -1229,6 +1246,9 @@ def _run_pack_loop(args, out: str) -> None:
         from auditor.usage_store import refresh_quietly
 
         print(f"action record: {refresh_quietly(out)}", file=sys.stderr)
+        from auditor.comparison_report import refresh_quietly as refresh_comparisons
+
+        print(f"comparisons: {refresh_comparisons(out)}", file=sys.stderr)
 
 def _run_watchdog(args, out: str) -> None:
     from dataclasses import asdict
@@ -1655,6 +1675,34 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         return
     for row in rows:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
+
+
+def _run_compare(args: argparse.Namespace) -> None:
+    """``ai-audit compare``: the hash-split comparisons (auditor/comparison_report.py). Read-only; spends nothing."""
+    from auditor import comparison_report
+    from auditor.comparisons import ComparisonsError
+
+    out = load_ecosystem_config().output_dir
+    try:
+        if args.compare_cmd == "assign":
+            try:
+                got = comparison_report.assign(out, args.pack)
+            except KeyError:
+                sys.exit(f"ai-audit compare assign: no pack {args.pack!r} in the pack index")
+            print(json.dumps(got, indent=2) if args.json else comparison_report.render_assign(got))
+        elif args.compare_cmd == "report":
+            rep = comparison_report.refresh(out)  # and the API serves what this wrote
+            print(json.dumps(rep, indent=2) if args.json else comparison_report.render(rep))
+        else:
+            if args.per_arm < 1:
+                sys.exit("ai-audit compare sample: --per-arm must be at least 1")
+            try:
+                got = comparison_report.sample(out, args.comparison, args.per_arm)
+            except KeyError:
+                sys.exit(f"ai-audit compare sample: no comparison {args.comparison!r} in config/comparisons.yaml")
+            print(json.dumps(got, indent=2) if args.json else comparison_report.render_sample(got))
+    except ComparisonsError as exc:
+        sys.exit(f"ai-audit compare: {exc}")
 
 
 def _run_merge_grant(args: argparse.Namespace) -> None:
@@ -2156,6 +2204,35 @@ def _run_ask(
             print(f"- {cite}")
 
 
+def _repair_gate_fields(pk: dict) -> tuple[str, str, str, str, str]:
+    """The pack fields the repair autonomy gate judges: repo, finding class, severity, file and title."""
+    cls = ((pk.get("governance") or {}).get("finding_class") or {})
+    return (str((pk.get("repo") or {}).get("name") or ""),
+            str(cls.get("id") or "") if isinstance(cls, dict) else "",
+            str((pk.get("priority") or {}).get("severity") or ""),
+            str((pk.get("location") or {}).get("file_path") or ""),
+            str((pk.get("narrative") or {}).get("title") or ""))
+
+
+def _fetch_remote_pack(audit_api_base: str, pack_id: str) -> dict:
+    """The pack as rag-chat will fetch it from *audit_api_base*; refuses when it can't be read."""
+    from urllib.parse import quote
+
+    import requests as _req
+
+    url = f"{audit_api_base.rstrip('/')}/audit/packs/{quote(pack_id, safe='')}"
+    try:
+        r = _req.get(url, timeout=30)
+        r.raise_for_status()
+        data = r.json()
+    except Exception as exc:  # any failure means the gate can't compare the two copies
+        raise SystemExit(f"Can't read pack {pack_id} from {audit_api_base} ({exc}): the autonomy gate can't "
+                         "confirm rag-chat would run the pack it judged.") from exc
+    if not isinstance(data, dict):
+        raise SystemExit(f"Pack {pack_id} from {audit_api_base} is not a JSON object.")
+    return data
+
+
 def _run_repair(
     repo_name: str,
     repair_diff_file: str = "",
@@ -2251,12 +2328,17 @@ def _run_repair(
         # one (then the repo's scope with no class: pack-ai-code-auditor-cb2e33c6af).
         from auditor.autonomy import decide
 
-        cls = ((pk.get("governance") or {}).get("finding_class") or {})
-        path = str((pk.get("location") or {}).get("file_path") or "")
-        title = str((pk.get("narrative") or {}).get("title") or "")
-        gate = decide(repo_name,
-                      str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
-                      severity=str((pk.get("priority") or {}).get("severity") or ""),
+        fields = _repair_gate_fields(pk)
+        if pack_id and audit_api_base:
+            # rag-chat fetches the pack from --audit-api-base, not from this host: the gate below judges the
+            # local copy, so the pushed run must be on the same pack (pack-ai-code-auditor-0a9bba0ff5)
+            remote = _fetch_remote_pack(audit_api_base, pack_id)
+            if _repair_gate_fields(remote) != fields:
+                raise SystemExit(f"Pack {pack_id} at {audit_api_base} differs from {cfg.output_dir}'s copy "
+                                 "(repo, class, severity, file or title): the autonomy gate judged the local "
+                                 "one, so not pushing a run on the other.")
+        _, cls_id, severity, path, title = fields
+        gate = decide(repo_name, cls_id, agent=agent, severity=severity,
                       paths=[path] if path else [], title=title, pack_titles=[title], output_dir=cfg.output_dir)
         if not gate.may_open_pr:
             if not override_autonomy.strip():
@@ -3075,6 +3157,8 @@ def main() -> None:
         except ValueError as exc:
             sys.exit(f"ai-audit cost-efficiency: {exc}")
         print(json.dumps(rep, indent=2) if args.json else cost_efficiency.render(rep))
+    elif args.command == "compare":
+        _run_compare(args)
     elif args.command == "actions":
         from auditor import action_record
 

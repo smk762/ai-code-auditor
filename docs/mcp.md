@@ -40,7 +40,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `merge_decide(repo, pr)`
 
-**Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself. A grant never lets you run gh pr merge yourself: that still needs may_merge.
+**Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself. Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way.
 
 ### `pack_brief(pack_id)`
 
@@ -68,7 +68,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `merge_pr(repo, pr)`
 
-**Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or every reason it refused; attribution says which agent your connection's token is.
+**Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer: don't work around it.
 
 ### `pack_feedback(pack_id, category, message, agent)`
 

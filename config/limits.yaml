@@ -61,14 +61,8 @@ pack_loop:
     xai: 20         # xAI (Grok)
     gemini: 20      # Google Gemini
     openai: 20      # OpenAI
-  # Outside models that take a share of the loop's packs (auditor/pack_loop.py route, auditor/fix_loop.py), by
-  # model id. tier: the Claude tier the model stands beside, which sets the packs it draws from (sonnet: MEDIUM,
-  # LOW and INFO; haiku: LOW and INFO). share_pct: the percent of those packs it is given, by a hash of the pack
-  # id, so a pack keeps its model on a retry. CRITICAL, HIGH and security packs never leave Claude, nor do packs
-  # of a repo without allow_outside_models (config/ecosystem.yaml). Claude works the rest. Default: none.
-  outside:
-    xai/grok-4.7: {tier: sonnet, share_pct: 10}          # 2.00 in / 6.00 out per 1M tokens
-    gemini/gemini-4-neon: {tier: sonnet, share_pct: 10}  # 3.00 in / 15.00 out per 1M tokens
+  # Which model works which pack (the LOW Haiku/Sonnet trial, the outside models' shares) is not a limit: it is
+  # the hash-split comparisons in config/comparisons.yaml (#546 task 6). The budgets above still bind every arm.
 
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.

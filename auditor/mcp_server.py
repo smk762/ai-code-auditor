@@ -272,7 +272,7 @@ async def merge_decide(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether
     the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you
     are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself.
-    A grant never lets you run gh pr merge yourself: that still needs may_merge."""
+    Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way."""
     return (await _call(ctx, "GET", "/audit/autonomy/decide", params={"repo": repo, "pr": pr})).json()
 
 
@@ -282,7 +282,8 @@ async def merge_pr(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open,
     not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge
     signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or
-    every reason it refused; attribution says which agent your connection's token is."""
+    every reason it refused; attribution says which agent your connection's token is. A refusal is the answer:
+    don't work around it."""
     return (await _call(ctx, "POST", "/audit/autonomy/merge", body={"repo": repo, "pr": pr})).json()
 
 

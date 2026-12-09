@@ -54,10 +54,9 @@ No check catches these. Rely on review here, and close a gap with a check rather
   changes its tool-call format shows up as sessions ending in an error (three in a row end that provider's night),
   not as a failing check.
 - A direct push to `main` is caught after the fact (`scripts/check_branch_rules.py`), not refused.
-- Merge on the forge: the server merges through `POST /audit/autonomy/merge` with its own identity, but GitHub
-  refuses an out-of-band merge (an agent's own `gh pr merge`) only where the owner restricted `dev` to that identity
-  (docs/deployment.md; `ai-audit merge-enforcement check` says where). Elsewhere it is caught the next morning by
-  the nightly reconciliation (`auditor/merge_enforcement.py`), not refused.
+- Merge on the forge: `dev` lets only the merge route's App, and the admin role through a PR, merge
+  (`ai-audit merge-enforcement check`). An agent session carrying the owner's GitHub login can still merge with that
+  admin bypass, and the nightly reconciliation counts it as the owner's merge. Only the house rules forbid it.
 - Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
   and the CLI. The pack loop is checked, but an interactive agent's env and MCP header come from the user's own
   config, and a new agent launcher must pass `pack_loop.session_settings` (or `agent_tokens.session_token`) itself.

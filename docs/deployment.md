@@ -37,7 +37,7 @@ Each entry under `repos` in `config/ecosystem.yaml` needs a `name` and a `path`.
 
 `allow_outside_models: true` lets a model that is neither Anthropic nor local (OpenAI, xAI, Gemini) see that
 repo's code and findings. It is off by default. With it off, an outside scan provider, conductor model, remote
-embedder or outside judge refuses the repo. A call that covers no single repo is allowed only when every
+embedder, outside judge or fix-loop session (Grok, Gemini in the pack loop) refuses the repo. A call that covers no single repo is allowed only when every
 enabled repo has opted in. Ollama, and an OpenAI-compatible server on a loopback or private address, count as local.
 
 ```yaml
@@ -96,7 +96,7 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 |---|---|---|
 | `ai-audit-rest` | daily 00:30 | `rest-run`: mirror sync, then the night conductor's missions until the window closes |
 | `ai-audit-batch-review` | daily 01:30 | `repo-run --batch`: the nightly repo audit of changed code (Batch API), then GC, trust and gates |
-| `ai-audit-pack-loop` | after a successful batch review | `ai-audit pack-loop` (`auditor/pack_loop.py`): one headless Claude Code session per resolvable pack, most severe first, under the night budget, session cap and each provider's per-severity pack count in `config/limits.yaml` (`spend.pack_loop_night_usd` per model provider, `spend.pack_loop_session_usd`, `pack_loop.night_packs_per_severity`), or 08:00. Skipped while Anthropic's night budget is null. Grok and Gemini take the share of MEDIUM and LOW packs that `pack_loop.outside` gives them, in the fix loop (`auditor/fix_loop.py`: file tools, no shell), each under its own provider's night budget; they need `XAI_API_KEY` and `GEMINI_API_KEY` in the unit's environment. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
+| `ai-audit-pack-loop` | after a successful batch review | `ai-audit pack-loop` (`auditor/pack_loop.py`): one headless Claude Code session per resolvable pack, most severe first, under the night budget, session cap and each provider's per-severity pack count in `config/limits.yaml` (`spend.pack_loop_night_usd` per model provider, `spend.pack_loop_session_usd`, `pack_loop.night_packs_per_severity`), or 08:00. Skipped while Anthropic's night budget is null. Grok and Gemini take the share of MEDIUM and LOW packs their hash-split comparisons in `config/comparisons.yaml` give them, in the fix loop (`auditor/fix_loop.py`: file tools, no shell), each under its own provider's night budget; they need `XAI_API_KEY` and `GEMINI_API_KEY` in the unit's environment. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
 | `ai-audit-docker-ecosystem` | daily 02:00 | the ecosystem run, in Docker |
 | `ai-audit-merge-poll` | hourly | the merge refresh of packs and RAG |
 | `ai-audit-wiki-refresh` | Sunday 04:30 | stale wiki pages, then the gated publish |
@@ -238,7 +238,8 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
 (Settings → Rules → Rulesets) targeting `dev`:
 
 - **Restrict updates**: only actors on the bypass list may update `dev`. A PR merge is an update.
-- **Bypass list**: the merge identity (for an App, add it under "Apps"), and the owner (the Repository admin role) for releases and hand merges. Which
+- **Bypass list**: the merge identity (for an App, add it under "Apps", always), and the owner (the Repository admin
+  role, pull requests only) for releases and hand merges. Which
   actors a bypass list can name depends on whether the repo belongs to a user or an organization. Check it there,
   and don't add a role that every collaborator holds.
 - Keep the existing `dev` rules (require a PR, block force pushes and deletion).
@@ -267,7 +268,10 @@ Classic branch protection can do the same with "Restrict who can push", but only
 - The hourly watchdog's `merges` check fails on a merge identity merge the log lacks, and sends a notice for one by
   anyone else.
 
-Where `dev` is `restricted`, an out-of-band merge is refused. Everywhere else, it is caught the next morning.
+Where `dev` is `restricted`, an out-of-band merge is refused, except one made with the owner's own login through
+its admin bypass: the reconciliation lists that as the owner's merge. So an agent session should not carry the
+owner's GitHub login; the house rules forbid agents every merge but the route's. Everywhere else, an out-of-band
+merge is caught the next morning.
 
 ## Status reports and webhooks
 

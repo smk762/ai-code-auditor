@@ -11,7 +11,9 @@ of these holds, all checked at call time on the PR's current head:
 2. **The merge credential is set, one kind only, and works.** Without it nothing merges; with both the static token
    and the App configured, or the App half-configured, nothing merges; with an App whose token can't be minted for
    this repo (bad key, not installed there, GitHub down, clock skew), nothing merges. No fallback, ever.
-3. **Decide allows it** (``autonomy.decide_pr``, not repeated here): the credited agent's rank is ``merge`` in the
+3. **Decide allows it**, and the change touches nothing under ``.github/workflows/`` (the App has no Workflows
+   permission, so GitHub would refuse it: ``workflow_change``, a person merges it). Decide
+   (``autonomy.decide_pr``, not repeated here): the credited agent's rank is ``merge`` in the
    PR's tier, under the ceiling, the change isn't sensitive, touches no policy path, no suspension covers it, a
    validate_patch run by that agent's token resolved packs on this exact diff, and it isn't a draft. Or a live
    **grant** (``auditor/merge_grants.py``) covers the agent and repo in every tier present where the rank is
@@ -41,7 +43,7 @@ the reasons in words, which the reconciliation reads.
 (the credential from its settings, :func:`_decide` with any grant, the merge signal) for the agent decide credits,
 on decide's own read of the PR: it merges, mints and logs nothing, and lists what only the route reads on GitHub
 (steps 5 and 6, and the App's mint) as not checked (:data:`NOT_PREVIEWED`). Decide's own ``may_merge`` stays the
-rank's: a grant lets the route merge, never an agent's own ``gh pr merge``. Neither holds a token; any reason text is scrubbed of the
+rank's: a grant lets the route merge, and the route is the only way an agent merges (the house rules). Neither holds a token; any reason text is scrubbed of the
 read token, the static merge token and every App token minted in this process before it is kept or returned. This file is merge policy (``autonomy.POLICY_PATHS``).
 """
 from __future__ import annotations
@@ -66,6 +68,7 @@ BASE_BRANCH = "dev"
 MERGE_METHOD = "merge"  # a merge commit, as the house rules merge
 API = "https://api.github.com"
 REASON_MAX = 400
+WORKFLOWS_DIR = ".github/workflows/"  # the App has no Workflows permission: a change here is a person's to merge
 COMPARE_FILES_CAP = 300  # GitHub's compare lists at most this many files: a list that reaches it may be cut
 
 # Every refusal the route gives, by its code (the action log keeps the codes; the policy page lists these).
@@ -87,6 +90,8 @@ CONDITIONS: dict[str, str] = {
     "decide": "Decide answers may_merge (rank merge in the PR's tier, under the ceiling, not sensitive, no policy "
               "path, not suspended, not a draft), or a live merge grant covers the agent, repo and tier and decide "
               "asked again with it allows the merge.",
+    "workflow_change": "The PR changes no file under .github/workflows/: the merge App has no Workflows permission, "
+                       "so GitHub would refuse it; a person merges it.",
     "not_open": "The PR is open (not closed or already merged).",
     "draft": "The PR is not a draft.",
     "base_not_dev": "The PR is based on dev, never main.",
@@ -329,6 +334,11 @@ def _decide(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, cf
         o.refuse("agent_mismatch", f"decide credits {o.credited} (whose token validated this diff), not the caller "
                                    f"{o.agent}: only that agent's own token may ask the server to merge it")
         allowed = False
+    workflows = [p for p in got.paths if str(p).strip().removeprefix("./").startswith(WORKFLOWS_DIR)]
+    if workflows:
+        o.refuse("workflow_change", f"the PR changes {workflows[0]}: the merge App has no Workflows permission, so "
+                                    "GitHub refuses its merge; a person merges this PR")
+        allowed = False
     if not d.may_merge:
         why = d.reason if not o.grant else f"even with grant {o.grant}: {d.reason}"
         o.refuse("decide", f"decide answers rank {d.rank} for {d.unit}, not merge: {why}")
@@ -525,7 +535,8 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
             "codes": list(o.codes), "reasons": list(o.reasons), "not_checked": dict(NOT_PREVIEWED),
             "how": "would_merge true: the agent named here asks the route (POST /audit/autonomy/merge, MCP merge_pr) "
                    "with its own token; the route merges as the server and checks the not_checked conditions "
-                   "itself. A grant lets the route merge, never your own gh pr merge: that still needs may_merge."}
+                   "itself. Otherwise the PR waits for a person: say why from reasons. The route is the only way an "
+                   "agent merges, whatever may_merge says."}
 
 
 def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: MergeHub | None,

@@ -563,11 +563,15 @@ async function loadComparisons(doc) {
     const r = await fetch(url, { headers: { Accept: "application/json" } });
     if (!r.ok) { box.innerHTML = `<p class="muted">No comparison configured${r.status === 404 ? "" : ` (${int(r.status)})`}: <a href="${esc(page)}">comparisons</a>.</p>`; return; }
     const j = await r.json();
-    const items = Array.isArray(j) ? j : (j.comparisons || j.items || []);
-    box.innerHTML = items.length ? `<div class="table-wrap"><table><thead><tr><th>Comparison</th><th>Tier</th><th>Arms</th><th>Verdict</th></tr></thead><tbody>` +
-      items.map((x) => `<tr><td class="mono">${esc(x.name || x.id || "—")}</td><td>${esc(x.tier || "—")}</td>` +
-        `<td>${(x.arms || []).map((a) => code(typeof a === "string" ? a : (a.agent || a.model || ""))).join(" vs ")}</td>` +
-        `<td>${esc(x.verdict || x.status || "—")}</td></tr>`).join("") + `</tbody></table></div><p class="hint"><a href="${esc(page)}">The full report</a>.</p>`
+    const items = j.comparisons || [];
+    // the report's own words (auditor/comparison_report.py): arms resolved/attempted and $ per resolved, each pair's text
+    const arm = (a) => `${code(a.agent)} ${int(a.resolved)}/${int(a.attempted)} resolved` +
+      (a.cost && a.cost.usd_per_resolved != null ? ` · ${UI.money(a.cost.usd_per_resolved)} per resolved` : "");
+    box.innerHTML = items.length ? `<div class="table-wrap"><table><thead><tr><th>Comparison</th><th>Tier</th><th>Arms</th><th>What the n shows</th></tr></thead><tbody>` +
+      items.map((x) => `<tr><td class="mono">${esc(x.name)}</td><td>${esc(x.tier)}</td>` +
+        `<td>${(x.arms || []).map(arm).join("<br>")}</td>` +
+        `<td>${(x.pairs || []).map((pr) => `<div>${esc(pr.text)}</div>`).join("") || "—"}</td></tr>`).join("") +
+      `</tbody></table></div><p class="hint">${j.generated_at ? `Built ${UI.ago(j.generated_at)}. ` : ""}<a href="${esc(page)}">The full report</a>.</p>`
       : `<p class="muted">No comparison configured: <a href="${esc(page)}">comparisons</a>.</p>`;
   } catch (e) {
     box.innerHTML = `<p class="muted">No comparison configured: <a href="${esc(page)}">comparisons</a>.</p>`;

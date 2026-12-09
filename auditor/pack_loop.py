@@ -22,19 +22,22 @@ with no merged PR naming it). A pick that fails is skipped without a session: it
 pack as ``other`` feedback. The pack itself is untouched: only pack GC closes one.
 
 **Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
-irreversible areas, or a security word in the title), Sonnet for MEDIUM, and LOW split between Haiku and Sonnet by a
-hash of the pack id, so the two can be compared on like work. Each session signs as its own model's agent, so
-autonomy measures each model separately, and a PR's CI fixes run on the model that opened it. ``--model`` overrides.
+irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
+tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models' 10% shares, then LOW split
+between Haiku and Sonnet, so agents can be compared on like work; what no comparison deals goes to Sonnet. Each
+session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
+model that opened it. ``--model`` overrides.
 
-**Outside models** (:func:`outside_arm`, ``pack_loop.outside`` in config/limits.yaml): Grok and Gemini each take a
-configured share of the packs that are left once Opus has CRITICAL, HIGH and every security pack, in repos that set
-``allow_outside_models``, of the severities their tier names (``sonnet``: MEDIUM, LOW, INFO; ``haiku``: LOW, INFO).
-The share is a band of a hash of the pack id with its own salt, so a pack keeps its model and the Claude tiers of
-every other pack are untouched. An outside model has no Claude Code: its session is the fix loop
-(:mod:`auditor.fix_loop`), a chat with file tools and no shell, in which the loop itself validates, commits and
-opens the PR. It signs as ``fix-loop:<model>``, an agent that starts at autonomy's ``default`` like any other. Each
-provider has its own night budget (``spend.pack_loop_night_usd``) and its own count of sessions that ended without
-a decision, so one provider running out, or failing, ends its night and nobody else's.
+**Outside models** (an arm whose model is xAI's or Google's, :func:`arm_hold`): held for the next comparison (and so
+for Claude) in a repo that hasn't set ``allow_outside_models``, when the provider's key or night budget is missing,
+the fix loop has no endpoint for it, or a fix-loop session already had the pack. An outside model has no Claude
+Code: its session is the fix loop (:mod:`auditor.fix_loop`), a chat with file tools and no shell, in which the loop
+itself validates, commits and opens the PR. It signs as ``fix-loop:<model>``, an agent that starts at autonomy's
+``default`` like any other. Each provider has its own night budget (``spend.pack_loop_night_usd``) and its own count
+of sessions that ended without a decision, so one provider running out, or failing, ends its night and nobody
+else's. A pick a comparison dealt that the run passes over (its provider's budget, its per-severity cap, the run
+stopping first) is written to ``pack_loop/skips-<date>.jsonl`` with why, so a comparison's report shows an uneven
+split instead of hiding it.
 
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
@@ -102,8 +105,9 @@ from auditor import (
     work,
 )
 from auditor.fsutil import atomic_write_text
-from auditor.providers import provider_of
+from auditor.providers import OUTSIDE_TOOL, is_outside, provider_of
 from auditor.textio import LENIENT_TEXT, read_text_lenient
+from auditor.trailers import agent_for  # noqa: F401 — pack_loop.agent_for is what callers use
 from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
@@ -130,23 +134,15 @@ LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai
 # the title. One definition with trust ranks (auditor/risk.py).
 SECURITY_CLASSES = risk.SECURITY_CLASSES
 SECURITY_TITLE = risk.SECURITY_TITLE
-# LOW packs are split between Haiku and Sonnet by a hash of the pack id, so a pack keeps its arm on a retry and
-# the two arms can be compared on the same kind of work. A new salt starts a new trial.
-LOW_TRIAL_SALT = "low-haiku-vs-sonnet-1"
 # The tiers as data, read by route() and shown on the trust policy page (auditor/trust_policy.py). Order: Opus
-# severities first, then any security pack to Opus, then Sonnet, then the LOW trial; anything else goes to Opus.
-# The severities are the risk tiers trust ranks are earned in (auditor/risk.py), so the two can't drift.
+# severities first, then any security pack to Opus, then the tier's comparisons (config/comparisons.yaml), then the
+# tier's model; anything else goes to Opus. The severities are the risk tiers trust ranks are earned in
+# (auditor/risk.py), so the two can't drift.
 OPUS_SEVERITIES = risk.SEVERITIES["HIGH"]
 SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
-LOW_TRIAL_SEVERITIES = risk.SEVERITIES["LOW"]
-LOW_TRIAL_ARMS = (HAIKU, SONNET)  # a LOW pack's arm: sha256(f"{LOW_TRIAL_SALT}:{pack id}") mod 2 indexes this
-# Outside models (pack_loop.outside in config/limits.yaml) take their share before the Claude tiers above: a
-# pack's point in 0-100 is sha256(f"{OUTSIDE_SALT}:{pack id}"), and each model owns a band of its share_pct, in
-# model-id order. Its own salt, so the LOW trial's arms keep their packs. A new salt deals every pack again.
-OUTSIDE_SALT = "outside-1"
-# The severities an outside model of each tier draws from: those its Claude tier works.
-OUTSIDE_TIER_SEVERITIES = {"sonnet": SONNET_SEVERITIES + LOW_TRIAL_SEVERITIES, "haiku": LOW_TRIAL_SEVERITIES}
-OUTSIDE_TOOL = "fix-loop"  # the tool part of an outside session's agent id: auditor/fix_loop.py runs it
+LOW_SEVERITIES = risk.SEVERITIES["LOW"]
+# What a pack of a split tier goes to when no comparison deals it an arm.
+TIER_MODEL = {"MEDIUM": SONNET, "LOW": SONNET}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
 # case is a full reply), so what a provider has left below it is left unspent tonight.
 OUTSIDE_MIN_SESSION_USD = 0.25
@@ -246,63 +242,37 @@ class Pick:
 
 @dataclass(frozen=True)
 class Route:
-    """The model a pick goes to, its tier, and why."""
+    """The model a pick goes to, its tier, and why; the comparison that dealt it, if one did."""
     model: str
-    tier: str  # opus | sonnet | low_trial | outside
+    tier: str  # opus | sonnet | compare | forced
     why: str
+    comparison: str = ""
 
 
-def agent_for(model: str) -> str:
-    """The ``Agent:`` trailer for a session on *model* (``claude-sonnet-5-5`` → ``claude-code:claude-sonnet-5.5``,
-    ``xai/grok-4.7`` → ``fix-loop:grok-4.7``): autonomy earns and loses levels per agent, so each model must sign
-    as itself. Every agent starts at autonomy's ``default`` and moves by the same rules, whatever its provider."""
-    from auditor.trailers import agent_id
+def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
+    """Why *pick* may not go to the comparison arm on *model*, or "": an outside model's session needs the repo's
+    opt-in (``auditor/model_scope.py``), the provider's key and night budget and a fix-loop endpoint, and gets one
+    session a pack, whether it ended on failed validations or without one (``Pick.outside_failed``). A held pick
+    goes on to the next comparison of its tier, then the tier's model. A Claude arm is never held. *runtime* False
+    leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
+    deals by the config alone."""
+    if not is_outside(model):
+        return ""
+    from auditor import fix_loop, model_scope
+    from auditor.providers import BY_ID, key_set
 
-    return agent_id(OUTSIDE_TOOL if is_outside(model) else "claude-code", model)
-
-
-def is_outside(model: str) -> bool:
-    """Whether *model* is an outside provider's (its sessions run in :mod:`auditor.fix_loop`, not Claude Code)."""
-    return provider_of(model) in limits.OUTSIDE_PROVIDERS
-
-
-def outside_arm(pick: Pick) -> tuple[str, float, str]:
-    """The outside model *pick* falls to by its share, the share, and why it is held back from it ("" when it
-    may go). ("", 0, "") when the pick is in no outside model's band, or its severity isn't one that model's tier
-    draws from.
-
-    Held: a fix-loop session already had the pack and didn't resolve it (an outside model gets one session a
-    pack, whether it ended on failed validations or without one: ``Pick.outside_failed``), the repo hasn't opted in to outside models (``auditor/model_scope.py``), the provider's key isn't set,
-    it has no night budget, or the fix loop can't reach it. A held pick goes to its Claude tier."""
-    models = limits.outside_models()
-    if not models:
-        return "", 0.0, ""
-    point = int(hashlib.sha256(f"{OUTSIDE_SALT}:{pick.id}".encode()).hexdigest(), 16) % 10000 / 100
-    edge = 0.0
-    for model, cfg in models.items():
-        lo, edge = edge, edge + float(cfg["share_pct"])
-        if not lo <= point < edge:
-            continue
-        if pick.severity not in OUTSIDE_TIER_SEVERITIES[cfg["tier"]]:
-            return "", 0.0, ""
-        from auditor import fix_loop, model_scope
-        from auditor.providers import BY_ID, key_set
-
-        provider = provider_of(model)
-        if pick.outside_failed:
-            held = "a fix-loop session already failed to resolve it"
-        elif provider not in fix_loop.ENDPOINTS:
-            held = f"the fix loop has no endpoint for {provider}"
-        elif not model_scope.opted_in(pick.repo):
-            held = f"{pick.repo} hasn't set allow_outside_models"
-        elif not key_set(provider):
-            held = f"{BY_ID[provider].key_env} isn't set"
-        elif not limits.pack_loop_night_usd().get(provider):
-            held = f"no night budget for {provider}"
-        else:
-            held = ""
-        return model, float(cfg["share_pct"]), held
-    return "", 0.0, ""
+    provider = provider_of(model)
+    if runtime and pick.outside_failed:
+        return "a fix-loop session already failed to resolve it"
+    if provider not in fix_loop.ENDPOINTS:
+        return f"the fix loop has no endpoint for {provider}"
+    if not model_scope.opted_in(pick.repo):
+        return f"{pick.repo} hasn't set allow_outside_models"
+    if runtime and not key_set(provider):
+        return f"{BY_ID[provider].key_env} isn't set"
+    if not limits.pack_loop_night_usd().get(provider):
+        return f"no night budget for {provider}"
+    return ""
 
 
 def security_reason(pick: Pick, *, cfg: Any = None) -> str:
@@ -322,24 +292,26 @@ def security_reason(pick: Pick, *, cfg: Any = None) -> str:
 
 
 def route(pick: Pick) -> Route:
-    """Opus for HIGH and above and for any security pack. Of the rest, each outside model's share
-    (:func:`outside_arm`); then Sonnet for MEDIUM, and LOW (and INFO) split between Haiku and Sonnet by
-    :data:`LOW_TRIAL_SALT`. An unknown severity goes to Opus."""
+    """Opus for HIGH and above and for any security pack. The rest by the hash-split comparisons of the pick's tier
+    (:func:`auditor.comparisons.walk`, holds by :func:`arm_hold`); what none deals goes to the tier's model
+    (:data:`TIER_MODEL`). An unknown severity goes to Opus."""
+    from auditor import comparisons
+
     if pick.severity in OPUS_SEVERITIES:
         return Route(MODEL, "opus", pick.severity)
     if sec := security_reason(pick):
         return Route(MODEL, "opus", f"security: {sec}")
-    outside, share, held = outside_arm(pick)
-    if outside and not held:
-        return Route(outside, "outside", f"{pick.severity}, {share:g}% share ({OUTSIDE_SALT})")
-    note = f"; {outside}'s share, held: {held}" if outside else ""
-    if pick.severity in SONNET_SEVERITIES:
-        return Route(SONNET, "sonnet", pick.severity + note)
-    if pick.severity in LOW_TRIAL_SEVERITIES:
-        h = int(hashlib.sha256(f"{LOW_TRIAL_SALT}:{pick.id}".encode()).hexdigest(), 16)
-        return Route(LOW_TRIAL_ARMS[h % len(LOW_TRIAL_ARMS)], "low_trial",
-                     f"{pick.severity}, trial {LOW_TRIAL_SALT}{note}")
-    return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
+    tier = next((t for t in TIER_MODEL if pick.severity in risk.SEVERITIES[t]), "")
+    if not tier:
+        return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
+    got = comparisons.walk(pick.id, tier, hold=lambda arm: arm_hold(arm.model, pick))
+    held = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
+    if got.arm is not None and got.comparison is not None:
+        dealt = got.steps[-1].why
+        return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{held}",
+                     got.comparison.name)
+    model = TIER_MODEL[tier]
+    return Route(model, "sonnet" if model == SONNET else tier.lower(), pick.severity + held)
 
 
 @dataclass
@@ -349,6 +321,7 @@ class Outcome:
     model: str = ""
     tier: str = ""
     route_why: str = ""
+    comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
     ended_at: str = ""
@@ -433,7 +406,7 @@ def _failed_attempts(output_dir: Path, pack_id: str) -> int:
 def _attempts_failed(pack: dict[str, Any], *, outside: bool) -> int:
     """The pack's validate_patch runs that didn't resolve it: the fix loop's (*outside*) or everyone else's. They
     are counted apart so an outside model's failed session can't use up the tries the loop allows a pack
-    (:data:`MAX_FAILED_ATTEMPTS`): after it, the pack goes to its Claude tier (:func:`outside_arm`) with those
+    (:data:`MAX_FAILED_ATTEMPTS`): after it, the pack goes on to the next comparison (:func:`arm_hold`) with those
     tries intact."""
     attempts = (pack.get("verification") or {}).get("attempts") or []
     return sum(1 for a in attempts if isinstance(a, dict) and a.get("outcome") != "resolved"
@@ -964,7 +937,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     r = Route(model, "forced", "--model") if model else route(pick)
     outside = is_outside(r.model)  # an outside model's session is the fix loop's, billed to its provider's key
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model, tier=r.tier,
-                route_why=r.why, billing="api" if outside else billing_for(pick.id))
+                route_why=r.why, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
     t0 = time.monotonic()
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     try:
@@ -1286,6 +1259,23 @@ def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
             fh.write(json.dumps(asdict(r)) + "\n")
 
 
+SKIPS_PREFIX = "skips-"
+MAX_SKIP_IDS = 1000  # pack ids kept per (comparison, arm, reason) and run; "n" counts them all
+
+
+def _append_skips(output_dir: Path, run_started: str, skips: list[dict[str, Any]]) -> None:
+    """One line per run to ``skips-<date>.jsonl``: per comparison, arm and reason, the picks a comparison dealt that
+    the run passed over (``n``, and up to :data:`MAX_SKIP_IDS` of their ids), with the reason (``no_budget``, ``night_budget``, ``month_budget``, ``severity_cap``, ``provider_failing``,
+    ``plan_limited``, ``not_reached``). Read by ``auditor/comparison_report.py``. Its own file, so the session
+    tallies of ``<date>.jsonl`` don't change."""
+    if not skips:
+        return
+    d = output_dir / REPORT_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    with (d / f"{SKIPS_PREFIX}{run_started[:10]}.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"run_started_at": run_started, "skips": skips}) + "\n")
+
+
 def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
     """Log a pick the pre-flight skipped (the run log, the report) and say why on the pack, as feedback."""
     logger.info("pack-loop: pre-flight skipped %s: %s", pick.id, why)
@@ -1366,37 +1356,63 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         check = holds if holds is not None else pack_preflight.Preflight(out)
         worked: Counter[tuple[str, str]] = Counter()  # sessions per (provider, severity)
         capped: set[str] = set()
-        for pick in ([] if ci_only else rep.picks):
+        skips: dict[tuple[str, str, str], dict[str, Any]] = {}  # picks a comparison dealt that were passed over
+        ended_code: dict[str, str] = {}
+
+        def passed_over(pick: Pick, r: Route | None, code: str, why: str) -> None:
+            if r is None or not r.comparison:
+                return
+            g = skips.setdefault((r.comparison, agent_for(r.model), code), {
+                "comparison": r.comparison, "agent": agent_for(r.model), "model": r.model, "reason": code,
+                "why": why[:200], "n": 0, "packs": []})
+            g["n"] += 1
+            if len(g["packs"]) < MAX_SKIP_IDS:
+                g["packs"].append(pick.id)
+
+        picks = [] if ci_only else rep.picks
+        for i, pick in enumerate(picks):
+            r = None if model else route(pick)
             if limit is not None and len(rep.outcomes) >= limit:
                 rep.stopped = f"limit of {limit} packs"
                 break
             if all(p in ended for p in budgets):
                 break  # every provider with a budget is done: no pick left could run
-            slot = (provider_of(model or route(pick).model), pick.severity)
+            slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
             provider = slot[0]
             if provider in ended or provider not in budgets:
-                continue  # its provider is done for tonight (or has no budget): the pack waits for it
+                # its provider is done for tonight (or has no budget): the pack waits for it
+                passed_over(pick, r, ended_code.get(provider, "no_budget"),
+                            ended.get(provider, f"no night budget for {provider}"))
+                continue
             cap = (per_severity or {}).get(provider)
             if cap is not None and worked[slot] >= cap:
                 capped.add(f"{provider} {pick.severity or 'unknown'}")
+                passed_over(pick, r, "severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
                 continue  # this provider has had its share of this severity tonight: on to the next
             session_usd, spent = session_cap(provider), spent_by(provider)
             if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
                 ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
                                    f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
+                ended_code[provider] = "night_budget"
+                passed_over(pick, r, "night_budget", ended[provider])
                 continue
             if spent + session_usd > budgets[provider]:
                 ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
                                    f"${budgets[provider]:.2f}")
+                ended_code[provider] = "night_budget"
+                passed_over(pick, r, "night_budget", ended[provider])
                 continue
             if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
                 ended[provider] = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
                                    f"under the next session's ${per_pack_usd:.2f} cap")
+                ended_code[provider] = "month_budget"
+                passed_over(pick, r, "month_budget", ended[provider])
                 continue
             if deadline and datetime.now(UTC) >= deadline:
                 rep.stopped = "deadline"
                 break
             if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
+                passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
                 continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
             if why := check(pick.id, pick.status):
                 skip_preflight(out, rep, pick, why)
@@ -1404,6 +1420,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
             o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=session_usd,
                        stale_days=stale_days, model=model)
+            o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
             rep.outcomes.append(o)
             worked[slot] += 1
             _append(out, o)
@@ -1415,6 +1432,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             misses[provider] = 0 if o.decided else misses[provider] + 1
             if misses[provider] >= max_misses:
                 ended[provider] = f"{misses[provider]} sessions in a row ended without a decision"
+                ended_code[provider] = "provider_failing"
+        else:
+            i = len(picks)
+        stop = rep.stopped or "every provider with a budget is done"
+        for pick in picks[i:]:
+            if not model:
+                passed_over(pick, route(pick), "not_reached", f"the run stopped first: {stop}")
+        _append_skips(out, rep.started_at, list(skips.values()))
         if not rep.stopped:
             whys = [ended[ANTHROPIC]] if ANTHROPIC in ended else []
             whys += [f"{p}: {why}" for p, why in sorted(ended.items()) if p != ANTHROPIC]

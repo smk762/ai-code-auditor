@@ -103,6 +103,11 @@ def test_diff_paths_name_every_file_and_a_nameless_one_is_refused() -> None:
     # only the header names the file: a mode change, or a rename with nothing else in the section
     ("diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n", ["run.sh"]),
     ("diff --git a/auditor/merge_trust.py b/elsewhere.py\nsimilarity index 100%\n", ["auditor/merge_trust.py", "elsewhere.py"]),
+    # a hunk line whose content starts "-- " or "++ " (a SQL or Lua comment) is content, not a file header
+    ("diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old note\n++++ new note\n select 1;\n",
+     ["q.sql"]),
+    ("--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n--- x\n++++ y\n--- a/r.sql\n+++ b/r.sql\n@@ -1 +1 @@\n-a\n+b\n",
+     ["q.sql", "r.sql"]),
 ])
 def test_diff_paths_name_the_files_of_every_diff_shape(diff: str, paths: list[str]) -> None:
     assert merge_trust.diff_paths(diff) == paths

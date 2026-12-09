@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comparisons</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-trust page-trust-comparisons">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Hash-split comparisons</h1>
+    <div class="sub" id="sub">Loading…</div>
+    <p class="hint">The pack loop deals each LOW or MEDIUM pack to one agent by a hash of its id, so agents get comparable work. Per arm: what its packs came to, counted only where validate_patch credited the arm's own agent token, as ranks count. Per pair: the gap in resolve rate, its 90% interval, and the smallest gap the sample could show. <strong>A comparison informs a person: no rank moves on it, and no row names a winner.</strong> The rules and their source are on <a href="/ui/trust/policy#unlocks">Trust policy</a>; the comparisons themselves are declared in <span class="mono">config/comparisons.yaml</span>.</p>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12">
+      <h2>Where does a pack fall?</h2>
+      <form id="assign-form" class="token-form">
+        <label>Pack id <input type="text" name="pack" required placeholder="pack-argus-cortex-0123456789"></label>
+        <div><button class="secondary" type="submit">Look it up</button> <span class="flash" id="assign-flash" role="status"></span></div>
+      </form>
+      <div id="assign-out" class="hint"></div>
+      <p class="hint">The same answer, for an agent or a script (read-only, no token):</p>
+      <textarea id="assign-line" class="mono" rows="2" readonly></textarea>
+      <p class="hint">The whole report: <span class="mono">ai-audit compare report</span>, or <span class="mono" id="report-line"></span>. A priced, fixed sample to run (spends nothing): <span class="mono">ai-audit compare sample &lt;comparison&gt; --per-arm 40 --dry-run</span>.</p>
+    </div>
+  </section>
+
+  <div id="comparisons"></div>
+</main>
+<script>
+const { esc, int } = UI;
+const pct = (x) => x == null ? "—" : `${Math.round(x * 100)}%`;
+const usd = (x) => x == null ? "—" : `$${Number(x).toFixed(2)}`;
+const code = (s) => `<span class="mono">${esc(s)}</span>`;
+const STATE = { not_enough_data: "not enough data", no_gap_shown: "no gap shows", gap_shown: "a gap shows" };
+
+function counts(obj) {
+  const e = Object.entries(obj || {});
+  return e.length ? e.map(([k, v]) => `${esc(k)} ${int(typeof v === "object" ? v.packs : v)}`).join("<br>") : `<span class="muted">none</span>`;
+}
+
+function armRow(a) {
+  const ci = a.resolve_interval;
+  const lt = a.later || {};
+  const later = !lt.known ? `<span class="muted">${esc(lt.why || "not known")}</span>`
+    : lt.prs ? `${int(lt.prs)} PRs (${int(lt.mature)} mature): ${int(lt.reverted)} reverted, ${int(lt.harm_labelled)} harmful, ${int(lt.harm_pending_label)} awaiting a label, ${int(lt.came_back)} came back`
+    : `<span class="muted">no merged PR yet</span>`;
+  const skipped = Object.entries(a.skipped || {}).map(([k, s]) =>
+    `<span title="${esc(s.last_why)}">${esc(s.text)}: ${int(s.packs)} packs, ${int(s.runs)} runs</span>`).join("<br>") || `<span class="muted">none</span>`;
+  return `<tr>
+    <td>${code(a.agent)}<div class="muted">${esc(a.model)}${a.share_pct == null ? "" : ` · ${esc(a.share_pct)}%`}</div></td>
+    <td class="num">${int(a.assigned)}<div class="muted">${pct(a.assigned_share)} · ${int(a.assigned_open)} open</div></td>
+    <td>${counts(a.held)}</td>
+    <td class="num">${int(a.attempted)}<div class="muted">${int(a.sessions)} sessions</div></td>
+    <td class="num">${int(a.resolved)}<div class="muted">${pct(a.resolve_rate)}${ci ? ` [${pct(ci[0])}–${pct(ci[1])}]` : ""}</div></td>
+    <td>${counts(a.by_evidence)}</td>
+    <td class="num">${int(a.outcomes.wontfix)}</td>
+    <td class="num">${int(a.outcomes.unverified)}</td>
+    <td>${int(a.outcomes.error)}${Object.keys(a.errors).length ? `<div class="muted">${counts(a.errors)}</div>` : ""}</td>
+    <td class="num">${int(a.outcomes.resolved_not_credited)}</td>
+    <td>${skipped}</td>
+    <td>${later}</td>
+    <td class="num">${usd(a.cost.usd)}<div class="muted">${usd(a.cost.usd_per_resolved)}/resolved${a.cost.tokens_per_resolved ? ` · ${int(a.cost.tokens_per_resolved)} tok` : ""}${a.cost.plan_sessions ? ` · ${int(a.cost.plan_sessions)} plan est. ${usd(a.cost.plan_estimate_usd)}` : ""}</div></td>
+  </tr>`;
+}
+
+function render(rep) {
+  document.getElementById("sub").innerHTML = `Built ${UI.ago(rep.generated_at)} from ${code(rep.config)} · <a href="/audit/trust/comparisons.json">JSON</a> · eligible now: ${Object.entries(rep.eligible).map(([t, n]) => `${esc(t)} ${int(n)}`).join(", ") || "none"} · epic <a href="https://github.com/smk762/ai-code-auditor/issues/546">#546</a>`;
+  document.getElementById("comparisons").innerHTML = rep.comparisons.length ? rep.comparisons.map((c) => `
+  <section class="grid">
+    <div class="card span-12">
+      <h2>${esc(c.name)} <span class="tag">${esc(c.tier)}</span>${c.started ? "" : ` <span class="tag">starts ${esc(c.start)}</span>`}</h2>
+      <p class="hint">${esc(c.rule)}${c.start ? `, from ${esc(c.start)}` : ""}. ${int(c.eligible_in_tier)} eligible ${esc(c.tier)} packs in all. <span class="muted mono">${esc(c.source)}</span></p>
+      <div class="table-wrap"><table><thead><tr><th>Arm</th><th class="num">Assigned</th><th>Held</th><th class="num">Attempted</th><th class="num">Resolved</th><th>By evidence</th><th class="num">Wontfix</th><th class="num">Unverified</th><th>Errors</th><th class="num">Resolved, not credited</th><th>Skipped</th><th>Later</th><th class="num">Cost</th></tr></thead>
+      <tbody>${c.arms.map(armRow).join("")}</tbody></table></div>
+      <h3>Pairs</h3>
+      <div class="table-wrap"><table><thead><tr><th>Arms</th><th>State</th><th class="num">Gap</th><th class="num">Detectable</th><th>In plain words</th></tr></thead>
+      <tbody>${c.pairs.map((p) => `<tr><td>${code(p.a)} vs ${code(p.b)}</td><td><span class="tag">${esc(STATE[p.state] || p.state)}</span></td>
+        <td class="num">${p.gap_interval ? `${pct(p.gap)} [${pct(p.gap_interval[0])}..${pct(p.gap_interval[1])}]` : "—"}</td>
+        <td class="num">${p.detectable_gap == null ? "—" : `~${pct(p.detectable_gap)}`}</td><td>${esc(p.text)}</td></tr>`).join("")}</tbody></table></div>
+    </div>
+  </section>`).join("") : `<section class="grid"><div class="card span-12"><p class="muted">No comparison is declared: every LOW and MEDIUM pack goes to its tier's model.</p></div></section>`;
+}
+
+const BASE = location.origin;
+function assignLine() {
+  const pack = String(new FormData(document.getElementById("assign-form")).get("pack") || "<pack id>").trim() || "<pack id>";
+  return `curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/trust/comparisons/assign" --data-urlencode ${`'pack=${pack.replace(/'/g, `'\\''`)}'`}`;
+}
+function updateLines() {
+  document.getElementById("assign-line").value = assignLine();
+  document.getElementById("report-line").textContent = `curl -s "${BASE}/audit/trust/comparisons.json"`;
+}
+document.getElementById("assign-form").addEventListener("input", updateLines);
+document.getElementById("assign-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  updateLines();
+  const pack = String(new FormData(e.target).get("pack") || "").trim();
+  const fl = document.getElementById("assign-flash"), out = document.getElementById("assign-out");
+  try {
+    const r = await fetch(`/audit/trust/comparisons/assign?pack=${encodeURIComponent(pack)}`);
+    const a = await r.json();
+    if (!r.ok) throw new Error(a.detail || r.statusText);
+    fl.className = "flash"; fl.textContent = "";
+    out.innerHTML = `${code(a.pack_id)} (${esc(a.repo)}, ${esc(a.severity)}, ${esc(a.status)}), tier ${code(a.tier)}: ` +
+      (a.excluded ? `never split: ${esc(a.excluded)}.` : `${code(a.agent)}${a.comparison ? ` by ${code(a.comparison)}` : ", the tier's model"}.`) +
+      `<ul>${a.steps.map((s) => `<li>${esc(s.comparison || "-")}: ${esc(s.outcome)}${s.why ? ` (${esc(s.why)})` : ""}</li>`).join("")}</ul>` +
+      `The pack loop now: ${code(a.loop_route.agent)} (${esc(a.loop_route.why)}). ${esc(a.deterministic)}.`;
+  } catch (err) { fl.className = "flash err"; fl.textContent = err.message; out.innerHTML = ""; }
+});
+updateLines();
+UI.load("/audit/trust/comparisons.json", render, document.getElementById("sub"));
+</script>
+</body>
+</html>
