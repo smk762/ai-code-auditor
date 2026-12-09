@@ -81,7 +81,7 @@ def _parse_time(value: str) -> datetime:
 
 
 def load_diff_packs(packs_dir: Path) -> list[dict[str, Any]]:
-    """This repo's ``diff_audit`` packs as {file, line, severity, detected_at, id, status}."""
+    """This repo's ``diff_audit`` packs as {file, line, severity, detected_at, id, status, source}."""
     out = []
     for f in packs_dir.glob("pack-*.yaml"):
         text = f.read_text(errors="replace")
@@ -94,19 +94,22 @@ def load_diff_packs(packs_dir: Path) -> list[dict[str, Any]]:
         out.append({"id": p.get("work_item_id", f.stem), "file": rel_path(loc.get("file_path", ""),
                                                                            (p.get("repo") or {}).get("path", "")),
                     "line": int(loc["line"]), "severity": str((p.get("priority") or {}).get("severity", "")).upper(),
-                    "detected_at": prov.get("detected_at", ""), "status": p.get("status", "")})
+                    "detected_at": prov.get("detected_at", ""), "status": p.get("status", ""),
+                    "source": prov.get("source", "")})
     return out
 
 
 def oracle_for(pr: dict[str, Any], added: dict[str, set[int]], packs: list[dict[str, Any]],
                window_h: float) -> list[dict[str, Any]]:
     """Packs detected within *window_h* hours after *pr* merged that flag a line it added, less those closed
-    ``wontfix`` (judged not a bug). ``obsolete`` stays: the pack GC closes those for a gone file or a duplicate,
-    which says nothing about the finding."""
+    ``wontfix`` (judged not a bug) and those a static scanner raised (semgrep, bandit: a rule hit near a line
+    is not the bug a reviewer would name, and the 2026-12-10 calibration matched one by line alone).
+    ``obsolete`` stays: the pack GC closes those for a gone file or a duplicate, which says nothing about the
+    finding."""
     merged = _parse_time(pr["mergedAt"])
     hits = []
     for p in packs:
-        if not p["detected_at"] or p.get("status") == "wontfix":
+        if not p["detected_at"] or p.get("status") == "wontfix" or p.get("source", "llm") != "llm":
             continue
         if not merged <= _parse_time(p["detected_at"]) <= merged + timedelta(hours=window_h):
             continue
@@ -229,7 +232,8 @@ def cmd_score(a: argparse.Namespace) -> int:
     labels = []
     for r in ok:
         oracle = [p for p in plan[r["number"]]["oracle"]
-                  if p["severity"] in SEVERITIES[: min_sev + 1] and p.get("status") != "wontfix"]
+                  if p["severity"] in SEVERITIES[: min_sev + 1] and p.get("status") != "wontfix"
+                  and p.get("source", "llm") == "llm"]
         hit = [any(matches(f, o) for f in r["findings"]) for o in oracle]
         total += len(oracle)
         caught += sum(hit)

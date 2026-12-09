@@ -71,3 +71,10 @@ def test_a_wontfix_pack_is_not_in_the_oracle():
     hit = {"file": "a.py", "line": 10, "detected_at": "2026-12-01T01:00:00+00:00"}
     assert pilot.oracle_for(pr, {"a.py": {10}}, [{**hit, "status": "wontfix"}], 48) == []
     assert pilot.oracle_for(pr, {"a.py": {10}}, [{**hit, "status": "obsolete"}], 48) == [{**hit, "status": "obsolete"}]
+
+
+def test_a_static_scanner_pack_is_not_in_the_oracle():
+    pr = {"mergedAt": "2026-12-01T00:00:00Z"}
+    hit = {"file": "a.py", "line": 10, "detected_at": "2026-12-01T01:00:00+00:00", "status": "open"}
+    assert pilot.oracle_for(pr, {"a.py": {10}}, [{**hit, "source": "semgrep"}], 48) == []
+    assert pilot.oracle_for(pr, {"a.py": {10}}, [{**hit, "source": "llm"}], 48) == [{**hit, "source": "llm"}]
