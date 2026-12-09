@@ -43,6 +43,12 @@ spend:
     xai: 5          # Grok fix-loop sessions (auditor/fix_loop.py); the 30 USD month cap under providers: still binds
     gemini: 5       # Gemini fix-loop sessions: likewise
     openai: null    # no OpenAI model takes packs
+  # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
+  # ai-audit-pack-loop.service before the nightly loop) may spend on Claude sessions; the nightly loop gets what it
+  # leaves. The run starts no session whose $3 cap would pass it, so 5 lets it spend about 2 (20 Haiku/Sonnet LOW
+  # sessions); outside providers' sessions come out of their own night budgets above, shared the same way.
+  # null: compare run starts no Claude session. Set for the LOW cheap-model test (2026-12-10).
+  compare_night_usd: 5
   # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
   pack_loop_session_usd: 3
   # Hours before a scheduled paid run (auditor/spend_forecast.py) the watchdog starts warning that a cap it draws on

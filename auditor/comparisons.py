@@ -19,6 +19,11 @@ comparison: the tiers rule sends them to Opus first, and a HIGH comparison is re
 pack loop's only split: the LOW Haiku/Sonnet trial and the outside models' shares (``pack_loop.outside`` in
 config/limits.yaml before this) are comparisons here, with the salts they had, so no pack changed arm.
 
+A comparison may also name a **fixed sample** (``sample: samples/<name>.json``, beside the config): the ids it may
+deal, drawn once by ``ai-audit compare draw`` from packs the loop would pick. The hash still deals every one of them
+(loading checks the file's arms against :func:`deal`, so the file can't move a pack), and a pack outside the sample
+falls through. ``ai-audit compare run`` works what is left of it, each pack once, so an arm stops at its sample size.
+
 Nothing here reads or moves a rank: a comparison informs a person (``auditor/comparison_report.py``).
 """
 from __future__ import annotations
@@ -27,7 +32,7 @@ import hashlib
 import logging
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -42,7 +47,7 @@ SPLIT_TIERS = ("LOW", "MEDIUM")  # HIGH goes to Opus by the tiers rule: never sp
 BAND_POINTS = 10000  # a pack's point in a shares split: sha256 mod this, / 100, in percent
 _NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9.]+)*")
 _ARM_KEYS = {"agent", "model", "share_pct"}
-_KEYS = {"name", "tier", "salt", "start", "arms", "note"}
+_KEYS = {"name", "tier", "salt", "start", "arms", "note", "sample"}
 
 
 class ComparisonsError(ValueError):
@@ -65,6 +70,11 @@ class Comparison:
     start: date | None = None
     note: str = ""
     source: str = CONFIG_PATH
+    sample: str = ""  # the fixed sample's file, as the config names it ("" none: every pack of the tier)
+    sample_ids: tuple[tuple[str, str], ...] = ()  # (pack id, agent), in the file's order
+
+    def in_sample(self, pack_id: str) -> bool:
+        return not self.sample or any(pid == pack_id for pid, _ in self.sample_ids)
 
     @property
     def deal_rule(self) -> str:
@@ -81,14 +91,25 @@ class Comparison:
 
     def rule_text(self) -> str:
         if self.deal_rule == "even":
-            return f"sha256({self.salt}:<pack id>) mod {len(self.arms)} indexes the arms: every {self.tier} pack gets one"
+            return (f"sha256({self.salt}:<pack id>) mod {len(self.arms)} indexes the arms: every "
+                    f"{'sampled ' if self.sample else ''}{self.tier} pack gets one")
         return (f"sha256({self.salt}:<pack id>) mod {BAND_POINTS} / 100 falls in an arm's band, in order; past "
                 f"{self.covers_pct:g}% the pack falls through")
+
+    def sample_text(self) -> str:
+        if not self.sample:
+            return ""
+        per = {a.agent: sum(1 for _, g in self.sample_ids if g == a.agent) for a in self.arms}
+        return (f"only the {len(self.sample_ids)} packs of the fixed sample {self.sample} "
+                f"({', '.join(f'{n}' for n in per.values())} per arm), each worked once")
 
     def as_dict(self) -> dict[str, Any]:
         return {"name": self.name, "tier": self.tier, "salt": self.salt, "deal": self.deal_rule,
                 "start": self.start.isoformat() if self.start else None, "covers_pct": self.covers_pct,
-                "rule": self.rule_text(), "note": self.note, "source": f"{self.source}: comparisons[{self.name}]",
+                "rule": self.rule_text() + (f"; {self.sample_text()}" if self.sample else ""), "note": self.note,
+                "source": f"{self.source}: comparisons[{self.name}]", "sample": self.sample or None,
+                "sample_per_arm": {a.agent: sum(1 for _, g in self.sample_ids if g == a.agent)
+                                   for a in self.arms} if self.sample else None,
                 "arms": [{"agent": a.agent, "model": a.model, "share_pct": a.share_pct,
                           "source": f"{self.source}: comparisons[{self.name}].arms"} for a in self.arms]}
 
@@ -163,7 +184,37 @@ def _arm(raw: Any, where: str) -> Arm:
     return Arm(agent=agent, model=model, share_pct=None if share is None else float(share))
 
 
-def _comparison(raw: Any, i: int, source: str) -> Comparison:
+def _sample(c: Comparison, rel: str, base: Path | None, where: str) -> tuple[tuple[str, str], ...]:
+    """The fixed sample's (pack id, agent) pairs, checked: the file names this comparison, its arms are this
+    comparison's, every id once, and each id's arm is the one :func:`deal` gives it (a file can't move a pack)."""
+    import json
+
+    path = Path(rel) if Path(rel).is_absolute() else (base or Path.cwd()) / rel
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ComparisonsError(f"{where}: sample {rel} can't be read: {exc} (draw it: ai-audit compare draw "
+                               f"{c.name} --per-arm N --write)") from None
+    if not isinstance(doc, dict) or doc.get("comparison") != c.name or not isinstance(doc.get("arms"), dict):
+        raise ComparisonsError(f"{where}: sample {rel} isn't a sample of {c.name}")
+    agents = {a.agent: a for a in c.arms}
+    pairs: list[tuple[str, str]] = []
+    for agent, ids in doc["arms"].items():
+        if agent not in agents or not isinstance(ids, list):
+            raise ComparisonsError(f"{where}: sample {rel} names {agent!r}, not an arm of {c.name}")
+        for pid in ids:
+            dealt = deal(c, str(pid))
+            if dealt is None or dealt.agent != agent:
+                raise ComparisonsError(f"{where}: sample {rel} puts {pid} on {agent}, but the hash deals it "
+                                       f"{dealt.agent if dealt else 'no arm'}: draw it again")
+            pairs.append((str(pid), agent))
+    ids = [p for p, _ in pairs]
+    if len(set(ids)) != len(ids):
+        raise ComparisonsError(f"{where}: sample {rel} lists a pack twice")
+    return tuple(pairs)
+
+
+def _comparison(raw: Any, i: int, source: str, base: Path | None = None) -> Comparison:
     where = f"{source}: comparisons[{i}]"
     if not isinstance(raw, dict):
         raise ComparisonsError(f"{where} must be a mapping")
@@ -193,12 +244,18 @@ def _comparison(raw: Any, i: int, source: str) -> Comparison:
     if len({a.model for a in arms}) != len(arms):
         raise ComparisonsError(f"{where}: an arm is listed twice")
     salt = str(raw.get("salt") or name).strip()
-    return Comparison(name=name, tier=tier, salt=salt, arms=arms, start=_date(raw.get("start"), where),
-                      note=str(raw.get("note") or ""), source=source)
+    c = Comparison(name=name, tier=tier, salt=salt, arms=arms, start=_date(raw.get("start"), where),
+                   note=str(raw.get("note") or ""), source=source)
+    if sample := str(raw.get("sample") or "").strip():
+        if c.deal_rule != "even":
+            raise ComparisonsError(f"{where}: a fixed sample is for an even split")
+        c = replace(c, sample=sample, sample_ids=_sample(c, sample, base, where))
+    return c
 
 
-def parse(raw: Any, source: str = CONFIG_PATH) -> list[Comparison]:
-    """The comparisons in a loaded YAML document. Raises :class:`ComparisonsError` on anything it refuses."""
+def parse(raw: Any, source: str = CONFIG_PATH, base: Path | None = None) -> list[Comparison]:
+    """The comparisons in a loaded YAML document. Raises :class:`ComparisonsError` on anything it refuses. *base*:
+    the config file's directory, which a ``sample`` path is relative to."""
     if raw is None:
         return []
     if not isinstance(raw, dict) or set(raw) - {"comparisons"}:
@@ -206,19 +263,31 @@ def parse(raw: Any, source: str = CONFIG_PATH) -> list[Comparison]:
     items = raw.get("comparisons") or []
     if not isinstance(items, list):
         raise ComparisonsError(f"{source}: comparisons must be a list")
-    out = [_comparison(c, i, source) for i, c in enumerate(items)]
+    out = [_comparison(c, i, source, base) for i, c in enumerate(items)]
     names = [c.name for c in out]
     if dup := sorted({n for n in names if names.count(n) > 1}):
         raise ComparisonsError(f"{source}: comparison name(s) used twice: {', '.join(dup)}")
     return out
 
 
-_cache: tuple[str, int, list[Comparison]] | None = None
+_cache: tuple[str, int, tuple[int, ...], list[Comparison]] | None = None
+
+
+def _sample_stamp(p: Path, comps: list[Comparison]) -> tuple[int, ...]:
+    """The fixed samples' mtimes: an edited sample file is read again, as an edited config is."""
+    out = []
+    for c in comps:
+        if c.sample:
+            try:
+                out.append((Path(c.sample) if Path(c.sample).is_absolute() else p.parent / c.sample).stat().st_mtime_ns)
+            except OSError:
+                out.append(-1)
+    return tuple(out)
 
 
 def load(path: str | Path | None = None) -> list[Comparison]:
     """Every comparison, in config order. A missing file is none (every pack goes to its tier's model, with a
-    warning); a bad one raises :class:`ComparisonsError`, as a bad limits file does."""
+    warning); a bad one, or a bad sample file, raises :class:`ComparisonsError`, as a bad limits file does."""
     global _cache
     p = Path(path) if path is not None else config_file()
     try:
@@ -226,8 +295,9 @@ def load(path: str | Path | None = None) -> list[Comparison]:
     except OSError:
         logger.warning("no %s: no comparison deals a pack, every one goes to its tier's model", p)
         return []
-    if _cache is not None and _cache[0] == str(p) and _cache[1] == mtime:
-        return _cache[2]
+    if (_cache is not None and _cache[0] == str(p) and _cache[1] == mtime
+            and _cache[2] == _sample_stamp(p, _cache[3])):
+        return _cache[3]
     try:
         raw = yaml.safe_load(p.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
@@ -236,8 +306,8 @@ def load(path: str | Path | None = None) -> list[Comparison]:
         rel = str(p.resolve().relative_to(Path.cwd().resolve()))
     except ValueError:
         rel = str(p)
-    got = parse(raw, rel)
-    _cache = (str(p), mtime, got)
+    got = parse(raw, rel, p.parent)
+    _cache = (str(p), mtime, _sample_stamp(p, got), got)
     return got
 
 
@@ -288,6 +358,9 @@ def walk(pack_id: str, tier: str, *, hold: Any = None, today: date | None = None
     for c in for_tier(tier, comparisons):
         if not c.started(today):
             got.steps.append(Step(c.name, "not_started", why=f"starts {c.start}"))
+            continue
+        if not c.in_sample(pack_id):
+            got.steps.append(Step(c.name, "falls_through", why=f"not in the fixed sample {c.sample}"))
             continue
         arm = deal(c, pack_id)
         if c.deal_rule == "even":

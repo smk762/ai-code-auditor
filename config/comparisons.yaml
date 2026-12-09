@@ -26,6 +26,21 @@
 # comparison deals goes to the tier's model: Sonnet. Spend caps (config/limits.yaml) still bind: an arm whose
 # provider is out of budget skips its packs that night, and the report counts them.
 comparisons:
+  # The LOW cheap-model test (owner's go, 2026-12-09): 40 packs per arm, a fixed sample drawn by
+  # `ai-audit compare draw low-cheap-4way-1 --per-arm 40 --write` and worked each pack once by
+  # `ai-audit compare run` (ai-audit-pack-loop.service runs it before the nightly, inside the same night budgets).
+  # First, so it takes its packs before outside-low and the Haiku/Sonnet trial; a pack outside the sample falls
+  # through to them as before. Read it after 2026-12-20 (ai-audit compare report).
+  - name: low-cheap-4way-1
+    tier: LOW
+    start: 2026-12-10
+    sample: samples/low-cheap-4way-1.json
+    note: "fixed sample, 40 per arm; read after 2026-12-20; a gap under ~31 points can't show at n=40"
+    arms:
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
+      - {agent: "claude-code:claude-sonnet-5.5", model: claude-sonnet-5-5}
+      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7}
+      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon}
   # Outside models (auditor/fix_loop.py), 10% each of the MEDIUM and of the LOW packs. Both use the salt
   # "outside-1" that pack_loop.outside in config/limits.yaml used before #546 task 6: a pack keeps its model.
   - name: outside-medium

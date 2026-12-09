@@ -671,6 +671,11 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
         packs = sorted(d["arm"].get((c.name, a.agent), []), key=lambda e: (
             work._SEV_RANK.get(str(e.get("severity") or "").upper(), 5), -float(e.get("score") or 0), str(e.get("id"))))
         chosen = [str(e.get("id")) for e in packs[:per_arm]]
+        if c.sample:  # a fixed sample: exactly its packs not yet worked, whatever --per-arm says
+            done = {str((r.get("pick") or {}).get("id")) for r in sessions if r.get("comparison") == c.name
+                    and not r.get("preflight")}
+            chosen = [pid for pid, g in c.sample_ids if g == a.agent and pid not in done]
+            packs = [e for e in packs if str(e.get("id")) in set(chosen)]
         ids += chosen
         est = session_estimate(a.model, sessions)
         provider = provider_of(a.model)
@@ -687,7 +692,8 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
                 x is not None for x in expected) else None,
             "worst_usd": round(sum(a["worst_usd"] for a in arms), 2),
             "detectable_gap_at_per_arm": detectable_gap(per_arm, per_arm),
-            "run": f"ai-audit pack-loop --ids {','.join(ids)} --budget-usd <dollars>" if ids else "",
+            "run": (f"ai-audit compare run {c.name} --budget-usd <dollars>" if c.sample else
+                    f"ai-audit pack-loop --ids {','.join(ids)} --budget-usd <dollars>") if ids else "",
             "note": "Dry run: nothing was spent. A provider's night budget and per-severity cap still bind when it "
                     "runs (config/limits.yaml), so a large sample takes several nights; Claude arms share "
                     "Anthropic's."}
