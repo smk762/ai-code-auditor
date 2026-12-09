@@ -267,3 +267,13 @@ def issue_fields(body: str) -> dict[str, str]:
         val = m.group(2).strip()
         out[m.group(1).strip()] = "" if val == "_No response_" else val
     return out
+
+
+def agent_for(model: str) -> str:
+    """The ``Agent:`` trailer for a pack-loop session on *model* (``claude-sonnet-5-5`` →
+    ``claude-code:claude-sonnet-5.5``, ``xai/grok-4.7`` → ``fix-loop:grok-4.7``): autonomy earns and loses levels per
+    agent, so each model must sign as itself. Every agent starts at autonomy's ``default`` and moves by the same
+    rules, whatever its provider. Here, not in ``pack_loop``, so ``comparisons`` checks its arms without a cycle."""
+    from auditor.providers import OUTSIDE_TOOL, is_outside
+
+    return agent_id(OUTSIDE_TOOL if is_outside(model) else "claude-code", model)

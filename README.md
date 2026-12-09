@@ -324,6 +324,10 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit agents usage` | Per agent token (and the shared token): API calls, claims, validate_patch runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and the last 7 days |
 | `ai-audit actions` | The action record (#546): each agent action with model, tier, outcome, tokens and backed cost, joined from the action log, pack-loop logs and spend ledger |
 | `ai-audit cost-efficiency` | Cost per successful outcome by action type, model and tier, waste by cause, cheaper-model cells (#546); cost never moves a rank |
+| `ai-audit compare` | Hash-split comparisons of agents within a tier (config/comparisons.yaml, #546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank |
+| `ai-audit compare assign` | Which comparison and arm a pack falls in, and why |
+| `ai-audit compare report` | Per comparison and arm: assigned, attempted, resolved (credited), wontfix, errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect |
+| `ai-audit compare sample` | A fixed sample of a comparison's open packs per arm, priced from the run logs; spends nothing (run it with the pack-loop line it prints) |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |

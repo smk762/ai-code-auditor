@@ -619,6 +619,23 @@ def _build_parser() -> argparse.ArgumentParser:
     costeff.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
     costeff.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    cmp_ = sub.add_parser("compare", help="Hash-split comparisons of agents within a tier (config/comparisons.yaml, "
+                          "#546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank")
+    cmp_sub = cmp_.add_subparsers(dest="compare_cmd", required=True)
+    ca = cmp_sub.add_parser("assign", help="Which comparison and arm a pack falls in, and why")
+    ca.add_argument("pack", help="Pack id")
+    ca.add_argument("--json", action="store_true", help="Print it as JSON")
+    cr = cmp_sub.add_parser("report", help="Per comparison and arm: assigned, attempted, resolved (credited), wontfix, "
+                            "errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect")
+    cr.add_argument("--json", action="store_true", help="Print the report as JSON")
+    cs = cmp_sub.add_parser("sample", help="A fixed sample of a comparison's open packs per arm, priced from the run "
+                            "logs; spends nothing (run it with the pack-loop line it prints)")
+    cs.add_argument("comparison", help="Comparison name")
+    cs.add_argument("--per-arm", type=int, default=40, help="Packs per arm (default 40)")
+    cs.add_argument("--dry-run", action="store_true", required=True,
+                    help="Required: this command only prices; the pack loop runs the sample")
+    cs.add_argument("--json", action="store_true", help="Print it as JSON")
+
     tenv = sub.add_parser("test-env", help="Can validate_patch run each project's tests? Collects tests in the "
                           "validator's own envs, per repo (no tests run); reports missing test deps")
     tenv.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -1223,6 +1240,9 @@ def _run_pack_loop(args, out: str) -> None:
         from auditor.usage_store import refresh_quietly
 
         print(f"action record: {refresh_quietly(out)}", file=sys.stderr)
+        from auditor.comparison_report import refresh_quietly as refresh_comparisons
+
+        print(f"comparisons: {refresh_comparisons(out)}", file=sys.stderr)
 
 def _run_watchdog(args, out: str) -> None:
     from dataclasses import asdict
@@ -1649,6 +1669,34 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         return
     for row in rows:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
+
+
+def _run_compare(args: argparse.Namespace) -> None:
+    """``ai-audit compare``: the hash-split comparisons (auditor/comparison_report.py). Read-only; spends nothing."""
+    from auditor import comparison_report
+    from auditor.comparisons import ComparisonsError
+
+    out = load_ecosystem_config().output_dir
+    try:
+        if args.compare_cmd == "assign":
+            try:
+                got = comparison_report.assign(out, args.pack)
+            except KeyError:
+                sys.exit(f"ai-audit compare assign: no pack {args.pack!r} in the pack index")
+            print(json.dumps(got, indent=2) if args.json else comparison_report.render_assign(got))
+        elif args.compare_cmd == "report":
+            rep = comparison_report.refresh(out)  # and the API serves what this wrote
+            print(json.dumps(rep, indent=2) if args.json else comparison_report.render(rep))
+        else:
+            if args.per_arm < 1:
+                sys.exit("ai-audit compare sample: --per-arm must be at least 1")
+            try:
+                got = comparison_report.sample(out, args.comparison, args.per_arm)
+            except KeyError:
+                sys.exit(f"ai-audit compare sample: no comparison {args.comparison!r} in config/comparisons.yaml")
+            print(json.dumps(got, indent=2) if args.json else comparison_report.render_sample(got))
+    except ComparisonsError as exc:
+        sys.exit(f"ai-audit compare: {exc}")
 
 
 def _run_merge_grant(args: argparse.Namespace) -> None:
@@ -3058,6 +3106,8 @@ def main() -> None:
         except ValueError as exc:
             sys.exit(f"ai-audit cost-efficiency: {exc}")
         print(json.dumps(rep, indent=2) if args.json else cost_efficiency.render(rep))
+    elif args.command == "compare":
+        _run_compare(args)
     elif args.command == "actions":
         from auditor import action_record
 

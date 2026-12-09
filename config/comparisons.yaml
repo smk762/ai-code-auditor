@@ -1,0 +1,48 @@
+# Hash-split comparisons (#546 task 6, auditor/comparisons.py): which agent the nightly pack loop gives each pack of a
+# risk tier, so two or more agents can be compared on like work. Every split the pack loop makes is declared here,
+# and nowhere else: `ai-audit compare assign <pack>` says where a pack falls and why, `ai-audit compare report` (and
+# GET /audit/trust/comparisons.json, /ui/trust/comparisons) what each arm has done with its packs.
+#
+# Every change is recorded with `ai-audit harness-change add` (CLAUDE.md): it decides which model works which pack.
+# A comparison never moves a rank: it informs a person (auditor/autonomy.py doesn't read it).
+#
+# A comparison:
+#   name     unique, lowercase words and digits joined by "-"
+#   tier     LOW (LOW and INFO packs) or MEDIUM. HIGH packs, and every security or sensitive pack whatever its
+#            severity, go to Opus by the tiers rule (pack_loop.route) and are never split: a HIGH comparison is
+#            refused until a person changes that rule.
+#   salt     what a pack id is hashed with: sha256("<salt>:<pack id>"). Default: the name. A new salt deals every
+#            pack again, so changing it starts a new trial; keep it while a trial runs.
+#   start    optional date (YYYY-MM-DD): before it the comparison deals nothing, and its report counts from it.
+#   arms     two or more {agent, model}: agent is the id the server credits (the token's agent, never a trailer);
+#            model is what the pack loop runs it on, and agent must be that model's (pack_loop.agent_for).
+#            With share_pct on every arm, a pack's point in 0-100 (sha256 mod 10000 / 100) falls in an arm's band,
+#            in the order listed, and the rest of the tier falls through (one arm is then allowed: a share). Without
+#            share_pct the arms split the tier evenly: sha256 mod the number of arms indexes the list.
+#
+# Order matters: a pack of a tier goes to the first comparison of that tier that deals it an arm which may take it;
+# one that falls through, or whose arm is held (an outside model in a repo that hasn't set allow_outside_models, its
+# key or night budget missing, or a fix-loop session already failed on the pack), goes on to the next. A pack no
+# comparison deals goes to the tier's model: Sonnet. Spend caps (config/limits.yaml) still bind: an arm whose
+# provider is out of budget skips its packs that night, and the report counts them.
+comparisons:
+  # Outside models (auditor/fix_loop.py), 10% each of the MEDIUM and of the LOW packs. Both use the salt
+  # "outside-1" that pack_loop.outside in config/limits.yaml used before #546 task 6: a pack keeps its model.
+  - name: outside-medium
+    tier: MEDIUM
+    salt: outside-1
+    arms:
+      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}  # 3.00 in / 15.00 out per 1M
+      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}               # 2.00 in / 6.00 out per 1M
+  - name: outside-low
+    tier: LOW
+    salt: outside-1
+    arms:
+      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}
+      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}
+  # The LOW trial (2026-12): what the outside share leaves of LOW, half Haiku, half Sonnet.
+  - name: low-haiku-vs-sonnet-1
+    tier: LOW
+    arms:
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
+      - {agent: "claude-code:claude-sonnet-5.5", model: claude-sonnet-5-5}

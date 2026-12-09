@@ -18,10 +18,9 @@ these settings from the environment any more.
 - **Scope policy** (``tokens.max_scope_by_model``, #512): the one mapping of names to words, not numbers. Each key is
   a model (``claude-haiku-5.5``), each value the highest agent-token scope it may hold (``read``, ``work`` or
   ``admin``); a model not listed may hold any. :func:`max_scope_by_model` reads it.
-- **Outside models** (``pack_loop.outside``): the other mapping keyed by names. Each key is an outside model
-  (``xai/grok-4.7``) with a ``tier`` (the Claude tier it stands beside: ``sonnet`` or ``haiku``) and a ``share_pct``
-  (the percent of that tier's pack-loop packs it is given). :func:`outside_models` reads it; the shares may not pass
-  100 together.
+- **Outside models' shares** are not limits: which agent works which pack is a hash-split comparison in
+  ``config/comparisons.yaml`` (``auditor/comparisons.py``, #546 task 6). A ``pack_loop.outside`` key left here
+  stops the load with a LimitsError that says where it moved; their night and monthly budgets stay here.
 - **Retired variables** (``RETIRED_ENV``): if one is still set (a host ``.env`` from before), the first load logs
   one warning naming it, never its value, and the key that replaces it. The value is ignored.
 
@@ -132,11 +131,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
 # Mappings whose keys are names (a model) and whose values are one of a set of words, not a number.
 SCOPE_POLICY = "tokens.max_scope_by_model."
 TOKEN_SCOPES = ("read", "work", "admin")
-# The outside models that take a share of the pack loop's packs: ``pack_loop.outside.<provider>/<model>.tier`` (the
-# Claude tier it stands beside) and ``.share_pct`` (percent of that tier's packs it is given).
-OUTSIDE_MODELS = "pack_loop.outside."
-OUTSIDE_FIELDS = ("tier", "share_pct")
-OUTSIDE_TIERS = ("sonnet", "haiku")
+# Where the outside models' pack shares were before #546 task 6: a key under it is refused, naming where it moved.
+MOVED_OUTSIDE = "pack_loop.outside"  # the outside models' shares: now comparisons in config/comparisons.yaml
 SHARED_ONLY = ("spend.total_usd", "spend.reset_day", "spend.providers.")
 
 # The environment variables these keys replaced. Set, each is ignored with a warning naming it.
@@ -198,8 +194,9 @@ def _check(key: str, value: Any, where: Path) -> Any:
         if value not in TOKEN_SCOPES:
             raise LimitsError(f"{where}: {key} must be one of {', '.join(TOKEN_SCOPES)}, got {value!r}")
         return value
-    if key.startswith(OUTSIDE_MODELS):
-        return _check_outside(key, value, where)
+    if key == MOVED_OUTSIDE or key.startswith(MOVED_OUTSIDE + "."):
+        raise LimitsError(f"{where}: {key}: the outside models' shares moved to config/comparisons.yaml (a "
+                          "comparison per tier, salt outside-1, so no pack changes model); their budgets stay here")
     if key not in SPEC:
         raise LimitsError(f"{where}: unknown key {key!r} (the keys are in auditor/limits.py SPEC)")
     kind, _ = SPEC[key]
@@ -224,33 +221,6 @@ def _check(key: str, value: Any, where: Path) -> Any:
         bound += f" and at most {kind.hi:g}" if math.isfinite(kind.hi) else ""
         raise LimitsError(f"{where}: {key} must be {bound}, got {value!r}")
     return int(value) if kind.integer else float(value)
-
-
-def _check_outside(key: str, value: Any, where: Path) -> Any:
-    model, _, name = key.removeprefix(OUTSIDE_MODELS).rpartition(".")
-    provider, _, bare = model.partition("/")
-    if name not in OUTSIDE_FIELDS or provider not in OUTSIDE_PROVIDERS or not bare:
-        raise LimitsError(f"{where}: {key}: want pack_loop.outside.<provider>/<model>.<{'|'.join(OUTSIDE_FIELDS)}> "
-                          f"with a provider of {', '.join(OUTSIDE_PROVIDERS)}")
-    if name == "tier":
-        if value not in OUTSIDE_TIERS:
-            raise LimitsError(f"{where}: {key} must be one of {', '.join(OUTSIDE_TIERS)}, got {value!r}")
-        return value
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
-        raise LimitsError(f"{where}: {key} must be a percentage, 0 to 100, got {value!r}")
-    return float(value)
-
-
-def _check_outside_whole(values: dict[str, Any], where: str) -> None:
-    """Every outside model has both fields, and the shares together leave Claude something."""
-    models = outside_models(values)
-    for model, got in models.items():
-        missing = [f for f in OUTSIDE_FIELDS if f not in got]
-        if missing:
-            raise LimitsError(f"{where}: pack_loop.outside.{model} lacks {', '.join(missing)}")
-    total = sum(m["share_pct"] for m in models.values())
-    if total > 100:
-        raise LimitsError(f"{where}: the pack_loop.outside shares add up to {total:g}%, more than every pack")
 
 
 def _read(path: Path, *, profile_copy: bool) -> dict[str, Any] | None:
@@ -317,7 +287,6 @@ def load() -> dict[str, Any]:
             got = _read(p, profile_copy=i > 0)
             if got:
                 values.update(got)
-        _check_outside_whole(values, " + ".join(str(p) for p in files))
         _cache = (stamp, values)
         return values
 
@@ -368,16 +337,6 @@ def usd(key: str) -> float | None:
 def max_scope_by_model() -> dict[str, str]:
     """``tokens.max_scope_by_model``: each listed model's highest agent-token scope."""
     return {k.removeprefix(SCOPE_POLICY): v for k, v in load().items() if k.startswith(SCOPE_POLICY)}
-
-
-def outside_models(values: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
-    """``pack_loop.outside``: ``{"xai/grok-4.7": {"tier": "sonnet", "share_pct": 10.0}}``, by model id."""
-    out: dict[str, dict[str, Any]] = {}
-    for k, v in (load() if values is None else values).items():
-        if k.startswith(OUTSIDE_MODELS):
-            model, _, name = k.removeprefix(OUTSIDE_MODELS).rpartition(".")
-            out.setdefault(model, {})[name] = v
-    return dict(sorted(out.items()))
 
 
 def pack_loop_night_usd() -> dict[str, float | None]:
