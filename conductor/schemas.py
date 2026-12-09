@@ -72,7 +72,7 @@ class DraftPr:
     repo: str
     action: DraftPrAction = "review"
     code_review: CodeReviewSummary | None = None
-    autonomy: str = ""  # "<level>: <why>" from auditor.autonomy (#61)
+    autonomy: str = ""  # "<rank>: <why>" from auditor.autonomy (#546)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {

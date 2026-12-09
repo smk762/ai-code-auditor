@@ -288,7 +288,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit merge-poll` | Poll GitHub API for dev tip changes across mirrors; enqueue merge-refresh for moved SHAs |
 | `ai-audit pr-intel` | Blocked-PR intel across mirrors: blockers, resolution path, spoken brief (read-only) |
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
-| `ai-audit autonomy` | Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step |
+| `ai-audit autonomy` | Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them |
+| `ai-audit harm-label` | Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person) |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit awaiting-evidence` | Re-validate open PRs labelled awaiting-evidence (drafts only for want of validate_patch evidence); marks a proven one ready, hands a failing one to a person |
 | `ai-audit validate-circuit` | The timeout circuit: repos validate_patch refuses on a base commit whose tests kept timing out; --clear closes a repo's (a person's call) |
@@ -314,6 +315,11 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit agent-token revoke` | Refuse tokens from the next request on (every filter given must match) |
 | `ai-audit agent-token rotate` | Issue a replacement (same agent, scope, label, expiry length) and revoke the old one after tokens.rotate_grace_hours |
 | `ai-audit agent-token list` | Every token: agent, scope, label, dates and a hash prefix |
+| `ai-audit merge-grant` | Merge grants (#546 task 5): a person's standing permission for the server's merge route, with a required expiry; same as /audit/autonomy/grants |
+| `ai-audit merge-grant add` | Let the merge route merge for an agent in named repos while its rank is pr (never past the sensitive list, policy paths, a suspension, an unvalidated diff, red CI or a repo whose CI isn't a merge signal) |
+| `ai-audit merge-grant revoke` | End a live grant now |
+| `ai-audit merge-grant list` | The live grants |
+| `ai-audit merge-enforcement` | Is the merge route the only thing merging into dev? Read-only: branch protection per repo (check), merges the route's log doesn't account for (reconcile) |
 | `ai-audit agents` | Per-agent reports (#501) |
 | `ai-audit agents usage` | Per agent token (and the shared token): API calls, claims, validate_patch runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and the last 7 days |
 | `ai-audit actions` | The action record (#546): each agent action with model, tier, outcome, tokens and backed cost, joined from the action log, pack-loop logs and spend ledger |

@@ -74,6 +74,9 @@ GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth)
 GET  /ui/recurrence-labels            Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)
 GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label.
                                      ?round=recheck (both): the #336 blind recheck, its own pairs and labels file
+GET  /ui/harm-labels                  Harm review (#546): a person says whether a fix-forward means the PR broke something
+GET  /audit/trust/harm-candidates.json Its list (?all=1 includes labelled ones; the commit diff as untrusted data);
+                                     POST /audit/trust/harm-labels (a person only: every agent token is refused)
 GET  /ui/class-review                 What pack neighbourhoods say about the class taxonomy (#360); JSON at /audit/class-review.json
 GET  /ui/class-relabel                Relabelling class-gold rows a taxonomy change may have moved (#360)
 GET  /audit/class-relabel.json        Its queue; POST /audit/class-relabel (auth) saves one relabel
@@ -100,7 +103,11 @@ GET|POST /mcp                         MCP server (streamable HTTP): the agent pa
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
-GET  /audit/autonomy/decide           The level an agent may act at for its PR (repo, pr; the rest is derived)
+GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR (repo, pr; the rest is derived)
+POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
+GET  /audit/autonomy/grants.json      Live merge grants: a person's standing permission, with an expiry
+POST /audit/autonomy/grants           Record a merge grant (a person only: no agent token, admin included)
+POST /audit/autonomy/grants/{id}/revoke  End a live merge grant (a person only)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 GET  /audit/validate/circuits.json    The timeout circuit: (repo, base commit)s whose validate_patch runs keep timing out
 POST /audit/validate/circuits/clear   A person (admin) closes a repo's timeout circuits
@@ -1502,6 +1509,12 @@ def get_recurrence_labels_page() -> HTMLResponse:
     return HTMLResponse(render_page("recurrence_labels.html", "/ui/recurrence-labels"))
 
 
+@app.get("/ui/harm-labels", response_class=HTMLResponse)
+def get_harm_labels_page() -> HTMLResponse:
+    """Harm review (#546): a person labels each fix-forward candidate harmful, incomplete or a false match."""
+    return HTMLResponse(render_page("harm_labels.html", "/ui/harm-labels"))
+
+
 @app.get("/ui/class-review", response_class=HTMLResponse)
 def get_class_review_page() -> HTMLResponse:
     """What active packs' neighbourhoods say about the class taxonomy (#360)."""
@@ -2217,6 +2230,58 @@ def post_recurrence_label(body: _PairLabel) -> JSONResponse:
         raise HTTPException(status_code=404, detail=f"{body.pair_id} is not in the labelling queue") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
+
+
+@app.get("/audit/trust/harm-candidates.json")
+def get_harm_candidates_json(all: bool = Query(False)) -> JSONResponse:
+    """Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later
+    commit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data."""
+    from auditor import harm_labels, untrusted
+
+    items = harm_labels.candidates(_output_dir())
+    if not all:
+        items = [c for c in items if not c["label"]]
+    for c in items[:harm_labels.DIFF_ITEMS]:
+        c["diff"] = untrusted.block(harm_labels.diff(str(c.get("repo") or ""), str(c.get("sha") or "")))
+    return JSONResponse({"items": items, "labels": [{"id": k, "text": v} for k, v in harm_labels.LABEL_TEXT.items()],
+                         "pending": sum(1 for c in items if not c["label"]), "untrusted": ["subject", "diff"],
+                         "note": untrusted.NOTE})
+
+
+def _require_person_auth(
+    _auth: None = Depends(_require_mutating_auth),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
+) -> None:
+    """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
+    included: an agent never labels harm, its own or another's (#546). Builds on ``_require_mutating_auth``."""
+    from auditor import agent_tokens
+
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None:
+        raise HTTPException(status_code=403, detail=f"{grant.agent}'s token can't label harm: only a person does")
+
+
+class _HarmLabel(BaseModel):
+    id: str = Field(min_length=3, max_length=600)
+    label: str = Field(max_length=40)
+    note: str = Field(default="", max_length=500)
+
+
+@app.post("/audit/trust/harm-labels", dependencies=[Depends(_require_person_auth)])
+def post_harm_label(body: _HarmLabel) -> JSONResponse:
+    """Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``)."""
+    from auditor import harm_labels
+
+    by = action_log.caller() or "person"
+    try:
+        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, output_dir=_output_dir()))
+    except harm_labels.LabelError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc
 
 
 @app.get("/audit/trust/eval.json")
@@ -3896,29 +3961,120 @@ def get_autonomy_decide(
     paths: str = Query(default="", max_length=8000, description="ignored: the PR's diff on GitHub is used"),
     title: str = Query(default="", max_length=500, description="ignored: the PR's title on GitHub is used"),
 ) -> JSONResponse:
-    """The level the agent behind PR *pr* may act at (#61), so it knows whether it may merge its own green PR
-    (only at ``auto_merge``). Derived on the server (``auditor/merge_trust.py``): the paths, title and draft state
-    from GitHub, the packs, class and agent from the validate_patch run that resolved packs on that exact diff and
-    the token that called it. ``agent``, ``class``, ``paths`` and ``title`` are accepted from older callers and
-    ignored (listed in ``ignored``); without ``pr`` nothing can be derived and the answer fails closed. Read-only,
-    no auth: the answer grants nothing the merge itself doesn't still need."""
+    """The rank the agent behind PR *pr* may act at (#546), so it knows whether it may merge its own green PR: only
+    at ``merge`` (``may_merge``). ``level`` repeats the answer in the four levels before ranks (``pr`` is
+    ``ready_pr``, ``merge`` is ``auto_merge``) for agents on today's house rules. Derived on the server
+    (``auditor/merge_trust.py``): the paths, title and draft state from GitHub, the packs, their tier and class and the
+    agent from the validate_patch run that resolved packs on that exact diff and the token that called it. ``agent``,
+    ``class``, ``paths`` and ``title`` are accepted from older callers and ignored (listed in ``ignored``); without
+    ``pr`` nothing can be derived and the answer fails closed. Read-only, no auth: the answer grants nothing the
+    merge itself doesn't still need."""
     from auditor import autonomy
 
     sent = {"agent": agent, "class": finding_class, "paths": paths, "title": title}
     ignored = sorted(k for k, v in sent.items() if v)
     if pr is None:
-        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir()), "draft_pr",
+        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir()), "pr",
                              "fail closed (no pr= given: the server derives the change from the PR)")
         derived: dict[str, Any] | None = None
     else:
         d, got = autonomy.decide_pr(repo, pr, output_dir=_output_dir())
         derived = got.as_dict()
-    body: dict[str, Any] = {"level": d.level, "reason": d.reason, "scope": d.scope, "irreversible": d.irreversible,
-                            "may_merge": d.level == "auto_merge", "derived": derived}
+    body: dict[str, Any] = {**d.as_dict(), "derived": derived}
     if ignored:
         body["ignored"] = {"params": ignored, "why": "class, paths, title and agent are derived on the server from "
                            "the PR and validate_patch's record; the values sent were not used"}
     return JSONResponse(body)
+
+
+class _MergeRequest(BaseModel):
+    repo: str = Field(..., min_length=1, max_length=100)
+    pr: int = Field(..., ge=1)
+
+
+@app.post("/audit/autonomy/merge", dependencies=[Depends(_require_mutating_auth)])
+def post_autonomy_merge(body: _MergeRequest) -> JSONResponse:
+    """The server merges PR *pr* itself (``auditor/server_merge.py``), with its own GitHub identity, when decide
+    allows it for the caller's own agent (or a live grant does), the PR is open, not a draft, based on dev, mergeable,
+    green on the head decide judged, and the repo's CI counts as a merge signal; the merge is pinned to that head.
+    200 with ``merged: true`` and the merge sha, else 409 with every reason. Work scope: an agent's own token."""
+    from auditor import server_merge
+
+    o = server_merge.merge(body.repo, body.pr, agent=action_log.agent(), output_dir=_output_dir())
+    out = {**o.as_dict(), "attribution": _attribution()}
+    if o.merged:
+        return JSONResponse(out)
+    return JSONResponse(status_code=409, content={"detail": {**out, "error": "not merged: " + "; ".join(o.reasons)}})
+
+
+def _require_person(
+    _auth: None = Depends(_require_mutating_auth),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
+) -> None:
+    """A person only (the shared token, an auth code, an admin JWT): every agent token is refused, admin included,
+    so no agent can grant itself anything."""
+    from auditor import agent_tokens
+
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None or action_log.agent():
+        raise HTTPException(status_code=403, detail="merge grants are a person's: no agent token may add or revoke "
+                                                    "one (admin included); use the shared token or an admin JWT")
+
+
+class _GrantAdd(BaseModel):
+    agent: str = Field(..., min_length=1, max_length=100, description="<tool>[:<model>], or * for any agent")
+    repos: list[str] = Field(..., min_length=1, max_length=50)
+    reason: str = Field(..., min_length=20, max_length=1000)
+    by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
+    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
+    tier_ceiling: str = Field(default="", max_length=10, description="LOW, MEDIUM or HIGH; empty for any tier")
+
+
+class _GrantRevoke(BaseModel):
+    reason: str = Field(..., min_length=20, max_length=1000)
+    by: str = Field(..., min_length=1, max_length=80)
+
+
+@app.get("/audit/autonomy/grants.json")
+def get_merge_grants() -> JSONResponse:
+    """The live merge grants (``auditor/merge_grants.py``). Read-only, no auth: the policy page lists them too."""
+    from auditor import merge_grants
+
+    return JSONResponse({"grants": merge_grants.live(_output_dir()), "max_days": merge_grants.MAX_DAYS,
+                         "min_reason": merge_grants.MIN_REASON})
+
+
+@app.post("/audit/autonomy/grants", dependencies=[Depends(_require_person)])
+def post_merge_grant(body: _GrantAdd) -> JSONResponse:
+    """Record a merge grant: a person's standing permission for the merge route, with a required expiry (at most
+    30 days). It never beats the sensitive list, policy paths, a suspension, the validated-diff match, green CI or
+    the merge signal. Same as ``ai-audit merge-grant add``."""
+    from auditor import merge_grants
+
+    try:
+        row = merge_grants.add(agent=body.agent, repos=body.repos, reason=body.reason, by=body.by,
+                               expires=body.expires, tier_ceiling=body.tier_ceiling, output_dir=_output_dir(),
+                               recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+    except merge_grants.GrantError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(grant=row["id"])
+    return JSONResponse(row)
+
+
+@app.post("/audit/autonomy/grants/{grant_id}/revoke", dependencies=[Depends(_require_person)])
+def post_merge_grant_revoke(grant_id: str, body: _GrantRevoke) -> JSONResponse:
+    """End a live merge grant now. Same as ``ai-audit merge-grant revoke``."""
+    from auditor import merge_grants
+
+    try:
+        row = merge_grants.revoke(grant_id, reason=body.reason, by=body.by, output_dir=_output_dir(),
+                                  recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+    except merge_grants.GrantError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse(row)
 
 
 @app.get("/audit/pr-summary")

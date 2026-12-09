@@ -59,6 +59,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, get_args
 
+from auditor import risk
+from auditor.risk import Tier
+
 logger = logging.getLogger(__name__)
 
 ActionType = Literal[
@@ -66,6 +69,8 @@ ActionType = Literal[
     "claim", "release", "resolve", "unverified", "wontfix", "obsolete", "status",
     # the rest of the pack loop's requests
     "validate", "feedback", "guard",
+    # the server merging an agent's PR on its request (#546 task 5), merged or refused
+    "merge",
     # model sessions: a pack-loop session, a CI fix session
     "session", "ci_fix",
     # model calls of the server's own jobs, by ledger lane
@@ -76,8 +81,7 @@ ActionType = Literal[
 ACTION_TYPES: tuple[str, ...] = get_args(ActionType)
 Billing = Literal["api", "plan", "unknown"]
 BILLINGS: tuple[str, ...] = get_args(Billing)
-Tier = Literal["LOW", "MEDIUM", "HIGH"]
-TIERS: tuple[str, ...] = get_args(Tier)
+TIERS: tuple[str, ...] = risk.TIERS  # one definition with pack_loop.route and the trust ranks (auditor/risk.py)
 Source = Literal["action_log", "pack_loop", "ci_log", "ledger"]
 SOURCES: tuple[str, ...] = get_args(Source)
 CostBasis = Literal["ledger", "run_log", "cap"]
@@ -112,7 +116,11 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/outcome-labels": "label",
     "POST /audit/repro-labels": "label",
     "POST /audit/recurrence-labels": "label",
+    "POST /audit/trust/harm-labels": "label",
     "POST /audit/agents/tokens": "admin",
+    "POST /audit/autonomy/merge": "merge",
+    "POST /audit/autonomy/grants": "admin",
+    "POST /audit/autonomy/grants/{grant_id}/revoke": "admin",
     "POST /audit/agents/tokens/revoke": "admin",
     "POST /audit/agents/tokens/{sha_prefix}/rotate": "admin",
     "POST /audit/usage/credit": "admin",
@@ -142,7 +150,7 @@ LANE_TYPES: dict[str, ActionType] = {
     "prose_rules": "judge", "eval": "eval", "fixer_eval": "eval", "hunter_loop": "hunt", "hunter_weekly": "hunt",
     "conductor": "conductor", "pack_loop": "session",
 }
-SEVERITY_TIERS: dict[str, Tier] = {"CRITICAL": "HIGH", "HIGH": "HIGH", "MEDIUM": "MEDIUM", "LOW": "LOW", "INFO": "LOW"}
+SEVERITY_TIERS: dict[str, Tier] = {sev: t for t, sevs in risk.SEVERITIES.items() for sev in sevs}
 SYSTEM = "system"  # the agent of a ledger row no agent spent: the server's own jobs
 SHARED = "token"  # the shared AI_AUDIT_API_TOKEN (people, the CLI, nightly jobs)
 GROUP_KEYS = ("agent", "model", "tier", "security", "action_type", "repo", "finding_class", "billing", "source",

@@ -118,20 +118,21 @@ def test_dry_run_attaches_no_placeholder_pr_url(monkeypatch: pytest.MonkeyPatch,
 
 # ── trust-gated autonomy (#61) ───────────────────────────────────────────────
 
-def test_a_scope_at_report_gets_no_pr_and_says_why(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_a_unit_at_report_gets_no_pr_and_says_why(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     conf = tmp_path / "autonomy.yaml"
-    conf.write_text("overrides:\n  - {repo: a, class: '*', level: report, reason: release freeze}\n")
+    conf.write_text("overrides:\n  - {repo: a, rank: report, reason: release freeze}\n")
     monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(conf))
     created = _setup(monkeypatch, tmp_path, [_task("t1", "a", tmp_path)], [_found("t1", "bug in a")],
                      freeze_after_first=False, pr_repos={"a"})
     out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
     assert created == []
     [held] = out["status"]["worker_stats"]["autonomy_held"]
-    assert held["scope"] == f"a/unclassified/{cs.conductor_agent()}" and "release freeze" in held["reason"]
+    assert held["scope"] == f"{cs.conductor_agent()}/HIGH" and "release freeze" in held["reason"]
     assert out["status"]["findings"]["confirmed"] == 1  # still confirmed, just no PR
 
 
-def test_a_promoted_scope_opens_its_pr_ready_for_review(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_a_unit_at_pr_opens_its_pr_as_a_draft(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A conductor PR carries a finding, not a validated fix: a draft at every rank (#546)."""
     import json
 
     created = _setup(monkeypatch, tmp_path, [_task("t1", "a", tmp_path)], [_found("t1", "bug in a")],
@@ -146,15 +147,15 @@ def test_a_promoted_scope_opens_its_pr_ready_for_review(monkeypatch: pytest.Monk
     monkeypatch.setattr(cs, "create_draft_pr", spy)
     (tmp_path / "out").mkdir(exist_ok=True)
     (tmp_path / "out" / "autonomy.json").write_text(json.dumps(
-        {"scopes": {f"a/unclassified/{cs.conductor_agent()}": {"level": "ready_pr", "reason": "promoted: 20 PRs"}}}))
+        {"units": {f"{cs.conductor_agent()}/HIGH": {"rank": "pr", "reason": "promoted: 20 PRs"}}}))
     out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
-    assert created and seen["draft"] is False and seen["agent"] == cs.conductor_agent()
-    assert out["status"]["draft_prs"][0]["autonomy"] == "ready_pr: promoted: 20 PRs"
+    assert created and seen["draft"] is True and seen["agent"] == cs.conductor_agent()
+    assert out["status"]["draft_prs"][0]["autonomy"] == "pr: promoted: 20 PRs"
 
 
-def test_the_conductors_scope_is_its_own_and_follows_its_model(monkeypatch: pytest.MonkeyPatch,
-                                                               tmp_path: Path) -> None:
-    """Another agent's promoted scope never opens the conductor's PR ready, and a new worker model
+def test_the_conductors_unit_is_its_own_and_follows_its_model(monkeypatch: pytest.MonkeyPatch,
+                                                              tmp_path: Path) -> None:
+    """Another agent's unit, or the old worker model's, never holds the conductor's PR back: a new worker model
     is a new agent (#61)."""
     import json
 
@@ -171,11 +172,13 @@ def test_the_conductors_scope_is_its_own_and_follows_its_model(monkeypatch: pyte
     monkeypatch.setenv("AI_AUDIT_WORKER_MODEL", "anthropic/claude-opus-5-5")
     assert cs.conductor_agent() == "conductor:claude-opus-5.5"
     (tmp_path / "out").mkdir(exist_ok=True)
-    (tmp_path / "out" / "autonomy.json").write_text(json.dumps({"scopes": {
-        "a/unclassified/claude-code:claude-opus-5.5": {"level": "ready_pr", "reason": "promoted"},
-        "a/unclassified/conductor:claude-opus-4-5": {"level": "ready_pr", "reason": "promoted"}}}))
-    cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
+    (tmp_path / "out" / "autonomy.json").write_text(json.dumps({"units": {
+        "claude-code:claude-opus-5.5/HIGH": {"rank": "report", "reason": "pinned"},
+        "conductor:claude-opus-4-5/HIGH": {"rank": "report", "reason": "pinned"}}}))
+    out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False,
+                              ingest_rag=False)
     assert seen["draft"] is True and seen["agent"] == "conductor:claude-opus-5.5"
+    assert out["status"]["draft_prs"][0]["autonomy"].startswith("pr: ")  # the other agents' report is theirs
 
 
 def test_a_completed_finding_stays_a_pack_without_a_pr_by_default(monkeypatch: pytest.MonkeyPatch,

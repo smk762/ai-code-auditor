@@ -1,7 +1,8 @@
 """The trust policy page (#546 task 1): built from what the code loads, so it can't drift from it.
 
 The drift tests read each policy source themselves and fail when policy.json leaves something out: a new
-autonomy.Config field, level, threshold, policy path, token scope, work route, evidence kind, gate or model tier.
+autonomy.Config field, rank, tier, tolerance, harm label, effectiveness signal, sensitive entry, policy path, token
+scope, work route, evidence kind, gate or model tier.
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, autonomy, limits, pack_loop, suspension, trailers, trust_eval, trust_metrics
+from auditor import agent_tokens, autonomy, limits, pack_loop, suspension, trailers, trust_eval
 from auditor import trust_policy, ui
 
 
@@ -38,32 +39,83 @@ def test_every_config_field_is_a_setting_with_its_value_meaning_and_source(polic
         assert s["value"] == trust_policy._jsonable(getattr(cfg, f.name))
 
 
-def test_every_level_is_shown_with_what_it_permits(policy: dict) -> None:
-    levels = policy["unlocks"]["levels"]
-    assert [lv["level"] for lv in levels] == list(autonomy.LEVELS)
-    assert all(lv["permits"] and lv["reached"] for lv in levels)
-    assert set(trust_policy.LEVEL_PERMITS) == set(autonomy.LEVELS)
+def test_every_rank_is_shown_with_what_it_permits_and_its_old_level(policy: dict) -> None:
+    ranks = policy["unlocks"]["ranks"]
+    assert [r["rank"] for r in ranks] == list(autonomy.RANKS)
+    assert all(r["permits"] and r["reached"] for r in ranks)
+    assert set(trust_policy.RANK_PERMITS) == set(autonomy.RANKS)
+    assert {r["rank"]: r["level"] for r in ranks} == autonomy.LEVEL_OF_RANK
     cfg = autonomy.load_config()
-    marks = {m: lv["level"] for lv in levels for m in lv["marks"]}
+    marks = {m: r["rank"] for r in ranks for m in r["marks"]}
     assert marks == {"default": cfg.default, "floor": cfg.floor, "ceiling": cfg.ceiling}
 
 
-def test_every_threshold_is_shown_with_its_limit(policy: dict) -> None:
+def test_every_tier_is_shown_with_its_severities_n_and_bound(policy: dict) -> None:
+    from auditor import binomial, risk
+
     cfg = autonomy.load_config()
-    shown = {t["key"]: t for t in policy["defines"]["thresholds"]}
-    assert set(shown) == set(autonomy.THRESHOLDS) | set(cfg.thresholds)
-    assert set(trust_policy.THRESHOLD_MEANING) == set(autonomy.THRESHOLDS)
-    for k, t in shown.items():
-        assert t["limit"] == cfg.thresholds[k] and t["meaning"], k
+    *rows, unknown = policy["defines"]["tiers"]
+    shown = {t["tier"]: t for t in rows}
+    assert [t["tier"] for t in rows] == list(risk.TIERS)
+    assert unknown["tier"] == risk.UNKNOWN_SEVERITY_TIER
+    for tier, t in shown.items():
+        assert t["severities"] == list(risk.SEVERITIES[tier]), tier
+        assert t["n"] == cfg.earn[tier] and t["meaning"], tier
+        assert t["failure_rate_bound"] == round(binomial.interval(0, cfg.earn[tier])[1], 4), tier
+        assert t["tolerance"] == cfg.effectiveness_tolerance[tier], tier
 
 
-def test_every_policy_path_and_irreversible_entry_is_shown(policy: dict) -> None:
+def test_both_signals_are_shown_from_the_config_with_every_number(policy: dict) -> None:
+    from auditor import harm_labels
+
+    cfg = autonomy.load_config()
+    harm = _flat(policy["defines"]["harm"])
+    assert "any date" in harm and "blocks promotion" in harm and "never demotes" in harm
+    assert {r["key"] for r in policy["defines"]["harm"] if "key" in r} == set(harm_labels.LABELS)
+    for t, n in cfg.earn.items():
+        assert f"{t} {n}" in harm, t
+    eff = policy["defines"]["effectiveness"]
+    applies = [r for r in eff if "key" in r and r["applies"]]
+    assert [r["key"] for r in applies] == [cfg.effectiveness_signal]
+    assert {r["key"] for r in eff if "key" in r} == set(autonomy.RECURRENCE_RULE_MEANING)
+    text = _flat(eff)
+    assert f"last {cfg.effectiveness_window} packs" in text and f"Under {cfg.effectiveness_min_sample} packs" in text
+    assert "upper bound" in text and "lower bound" in text and "short" in text
+    for tol in cfg.effectiveness_tolerance.values():
+        assert f"{tol:.0%}" in text
+
+
+def test_the_state_shows_each_units_verdict_prior_and_the_pending_harm_candidates(tmp_path: Path) -> None:
+    unit = {"agent": "claude-code:x", "tier": "LOW", "rank": "pr", "earned": "pr", "run": 4, "n": 30, "harms": 0,
+            "candidates": ["u@abc"], "effectiveness": {"verdict": "short", "came_back": 1, "packs": 12, "rate": 0.0833,
+                                                       "lower": 0.004, "upper": 0.34, "tolerance": 0.06},
+            "prior": {"text": "before records (by trailer, never added in): 9 PRs, 1 reverted"}}
+    (tmp_path / autonomy.STATE_NAME).write_text(json.dumps({"generated_at": "2026-12-08T00:00:00+00:00",
+                                                            "units": {"claude-code:x/LOW": unit}}))
+    (tmp_path / "trust.json").write_text(json.dumps({"by_unit": {"claude-code:x/LOW": {
+        "agent": "claude-code:x", "tier": "LOW", "prs": [
+            {"url": "u", "attribution": "verified", "fix_commits": [{"sha": "abc", "at": "2026-12-01", "subject": "fix"}]},
+            {"url": "v", "attribution": "before_record", "fix_commits": [{"sha": "def", "at": "2026-11-01"}]}]}}}))
+    st = trust_policy.build(tmp_path)["state"]
+    (row,) = st["units"]
+    assert (row["verdict"], row["came_back"], row["packs"], row["upper"], row["candidates"]) == ("short", 1, 12, 0.34, 1)
+    assert row["prior"].startswith("before records")
+    assert (st["pending_harm_candidates"], st["pending_harm_candidates_verified"]) == (2, 1)
+    assert st["refreshed_at"] == "2026-12-08T00:00:00+00:00"
+
+
+def test_every_policy_path_and_sensitive_entry_is_shown(policy: dict) -> None:
+    from auditor import risk
+
     cfg = autonomy.load_config()
     o = policy["overrides"]
     assert o["policy_paths"]["paths"] == list(autonomy.POLICY_PATHS)
-    assert o["irreversible"]["classes"] == sorted(cfg.irreversible_classes)
-    assert o["irreversible"]["paths"] == list(cfg.irreversible_paths)
-    assert o["irreversible"]["title_patterns"] == [p.pattern for p in cfg.irreversible_titles]
+    assert o["sensitive"]["classes"] == sorted(cfg.sensitive_classes)
+    assert o["sensitive"]["security_classes"] == sorted(risk.SECURITY_CLASSES)
+    assert o["sensitive"]["paths"] == list(cfg.sensitive_paths)
+    assert o["sensitive"]["title_patterns"] == [p.pattern for p in cfg.sensitive_titles]
+    assert o["sensitive"]["security_title_pattern"] == risk.SECURITY_TITLE.pattern
+    assert o["sensitive"]["cap"] == o["policy_paths"]["cap"] == "pr"
     assert o["config_overrides"]["entries"] == trust_policy._jsonable(list(cfg.overrides))
 
 
@@ -122,10 +174,13 @@ def test_the_tier_data_is_what_route_does() -> None:
             assert pack_loop.route(pick(pid, sev)).model == pack_loop.LOW_TRIAL_ARMS[h % len(pack_loop.LOW_TRIAL_ARMS)]
 
 
-def test_maturity_window_and_identity_are_stated_with_their_sources(policy: dict) -> None:
+def test_maturity_earning_and_identity_are_stated_with_their_sources(policy: dict) -> None:
+    cfg = autonomy.load_config()
     text = _flat(policy["earned"])
-    assert f"{trust_metrics.REVERT_WINDOW_DAYS} days" in text and "REVERT_WINDOW_DAYS" in text
-    assert "SCOPE_WINDOW_PRS" in text
+    assert f"{cfg.mature_days} days" in text and "mature_days" in text
+    assert "verified" in text and "never below the floor" in text.lower() and "every tier" in text.lower()
+    assert "prior, never added in" in text
+    assert "Cost never moves a rank" in text
     identity = _flat(policy["defines"]["identity"])
     assert "merge_trust" in identity and "trailers" in identity and "#546" in identity
 
@@ -148,19 +203,23 @@ def test_every_item_names_its_source(policy: dict) -> None:
 
 def test_the_document_follows_the_config_and_the_records(tmp_path: Path, monkeypatch) -> None:
     cfg = tmp_path / "autonomy.yaml"
-    cfg.write_text("default: report\nfloor: report\nceiling: ready_pr\nwindow_prs: 7\n"
-                   "overrides:\n  - {repo: r1, level: report, reason: freeze for the release}\n")
+    cfg.write_text("default: report\nfloor: report\nceiling: pr\nmature_days: 9\nearn: {LOW: 5, MEDIUM: 6, HIGH: 7}\n"
+                   "predecessors: {'claude-code:claude-opus-6': 'claude-code:claude-opus-5.5'}\n"
+                   "overrides:\n  - {repo: r1, rank: report, reason: freeze for the release}\n")
     monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(cfg))
     suspension.suspend(reason="a seeded suspension for the policy page", repo="r2", output_dir=tmp_path)
     (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps(
         {"at": "2026-12-08T00:00:00+00:00", "gates": [{"id": "trust.reverted", "status": "fail", "value": 0.1, "n": 30}]}))
     p = trust_policy.build(tmp_path)
     settings = {s["key"]: s for s in p["defines"]["settings"]}
-    assert settings["window_prs"]["value"] == 7 and settings["window_prs"]["source"] == f"{cfg}: window_prs"
-    assert p["earned"]["start"]["level"] == "report"
+    assert settings["mature_days"]["value"] == 9 and settings["mature_days"]["source"] == f"{cfg}: mature_days"
+    assert [t["n"] for t in p["defines"]["tiers"][:3]] == [5, 6, 7]
+    assert p["earned"]["start"]["rank"] == "report"
+    assert "9 days" in _flat(p["earned"])
+    assert (p["earned"]["predecessors"][0]["new"], p["earned"]["predecessors"][0]["replaces"]) == (
+        "claude-code:claude-opus-6", "claude-code:claude-opus-5.5")
     assert p["overrides"]["config_overrides"]["entries"][0]["repo"] == "r1"
     assert [s["repo"] for s in p["overrides"]["suspensions"]["active"]] == ["r2"]
-    assert p["earned"]["window_mismatch"]  # the metrics window (SCOPE_WINDOW_PRS) no longer matches window_prs
     gates = {g["id"]: g for g in p["gates"]["gates"]}
     assert (gates["trust.reverted"]["status"], gates["trust.reverted"]["n"]) == ("fail", 30)
     assert gates["evidence.lint_only"]["status"] is None  # not in the report: not evaluated, never a pass

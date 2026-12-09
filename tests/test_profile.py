@@ -63,7 +63,7 @@ def test_without_a_profile_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> N
              if r.get("enabled", True)]
     assert [r.name for r in load_ecosystem_config().repos] == suite
     assert profile.ecosystem_doc() == ROOT / "ecosystem" / "ecosystem.md"
-    assert autonomy.load_config().default == "draft_pr"
+    assert autonomy.load_config().default == "pr"
     assert "Argus suite" in build_ecosystem_overview()
     assert lock_key("repo-audit") == "ai_audit_lock:repo-audit"
     assert SpendLedger.scope() == "" and profile.name() == ""
@@ -502,34 +502,35 @@ def test_autonomy_is_report_only_unless_the_profile_raises_it(tmp_path: Path,
                         output_dir=p.state_dir / "reports")
     assert d.level == "report" and not d.may_open_pr
 
-    (p.dir / "autonomy.yaml").write_text("window_prs: 10\n")  # says nothing about levels: still report
+    (p.dir / "autonomy.yaml").write_text("mature_days: 10\n")  # says nothing about ranks: still report
     assert autonomy.load_config().default == "report"
-    (p.dir / "autonomy.yaml").write_text("default: draft_pr\nceiling: draft_pr\n")
+    (p.dir / "autonomy.yaml").write_text("default: pr\nceiling: pr\n")
     raised = autonomy.load_config()
-    assert raised.default == "draft_pr" and raised.floor == "report"
-    assert "secret_exposure" in raised.irreversible_classes  # the suite's irreversible floor still holds
+    assert raised.default == "pr" and raised.floor == "report"
+    assert "secret_exposure" in raised.sensitive_classes  # the suite's sensitive floor still holds
     assert autonomy.decide("acme-app", "bug", agent="claude-code:claude-opus-5.5", paths=["app.py"], title="fix",
                            output_dir=p.state_dir / "reports").may_open_pr
 
 
-def test_a_profile_can_add_to_the_irreversible_floor_but_never_drop_it(tmp_path: Path,
+def test_a_profile_can_add_to_the_sensitive_floor_but_never_drop_it(tmp_path: Path,
                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
     from auditor import autonomy
 
     monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(ROOT / "config" / "autonomy.yaml"))
     p = activate(monkeypatch, make_profile(tmp_path))
     suite = autonomy.load_config(ROOT / "config" / "autonomy.yaml")
-    assert suite.irreversible_classes and suite.irreversible_paths
-    for text in ("irreversible: {}\n", "irreversible:\n", "irreversible:\n  classes: []\n  paths: []\n"):
+    assert suite.sensitive_classes and suite.sensitive_paths
+    for text in ("sensitive: {}\n", "sensitive:\n", "sensitive:\n  classes: []\n  paths: []\n",
+                 "irreversible: {}\n"):
         (p.dir / "autonomy.yaml").write_text(text)
         cfg = autonomy.load_config()
-        assert cfg.irreversible_classes == suite.irreversible_classes, text
-        assert cfg.irreversible_paths == suite.irreversible_paths, text
-        assert [t.pattern for t in cfg.irreversible_titles] == [t.pattern for t in suite.irreversible_titles], text
-    (p.dir / "autonomy.yaml").write_text("irreversible:\n  classes: [billing]\n  paths: ['**/payments/**']\n")
+        assert cfg.sensitive_classes == suite.sensitive_classes, text
+        assert cfg.sensitive_paths == suite.sensitive_paths, text
+        assert [t.pattern for t in cfg.sensitive_titles] == [t.pattern for t in suite.sensitive_titles], text
+    (p.dir / "autonomy.yaml").write_text("sensitive:\n  classes: [billing]\n  paths: ['**/refunds/**']\n")
     cfg = autonomy.load_config()
-    assert cfg.irreversible_classes == suite.irreversible_classes | {"billing"}
-    assert cfg.irreversible_paths == (*suite.irreversible_paths, "**/payments/**")
+    assert cfg.sensitive_classes == suite.sensitive_classes | {"billing"}
+    assert cfg.sensitive_paths == (*suite.sensitive_paths, "**/refunds/**")
 
 
 # ── spend ────────────────────────────────────────────────────────────────────

@@ -38,6 +38,10 @@ Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp
 Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
 `/ui/mcp` page shows the same tools with each argument's type and default.
 
+### `merge_decide(repo, pr)`
+
+**Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts.
+
 ### `pack_brief(pack_id)`
 
 **Read-only.** One pack's brief in markdown: what's wrong, where, what to change, what proves it ("Done means"), earlier validate_patch attempts and agent feedback.
@@ -61,6 +65,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 ### `work_handoff(ids, repo)`
 
 **Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
+
+### `merge_pr(repo, pr)`
+
+**Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or every reason it refused; attribution says which agent your connection's token is.
 
 ### `pack_feedback(pack_id, category, message, agent)`
 

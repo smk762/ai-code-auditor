@@ -17,8 +17,8 @@ agent can hold its own token. The file (``AI_AUDIT_AGENT_TOKENS``, default
         note: why it exists
 
 Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, feedback, validate_patch, a
-cycle proposal), never ``force`` or an ``override_reason``; ``admin`` is everything, decisions and overrides
-included. The shared token keeps working as ``admin`` until the agents have moved, then is retired by
+cycle proposal, asking the server to merge its own PR), never ``force`` or an ``override_reason``; ``admin`` is
+everything, decisions and overrides included (a merge grant is a person's alone: no agent token adds one). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
 unsetting it. The file is re-read when it changes, so a revocation takes effect on the next request.
 
 Agents use their own tokens, read from ``AI_AUDIT_AGENT_TOKEN``; the shared token is for people and the CLI.
@@ -66,8 +66,9 @@ SCOPES = ("read", "work", "admin")  # in rising order
 # What each scope may do, in a line; shown on the trust policy page (test_trust_policy checks every scope has one).
 SCOPE_PERMITS = {
     "read": "Reads only: no write route.",
-    "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal. "
-            "Never force, an override reason or a reland review.",
+    "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal, and "
+            "asking the server to merge its own PR (merged only where decide or a person's grant allows). Never "
+            "force, an override reason, a reland review or a merge grant.",
     "admin": "Every route: decisions, overrides and token management included.",
 }
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
@@ -80,16 +81,16 @@ SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
 
 # Where an agent finds its own work token when AI_AUDIT_AGENT_TOKEN is empty: the Argus suite file holds one per model
-# (AUDIT_WORK_OPUS, _SONNET, _HAIKU). Only that one line is read: sourcing the whole file would put the shared
+# (AUDIT_WORK_OPUS, _SONNET, _HAIKU, _FABLE). Only that one line is read: sourcing the whole file would put the shared
 # AI_AUDIT_API_TOKEN and the provider keys in the agent's shell. Every surface that hands agents the loop says this.
 SUITE_FILE = "/etc/argus/suite.env"
-SUITE_TOKEN_VARS = ("AUDIT_WORK_OPUS", "AUDIT_WORK_SONNET", "AUDIT_WORK_HAIKU")
+SUITE_TOKEN_VARS = ("AUDIT_WORK_OPUS", "AUDIT_WORK_SONNET", "AUDIT_WORK_HAIKU", "AUDIT_WORK_FABLE")
 SUITE_TOKEN_STEP = (
     "If AI_AUDIT_AGENT_TOKEN is empty, load your model's work token from the Argus suite file " + SUITE_FILE
     + ", reading only that one line and never printing it: "
     "`export AI_AUDIT_AGENT_TOKEN=\"$(sed -n 's/^AUDIT_WORK_OPUS=//p' " + SUITE_FILE + ")\"` "
-    "(AUDIT_WORK_SONNET or AUDIT_WORK_HAIKU on those models). Don't source the whole file: it also holds the shared "
-    "token and provider keys. If the file has no token for your model, or you still get a 401, ask the user for one "
+    "(AUDIT_WORK_SONNET, AUDIT_WORK_HAIKU or AUDIT_WORK_FABLE on those models). Don't source the whole file: it also "
+    "holds the shared token and provider keys. If the file has no token for your model, or you still get a 401, ask the user for one "
     "(`ai-audit agent-token add --agent <tool>:<model> --scope work`); don't search .env or settings files for it."
 )
 
@@ -99,6 +100,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/packs/{pack_id}/feedback"),
     ("POST", "/audit/validate_patch"),
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
+    ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
 })
 
 
@@ -415,7 +417,7 @@ def listing(*, now: datetime | None = None) -> list[dict[str, Any]]:
 
 
 def suite_var(agent: str, scope: str) -> str:
-    """The Argus suite file variable a machine keeps this token in: ``AUDIT_WORK_<MODEL>`` (OPUS, SONNET, HAIKU)
+    """The Argus suite file variable a machine keeps this token in: ``AUDIT_WORK_<MODEL>`` (OPUS, SONNET, HAIKU, FABLE)
     for a Claude Code work token, which is what agents read (SUITE_TOKEN_STEP); a suggested name otherwise."""
     tool, _, model = agent.partition(":")
     if tool == "claude-code" and scope == "work":

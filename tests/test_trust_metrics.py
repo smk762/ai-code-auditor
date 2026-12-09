@@ -353,7 +353,9 @@ def test_followups_revert_and_fix_forward_and_window() -> None:
         ("other", at(10), "fix: unrelated #70"),
         ("c" * 40, at(-1), "the PR's own commit"),
     ]
-    assert tm.classify_followups(PR, commits) == {"reverts": ["r1"], "fixes": ["f1"]}
+    # a revert counts at any date (#546); a window, when one is given, still bounds both
+    assert tm.classify_followups(PR, commits) == {"reverts": ["r1", "late"], "fixes": ["f1"]}
+    assert tm.classify_followups(PR, commits, window_days=14) == {"reverts": ["r1"], "fixes": ["f1"]}
 
 
 def test_revert_of_a_revert_counts_once_against_the_original() -> None:

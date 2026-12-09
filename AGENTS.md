@@ -8,7 +8,7 @@ Do **not** wait for a pasted brief.
 
 `$AI_AUDIT_PUBLIC_BASE_URL` is the audit API base (`http://<AUDIT_HOST>:8765`). Read it from your environment (for Claude Code, the `env` block of `~/.claude/settings.json`, beside `AI_AUDIT_AGENT_TOKEN`) or the Argus suite file `~/.config/argus/suite.env`, else `/etc/argus/suite.env` (`python -m argus_cortex.settings` shows which file is in use, never a value). Other repos don't keep it in their `.env`; only this repo's own `.env` does, for running the API.
 
-Writes take **your own agent token**, `X-API-Token: $AI_AUDIT_AGENT_TOKEN`: a work-scoped per-agent token (`auditor/agent_tokens.py`), so the API knows which agent made a change and can cut off one agent alone. The shared `AI_AUDIT_API_TOKEN` is for people and the CLI, never for agents. The pack loop gives its sessions their token. Anywhere else, if it is empty, read only your model's line from the Argus suite file: `export AI_AUDIT_AGENT_TOKEN="$(sed -n 's/^AUDIT_WORK_OPUS=//p' /etc/argus/suite.env)"` (`AUDIT_WORK_SONNET` or `AUDIT_WORK_HAIKU` on those models; `agent_tokens.SUITE_TOKEN_STEP`). Never print it or source the whole file, which also holds the shared token and provider keys. If it has none for your model or you get a 401, ask the user for one (`ai-audit agent-token add --agent <tool>:<model> --scope work`) rather than searching settings or env files.
+Writes take **your own agent token**, `X-API-Token: $AI_AUDIT_AGENT_TOKEN`: a work-scoped per-agent token (`auditor/agent_tokens.py`), so the API knows which agent made a change and can cut off one agent alone. The shared `AI_AUDIT_API_TOKEN` is for people and the CLI, never for agents. The pack loop gives its sessions their token. Anywhere else, if it is empty, read only your model's line from the Argus suite file: `export AI_AUDIT_AGENT_TOKEN="$(sed -n 's/^AUDIT_WORK_OPUS=//p' /etc/argus/suite.env)"` (`AUDIT_WORK_SONNET`, `AUDIT_WORK_HAIKU` or `AUDIT_WORK_FABLE` on those models; `agent_tokens.SUITE_TOKEN_STEP`). Never print it or source the whole file, which also holds the shared token and provider keys. If it has none for your model or you get a 401, ask the user for one (`ai-audit agent-token add --agent <tool>:<model> --scope work`) rather than searching settings or env files.
 
 ```bash
 ai-audit packs --bundle --repo argus-cortex            # markdown briefs
@@ -71,7 +71,8 @@ connect a client.
    Say who you are with `"agent": "<tool>:<model>"`, the same value as an `Agent:` trailer
    (`claude-code:claude-opus-5.5`, `cursor`). Every run is kept on the pack, pass or fail, and its brief shows the
    last few with who made them, so the next agent sees what was tried. It is display only (anyone can send
-   any name); autonomy is earned from merged commits' trailers.
+   any name); autonomy is credited to the agent whose own token ran `validate_patch` on the PR's exact diff
+   (see "Commit trailers").
    A **429** means the server's validation slots are full: wait `Retry-After` seconds and send the same
    request again. Don't retry on a client timeout while a validation may still be running; it starts a
    duplicate run.
@@ -235,7 +236,8 @@ HTTP:
 
 On disk: `reports/agent_packs/INDEX.json` (includes `layers`, `kind_counts`, `status_counts`).
 
-After a fix: pack `suggested_test_commands` or `POST /audit/validate_patch` (include `pack_id`).
+After a fix: `POST /audit/validate_patch` (include `pack_id`), which is the only thing that resolves the pack.
+The pack's `suggested_test_commands` are a local check to run first.
 
 Refresh full loop: `python scripts/emit_agent_packs.py`
 
