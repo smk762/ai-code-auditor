@@ -296,6 +296,19 @@ def test_scan_persistence_excludes_findings_resolved_in_between() -> None:
     assert r["rate"] == 0.5
 
 
+def test_scan_persistence_tells_one_rule_firing_twice_in_a_file_apart() -> None:
+    """pack-ai-code-auditor-dba6d09e45: a title that is a scanner's rule id matched the same rule anywhere in the
+    file, so the hit at line 300 stood in for the vanished one at line 5, and a fix of one left the other out."""
+    rule = "python.lang.security.audit.formatted-sql-query"
+    s1 = scan("s1", 0, [("db.py", rule, 5), ("db.py", rule, 300), ("db.py", rule, 600), ("app.py", "Race on cache write", 1)])
+    s2 = scan("s2", 10, [("db.py", rule, 303), ("app.py", "Race on cache write", 250)])
+    fixed = pack("f", title=rule, line=602, path="/m/x/db.py", history=[("resolved", 5, PYTEST)], status="resolved")
+    r = tm.scan_persistence_metric([s1, s2], [fixed])
+    # line 600's is fixed and left out; line 300's is found again at 303; line 5's is gone. The sentence title is
+    # the same issue wherever it moved to.
+    assert (r["findings"], r["refound"]) == (3, 2)
+
+
 def test_flow_pairs_rewordings_and_counts_by_type() -> None:
     s1 = scan("s1", 0, [("app.py", "Model unloaded while inference running", 10), ("app.py", "Gone bug", 50)])
     s2 = scan("s2", 24, [("app.py", "Model unloaded during running inference", 11), ("c.py", "New bug", 1)])
