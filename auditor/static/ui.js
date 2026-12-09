@@ -55,10 +55,20 @@
     ago(iso) {
       if (!iso) return "—";
       const s = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+      if (s < -60) return UI.until(iso);  // a future time is not "just now"
       if (s < 60) return "just now";
       if (s < 3600) return `${Math.floor(s / 60)} min ago`;
       if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
       return `${Math.floor(s / 86400)} d ago`;
+    },
+    // A future time (an expiry, a next run): "in 23 h", "in 6 d"; "expired" once it has passed.
+    until(iso) {
+      if (!iso) return "—";
+      const s = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
+      if (s <= 0) return "expired";
+      if (s < 3600) return `in ${Math.max(1, Math.floor(s / 60))} min`;
+      if (s < 86400) return `in ${Math.floor(s / 3600)} h`;
+      return `in ${Math.floor(s / 86400)} d`;
     },
     duration(ms) {
       if (ms == null) return "—";

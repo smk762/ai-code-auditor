@@ -38,6 +38,7 @@ NAV_ITEMS: list[tuple[str, str]] = [
     ("/ui/wiki", "Wiki"),
     ("/ui/pack-savings", "Pack savings"),
     ("/ui/trust", "Trust"),
+    ("/ui/trust/policy", "Trust policy"),
     ("/ui/night", "Night"),
     ("/ui/timers", "Timers"),
     ("/ui/architecture", "Architecture"),

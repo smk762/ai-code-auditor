@@ -1488,7 +1488,7 @@ def get_trust_page() -> HTMLResponse:
 @app.get("/ui/trust/policy", response_class=HTMLResponse)
 def get_trust_policy_page() -> HTMLResponse:
     """The trust policy on one page (#546): what defines trust, how it is earned, what it unlocks, what overrides it."""
-    return HTMLResponse(render_page("trust_policy.html", "/ui/trust"))
+    return HTMLResponse(render_page("trust_policy.html", "/ui/trust/policy"))
 
 
 @app.get("/ui/cost", response_class=HTMLResponse)
