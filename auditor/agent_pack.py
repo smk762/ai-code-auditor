@@ -193,6 +193,8 @@ class AgentCodingPack:
             "detected_at": (self.provenance or {}).get("detected_at", ""),
             "status_updated_at": self.status_updated_at or "",
             "draft_pr_url": (self.repair or {}).get("draft_pr_url") or "",
+            # a diff audit's finding: on a line the diff added, or older code beside it (#617)
+            **({"diff_origin": o} if (o := (self.provenance or {}).get("diff_origin")) else {}),
             # an extraction's directories ("repo/dir"), one per copy: the areas it consolidates (#60)
             **({"areas": sorted({f"{c.get('repo')}/{os.path.dirname(str(c.get('path') or ''))}"
                                  for c in ((self.governance or {}).get("extraction") or {}).get("copies") or []
@@ -490,8 +492,10 @@ def build_pack_from_finding(
     missing_evidence: str = "",
     code_root: str | Path = "",
     symbol: str = "",
+    diff_origin: str = "",
 ) -> AgentCodingPack:
-    """*code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
+    """*diff_origin* is a diff audit's ``introduced`` or ``pre_existing`` (``diff_auditor.finding_origin``, #617).
+    *code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
     refresh audits an export of the merge commit, which the mirror may not have checked out yet).
     *symbol* is the function the finding names, if any; without one the callers listed are those of the
     function around the finding's line (:mod:`auditor.callers`)."""
@@ -583,6 +587,7 @@ def build_pack_from_finding(
             "task_id": task_id,
             "detected_at": finding.detected_at or utc_now_iso(),
             "handoff_path": handoff_path,
+            **({"diff_origin": diff_origin} if diff_origin else {}),
         },
     )
 
@@ -1586,10 +1591,14 @@ def emit_packs_from_findings(
     ingest_rag: bool = False,
     repo_paths: dict[str, str | Path] | None = None,
     code_root: str | Path = "",
+    diff_origins: list[str] | None = None,
 ) -> list[AgentCodingPack]:
+    """*diff_origins*, when given, is one ``diff_auditor.finding_origin`` per finding, in order (#617)."""
+    if diff_origins is not None and len(diff_origins) != len(findings):
+        raise ValueError(f"{len(diff_origins)} diff origins for {len(findings)} findings")
     packs: list[AgentCodingPack] = []
     paths = repo_paths or {}
-    for finding in findings:
+    for i, finding in enumerate(findings):
         root = paths.get(finding.repo, repo_path)
         packs.append(build_pack_from_finding(
             finding,
@@ -1600,6 +1609,7 @@ def emit_packs_from_findings(
             directly_changed=directly_changed,
             transitively_affected=transitively_affected,
             public_base_url=public_base_url,
+            diff_origin=diff_origins[i] if diff_origins is not None else "",
         ))
     # Dedupe, recurrence and write_pack all read existing pack state: decide and write under one
     # lock, or two emits both see "new" and write twin packs, or an agent's claim landing in

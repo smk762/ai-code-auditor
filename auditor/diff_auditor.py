@@ -418,6 +418,42 @@ def _changed_names(changed_units: list[CodeUnit]) -> set[str]:
     return {n for n in names if n not in _UBIQUITOUS_NAMES and not (n.startswith("__") and n.endswith("__"))}
 
 
+# Where a diff audit's finding sits relative to the change (#617): on a line the diff adds, or on code the
+# diff only came near (the unit around a hunk, or a file importing it). Only the first says the merge brought it in.
+INTRODUCED = "introduced"
+PRE_EXISTING = "pre_existing"
+
+
+def added_lines(file_diffs: list[FileDiff]) -> dict[str, tuple[frozenset[int], bool]]:
+    """Each changed file's added new-file lines and whether the diff creates the file, by repo-relative path.
+
+    A deleted file is left out: nothing in it can be found afterwards."""
+    out: dict[str, tuple[frozenset[int], bool]] = {}
+    for fd in file_diffs:
+        if fd.is_deleted or not fd.new_path:
+            continue
+        lines = frozenset(n for h in fd.hunks for n in h.added_lines)
+        key = os.path.normpath(fd.new_path)
+        prev = out.get(key)
+        out[key] = (lines | prev[0], fd.is_new_file or prev[1]) if prev else (lines, fd.is_new_file)
+    return out
+
+
+def finding_origin(file_path: str, line: int, added: dict[str, tuple[frozenset[int], bool]],
+                   repo_root: Path | None = None) -> str:
+    """:data:`INTRODUCED` when the finding's line is one the diff adds, else :data:`PRE_EXISTING`.
+
+    A finding with no line (0) is introduced only in a file the diff creates. The flagged line is a proxy: a
+    finding can name an old line when a new one beside it is the cause, which this counts as pre-existing."""
+    key = _match_path(file_path, set(added), repo_root)
+    if key is None:
+        return PRE_EXISTING
+    lines, is_new = added[key]
+    if line < 1:
+        return INTRODUCED if is_new else PRE_EXISTING
+    return INTRODUCED if line in lines else PRE_EXISTING
+
+
 def _match_path(unit_path: str, candidates: set[str], repo_root: Path | None = None) -> str | None:
     """Match an (absolute or relative) unit path against a set of repo-relative paths.
 
