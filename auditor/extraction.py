@@ -405,7 +405,7 @@ def decide(output_dir: str | Path, candidate_id: str, status: str, *, target_rep
         if status == "approved":
             if len({u["repo"] for u in chosen if u["repo"] != target_repo}) < 1:
                 raise ValueError("pick at least one copy outside the target repo")
-            if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", target_repo or ""):
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", target_repo or "") or target_repo in (".", ".."):
                 raise ValueError("target_repo must be a repo name")
             if target_module and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,150}", target_module):
                 raise ValueError("target_module must be a dotted Python module path")

@@ -2150,6 +2150,35 @@ def _run_ask(
             print(f"- {cite}")
 
 
+def _repair_gate_fields(pk: dict) -> tuple[str, str, str, str, str]:
+    """The pack fields the repair autonomy gate judges: repo, finding class, severity, file and title."""
+    cls = ((pk.get("governance") or {}).get("finding_class") or {})
+    return (str((pk.get("repo") or {}).get("name") or ""),
+            str(cls.get("id") or "") if isinstance(cls, dict) else "",
+            str((pk.get("priority") or {}).get("severity") or ""),
+            str((pk.get("location") or {}).get("file_path") or ""),
+            str((pk.get("narrative") or {}).get("title") or ""))
+
+
+def _fetch_remote_pack(audit_api_base: str, pack_id: str) -> dict:
+    """The pack as rag-chat will fetch it from *audit_api_base*; refuses when it can't be read."""
+    from urllib.parse import quote
+
+    import requests as _req
+
+    url = f"{audit_api_base.rstrip('/')}/audit/packs/{quote(pack_id, safe='')}"
+    try:
+        r = _req.get(url, timeout=30)
+        r.raise_for_status()
+        data = r.json()
+    except Exception as exc:  # any failure means the gate can't compare the two copies
+        raise SystemExit(f"Can't read pack {pack_id} from {audit_api_base} ({exc}): the autonomy gate can't "
+                         "confirm rag-chat would run the pack it judged.") from exc
+    if not isinstance(data, dict):
+        raise SystemExit(f"Pack {pack_id} from {audit_api_base} is not a JSON object.")
+    return data
+
+
 def _run_repair(
     repo_name: str,
     repair_diff_file: str = "",
@@ -2245,12 +2274,17 @@ def _run_repair(
         # one (then the repo's scope with no class: pack-ai-code-auditor-cb2e33c6af).
         from auditor.autonomy import decide
 
-        cls = ((pk.get("governance") or {}).get("finding_class") or {})
-        path = str((pk.get("location") or {}).get("file_path") or "")
-        title = str((pk.get("narrative") or {}).get("title") or "")
-        gate = decide(repo_name,
-                      str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
-                      severity=str((pk.get("priority") or {}).get("severity") or ""),
+        fields = _repair_gate_fields(pk)
+        if pack_id and audit_api_base:
+            # rag-chat fetches the pack from --audit-api-base, not from this host: the gate below judges the
+            # local copy, so the pushed run must be on the same pack (pack-ai-code-auditor-0a9bba0ff5)
+            remote = _fetch_remote_pack(audit_api_base, pack_id)
+            if _repair_gate_fields(remote) != fields:
+                raise SystemExit(f"Pack {pack_id} at {audit_api_base} differs from {cfg.output_dir}'s copy "
+                                 "(repo, class, severity, file or title): the autonomy gate judged the local "
+                                 "one, so not pushing a run on the other.")
+        _, cls_id, severity, path, title = fields
+        gate = decide(repo_name, cls_id, agent=agent, severity=severity,
                       paths=[path] if path else [], title=title, pack_titles=[title], output_dir=cfg.output_dir)
         if not gate.may_open_pr:
             if not override_autonomy.strip():
