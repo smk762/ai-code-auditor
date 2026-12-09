@@ -844,6 +844,7 @@ class FakeAppHub:
 @pytest.fixture
 def app_world(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The world with a GitHub App as the merge credential instead of the static token."""
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_FS", "isolate")  # conftest's `allow` would refuse every key (exposed_reason)
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 

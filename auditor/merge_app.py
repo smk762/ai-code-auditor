@@ -64,8 +64,9 @@ PERMISSIONS: dict[str, str] = {"contents": "write", "pull_requests": "read", "ch
 REASONS: dict[str, str] = {
     "key_unreadable": f"the key file ({APP_KEY_FILE_ENV}) can't be read: check the path and its mount into the "
                       "audit-api container",
-    "key_exposed": "the key file sits where a confined validate_patch run can read it: move it out of the system "
-                   "directories (under the owner's home, mounted read-only at the same path)",
+    "key_exposed": "the key file sits where a validate_patch run can read it: move it out of the system "
+                   "directories (under the owner's home, mounted read-only at the same path), and leave "
+                   "AI_AUDIT_VALIDATE_FS unset (isolate), since `allow` lets every run read any file",
     "key_invalid": "the key file isn't an RSA private key GitHub's JWT can be signed with: download a new one from "
                    "the App's settings",
     "app_id_invalid": f"{APP_ID_ENV} must be the App's numeric ID or its client ID",
@@ -114,9 +115,13 @@ def set_envs() -> list[str]:
 
 
 def exposed_reason(path: str | Path) -> str:
-    """Why *path* is readable by a confined validate_patch run (``netns.fs_paths``), or "". A confined run may read
-    the system directories and the install prefix of the interpreter it runs; the key must be in neither."""
+    """Why *path* is readable by a validate_patch run (``netns.fs_paths``), or "". A confined run may read the
+    system directories and the install prefix of the interpreter it runs; the key must be in neither. Under
+    ``AI_AUDIT_VALIDATE_FS=allow`` no run is confined, so no path is safe."""
     from auditor import netns
+
+    if netns.fs_mode() == netns.ALLOW:
+        return f"{netns.FS_MODE_ENV}={netns.ALLOW} runs validate_patch tests unconfined, so they can read any file"
 
     p = Path(path).expanduser().resolve()
     roots = [Path(r) for r in netns.SYSTEM_RO] + [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()]

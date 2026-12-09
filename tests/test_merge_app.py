@@ -78,6 +78,7 @@ class FakeApp:
 
 @pytest.fixture
 def app(tmp_path: Path, keypair, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_FS", "isolate")  # conftest's `allow` would refuse every key (exposed_reason)
     pem, _ = keypair
     key = tmp_path / "merge-app.pem"
     key.write_bytes(pem)
@@ -156,6 +157,18 @@ def test_a_mint_that_fails_names_its_reason_and_no_secret(app, setup, reason) ->
     assert err.value.reason == reason
     assert app["pem"].decode().splitlines()[1] not in str(err.value)
     assert "BEGIN" not in str(err.value)
+
+
+def test_with_file_confinement_off_no_key_path_is_safe(app, monkeypatch) -> None:
+    # pack-ai-code-auditor-313d1c7171: the key is mounted into the container that runs validate_patch. Landlock
+    # keeps a confined run out of it, but AI_AUDIT_VALIDATE_FS=allow confines nothing, so then minting refuses.
+    from auditor import netns
+
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
+    assert "AI_AUDIT_VALIDATE_FS=allow" in merge_app.exposed_reason(app["key"])
+    with pytest.raises(merge_app.MintError) as err:
+        app["tokens"].token(SLUG)
+    assert err.value.reason == "key_exposed" and app["fake"].calls == []
 
 
 def test_a_key_where_a_confined_validate_run_can_read_it_is_refused_unread(app) -> None:
