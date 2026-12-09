@@ -100,11 +100,13 @@ def load_diff_packs(packs_dir: Path) -> list[dict[str, Any]]:
 
 def oracle_for(pr: dict[str, Any], added: dict[str, set[int]], packs: list[dict[str, Any]],
                window_h: float) -> list[dict[str, Any]]:
-    """Packs detected within *window_h* hours after *pr* merged that flag a line it added."""
+    """Packs detected within *window_h* hours after *pr* merged that flag a line it added, less those closed
+    ``wontfix`` (judged not a bug). ``obsolete`` stays: the pack GC closes those for a gone file or a duplicate,
+    which says nothing about the finding."""
     merged = _parse_time(pr["mergedAt"])
     hits = []
     for p in packs:
-        if not p["detected_at"]:
+        if not p["detected_at"] or p.get("status") == "wontfix":
             continue
         if not merged <= _parse_time(p["detected_at"]) <= merged + timedelta(hours=window_h):
             continue
@@ -223,12 +225,16 @@ def cmd_score(a: argparse.Namespace) -> int:
     rows = [json.loads(x) for x in (out / f"results-{a.level}.jsonl").read_text().splitlines()]
     ok = [r for r in rows if not r["is_error"] and r["findings"] is not None]
     min_sev = SEVERITIES.index(a.min_severity)
-    caught = total = 0
+    caught = total = caught_confirmed = confirmed = 0
     labels = []
     for r in ok:
-        oracle = [p for p in plan[r["number"]]["oracle"] if p["severity"] in SEVERITIES[: min_sev + 1]]
+        oracle = [p for p in plan[r["number"]]["oracle"]
+                  if p["severity"] in SEVERITIES[: min_sev + 1] and p.get("status") != "wontfix"]
+        hit = [any(matches(f, o) for f in r["findings"]) for o in oracle]
         total += len(oracle)
-        caught += sum(any(matches(f, o) for f in r["findings"]) for o in oracle)
+        caught += sum(hit)
+        confirmed += sum(o.get("status") == "resolved" for o in oracle)
+        caught_confirmed += sum(h and o.get("status") == "resolved" for h, o in zip(hit, oracle))
         for f in r["findings"]:
             hit = next((o["id"] for o in plan[r["number"]]["oracle"] if matches(f, o)), "")
             labels.append({"pr": r["number"], "file": f.get("file"), "line": f.get("line"),
@@ -243,6 +249,7 @@ def cmd_score(a: argparse.Namespace) -> int:
     summary = {
         "level": a.level, "reviewed": len(ok), "errors": len(rows) - len(ok),
         f"oracle_{a.min_severity}+": total, "caught": caught, "recall": round(caught / total, 2) if total else None,
+        "resolved_oracle": confirmed, "caught_resolved": caught_confirmed,
         "findings_per_pr": round(len(labels) / len(ok), 2) if ok else None,
         "findings_per_pr_seeded": round(sum(len(r["findings"]) for r in seeded) / len(seeded), 2) if seeded else None,
         "findings_per_pr_clean": round(sum(len(r["findings"]) for r in ok if r not in seeded) / (len(ok) - len(seeded)), 2)
