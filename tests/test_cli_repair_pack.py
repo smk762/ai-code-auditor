@@ -215,3 +215,44 @@ def test_push_with_a_pack_this_host_lacks_is_refused_before_the_gate(monkeypatch
         cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="pack-typo",
                         apply=True, push=True, rag_chat_api_key="k")
     assert asked == [] and "payload" not in seen
+
+
+def test_push_refuses_when_the_remote_pack_differs_from_the_gated_one(monkeypatch, tmp_path) -> None:
+    """pack-ai-code-auditor-0a9bba0ff5: the gate judged the local pack while rag-chat fetched another."""
+    from types import SimpleNamespace
+
+    import requests
+
+    from auditor import agent_pack, autonomy
+
+    seen = _capture(monkeypatch)
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", output_dir=str(tmp_path)))
+    local = {"repo": {"name": "r"}, "governance": {"finding_class": {"id": "docs"}},
+             "priority": {"severity": "LOW"}, "location": {"file_path": "README.md"},
+             "narrative": {"title": "typo"}}
+    monkeypatch.setattr(agent_pack, "load_pack", lambda out, pid: dict(local))
+    monkeypatch.setattr(autonomy, "decide", lambda repo, cls="", **kw:
+                        autonomy.Decision("auto_merge", "earned", f"{repo}/{cls}/x"))
+    remote = {**local, "location": {"file_path": "auditor/autonomy.py"}, "priority": {"severity": "HIGH"}}
+
+    class _Get:
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    monkeypatch.setattr(requests, "get", lambda url, timeout=None: _Get(remote))
+    with pytest.raises(SystemExit, match="differs"):
+        cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="p1",
+                        audit_api_base="http://other.test", apply=True, push=True, rag_chat_api_key="k")
+    assert "payload" not in seen
+    monkeypatch.setattr(requests, "get", lambda url, timeout=None: _Get(dict(local)))
+    cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="p1",
+                    audit_api_base="http://other.test", apply=True, push=True, rag_chat_api_key="k")
+    assert seen["payload"]["audit_api_base"] == "http://other.test"

@@ -41,6 +41,18 @@ def test_hardcoded_secret_evidence_is_redacted() -> None:
     assert found[0].line == 11
 
 
+def test_secret_masking_never_keeps_a_value_captured_by_group_one(monkeypatch) -> None:
+    """pack-ai-code-auditor-6e7dcb8749: masking kept text up to group 1's end, so a rule whose group 1 is the
+    value itself (no `secret` group) copied the whole secret into the stored evidence."""
+    import re
+
+    secret = "AKIAABCDEFGHIJKLMNOP"
+    monkeypatch.setattr(lc, "_HEURISTIC_RULES", [
+        ("hardcoded_secret", "HIGH", "Potential hardcoded secret", re.compile(r"(AKIA[0-9A-Z]{16})"))])
+    found = lc._heuristic_findings(_unit(f"def f():\n    return {secret}\n"))
+    assert len(found) == 1 and secret not in found[0].evidence and "***" in found[0].evidence
+
+
 def test_whitespace_segment_keeps_its_breakpoint_on_the_block_before() -> None:
     blocks = lc.prompt_blocks([("a", False), ("\n\n", True), ("b", False)])
     assert [b["text"] for b in blocks] == ["a\n\n", "b"]

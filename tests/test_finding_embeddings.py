@@ -67,8 +67,17 @@ def test_local_hash_is_the_default_and_is_never_matchable(monkeypatch: pytest.Mo
     monkeypatch.setenv("AI_AUDIT_FINDING_EMBEDDER", "ollama")
     monkeypatch.setenv("AI_AUDIT_FINDING_EMBEDDER_ENDPOINT", "http://gpu.invalid:11434/api/embed")
     emb = fe.load_embedder()
-    assert emb.identity == "ollama/nomic-embed-text/768" and emb.matchable
+    assert emb.identity == "ollama/nomic-embed-text/768/clustering:" and emb.matchable
     assert emb.endpoint == "http://gpu.invalid:11434/api/embed" and emb.prefix == "clustering: "
+
+
+def test_identity_separates_task_prefixes() -> None:
+    """pack-ai-code-auditor-4eff043b96: the prefix picks the vector space, so rows under another prefix never match."""
+    plain = fe.Embedder("ollama", "nomic-embed-text", fe.DIM, "http://x")
+    clustering = fe.Embedder("ollama", "nomic-embed-text", fe.DIM, "http://x", "clustering: ")
+    query = fe.Embedder("ollama", "nomic-embed-text", fe.DIM, "http://x", "search_query: ")
+    assert len({plain.identity, clustering.identity, query.identity}) == 3
+    assert plain.identity == "ollama/nomic-embed-text/768"
 
 
 def test_an_embedder_with_another_dimension_is_refused() -> None:
