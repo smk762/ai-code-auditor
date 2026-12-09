@@ -166,14 +166,16 @@ read it.
 
 ### Push and open the PR
 
-Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "Audit packs" section. Open it ready for review; open it as a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body what it waits for. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts without asking, and merge only where GET /audit/autonomy/decide says auto_merge. The rules: [auditor/house_rules.md](auditor/house_rules.md).
+Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "Audit packs" section. Open it ready for review; open it as a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body what it waits for. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts without asking, and once it is green merge only by asking the server (MCP merge_pr) where GET /audit/autonomy/decide answers route.would_merge, never any other way. The rules: [auditor/house_rules.md](auditor/house_rules.md).
 
 ```bash
 git push -u origin HEAD
 gh pr create --base dev --fill --body-file pr-body.md   # add --draft for auth, secrets, migrations, data deletion
 gh pr checks <pr> --watch                                # red: fix (3 tries) or label needs-human with why
 curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" --data-urlencode "repo=<repo>" \
-  --data-urlencode "pr=<pr>"   # may_merge; the server reads the PR and what validate_patch resolved on its diff
+  --data-urlencode "pr=<pr>"   # route.would_merge; the server reads the PR and what validate_patch resolved on its diff
+curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
+  -H "Content-Type: application/json" -d '{"repo": "<repo>", "pr": <pr>}'   # only on would_merge; else say why it waits
 ```
 
 ### Class packs (guard tasks)

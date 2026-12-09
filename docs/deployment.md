@@ -238,7 +238,8 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
 (Settings → Rules → Rulesets) targeting `dev`:
 
 - **Restrict updates**: only actors on the bypass list may update `dev`. A PR merge is an update.
-- **Bypass list**: the merge identity (for an App, add it under "Apps"), and the owner (the Repository admin role) for releases and hand merges. Which
+- **Bypass list**: the merge identity (for an App, add it under "Apps", always), and the owner (the Repository admin
+  role, pull requests only) for releases and hand merges. Which
   actors a bypass list can name depends on whether the repo belongs to a user or an organization. Check it there,
   and don't add a role that every collaborator holds.
 - Keep the existing `dev` rules (require a PR, block force pushes and deletion).
@@ -267,7 +268,10 @@ Classic branch protection can do the same with "Restrict who can push", but only
 - The hourly watchdog's `merges` check fails on a merge identity merge the log lacks, and sends a notice for one by
   anyone else.
 
-Where `dev` is `restricted`, an out-of-band merge is refused. Everywhere else, it is caught the next morning.
+Where `dev` is `restricted`, an out-of-band merge is refused, except one made with the owner's own login through
+its admin bypass: the reconciliation lists that as the owner's merge. So an agent session should not carry the
+owner's GitHub login; the house rules forbid agents every merge but the route's. Everywhere else, an out-of-band
+merge is caught the next morning.
 
 ## Status reports and webhooks
 

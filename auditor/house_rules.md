@@ -48,7 +48,7 @@ gh pr edit <pr> --add-label awaiting-evidence
 gh pr checks <pr> --watch
 ```
 
-**Green.** Ask whether you may merge:
+**Green.** Ask whether the server will merge it (MCP `merge_decide`):
 
 ```bash
 curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" \
@@ -56,20 +56,30 @@ curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" \
 ```
 
 Let curl encode each value (`-G --data-urlencode`), never a hand-built query string. You send only the repo and
-the PR number: the server reads the PR's changed paths, title and draft state from GitHub, and takes the packs,
-their class and who you are from the `validate_patch` run that resolved packs on that exact diff and the token
-that made the call. Trailers don't count, and `agent`, `class`, `paths` or `title` sent along are ignored (the
-answer lists them under `ignored`). A PR whose diff no resolving `validate_patch` run matches (you changed it
-after validating, or validated with the shared token) never gets `auto_merge`; nor does one the server can't
-read from GitHub.
+the PR number: the server reads the PR from GitHub and takes the packs, their tier and who you are from the
+`validate_patch` run that resolved packs on that exact diff and the token that made the call. Trailers and
+anything else you send don't count. A PR whose diff no such run matches (you changed it after validating, or
+validated with the shared token) never merges.
 
-Merge (`gh pr merge <pr> --merge --delete-branch`) only if it answers `"level": "auto_merge"` and the
-PR isn't a draft. If it doesn't but its `route` block answers `"would_merge": true` (a person's merge grant
-covers your PR), ask the server to merge it instead: MCP `merge_pr`, or `POST /audit/autonomy/merge` with your
-own agent token. A grant lets the server merge; it never lets you run `gh pr merge` yourself. Otherwise leave
-the PR open and ready for review, and you're done. A PR that touches the
-merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill switch, these rules),
-conflict resolutions included, never gets `auto_merge`.
+If its `route` block answers `"would_merge": true`, ask the server to merge it with your own agent token: MCP
+`merge_pr`, or
+
+```bash
+curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
+  -H "Content-Type: application/json" -d '{"repo": "<repo>", "pr": <pr>}'
+```
+
+Otherwise, or when the route refuses, leave the PR open (ready for review unless it is a draft for a reason in §2)
+and comment one line on it saying why it waits (`route.reasons`, or the refusal's reasons). You're done. A refusal is the answer, not an
+obstacle: ask again only where its reason says to (CI still running, GitHub still working out whether it merges).
+
+Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
+change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
+
+A PR that touches `.github/workflows/`, a sensitive area (auth, secrets, migrations, data deletion, payments, a
+security fix) or the merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill
+switch, the merge route, these rules), conflict resolutions included, waits for a person whatever `decide` says:
+say so in its body.
 
 **Red.** Read the failure (`gh run view <run> --log-failed`).
 
@@ -104,8 +114,8 @@ Keep both sides' intent. Three cases need more than a textual merge:
 - **Files that change behaviour by meaning**: prompts and the like. Resolve them, then say in a PR
   comment how you combined the two sides.
 - **The merge policy**: `autonomy.yaml`, guard seeds, evidence rules. Don't resolve a conflict in
-  them: they decide whether you may merge, so label `needs-human` and comment with both sides. Never
-  merge a PR that changes them yourself, whatever `/audit/autonomy/decide` says.
+  them: they decide whether you may merge, so label `needs-human` and comment with both sides. A PR
+  that changes them waits for a person (§3).
 
 If a conflict can't be resolved without choosing one side's intent over the other's, treat it like
 red CI you can't fix: label `needs-human` and comment with the choice to be made.

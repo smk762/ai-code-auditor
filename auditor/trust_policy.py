@@ -353,8 +353,8 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
                                  "person adds or revokes one. GET /audit/autonomy/decide shows whether one applies "
                                  "before the merge is asked for: its route block (route.would_merge, route.grant), "
                                  "worked out by the route's own steps; may_merge stays the rank's. An agent calls "
-                                 "the merge route (MCP merge_pr) when route.would_merge is true, and never runs "
-                                 "gh pr merge on the strength of a grant.",
+                                 "the merge route (MCP merge_pr) when route.would_merge is true, and never merges "
+                                 "any other way.",
                          "source": f"auditor/merge_grants.py: live ({merge_grants.LOG_NAME})"},
         "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "pr",
                          "rule": "A PR touching the merge policy itself never reaches merge: a person merges it.",

@@ -39,7 +39,13 @@ _PR_OPEN = ("Push the branch and open a PR into dev without asking (never main),
             "can't run yet, evidence still unverified), and say in its body what it waits for.")
 PR_STEP = (_PR_OPEN + " Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
            "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
-           "without asking, and merge only where GET /audit/autonomy/decide says auto_merge.")
+           "without asking, and once it is green merge only by asking the server (MCP merge_pr) where GET "
+           "/audit/autonomy/decide answers route.would_merge, never any other way.")
+# The one statement of how an agent may not merge (#546): the house rules say it, and no agent-facing text names
+# `gh pr merge` anywhere else (test_house_rules::test_no_agent_text_tells_an_agent_to_run_gh_pr_merge).
+NO_OTHER_MERGE = ("Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to "
+                  "`dev` or `main`, no change to a ruleset or the merge App's settings, even where your GitHub login "
+                  "would allow it.")
 # The same step for the unattended pack loop (#417): its session stops at the open PR, and the loop's CI pass
 # follows CI, conflicts and needs-human, so its hand-off (``loop=1``) must not also tell it to watch CI.
 LOOP_PR_STEP = (_PR_OPEN + " Then stop: don't watch CI or wait for it. The pack loop follows the PR's CI and "

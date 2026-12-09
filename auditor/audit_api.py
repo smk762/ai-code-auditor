@@ -3963,7 +3963,7 @@ def get_autonomy_decide(
 ) -> JSONResponse:
     """The rank the agent behind PR *pr* may act at (#546), so it knows whether it may merge its own green PR: only
     at ``merge`` (``may_merge``). ``level`` repeats the answer in the four levels before ranks (``pr`` is
-    ``ready_pr``, ``merge`` is ``auto_merge``) for agents on today's house rules. Derived on the server
+    ``ready_pr``, ``merge`` is ``auto_merge``) for older callers. Derived on the server
     (``auditor/merge_trust.py``): the paths, title and draft state from GitHub, the packs, their tier and class and the
     agent from the validate_patch run that resolved packs on that exact diff and the token that called it. ``agent``,
     ``class``, ``paths`` and ``title`` are accepted from older callers and ignored (listed in ``ignored``); without
@@ -3973,7 +3973,8 @@ def get_autonomy_decide(
     ``route`` is apart from all that: whether the merge route (``POST /audit/autonomy/merge``) would merge this PR
     now, worked out by the route's own steps (``server_merge.preview``), a person's live merge grant included, on
     the same read of the PR, for the agent decide credits: nothing is merged or minted. ``may_merge`` and ``level`` stay the rank's alone: a grant
-    lets the route merge, never the agent's own ``gh pr merge``. What only the route checks on GitHub (PR state,
+    lets the route merge. Either way the route is the only way an agent merges (the house rules): ``route.would_merge``
+    true means ask it. What only the route checks on GitHub (PR state,
     mergeable, CI on the head) is listed under ``route.not_checked``."""
     from auditor import autonomy, server_merge
 
