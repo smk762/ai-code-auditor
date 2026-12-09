@@ -208,6 +208,41 @@ def test_a_fixed_sample_is_priced_exactly(tmp_path, monkeypatch, set_comparisons
     assert s["run"] == f"ai-audit compare run {NAME} --budget-usd <dollars>"
 
 
+def _sampled(tmp_path, monkeypatch, set_comparisons, start: str = "") -> dict:
+    """A fixed sample of 3 per arm (6 in all), optionally not started yet."""
+    set_comparisons(OPEN)
+    _queue(tmp_path, monkeypatch, {"big": 40, "mid": 40})
+    doc = comparison_sample.draw(tmp_path, NAME, 3, now=NOW)
+    _write_sample(set_comparisons, doc)
+    if start:
+        set_comparisons(SAMPLED.replace("    tier: LOW\n    sample:", f"    tier: LOW\n    start: {start}\n    sample:", 1))
+    return doc
+
+
+def test_a_fixed_samples_price_says_its_per_arm_n_not_the_total(tmp_path, monkeypatch, set_comparisons):
+    """`compare run --dry-run` passes the whole sample's size: the price still counts per arm (3), not the total (6)."""
+    _sampled(tmp_path, monkeypatch, set_comparisons)
+    s = comparison_report.sample(tmp_path, NAME, 6, now=NOW)
+    assert s["per_arm"] == 3
+    assert "3 packs per arm (6 in all)" in comparison_report.render_sample(s)
+
+
+def test_a_fixed_samples_detectable_gap_is_from_its_per_arm_n(tmp_path, monkeypatch, set_comparisons):
+    _sampled(tmp_path, monkeypatch, set_comparisons)
+    s = comparison_report.sample(tmp_path, NAME, 6, now=NOW)
+    assert s["detectable_gap_at_per_arm"] == comparison_report.detectable_gap(3, 3)
+    assert comparison_report.detectable_gap(3, 3) != comparison_report.detectable_gap(6, 6)
+
+
+def test_a_fixed_samples_arms_say_what_is_left_and_what_the_loop_would_pick(tmp_path, monkeypatch, set_comparisons):
+    """Before its start nothing is dealt, but the sample's packs are still there for the loop: not "3 of 0"."""
+    _sampled(tmp_path, monkeypatch, set_comparisons, start="2099-01-01")
+    s = comparison_report.sample(tmp_path, NAME, 6, now=NOW)
+    assert all(a["available"] == 3 and a["sample_size"] == 3 for a in s["arms"])
+    text = comparison_report.render_sample(s)
+    assert "of 0 available" not in text and "3 left of 3, 3 the loop would pick now" in text
+
+
 def test_the_nightly_loop_gets_what_tonights_compare_run_left(tmp_path, monkeypatch, set_limits):
     """`pack-loop --nightly` takes tonight's compare-run spend off its night budgets: the two share one."""
     import cli

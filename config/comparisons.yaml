@@ -33,7 +33,7 @@ comparisons:
   # through to them as before. Read it after 2026-12-20 (ai-audit compare report).
   - name: low-cheap-4way-1
     tier: LOW
-    start: 2026-12-10
+    start: 2026-12-09
     sample: samples/low-cheap-4way-1.json
     note: "fixed sample, 40 per arm; read after 2026-12-20; a gap under ~31 points can't show at n=40"
     arms:

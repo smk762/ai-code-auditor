@@ -666,6 +666,9 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
     d = dealt(index, comps, today=now.date(), cfg=autonomy.load_config())
     sessions, _ci, _skips = load_runs(out)
     budgets, per_sev = limits.pack_loop_night_usd(), limits.night_packs_per_severity()
+    sample_n = {a.agent: sum(1 for _, g in c.sample_ids if g == a.agent) for a in c.arms} if c.sample else {}
+    if c.sample:  # a fixed sample's n is its per-arm size, not the total nor what --per-arm says
+        per_arm = max(sample_n.values(), default=0)
     arms, ids = [], []
     for a in c.arms:
         packs = sorted(d["arm"].get((c.name, a.agent), []), key=lambda e: (
@@ -675,12 +678,13 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
             done = {str((r.get("pick") or {}).get("id")) for r in sessions if r.get("comparison") == c.name
                     and not r.get("preflight")}
             chosen = [pid for pid, g in c.sample_ids if g == a.agent and pid not in done]
-            packs = [e for e in packs if str(e.get("id")) in set(chosen)]
+            packs = [pid for pid in chosen if pid in pickable]  # left, and the loop would pick it now
         ids += chosen
         est = session_estimate(a.model, sessions)
         provider = provider_of(a.model)
         night = budgets.get(provider)
         arms.append({"agent": a.agent, "model": a.model, "available": len(packs), "packs": chosen,
+                     "sample_size": sample_n.get(a.agent),
                      "estimate_per_session": est,
                      "expected_usd": round(est["usd"] * len(chosen), 2) if est["usd"] is not None else None,
                      "worst_usd": round(est["cap_usd"] * len(chosen), 2), "provider": provider,
@@ -760,10 +764,14 @@ def render_assign(a: dict[str, Any]) -> str:
 
 
 def render_sample(s: dict[str, Any]) -> str:
-    lines = [f"Sample for {s['comparison']} ({s['tier']}), {s['per_arm']} packs per arm. {s['note']}"]
+    sizes = [a["sample_size"] for a in s["arms"] if a.get("sample_size") is not None]
+    lines = [f"Sample for {s['comparison']} ({s['tier']}), {s['per_arm']} packs per arm"
+             + (f" ({sum(sizes)} in all)" if sizes else "") + f". {s['note']}"]
     for a in s["arms"]:
         e = a["estimate_per_session"]
-        lines.append(f"  {a['agent']:32} {len(a['packs']):>3} of {a['available']} available · expected "
+        took = (f"{len(a['packs']):>3} left of {a['sample_size']}, {a['available']} the loop would pick now"
+                if a.get("sample_size") is not None else f"{len(a['packs']):>3} of {a['available']} available")
+        lines.append(f"  {a['agent']:32} {took} · expected "
                      f"{_usd(a['expected_usd'])} (~{_usd(e['usd'])}/session: {e['basis']}) · at most "
                      f"{_usd(a['worst_usd'])} · {a['provider']} night budget {_usd(a['night_budget_usd'])}, "
                      f"{a['night_packs_per_severity']} packs/severity/night")
