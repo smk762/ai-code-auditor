@@ -73,6 +73,7 @@
       <h3>Server-side merge</h3>
       <p class="hint" id="merge-rule"></p>
       <div class="table-wrap"><table id="merge-conditions"><thead><tr><th>Refusal code</th><th>Must hold</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <p class="hint" id="merge-who">Nothing on this page merges a PR. A person grants or revokes merge here (<a href="#grants">Merge grants</a>, below), or merges the PR on GitHub themselves. The agent merges by asking this route with its own agent token: MCP <span class="mono">merge_pr</span>, or the line this form builds. After a grant, nothing merges until the agent asks.</p>
       <form id="merge-form" class="token-form">
         <label>Repo <input type="text" name="repo" required placeholder="argus-cortex"></label>
         <label>PR <input type="number" name="pr" min="1" required></label>
@@ -98,6 +99,7 @@
       <h3>Merge grants</h3>
       <p class="hint" id="grants-rule"></p>
       <p class="hint" id="grants-history">Only verified records earn a rank, so a grant is how a person vouches for an agent whose good history predates them.</p>
+      <p class="hint" id="grants-who">A grant merges nothing by itself: it lets the merge route say yes when the agent asks, with its own agent token (MCP <span class="mono">merge_pr</span>, or the line under <a href="#merge-form">Server-side merge</a>). A person grants and revokes here; to merge now, merge the PR on GitHub yourself.</p>
       <div class="table-wrap"><table id="grants"><thead><tr><th>Id</th><th>Agent</th><th>Repos</th><th>Tier up to</th><th>Reason</th><th>By</th><th>Expires</th><th></th></tr></thead><tbody></tbody></table></div>
       <form id="grant-form" class="token-form">
         <label>Agent <input type="text" name="agent" required placeholder="claude-code:claude-opus-5.5 or *"></label>
@@ -233,7 +235,7 @@ function renderMerge(p) {
   fill("merge-conditions", m.conditions, (r) => [code(r.code), esc(r.rule), src(r.source)]);
   document.getElementById("grants-rule").innerHTML = `${esc(g.rule)} ${src(g.source)}`;
   fill("grants", g.live, (r) => [code(r.id), code(r.agent), list(r.repos), code(r.tier_ceiling || "any"), esc(r.reason), esc(r.by),
-    UI.ago(r.expires), `<button class="secondary" data-revoke="${esc(r.id)}" type="button">Revoke</button>`], "no live grant");
+    `<span title="${esc(r.expires || "")}">${esc(UI.until(r.expires))}</span>`, `<button class="secondary" data-revoke="${esc(r.id)}" type="button">Revoke</button>`], "no live grant");
   updateLines();
 }
 document.getElementById("merge-form").addEventListener("input", updateLines);

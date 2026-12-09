@@ -252,12 +252,38 @@ def test_a_bad_autonomy_config_is_an_error_not_an_empty_policy(client: TestClien
 
 def test_the_page_uses_the_shell_and_is_linked_from_the_trust_page(client: TestClient) -> None:
     r = client.get("/ui/trust/policy")
-    assert r.status_code == 200 and 'aria-current="page">Trust</a>' in r.text
+    assert r.status_code == 200 and '<a href="/ui/trust/policy" aria-current="page">Trust policy</a>' in r.text
+    assert 'aria-current="page">Trust</a>' not in r.text
     assert "/audit/trust/policy.json" in r.text
     for heading in ("What defines trust", "How it is earned", "What it unlocks", "What overrides it",
                     "Reliability gates"):
         assert f"<h2>{heading}</h2>" in r.text
     assert 'href="/ui/trust/policy"' in (ui.STATIC_DIR / "trust.html").read_text(encoding="utf-8")
+
+
+def test_the_top_bar_links_the_policy_page_right_after_trust(client: TestClient) -> None:
+    paths = [p for p, _ in ui.NAV_ITEMS]
+    assert paths[paths.index("/ui/trust") + 1] == "/ui/trust/policy"
+    page = client.get("/ui/trust").text
+    assert 'aria-current="page">Trust</a>' in page and '<a href="/ui/trust/policy">Trust policy</a>' in page
+
+
+def test_the_page_says_a_person_does_not_merge_here(client: TestClient) -> None:
+    """The merge form only copies the agent's line; the page says who does what, so a grant isn't read as a merge."""
+    text = client.get("/ui/trust/policy").text
+    assert 'id="merge-who"' in text and 'id="grants-who"' in text
+    assert "Nothing on this page merges a PR" in text
+    assert "After a grant, nothing merges until the agent asks" in text
+    assert "A grant merges nothing by itself" in text and "merge the PR on GitHub yourself" in text
+
+
+def test_grant_expiry_renders_as_a_future_time_with_the_exact_time_as_title() -> None:
+    """ui.js has no JS test runner here: this pins the wiring, not UI.until's arithmetic."""
+    page = (ui.STATIC_DIR / "trust_policy.html").read_text(encoding="utf-8")
+    assert "UI.ago(r.expires)" not in page
+    assert '`<span title="${esc(r.expires || "")}">${esc(UI.until(r.expires))}</span>`' in page
+    js = (ui.STATIC_DIR / "ui.js").read_text(encoding="utf-8")
+    assert "until(iso) {" in js and '"expired"' in js
 
 
 def test_the_routes_are_in_the_api_docstring() -> None:
