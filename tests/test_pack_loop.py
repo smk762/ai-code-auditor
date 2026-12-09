@@ -1126,6 +1126,16 @@ def test_each_provider_spends_its_own_night_budget(tmp_path, monkeypatch):
     assert rep.stopped == "budget: $2.00 spent, the next session's $3.00 cap would pass $4.00"
 
 
+def test_an_outcome_without_a_model_is_charged_to_the_provider_its_slot_routed_to(tmp_path, monkeypatch):
+    def work(pick, **_kw):  # a worker that never set the model: its Grok spend must still count against xai's budget
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.6)
+        o.status_after = "resolved"
+        return o
+    rep = _mixed_run(tmp_path, monkeypatch, work, provider_budgets={"xai": 1.0})
+    assert [o.pick.id for o in rep.outcomes] == ["m0", "m1", "m2", "m3", "m5"]  # m4 would pass Grok's $1
+    assert [o.model for o in rep.outcomes if o.pick.id in {"m1", "m3"}] == [GROK, GROK]
+
+
 def test_a_provider_without_a_budget_runs_no_session(tmp_path, monkeypatch):
     rep = _mixed_run(tmp_path, monkeypatch, _costing({GROK: 0.1, pack_loop.SONNET: 1.0}, {}))
     assert [o.pick.id for o in rep.outcomes] == ["m0", "m2", "m5"] and rep.stopped == "no packs left to try"
