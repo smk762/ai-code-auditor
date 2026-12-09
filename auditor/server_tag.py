@@ -52,6 +52,7 @@ file is merge policy (``autonomy.POLICY_PATHS``).
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -367,7 +368,8 @@ def harm_events(repo: str, output_dir: str | Path | None, cfg: Any,
         for sha in pr.get("reverts") or []:
             try:
                 at = revert_date(str(sha))
-            except Exception:  # noqa: BLE001 — a revert whose date can't be read counts as recent
+            except Exception as exc:  # noqa: BLE001 — a revert whose date can't be read counts as recent
+                logger.info("tag route: revert %s's date unread (%s): counted as recent", str(sha)[:12], type(exc).__name__)
                 at = ""
             events.append({**base, "kind": "revert", "why": why or "reverted", "at": at})
         if why and not pr.get("reverts"):
@@ -448,13 +450,13 @@ def _releases(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> tuple[str, list[d
     refs = _tag_names(o, hub, slug, "v")
     if refs is None:
         return None
-    parsed = []
+    parsed: list[dict[str, Any]] = []
     for r in refs:
         m = _VTAG.match(r["name"])
         if m:
-            parsed.append({**r, "version": tuple(int(x) for x in m.group(1, 2, 3)),
+            parsed.append({**r, "version": _version(".".join(m.group(1, 2, 3))),
                            "rc": int(m.group(4)) if m.group(4) else None})
-    released = [p["version"] for p in parsed if p["rc"] is None]
+    released: list[tuple[int, int, int]] = [p["version"] for p in parsed if p["rc"] is None]
     top = max(released, default=None)
     if top is not None and _version(version) < top:
         o.refuse("version_not_next", f"v{version} is below v{'.'.join(map(str, top))}, already tagged: a person sets "
@@ -468,7 +470,8 @@ def _rc_commits(o: Outcome, hub: TagHub, slug: str, version: str, parsed: list[d
     out: dict[str, str] = {}
     for p in parsed:
         if p["rc"] is not None and p["version"] == _version(version):
-            got = _read(o, f"what {p['name']} tags", lambda p=p: hub.peel(slug, p))
+            ref: dict[str, str] = p
+            got = _read(o, f"what {p['name']} tags", functools.partial(hub.peel, slug, ref))
             if got is None:
                 return None
             out[got["commit"]] = p["name"]
@@ -549,7 +552,7 @@ def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
         return
     pr = None
     for n in numbers:
-        got = _read(o, f"PR #{n}", lambda n=n: hub.pull(slug, n))
+        got = _read(o, f"PR #{n}", functools.partial(hub.pull, slug, n))
         if got is None:
             return
         if got["merged"] and got["merge_commit_sha"] == tip and got["base"] == MAIN and got["head_ref"] == DEV \
