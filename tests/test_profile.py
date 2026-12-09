@@ -666,11 +666,11 @@ def test_a_profile_timer_never_overlaps_a_busy_window() -> None:
 def test_every_overnight_timer_and_gpu_window_is_read(tmp_path: Path) -> None:
     shutil.copytree(ROOT / "config", tmp_path / "config")
     shutil.copytree(ROOT / "contrib" / "systemd", tmp_path / "contrib" / "systemd")
-    (tmp_path / "contrib/systemd/user/ai-audit-new.timer").write_text("[Timer]\nOnCalendar=*-*-* 09:00:00\n")
+    (tmp_path / "contrib/systemd/user/ai-audit-new.timer").write_text("[Timer]\nOnCalendar=*-*-* 11:00:00\n")
     gpu = yaml.safe_load((tmp_path / "config/gpu_lease.yaml").read_text())
     gpu["windows"] = [{"name": "forge", "start": "14:00", "duration": "2h", "days": ["Sat"]}]
     (tmp_path / "config/gpu_lease.yaml").write_text(yaml.safe_dump(gpu))
-    assert profile.schedule_conflicts("09:15", tmp_path) == ["ai-audit-new 09:00-10:00"]
+    assert profile.schedule_conflicts("11:15", tmp_path) == ["ai-audit-new 11:00-12:00"]
     assert profile.schedule_conflicts("13:30", tmp_path) == ["GPU lease window forge 14:00-16:00 on Sat"]
     names = {b.name for b in profile.busy_windows(tmp_path)}
     assert not any("profile" in n for n in names)  # its own template is not a busy window

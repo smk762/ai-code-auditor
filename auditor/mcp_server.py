@@ -62,7 +62,7 @@ with evidence: for a bug or security pack, a test in the patch that fails on dev
 If a pack is wrong or you are blocked, call pack_feedback before moving on, then release the claim
 (pack_set_status(id, "open")). Search the wiki and packs with search before crawling code.
 
-""" + trailers.PR_STEP + "\n\n" + untrusted.NOTE + """
+""" + trailers.PR_STEP + "\n\n" + trailers.TAG_RULE + "\n\n" + untrusted.NOTE + """
 
 Tools that change state need your own agent token (AI_AUDIT_AGENT_TOKEN) as an X-API-Token header on this MCP
 server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. pack_set_status and
@@ -292,7 +292,7 @@ async def tag_decide(ctx: Context, repo: str, level: str) -> dict[str, Any]:
     """Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not:
     would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with
     its reason, read from GitHub and the server's own records. not_checked lists what only the act checks. Never
-    tag any other way."""
+    make a nightly-* or v* tag any other way: tags come only from the tag route."""
     return (await _call(ctx, "GET", "/audit/autonomy/tag/decide", params={"repo": repo, "level": level})).json()
 
 
@@ -302,7 +302,9 @@ async def tag_repo(ctx: Context, repo: str, level: str) -> dict[str, Any]:
     vX.Y.Z-rc.N) or release (main's merge commit of a person-merged dev to main PR, vX.Y.Z). It tags with its own
     GitHub identity only when a person's live tag grant covers the repo at that level and every condition of the
     level holds now; it never merges anything. Answers tagged, the tag and the commit, or every reason it refused.
-    A refusal is the answer: don't work around it."""
+    Your work token may call it, but who asks decides nothing: call it only when a person or your task asks for a
+    tag and tag_decide answers would_tag (the nightly step asks every night on its own). Never make a nightly-* or
+    v* tag any other way. A refusal is the answer: don't work around it."""
     return (await _call(ctx, "POST", "/audit/autonomy/tag", body={"repo": repo, "level": level})).json()
 
 

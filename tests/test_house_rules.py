@@ -68,6 +68,55 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
     assert not told, f"these name `gh pr merge` outside the house rules' one prohibition: {told}"
 
 
+TAG_MAKING = ("git tag", "push --tags", "--follow-tags", "gh release")
+
+
+def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> None:
+    """#608: nightly-* and v* tags come only from the tag route under a person's grant. A way to make a tag by hand is
+    named once, in the house rules' prohibition (trailers.NO_OTHER_TAG); every text an agent reads that tells it how
+    to merge says when it may ask the tag route (trailers.TAG_RULE)."""
+    from auditor import agent_pack, audit_api, fix_loop, mcp_server, pack_awareness, pack_loop, server_tag, trailers
+    from auditor import work
+
+    root = Path(__file__).resolve().parents[1]
+    rule = _flat(trailers.NO_OTHER_TAG)
+    rules_md = _flat((root / "auditor" / "house_rules.md").read_text(encoding="utf-8"))
+    assert rule in rules_md, "the house rules must state the one prohibition"
+    entry = [{"id": "p1", "repo": "demo", "kind": "nightly", "status": "open"}]
+    brief = agent_pack.AgentCodingPack.from_dict({"work_item_id": "pack-x", "kind": "nightly", "repo": {"name": "demo"},
+                                                  "narrative": {"title": "t"}})
+    tools = {name: (fn.__doc__ or "") for name, fn in vars(mcp_server).items()
+             if name in ("tag_repo", "tag_decide", "merge_pr", "merge_decide")}
+    surfaces = {
+        **{f: (root / f).read_text(encoding="utf-8")
+           for f in ("auditor/house_rules.md", "AGENTS.md", "CLAUDE.md", "docs/mcp.md", "docs/deployment.md")},
+        "PR_STEP": trailers.PR_STEP, "LOOP_PR_STEP": trailers.LOOP_PR_STEP, "TAG_RULE": trailers.TAG_RULE,
+        "awareness block": pack_awareness.render_agents_section("demo"),
+        "cursor rule": pack_awareness.render_rule("demo"), "PR template": pack_awareness.render_pr_section(),
+        "MCP instructions": mcp_server.INSTRUCTIONS, **{f"MCP {k}": v for k, v in tools.items()},
+        "work hand-off": work._handoff(entry, "demo", ["p1"], base_url="http://api")["prompt"],
+        "loop hand-off": work._handoff(entry, "demo", ["p1"], base_url="http://api", loop=True)["prompt"],
+        "pack-loop prompts": pack_loop.PREAMBLE + pack_loop.CI_FIX,
+        "fix-loop prompts": fix_loop.SYSTEM + fix_loop.CI_SYSTEM,
+        "pack brief": brief.to_brief_md(),
+        "tag decide": json.dumps(server_tag.decide("demo", "nightly", output_dir=tmp_path)),
+        "tag routes": f"{audit_api.get_tag_decide.__doc__} {audit_api.post_autonomy_tag.__doc__}",
+        "trust policy": client.get("/audit/trust/policy.json").text,
+    }
+    told = {name: [w for w in TAG_MAKING if w in _flat(text).replace(rule, "").lower()]
+            for name, text in surfaces.items()}
+    assert not {k: v for k, v in told.items() if v}, f"these name a way to make a tag outside the prohibition: {told}"
+    # when an agent may ask: the route takes a work token (it is a work route) and the grant, not the caller, scopes it
+    from auditor import agent_tokens
+
+    assert ("POST", "/audit/autonomy/tag") in agent_tokens.WORK_ROUTES
+    tag_rule = _flat(trailers.TAG_RULE)
+    for name in ("AGENTS.md", "MCP instructions"):
+        assert tag_rule in _flat(surfaces[name]), f"{name} must say when an agent may ask for a tag"
+    assert "work token" in rules_md and "tag_decide" in rules_md and "would_tag" in rules_md
+    assert "would_tag" in tools["tag_repo"] and "Never make a nightly-* or v* tag any other way" in _flat(tools["tag_repo"])
+
+
 def _state(tmp_path: Path, agent: str, rank: str) -> None:
     """*agent* at *rank* in every tier."""
     units = {autonomy.unit_key(agent, t): {"rank": rank, "reason": "test"} for t in ("LOW", "MEDIUM", "HIGH")}

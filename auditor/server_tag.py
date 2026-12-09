@@ -19,6 +19,12 @@ release    ``vX.Y.Z`` on ``main``'s tip           a live grant at release; ``mai
                                                   ``vX.Y.Z`` tag yet
 =========  =====================================  =================================================================
 
+Every level also needs the forge to restrict ``nightly-*`` and ``v*`` tags (``merge_enforcement.check_tags``: a tag
+ruleset whose creation, update and deletion rules only its bypass list passes), as nightly needs ``dev`` restricted.
+
+:func:`nightly` is the nightly step (``ai-audit tag nightly``, timer ``ai-audit-tag-nightly``): for each repo with a
+live grant it asks :func:`tag` for every level the grant covers, lowest first, and writes ``tag_nightly.json``.
+
 Every condition is read at call time from the forge and the server's own records (the grants, ``config/
 autonomy.yaml``, the trust report and the harm labels), never from what the caller says: the request names only a
 repo and a level. Every refusal has a code (:data:`CONDITIONS`) and a reason in words.
@@ -97,6 +103,9 @@ CONDITIONS: dict[str, str] = {
                     "green.",
     "dev_not_restricted": "nightly: updates to dev are restricted on the forge (merge-enforcement reads it "
                           "restricted, not open or unknown).",
+    "tags_not_restricted": "nightly, rc, release: creating, moving and deleting nightly-* and v* tags is restricted on "
+                           "the forge, by a tag ruleset (merge-enforcement check reads it restricted, not open or "
+                           "unknown).",
     "no_harm_record": "nightly, rc: the trust report (reports/trust.json, by_unit) can be read, so harm can be "
                       "ruled out.",
     "harm_open": "nightly: no harm event in the repo (revert, fix-forward labelled harmful, a pack that came back) in "
@@ -118,11 +127,20 @@ CONDITIONS: dict[str, str] = {
 
 # The codes each level can give beyond the ones every level shares (the policy page groups them so).
 LEVEL_CODES: dict[str, tuple[str, ...]] = {
-    "nightly": ("already_tagged", "ci_not_green", "dev_not_restricted", "no_harm_record", "harm_open"),
-    "rc": ("no_next_version", "version_not_next", "no_aged_nightly", "already_tagged", "no_harm_record",
-           "harm_in_nightly"),
+    "nightly": ("already_tagged", "ci_not_green", "dev_not_restricted", "tags_not_restricted", "no_harm_record",
+                "harm_open"),
+    "rc": ("no_next_version", "version_not_next", "no_aged_nightly", "already_tagged", "tags_not_restricted",
+           "no_harm_record", "harm_in_nightly"),
     "release": ("no_next_version", "version_not_next", "already_tagged", "main_not_release_merge",
-                "merged_by_server", "head_not_rc"),
+                "merged_by_server", "head_not_rc", "tags_not_restricted"),
+}
+
+# What each level tags, in words (the trust page and the nightly step show these beside LEVEL_CODES' conditions).
+LEVEL_TAGS: dict[str, str] = {
+    "nightly": "dev's tip, as nightly-YYYY-MM-DD (the UTC date)",
+    "rc": "the newest nightly-tagged commit at least tag.rc_age_nights old, as vX.Y.Z-rc.N (N the next unused)",
+    "release": "main's tip, the merge commit of a person-merged dev to main PR whose head is an rc of X.Y.Z, as "
+               "vX.Y.Z",
 }
 
 # What :func:`decide` leaves to the act: the App's mint, and whether GitHub accepts the create.
@@ -582,6 +600,20 @@ def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
         o.facts["rc"] = rcs[pr["head_sha"]]
 
 
+def _tags_restricted(o: Outcome, slug: str, enforce_hub: Any) -> None:
+    """Every level: the forge restricts nightly-* and v* tags (a tag ruleset), as nightly needs dev restricted."""
+    from auditor import merge_enforcement
+
+    try:
+        row = merge_enforcement.check_tags(o.repo, slug, enforce_hub or merge_enforcement.GitHubReadHub())
+    except Exception as exc:  # noqa: BLE001 — unread is not restricted
+        row = {"status": merge_enforcement.UNKNOWN, "detail": f"{type(exc).__name__}: {exc}"}
+    o.facts["tags"] = row.get("status")
+    if row.get("status") != merge_enforcement.RESTRICTED:
+        o.refuse("tags_not_restricted", f"nightly-* and v* tags are {row.get('status')} on the forge, not "
+                                        f"restricted: {row.get('detail') or 'see ai-audit merge-enforcement check'}")
+
+
 def _evaluate(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime,
               enforce_hub: Any) -> None:
     o.facts["slug"] = slug
@@ -591,6 +623,7 @@ def _evaluate(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pa
         _rc(o, hub, slug, cfg, output_dir, now)
     else:
         _release(o, hub, slug, cfg)
+    _tags_restricted(o, slug, enforce_hub)
 
 
 def _message(o: Outcome) -> str:
@@ -705,3 +738,77 @@ def _record(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:
 
 def log_path(output_dir: str | Path | None = None) -> Path:
     return Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports") / LOG_NAME
+
+
+def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
+    """Every line of the tag route's log, oldest first; a line that isn't a JSON object is skipped."""
+    from auditor.textio import read_text_lenient
+
+    lines = read_text_lenient(log_path(output_dir), default="").splitlines()
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out.append(row)
+    return out
+
+
+# ── the nightly step (#608 task 2) ───────────────────────────────────────────
+
+NIGHTLY_REPORT = "tag_nightly.json"
+NIGHTLY_CALLER = "nightly"  # the caller the timer's calls are logged as
+
+
+def levels_for(grants: list[dict[str, Any]], repo: str) -> list[str]:
+    """The levels a repo's live grants cover, lowest first: every level up to the highest granted one."""
+    top = max((LEVELS.index(g["level"]) for g in grants if g.get("repo") == repo and g.get("level") in LEVELS),
+              default=-1)
+    return list(LEVELS[:top + 1])
+
+
+def nightly(output_dir: str | Path | None = None, *, dry_run: bool = False, repos: list[str] | None = None,
+            hub: TagHub | None = None, enforce_hub: Any = None, cfg: Any = None,
+            now: datetime | None = None) -> dict[str, Any]:
+    """The nightly step (``ai-audit tag nightly``, the ``ai-audit-tag-nightly`` timer): for each repo with a live tag
+    grant (only *repos*' when given), ask :func:`tag` for every level the grant covers, nightly then rc then release,
+    and record each answer. A refusal is an answer, not a failure: ``failed`` is True only when a call ended in
+    ``error`` (whether the tag exists is unknown) or ``internal_error``. *dry_run* asks :func:`decide` instead:
+    nothing minted, created or logged. With no grant it asks nothing and reads nothing on GitHub. Writes
+    ``tag_nightly.json``."""
+    from auditor import tag_grants
+
+    now = now or datetime.now(UTC)
+    grants = tag_grants.live(output_dir, now=now)
+    names = sorted({str(g["repo"]) for g in grants if not repos or g["repo"] in repos})
+    rows: list[dict[str, Any]] = []
+    for repo in names:
+        for level in levels_for(grants, repo):
+            if dry_run:
+                d = decide(repo, level, output_dir=output_dir, hub=hub, enforce_hub=enforce_hub, cfg=cfg, now=now)
+                rows.append({"repo": repo, "level": level, "outcome": "would_tag" if d["would_tag"] else "would_not",
+                             "tag": d.get("tag"), "sha": d.get("sha"), "codes": d["codes"], "reasons": d["reasons"],
+                             "text": d["text"]})
+                continue
+            o = tag(repo, level, caller=NIGHTLY_CALLER, output_dir=output_dir, hub=hub, enforce_hub=enforce_hub,
+                    cfg=cfg, now=now)
+            rows.append({"repo": repo, "level": level, "outcome": o.outcome, "tag": o.tag or None,
+                         "sha": o.sha or None, "codes": list(o.codes), "reasons": list(o.reasons),
+                         "text": f"tagged {o.repo} {o.tag} on {o.sha[:12]}" if o.tagged else text(o)})
+    failed = any(r["outcome"] == "error" or "internal_error" in r["codes"] for r in rows)
+    rep = {"at": now.isoformat(timespec="seconds"), "date": now.astimezone(UTC).date().isoformat(),
+           "dry_run": dry_run, "grants": len(grants), "repos": names, "calls": rows, "failed": failed,
+           "counts": {k: sum(r["outcome"] == k for r in rows) for k in sorted({r["outcome"] for r in rows})},
+           "note": None if names else "no live tag grant: nothing asked, nothing read on GitHub"}
+    if not dry_run:
+        from auditor.fsutil import atomic_write_text
+
+        p = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports") / NIGHTLY_REPORT
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(p, json.dumps(rep, indent=1))
+        except OSError:
+            logger.exception("tag nightly: could not write %s", p)
+    return rep

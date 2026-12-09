@@ -56,6 +56,7 @@ GET  /audit/trust/eval.json           Reliability gates and the epic's exit crit
 GET  /audit/trust/policy.json         The trust policy, built from what the code loads (#546); each item names its source
 GET  /audit/trust/ranks.json          Where each agent stands per tier (#546): rank and why, the run toward the next, what
                                      broke the last, unlocks, prior, cost beside it, recent merges (?agent=&tier=)
+GET  /audit/trust/tagging.json        What the tag route would do next per granted repo and level, or why not (#608; cached)
 GET  /audit/trust/comparisons.json    The hash-split comparisons' paired report (#546 task 6); informs a person, moves no rank
 GET  /audit/trust/comparisons/assign  Which comparison and arm a pack falls in, and why (?pack=)
 POST /audit/trust/comparisons/refresh  Rebuild the stored comparisons report in a child process (auth; 409 while one runs)
@@ -2340,6 +2341,31 @@ def get_trust_ranks_json(agent: str = "", tier: str = "") -> JSONResponse:
         return JSONResponse(trust_status.build(_output_dir(), agent=agent.strip(), tier=tier))
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+
+
+TAG_FORECAST_TTL_S = 300  # GitHub is read a few times per granted repo and level: one answer serves reloads for this long
+_tag_forecast_cache: dict[str, Any] = {"key": None, "at": 0.0, "doc": None}
+_tag_forecast_lock = threading.Lock()
+
+
+@app.get("/audit/trust/tagging.json")
+def get_trust_tagging_json() -> JSONResponse:
+    """For each repo with a live tag grant, what the tag route would do at each level now, or the reason it wouldn't
+    (``trust_status.tag_forecast``: ``server_tag.decide``, which reads the forge with the read token and creates
+    nothing). The trust page loads it after the rest. One answer is kept ``TAG_FORECAST_TTL_S`` seconds, until the
+    live grants change. Read-only, no auth."""
+    from auditor import tag_grants, trust_status
+
+    out = _output_dir()
+    key = json.dumps([out, sorted(str(g.get("id")) for g in tag_grants.live(out))])
+    with _tag_forecast_lock:
+        c = dict(_tag_forecast_cache)
+    if c["key"] == key and c["doc"] is not None and time.monotonic() - c["at"] < TAG_FORECAST_TTL_S:
+        return JSONResponse({**c["doc"], "cached": True})
+    doc = trust_status.tag_forecast(out)
+    with _tag_forecast_lock:
+        _tag_forecast_cache.update(key=key, at=time.monotonic(), doc=doc)
+    return JSONResponse({**doc, "cached": False})
 
 
 @app.get("/audit/trust/comparisons.json")

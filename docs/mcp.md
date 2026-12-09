@@ -64,7 +64,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `tag_decide(repo, level)`
 
-**Read-only.** Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not: would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with its reason, read from GitHub and the server's own records. not_checked lists what only the act checks. Never tag any other way.
+**Read-only.** Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not: would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with its reason, read from GitHub and the server's own records. not_checked lists what only the act checks. Never make a nightly-* or v* tag any other way: tags come only from the tag route.
 
 ### `work_handoff(ids, repo)`
 
@@ -84,7 +84,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `tag_repo(repo, level)`
 
-**Changes state (needs the token).** Ask the server to tag repo at level: nightly (dev's tip, nightly-YYYY-MM-DD), rc (an aged nightly, vX.Y.Z-rc.N) or release (main's merge commit of a person-merged dev to main PR, vX.Y.Z). It tags with its own GitHub identity only when a person's live tag grant covers the repo at that level and every condition of the level holds now; it never merges anything. Answers tagged, the tag and the commit, or every reason it refused. A refusal is the answer: don't work around it.
+**Changes state (needs the token).** Ask the server to tag repo at level: nightly (dev's tip, nightly-YYYY-MM-DD), rc (an aged nightly, vX.Y.Z-rc.N) or release (main's merge commit of a person-merged dev to main PR, vX.Y.Z). It tags with its own GitHub identity only when a person's live tag grant covers the repo at that level and every condition of the level holds now; it never merges anything. Answers tagged, the tag and the commit, or every reason it refused. Your work token may call it, but who asks decides nothing: call it only when a person or your task asks for a tag and tag_decide answers would_tag (the nightly step asks every night on its own). Never make a nightly-* or v* tag any other way. A refusal is the answer: don't work around it.
 
 ### `validate_patch(repo, patch, pack_id, pack_ids, pack_tests, evidence_waiver, base_ref, agent)`
 

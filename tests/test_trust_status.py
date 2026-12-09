@@ -430,3 +430,90 @@ def test_the_trust_status_module_reads_no_rank_rule_of_its_own() -> None:
     for mod in ("autonomy", "merge_trust", "trust_metrics", "server_merge", "merge_grants"):
         other = Path(trust_status.__file__).with_name(f"{mod}.py").read_text(encoding="utf-8")
         assert not re.search(r"(from auditor(\.\w+)? import[^\n]*\btrust_status\b|import auditor\.trust_status)", other)
+
+
+# ── tagging (#608) ───────────────────────────────────────────────────────────
+
+def test_the_tagging_block_is_the_codes_own_words_and_reads_nothing_on_github(tmp_path: Path, monkeypatch) -> None:
+    import urllib.request
+    from datetime import UTC, datetime
+
+    from auditor import server_tag, tag_grants
+
+    def no_network(*a, **kw):
+        raise AssertionError("the tagging block must not call GitHub")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    monkeypatch.setattr(server_tag, "decide", no_network)
+    now = datetime.now(UTC)
+    g = tag_grants.add(repo="demo", level="rc", reason="tagging levels for demo, said the owner", by="owner",
+                       expires=now + timedelta(days=3), output_dir=tmp_path, now=now)
+    log = server_tag.log_path(tmp_path)
+    log.write_text("\n".join(json.dumps(r) for r in [
+        {"at": "2026-12-08T01:30:00+00:00", "repo": "demo", "level": "nightly", "outcome": "tagged",
+         "tag": "nightly-2026-12-08", "sha": "a" * 40, "caller": "nightly", "grant": g["id"]},
+        {"at": "2026-12-09T01:30:00+00:00", "repo": "demo", "level": "nightly", "outcome": "refused",
+         "tag": "nightly-2026-12-09", "codes": ["ci_not_green"]}, "not json"]) + "\n")
+    (tmp_path / server_tag.NIGHTLY_REPORT).write_text(json.dumps({"at": "2026-12-09T01:30:00+00:00", "calls": []}))
+    t = trust_status.build(tmp_path, cfg=au.load_config())["tagging"]
+    assert [lv["level"] for lv in t["levels"]] == list(tag_grants.LEVELS)
+    for lv in t["levels"]:
+        assert lv["tags"] == server_tag.LEVEL_TAGS[lv["level"]]
+        assert lv["requires"] == [{"code": c, "text": server_tag.CONDITIONS[c]}
+                                  for c in server_tag.LEVEL_CODES[lv["level"]]]
+    assert {c["code"] for c in t["every_level"]} >= {"no_grant", "no_credential"}
+    assert [(x["repo"], x["level"], x["by"], x["expires"]) for x in t["grants"]] == [
+        ("demo", "rc", "owner", g["expires"])]
+    assert [r["tag"] for r in t["recent"]] == ["nightly-2026-12-08"], "only tags made, newest first"
+    assert t["nightly"]["at"] == "2026-12-09T01:30:00+00:00" and t["forecast"] == "/audit/trust/tagging.json"
+    text = "\n".join(trust_status.tagging_text(t))
+    assert "up to rc, by owner" in text and "tagged demo nightly-2026-12-08" in text
+
+
+def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_it(client, tmp_path: Path,
+                                                                                   monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from auditor import server_tag, tag_grants
+
+    asked = []
+
+    def decide(repo, level, **kw):
+        asked.append((repo, level))
+        ok = level == "nightly"
+        return {"would_tag": ok, "tag": "nightly-x" if ok else "", "sha": "d" * 40, "codes": [] if ok else ["no_grant"],
+                "reasons": [] if ok else ["no grant"], "text": "Would tag" if ok else "Would not tag"}
+
+    monkeypatch.setattr(server_tag, "decide", decide)
+    assert client.get("/audit/trust/tagging.json").json()["repos"] == [] and asked == []
+    now = datetime.now(UTC)
+    tag_grants.add(repo="demo", level="nightly", reason="tagging levels for demo, said the owner", by="owner",
+                   expires=now + timedelta(days=3), output_dir=tmp_path, now=now)
+    doc = client.get("/audit/trust/tagging.json").json()
+    assert asked == [("demo", lv) for lv in tag_grants.LEVELS] and doc["cached"] is False
+    [repo] = doc["repos"]
+    assert repo["granted"] == ["nightly"] and [x["would_tag"] for x in repo["levels"]] == [True, False, False]
+    assert repo["levels"][1]["codes"] == [{"code": "no_grant", "text": server_tag.CONDITIONS["no_grant"]}]
+    assert client.get("/audit/trust/tagging.json").json()["cached"] is True and len(asked) == 3, "GitHub read once"
+    tag_grants.add(repo="other", level="nightly", reason="tagging levels for other, said the owner", by="owner",
+                   expires=now + timedelta(days=3), output_dir=tmp_path, now=now)
+    assert client.get("/audit/trust/tagging.json").json()["cached"] is False, "a new grant is read at once"
+
+
+def _tagging_script() -> str:
+    page = (ui.STATIC_DIR / "trust.html").read_text(encoding="utf-8")
+    start = page.index("// ── tagging (#608)")
+    return page[start:page.index("// The comparison report", start)]
+
+
+def test_the_page_shows_tagging_and_loads_the_forecast_apart(client) -> None:
+    text = client.get("/ui/trust").text
+    assert 'id="tagging"' in text and "<h2>Tagging</h2>" in text
+    assert "renderTagging(doc.tagging)" in text
+    js = _tagging_script()
+    assert "UI.getJSON(t.forecast)" in js, "the GitHub-reading forecast loads on its own, never blocking the page"
+    assert "UI.until(g.expires)" in js
+    for field in ("lv.tags", "k.text", "g.reason", "g.by", "g.repo", "r.repo", "m)", "n.note", "e.message"):
+        assert f"esc({field}" in js, field
+    for code in ("ci_not_green", "dev_not_restricted", "tags_not_restricted", "rc_age"):
+        assert code not in js, "the page prints the server's conditions, never its own copy"

@@ -17,7 +17,11 @@ merge identity and the owner update it. Nothing here changes a GitHub setting. I
   apart: classic protection needs admin read, and its 403 says so on its own without making a ruleset-derived
   answer unknown. Each repo lists who else may update ``dev`` (``bypass``, in words) and warns when no person or
   role is on it (``person_can_merge`` False): then only the route merges into ``dev``, and a PR it refuses waits for
-  a person to edit the ruleset. Repos are read concurrently (:data:`WORKERS`).
+  a person to edit the ruleset. Repos are read concurrently (:data:`WORKERS`). Each repo with a live tag grant
+  (``--all-tags``: every repo) also says whether its ``nightly-*`` and ``v*`` tags are restricted (:func:`check_tags`,
+  #608): an active ruleset with target ``tag`` covering both, with creation, update and deletion rules, and who is on
+  its bypass list (the merge App, by its Integration id, and the Repository admin role are the ones expected). The
+  tag route refuses (``tags_not_restricted``) where they aren't, as it refuses an unrestricted ``dev``.
 - :func:`credential` (``ai-audit merge-enforcement credential``): which merge credential is configured and, for an
   App, one mint per repo (or the one asked for), with the identity it merges as. It reports success or the
   reason, never the token.
@@ -38,6 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
@@ -245,6 +250,131 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
     return out
 
 
+# ── the tags (#608 task 3) ───────────────────────────────────────────────────
+
+# The tags only the tag route (``auditor/server_tag.py``) makes, as GitHub's ruleset patterns name them, and a tag
+# name of each kind the rulesets are matched against.
+TAG_PATTERNS = ("nightly-*", "v*")
+TAG_SAMPLES = {"nightly-*": ("nightly-2026-01-01",), "v*": ("v1.2.3", "v1.2.3-rc.1")}
+TAG_RULES = ("creation", "update", "deletion")  # each restricts the tag to the bypass list
+TAG_RULE_WORDS = {"creation": "creating", "update": "moving", "deletion": "deleting"}
+ADMIN_ROLE = 5  # REPOSITORY_ROLES: the Repository admin role, the one person-held actor a tag ruleset may name
+NO_RULESET_PAGES = 3
+
+
+def _ref_matches(pattern: str, ref: str) -> bool:
+    """A ruleset's ``ref_name`` pattern against a full ref (``refs/tags/...``): fnmatch, ``*`` never crossing a
+    ``/``, as GitHub matches them; ``~ALL`` matches every ref."""
+    if pattern == "~ALL":
+        return True
+    rx = "".join("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch) for ch in pattern)
+    return re.fullmatch(rx, ref) is not None
+
+
+def _covers(conditions: Any, tag: str) -> bool:
+    ref = (conditions or {}).get("ref_name") if isinstance(conditions, dict) else None
+    if not isinstance(ref, dict):
+        return False
+    full = f"refs/tags/{tag}"
+    inc = [str(p) for p in ref.get("include") or []]
+    exc = [str(p) for p in ref.get("exclude") or []]
+    return any(_ref_matches(p, full) for p in inc) and not any(_ref_matches(p, full) for p in exc)
+
+
+def check_tags(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
+    """Whether the tags the tag route makes (:data:`TAG_PATTERNS`) are restricted on the forge: an active ruleset
+    with target ``tag`` covers each, with creation, update and deletion rules, so only its bypass list can create,
+    move or delete one. Reads only: the repo's tag rulesets (``GET rulesets?targets=tag``) and each active one.
+
+    ``status`` is ``restricted`` (every pattern has all three rules), ``open`` (a pattern lacks one; ``missing``
+    says which) or ``unknown`` (a ruleset couldn't be read and what was read doesn't restrict them). ``bypass`` lists
+    who may still create those tags, in words; ``ruleset_apps`` the Integration ids on it (None where a bypass list
+    wasn't read), for :func:`tag_app_bypass`; ``others`` anyone on it but an App and the Repository admin role, and
+    ``warning`` says so."""
+    out: dict[str, Any] = {"repo": name, "slug": slug, "target": "tag", "patterns": list(TAG_PATTERNS),
+                           "status": UNKNOWN, "detail": "", "rulesets": [], "missing": [], "bypass": None,
+                           "ruleset_apps": None, "others": None, "warning": None}
+    listed: list[dict[str, Any]] = []
+    for page in range(1, NO_RULESET_PAGES + 1):
+        code, got = hub.get(f"/repos/{slug}/rulesets?targets=tag&includes_parents=true&per_page=100&page={page}")
+        if code != 200 or not isinstance(got, list):
+            out["detail"] = f"the tag rulesets couldn't be read (HTTP {code or 'error'}): whether tags are restricted " \
+                            "is unknown"
+            return out
+        listed += [r for r in got if isinstance(r, dict)]
+        if len(got) < 100:
+            break
+    rules: dict[str, set[str]] = {t: set() for p in TAG_PATTERNS for t in TAG_SAMPLES[p]}
+    actors: list[dict[str, Any]] = []
+    apps: list[int] | None = []
+    unread: list[str] = []
+    for r in listed:
+        if str(r.get("target") or "tag") != "tag":
+            continue
+        rid = r.get("id")
+        if r.get("enforcement") != "active":
+            out["rulesets"].append({"id": rid, "name": r.get("name"), "enforcement": r.get("enforcement"),
+                                    "counted": False})
+            continue
+        c, rs = hub.get(f"/repos/{slug}/rulesets/{rid}?includes_parents=true")
+        if c != 200 or not isinstance(rs, dict):
+            unread.append(f"ruleset {rid} (HTTP {c or 'error'})")
+            apps = None
+            continue
+        types = {str(x.get("type")) for x in rs.get("rules") or [] if isinstance(x, dict)}
+        hit = [t for t in rules if _covers(rs.get("conditions"), t)]
+        out["rulesets"].append({"id": rid, "name": rs.get("name"), "enforcement": "active", "counted": bool(hit),
+                                "rules": sorted(types)})
+        if not hit or not types & set(TAG_RULES):
+            continue
+        for t in hit:
+            rules[t] |= types
+        listed_actors = rs.get("bypass_actors")
+        if isinstance(listed_actors, list):
+            got_actors = [_ruleset_actor(a, rid) for a in listed_actors if isinstance(a, dict)]
+            actors += got_actors
+            if apps is not None:
+                apps += [a["id"] for a in got_actors if a["type"] == "Integration" and isinstance(a["id"], int)]
+        else:
+            unread.append(f"ruleset {rid}'s bypass list (needs admin read)")
+            apps = None
+    for p in TAG_PATTERNS:
+        lacking = sorted({r for t in TAG_SAMPLES[p] for r in TAG_RULES if r not in rules[t]},
+                         key=TAG_RULES.index)
+        if lacking:
+            out["missing"].append({"pattern": p, "rules": lacking,
+                                   "text": f"{p} tags: nothing restricts "
+                                           + ", ".join(TAG_RULE_WORDS[r] for r in lacking) + " them"})
+    out["bypass"] = [{"mode": "", **a} for a in actors]
+    out["ruleset_apps"] = sorted(set(apps)) if apps is not None else None
+    others = [a["text"] for a in actors if a["type"] != "Integration"
+              and not (a["type"] == "RepositoryRole" and a["id"] == ADMIN_ROLE)]
+    out["others"] = others
+    if others:
+        out["warning"] = ("besides the merge App and the Repository admin role, these may create, move or delete "
+                          f"nightly-* and v* tags: {'; '.join(others)}")
+    if not out["missing"]:
+        out.update(status=RESTRICTED, detail="creating, moving and deleting nightly-* and v* tags are restricted"
+                   + (f"; not read: {'; '.join(unread)}" if unread else ""))
+    elif unread:
+        out.update(detail=f"not read: {'; '.join(unread)}; of what was read, "
+                          + "; ".join(m["text"] for m in out["missing"]) + ": whether tags are restricted is unknown")
+    else:
+        out.update(status=OPEN, detail="; ".join(m["text"] for m in out["missing"])
+                   + " (any identity with write access can)" + ("" if listed else ": the repo has no tag ruleset"))
+    return out
+
+
+def tag_app_bypass(row: dict[str, Any], app_id: int | None) -> bool | None:
+    """Whether the merge App is on the bypass list of the tag rulesets in *row* (:func:`check_tags`): None when a
+    list wasn't read or the App's id isn't known, or when no ruleset restricts the tags (nothing to bypass)."""
+    if app_id is None or row.get("ruleset_apps") is None:
+        return None
+    if app_id in row["ruleset_apps"]:
+        return True
+    return False if row.get("bypass") or row.get("status") == RESTRICTED else None
+
+
 def app_bypass(row: dict[str, Any], app_id: int | None, app_slug: str) -> bool | None:
     """Whether the merge App is on the bypass list of what restricts updates to dev in *row*.
 
@@ -284,6 +414,11 @@ def _app_rows(rows: list[dict[str, Any]], app: Any) -> dict[str, Any]:
     for r, inst in zip(rows, installed, strict=True):
         r["app_installed"] = inst
         r["app_bypass"] = app_bypass(r, app_id, app_slug)
+        if r.get("tags"):
+            r["tags"]["app_bypass"] = tag_app_bypass(r["tags"], app_id)
+            for a in r["tags"].get("bypass") or []:
+                if a["type"] == "Integration" and app_id is not None and a["id"] == app_id:
+                    a["text"] = _with_mode(f"the merge App ({ident or app_id})", a.get("mode") or "")
         for a in r.get("bypass") or []:
             if (a["type"] == "Integration" and app_id is not None and a["id"] == app_id) or (
                     a["type"] == "App" and app_slug and a["id"] == app_slug):
@@ -292,18 +427,27 @@ def _app_rows(rows: list[dict[str, Any]], app: Any) -> dict[str, Any]:
 
 
 def check(repos: list[str] | None = None, *, hub: ReadHub | None = None, output_dir: str | Path | None = None,
-          targets: list[tuple[str, str]] | None = None, app: Any = None) -> dict[str, Any]:
+          targets: list[tuple[str, str]] | None = None, app: Any = None, all_tags: bool = False) -> dict[str, Any]:
     """Every suite repo's ``dev`` (or *repos*'). Reads only; writes ``merge_enforcement.json``. With a GitHub App
     as the merge credential (or *app*, a ``merge_app.AppTokens``), whether it is installed on each repo and on its
-    bypass list. The repos are read :data:`WORKERS` at a time."""
+    bypass list. Each repo with a live tag grant (``tag_grants.live``; every repo with *all_tags*) also gets
+    ``tags``: whether its ``nightly-*`` and ``v*`` tags are restricted (:func:`check_tags`), else None. The repos are
+    read :data:`WORKERS` at a time."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from auditor import github_auth, merge_app
+    from auditor import github_auth, merge_app, tag_grants
 
     hub = hub or GitHubReadHub()
     todo = targets if targets is not None else _targets(repos)
+    granted = {str(g["repo"]) for g in tag_grants.live(output_dir)}
+
+    def one(t: tuple[str, str]) -> dict[str, Any]:
+        row = check_repo(t[0], t[1], hub)
+        row["tags"] = check_tags(t[0], t[1], hub) if all_tags or t[0] in granted else None
+        return row
+
     with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="merge-check") as ex:
-        rows = list(ex.map(lambda t: check_repo(t[0], t[1], hub), todo))
+        rows = list(ex.map(one, todo))
     cred = github_auth.merge_credential()
     if app is None and cred.kind == github_auth.APP and (settings := merge_app.settings_from_env()):
         app = merge_app.tokens_for(settings)
@@ -311,8 +455,13 @@ def check(repos: list[str] | None = None, *, hub: ReadHub | None = None, output_
     counts: dict[str, int] = {}
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
+    tag_counts: dict[str, int] = {}
+    for r in rows:
+        if r.get("tags"):
+            tag_counts[r["tags"]["status"]] = tag_counts.get(r["tags"]["status"], 0) + 1
     rep = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "branch": BRANCH, "counts": counts, "repos": rows,
-           "credential": cred.as_dict(), "app": app_info}
+           "credential": cred.as_dict(), "app": app_info, "tag_counts": tag_counts,
+           "tags_for": "every repo" if all_tags else "repos with a live tag grant"}
     try:
         atomic_write_text(_out(output_dir) / CHECK_NAME, json.dumps(rep, indent=1))
     except OSError as exc:

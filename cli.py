@@ -600,11 +600,13 @@ def _build_parser() -> argparse.ArgumentParser:
     tgl.add_argument("--json", action="store_true", help="Print them as JSON")
 
     tagp = sub.add_parser("tag", help="The tag route (#608): decide says whether the server would tag a repo at a "
-                         "level now and why; run tags it (nightly, rc or release), refusing with every reason")
-    tagp.add_argument("action", choices=["decide", "run"])
-    tagp.add_argument("--repo", required=True)
-    tagp.add_argument("--level", required=True, choices=["nightly", "rc", "release"])
-    tagp.add_argument("--dry-run", action="store_true", help="run: answer as decide does, tag nothing")
+                         "level now and why; run tags it (nightly, rc or release), refusing with every reason; "
+                         "nightly (the timer's step) asks it for every level each live tag grant covers")
+    tagp.add_argument("action", choices=["decide", "run", "nightly"])
+    tagp.add_argument("--repo", action="append", default=None,
+                      help="decide, run: the repo (required); nightly: only this granted repo (repeat for more)")
+    tagp.add_argument("--level", choices=["nightly", "rc", "release"], help="decide, run: the level (required)")
+    tagp.add_argument("--dry-run", action="store_true", help="run, nightly: answer as decide does, tag nothing")
     tagp.add_argument("--json", action="store_true", help="Print the answer as JSON")
 
     me = sub.add_parser("merge-enforcement", help="Is the merge route the only thing merging into dev? Read-only: "
@@ -615,6 +617,8 @@ def _build_parser() -> argparse.ArgumentParser:
                          "and report success or why not (the token is never printed)")
     me.add_argument("--repo", action="append", default=None, help="Only this repo (repeat for more)")
     me.add_argument("--days", type=int, default=14, help="reconcile: how far back to look")
+    me.add_argument("--all-tags", action="store_true", help="check: report whether nightly-* and v* tags are "
+                    "restricted on every repo, not only on those with a live tag grant")
     me.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     ag = sub.add_parser("agents", help="Per-agent reports (#501)")
@@ -1891,6 +1895,23 @@ def _run_tag(args: argparse.Namespace) -> None:
     from auditor import server_tag
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if args.action == "nightly":
+        rep = server_tag.nightly(out, dry_run=args.dry_run, repos=args.repo)
+        if args.json:
+            print(json.dumps(rep, indent=1))
+        else:
+            print(f"tag nightly {rep['date']} (UTC){' --dry-run' if rep['dry_run'] else ''}: "
+                  + (rep["note"] or f"{len(rep['repos'])} repo(s), "
+                     + ", ".join(f"{n} {k}" for k, n in rep["counts"].items())))
+            for r in rep["calls"]:
+                codes = f" [{', '.join(r['codes'])}]" if r["codes"] else ""
+                print(f"  {r['repo']} {r['level']}: {r['outcome']}{codes}: {r['text']}")
+        if rep["failed"]:
+            raise SystemExit(1)  # a tag call errored (its tag may or may not exist): a refusal never fails the step
+        return
+    if not args.repo or len(args.repo) != 1 or not args.level:
+        raise SystemExit(f"ai-audit tag {args.action}: --repo (one) and --level are required")
+    args.repo = args.repo[0]
     if args.action == "decide" or args.dry_run:
         got = server_tag.decide(args.repo, args.level, output_dir=out)
         print(json.dumps(got, indent=1) if args.json else got["text"])
@@ -1907,7 +1928,7 @@ def _run_merge_enforcement(args: argparse.Namespace) -> None:
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     if args.action == "check":
-        rep = me.check(args.repo, output_dir=out)
+        rep = me.check(args.repo, output_dir=out, all_tags=args.all_tags)
         if args.json:
             print(json.dumps(rep, indent=1))
             return
@@ -1929,6 +1950,17 @@ def _run_merge_enforcement(args: argparse.Namespace) -> None:
                     app_bits += " (from the rulesets; classic protection wasn't read)"
             warn = f"\n      WARNING: {r['warning']}" if r.get("warning") else ""
             print(f"  {r['status']:10s} {r['repo']}: {r['detail']}{who}{app_bits}{warn}")
+            t = r.get("tags")
+            if t:
+                yes = {True: "yes", False: "NO", None: "unknown"}
+                tb = t.get("bypass")
+                print(f"      tags {t['status']}: {t['detail']}"
+                      + (f"\n      may bypass: {'; '.join(a['text'] for a in tb)}" if tb else "")
+                      + (f"\n      app on the tag rulesets' bypass list: {yes[t['app_bypass']]}" if "app_bypass" in t
+                         else "")
+                      + (f"\n      WARNING: {t['warning']}" if t.get("warning") else ""))
+        print("tags (nightly-*, v*) checked on " + rep["tags_for"] + ": "
+              + (", ".join(f"{n} {k}" for k, n in sorted(rep["tag_counts"].items())) or "none"))
         return
     if args.action == "credential":
         rep = me.credential(args.repo)
@@ -2854,7 +2886,8 @@ def main() -> None:
                                             or getattr(args, "action", None) in {"suspend", "resume"})) or (
             args.command == "merge-grant" and getattr(args, "mg_command", None) in {"add", "revoke"}) or (
             args.command == "tag-grant" and getattr(args, "tg_command", None) in {"add", "revoke"}) or (
-            args.command == "tag" and getattr(args, "action", None) == "run" and not getattr(args, "dry_run", False)) or (
+            args.command == "tag" and getattr(args, "action", None) in {"run", "nightly"}
+            and not getattr(args, "dry_run", False)) or (
             args.command == "harm-label" and getattr(args, "action", None) == "add"):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
@@ -3253,7 +3286,9 @@ def main() -> None:
         if args.json:
             print(json.dumps(doc, indent=2))
         else:
-            print("\n".join(trust_status.text(doc, only_history=not args.all)))
+            # what the next tag would do reads GitHub, per granted repo and level: only where a tag grant is live
+            forecast = trust_status.tag_forecast(cfg.output_dir) if doc["tagging"]["grants"] else None
+            print("\n".join(trust_status.text(doc, only_history=not args.all, forecast=forecast)))
     elif args.command == "trust":
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":

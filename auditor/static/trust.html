@@ -28,6 +28,23 @@
     </div>
   </section>
 
+  <section class="grid" id="tagging">
+    <div class="card span-12">
+      <h2>Tagging</h2>
+      <p class="hint">The server tags a repo's nightly, release candidate and release itself, only under a person's tag grant for that repo and level (a level includes those below it), and only when every condition of the level holds at the moment of the tag. It never merges. Same answer without the page: <span class="mono">ai-audit trust status</span>; per level, <span class="mono">GET /audit/autonomy/tag/decide?repo=&amp;level=</span>. Grants: <a href="/ui/trust/policy">the trust policy</a> or <span class="mono">ai-audit tag-grant</span>.</p>
+      <h3>Levels and what each requires</h3>
+      <div class="table-wrap"><table id="tag-levels"><thead><tr><th>Level</th><th>Tags</th><th>Requires, at the moment of the tag</th></tr></thead><tbody><tr><td colspan="3" class="empty">Loading…</td></tr></tbody></table></div>
+      <p class="hint" id="tag-every"></p>
+      <h3>Live tag grants</h3>
+      <div class="table-wrap"><table id="tag-grants"><thead><tr><th>Repo</th><th>Level</th><th>By</th><th>Until</th><th>Why</th></tr></thead><tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody></table></div>
+      <h3>What the next tag would do</h3>
+      <div id="tag-next"><p class="muted">Loading…</p></div>
+      <h3>Last tags the server made</h3>
+      <div class="table-wrap"><table id="tag-recent"><thead><tr><th>When</th><th>Repo</th><th>Tag</th><th>Commit</th><th>Asked by</th></tr></thead><tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody></table></div>
+      <p class="hint" id="tag-nightly"></p>
+    </div>
+  </section>
+
   <section class="grid" id="comparisons-card">
     <div class="card span-12">
       <h2>Comparisons</h2>
@@ -555,6 +572,40 @@ function renderRanks(doc) {
   if (location.hash) { const d = document.getElementById(location.hash.slice(1)); if (d && d.tagName === "DETAILS") d.open = true; }
 }
 
+// ── tagging (#608): the levels, grants, tags made and the last nightly step from ranks.json's tagging block; what
+// the next tag would do from its own route (it reads GitHub), loaded after the rest. JS only formats.
+const tagCodes = (codes) => codes.map((k) => `<div>${code(k.code)}: ${esc(k.text)}</div>`).join("");
+
+function renderTagging(t) {
+  document.querySelector("#tag-levels tbody").innerHTML = t.levels.map((lv) =>
+    `<tr><td>${code(lv.level)}${lv.includes.length ? `<div class="muted">includes ${lv.includes.map(code).join(", ")}</div>` : ""}</td>` +
+    `<td>${esc(lv.tags)}</td><td>${tagCodes(lv.requires)}</td></tr>`).join("");
+  document.getElementById("tag-every").innerHTML = `Every level also needs: ${t.every_level.map((k) => `${code(k.code)} (${esc(k.text)})`).join("; ")}`;
+  document.querySelector("#tag-grants tbody").innerHTML = t.grants.map((g) =>
+    `<tr><td>${esc(g.repo)}</td><td>${code(g.level)}</td><td>${esc(g.by)}</td>` +
+    `<td><span title="${esc(g.expires)}">${esc(UI.until(g.expires))}</span></td><td>${esc(g.reason)}<div class="muted mono">${esc(g.id)}</div></td></tr>`).join("")
+    || `<tr><td colspan="5" class="empty">No live tag grant: the server tags nothing.</td></tr>`;
+  document.querySelector("#tag-recent tbody").innerHTML = t.recent.map((r) =>
+    `<tr><td>${when(r.at)}</td><td>${esc(r.repo)}</td><td>${code(r.tag)} <span class="muted">${esc(r.level)}</span></td>` +
+    `<td class="mono">${esc(String(r.sha || "").slice(0, 12))}</td><td>${esc(r.caller || "—")}${r.grant ? `<div class="muted mono">${esc(r.grant)}</div>` : ""}</td></tr>`).join("")
+    || `<tr><td colspan="5" class="empty">The server hasn't made a tag yet.</td></tr>`;
+  const n = t.nightly;
+  document.getElementById("tag-nightly").innerHTML = n
+    ? `Last nightly step (<span class="mono">ai-audit tag nightly</span>) ${when(n.at)}${n.dry_run ? " (dry run)" : ""}: ` +
+      (n.note ? esc(n.note) : (n.calls || []).map((c) => `${esc(c.repo)} ${code(c.level)} ${esc(c.outcome)}${c.codes.length ? ` (${c.codes.map(code).join(", ")})` : ""}`).join(" · "))
+    : `The nightly step (<span class="mono">ai-audit tag nightly</span>) hasn't run yet.`;
+  const box = document.getElementById("tag-next");
+  if (!t.grants.length) { box.innerHTML = `<p class="muted">Nothing to ask: no repo has a live tag grant.</p>`; return; }
+  UI.getJSON(t.forecast).then((f) => {
+    box.innerHTML = f.repos.map((r) => `<div class="table-wrap"><table><thead><tr><th>${esc(r.repo)}</th><th>Would tag</th><th>Or why not</th></tr></thead><tbody>` +
+      r.levels.map((x) => `<tr><td>${code(x.level)}${r.granted.includes(x.level) ? "" : ` <span class="muted">not granted</span>`}</td>` +
+        `<td>${x.would_tag ? `${code(x.tag)} on <span class="mono">${esc(String(x.sha || "").slice(0, 12))}</span>` : `<span class="muted">no</span>`}</td>` +
+        `<td>${x.would_tag ? "—" : tagCodes(x.codes) + x.reasons.map((m) => `<div class="muted">${esc(m)}</div>`).join("")}</td></tr>`).join("") +
+      `</tbody></table></div>`).join("") +
+      `<p class="hint">Read ${UI.ago(f.generated_at)}${f.cached ? " (kept a few minutes)" : ""}. Only the act checks: ${Object.keys(f.not_checked).map(code).join(", ")}.</p>`;
+  }).catch((e) => { box.innerHTML = `<p class="err">Could not load ${esc(t.forecast)}: ${esc(e.message)}</p>`; });
+}
+
 // The comparison report is another worker's (#546 task 6): shown when its route exists, a 404 is "none yet".
 async function loadComparisons(doc) {
   const box = document.getElementById("comparisons");
@@ -579,7 +630,7 @@ async function loadComparisons(doc) {
 }
 
 async function load() {
-  UI.getJSON("/audit/trust/ranks.json").then((doc) => { renderRanks(doc); loadComparisons(doc); }).catch((e) => {
+  UI.getJSON("/audit/trust/ranks.json").then((doc) => { renderRanks(doc); renderTagging(doc.tagging); loadComparisons(doc); }).catch((e) => {
     document.getElementById("ranks-sub").innerHTML = `<span class="err">Could not load /audit/trust/ranks.json: ${esc(e.message)}</span>`;
     loadComparisons(null);
   });
