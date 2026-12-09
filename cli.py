@@ -3051,7 +3051,7 @@ def main() -> None:
 
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
-            from auditor.agent_pack import DirectResolveRefused
+            from auditor.agent_pack import BulkWontfixRefused, DirectResolveRefused
 
             try:
                 updated = update_pack_status(
@@ -3062,7 +3062,7 @@ def main() -> None:
                     public_base_url=public_base_url(),
                     override_reason=args.override_reason,
                 )
-            except DirectResolveRefused as exc:
+            except (DirectResolveRefused, BulkWontfixRefused) as exc:
                 raise SystemExit(str(exc)) from exc
             if updated is None:
                 raise SystemExit(f"Pack not found: {args.pack_id}")
