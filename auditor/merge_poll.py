@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from auditor import http_open
 from auditor.config import _bool_env
@@ -122,7 +122,8 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
     last_err = ""
     missing: list[str] = []
     for cand in candidates:
-        url = f"https://api.github.com/repos/{slug}/git/ref/heads/{cand}"
+        # Encoded: a ``#``, ``?`` or ``%`` in a branch name would otherwise cut the path to another branch's ref.
+        url = f"https://api.github.com/repos/{slug}/git/ref/heads/{quote(cand, safe='/')}"
         req = urllib.request.Request(url, headers=_github_headers(token), method="GET")
         try:
             with http_open.urlopen(req, timeout=timeout_s) as resp:
