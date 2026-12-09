@@ -24,6 +24,21 @@ a draft only when the change touches auth, secrets, migrations, data deletion or
 or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body
 what it waits for.
 
+**Review a sensitive or big feature PR before it merges.** A PR into `dev` that no pack produced (no `Pack:`
+trailer) needs a review of its head when it touches a sensitive path, the merge policy or `.github/workflows/`, or
+adds 400 lines or more (`pre_merge_review.min_added_lines`). Run `/code-review high --fix` on it in the session
+that wrote it. Before fixing, re-check each finding's severity
+against the code: the review over-grades, and in its pilot only 6 of 28 HIGH/MEDIUM findings were really MEDIUM+.
+Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. Push the fixes, then record the review on
+the new head; the `pre-merge review` status stays red until you do:
+
+```bash
+gh pr comment <pr> --body "<!-- pre-merge-review head=$(gh pr view <pr> --json headRefOid -q .headRefOid) level=high -->
+Pre-merge review: <n> findings; fixed <which>; left for the nightly scan: <n> LOW; not real: <n>."
+```
+
+A later push needs a new marker. Agent PRs from packs are exempt: they carry `validate_patch` evidence.
+
 A session never ends with uncommitted changes, or with commits that aren't in a PR. If you stop before
 the work is done, push anyway and open a draft PR whose body says where you stopped and why. A Claude
 Code Stop hook (`auditor.stranded`) holds the first stop of a session that would leave work like that,
