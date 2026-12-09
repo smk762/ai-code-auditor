@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from auditor import trailers, untrusted
+from auditor import agent_tokens, trailers, untrusted
 from auditor.config import load_ecosystem_config
 from auditor.safe_paths import contained
 from auditor.textio import LENIENT_TEXT, read_text_lenient
@@ -76,10 +76,13 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
 2. **Claim** the specialist pack you pick:
    `POST {base}/audit/packs/<id>/status` `{{"status":"claimed"}}`
    (send `X-API-Token: $AI_AUDIT_AGENT_TOKEN`, your own agent token, from your environment; the shared
-   people-and-CLI token is not for agents. If it is empty, read only your model's line from the Argus suite
-   file: `export AI_AUDIT_AGENT_TOKEN="$(sed -n 's/^AUDIT_WORK_OPUS=//p' /etc/argus/suite.env)"` (`AUDIT_WORK_SONNET`,
-   `AUDIT_WORK_HAIKU` or `AUDIT_WORK_FABLE` on those models); never print it or source the whole file. If it has none
-   for you or you get a 401, ask the user for an agent token (`ai-audit agent-token add --agent <tool>:<model> --scope work`);
+   people-and-CLI token is not for agents. It must be the token of the model you are running as: the answer's
+   `attribution.agent` names who is credited. If it is empty or credits another model, read only your model's
+   line from the Argus suite file (your own first, then `/etc/argus/suite.env`):
+   `{agent_tokens.SUITE_TOKEN_COMMAND}`
+   (`AUDIT_WORK_SONNET`, `AUDIT_WORK_HAIKU` or `AUDIT_WORK_FABLE` on those models);
+   never print it or source the whole file. If that fails or you get a 401, stop and say so,
+   never work under another model's token, and ask the user for an agent token (`ai-audit agent-token add --agent <tool>:<model> --scope work`);
    don't open settings or env files to find it.
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;

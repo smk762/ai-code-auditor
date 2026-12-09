@@ -192,7 +192,10 @@ def test_the_block_never_points_agents_at_a_credentials_file():
     assert text.count("don't open settings or env files to find it") == 2
     # The one exception, at the user's request (2026-12-07): the agent's own token is one line of the Argus suite
     # file, read with sed by its variable name. Never the whole file: no cat, no sourcing it, never printed.
-    assert "sed -n 's/^AUDIT_WORK_OPUS=//p' /etc/argus/suite.env" in text
+    from auditor import agent_tokens
+
+    assert agent_tokens.SUITE_TOKEN_COMMAND in text and "sed -n 's/^AUDIT_WORK_OPUS=//p' " in text
+    assert "never work under another model's token" in text
     assert "never print it or source the whole file" in text
     for reach in ("cat /etc/argus", ". /etc/argus", "source /etc/argus", "set -a"):
         assert reach not in text, reach
