@@ -146,6 +146,10 @@ TIER_MODEL = {"MEDIUM": SONNET, "LOW": SONNET}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
 # case is a full reply), so what a provider has left below it is left unspent tonight.
 OUTSIDE_MIN_SESSION_USD = 0.25
+# The least a Claude CI fix session's cap may be (#637). New pack sessions stop once the next one's whole cap won't
+# fit, which leaves up to a cap unspent; a fix session takes what is left instead, so the night's red PRs aren't left
+# for the next one. Sessions averaged $0.42 and the dearest resolve $0.79 (2026-12-08/09).
+CLAUDE_MIN_FIX_USD = 1.00
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
@@ -1182,13 +1186,14 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
 
 
 def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float]) -> float | None:
-    """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one. A Claude
-    session needs the whole session cap; an outside model's is capped at what its provider has left tonight, and
-    needs :data:`OUTSIDE_MIN_SESSION_USD` of it."""
+    """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one: what its provider
+    has left tonight, at most *per_pack_usd*, and at least :data:`CLAUDE_MIN_FIX_USD` for a Claude model or
+    :data:`OUTSIDE_MIN_SESSION_USD` for an outside one."""
     if not is_outside(model):
-        return per_pack_usd if budget_left() >= per_pack_usd else None
-    left = min(per_pack_usd, budget_left(provider_of(model)))
-    return left if left >= OUTSIDE_MIN_SESSION_USD else None
+        left, floor = min(per_pack_usd, budget_left()), CLAUDE_MIN_FIX_USD
+    else:
+        left, floor = min(per_pack_usd, budget_left(provider_of(model))), OUTSIDE_MIN_SESSION_USD
+    return left if left >= floor else None
 
 
 def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
