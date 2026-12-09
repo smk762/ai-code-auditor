@@ -906,8 +906,10 @@ def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
             if c.get("type") == "tool_use" and c.get("name") == "Bash":
                 kind = classify(str((c.get("input") or {}).get("command") or ""))
                 counts[kind] = counts.get(kind, 0) + 1
-                started[str(c.get("id"))] = (ts, kind)
-            elif c.get("type") == "tool_result" and str(c.get("tool_use_id")) in started:
+                if c.get("id"):  # a command with no id can't be paired with its result: count it, don't time it
+                    started[str(c["id"])] = (ts, kind)
+            elif (c.get("type") == "tool_result" and c.get("tool_use_id")
+                  and str(c["tool_use_id"]) in started):
                 t0, kind = started.pop(str(c.get("tool_use_id")))
                 minutes[kind] = round(minutes.get(kind, 0.0) + (ts - t0).total_seconds() / 60, 1)
     counts.pop("other", None)
