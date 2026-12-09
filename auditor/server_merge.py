@@ -525,13 +525,14 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
     token the route merges for. What only the route checks, on GitHub at call time, is listed in ``not_checked``
     (:data:`NOT_PREVIEWED`): ``would_merge`` true means every other condition holds, and the route still checks
     those. Nothing is logged: it is a read. Never raises."""
-    from auditor import autonomy
-
-    now = now or datetime.now(UTC)
-    o = Outcome(repo=repo, pr=int(pr))
+    o = Outcome(repo=repo, pr=0)
     try:
+        from auditor import autonomy
+
+        now = now or datetime.now(UTC)
+        o.pr = int(pr)
         if _credential(o, repo) is not None:
-            _decide(o, repo, int(pr), output_dir=output_dir, cfg=cfg or autonomy.load_config(), fetch=cached_fetch(fetch),
+            _decide(o, repo, o.pr, output_dir=output_dir, cfg=cfg or autonomy.load_config(), fetch=cached_fetch(fetch),
                     now=now, as_credited=True)
             if "pr_unreadable" not in o.codes:
                 _signal(o, repo, output_dir, now)
