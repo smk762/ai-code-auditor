@@ -242,6 +242,10 @@ def run() -> None:
     from auditor.cost_efficiency import refresh_quietly as refresh_cost
 
     logger.info("cost efficiency: %s", refresh_cost(cfg.output_dir))
+    # The hash-split comparisons' paired report (#546 task 6): informs a person, moves no rank. The API serves it.
+    from auditor.comparison_report import refresh_quietly as refresh_comparisons
+
+    logger.info("comparisons: %s", refresh_comparisons(cfg.output_dir))
     # Trust-gated autonomy (#61): each (repo, class) moves at most one level on the fresh metrics.
     from auditor.autonomy import refresh_quietly as refresh_autonomy
 

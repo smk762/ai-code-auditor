@@ -168,14 +168,21 @@ def test_an_underpowered_cell_says_insufficient_with_the_n_it_needs() -> None:
     # every tier the loop routes to two models has a cell even with no data at all
     low = [c for c in cost_efficiency.cheaper_model_cells([]) if c["tier"] == "LOW"]
     assert {(c["cheaper"], c["dearer"]) for c in low} == {(HAIKU, SONNET)}
-    assert low[0]["design"].startswith("randomised") and low[0]["verdict"].startswith("insufficient (n=0 vs 0")
+    assert low[0]["design"] == f"randomised ({TRIAL}, pack-id hash)"
+    assert low[0]["verdict"].startswith("insufficient (n=0 vs 0")
+
+
+TRIAL = "low-haiku-vs-sonnet-1"
 
 
 def _arm_packs(arm: str, n: int) -> list[str]:
+    from auditor import comparisons
+
+    trial = comparisons.by_name(TRIAL)
     out, i = [], 0
     while len(out) < n:
         pid = f"pack-r-{i:05d}"
-        if cost_efficiency._arm(pid) == arm:
+        if comparisons.deal(trial, pid).model == arm:
             out.append(pid)
         i += 1
     return out
@@ -194,7 +201,7 @@ def test_the_low_trial_gives_a_verdict_once_both_arms_have_enough(haiku_ok: floa
             k = len(recs)
             after = "resolved" if rng.random() < ok else "open"
             recs.append(_session(k, pid=pid, after=after, model=model, tier="LOW", usd=0.1))
-            loop.append(_row(k, pid=pid, tier="low_trial"))
+            loop.append({**_row(k, pid=pid, tier="compare"), "comparison": TRIAL})
             index[pid] = {"id": pid, "status": after, "severity": "LOW", "title": "t"}
     # outside the trial: Haiku forced onto a Sonnet-arm pack, failing; must not drag the Haiku arm down
     for pid in _arm_packs(SONNET, n + 50)[n:]:

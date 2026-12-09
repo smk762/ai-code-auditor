@@ -112,6 +112,22 @@ def _limits_at_code_defaults(tmp_path_factory: pytest.TempPathFactory, monkeypat
 
 
 @pytest.fixture
+def set_comparisons(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """``set_comparisons("comparisons:\n  - ...")``: config/comparisons.yaml for this test, in place of the
+    checked-in one. Each call replaces the last."""
+    from auditor import comparisons
+
+    path = tmp_path_factory.mktemp("comparisons") / "comparisons.yaml"
+
+    def _set(text: str) -> None:
+        path.write_text(text, encoding="utf-8")
+        monkeypatch.setenv(comparisons.ENV, str(path))
+        comparisons._cache = None
+
+    return _set
+
+
+@pytest.fixture
 def set_limits(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """``set_limits({"spend.total_usd": 5, "spend.lanes.audit_usd": None})``: those keys of config/limits.yaml for
     this test (the rest at their code defaults). Later calls add to earlier ones."""

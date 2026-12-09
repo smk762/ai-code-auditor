@@ -128,6 +128,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/pack-savings/refresh": "admin",
     "POST /audit/packs/gc": "admin",
     "POST /audit/trust/refresh": "admin",
+    "POST /audit/trust/comparisons/refresh": "admin",
     "POST /audit/cost/refresh": "admin",
     "POST /audit/validate/circuits/clear": "admin",
     "POST /audit/merge": "merge_refresh",

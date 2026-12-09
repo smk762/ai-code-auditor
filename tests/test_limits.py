@@ -39,8 +39,6 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
     assert v["spend.lanes.audit_batch_usd"] == 200 and v["spend.lanes.wiki_usd"] == 150
     assert v["spend.lanes.prose_rules_usd"] == 15
     assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 5.0, "xai": 5.0, "openai": None}
-    assert limits.outside_models() == {"gemini/gemini-4-neon": {"tier": "sonnet", "share_pct": 10.0},
-                                       "xai/grok-4.7": {"tier": "sonnet", "share_pct": 10.0}}
     assert v["validate.max_concurrent"] == 8
     assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
     assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
@@ -50,7 +48,7 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
 def test_the_checked_in_file_names_every_key_with_a_comment() -> None:
     lines = REAL.read_text(encoding="utf-8").splitlines()
     flat = limits._flatten(yaml.safe_load("\n".join(lines)), REAL)
-    numeric = {k for k in flat if not k.startswith((limits.SCOPE_POLICY, limits.OUTSIDE_MODELS))}
+    numeric = {k for k in flat if not k.startswith(limits.SCOPE_POLICY)}
     assert numeric == set(limits.SPEC), "config/limits.yaml must list every key, so it documents them all"
     for i, line in enumerate(lines):
         m = re.match(r"\s*(\w+):\s*\S", line)
@@ -71,7 +69,6 @@ def test_a_missing_file_gives_the_code_defaults_never_uncapped(tmp_path: Path, m
     assert all(c is not None for c in caps.values())
     assert all(c == limits.PROVIDER_DEFAULT for c in SpendLedger(tmp_path / "spend.db").provider_caps().values())
     assert set(limits.pack_loop_night_usd().values()) == {None}  # no night budget: no provider runs a session
-    assert limits.outside_models() == {}  # and no outside model takes a pack
     assert "absent.yaml" in caplog.text
 
 

@@ -96,3 +96,12 @@ def billed_tokens(usage: dict[str, Any]) -> tuple[int, int]:
     tout = int(usage.get("completion_tokens") or 0)
     total = int(usage.get("total_tokens") or 0)
     return tin, max(tout, total - tin)
+
+
+OUTSIDE_TOOL = "fix-loop"  # the tool part of an outside session's agent id: auditor/fix_loop.py runs it
+
+
+def is_outside(model: str) -> bool:
+    """Whether *model* is an outside provider's (its pack-loop sessions run in :mod:`auditor.fix_loop`, not Claude
+    Code)."""
+    return provider_of(model) in {p.id for p in PROVIDERS if p.id != "anthropic"}

@@ -13,7 +13,7 @@
   <header class="page">
     <h1>Trust policy</h1>
     <div class="sub" id="sub">Loading…</div>
-    <p class="hint">What an agent may do and why, built when the page loads from the config and code that enforce it, so it can't drift from them. Every row names its source: where to change it. Measured trust is on <a href="/ui/trust">Agent trust</a>; fix-forwards waiting for a person's harm label are on <a href="/ui/harm-labels">Harm review</a>.</p>
+    <p class="hint">What an agent may do and why, built when the page loads from the config and code that enforce it, so it can't drift from them. Every row names its source: where to change it. Measured trust is on <a href="/ui/trust">Agent trust</a>; fix-forwards waiting for a person's harm label are on <a href="/ui/harm-labels">Harm review</a>; agents compared on hash-split packs are on <a href="/ui/trust/comparisons">Comparisons</a>.</p>
   </header>
 
   <section class="grid" id="defines">
@@ -84,6 +84,9 @@
       <h3>Pack-loop model tiers</h3>
       <p class="hint" id="tiers-note"></p>
       <div class="table-wrap"><table id="tiers"><thead><tr><th>When</th><th>Tier</th><th>Model (agent)</th><th>Max token scope</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <h3>Hash-split comparisons</h3>
+      <p class="hint" id="comparisons-note"></p>
+      <div class="table-wrap"><table id="comparisons"><thead><tr><th>Comparison</th><th>Tier</th><th>Deal</th><th>Arms (agent, model, share)</th><th>From</th><th>Source</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
 
@@ -176,7 +179,11 @@ function render(p) {
   fill("work-routes", u.tokens.work_routes, (r) => [code(r.method), code(r.route), src(r.source)]);
   document.getElementById("unlisted-model").textContent = `The highest scope a model's agent token may hold. ${u.tokens.unlisted_model}`;
   fill("max-scope", u.tokens.max_scope_by_model, (r) => [code(r.model), code(r.max_scope), src(r.source)], "no model is capped");
-  document.getElementById("tiers-note").innerHTML = `${esc(u.model_tiers.note)} LOW trial salt ${code(u.model_tiers.low_trial_salt)}; outside share salt ${code(u.model_tiers.outside_salt)}.`;
+  document.getElementById("tiers-note").innerHTML = `${esc(u.model_tiers.note)}`;
+  document.getElementById("comparisons-note").innerHTML = `Every split the pack loop makes, in the order it tries them, from ${code(u.model_tiers.comparisons_source)}. What each arm has done with its packs, and the paired gaps: <a href="${esc(u.model_tiers.comparisons_page)}">Comparisons</a>. A comparison informs a person; it moves no rank.`;
+  fill("comparisons", u.model_tiers.comparisons, (c) => [code(c.name), code(c.tier), esc(c.rule),
+    c.arms.map((a) => `${code(a.agent)} <span class="muted">(${esc(a.model)}${a.share_pct == null ? "" : `, ${esc(a.share_pct)}%`}${a.outside ? `, night budget ${a.night_budget_usd == null ? "none" : `$${esc(a.night_budget_usd)}`}` : ""})</span>`).join("<br>"),
+    c.start ? esc(c.start) : `<span class="muted">always</span>`, src(c.source)], "no comparison: every LOW and MEDIUM pack goes to its tier's model");
   fill("tiers", u.model_tiers.rules, (r) => [esc(r.when), code(r.tier),
     r.models.map((m, i) => `${code(m)} <span class="muted">(${esc(r.agents[i])})</span>`).join("<br>"),
     r.max_token_scope.map(code).join("<br>"), src(r.source)]);
