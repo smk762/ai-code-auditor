@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Check model_eval's Opus judge against known answers (#634, ``auditor/judge_eval.py``).
+
+    python scripts/judge_eval.py --dry-run          # sample + price, no model calls
+    python scripts/judge_eval.py --yes              # run (spends API credit, in the ledger's eval lane)
+
+Puts each known-real (repro-proven MEDIUM+) and known-false (agent said false_positive) finding to the judge
+alone, with the code and context the scan saw, and reports the share of each set it gets right. Writes
+reports/judge_eval/<timestamp>/{sample.json,judgements.jsonl,result.json,summary.md}.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from auditor import judge_eval, prompt_retention
+from auditor.config import ModelProviderConfig, load_ecosystem_config
+from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.llm_client import LLMClient
+from auditor.repo_resolver import resolve_repo_path
+
+JUDGE_OUT_TOKENS = 3000  # thinking and one verdict, for the estimate
+
+
+def _model_eval():
+    """scripts/model_eval.py, for the judge itself: its prompt, model, schema and ledgered call."""
+    spec = importlib.util.spec_from_file_location("model_eval", Path(__file__).with_name("model_eval.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--n-real", type=int, default=40)
+    ap.add_argument("--n-false", type=int, default=40)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--concurrency", type=int, default=6)
+    ap.add_argument("--packs-dir", default="", metavar="DIR",
+                    help="output dir holding agent_packs/ and pack_feedback/ (default: AI_AUDIT_OUTPUT_DIR or reports)")
+    ap.add_argument("--dry-run", action="store_true", help="sample and price; call no model")
+    ap.add_argument("--yes", action="store_true", help="spend: without it the run stops after the price")
+    args = ap.parse_args()
+
+    me = _model_eval()
+    packs_dir = Path(args.packs_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports")
+    mirrors = {r.name: resolve_repo_path(r) for r in load_ecosystem_config().repos if r.enabled}
+    from auditor.repro_fidelity import load_labels
+
+    real, real_skipped = prompt_retention.sample(prompt_retention.eligible(packs_dir, fidelity=load_labels()),
+                                                 args.n_real, args.seed, mirrors)
+    false_pool, pool_skipped = judge_eval.known_false(packs_dir, mirrors)
+    false, false_skipped = prompt_retention.sample(false_pool, args.n_false, args.seed, mirrors)
+    print(f"known real: {len(real)} sampled" + (f"; skipped {dict(real_skipped)}" if real_skipped else ""))
+    print(f"known false: {len(false_pool)} eligible, {len(false)} sampled"
+          + (f"; skipped {dict(pool_skipped + false_skipped)}" if pool_skipped or false_skipped else ""))
+    if not real and not false:
+        print("nothing sampled; nothing to judge", file=sys.stderr)
+        return 1
+
+    out = ROOT / "reports" / "judge_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True, exist_ok=True)
+    cases = [(judge_eval.REAL, k, u) for k, u in real] + [(judge_eval.FALSE, k, u) for k, u in false]
+    briefings: dict[str, str] = {}
+    prompts: list[str] = []
+    for _, k, u in cases:
+        if k.repo not in briefings:
+            briefings[k.repo] = build_repo_briefing(k.repo, mirrors[k.repo])
+        llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
+                        repo_briefing=briefings[k.repo])
+        context = llm.build_prompt(u, repo_path=str(mirrors[k.repo]), instructions="")
+        prompts.append(me.judge_prompt(context, [judge_eval.finding(k)]))
+    (out / "sample.json").write_text(json.dumps(
+        judge_eval.sample_rows(real, judge_eval.REAL) + judge_eval.sample_rows(false, judge_eval.FALSE),
+        indent=1, default=str), encoding="utf-8")
+
+    rate_in, rate_out = me.PRICES[me.JUDGE.model]
+    est = sum(len(p) / 3.5 * rate_in + JUDGE_OUT_TOKENS * rate_out for p in prompts) / 1e6
+    print(f"{len(cases)} judge calls on {me.JUDGE.model} @ {me.JUDGE.effort}, "
+          f"~{sum(len(p) for p in prompts) / 3.5 / len(prompts):.0f} input tokens each; rough cost ${est:.2f}")
+    print(f"sample written to {out}")
+    if args.dry_run or not args.yes:
+        if not args.dry_run:
+            print("not run: pass --yes to spend", file=sys.stderr)
+        return 0
+
+    import anthropic
+
+    client = anthropic.Anthropic()
+    me.RUN_NOTE = f"judge_eval {out.name}"
+    results: list[dict[str, Any]] = [{}] * len(cases)
+
+    def run(i: int) -> None:
+        s, k, u = cases[i]
+        r = me.call(client, me.JUDGE, prompts[i], max_tokens=16000, schema=me.JUDGE_SCHEMA)
+        try:
+            j = json.loads(r.get("text", "")) if "text" in r else None
+        except json.JSONDecodeError:
+            j = None
+        results[i] = {"set": s, "pack": k.pack, "repo": k.repo, "unit": u.id, "verdict": judge_eval.verdict(j),
+                      "judgement": j, **{x: r.get(x) for x in ("error", "cost", "input_tokens", "output_tokens")}}
+
+    with ThreadPoolExecutor(args.concurrency) as pool:
+        list(pool.map(run, range(len(cases))))
+    with (out / "judgements.jsonl").open("w", encoding="utf-8") as fh:
+        for r in results:
+            fh.write(json.dumps(r) + "\n")
+    result = {**judge_eval.score(results), "model": me.JUDGE.model, "effort": me.JUDGE.effort,
+              "cost": round(sum(r.get("cost") or 0.0 for r in results), 4)}
+    (out / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+    md = judge_eval.markdown(result, f"{me.JUDGE.model} @ {me.JUDGE.effort}") + f"\nSpend: ${result['cost']:.2f}\n"
+    (out / "summary.md").write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
