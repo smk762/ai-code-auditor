@@ -347,7 +347,10 @@ def _reflog_commit_time(path: Path, at: datetime) -> datetime | None:
 
 
 def _same_issue(a_title: str, a_line: int, b_title: str, b_line: int) -> bool:
-    return a_title == b_title or reworded_score(a_title, b_title, a_line, b_line) > 0
+    """One issue reported twice in a file, as the recurrence metric matches it (``came_back_score``): a model's
+    sentence title wherever it moved to, a scanner's rule id only near the same line. The same rule elsewhere in
+    the file is another finding, however alike the titles."""
+    return came_back_score(a_title, b_title, a_line, b_line) > 0
 
 
 # ── metrics ──────────────────────────────────────────────────────────────────
