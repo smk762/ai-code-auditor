@@ -948,3 +948,59 @@ def test_in_app_mode_the_reconciliation_tells_the_routes_merges_by_the_apps_slug
     assert rep["merge_identity"] == "audit-merge[bot]"
     assert {r["pr"]: r["category"] for r in rep["repos"]["demo"]["outside_route"]} == {8: "other"}
     assert rep["by_route"] == 1
+
+
+def test_record_failure_after_merge_is_logged_and_surfaced_without_crashing(world, monkeypatch, caplog) -> None:
+    """If _record fails after GitHub already merged the PR, the exception must not escape: the failure is logged,
+    surfaced on the returned Outcome (with any secret scrubbed), and the merge outcome and sha are preserved."""
+    import logging
+
+    caplog.set_level(logging.ERROR, logger="auditor.server_merge")
+    real_log_path = server_merge.log_path
+
+    def bad_path(output_dir=None):
+        raise ValueError(f"bad output_dir with {MERGE_SECRET}")
+
+    monkeypatch.setattr(server_merge, "log_path", bad_path)
+    status, body = _merge(world)
+    assert status == 200, body
+    assert body["merged"] is True and body["outcome"] == "merged" and body["merge_sha"] == MERGE_SHA
+    assert body["record_error"] and "ValueError" in body["record_error"]
+    assert MERGE_SECRET not in body["record_error"] and "[redacted]" in body["record_error"]
+    assert any("could not append" in r.message for r in caplog.records)
+    rows = [json.loads(x) for x in Path(action_log.log_path()).read_text().splitlines()
+            if '"/audit/autonomy/merge"' in x]
+    assert rows[-1]["detail"]["outcome"] == "merged" and rows[-1]["detail"]["record_error"] is True
+
+    # OSError appending to server_merges.jsonl (path is a directory): logged and surfaced in Outcome.
+    caplog.clear()
+    monkeypatch.setattr(server_merge, "log_path", real_log_path)
+    (world["out"] / server_merge.LOG_NAME).mkdir()
+    o = server_merge.merge("demo", 7, agent=CC, output_dir=world["out"], hub=world["hub"], cfg=world["cfg"])
+    assert o.merged is True and o.merge_sha == MERGE_SHA
+    assert o.record_error and o.as_dict()["record_error"] == o.record_error
+    assert any("could not append" in r.message for r in caplog.records)
+
+    # Unexpected exception from _record itself: guarded in merge() too.
+    caplog.clear()
+
+    def boom(*a, **k):
+        raise RuntimeError(f"record exploded {MERGE_SECRET}")
+
+    monkeypatch.setattr(server_merge, "_record", boom)
+    o2 = server_merge.merge("demo", 7, agent=CC, output_dir=world["out"], hub=world["hub"], cfg=world["cfg"])
+    assert o2.merged is True and o2.merge_sha == MERGE_SHA
+    assert o2.record_error and "RuntimeError" in o2.record_error
+    assert MERGE_SECRET not in o2.record_error and "[redacted]" in o2.record_error
+    assert any("could not record" in r.message for r in caplog.records)
+
+
+def test_record_failure_on_bad_output_dir_does_not_escape_on_refusal(caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.ERROR, logger="auditor.server_merge")
+    o = server_merge.merge("demo", 7, agent="", output_dir="bad\x00dir")
+    assert o.outcome == "refused" and o.codes == ["no_agent_token"]
+    assert o.record_error and o.as_dict()["record_error"] == o.record_error
+    assert any("could not append" in r.message for r in caplog.records)
+
