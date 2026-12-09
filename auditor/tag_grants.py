@@ -1,0 +1,110 @@
+"""Tag grants (#608 task 1): a person's standing permission for the server to tag one repo, at one level, with an
+expiry.
+
+Three levels, lowest first (:data:`LEVELS`), each above ``merge``; a grant at a level includes the ones below it:
+
+- ``nightly``: the server may tag ``dev``'s tip ``nightly-YYYY-MM-DD`` (UTC);
+- ``rc``: the server may tag an aged nightly-tagged commit ``vX.Y.Z-rc.N``;
+- ``release``: the server may tag ``vX.Y.Z`` on ``main``'s merge commit, after a person merged the dev → main PR.
+
+The unit is the repo, not an agent: a tag covers everyone's merged work. A grant names one repo (never ``*``), its
+level, why (``merge_grants.MIN_REASON`` characters or more), who gave it, and until when (required, at most
+``merge_grants.MAX_DAYS`` days after it was given): the same rules as a merge grant (``merge_grants.checked``).
+
+What a grant does, and only that: while it is live, ``POST /audit/autonomy/tag`` (``auditor/server_tag.py``) may
+create a tag at that level in that repo when every other condition of the level holds at the moment of the tag. A
+grant never tags anything by itself, and the server never adds one: the API routes refuse every agent token,
+``admin`` included, and the CLI needs an admin JWT when auth is on.
+
+``reports/tag_grants.jsonl`` is the record: one line per ``grant`` or ``revoke``, only ever appended. The live grants
+are the fold of it, less the expired ones; a line that doesn't read as a whole grant grants nothing. This file is
+merge policy (``autonomy.POLICY_PATHS``).
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from auditor import merge_grants
+from auditor.merge_grants import GrantError
+
+LOG_NAME = "tag_grants.jsonl"
+LEVELS: tuple[str, ...] = ("nightly", "rc", "release")  # lowest first: a grant includes every level before its own
+__all__ = ["LEVELS", "LOG_NAME", "GrantError", "add", "covering", "is_level", "live", "revoke"]
+
+
+def is_level(v: object) -> bool:
+    return v in LEVELS
+
+
+def _repo(repo: str) -> str:
+    got = merge_grants._repos([repo])
+    if len(got) != 1:
+        raise GrantError("a tag grant names one repo")
+    return got[0]
+
+
+def add(*, repo: str, level: str, reason: str, by: str, expires: datetime | str,
+        output_dir: str | Path | None = None, now: datetime | None = None, recorded_by: str = "") -> dict[str, Any]:
+    """Record a grant. *by* names the person who gave it; *recorded_by* is how the request authenticated (the API's
+    caller) or ``cli``. Raises GrantError for anything not as the module docstring says."""
+    now = now or datetime.now(UTC)
+    if not is_level(level):
+        raise GrantError(f"level {level!r} is not one of {LEVELS}")
+    who, exp = merge_grants.checked(reason, by, expires, now)
+    row = {"action": "grant", "id": "tg-" + uuid.uuid4().hex[:10], "at": now.isoformat(timespec="seconds"),
+           "repo": _repo(repo), "level": level, "reason": reason.strip(), "by": who,
+           "recorded_by": recorded_by or "cli", "expires": exp.isoformat(timespec="seconds")}
+    merge_grants._append(output_dir, row, LOG_NAME)
+    return row
+
+
+def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None = None,
+           now: datetime | None = None, recorded_by: str = "") -> dict[str, Any]:
+    """End a live tag grant now."""
+    if len((reason or "").strip()) < merge_grants.MIN_REASON:
+        raise GrantError(f"revoking needs a reason of at least {merge_grants.MIN_REASON} characters")
+    if not (by or "").strip():
+        raise GrantError("a revocation names the person who made it (by)")
+    now = now or datetime.now(UTC)
+    if not any(g["id"] == grant_id for g in live(output_dir, now=now)):
+        raise GrantError(f"no live tag grant {grant_id!r}")
+    row = {"action": "revoke", "id": "tgr-" + uuid.uuid4().hex[:10], "grant": grant_id,
+           "at": now.isoformat(timespec="seconds"), "reason": reason.strip(), "by": by.strip(),
+           "recorded_by": recorded_by or "cli"}
+    merge_grants._append(output_dir, row, LOG_NAME)
+    return row
+
+
+def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Tag grants not revoked and not expired, oldest first. A line without an id, a readable expiry within
+    ``MAX_DAYS`` of its date, one repo or a known level grants nothing."""
+    now = now or datetime.now(UTC)
+    grants: dict[str, dict[str, Any]] = {}
+    for row in merge_grants._read(output_dir, LOG_NAME):
+        if row.get("action") == "grant" and row.get("id"):
+            grants[str(row["id"])] = row
+        elif row.get("action") == "revoke":
+            grants.pop(str(row.get("grant")), None)
+    out = []
+    for g in grants.values():
+        exp, at = merge_grants._when(g.get("expires")), merge_grants._when(g.get("at"))
+        if exp is None or at is None or exp <= now or exp - at > timedelta(days=merge_grants.MAX_DAYS):
+            continue
+        repo = g.get("repo")
+        if not isinstance(repo, str) or not repo or repo == merge_grants.ANY or not is_level(g.get("level")):
+            continue
+        out.append(g)
+    return out
+
+
+def covering(repo: str, level: str, *, output_dir: str | Path | None = None,
+             now: datetime | None = None) -> dict[str, Any] | None:
+    """The live grant for *repo* at *level* or above (the highest level first, then the oldest), or None. An empty
+    repo or an unknown level is covered by nothing."""
+    if not repo or not is_level(level):
+        return None
+    hits = [g for g in live(output_dir, now=now) if g["repo"] == repo and LEVELS.index(g["level"]) >= LEVELS.index(level)]
+    return max(hits, key=lambda g: LEVELS.index(g["level"]), default=None)

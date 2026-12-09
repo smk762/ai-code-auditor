@@ -287,6 +287,25 @@ async def merge_pr(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     return (await _call(ctx, "POST", "/audit/autonomy/merge", body={"repo": repo, "pr": pr})).json()
 
 
+@_tool("read")
+async def tag_decide(ctx: Context, repo: str, level: str) -> dict[str, Any]:
+    """Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not:
+    would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with
+    its reason, read from GitHub and the server's own records. not_checked lists what only the act checks. Never
+    tag any other way."""
+    return (await _call(ctx, "GET", "/audit/autonomy/tag/decide", params={"repo": repo, "level": level})).json()
+
+
+@_tool("write")
+async def tag_repo(ctx: Context, repo: str, level: str) -> dict[str, Any]:
+    """Ask the server to tag repo at level: nightly (dev's tip, nightly-YYYY-MM-DD), rc (an aged nightly,
+    vX.Y.Z-rc.N) or release (main's merge commit of a person-merged dev to main PR, vX.Y.Z). It tags with its own
+    GitHub identity only when a person's live tag grant covers the repo at that level and every condition of the
+    level holds now; it never merges anything. Answers tagged, the tag and the commit, or every reason it refused.
+    A refusal is the answer: don't work around it."""
+    return (await _call(ctx, "POST", "/audit/autonomy/tag", body={"repo": repo, "level": level})).json()
+
+
 # ── mounting ─────────────────────────────────────────────────────────────────
 
 async def _endpoint(scope: Any, receive: Any, send: Any) -> None:

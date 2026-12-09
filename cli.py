@@ -582,6 +582,31 @@ def _build_parser() -> argparse.ArgumentParser:
     mgl = mg_sub.add_parser("list", help="The live grants")
     mgl.add_argument("--json", action="store_true", help="Print them as JSON")
 
+    tg = sub.add_parser("tag-grant", help="Tag grants (#608): a person's standing permission for the server's tag "
+                        "route in one repo at one level, with a required expiry; same as /audit/autonomy/tag-grants")
+    tg_sub = tg.add_subparsers(dest="tg_command", required=True)
+    tga = tg_sub.add_parser("add", help="Let the tag route tag a repo at a level and those below it (nightly < rc < "
+                            "release), while every other condition of the level holds")
+    tga.add_argument("--repo", required=True, help="The repo it covers (one)")
+    tga.add_argument("--level", required=True, choices=["nightly", "rc", "release"])
+    tga.add_argument("--reason", required=True, help="Why (20+ characters)")
+    tga.add_argument("--by", required=True, help="Who gives it (your name)")
+    tga.add_argument("--expires-days", type=float, required=True, help="Days until it ends (at most 30)")
+    tgr = tg_sub.add_parser("revoke", help="End a live tag grant now")
+    tgr.add_argument("--id", required=True, help="The grant id (tg-…)")
+    tgr.add_argument("--reason", required=True, help="Why (20+ characters)")
+    tgr.add_argument("--by", required=True, help="Who revokes it")
+    tgl = tg_sub.add_parser("list", help="The live tag grants")
+    tgl.add_argument("--json", action="store_true", help="Print them as JSON")
+
+    tagp = sub.add_parser("tag", help="The tag route (#608): decide says whether the server would tag a repo at a "
+                         "level now and why; run tags it (nightly, rc or release), refusing with every reason")
+    tagp.add_argument("action", choices=["decide", "run"])
+    tagp.add_argument("--repo", required=True)
+    tagp.add_argument("--level", required=True, choices=["nightly", "rc", "release"])
+    tagp.add_argument("--dry-run", action="store_true", help="run: answer as decide does, tag nothing")
+    tagp.add_argument("--json", action="store_true", help="Print the answer as JSON")
+
     me = sub.add_parser("merge-enforcement", help="Is the merge route the only thing merging into dev? Read-only: "
                         "branch protection per repo (check), merges the route's log doesn't account for (reconcile), "
                         "the merge credential works (credential)")
@@ -1826,6 +1851,51 @@ def _run_merge_grant(args: argparse.Namespace) -> None:
         print("no live merge grants")
 
 
+def _run_tag_grant(args: argparse.Namespace) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from auditor import tag_grants
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    try:
+        if args.tg_command == "add":
+            now = datetime.now(UTC)
+            row = tag_grants.add(repo=args.repo, level=args.level, reason=args.reason, by=args.by,
+                                 expires=now + timedelta(days=args.expires_days), output_dir=out, now=now,
+                                 recorded_by="cli")
+            print(f"{row['id']}: the tag route may tag {row['repo']} up to {row['level']} until {row['expires']}")
+            return
+        if args.tg_command == "revoke":
+            row = tag_grants.revoke(args.id, reason=args.reason, by=args.by, output_dir=out, recorded_by="cli")
+            print(f"{row['grant']}: revoked")
+            return
+    except tag_grants.GrantError as exc:
+        raise SystemExit(f"tag-grant {args.tg_command}: {exc}") from exc
+    rows = tag_grants.live(out)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return
+    for g in rows:
+        print(f"{g['id']}  {g['repo']}  up to {g['level']}  until {g['expires']}  by {g['by']}: {g['reason']}")
+    if not rows:
+        print("no live tag grants")
+
+
+def _run_tag(args: argparse.Namespace) -> None:
+    from auditor import server_tag
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if args.action == "decide" or args.dry_run:
+        got = server_tag.decide(args.repo, args.level, output_dir=out)
+        print(json.dumps(got, indent=1) if args.json else got["text"])
+        return
+    o = server_tag.tag(args.repo, args.level, caller="cli", output_dir=out)
+    print(json.dumps(o.as_dict(), indent=1) if args.json else
+          f"tagged {o.repo} {o.tag} on {o.sha}" if o.tagged else server_tag.text(o))
+    if not o.tagged:
+        raise SystemExit(1)
+
+
 def _run_merge_enforcement(args: argparse.Namespace) -> None:
     from auditor import merge_enforcement as me
 
@@ -2777,6 +2847,8 @@ def main() -> None:
             args.command == "autonomy" and (getattr(args, "refresh", False)
                                             or getattr(args, "action", None) in {"suspend", "resume"})) or (
             args.command == "merge-grant" and getattr(args, "mg_command", None) in {"add", "revoke"}) or (
+            args.command == "tag-grant" and getattr(args, "tg_command", None) in {"add", "revoke"}) or (
+            args.command == "tag" and getattr(args, "action", None) == "run" and not getattr(args, "dry_run", False)) or (
             args.command == "harm-label" and getattr(args, "action", None) == "add"):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
@@ -3218,6 +3290,10 @@ def main() -> None:
         _run_agent_token(args)
     elif args.command == "merge-grant":
         _run_merge_grant(args)
+    elif args.command == "tag-grant":
+        _run_tag_grant(args)
+    elif args.command == "tag":
+        _run_tag(args)
     elif args.command == "merge-enforcement":
         _run_merge_enforcement(args)
     elif args.command == "agents":

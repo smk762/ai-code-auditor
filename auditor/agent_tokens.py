@@ -118,6 +118,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/validate_patch"),
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
     ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
+    ("POST", "/audit/autonomy/tag"),  # the server tags only what a person's tag grant and the forge allow (#608)
 })
 
 

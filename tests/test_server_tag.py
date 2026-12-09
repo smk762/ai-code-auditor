@@ -1,0 +1,656 @@
+"""The server-side tags (#608 task 1): POST /audit/autonomy/tag tags a repo nightly, rc or release only on a person's
+live tag grant and when every condition of the level holds on the forge and in the server's records at that moment;
+it refuses with a code and a reason otherwise, and never merges. GitHub is faked throughout: no network, no real
+tag."""
+from __future__ import annotations
+
+import inspect
+import json
+import re
+import types
+import urllib.error
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_trust, profile,
+                     server_merge, server_tag, tag_grants)
+
+SHARED = "shared-" + "s" * 30
+MERGE_SECRET = "merge-identity-" + "m" * 30
+READ_SECRET = "read-token-" + "r" * 30
+NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+DEV_TIP = "d" * 40
+AGED = "a" * 40  # what nightly-2026-12-05 tags (4 nights old)
+YOUNG = "y" * 40  # what nightly-2026-12-08 tags (1 night old)
+MAIN_TIP = "m" * 40
+OLD_RC = "0" * 40
+REAL_HUB = server_tag.GitHubTagHub  # the fixture swaps the module's for a fake
+GREEN = {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}
+RED = {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": []}}}
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+class FakeTagHub:
+    """GitHub as the tag route sees it. ``calls`` names every method called; ``created`` every tag made."""
+
+    def __init__(self) -> None:
+        self.branches = {"dev": DEV_TIP, "main": MAIN_TIP}
+        # name -> the commit it tags and when it was tagged
+        self.refs: dict[str, dict[str, str]] = {
+            "v0.3.0": {"commit": OLD_RC, "at": "2026-11-20T10:00:00Z"},
+            "nightly-2026-12-05": {"commit": AGED, "at": "2026-12-05T03:00:00Z"},
+            "nightly-2026-12-08": {"commit": YOUNG, "at": "2026-12-08T03:00:00Z"},
+        }
+        self.ci: object = GREEN
+        self.commit_prs: dict[str, list[int]] = {MAIN_TIP: [50]}
+        self.prs: dict[int, dict] = {50: {"number": 50, "merged": True, "base": "main", "head_ref": "dev",
+                                          "head_sha": AGED, "head_repo": "owner/demo", "merge_commit_sha": MAIN_TIP,
+                                          "merged_by": "smk762", "merged_by_type": "User"}}
+        self.dates: dict[str, str] = {}
+        self.created: list[dict] = []
+        self.calls: list[str] = []
+        self.create_error: Exception | None = None
+        self.broken: set[str] = set()
+
+    def _call(self, name: str) -> None:
+        self.calls.append(name)
+        if name in self.broken:
+            raise urllib.error.URLError("GitHub is down")
+
+    def branch_tip(self, slug: str, branch: str) -> str:
+        self._call("branch_tip")
+        return self.branches[branch]
+
+    def tags(self, slug: str, prefix: str) -> list[dict[str, str]]:
+        self._call("tags")
+        return [{"name": n, "sha": n, "type": "tag"} for n in sorted(self.refs) if n.startswith(prefix)]
+
+    def peel(self, slug: str, ref: dict[str, str]) -> dict[str, str]:
+        self._call("peel")
+        return dict(self.refs[ref["name"]])
+
+    def rollup(self, slug: str, sha: str) -> object:
+        self._call("rollup")
+        return self.ci
+
+    def commit_date(self, slug: str, sha: str) -> str:
+        self._call("commit_date")
+        return self.dates.get(sha, "")
+
+    def pulls_for_commit(self, slug: str, sha: str) -> list[int]:
+        self._call("pulls_for_commit")
+        return list(self.commit_prs.get(sha, []))
+
+    def pull(self, slug: str, number: int) -> dict:
+        self._call("pull")
+        return dict(self.prs[number])
+
+    def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]:
+        self._call("create_tag")
+        if self.create_error:
+            raise self.create_error
+        self.created.append({"slug": slug, "name": name, "sha": sha, "message": message})
+        self.refs[name] = {"commit": sha, "at": _iso(NOW)}
+        return {"ref": f"refs/tags/{name}", "tag_object": "f" * 40}
+
+
+def _trust(out: Path, prs: list[dict]) -> None:
+    (out / autonomy.TRUST_REPORT_NAME).write_text(json.dumps({"by_unit": {"cc/LOW": {"prs": prs}}}))
+
+
+def _pr(n: int, merged_at: str, **kw) -> dict:
+    return {"url": f"https://github.com/owner/demo/pull/{n}", "repo": "demo", "number": n, "merged_at": merged_at,
+            "reverts": [], "fixes": [], "fix_commits": [], "came_back": [], **kw}
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Repo demo with every condition of every level holding: grants are added per test. Each test breaks one
+    thing."""
+    hub = FakeTagHub()
+    w = {"hub": hub, "out": tmp_path, "dev": merge_enforcement.RESTRICTED}
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
+    monkeypatch.setenv("GITHUB_TOKEN", READ_SECRET)
+    monkeypatch.setenv("AI_AUDIT_MERGE_IDENTITY", "audit-merge[bot]")
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "owner/demo" if repo == "demo" else "")
+    w["sources"] = []
+    monkeypatch.setattr(server_tag, "GitHubTagHub", lambda cred: w["sources"].append(cred) or hub)
+    monkeypatch.setattr(merge_enforcement, "check_repo",
+                        lambda name, slug, h: {"status": w["dev"], "detail": f"dev is {w['dev']}"})
+    w["cfg"] = autonomy.Config(**{**autonomy.load_config().__dict__, "tag_rc_age_nights": 3,
+                                  "tag_next_version": {"demo": "0.4.0"}})
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: w["cfg"])
+    _trust(tmp_path, [_pr(1, "2026-12-01T10:00:00Z")])
+    w["token"] = agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
+    w["client"] = TestClient(audit_api.app, raise_server_exceptions=False)
+    return w
+
+
+def _grant(w: dict, level: str = "release", **kw) -> dict:
+    args = {"repo": "demo", "level": level, "reason": "tagging levels for ai-code-auditor, said the owner",
+            "by": "owner", "expires": NOW + timedelta(days=7), "output_dir": w["out"], "now": NOW, **kw}
+    return tag_grants.add(**args)
+
+
+def _tag(w: dict, level: str, repo: str = "demo") -> server_tag.Outcome:
+    return server_tag.tag(repo, level, caller="test", output_dir=w["out"], now=NOW)
+
+
+def _refused(w: dict, level: str, code: str, repo: str = "demo") -> server_tag.Outcome:
+    o = _tag(w, level, repo)
+    assert not o.tagged and code in o.codes, o.as_dict()
+    assert w["hub"].created == [], "a refused call must never create a tag"
+    assert "create_tag" not in w["hub"].calls
+    return o
+
+
+# ── each level's tag ─────────────────────────────────────────────────────────
+
+def test_nightly_tags_devs_tip_with_the_utc_date(world) -> None:
+    _grant(world, "nightly")
+    o = _tag(world, "nightly")
+    assert o.tagged, o.as_dict()
+    assert world["hub"].created == [{"slug": "owner/demo", "name": "nightly-2026-12-09", "sha": DEV_TIP,
+                                     "message": world["hub"].created[0]["message"]}]
+    assert world["hub"].created[0]["message"].startswith("demo nightly 2026-12-09\n\n")
+    assert world["sources"] == [MERGE_SECRET], "the act uses the server's own credential, never the read token"
+    row = json.loads(server_tag.log_path(world["out"]).read_text().splitlines()[-1])
+    assert (row["outcome"], row["tag"], row["sha"], row["level"], row["caller"]) == (
+        "tagged", "nightly-2026-12-09", DEV_TIP, "nightly", "test")
+
+
+def test_rc_tags_the_newest_aged_nightly_with_the_next_unused_number(world) -> None:
+    _grant(world, "rc")
+    o = _tag(world, "rc")
+    assert o.tagged and (o.tag, o.sha) == ("v0.4.0-rc.1", AGED), o.as_dict()
+    assert o.facts["nightly"] == "nightly-2026-12-05"
+    assert world["hub"].created[0]["message"].startswith("demo v0.4.0-rc.1\n\n")
+    world["hub"].refs = {k: v for k, v in world["hub"].refs.items() if k != "v0.4.0-rc.1"}
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": OLD_RC, "at": "2026-12-01T03:00:00Z"}
+    world["hub"].refs["v0.4.0-rc.2"] = {"commit": "1" * 40, "at": "2026-12-02T03:00:00Z"}
+    world["hub"].created.clear()
+    o = _tag(world, "rc")
+    assert o.tagged and o.tag == "v0.4.0-rc.3", o.as_dict()
+
+
+def test_release_tags_mains_merge_commit_of_a_person_merged_dev_to_main_pr(world) -> None:
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-08T03:00:00Z"}
+    _grant(world, "release")
+    o = _tag(world, "release")
+    assert o.tagged and (o.tag, o.sha) == ("v0.4.0", MAIN_TIP), o.as_dict()
+    assert o.facts["pr"] == 50 and o.facts["merged_by"] == "smk762" and o.facts["rc"] == "v0.4.0-rc.1"
+    assert world["hub"].created[0]["message"].startswith("demo v0.4.0\n\n"), "as v0.3.0 was made by hand"
+
+
+def test_a_level_includes_those_below_it_and_never_those_above(world) -> None:
+    _grant(world, "rc")
+    assert _tag(world, "nightly").tagged
+    world["hub"].created.clear()
+    world["hub"].calls.clear()
+    _refused(world, "release", "no_grant")
+
+
+# ── refusals, one per code ───────────────────────────────────────────────────
+
+def test_suite_only_in_a_profile(world, monkeypatch) -> None:
+    _grant(world, "release")
+    monkeypatch.setattr(profile, "active", lambda: types.SimpleNamespace(name="other"))
+    _refused(world, "nightly", "suite_only")
+    assert world["hub"].calls == []
+    assert server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)["codes"] == ["suite_only"]
+
+
+def test_unknown_level(world) -> None:
+    _grant(world, "release")
+    _refused(world, "weekly", "unknown_level")
+
+
+@pytest.mark.parametrize("how", ["none", "expired", "revoked", "other_repo"])
+def test_no_grant_means_no_tag_and_no_forge_call(world, how: str) -> None:
+    if how == "expired":
+        _grant(world, now=NOW - timedelta(days=10), expires=NOW - timedelta(days=1))
+    elif how == "revoked":
+        g = _grant(world)
+        tag_grants.revoke(g["id"], reason="the release freeze starts today", by="owner", output_dir=world["out"],
+                          now=NOW)
+    elif how == "other_repo":
+        _grant(world, repo="argus-cortex")
+    for level in tag_grants.LEVELS:
+        _refused(world, level, "no_grant")
+    assert world["hub"].calls == [] and world["sources"] == [], "without a grant nothing is minted or read"
+
+
+def test_no_credential(world, monkeypatch) -> None:
+    _grant(world)
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    _refused(world, "nightly", "no_credential")
+    assert world["sources"] == [], "the read token is never used to tag"
+
+
+def test_credential_misconfigured(world, monkeypatch) -> None:
+    _grant(world)
+    monkeypatch.setenv(merge_app.APP_ID_ENV, "12345")
+    _refused(world, "nightly", "credential_misconfigured")
+
+
+def test_credential_failed_never_falls_back(world, monkeypatch, tmp_path) -> None:
+    _grant(world)
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    monkeypatch.setenv(merge_app.APP_ID_ENV, "12345")
+    monkeypatch.setenv(merge_app.APP_KEY_FILE_ENV, str(tmp_path / "key.pem"))
+
+    class Tokens:
+        def token(self, slug: str) -> str:
+            raise merge_app.MintError("not_installed")
+
+    monkeypatch.setattr(merge_app, "tokens_for", lambda settings: Tokens())
+    _refused(world, "nightly", "credential_failed")
+    assert world["sources"] == []
+
+
+def test_no_github_mirror(world) -> None:
+    _grant(world, repo="elsewhere")
+    _refused(world, "nightly", "no_github_mirror", repo="elsewhere")
+
+
+def test_forge_unreadable(world) -> None:
+    _grant(world)
+    world["hub"].broken.add("branch_tip")
+    _refused(world, "nightly", "forge_unreadable")
+
+
+def test_already_tagged_one_nightly_a_day(world) -> None:
+    _grant(world)
+    world["hub"].refs["nightly-2026-12-09"] = {"commit": YOUNG, "at": "2026-12-09T03:00:00Z"}
+    _refused(world, "nightly", "already_tagged")
+
+
+def test_already_tagged_a_new_rc_needs_a_commit_no_rc_of_the_version_tags(world) -> None:
+    _grant(world)
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    _refused(world, "rc", "already_tagged")
+
+
+def test_already_tagged_one_release(world) -> None:
+    _grant(world)
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    world["hub"].refs["v0.4.0"] = {"commit": MAIN_TIP, "at": "2026-12-09T03:00:00Z"}
+    _refused(world, "release", "already_tagged")
+
+
+@pytest.mark.parametrize("ci", [RED, None, {"statusCheckRollup": {"state": "PENDING"}}])
+def test_ci_not_green(world, ci) -> None:
+    _grant(world)
+    world["hub"].ci = ci
+    _refused(world, "nightly", "ci_not_green")
+
+
+@pytest.mark.parametrize("status", [merge_enforcement.OPEN, merge_enforcement.UNKNOWN])
+def test_dev_not_restricted(world, status: str) -> None:
+    _grant(world)
+    world["dev"] = status
+    _refused(world, "nightly", "dev_not_restricted")
+
+
+def test_no_harm_record(world) -> None:
+    _grant(world)
+    (world["out"] / autonomy.TRUST_REPORT_NAME).unlink()
+    _refused(world, "nightly", "no_harm_record")
+    _refused(world, "rc", "no_harm_record")
+
+
+def test_harm_open_a_recent_revert_or_an_unlabelled_fix_forward(world) -> None:
+    _grant(world)
+    rev = "e" * 40
+    world["hub"].dates[rev] = "2026-12-08T09:00:00Z"
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z", reverts=[rev])])
+    o = _refused(world, "nightly", "harm_open")
+    assert "reverted" in o.reasons[-1]
+    world["hub"].dates[rev] = "2026-11-01T09:00:00Z"  # outside the aging period: no longer open
+    assert _tag(world, "nightly").tagged
+    world["hub"].created.clear()
+    world["hub"].calls.clear()
+    world["hub"].refs.pop("nightly-2026-12-09")
+    _trust(world["out"], [_pr(2, "2026-10-01T10:00:00Z",
+                              fix_commits=[{"sha": "9" * 40, "at": "2026-10-02T10:00:00Z"}])])
+    _refused(world, "nightly", "harm_open")  # undecided, however old, until a person labels it
+
+
+def test_no_next_version(world) -> None:
+    _grant(world)
+    world["cfg"] = autonomy.Config(**{**world["cfg"].__dict__, "tag_next_version": {}})
+    _refused(world, "rc", "no_next_version")
+    _refused(world, "release", "no_next_version")
+
+
+def test_version_not_next(world) -> None:
+    _grant(world)
+    world["hub"].refs["v0.5.0"] = {"commit": OLD_RC, "at": "2026-12-01T03:00:00Z"}
+    _refused(world, "rc", "version_not_next")
+    _refused(world, "release", "version_not_next")
+
+
+def test_no_aged_nightly(world) -> None:
+    _grant(world)
+    world["hub"].refs.pop("nightly-2026-12-05")
+    _refused(world, "rc", "no_aged_nightly")
+
+
+@pytest.mark.parametrize("kind", ["came_back", "revert"])
+def test_harm_in_nightly_found_after_it_on_a_pr_it_holds(world, kind: str) -> None:
+    _grant(world)
+    rev = "e" * 40
+    world["hub"].dates[rev] = "2026-12-07T09:00:00Z"
+    harm = ({"came_back": [{"pack": "p1", "kind": "regressed", "source": "link", "at": "2026-12-07T09:00:00Z"}]}
+            if kind == "came_back" else {"reverts": [rev]})
+    _trust(world["out"], [_pr(1, "2026-12-04T10:00:00Z", **harm)])
+    _refused(world, "rc", "harm_in_nightly")
+    _trust(world["out"], [_pr(1, "", **harm)])  # a merge time that can't be read counts as in the nightly
+    _refused(world, "rc", "harm_in_nightly")
+    # merged after the nightly: not in it
+    _trust(world["out"], [_pr(1, "2026-12-06T10:00:00Z", **harm)])
+    assert _tag(world, "rc").tagged
+
+
+@pytest.mark.parametrize("breaks", ["no_pr", "not_merged", "base_dev", "head_not_dev", "other_merge_commit",
+                                    "fork_head"])
+def test_main_not_release_merge(world, breaks: str) -> None:
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    _grant(world)
+    pr = world["hub"].prs[50]
+    if breaks == "no_pr":
+        world["hub"].commit_prs = {}
+    elif breaks == "not_merged":
+        pr["merged"] = False
+    elif breaks == "base_dev":
+        pr["base"] = "dev"
+    elif breaks == "head_not_dev":
+        pr["head_ref"] = "feat/x"
+    elif breaks == "other_merge_commit":
+        pr["merge_commit_sha"] = "7" * 40
+    else:
+        pr["head_repo"] = "someone/demo"
+    _refused(world, "release", "main_not_release_merge")
+
+
+@pytest.mark.parametrize("who,kind", [("audit-merge[bot]", "Bot"), ("other-app[bot]", "Bot"), ("", "")])
+def test_merged_by_server_or_unnamed(world, who: str, kind: str) -> None:
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    _grant(world)
+    world["hub"].prs[50].update(merged_by=who, merged_by_type=kind)
+    _refused(world, "release", "merged_by_server")
+
+
+def test_head_not_rc(world) -> None:
+    _grant(world)
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": YOUNG, "at": "2026-12-06T03:00:00Z"}
+    _refused(world, "release", "head_not_rc")
+    world["hub"].refs["v0.3.0-rc.1"] = {"commit": AGED, "at": "2026-11-06T03:00:00Z"}  # another version's rc
+    _refused(world, "release", "head_not_rc")
+
+
+def test_tag_refused(world) -> None:
+    _grant(world)
+    world["hub"].create_error = urllib.error.HTTPError("u", 422, "Reference already exists", {}, None)  # type: ignore[arg-type]
+    o = _tag(world, "nightly")
+    assert not o.tagged and o.codes == ["tag_refused"] and o.outcome == "refused"
+
+
+def test_tag_error_is_recorded_as_error(world) -> None:
+    _grant(world)
+    world["hub"].create_error = TimeoutError("read timed out")
+    o = _tag(world, "nightly")
+    assert o.outcome == "error" and o.codes == ["tag_error"]
+    assert json.loads(server_tag.log_path(world["out"]).read_text().splitlines()[-1])["outcome"] == "error"
+
+
+def test_internal_error_refuses(world, monkeypatch) -> None:
+    _grant(world)
+
+    def boom(*a, **k):
+        raise KeyError("x")
+
+    monkeypatch.setattr(server_tag, "_evaluate", boom)
+    _refused(world, "nightly", "internal_error")
+
+
+def test_every_refusal_code_is_a_listed_condition() -> None:
+    src = inspect.getsource(server_tag)
+    used = set(re.findall(r'refuse\("([a-z_]+)"', src))
+    assert used and used <= set(server_tag.CONDITIONS), used - set(server_tag.CONDITIONS)
+    assert set(server_tag.CONDITIONS) <= used, "a listed condition no code path gives"
+    tested = {m for m in re.findall(r'"([a-z_]+)"', Path(__file__).read_text()) if m in server_tag.CONDITIONS}
+    assert set(server_tag.CONDITIONS) <= tested, set(server_tag.CONDITIONS) - tested
+
+
+# ── the invariants ───────────────────────────────────────────────────────────
+
+def test_a_tag_is_never_created_without_a_live_grant_at_that_level(world) -> None:
+    """INVARIANTS: every level, with a grant only below it (or none), creates nothing and reads nothing."""
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    for i, level in enumerate(tag_grants.LEVELS):
+        for below in tag_grants.LEVELS[:i]:
+            out = world["out"] / f"g-{level}-{below}"
+            out.mkdir()
+            (out / autonomy.TRUST_REPORT_NAME).write_text((world["out"] / autonomy.TRUST_REPORT_NAME).read_text())
+            tag_grants.add(repo="demo", level=below, reason="only the lower level, said the owner", by="owner",
+                           expires=NOW + timedelta(days=3), output_dir=out, now=NOW)
+            o = server_tag.tag("demo", level, output_dir=out, now=NOW)
+            assert o.codes == ["no_grant"], o.as_dict()
+    assert world["hub"].created == []
+    assert tag_grants.covering("demo", "rc", output_dir=world["out"], now=NOW) is None
+
+
+def test_release_never_tags_unless_mains_tip_is_a_merged_dev_to_main_prs_merge_commit(world) -> None:
+    """INVARIANTS: the merge commit is checked against main's tip as read now, not the PR's word alone."""
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    _grant(world)
+    world["hub"].branches["main"] = "6" * 40  # main moved on past the release merge
+    world["hub"].commit_prs = {"6" * 40: [50]}
+    _refused(world, "release", "main_not_release_merge")
+
+
+class _Router:
+    """GitHub's REST answers for GitHubTagHub's own requests: every (method, path) is recorded."""
+
+    def __init__(self, names: list[str]) -> None:
+        self.seen: list[tuple[str, str]] = []
+        self.names = names
+
+    def __call__(self, token, method, path, body, accept):
+        self.seen.append((method, path))
+        tag_obj = {"object": {"sha": AGED, "type": "commit"}, "tagger": {"date": "2026-12-05T03:00:00Z"}}
+        if path.startswith("/repos/owner/demo/git/ref/heads/"):
+            return {"object": {"sha": DEV_TIP if path.endswith("/dev") else MAIN_TIP}}
+        if "/git/matching-refs/tags/" in path:
+            prefix = path.split("/git/matching-refs/tags/")[1].split("?")[0]
+            return [{"ref": f"refs/tags/{n}", "object": {"sha": "t" * 40, "type": "tag"}} for n in self.names
+                    if n.startswith(prefix)]
+        if "/git/tags/" in path and method == "GET":
+            return tag_obj
+        if "/git/commits/" in path:
+            return {"committer": {"date": "2026-12-01T00:00:00Z"}}
+        if path.endswith("/pulls?per_page=100"):
+            return [{"number": 50}]
+        if path == "/repos/owner/demo/pulls/50":
+            return {"merged": True, "base": {"ref": "main"}, "head": {"ref": "dev", "sha": AGED,
+                                                                       "repo": {"full_name": "owner/demo"}},
+                    "merge_commit_sha": MAIN_TIP, "merged_by": {"login": "smk762", "type": "User"}}
+        if path == "/repos/owner/demo/git/tags" and method == "POST":
+            return {"sha": "f" * 40}
+        if path == "/repos/owner/demo/git/refs" and method == "POST":
+            return {"ref": body["ref"]}
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+@pytest.mark.parametrize("level", list(tag_grants.LEVELS))
+def test_the_tag_code_path_calls_no_merge_api(world, monkeypatch, level: str) -> None:
+    """INVARIANTS: the real hub, each level through to the tag: no merge endpoint, and the only writes are a tag
+    object and its ref."""
+    router = _Router(["v0.3.0", "nightly-2026-12-05"] + (["v0.4.0-rc.1"] if level == "release" else []))
+    gh = REAL_HUB(MERGE_SECRET)
+    monkeypatch.setattr(gh, "_send", router)
+    monkeypatch.setattr(gh, "rollup", lambda slug, sha: GREEN)
+    _grant(world, level)
+    o = server_tag.tag("demo", level, output_dir=world["out"], hub=gh, now=NOW)
+    assert o.tagged, o.as_dict()
+    assert not [p for _, p in router.seen if "merge" in p.split("?")[0].rsplit("/", 1)[-1] or "/merges" in p]
+    writes = [(m, p) for m, p in router.seen if m != "GET"]
+    assert writes == [("POST", "/repos/owner/demo/git/tags"), ("POST", "/repos/owner/demo/git/refs")]
+    assert not hasattr(REAL_HUB, "merge") and not hasattr(REAL_HUB, "pull_state")
+    assert "PUT" not in {m for m, _ in router.seen}
+
+
+def test_the_tag_route_holds_no_merge_call_in_its_source() -> None:
+    src = Path(server_tag.__file__).read_text(encoding="utf-8")
+    assert "/merge" not in src and ".merge(" not in src and "GitHubMergeHub" not in src
+
+
+def test_the_app_permissions_are_unchanged() -> None:
+    assert merge_app.PERMISSIONS == {"contents": "write", "pull_requests": "read", "checks": "read",
+                                     "statuses": "read", "metadata": "read"}
+
+
+# ── decide ───────────────────────────────────────────────────────────────────
+
+def test_decide_answers_as_the_act_would_reading_with_the_read_token_and_creating_nothing(world) -> None:
+    _grant(world, "nightly")
+    d = server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)
+    assert d["would_tag"] and d["tag"] == "nightly-2026-12-09" and d["sha"] == DEV_TIP, d
+    assert world["sources"] == [READ_SECRET], "decide reads with the read token and mints nothing"
+    assert set(d["not_checked"]) == {"credential_failed", "tag_refused"}
+    assert d["text"].startswith("Would tag demo nightly-2026-12-09")
+    world["hub"].ci = RED
+    d = server_tag.decide("demo", "rc", output_dir=world["out"], now=NOW)
+    assert not d["would_tag"] and d["codes"] == ["no_grant"], d  # rc's own conditions hold; the grant doesn't
+    assert world["hub"].created == [] and not server_tag.log_path(world["out"]).exists()
+
+
+def test_decide_route_and_the_act_route(world) -> None:
+    c = world["client"]
+    r = c.get("/audit/autonomy/tag/decide", params={"repo": "demo", "level": "nightly"})
+    assert r.status_code == 200 and r.json()["codes"] == ["no_grant"]
+    assert c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"}).status_code == 401
+    r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"},
+               headers={"X-API-Token": world["token"]})
+    assert r.status_code == 409 and r.json()["detail"]["codes"] == ["no_grant"]
+    _grant(world, "nightly")
+    r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"},
+               headers={"X-API-Token": world["token"]})
+    assert r.status_code == 200 and r.json()["tag"] == "nightly-2026-12-09", r.text
+    assert r.json()["caller"] == "claude-code:claude-opus-5.5"
+    world["hub"].refs.pop("nightly-2026-12-09")
+    r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"}, headers={"X-API-Token": SHARED})
+    assert r.status_code == 200, "a person's credential may ask too: the grant scopes it, not the caller"
+
+
+# ── grants ───────────────────────────────────────────────────────────────────
+
+def test_a_tag_grant_needs_a_reason_a_person_an_expiry_within_30_days_one_repo_and_a_level(tmp_path) -> None:
+    ok = {"repo": "demo", "level": "nightly", "reason": "tagging levels, said the owner", "by": "owner",
+          "expires": NOW + timedelta(days=3), "output_dir": tmp_path, "now": NOW}
+    for bad in ({"reason": "short"}, {"by": ""}, {"expires": NOW - timedelta(days=1)},
+                {"expires": NOW + timedelta(days=31)}, {"repo": "*"}, {"repo": "owner/demo"}, {"level": "weekly"}):
+        with pytest.raises(tag_grants.GrantError):
+            tag_grants.add(**{**ok, **bad})
+    g = tag_grants.add(**ok)
+    assert g["id"].startswith("tg-") and tag_grants.live(tmp_path, now=NOW) == [g]
+
+
+def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world) -> None:
+    c, out = world["client"], world["out"]
+    body = {"repo": "demo", "level": "nightly", "reason": "tagging levels, said the owner", "by": "owner",
+            "expires": (datetime.now(UTC) + timedelta(days=3)).isoformat()}
+    admin = agent_tokens.add("ops-bot", "admin", note="test")
+    for tok in (world["token"], admin):
+        assert c.post("/audit/autonomy/tag-grants", json=body, headers={"X-API-Token": tok}).status_code == 403
+    assert c.post("/audit/autonomy/tag-grants", json=body).status_code == 401
+    assert tag_grants.live(out) == []
+    r = c.post("/audit/autonomy/tag-grants", json=body, headers={"X-API-Token": SHARED})
+    assert r.status_code == 200, r.text
+    gid = r.json()["id"]
+    listed = c.get("/audit/autonomy/tag-grants.json").json()["grants"]
+    assert [g["id"] for g in listed] == [gid] and "would_tag" in listed[0]["decide"]
+    rv = {"reason": "the release freeze starts today", "by": "owner"}
+    for tok in (world["token"], admin):
+        assert c.post(f"/audit/autonomy/tag-grants/{gid}/revoke", json=rv,
+                      headers={"X-API-Token": tok}).status_code == 403
+    assert c.post(f"/audit/autonomy/tag-grants/{gid}/revoke", json=rv,
+                  headers={"X-API-Token": SHARED}).status_code == 200
+    assert tag_grants.live(out) == []
+
+
+def test_merge_grants_are_untouched_by_tag_grants(world) -> None:
+    from auditor import merge_grants
+
+    _grant(world)
+    assert merge_grants.live(world["out"]) == []
+    assert not (world["out"] / merge_grants.LOG_NAME).exists()
+
+
+# ── config, policy page, MCP, scopes ─────────────────────────────────────────
+
+def test_the_tag_config_is_validated(tmp_path) -> None:
+    base = (Path(__file__).resolve().parents[1] / "config" / "autonomy.yaml").read_text()
+    cfg = autonomy.load_config()
+    assert cfg.tag_rc_age_nights >= 1 and all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in cfg.tag_next_version.values())
+    for bad in ("tag: {rc_age_nights: 0}", "tag: {next_version: {demo: v1.2.3}}", "tag: {next_version: {demo: 1.2}}",
+                "tag: {next_version: [1]}", "tag: {other: 1}", "tag: 3"):
+        p = tmp_path / "a.yaml"
+        p.write_text(re.sub(r"\ntag:\n(  .*\n?)*", "\n", base) + "\n" + bad + "\n")
+        with pytest.raises(ValueError, match="tag"):
+            autonomy.load_config(p)
+
+
+def test_the_policy_page_lists_the_tag_route_and_grants(world) -> None:
+    from auditor import trust_policy
+
+    g = _grant(world)
+    p = trust_policy.build(world["out"])
+    assert [x["id"] for x in p["overrides"]["tag_grants"]["live"]] == [g["id"]]
+    assert {c["code"] for c in p["unlocks"]["tag_route"]["conditions"]} == set(server_tag.CONDITIONS)
+    page = world["client"].get("/ui/trust/policy").text
+    for needle in ('id="tag-grant-form"', 'id="tag-form"', 'id="tag-grants"', "/audit/autonomy/tag-grants",
+                   "/audit/autonomy/tag"):
+        assert needle in page
+
+
+def test_the_work_scope_gains_the_tag_route_and_no_grant_route() -> None:
+    assert ("POST", "/audit/autonomy/tag") in agent_tokens.WORK_ROUTES
+    assert not [r for r in agent_tokens.WORK_ROUTES if "grant" in r[1]]
+
+
+@pytest.mark.parametrize("path", ["auditor/server_tag.py", "auditor/tag_grants.py"])
+def test_policy_paths_cover_the_tag_route_and_its_grants(path: str) -> None:
+    assert autonomy.policy_reason([path]) and Path(path).is_file()
+
+
+def test_the_mcp_tools_are_registered_and_in_the_tool_reference() -> None:
+    from auditor import mcp_server
+
+    assert mcp_server.TOOLS["tag_decide"] == "read" and mcp_server.TOOLS["tag_repo"] == "write"
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "mcp.md").read_text(encoding="utf-8")
+    assert "### `tag_decide(repo, level)`" in doc and "### `tag_repo(repo, level)`" in doc
+
+
+def test_no_secret_in_the_log_or_a_reason(world) -> None:
+    _grant(world)
+    world["hub"].broken.add("branch_tip")
+    world["hub"].branches["dev"] = MERGE_SECRET  # never reached: the read raises
+    _tag(world, "nightly")
+    text = server_tag.log_path(world["out"]).read_text()
+    assert MERGE_SECRET not in text and READ_SECRET not in text
+
+
+def test_the_server_merge_hub_keeps_its_calls(monkeypatch) -> None:
+    """The shared REST base moved out of GitHubMergeHub: the merge hub still has every call, the tag hub none."""
+    assert {"pull_state", "rollup", "change_at", "merge"} <= set(dir(server_merge.GitHubMergeHub))
+    assert server_merge.GitHubMergeHub.USER_AGENT == "ai-code-auditor-merge-route"

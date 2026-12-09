@@ -141,10 +141,13 @@ class StaticToken:
         return None
 
 
-class GitHubMergeHub:
-    """REST and GraphQL with the merge identity's token, which nothing else here ever sees. A 401 on a token the
-    source can refresh (an App's, minted and cached) mints once more and retries the call once; never twice. A 401
-    means GitHub didn't act, so a retried merge can't merge twice."""
+class GitHubRest:
+    """REST and GraphQL with one token source, which nothing else here ever sees. A 401 on a token the source can
+    refresh (an App's, minted and cached) mints once more and retries the call once; never twice. A 401 means GitHub
+    didn't act, so a retried write can't act twice. The merge route's hub (:class:`GitHubMergeHub`) and the tag
+    route's (``server_tag.GitHubTagHub``) each add only their own calls."""
+
+    USER_AGENT = "ai-code-auditor-merge-route"
 
     def __init__(self, token: str | TokenSource, api: str = API) -> None:
         source = StaticToken(token) if isinstance(token, str) else token
@@ -180,19 +183,12 @@ class GitHubMergeHub:
                                      headers={"Authorization": f"Bearer {token}",
                                               "Accept": accept,
                                               "Content-Type": "application/json",
-                                              "User-Agent": "ai-code-auditor-merge-route"})
+                                              "User-Agent": self.USER_AGENT})
         with http_open.urlopen(req, timeout=60) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
         if accept != "application/vnd.github+json":
             return raw
         return json.loads(raw) if raw.strip() else {}
-
-    def pull_state(self, slug: str, number: int) -> dict[str, Any]:
-        meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
-        return {"state": str(meta.get("state") or ""), "merged": bool(meta.get("merged")),
-                "draft": bool(meta.get("draft")), "base": str((meta.get("base") or {}).get("ref") or ""),
-                "head": str((meta.get("head") or {}).get("sha") or ""), "mergeable": meta.get("mergeable"),
-                "mergeable_state": str(meta.get("mergeable_state") or ""), "title": str(meta.get("title") or "")}
 
     def rollup(self, slug: str, sha: str) -> Any:
         from auditor.pr_intel import github_graphql
@@ -201,6 +197,17 @@ class GitHubMergeHub:
         owner, name = slug.split("/", 1)
         data = self._authed(lambda tok: github_graphql(tok)(ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha}))
         return ((data or {}).get("repository") or {}).get("object")
+
+
+class GitHubMergeHub(GitHubRest):
+    """The merge route's calls, with the merge identity's token (:class:`GitHubRest`)."""
+
+    def pull_state(self, slug: str, number: int) -> dict[str, Any]:
+        meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
+        return {"state": str(meta.get("state") or ""), "merged": bool(meta.get("merged")),
+                "draft": bool(meta.get("draft")), "base": str((meta.get("base") or {}).get("ref") or ""),
+                "head": str((meta.get("head") or {}).get("sha") or ""), "mergeable": meta.get("mergeable"),
+                "mergeable_state": str(meta.get("mergeable_state") or ""), "title": str(meta.get("title") or "")}
 
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]:
         """The change *sha* makes against *base* (three dots: from their merge base, as a PR shows it), pinned to

@@ -45,8 +45,8 @@ def _out(output_dir: str | Path | None) -> Path:
     return Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
 
 
-def _read(output_dir: str | Path | None) -> list[dict[str, Any]]:
-    p = _out(output_dir) / LOG_NAME
+def _read(output_dir: str | Path | None, log_name: str = LOG_NAME) -> list[dict[str, Any]]:
+    p = _out(output_dir) / log_name
     try:
         text = p.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):  # no record, or one that can't be read: no grant, never a wider one
@@ -62,8 +62,8 @@ def _read(output_dir: str | Path | None) -> list[dict[str, Any]]:
     return rows
 
 
-def _append(output_dir: str | Path | None, row: dict[str, Any]) -> None:
-    p = _out(output_dir) / LOG_NAME
+def _append(output_dir: str | Path | None, row: dict[str, Any], log_name: str = LOG_NAME) -> None:
+    p = _out(output_dir) / log_name
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
@@ -103,12 +103,10 @@ def _repos(repos: Iterable[str]) -> list[str]:
     return out
 
 
-def add(*, agent: str, repos: Iterable[str], reason: str, by: str, expires: datetime | str,
-        tier_ceiling: str = "", output_dir: str | Path | None = None, now: datetime | None = None,
-        recorded_by: str = "") -> dict[str, Any]:
-    """Record a grant. *by* names the person who gave it; *recorded_by* is how the request authenticated (the API's
-    caller) or ``cli``. Raises GrantError for anything not as the module docstring says."""
-    now = now or datetime.now(UTC)
+def checked(reason: str, by: str, expires: datetime | str, now: datetime) -> tuple[str, datetime]:
+    """``(by, expiry)`` for a grant given now, or GrantError: a reason of ``MIN_REASON`` characters or more, a named
+    person, and an expiry in the future and at most ``MAX_DAYS`` days away. Tag grants (``auditor/tag_grants.py``)
+    hold to the same."""
     if len((reason or "").strip()) < MIN_REASON:
         raise GrantError(f"a grant needs a reason of at least {MIN_REASON} characters")
     who = (by or "").strip()
@@ -122,6 +120,16 @@ def add(*, agent: str, repos: Iterable[str], reason: str, by: str, expires: date
         raise GrantError("the expiry is already past")
     if exp - now > timedelta(days=MAX_DAYS):
         raise GrantError(f"a grant lasts at most {MAX_DAYS} days")
+    return who, exp
+
+
+def add(*, agent: str, repos: Iterable[str], reason: str, by: str, expires: datetime | str,
+        tier_ceiling: str = "", output_dir: str | Path | None = None, now: datetime | None = None,
+        recorded_by: str = "") -> dict[str, Any]:
+    """Record a grant. *by* names the person who gave it; *recorded_by* is how the request authenticated (the API's
+    caller) or ``cli``. Raises GrantError for anything not as the module docstring says."""
+    now = now or datetime.now(UTC)
+    who, exp = checked(reason, by, expires, now)
     tier = (tier_ceiling or "").strip().upper()
     if tier and not risk.is_tier(tier):
         raise GrantError(f"tier ceiling {tier_ceiling!r} is not one of {risk.TIERS}")

@@ -1,0 +1,704 @@
+"""The server-side tags (#608 task 1): ``POST /audit/autonomy/tag {repo, level}`` creates a tag itself, or refuses why.
+
+Three levels above ``merge`` (``auditor/tag_grants.py``), each granted per repo by a person, with a reason and an
+expiry; a grant at a level includes those below it. The server never grants itself a level, and nothing here merges
+anything: the only GitHub writes are ``POST git/tags`` and ``POST git/refs`` (:meth:`GitHubTagHub.create_tag`).
+
+=========  =====================================  =================================================================
+Level      The server tags                        Checked here, at the moment of the tag
+=========  =====================================  =================================================================
+nightly    ``dev``'s tip ``nightly-YYYY-MM-DD``   a live grant; CI green on that commit; ``dev`` restricted
+           (UTC)                                  (``merge_enforcement.check_repo``); no open harm event in the
+                                                  repo; no tag for that day yet
+rc         an aged nightly-tagged commit          a live grant at rc or above; the nightly at least
+           ``vX.Y.Z-rc.N`` (N: the next unused)   ``tag.rc_age_nights`` old; no harm event on a PR merged at or before
+                                                  it; ``X.Y.Z`` is ``tag.next_version`` for the repo
+release    ``vX.Y.Z`` on ``main``'s tip           a live grant at release; ``main``'s tip is the merge commit of a
+                                                  merged dev → main PR, merged by a person (not the server's merge
+                                                  identity); its head is an rc-tagged commit of ``X.Y.Z``; no
+                                                  ``vX.Y.Z`` tag yet
+=========  =====================================  =================================================================
+
+Every condition is read at call time from the forge and the server's own records (the grants, ``config/
+autonomy.yaml``, the trust report and the harm labels), never from what the caller says: the request names only a
+repo and a level. Every refusal has a code (:data:`CONDITIONS`) and a reason in words.
+
+**Harm.** A harm event in a repo is one of its agent PRs (the trust report's ``by_unit`` rows, ``reports/trust.json``)
+that was reverted, or whose fix-forward a person labelled ``harmful`` (``autonomy.harm``), or a pack of it that came
+back under the trust ranks' own ``effectiveness.signal`` (``autonomy.came_back_counts``). A fix-forward no person has
+labelled yet is undecided, and counts as one until a person labels it. Each event has a time: the revert commit's
+(read on GitHub), the fix-forward's, or when the pack came back; an event whose time can't be read counts as recent.
+
+- ``nightly`` (*open* harm): an event in the last ``tag.rc_age_nights`` nights, or an undecided fix-forward at any
+  time. The block lifts by itself after the aging period, or when a person labels the fix-forward; nothing else
+  closes one.
+- ``rc``: an event after the nightly was tagged, on a PR merged at or before it: the nightly holds a change found
+  harmful since. (An event before the nightly was tagged is in it already: the revert or fix-forward is on dev
+  too.)
+
+**The credential** is the merge route's (``github_auth.merge_credential``): the static token, or the GitHub App's
+installation token minted for the one repo, whose ``contents: write`` (``merge_app.PERMISSIONS``) is what creating a
+tag object and its ref needs. No permission is added. ``dev`` restricted is read with the read token, as
+``merge_enforcement`` always reads it.
+
+**Tags are annotated**, as ``v0.1.0`` to ``v0.3.0`` were made by hand (``git tag -a``, message ``<repo> vX.Y.Z``): a
+tag object with a tagger and a date says who tagged and when, which a lightweight tag can't, and the rc age reads it.
+
+:func:`decide` answers ahead of time for ``GET /audit/autonomy/tag/decide``, by the same steps on the forge read with
+the read token: it mints and creates nothing, and lists what only the act checks (:data:`NOT_PREVIEWED`). Every
+:func:`tag` call, tagged or refused, is written onto the request's action-log line and as one line of
+``reports/server_tags.jsonl``. A new entry point is suite-only (``profile.refuse``): in a profile nothing tags. This
+file is merge policy (``autonomy.POLICY_PATHS``).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import urllib.error
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import quote
+
+from auditor import server_merge
+from auditor.tag_grants import LEVELS
+
+logger = logging.getLogger(__name__)
+
+LOG_NAME = "server_tags.jsonl"
+DEV, MAIN = "dev", "main"
+NIGHTLY_PREFIX = "nightly-"
+REF_PAGES = 10  # matching-refs pages of 100 read at most (a nightly a day: years of them)
+_NIGHTLY = re.compile(r"^nightly-(\d{4})-(\d{2})-(\d{2})$")
+_VTAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-rc\.([1-9]\d*))?$")
+
+# Every refusal the route gives, by its code (the action log keeps the codes; the policy page lists these).
+# test_server_tag checks each code the route can give is here.
+CONDITIONS: dict[str, str] = {
+    "suite_only": "No profile is active: server tags are a suite target (profile.refuse).",
+    "unknown_level": f"The level is one of {', '.join(LEVELS)}.",
+    "no_grant": "A person's live tag grant covers the repo at this level or above (ai-audit tag-grant add).",
+    "no_credential": "The server has its own GitHub identity (AI_AUDIT_MERGE_TOKEN, or the GitHub App); never the "
+                     "read token.",
+    "credential_misconfigured": "One kind of credential is configured, whole: not the static token and the GitHub "
+                                "App together, not an App missing its ID or key file.",
+    "credential_failed": "The GitHub App's installation token for this repo is minted; a failed mint never falls back "
+                         "to another token.",
+    "no_github_mirror": "The repo has a GitHub mirror in the mirror config.",
+    "forge_unreadable": "What the level needs can be read from GitHub (branch tips, tags, CI, the release PR).",
+    "already_tagged": "The tag doesn't exist yet: one nightly a day, a new rc only on a commit no rc of the version "
+                      "tags, one vX.Y.Z.",
+    "ci_not_green": "nightly: the check rollup on dev's tip reads SUCCESS; pending, missing or unreadable is not "
+                    "green.",
+    "dev_not_restricted": "nightly: updates to dev are restricted on the forge (merge-enforcement reads it "
+                          "restricted, not open or unknown).",
+    "no_harm_record": "nightly, rc: the trust report (reports/trust.json, by_unit) can be read, so harm can be "
+                      "ruled out.",
+    "harm_open": "nightly: no harm event in the repo (revert, fix-forward labelled harmful, a pack that came back) in "
+                 "the last tag.rc_age_nights nights, and no fix-forward waiting for a person's label.",
+    "no_next_version": "rc, release: tag.next_version in config/autonomy.yaml names this repo's next version.",
+    "version_not_next": "rc, release: the next version is above every vX.Y.Z already tagged.",
+    "no_aged_nightly": "rc: a nightly tag at least tag.rc_age_nights nights old exists.",
+    "harm_in_nightly": "rc: no harm event, found after that nightly was tagged, on a PR merged at or before it (and "
+                       "no fix-forward of one waiting for a label).",
+    "main_not_release_merge": "release: main's tip is the merge commit of a merged PR from dev into main.",
+    "merged_by_server": "release: a person merged that PR (GitHub names who), not the server's merge identity or "
+                        "another bot.",
+    "head_not_rc": "release: the merged PR's head is a commit an rc tag of that version points to.",
+    "tag_refused": "GitHub accepts the tag (a tag that appeared in between, or a permission or ruleset refusal, is "
+                   "refused).",
+    "tag_error": "The tag call answers; one that fails is recorded as error (it may or may not have been created).",
+    "internal_error": "Nothing unexpected happens on the way; anything that does refuses.",
+}
+
+# The codes each level can give beyond the ones every level shares (the policy page groups them so).
+LEVEL_CODES: dict[str, tuple[str, ...]] = {
+    "nightly": ("already_tagged", "ci_not_green", "dev_not_restricted", "no_harm_record", "harm_open"),
+    "rc": ("no_next_version", "version_not_next", "no_aged_nightly", "already_tagged", "no_harm_record",
+           "harm_in_nightly"),
+    "release": ("no_next_version", "version_not_next", "already_tagged", "main_not_release_merge",
+                "merged_by_server", "head_not_rc"),
+}
+
+# What :func:`decide` leaves to the act: the App's mint, and whether GitHub accepts the create.
+NOT_PREVIEWED: dict[str, str] = {code: CONDITIONS[code] for code in ("credential_failed", "tag_refused")}
+
+
+class TagHub(Protocol):
+    """The GitHub calls the tag route makes; :class:`GitHubTagHub` is the real one. There is no merge here."""
+
+    def branch_tip(self, slug: str, branch: str) -> str: ...
+    def tags(self, slug: str, prefix: str) -> list[dict[str, str]]: ...
+    def peel(self, slug: str, ref: dict[str, str]) -> dict[str, str]: ...
+    def rollup(self, slug: str, sha: str) -> Any: ...
+    def commit_date(self, slug: str, sha: str) -> str: ...
+    def pulls_for_commit(self, slug: str, sha: str) -> list[int]: ...
+    def pull(self, slug: str, number: int) -> dict[str, Any]: ...
+    def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]: ...
+
+
+class GitHubTagHub(server_merge.GitHubRest):
+    """The tag route's reads and its one write, an annotated tag (``POST git/tags``, then ``POST git/refs``)."""
+
+    USER_AGENT = "ai-code-auditor-tag-route"
+
+    def branch_tip(self, slug: str, branch: str) -> str:
+        got = self._call("GET", f"/repos/{slug}/git/ref/heads/{quote(branch, safe='')}") or {}
+        sha = str((got.get("object") or {}).get("sha") or "")
+        if not sha:
+            raise ValueError(f"{branch} has no tip")
+        return sha
+
+    def tags(self, slug: str, prefix: str) -> list[dict[str, str]]:
+        """Every tag whose name starts with *prefix*: ``[{name, sha, type}]`` (the ref's object: a tag object or a
+        commit)."""
+        out: list[dict[str, str]] = []
+        for page in range(1, REF_PAGES + 1):
+            got = self._call("GET", f"/repos/{slug}/git/matching-refs/tags/{quote(prefix, safe='')}"
+                                    f"?per_page=100&page={page}") or []
+            if not isinstance(got, list):
+                raise ValueError("matching-refs didn't answer a list")
+            for r in got:
+                obj = (r or {}).get("object") or {}
+                out.append({"name": str(r.get("ref") or "").removeprefix("refs/tags/"), "sha": str(obj.get("sha") or ""),
+                            "type": str(obj.get("type") or "")})
+            if len(got) < 100:
+                return out
+        raise ValueError(f"more than {REF_PAGES * 100} tags start with {prefix!r}")
+
+    def peel(self, slug: str, ref: dict[str, str]) -> dict[str, str]:
+        """``{commit, at}``: the commit a tag points to, and when it was tagged (the tag object's tagger date; a
+        lightweight tag's commit date)."""
+        sha, kind, at = ref["sha"], ref.get("type") or "commit", ""
+        for _ in range(4):
+            if kind != "tag":
+                break
+            got = self._call("GET", f"/repos/{slug}/git/tags/{sha}") or {}
+            at = at or str((got.get("tagger") or {}).get("date") or "")
+            obj = got.get("object") or {}
+            sha, kind = str(obj.get("sha") or ""), str(obj.get("type") or "")
+        if kind != "commit" or not sha:
+            raise ValueError(f"tag {ref.get('name')} doesn't point to a commit")
+        return {"commit": sha, "at": at or self.commit_date(slug, sha)}
+
+    def commit_date(self, slug: str, sha: str) -> str:
+        got = self._call("GET", f"/repos/{slug}/git/commits/{quote(sha, safe='')}") or {}
+        return str((got.get("committer") or {}).get("date") or "")
+
+    def pulls_for_commit(self, slug: str, sha: str) -> list[int]:
+        got = self._call("GET", f"/repos/{slug}/commits/{quote(sha, safe='')}/pulls?per_page=100") or []
+        return [int(p["number"]) for p in got if isinstance(p, dict) and isinstance(p.get("number"), int)]
+
+    def pull(self, slug: str, number: int) -> dict[str, Any]:
+        m = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
+        return {"number": int(number), "merged": bool(m.get("merged")), "base": str((m.get("base") or {}).get("ref") or ""),
+                "head_ref": str((m.get("head") or {}).get("ref") or ""),
+                "head_sha": str((m.get("head") or {}).get("sha") or ""),
+                "head_repo": str(((m.get("head") or {}).get("repo") or {}).get("full_name") or ""),
+                "merge_commit_sha": str(m.get("merge_commit_sha") or ""),
+                "merged_by": str((m.get("merged_by") or {}).get("login") or ""),
+                "merged_by_type": str((m.get("merged_by") or {}).get("type") or "")}
+
+    def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]:
+        obj = self._call("POST", f"/repos/{slug}/git/tags",
+                         {"tag": name, "message": message, "object": sha, "type": "commit"}) or {}
+        tag_sha = str(obj.get("sha") or "")
+        if not tag_sha:
+            raise ValueError("GitHub made no tag object")
+        ref = self._call("POST", f"/repos/{slug}/git/refs", {"ref": f"refs/tags/{name}", "sha": tag_sha}) or {}
+        return {"ref": str(ref.get("ref") or ""), "tag_object": tag_sha}
+
+
+@dataclass
+class Outcome:
+    """One call of the tag route (or its decide): what was checked and what happened."""
+    repo: str
+    level: str
+    caller: str = ""
+    outcome: str = "refused"  # tagged | refused | error
+    tag: str = ""
+    sha: str = ""  # the commit tagged, or that would be
+    tag_object: str = ""
+    grant: str | None = None
+    codes: list[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
+    facts: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def tagged(self) -> bool:
+        return self.outcome == "tagged"
+
+    def refuse(self, code: str, reason: str) -> None:
+        if code not in self.codes:
+            self.codes.append(code)
+        self.reasons.append(server_merge._scrub(reason)[:server_merge.REASON_MAX])
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"tagged": self.tagged, "outcome": self.outcome, "repo": self.repo, "level": self.level,
+                "caller": self.caller or None, "tag": self.tag or None, "sha": self.sha or None,
+                "tag_object": self.tag_object or None, "grant": self.grant, "codes": list(self.codes),
+                "reasons": list(self.reasons), "facts": dict(self.facts)}
+
+
+def _when(v: Any) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _version(v: str) -> tuple[int, int, int]:
+    a, b, c = (int(x) for x in v.split("."))
+    return a, b, c
+
+
+def _gate(o: Outcome, output_dir: str | Path | None, now: datetime) -> bool:
+    """What needs no GitHub read: not in a profile, a known level, and the grant. False when nothing more can be
+    worked out (a profile, an unknown level); a missing grant is a refusal that still lets :func:`decide` go on."""
+    from auditor import profile, tag_grants
+
+    try:
+        profile.refuse("server tags (nightly, rc and release tags on GitHub)")
+    except profile.ProfileRefused as exc:
+        o.refuse("suite_only", str(exc))
+        return False
+    if o.level not in LEVELS:
+        o.refuse("unknown_level", f"{o.level!r} is not a tag level: {', '.join(LEVELS)}")
+        return False
+    g = tag_grants.covering(o.repo, o.level, output_dir=output_dir, now=now)
+    if g:
+        o.grant = str(g["id"])
+        o.facts["grant"] = {"id": g["id"], "level": g["level"], "by": g.get("by"), "expires": g.get("expires")}
+    else:
+        o.refuse("no_grant", f"no live tag grant covers {o.repo} at {o.level} or above: a person grants one "
+                             "(ai-audit tag-grant add, or the policy page); the server never grants itself")
+    return True
+
+
+def _credential(o: Outcome) -> str | None:
+    """The credential from its settings alone (nothing minted) and the repo's GitHub slug, or None, refused."""
+    from auditor import github_auth, merge_trust
+
+    cred = github_auth.merge_credential()
+    if cred.kind == github_auth.MISCONFIGURED:
+        o.refuse("credential_misconfigured", f"the server's GitHub credential is misconfigured: {cred.problem}")
+        return None
+    if cred.kind == github_auth.NONE:
+        o.refuse("no_credential", "the server has no GitHub identity of its own (neither AI_AUDIT_MERGE_TOKEN nor a "
+                                  "GitHub App is set), so nothing is tagged")
+        return None
+    slug = merge_trust.github_slug(o.repo)
+    if not slug:
+        o.refuse("no_github_mirror", f"{o.repo} has no GitHub mirror in the mirror config")
+        return None
+    return slug
+
+
+def _source(o: Outcome, slug: str) -> str | server_merge.TokenSource | None:
+    """The credential for *slug*, an App token minted now; None, refused, when the mint fails."""
+    from auditor import github_auth, merge_app
+
+    if github_auth.merge_credential().kind == github_auth.STATIC:
+        return github_auth.merge_token()
+    settings = merge_app.settings_from_env()
+    if settings is None:
+        o.refuse("credential_misconfigured", "the GitHub App settings vanished while the call read them")
+        return None
+    source = merge_app.AppTokenSource(merge_app.tokens_for(settings), slug)
+    try:
+        source.get()
+    except merge_app.MintError as exc:
+        o.refuse("credential_failed", f"the GitHub App's token for {slug} couldn't be minted [{exc.reason}]: {exc}; "
+                                      "nothing is tagged and no other token is tried")
+        return None
+    return source
+
+
+def _read(o: Outcome, what: str, fn: Callable[[], Any]) -> Any:
+    """*fn*'s answer, or None with ``forge_unreadable`` naming *what* couldn't be read."""
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 — anything that stops a read refuses: nothing is established
+        o.refuse("forge_unreadable", f"GitHub: {what} couldn't be read: {type(exc).__name__}: {exc}")
+        return None
+
+
+def _tag_names(o: Outcome, hub: TagHub, slug: str, prefix: str) -> list[dict[str, str]] | None:
+    return _read(o, f"the tags starting {prefix!r}", lambda: hub.tags(slug, prefix))
+
+
+# ── harm ─────────────────────────────────────────────────────────────────────
+
+def harm_events(repo: str, output_dir: str | Path | None, cfg: Any,
+                revert_date: Callable[[str], str]) -> list[dict[str, Any]] | None:
+    """Every harm event on *repo*'s agent PRs, from the trust report and the harm labels (module docstring): ``[{pr,
+    merged_at, kind, why, at}]``, ``kind`` one of revert, harmful, came_back, unlabelled; ``at`` "" when unknown.
+    None when the trust report (or its ``by_unit``) can't be read. *revert_date* reads a revert commit's date."""
+    from auditor import autonomy, harm_labels
+
+    out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    try:
+        report = json.loads((out / autonomy.TRUST_REPORT_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    by_unit = report.get("by_unit") if isinstance(report, dict) else None
+    if not isinstance(by_unit, dict):
+        return None
+    labels = harm_labels.harm_map(out)
+    seen: set[str] = set()
+    events: list[dict[str, Any]] = []
+    rows = [pr for unit in by_unit.values() if isinstance(unit, dict) for pr in unit.get("prs") or []]
+    for pr in rows:
+        if not isinstance(pr, dict) or pr.get("repo") != repo:
+            continue
+        key = str(pr.get("url") or pr.get("number"))
+        if key in seen:
+            continue
+        seen.add(key)
+        base = {"pr": pr.get("url") or pr.get("number"), "merged_at": str(pr.get("merged_at") or "")}
+        why, pending = autonomy.harm(pr, labels)
+        fixes = {harm_labels.candidate_id(str(pr.get("url") or ""), str(fc.get("sha") or "")): str(fc.get("at") or "")
+                 for fc in pr.get("fix_commits") or [] if isinstance(fc, dict)}
+        for sha in pr.get("reverts") or []:
+            try:
+                at = revert_date(str(sha))
+            except Exception:  # noqa: BLE001 — a revert whose date can't be read counts as recent
+                at = ""
+            events.append({**base, "kind": "revert", "why": why or "reverted", "at": at})
+        if why and not pr.get("reverts"):
+            for cid, at in fixes.items():
+                if labels.get(cid) == "harmful":
+                    events.append({**base, "kind": "harmful", "why": why, "at": at})
+        for cid in pending:
+            events.append({**base, "kind": "unlabelled", "at": fixes.get(cid, ""),
+                           "why": f"fix-forward {cid.rsplit('@', 1)[-1][:9]} waits for a person's harm label"})
+        for c in pr.get("came_back") or []:
+            if isinstance(c, dict) and autonomy.came_back_counts(c, cfg.effectiveness_signal):
+                events.append({**base, "kind": "came_back", "at": str(c.get("at") or ""),
+                               "why": f"pack {c.get('pack')} came back ({c.get('kind')}, {c.get('source')})"})
+    return events
+
+
+def _describe(ev: dict[str, Any]) -> str:
+    return f"{ev['pr']}: {ev['why']}" + (f" at {ev['at']}" if ev.get("at") else " (when: unknown)")
+
+
+def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: TagHub,
+           slug: str) -> list[dict[str, Any]] | None:
+    events = harm_events(repo, output_dir, cfg, lambda sha: hub.commit_date(slug, sha))
+    if events is None:
+        o.refuse("no_harm_record", "the trust report (reports/trust.json, by_unit) can't be read, so harm in the repo "
+                                   "can't be ruled out: refresh the trust metrics")
+    return events
+
+
+# ── the levels ───────────────────────────────────────────────────────────────
+
+def _nightly(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime,
+             enforce_hub: Any) -> None:
+    from auditor import merge_enforcement, repo_readiness
+
+    day = now.astimezone(UTC).date()
+    o.tag = f"{NIGHTLY_PREFIX}{day.isoformat()}"
+    existing = _tag_names(o, hub, slug, o.tag)
+    if existing is not None and any(t["name"] == o.tag for t in existing):
+        o.refuse("already_tagged", f"{o.tag} exists already: one nightly a day")
+    tip = _read(o, f"{DEV}'s tip", lambda: hub.branch_tip(slug, DEV))
+    if tip:
+        o.sha = tip
+        try:
+            ci = repo_readiness.rollup_result(hub.rollup(slug, tip), tip)
+        except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
+            o.refuse("ci_not_green", f"CI on {tip[:12]} couldn't be read: {type(exc).__name__}: {exc}")
+        else:
+            o.facts["ci"] = ci.detail
+            if ci.status != repo_readiness.PASS:
+                o.refuse("ci_not_green", f"CI on {DEV}'s tip {tip[:12]} is not green: {ci.detail}")
+    try:
+        row = merge_enforcement.check_repo(o.repo, slug, enforce_hub or merge_enforcement.GitHubReadHub())
+    except Exception as exc:  # noqa: BLE001 — unread is not restricted
+        row = {"status": merge_enforcement.UNKNOWN, "detail": f"{type(exc).__name__}: {exc}"}
+    o.facts["dev"] = row.get("status")
+    if row.get("status") != merge_enforcement.RESTRICTED:
+        o.refuse("dev_not_restricted", f"{DEV} is {row.get('status')} on the forge, not restricted: "
+                                       f"{row.get('detail') or 'see ai-audit merge-enforcement check'}")
+    events = _harms(o, o.repo, output_dir, cfg, hub, slug)
+    if events is not None:
+        since = now - timedelta(days=cfg.tag_rc_age_nights)
+        open_ = [e for e in events if e["kind"] == "unlabelled" or (_when(e["at"]) or now) >= since]
+        if open_:
+            o.refuse("harm_open", f"{len(open_)} open harm event(s) in {o.repo} (in the last "
+                                  f"{cfg.tag_rc_age_nights} nights, or waiting for a label): "
+                     + "; ".join(_describe(e) for e in open_[:3]))
+
+
+def _releases(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> tuple[str, list[dict[str, Any]]] | None:
+    """``(next version, every v-tag parsed)``, or None, refused, without a version that is next."""
+    version = str(cfg.tag_next_version.get(o.repo) or "")
+    if not version:
+        o.refuse("no_next_version", f"tag.next_version in config/autonomy.yaml names no version for {o.repo}: a "
+                                    "person sets it")
+        return None
+    o.facts["version"] = version
+    refs = _tag_names(o, hub, slug, "v")
+    if refs is None:
+        return None
+    parsed = []
+    for r in refs:
+        m = _VTAG.match(r["name"])
+        if m:
+            parsed.append({**r, "version": tuple(int(x) for x in m.group(1, 2, 3)),
+                           "rc": int(m.group(4)) if m.group(4) else None})
+    released = [p["version"] for p in parsed if p["rc"] is None]
+    top = max(released, default=None)
+    if top is not None and _version(version) < top:
+        o.refuse("version_not_next", f"v{version} is below v{'.'.join(map(str, top))}, already tagged: a person sets "
+                                     "tag.next_version above it")
+        return None
+    return version, parsed
+
+
+def _rc_commits(o: Outcome, hub: TagHub, slug: str, version: str, parsed: list[dict[str, Any]]) -> dict[str, str] | None:
+    """``{commit: rc tag}`` for every rc tag of *version*, or None, refused, when one can't be peeled."""
+    out: dict[str, str] = {}
+    for p in parsed:
+        if p["rc"] is not None and p["version"] == _version(version):
+            got = _read(o, f"what {p['name']} tags", lambda p=p: hub.peel(slug, p))
+            if got is None:
+                return None
+            out[got["commit"]] = p["name"]
+    return out
+
+
+def _rc(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime) -> None:
+    rel = _releases(o, hub, slug, cfg)
+    if rel is None:
+        return
+    version, parsed = rel
+    if any(p["rc"] is None and p["version"] == _version(version) for p in parsed):
+        o.refuse("version_not_next", f"v{version} is tagged already: a person sets tag.next_version above it")
+        return
+    n = max((p["rc"] for p in parsed if p["rc"] is not None and p["version"] == _version(version)), default=0) + 1
+    o.tag = f"v{version}-rc.{n}"
+    nightlies = _tag_names(o, hub, slug, NIGHTLY_PREFIX)
+    if nightlies is None:
+        return
+    today = now.astimezone(UTC).date()
+    aged = []
+    for t in nightlies:
+        m = _NIGHTLY.match(t["name"])
+        if not m:
+            continue
+        try:
+            d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        if (today - d).days >= cfg.tag_rc_age_nights:
+            aged.append((d, t))
+    if not aged:
+        o.refuse("no_aged_nightly", f"no nightly tag is {cfg.tag_rc_age_nights} nights old yet")
+        return
+    _, nightly = max(aged, key=lambda x: x[0])
+    got = _read(o, f"what {nightly['name']} tags", lambda: hub.peel(slug, nightly))
+    if got is None:
+        return
+    o.sha = got["commit"]
+    o.facts["nightly"] = nightly["name"]
+    rcs = _rc_commits(o, hub, slug, version, parsed)
+    if rcs is None:
+        return
+    if o.sha in rcs:
+        o.refuse("already_tagged", f"{nightly['name']} ({o.sha[:12]}) is tagged {rcs[o.sha]} already: the next rc "
+                                   "waits for a newer aged nightly")
+    tagged_at = _when(got.get("at"))
+    events = _harms(o, o.repo, output_dir, cfg, hub, slug)
+    if events is None:
+        return
+    if tagged_at is None:
+        o.refuse("forge_unreadable", f"when {nightly['name']} was tagged couldn't be read")
+        return
+    # a merge time that can't be read counts as in the nightly, an event time as after it: unknown never passes
+    hits = [e for e in events if (_when(e["merged_at"]) or tagged_at) <= tagged_at
+            and (_when(e["at"]) or now) > tagged_at]
+    if hits:
+        o.refuse("harm_in_nightly", f"{len(hits)} harm event(s) found since {nightly['name']} on PRs it holds: "
+                 + "; ".join(_describe(e) for e in hits[:3]))
+
+
+def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
+    from auditor import github_auth
+
+    rel = _releases(o, hub, slug, cfg)
+    if rel is None:
+        return
+    version, parsed = rel
+    o.tag = f"v{version}"
+    if any(p["rc"] is None and p["version"] == _version(version) for p in parsed):
+        o.refuse("already_tagged", f"{o.tag} exists already")
+    tip = _read(o, f"{MAIN}'s tip", lambda: hub.branch_tip(slug, MAIN))
+    if not tip:
+        return
+    o.sha = tip
+    numbers = _read(o, f"the PRs of {tip[:12]}", lambda: hub.pulls_for_commit(slug, tip))
+    if numbers is None:
+        return
+    pr = None
+    for n in numbers:
+        got = _read(o, f"PR #{n}", lambda n=n: hub.pull(slug, n))
+        if got is None:
+            return
+        if got["merged"] and got["merge_commit_sha"] == tip and got["base"] == MAIN and got["head_ref"] == DEV \
+                and (not got.get("head_repo") or got["head_repo"].lower() == slug.lower()):
+            pr = got
+            break
+    if pr is None:
+        o.refuse("main_not_release_merge", f"{MAIN}'s tip {tip[:12]} is not the merge commit of a merged PR from "
+                                           f"{DEV} into {MAIN}: a person opens and merges that PR first")
+        return
+    o.facts["pr"] = pr["number"]
+    who = pr.get("merged_by") or ""
+    identity = github_auth.merge_identity()
+    if not who or who == identity or who.endswith("[bot]") or pr.get("merged_by_type") == "Bot":
+        o.refuse("merged_by_server", f"PR #{pr['number']} was merged by {who or 'someone GitHub does not name'}, "
+                                     "not a person: a release is a person's merge")
+    else:
+        o.facts["merged_by"] = who
+    rcs = _rc_commits(o, hub, slug, version, parsed)
+    if rcs is None:
+        return
+    if pr["head_sha"] not in rcs:
+        o.refuse("head_not_rc", f"PR #{pr['number']}'s head {pr['head_sha'][:12] or 'unknown'} is not tagged as an rc "
+                                f"of v{version}" + (f" (rc tags: {', '.join(sorted(rcs.values()))})" if rcs else
+                                                    " (it has no rc yet)"))
+    else:
+        o.facts["rc"] = rcs[pr["head_sha"]]
+
+
+def _evaluate(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime,
+              enforce_hub: Any) -> None:
+    o.facts["slug"] = slug
+    if o.level == "nightly":
+        _nightly(o, hub, slug, cfg, output_dir, now, enforce_hub)
+    elif o.level == "rc":
+        _rc(o, hub, slug, cfg, output_dir, now)
+    else:
+        _release(o, hub, slug, cfg)
+
+
+def _message(o: Outcome) -> str:
+    """The annotated tag's message: the first line as the hand-made release tags have it (``<repo> vX.Y.Z``)."""
+    head = f"{o.repo} {o.tag}" if o.level != "nightly" else f"{o.repo} nightly {o.tag.removeprefix(NIGHTLY_PREFIX)}"
+    seen = {k: o.facts[k] for k in ("nightly", "pr", "merged_by", "rc", "ci") if k in o.facts}
+    return (f"{head}\n\nTagged by the ai-code-auditor tag route (#608) at level {o.level} on grant {o.grant}, "
+            f"commit {o.sha}." + (f" Checked: {json.dumps(seen, sort_keys=True)}." if seen else ""))
+
+
+# ── the entry points ─────────────────────────────────────────────────────────
+
+def tag(repo: str, level: str, *, caller: str = "", output_dir: str | Path | None = None, hub: TagHub | None = None,
+        enforce_hub: Any = None, cfg: Any = None, now: datetime | None = None) -> Outcome:
+    """Tag *repo* at *level*, or refuse why. Every condition is read now; *caller* (how the request authenticated)
+    is recorded and decides nothing. Records every call."""
+    now = now or datetime.now(UTC)
+    o = Outcome(repo=repo, level=level, caller=caller)
+    try:
+        _run(o, output_dir=output_dir, hub=hub, enforce_hub=enforce_hub, cfg=cfg, now=now)
+    except Exception as exc:  # noqa: BLE001 — fail closed: an unexpected error refuses, with its type
+        logger.exception("tag route: %s at %s", repo, level)
+        if o.outcome != "error":
+            o.outcome = "refused"
+        o.refuse("internal_error", f"the tag route hit an internal error ({type(exc).__name__}): nothing tagged")
+    _record(o, output_dir, now)
+    return o
+
+
+def _run(o: Outcome, *, output_dir: str | Path | None, hub: TagHub | None, enforce_hub: Any, cfg: Any,
+         now: datetime) -> None:
+    from auditor import autonomy
+
+    if not _gate(o, output_dir, now) or o.codes:
+        return  # no grant: nothing is minted or read
+    slug = _credential(o)
+    if slug is None:
+        return
+    credential = _source(o, slug)
+    if credential is None:
+        return
+    hub = hub or GitHubTagHub(credential)
+    _evaluate(o, hub, slug, cfg or autonomy.load_config(), output_dir, now, enforce_hub)
+    if o.codes:
+        return
+    try:
+        got = hub.create_tag(slug, o.tag, o.sha, _message(o))
+    except urllib.error.HTTPError as exc:
+        o.refuse("tag_refused", f"GitHub refused {o.tag} ({exc.code}): "
+                 + ("it exists already" if exc.code == 422 else str(exc.reason)))
+        return
+    except Exception as exc:  # noqa: BLE001 — unknown whether it was created: recorded as error
+        o.outcome = "error"
+        o.refuse("tag_error", f"the tag call failed ({type(exc).__name__}): whether {o.tag} exists is unknown; "
+                              "check the repo's tags before asking again")
+        return
+    o.outcome, o.tag_object = "tagged", str(got.get("tag_object") or "")
+
+
+def decide(repo: str, level: str, *, output_dir: str | Path | None = None, hub: TagHub | None = None,
+           enforce_hub: Any = None, cfg: Any = None, now: datetime | None = None) -> dict[str, Any]:
+    """Whether :func:`tag` would tag *repo* at *level* now, and why or why not, by the same steps, on the forge read
+    with the read token: nothing minted, created or logged. What only the act checks is ``not_checked``
+    (:data:`NOT_PREVIEWED`). Never raises."""
+    from auditor import autonomy, github_auth
+
+    now = now or datetime.now(UTC)
+    o = Outcome(repo=repo, level=level)
+    try:
+        if _gate(o, output_dir, now):
+            slug = _credential(o)
+            if slug is not None:
+                if hub is None and not github_auth.github_token():
+                    o.refuse("forge_unreadable", "the server has no read token (GITHUB_TOKEN) to read the forge with")
+                else:
+                    _evaluate(o, hub or GitHubTagHub(github_auth.github_token()), slug,
+                              cfg or autonomy.load_config(), output_dir, now, enforce_hub)
+    except Exception as exc:  # noqa: BLE001 — an answer that can't be worked out says it wouldn't tag
+        logger.exception("tag route decide: %s at %s", repo, level)
+        o.refuse("internal_error", f"the tag route's answer couldn't be worked out ({type(exc).__name__})")
+    return {"would_tag": not o.codes, **{k: v for k, v in o.as_dict().items() if k not in ("tagged", "outcome",
+                                                                                           "caller", "tag_object")},
+            "not_checked": dict(NOT_PREVIEWED), "text": text(o),
+            "how": "would_tag true: POST /audit/autonomy/tag {repo, level} (MCP tag_repo, ai-audit tag run) tags it, "
+                   "checking every condition again and the not_checked ones too. Otherwise nothing is tagged: the "
+                   "reasons say what a person would change."}
+
+
+def text(o: Outcome) -> str:
+    """The answer in words, for the policy page and the CLI."""
+    if not o.codes:
+        return f"Would tag {o.repo} {o.tag} on {o.sha[:12]} (grant {o.grant})."
+    what = f" {o.tag}" if o.tag else ""
+    return f"Would not tag {o.repo}{what} at {o.level}: " + "; ".join(o.reasons)
+
+
+def _record(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:
+    """The call onto its action-log line (labels only) and into the tag route's own log (reasons in words)."""
+    from auditor import action_log
+
+    action_log.note(repo=o.repo, level=o.level, tag=o.tag or None, sha=o.sha[:40] or None, outcome=o.outcome,
+                    codes=o.codes, grant=o.grant)
+    row = {"at": now.isoformat(timespec="seconds"), "request": action_log.request_id() or None, **o.as_dict()}
+    p = log_path(output_dir)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True, default=str) + "\n")
+    except OSError:
+        logger.exception("tag route: could not append to %s", p)
+
+
+def log_path(output_dir: str | Path | None = None) -> Path:
+    return Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports") / LOG_NAME

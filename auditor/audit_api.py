@@ -112,6 +112,11 @@ POST /audit/autonomy/merge            The server merges an agent's PR itself, or
 GET  /audit/autonomy/grants.json      Live merge grants: a person's standing permission, with an expiry
 POST /audit/autonomy/grants           Record a merge grant (a person only: no agent token, admin included)
 POST /audit/autonomy/grants/{id}/revoke  End a live merge grant (a person only)
+GET  /audit/autonomy/tag/decide       Whether the tag route would tag a repo at a level now, and why or why not (#608)
+POST /audit/autonomy/tag              The server tags a repo nightly, rc or release itself, or refuses why (#608)
+GET  /audit/autonomy/tag-grants.json  Live tag grants: a person's standing permission per repo and level
+POST /audit/autonomy/tag-grants       Record a tag grant (a person only: no agent token, admin included)
+POST /audit/autonomy/tag-grants/{id}/revoke  End a live tag grant (a person only)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 GET  /audit/validate/circuits.json    The timeout circuit: (repo, base commit)s whose validate_patch runs keep timing out
 POST /audit/validate/circuits/clear   A person (admin) closes a repo's timeout circuits
@@ -4100,8 +4105,8 @@ def _require_person(
     except agent_tokens.TokenRefused as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     if grant is not None or action_log.agent():
-        raise HTTPException(status_code=403, detail="merge grants are a person's: no agent token may add or revoke "
-                                                    "one (admin included); use the shared token or an admin JWT")
+        raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
+                                                    "revoke one (admin included); use the shared token or an admin JWT")
 
 
 class _GrantAdd(BaseModel):
@@ -4155,6 +4160,95 @@ def post_merge_grant_revoke(grant_id: str, body: _GrantRevoke) -> JSONResponse:
     except merge_grants.GrantError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse(row)
+
+
+class _TagGrantAdd(BaseModel):
+    repo: str = Field(..., min_length=1, max_length=100)
+    level: Literal["nightly", "rc", "release"]
+    reason: str = Field(..., min_length=20, max_length=1000)
+    by: str = Field(..., min_length=1, max_length=80, description="the person giving the grant")
+    expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
+
+
+@app.get("/audit/autonomy/tag-grants.json")
+def get_tag_grants() -> JSONResponse:
+    """The live tag grants (``auditor/tag_grants.py``), each with the tag route's answer for its repo at its level
+    (``server_tag.decide``: reads the forge with the read token, creates nothing). Read-only, no auth: the policy
+    page lists them."""
+    from auditor import merge_grants, server_tag, tag_grants
+
+    out = _output_dir()
+    grants = tag_grants.live(out)
+    return JSONResponse({"grants": [{**g, "decide": server_tag.decide(g["repo"], g["level"], output_dir=out)}
+                                    for g in grants],
+                         "levels": list(tag_grants.LEVELS), "max_days": merge_grants.MAX_DAYS,
+                         "min_reason": merge_grants.MIN_REASON})
+
+
+@app.post("/audit/autonomy/tag-grants", dependencies=[Depends(_require_person)])
+def post_tag_grant(body: _TagGrantAdd) -> JSONResponse:
+    """Record a tag grant: a person's standing permission for the tag route in one repo at one level (and those
+    below it), with a required expiry (at most 30 days). It tags nothing by itself. Same as ``ai-audit tag-grant
+    add``."""
+    from auditor import tag_grants
+
+    try:
+        row = tag_grants.add(repo=body.repo, level=body.level, reason=body.reason, by=body.by, expires=body.expires,
+                             output_dir=_output_dir(),
+                             recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+    except tag_grants.GrantError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(grant=row["id"])
+    return JSONResponse(row)
+
+
+@app.post("/audit/autonomy/tag-grants/{grant_id}/revoke", dependencies=[Depends(_require_person)])
+def post_tag_grant_revoke(grant_id: str, body: _GrantRevoke) -> JSONResponse:
+    """End a live tag grant now. Same as ``ai-audit tag-grant revoke``."""
+    from auditor import tag_grants
+
+    try:
+        row = tag_grants.revoke(grant_id, reason=body.reason, by=body.by, output_dir=_output_dir(),
+                                recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+    except tag_grants.GrantError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse(row)
+
+
+@app.get("/audit/autonomy/tag/decide")
+def get_tag_decide(
+    repo: str = Query(..., min_length=1, max_length=100),
+    level: str = Query(..., min_length=1, max_length=20, description="nightly, rc or release"),
+) -> JSONResponse:
+    """Whether ``POST /audit/autonomy/tag`` would tag *repo* at *level* now, and why or why not
+    (``server_tag.decide``): every condition of the level, read from the forge with the read token and from the
+    server's own records. Nothing is minted, created or logged; what only the act checks is ``not_checked``.
+    Read-only, no auth."""
+    from auditor import server_tag
+
+    return JSONResponse(server_tag.decide(repo, level, output_dir=_output_dir()))
+
+
+class _TagRequest(BaseModel):
+    repo: str = Field(..., min_length=1, max_length=100)
+    level: str = Field(..., min_length=1, max_length=20)
+
+
+@app.post("/audit/autonomy/tag", dependencies=[Depends(_require_mutating_auth)])
+def post_autonomy_tag(body: _TagRequest) -> JSONResponse:
+    """The server tags *repo* at *level* itself (``auditor/server_tag.py``), with its own GitHub identity, when a
+    person's live tag grant covers it and every condition of the level holds now, read from the forge and the
+    server's records. It never merges. 200 with ``tagged: true``, the tag and the commit, else 409 with every
+    reason. Who asks decides nothing (the grant scopes it): an agent's work token or a person's credential, recorded
+    as the caller."""
+    from auditor import server_tag
+
+    who = action_log.agent() or action_log.caller() or "unknown"
+    o = server_tag.tag(body.repo, body.level, caller=who, output_dir=_output_dir())
+    out = o.as_dict()
+    if o.tagged:
+        return JSONResponse(out)
+    return JSONResponse(status_code=409, content={"detail": {**out, "error": "not tagged: " + "; ".join(o.reasons)}})
 
 
 @app.get("/audit/pr-summary")

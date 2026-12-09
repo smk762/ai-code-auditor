@@ -96,3 +96,16 @@ predecessors: {}
 #   - {repo: argus-mint, rank: report, reason: "release freeze until 2026-12-10"}
 #   - {agent: cursor, tier: HIGH, rank: report, reason: "cursor trial: findings only on HIGH"}
 overrides: []
+
+# TAGGING LEVELS (#608, auditor/server_tag.py): three levels above merge, granted per REPO by a person with a reason
+# and an expiry (`ai-audit tag-grant add`, or /ui/trust/policy). A level includes those below it. The server tags
+# only; it never merges, and it never grants itself a level.
+#   nightly  tags dev's tip nightly-YYYY-MM-DD (UTC)
+#   rc       tags a nightly-tagged commit at least `rc_age_nights` nights old vX.Y.Z-rc.N (N: the next unused)
+#   release  tags vX.Y.Z on main's merge commit, once a person merged the dev -> main PR whose head is an rc of X.Y.Z
+# `next_version` is set by a person, per repo: rc and release tag only that version, and only while it is above
+# every vX.Y.Z already tagged. A repo with no line here gets no rc and no release tag.
+tag:
+  rc_age_nights: 3
+  next_version:
+    ai-code-auditor: "0.4.0"
