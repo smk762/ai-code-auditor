@@ -309,21 +309,55 @@ def test_no_harm_record(world) -> None:
     _refused(world, "rc", "no_harm_record")
 
 
-def test_harm_open_a_recent_revert_or_an_unlabelled_fix_forward(world) -> None:
+BACK = {"pack": "p1", "kind": "regressed", "source": "link", "at": "2026-12-08T09:00:00Z"}
+UNLABELLED = {"sha": "9" * 40, "at": "2026-12-08T10:00:00Z"}
+
+
+def test_harm_open_a_recent_revert_or_a_harmful_fix_forward(world) -> None:
     _grant(world)
     rev = "e" * 40
     world["hub"].dates[rev] = "2026-12-08T09:00:00Z"
     _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z", reverts=[rev])])
     o = _refused(world, "nightly", "harm_open")
-    assert "reverted" in o.reasons[-1]
+    assert "reverted" in o.reasons[-1] and "confirmed" in o.reasons[-1]
+    world["hub"].dates.pop(rev)  # a revert whose time can't be read counts as recent
+    _refused(world, "nightly", "harm_open")
     world["hub"].dates[rev] = "2026-11-01T09:00:00Z"  # outside the aging period: no longer open
     assert _tag(world, "nightly").tagged
-    world["hub"].created.clear()
-    world["hub"].calls.clear()
-    world["hub"].refs.pop("nightly-2026-12-09")
-    _trust(world["out"], [_pr(2, "2026-10-01T10:00:00Z",
-                              fix_commits=[{"sha": "9" * 40, "at": "2026-10-02T10:00:00Z"}])])
-    _refused(world, "nightly", "harm_open")  # undecided, however old, until a person labels it
+
+
+def test_harm_open_a_fix_forward_a_person_labelled_harmful(world) -> None:
+    from auditor import harm_labels
+
+    _grant(world)
+    pr = _pr(2, "2026-12-01T10:00:00Z", fix_commits=[UNLABELLED])
+    _trust(world["out"], [pr])
+    harm_labels.add(harm_labels.candidate_id(pr["url"], UNLABELLED["sha"]), "harmful", by="owner",
+                    output_dir=world["out"])
+    o = _refused(world, "nightly", "harm_open")
+    assert "confirmed" in o.reasons[-1]
+
+
+@pytest.mark.parametrize("kind", ["came_back", "unlabelled"])
+def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_never_blocks(world, kind: str) -> None:
+    _grant(world)
+    harm = {"came_back": [BACK]} if kind == "came_back" else {"fix_commits": [UNLABELLED]}
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z", **harm), _pr(2, "2026-12-02T10:00:00Z", **harm)])
+    d = server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)
+    assert d["would_tag"], d
+    assert d["facts"]["harm"][kind] == 2 and d["facts"]["harm"]["blocking_kinds"] == ["revert", "harmful"]
+    words = {"came_back": "2 pack(s) that came back", "unlabelled": "2 fix-forward(s) waiting for a person's harm label"}
+    where = {"came_back": "/ui/trust", "unlabelled": "/ui/harm-labels"}
+    assert words[kind] in d["text"] and "Not blocking" in d["text"] and where[kind] in d["text"], d["text"]
+    assert "pull/1" not in d["text"], "a count and where to look, not every event"
+    o = _tag(world, "nightly")
+    assert o.tagged and o.facts["harm"][kind] == 2
+
+
+def test_with_no_harm_the_answer_says_nothing_of_it(world) -> None:
+    _grant(world)
+    d = server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)
+    assert d["would_tag"] and "Not blocking" not in d["text"] and d["facts"]["harm"]["note"] == ""
 
 
 def test_no_next_version(world) -> None:
@@ -346,19 +380,35 @@ def test_no_aged_nightly(world) -> None:
     _refused(world, "rc", "no_aged_nightly")
 
 
-@pytest.mark.parametrize("kind", ["came_back", "revert"])
+@pytest.mark.parametrize("kind", ["harmful", "revert"])
 def test_harm_in_nightly_found_after_it_on_a_pr_it_holds(world, kind: str) -> None:
+    from auditor import harm_labels
+
     _grant(world)
-    rev = "e" * 40
+    rev, fix = "e" * 40, {"sha": "9" * 40, "at": "2026-12-07T09:00:00Z"}
     world["hub"].dates[rev] = "2026-12-07T09:00:00Z"
-    harm = ({"came_back": [{"pack": "p1", "kind": "regressed", "source": "link", "at": "2026-12-07T09:00:00Z"}]}
-            if kind == "came_back" else {"reverts": [rev]})
+    harm = {"fix_commits": [fix]} if kind == "harmful" else {"reverts": [rev]}
+    if kind == "harmful":
+        _trust(world["out"], [_pr(1, "2026-12-04T10:00:00Z", **harm)])
+        harm_labels.add(harm_labels.candidate_id(_pr(1, "")["url"], fix["sha"]), "harmful", by="owner",
+                        output_dir=world["out"])
     _trust(world["out"], [_pr(1, "2026-12-04T10:00:00Z", **harm)])
     _refused(world, "rc", "harm_in_nightly")
     _trust(world["out"], [_pr(1, "", **harm)])  # a merge time that can't be read counts as in the nightly
     _refused(world, "rc", "harm_in_nightly")
     # merged after the nightly: not in it
     _trust(world["out"], [_pr(1, "2026-12-06T10:00:00Z", **harm)])
+    assert _tag(world, "rc").tagged
+
+
+@pytest.mark.parametrize("kind", ["came_back", "unlabelled"])
+def test_harm_in_nightly_shows_a_came_back_pack_or_an_unlabelled_fix_forward_and_tags(world, kind: str) -> None:
+    _grant(world)
+    harm = ({"came_back": [{**BACK, "at": "2026-12-07T09:00:00Z"}]} if kind == "came_back"
+            else {"fix_commits": [{**UNLABELLED, "at": "2026-12-07T09:00:00Z"}]})
+    _trust(world["out"], [_pr(1, "2026-12-04T10:00:00Z", **harm)])
+    d = server_tag.decide("demo", "rc", output_dir=world["out"], now=NOW)
+    assert d["would_tag"] and d["facts"]["harm"][kind] == 1 and "Not blocking" in d["text"], d
     assert _tag(world, "rc").tagged
 
 

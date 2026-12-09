@@ -8,11 +8,11 @@ anything: the only GitHub writes are ``POST git/tags`` and ``POST git/refs`` (:m
 Level      The server tags                        Checked here, at the moment of the tag
 =========  =====================================  =================================================================
 nightly    ``dev``'s tip ``nightly-YYYY-MM-DD``   a live grant; CI green on that commit; ``dev`` restricted
-           (UTC)                                  (``merge_enforcement.check_repo``); no open harm event in the
-                                                  repo; no tag for that day yet
+           (UTC)                                  (``merge_enforcement.check_repo``); no recent confirmed harm in
+                                                  the repo; no tag for that day yet
 rc         an aged nightly-tagged commit          a live grant at rc or above; the nightly at least
-           ``vX.Y.Z-rc.N`` (N: the next unused)   ``tag.rc_age_nights`` old; no harm event on a PR merged at or before
-                                                  it; ``X.Y.Z`` is ``tag.next_version`` for the repo
+           ``vX.Y.Z-rc.N`` (N: the next unused)   ``tag.rc_age_nights`` old; no confirmed harm since, on a PR merged
+                                                  at or before it; ``X.Y.Z`` is ``tag.next_version`` for the repo
 release    ``vX.Y.Z`` on ``main``'s tip           a live grant at release; ``main``'s tip is the merge commit of a
                                                   merged dev → main PR, merged by a person (not the server's merge
                                                   identity); its head is an rc-tagged commit of ``X.Y.Z``; no
@@ -31,16 +31,21 @@ repo and a level. Every refusal has a code (:data:`CONDITIONS`) and a reason in 
 
 **Harm.** A harm event in a repo is one of its agent PRs (the trust report's ``by_unit`` rows, ``reports/trust.json``)
 that was reverted, or whose fix-forward a person labelled ``harmful`` (``autonomy.harm``), or a pack of it that came
-back under the trust ranks' own ``effectiveness.signal`` (``autonomy.came_back_counts``). A fix-forward no person has
-labelled yet is undecided, and counts as one until a person labels it. Each event has a time: the revert commit's
-(read on GitHub), the fix-forward's, or when the pack came back; an event whose time can't be read counts as recent.
+back under the trust ranks' own ``effectiveness.signal`` (``autonomy.came_back_counts``), or that has a fix-forward no
+person has labelled yet. Each event has a time: the revert commit's (read on GitHub), the fix-forward's, or when the
+pack came back; an event whose time can't be read counts as recent.
 
-- ``nightly`` (*open* harm): an event in the last ``tag.rc_age_nights`` nights, or an undecided fix-forward at any
-  time. The block lifts by itself after the aging period, or when a person labels the fix-forward; nothing else
-  closes one.
-- ``rc``: an event after the nightly was tagged, on a PR merged at or before it: the nightly holds a change found
-  harmful since. (An event before the nightly was tagged is in it already: the revert or fix-forward is on dev
-  too.)
+Only **confirmed** harm blocks a tag (:data:`BLOCKING_HARM`: a revert, or a fix-forward a person labelled
+``harmful``), at nightly and rc alike (the owner, 2026-12-09: came-back packs ran at about ten a day, so a gate on them
+never let a tag through). A pack that came back and a fix-forward waiting for a label (:data:`SHOWN_HARM`) are counted
+in the same window and shown in the answer (``facts.harm`` and the text), with where to look; they never refuse.
+
+- ``nightly`` (*open* harm): confirmed harm in the last ``tag.rc_age_nights`` nights. The block lifts by itself after
+  the aging period; nothing else closes one. (Shown, not blocking: packs that came back in that window, and every
+  fix-forward still waiting for a label.)
+- ``rc``: confirmed harm found after the nightly was tagged, on a PR merged at or before it: the nightly holds a
+  change found harmful since. (Harm found before the nightly was tagged is in it already: the revert or fix-forward
+  is on dev too.)
 
 **The credential** is the merge route's (``github_auth.merge_credential``): the static token, or the GitHub App's
 installation token minted for the one repo, whose ``contents: write`` (``merge_app.PERMISSIONS``) is what creating a
@@ -108,13 +113,15 @@ CONDITIONS: dict[str, str] = {
                            "unknown).",
     "no_harm_record": "nightly, rc: the trust report (reports/trust.json, by_unit) can be read, so harm can be "
                       "ruled out.",
-    "harm_open": "nightly: no harm event in the repo (revert, fix-forward labelled harmful, a pack that came back) in "
-                 "the last tag.rc_age_nights nights, and no fix-forward waiting for a person's label.",
+    "harm_open": "nightly: no confirmed harm in the repo (a revert, or a fix-forward a person labelled harmful) in the "
+                 "last tag.rc_age_nights nights. Packs that came back and fix-forwards waiting for a label are counted "
+                 "and shown, and don't block.",
     "no_next_version": "rc, release: tag.next_version in config/autonomy.yaml names this repo's next version.",
     "version_not_next": "rc, release: the next version is above every vX.Y.Z already tagged.",
     "no_aged_nightly": "rc: a nightly tag at least tag.rc_age_nights nights old exists.",
-    "harm_in_nightly": "rc: no harm event, found after that nightly was tagged, on a PR merged at or before it (and "
-                       "no fix-forward of one waiting for a label).",
+    "harm_in_nightly": "rc: no confirmed harm (a revert, or a fix-forward a person labelled harmful) found after that "
+                       "nightly was tagged, on a PR merged at or before it. Packs that came back and fix-forwards "
+                       "waiting for a label are counted and shown, and don't block.",
     "main_not_release_merge": "release: main's tip is the merge commit of a merged PR from dev into main.",
     "merged_by_server": "release: a person merged that PR (GitHub names who), not the server's merge identity or "
                         "another bot.",
@@ -353,6 +360,11 @@ def _tag_names(o: Outcome, hub: TagHub, slug: str, prefix: str) -> list[dict[str
 
 # ── harm ─────────────────────────────────────────────────────────────────────
 
+BLOCKING_HARM = ("revert", "harmful")  # confirmed harm: the only kinds that refuse a tag (owner, 2026-12-09)
+SHOWN_HARM = ("came_back", "unlabelled")  # counted and shown in the answer, never refusing
+HARM_WHERE = {"came_back": "the trust page (/ui/trust, Regressed after a fix)",
+              "unlabelled": "the harm review (/ui/harm-labels), where a person labels them"}
+
 def harm_events(repo: str, output_dir: str | Path | None, cfg: Any,
                 revert_date: Callable[[str], str]) -> list[dict[str, Any]] | None:
     """Every harm event on *repo*'s agent PRs, from the trust report and the harm labels (module docstring): ``[{pr,
@@ -408,6 +420,19 @@ def _describe(ev: dict[str, Any]) -> str:
     return f"{ev['pr']}: {ev['why']}" + (f" at {ev['at']}" if ev.get("at") else " (when: unknown)")
 
 
+def _shown(o: Outcome, events: list[dict[str, Any]], window: str) -> None:
+    """``facts.harm``: the events in the gate's window that don't block (:data:`SHOWN_HARM`), counted, with where a
+    person looks; the text (:func:`text`) says it in words."""
+    counts = {k: sum(e["kind"] == k for e in events) for k in SHOWN_HARM}
+    parts = [f"{counts['came_back']} pack(s) that came back"] if counts["came_back"] else []
+    if counts["unlabelled"]:
+        parts.append(f"{counts['unlabelled']} fix-forward(s) waiting for a person's harm label")
+    note = (f"Not blocking ({window}): " + " and ".join(parts) + "; only a revert or a fix-forward labelled harmful "
+            "blocks a tag. See " + "; ".join(HARM_WHERE[k] for k in SHOWN_HARM if counts[k]) + ".") if parts else ""
+    o.facts["harm"] = {"blocking_kinds": list(BLOCKING_HARM), "window": window, **counts,
+                       "where": {k: HARM_WHERE[k] for k in SHOWN_HARM}, "note": note}
+
+
 def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: TagHub,
            slug: str) -> list[dict[str, Any]] | None:
     events = harm_events(repo, output_dir, cfg, lambda sha: hub.commit_date(slug, sha))
@@ -450,11 +475,13 @@ def _nightly(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pat
     events = _harms(o, o.repo, output_dir, cfg, hub, slug)
     if events is not None:
         since = now - timedelta(days=cfg.tag_rc_age_nights)
+        # a time that can't be read counts as recent; a fix-forward waiting for a label is shown however old
         open_ = [e for e in events if e["kind"] == "unlabelled" or (_when(e["at"]) or now) >= since]
-        if open_:
-            o.refuse("harm_open", f"{len(open_)} open harm event(s) in {o.repo} (in the last "
-                                  f"{cfg.tag_rc_age_nights} nights, or waiting for a label): "
-                     + "; ".join(_describe(e) for e in open_[:3]))
+        _shown(o, open_, f"in the last {cfg.tag_rc_age_nights} nights, or waiting for a label")
+        confirmed = [e for e in open_ if e["kind"] in BLOCKING_HARM]
+        if confirmed:
+            o.refuse("harm_open", f"{len(confirmed)} confirmed harm event(s) in {o.repo} in the last "
+                                  f"{cfg.tag_rc_age_nights} nights: " + "; ".join(_describe(e) for e in confirmed[:3]))
 
 
 def _releases(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> tuple[str, list[dict[str, Any]]] | None:
@@ -544,11 +571,13 @@ def _rc(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | N
         o.refuse("forge_unreadable", f"when {nightly['name']} was tagged couldn't be read")
         return
     # a merge time that can't be read counts as in the nightly, an event time as after it: unknown never passes
-    hits = [e for e in events if (_when(e["merged_at"]) or tagged_at) <= tagged_at
-            and (_when(e["at"]) or now) > tagged_at]
+    found = [e for e in events if (_when(e["merged_at"]) or tagged_at) <= tagged_at
+             and (_when(e["at"]) or now) > tagged_at]
+    _shown(o, found, f"found since {nightly['name']} on PRs it holds")
+    hits = [e for e in found if e["kind"] in BLOCKING_HARM]
     if hits:
-        o.refuse("harm_in_nightly", f"{len(hits)} harm event(s) found since {nightly['name']} on PRs it holds: "
-                 + "; ".join(_describe(e) for e in hits[:3]))
+        o.refuse("harm_in_nightly", f"{len(hits)} confirmed harm event(s) found since {nightly['name']} on PRs it "
+                                    "holds: " + "; ".join(_describe(e) for e in hits[:3]))
 
 
 def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
@@ -713,11 +742,13 @@ def decide(repo: str, level: str, *, output_dir: str | Path | None = None, hub: 
 
 
 def text(o: Outcome) -> str:
-    """The answer in words, for the policy page and the CLI."""
+    """The answer in words, for the policy page and the CLI, with the harm that doesn't block (``facts.harm``)."""
+    note = str((o.facts.get("harm") or {}).get("note") or "")
+    tail = f" {note}" if note else ""
     if not o.codes:
-        return f"Would tag {o.repo} {o.tag} on {o.sha[:12]} (grant {o.grant})."
+        return f"Would tag {o.repo} {o.tag} on {o.sha[:12]} (grant {o.grant}).{tail}"
     what = f" {o.tag}" if o.tag else ""
-    return f"Would not tag {o.repo}{what} at {o.level}: " + "; ".join(o.reasons)
+    return f"Would not tag {o.repo}{what} at {o.level}: " + "; ".join(o.reasons) + (f".{tail}" if tail else "")
 
 
 def _record(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:

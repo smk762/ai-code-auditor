@@ -600,7 +600,8 @@ function renderTagging(t) {
     box.innerHTML = f.repos.map((r) => `<div class="table-wrap"><table><thead><tr><th>${esc(r.repo)}</th><th>Would tag</th><th>Or why not</th></tr></thead><tbody>` +
       r.levels.map((x) => `<tr><td>${code(x.level)}${r.granted.includes(x.level) ? "" : ` <span class="muted">not granted</span>`}</td>` +
         `<td>${x.would_tag ? `${code(x.tag)} on <span class="mono">${esc(String(x.sha || "").slice(0, 12))}</span>` : `<span class="muted">no</span>`}</td>` +
-        `<td>${x.would_tag ? "—" : tagCodes(x.codes) + x.reasons.map((m) => `<div class="muted">${esc(m)}</div>`).join("")}</td></tr>`).join("") +
+        `<td>${x.would_tag ? (x.harm && x.harm.note ? "" : "—") : tagCodes(x.codes) + x.reasons.map((m) => `<div class="muted">${esc(m)}</div>`).join("")}` +
+        `${x.harm && x.harm.note ? `<div class="muted">${esc(x.harm.note)}</div>` : ""}</td></tr>`).join("") +
       `</tbody></table></div>`).join("") +
       `<p class="hint">Read ${UI.ago(f.generated_at)}${f.cached ? " (kept a few minutes)" : ""}. Only the act checks: ${Object.keys(f.not_checked).map(code).join(", ")}.</p>`;
   }).catch((e) => { box.innerHTML = `<p class="err">Could not load ${esc(t.forecast)}: ${esc(e.message)}</p>`; });

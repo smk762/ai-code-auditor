@@ -482,7 +482,8 @@ def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_
         asked.append((repo, level))
         ok = level == "nightly"
         return {"would_tag": ok, "tag": "nightly-x" if ok else "", "sha": "d" * 40, "codes": [] if ok else ["no_grant"],
-                "reasons": [] if ok else ["no grant"], "text": "Would tag" if ok else "Would not tag"}
+                "reasons": [] if ok else ["no grant"], "text": "Would tag" if ok else "Would not tag",
+                "facts": {"harm": {"came_back": 2, "unlabelled": 0, "note": "Not blocking: 2 pack(s) that came back"}}}
 
     monkeypatch.setattr(server_tag, "decide", decide)
     assert client.get("/audit/trust/tagging.json").json()["repos"] == [] and asked == []
@@ -494,6 +495,7 @@ def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_
     [repo] = doc["repos"]
     assert repo["granted"] == ["nightly"] and [x["would_tag"] for x in repo["levels"]] == [True, False, False]
     assert repo["levels"][1]["codes"] == [{"code": "no_grant", "text": server_tag.CONDITIONS["no_grant"]}]
+    assert repo["levels"][0]["harm"]["came_back"] == 2, "the harm that doesn't block is shown beside the answer"
     assert client.get("/audit/trust/tagging.json").json()["cached"] is True and len(asked) == 3, "GitHub read once"
     tag_grants.add(repo="other", level="nightly", reason="tagging levels for other, said the owner", by="owner",
                    expires=now + timedelta(days=3), output_dir=tmp_path, now=now)

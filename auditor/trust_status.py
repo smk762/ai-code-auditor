@@ -332,7 +332,7 @@ def tag_forecast(output_dir: str | Path, *, now: datetime | None = None, **kw: A
         for lv in tag_grants.LEVELS:
             d = server_tag.decide(repo, lv, output_dir=out, now=now, **kw)
             rows.append({"level": lv, "would_tag": d["would_tag"], "tag": d.get("tag"), "sha": d.get("sha"),
-                         "text": d["text"],
+                         "text": d["text"], "harm": (d.get("facts") or {}).get("harm"),
                          "codes": [{"code": c, "text": server_tag.CONDITIONS.get(c, c)} for c in d["codes"]],
                          "reasons": list(d["reasons"])})
         repos.append({"repo": repo, "granted": server_tag.levels_for(grants, repo), "levels": rows})
