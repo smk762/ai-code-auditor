@@ -228,6 +228,7 @@ def test_a_legacy_note_with_host_yields_the_label_without_rewriting_the_store(ap
     assert labels == {"a": "build-2", "b": None, "c": "box-9"}
     j = api.get("/audit/agents/tokens.json?label=build-2", headers=_h(SHARED)).json()
     assert [t["sha256"] for t in j["tokens"]] == ["a" * 12] and j["facets"]["label"] == ["box-9", "build-2"]
+    assert agent_tokens.path().read_text() == before  # listing and the GET leave the store byte-identical
     assert agent_tokens.revoke(label="build-2") == 1
     assert agent_tokens.path().read_text() != before and "label: build-2" not in agent_tokens.path().read_text()
     with pytest.raises(ValueError, match="label"):
