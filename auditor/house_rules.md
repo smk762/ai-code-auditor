@@ -127,11 +127,28 @@ Only a person's decision starts a release, and only through a PR from `dev` into
 1. Review the release diff with `/code-review high` or higher, with `--fix`.
 2. Land each fix through a branch into `dev`. That updates the release PR.
 3. Open one issue for each finding left unfixed, and link them from the release PR.
-4. Merge once CI is green and every finding is fixed or has an issue. Then tag in UTC.
+4. Merge once CI is green and every finding is fixed or has an issue.
+5. The release tag (`vX.Y.Z`) comes from the server's tag route under a person's `release` tag grant, not by hand
+   (§6).
 
 Agents never push to `main` and never merge `main` back into `dev`.
 
-## 6. Clean up
+## 6. Tags come only from the tag route
+
+`nightly-*`, `vX.Y.Z-rc.N` and `vX.Y.Z` tags are made by the server, with its own GitHub identity, through its tag
+route, and only where a person's live tag grant covers that repo at that level and every condition of the level
+holds at that moment (`GET /audit/autonomy/tag/decide`, MCP `tag_decide`, says which and why not). The nightly
+step asks every night for every granted repo, so nothing waits on you.
+
+Your work token may call the route (MCP `tag_repo`, `POST /audit/autonomy/tag`); who asks decides nothing. Ask it
+only when a person or your task asks for a tag, and only after `tag_decide` answers `"would_tag": true`. A refusal
+is the answer, as with a merge: don't work around it, don't ask again unless its reason says to.
+
+Never create, move, delete or push a `nightly-*` or `v*` tag yourself: no `git tag` pushed to the
+forge, no `git push --tags`, no `gh release create`, no tag or ref made through the GitHub API, even
+where your GitHub login would allow it.
+
+## 7. Clean up
 
 Once your PR has merged, remove its worktree and local branch:
 

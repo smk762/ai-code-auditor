@@ -43,6 +43,19 @@ PR_STEP = (_PR_OPEN + " Then take it to a result by the house rules at GET /audi
            "/audit/autonomy/decide answers route.would_merge, never any other way.")
 # The one statement of how an agent may not merge (#546): the house rules say it, and no agent-facing text names
 # `gh pr merge` anywhere else (test_house_rules::test_no_agent_text_tells_an_agent_to_run_gh_pr_merge).
+# The one statement of how an agent may not tag (#608): the house rules say it, and no agent-facing text names a way to
+# make a tag (`git tag`, `gh release`, pushing tags) anywhere else (test_house_rules::test_no_agent_text_tells_an_agent_
+# to_make_a_tag).
+NO_OTHER_TAG = ("Never create, move, delete or push a `nightly-*` or `v*` tag yourself: no `git tag` pushed to the "
+                "forge, no `git push --tags`, no `gh release create`, no tag or ref made through the GitHub API, even "
+                "where your GitHub login would allow it.")
+# When an agent may ask for a tag, as the tag route's auth allows it (#608): every surface that tells an agent about
+# merging says this too (the house rules, AGENTS.md's flow, the MCP instructions).
+TAG_RULE = ("Tags come only from the server's tag route (MCP tag_repo, POST /audit/autonomy/tag) under a person's tag "
+            "grant; never make one yourself. The route takes your work token, but who asks decides nothing: it tags "
+            "only where a person's live grant covers the repo at that level and every condition holds. Ask it only "
+            "when a person or your task asks for a tag, after tag_decide answers would_tag; a refusal is the answer. "
+            "You never need to ask after a merge: the nightly step asks every night for every granted repo.")
 NO_OTHER_MERGE = ("Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to "
                   "`dev` or `main`, no change to a ruleset or the merge App's settings, even where your GitHub login "
                   "would allow it.")

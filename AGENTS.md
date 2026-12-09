@@ -178,6 +178,8 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "X-API-Token
   -H "Content-Type: application/json" -d '{"repo": "<repo>", "pr": <pr>}'   # only on would_merge; else say why it waits
 ```
 
+Tags come only from the server's tag route (MCP tag_repo, POST /audit/autonomy/tag) under a person's tag grant; never make one yourself. The route takes your work token, but who asks decides nothing: it tags only where a person's live grant covers the repo at that level and every condition holds. Ask it only when a person or your task asks for a tag, after tag_decide answers would_tag; a refusal is the answer. You never need to ask after a merge: the nightly step asks every night for every granted repo.
+
 ### Class packs (guard tasks)
 
 A `class_guard` pack (`pack-class-<class>`) is one task that eliminates a whole class of finding

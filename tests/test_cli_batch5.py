@@ -105,10 +105,11 @@ def test_a_broken_stream_is_a_clear_exit(monkeypatch) -> None:
                                    "a reason of twenty characters", "--by", "me", "--expires-days", "1"],
                                   ["tag-grant", "revoke", "--id", "tg-1", "--reason", "a reason of twenty chars",
                                    "--by", "me"],
-                                  ["tag", "run", "--repo", "r", "--level", "nightly"]],
+                                  ["tag", "run", "--repo", "r", "--level", "nightly"],
+                                  ["tag", "nightly"]],
                          ids=["merge_refresh", "merge_poll", "autonomy", "autonomy_suspend", "autonomy_resume",
                               "merge_grant_add", "merge_grant_revoke", "tag_grant_add", "tag_grant_revoke",
-                              "tag_run"])
+                              "tag_run", "tag_nightly"])
 def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> None:
     import auditor.autonomy
     import auditor.merge_grants
@@ -137,6 +138,7 @@ def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> 
     monkeypatch.setattr(auditor.tag_grants, "add", lambda *a, **k: ran.append("tag_grant") or {})
     monkeypatch.setattr(auditor.tag_grants, "revoke", lambda *a, **k: ran.append("tag_revoke") or {})
     monkeypatch.setattr(auditor.server_tag, "tag", lambda *a, **k: ran.append("tag") or {})
+    monkeypatch.setattr(auditor.server_tag, "nightly", lambda *a, **k: ran.append("tag_nightly") or {})
     with pytest.raises(PermissionError, match="admin JWT"):
         cli.main()
     assert ran == []

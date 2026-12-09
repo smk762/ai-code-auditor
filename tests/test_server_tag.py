@@ -114,7 +114,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Repo demo with every condition of every level holding: grants are added per test. Each test breaks one
     thing."""
     hub = FakeTagHub()
-    w = {"hub": hub, "out": tmp_path, "dev": merge_enforcement.RESTRICTED}
+    w = {"hub": hub, "out": tmp_path, "dev": merge_enforcement.RESTRICTED, "tags": merge_enforcement.RESTRICTED}
     monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
@@ -125,6 +125,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server_tag, "GitHubTagHub", lambda cred: w["sources"].append(cred) or hub)
     monkeypatch.setattr(merge_enforcement, "check_repo",
                         lambda name, slug, h: {"status": w["dev"], "detail": f"dev is {w['dev']}"})
+    monkeypatch.setattr(merge_enforcement, "check_tags",
+                        lambda name, slug, h: {"status": w["tags"], "detail": f"tags are {w['tags']}"})
     w["cfg"] = autonomy.Config(**{**autonomy.load_config().__dict__, "tag_rc_age_nights": 3,
                                   "tag_next_version": {"demo": "0.4.0"}})
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: w["cfg"])
@@ -654,3 +656,185 @@ def test_the_server_merge_hub_keeps_its_calls(monkeypatch) -> None:
     """The shared REST base moved out of GitHubMergeHub: the merge hub still has every call, the tag hub none."""
     assert {"pull_state", "rollup", "change_at", "merge"} <= set(dir(server_merge.GitHubMergeHub))
     assert server_merge.GitHubMergeHub.USER_AGENT == "ai-code-auditor-merge-route"
+
+
+# ── the forge's tag rule (#608 task 3) ───────────────────────────────────────
+
+@pytest.mark.parametrize("status", [merge_enforcement.OPEN, merge_enforcement.UNKNOWN])
+@pytest.mark.parametrize("level", list(tag_grants.LEVELS))
+def test_tags_not_restricted(world, status: str, level: str) -> None:
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-08T03:00:00Z"}  # release's own rc
+    _grant(world)
+    world["tags"] = status
+    o = _refused(world, level, "tags_not_restricted")
+    assert o.facts["tags"] == status
+    assert not server_tag.decide("demo", level, output_dir=world["out"], now=NOW)["would_tag"]
+
+
+class TagRulesHub:
+    """GitHub's ruleset reads for one repo, owner/demo: ``rulesets`` the list, each with its detail."""
+
+    def __init__(self, rulesets: list[dict] | None, unread: set[int] = frozenset()) -> None:
+        self.rulesets, self.unread, self.paths = rulesets, set(unread), []
+
+    def get(self, path: str):
+        self.paths.append(path)
+        if path.startswith("/repos/owner/demo/rulesets?"):
+            assert "targets=tag" in path
+            return (200, [{k: r[k] for k in ("id", "name", "target", "enforcement")} for r in self.rulesets]) \
+                if self.rulesets is not None else (403, {})
+        for r in self.rulesets or []:
+            if path.startswith(f"/repos/owner/demo/rulesets/{r['id']}"):
+                return (404, {}) if r["id"] in self.unread else (200, r)
+        return 404, {}
+
+
+APP_ID = 6127379
+
+
+def _tag_ruleset(rid: int = 1, include=("refs/tags/nightly-*", "refs/tags/v*"), rules=("creation", "update", "deletion"),
+                 bypass=({"actor_id": APP_ID, "actor_type": "Integration", "bypass_mode": "always"},
+                         {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}),
+                 enforcement: str = "active", exclude=()) -> dict:
+    return {"id": rid, "name": f"tags{rid}", "target": "tag", "enforcement": enforcement,
+            "conditions": {"ref_name": {"include": list(include), "exclude": list(exclude)}},
+            "rules": [{"type": t} for t in rules], "bypass_actors": [dict(b) for b in bypass]}
+
+
+def test_the_tag_check_reads_tags_as_restricted_open_or_unknown() -> None:
+    ok = TagRulesHub([_tag_ruleset()])
+    r = merge_enforcement.check_tags("demo", "owner/demo", ok)
+    assert r["status"] == "restricted" and r["missing"] == [] and r["others"] == [] and r["warning"] is None, r
+    assert r["ruleset_apps"] == [APP_ID] and merge_enforcement.tag_app_bypass(r, APP_ID) is True
+    assert merge_enforcement.tag_app_bypass(r, 42) is False
+    assert [a["text"] for a in r["bypass"]] == ["GitHub App #6127379 (always)", "Repository admin role (always)"]
+    assert all(p.startswith("/repos/owner/demo/rulesets") for p in ok.paths)  # reads only, rulesets only
+    # ~ALL covers every tag; a pattern under another name doesn't
+    assert merge_enforcement.check_tags("demo", "owner/demo", TagRulesHub([_tag_ruleset(include=("~ALL",))]))[
+        "status"] == "restricted"
+    for hub, what in [
+        (TagRulesHub([]), "no tag ruleset"),
+        (TagRulesHub([_tag_ruleset(include=("refs/tags/nightly-*",))]), "v* tags: nothing restricts creating"),
+        (TagRulesHub([_tag_ruleset(rules=("creation", "update"))]), "deleting"),
+        (TagRulesHub([_tag_ruleset(enforcement="evaluate")]), "no"),
+        (TagRulesHub([_tag_ruleset(exclude=("refs/tags/v*-rc.*",))]), "v* tags"),
+        (TagRulesHub([_tag_ruleset(include=("refs/tags/release-*",))]), "nightly-* tags"),
+    ]:
+        r = merge_enforcement.check_tags("demo", "owner/demo", hub)
+        assert r["status"] == "open" and what in r["detail"], (what, r)
+    # two rulesets together cover both
+    two = TagRulesHub([_tag_ruleset(1, include=("refs/tags/nightly-*",)), _tag_ruleset(2, include=("refs/tags/v*",))])
+    assert merge_enforcement.check_tags("demo", "owner/demo", two)["status"] == "restricted"
+    # unread: the list, or the one ruleset that would cover them
+    assert merge_enforcement.check_tags("demo", "owner/demo", TagRulesHub(None))["status"] == "unknown"
+    r = merge_enforcement.check_tags("demo", "owner/demo", TagRulesHub([_tag_ruleset()], unread={1}))
+    assert r["status"] == "unknown" and "ruleset 1" in r["detail"] and r["ruleset_apps"] is None
+    # anyone but the App and the admin role on the bypass list is named
+    loose = _tag_ruleset(bypass=({"actor_id": APP_ID, "actor_type": "Integration", "bypass_mode": "always"},
+                                 {"actor_id": 4, "actor_type": "RepositoryRole", "bypass_mode": "always"}))
+    r = merge_enforcement.check_tags("demo", "owner/demo", TagRulesHub([loose]))
+    assert r["status"] == "restricted" and r["others"] == ["Write role (always)"] and "Write role" in r["warning"]
+
+
+def test_the_check_reports_tags_on_granted_repos_or_every_repo_with_the_flag(tmp_path, monkeypatch) -> None:
+    from tests.test_server_merge import ReadHub
+
+    branch = {"/repos/owner/demo/branches/dev": (200, {"protected": False}),
+              "/repos/owner/demo/rules/branches/dev": (200, []),
+              "/repos/owner/other/branches/dev": (200, {"protected": False}),
+              "/repos/owner/other/rules/branches/dev": (200, [])}
+    hub = ReadHub({**branch, "/repos/owner/demo/rulesets?": (200, [])})
+    targets = [("demo", "owner/demo"), ("other", "owner/other")]
+    monkeypatch.setattr(tag_grants, "live", lambda out=None, **kw: [])
+    rep = merge_enforcement.check(hub=hub, output_dir=tmp_path, targets=targets)
+    assert [r["tags"] for r in rep["repos"]] == [None, None] and rep["tag_counts"] == {}
+    assert not any("rulesets" in p for p in hub.paths), "no grant, no tag ruleset read"
+    monkeypatch.setattr(tag_grants, "live", lambda out=None, **kw: [{"repo": "demo", "level": "nightly"}])
+    rep = merge_enforcement.check(hub=hub, output_dir=tmp_path, targets=targets)
+    assert rep["repos"][0]["tags"]["status"] == "open" and rep["repos"][1]["tags"] is None
+    rep = merge_enforcement.check(hub=hub, output_dir=tmp_path, targets=targets, all_tags=True)
+    assert [r["tags"]["status"] for r in rep["repos"]] == ["open", "unknown"]
+    assert rep["tags_for"] == "every repo"
+
+
+# ── the nightly step (#608 task 2) ───────────────────────────────────────────
+
+def test_the_nightly_step_with_no_grant_asks_nothing_and_reads_nothing(world, monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(merge_enforcement, "check_tags", lambda *a: seen.append(a))
+    rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
+    assert rep["calls"] == [] and not rep["failed"] and "no live tag grant" in rep["note"]
+    assert world["hub"].calls == [] and world["sources"] == [] and seen == []
+    assert not server_tag.log_path(world["out"]).exists()
+    assert json.loads((world["out"] / server_tag.NIGHTLY_REPORT).read_text())["calls"] == []
+
+
+def test_the_nightly_step_asks_every_granted_level_lowest_first_and_a_refusal_is_not_a_failure(world) -> None:
+    _grant(world, "rc")
+    _grant(world, "nightly", repo="argus-cortex")  # no GitHub mirror: refused, never a failure
+    rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
+    got = [(c["repo"], c["level"], c["outcome"]) for c in rep["calls"]]
+    assert got == [("argus-cortex", "nightly", "refused"), ("demo", "nightly", "tagged"), ("demo", "rc", "tagged")]
+    assert rep["calls"][0]["codes"] == ["no_github_mirror"] and not rep["failed"]
+    assert [c["name"] for c in world["hub"].created] == ["nightly-2026-12-09", "v0.4.0-rc.1"]
+    logged = server_tag.read_log(world["out"])
+    assert [(r["repo"], r["level"], r["caller"]) for r in logged] == [
+        ("argus-cortex", "nightly", "nightly"), ("demo", "nightly", "nightly"), ("demo", "rc", "nightly")]
+    assert rep["date"] == "2026-12-09"
+    # the next night's run the same day: the nightly is there already, refused, still not a failure
+    again = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"], repos=["demo"])
+    assert [c["codes"] for c in again["calls"]][0] == ["already_tagged"] and not again["failed"]
+
+
+def test_the_nightly_tag_date_is_utc(world) -> None:
+    _grant(world, "nightly")
+    late = datetime(2026, 12, 9, 23, 30, tzinfo=UTC).astimezone(__import__("zoneinfo").ZoneInfo("Australia/Perth"))
+    rep = server_tag.nightly(world["out"], now=late, cfg=world["cfg"])
+    assert rep["date"] == "2026-12-09" and world["hub"].created[0]["name"] == "nightly-2026-12-09"
+
+
+def test_the_nightly_step_fails_only_on_a_tag_error(world) -> None:
+    _grant(world, "nightly")
+    world["hub"].create_error = RuntimeError("connection reset")
+    rep = server_tag.nightly(world["out"], now=NOW, cfg=world["cfg"])
+    assert rep["calls"][0]["outcome"] == "error" and rep["failed"]
+
+
+def test_the_nightly_dry_run_decides_only(world) -> None:
+    _grant(world, "release")
+    rep = server_tag.nightly(world["out"], dry_run=True, now=NOW, cfg=world["cfg"])
+    assert [(c["level"], c["outcome"]) for c in rep["calls"]] == [
+        ("nightly", "would_tag"), ("rc", "would_tag"), ("release", "would_not")]
+    assert "head_not_rc" in rep["calls"][2]["codes"]
+    assert world["hub"].created == [] and "create_tag" not in world["hub"].calls
+    assert world["sources"] == [READ_SECRET] * 3, "decide reads with the read token and mints nothing"
+    assert not server_tag.log_path(world["out"]).exists() and not (world["out"] / server_tag.NIGHTLY_REPORT).exists()
+
+
+def test_the_nightly_cli_and_its_admin_gate(world, monkeypatch, capsys) -> None:
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(world["out"]))
+    monkeypatch.setattr(server_tag, "nightly", lambda out, **kw: {
+        "date": "2026-12-09", "dry_run": kw["dry_run"], "note": None, "repos": ["demo"], "counts": {"refused": 1},
+        "calls": [{"repo": "demo", "level": "nightly", "outcome": "refused", "codes": ["ci_not_green"],
+                   "text": "Would not tag"}], "failed": False, "seen": kw})
+    monkeypatch.setattr("sys.argv", ["ai-audit", "tag", "nightly", "--dry-run"])
+    cli.main()
+    out = capsys.readouterr().out
+    assert "demo nightly: refused [ci_not_green]" in out and "--dry-run" in out
+    monkeypatch.setattr("sys.argv", ["ai-audit", "tag", "decide", "--repo", "demo"])
+    with pytest.raises(SystemExit, match="--level are required"):
+        cli.main()
+
+
+def test_the_nightly_timer_runs_after_the_pack_loop_and_is_installed() -> None:
+    root = Path(__file__).resolve().parents[1]
+    units = root / "contrib" / "systemd" / "user"
+    timer = (units / "ai-audit-tag-nightly.timer").read_text()
+    assert "OnCalendar=*-*-* 09:30:00" in timer
+    service = (units / "ai-audit-tag-nightly.service").read_text()
+    assert "ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit tag nightly\n" in service
+    loop = (units / "ai-audit-pack-loop.service").read_text()
+    until = re.search(r"pack-loop --nightly --until (\d\d):(\d\d)", loop)
+    assert until and (int(until[1]), int(until[2])) < (9, 30), "the tags run after the pack loop's last session start"

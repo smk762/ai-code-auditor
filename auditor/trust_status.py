@@ -18,6 +18,12 @@ shown beside a unit as efficiency: it never moves a rank (nothing in autonomy im
 
 Read-only: it writes nothing and calls nothing on GitHub (the merge log, the reconciliation and the reports are
 local files), so its cost doesn't grow with the number of units beyond reading those files.
+
+**Tagging** (#608): :func:`build`'s ``tagging`` block holds what needs no GitHub read: the levels, each with what it
+tags and its conditions in words (``server_tag.LEVEL_TAGS``, ``LEVEL_CODES`` and ``CONDITIONS``), the live tag grants,
+the last tags the server made (``server_tags.jsonl``) and the last nightly step (``tag_nightly.json``). What the next
+tag at each level would do reads the forge (``server_tag.decide``, a few calls per level), so it is
+:func:`tag_forecast`, served apart (``GET /audit/trust/tagging.json``, cached) for the page to load after the rest.
 """
 from __future__ import annotations
 
@@ -28,6 +34,8 @@ from pathlib import Path
 from typing import Any
 
 RECENT = 5  # merge-route answers per unit
+RECENT_TAGS = 10  # tags the server made, newest first
+TAGGING_JSON = "/audit/trust/tagging.json"
 COST_NOTE = "efficiency, never moves a rank"
 COMPARISONS_JSON = "/audit/trust/comparisons.json"
 COMPARISONS_PAGE = "/ui/trust/comparisons"
@@ -280,10 +288,57 @@ def build(output_dir: str | Path, *, agent: str = "", tier: str = "", now: datet
                      "the stored cost report has no per-agent rows yet (it predates them, or none was built): the "
                      "nightly refresh adds them, or POST /audit/cost-efficiency/refresh")},
         "comparisons": {"json": COMPARISONS_JSON, "page": COMPARISONS_PAGE},
+        "tagging": tagging(out, now),
         "harm_label_page": HARM_LABEL_PAGE,
         "source": "auditor/trust_status.py: build (autonomy.decide, autonomy.promotion_needs, autonomy.json, "
                   "merge_grants, suspension, server_merges.jsonl, merge_reconciliation.json, cost_efficiency.json)",
     }
+
+
+def tagging(out: Path, now: datetime) -> dict[str, Any]:
+    """The tag levels and their conditions in the code's own words, the live tag grants, the last tags the server made
+    and the last nightly step. Local files only: nothing on GitHub (that is :func:`tag_forecast`)."""
+    from auditor import server_tag, tag_grants
+
+    shared = [c for c in server_tag.CONDITIONS if not any(c in codes for codes in server_tag.LEVEL_CODES.values())]
+    levels = [{"level": lv, "tags": server_tag.LEVEL_TAGS[lv],
+               "requires": [{"code": c, "text": server_tag.CONDITIONS[c]} for c in server_tag.LEVEL_CODES[lv]],
+               "includes": list(tag_grants.LEVELS[:i])}
+              for i, lv in enumerate(tag_grants.LEVELS)]
+    grants = [{k: g.get(k) for k in ("id", "repo", "level", "by", "reason", "at", "expires")}
+              for g in tag_grants.live(out, now=now)]
+    made = [{k: r.get(k) for k in ("at", "repo", "level", "tag", "sha", "caller", "grant")}
+            for r in reversed(server_tag.read_log(out)) if r.get("outcome") == "tagged"][:RECENT_TAGS]
+    last = _read_json(out / server_tag.NIGHTLY_REPORT) or None
+    return {"levels": levels,
+            "every_level": [{"code": c, "text": server_tag.CONDITIONS[c]} for c in shared],
+            "grants": grants, "recent": made, "nightly": last, "forecast": TAGGING_JSON,
+            "source": "auditor/server_tag.py (LEVEL_TAGS, LEVEL_CODES, CONDITIONS, server_tags.jsonl, "
+                      "tag_nightly.json); auditor/tag_grants.py: live"}
+
+
+def tag_forecast(output_dir: str | Path, *, now: datetime | None = None, **kw: Any) -> dict[str, Any]:
+    """For each repo with a live tag grant, what the tag route would do at each level now, or why not
+    (``server_tag.decide``, the route's own steps; it reads the forge with the read token and creates nothing). A
+    level above the repo's grant answers ``no_grant`` without a forge read."""
+    from auditor import server_tag, tag_grants
+
+    out = Path(output_dir)
+    now = now or datetime.now(UTC)
+    grants = tag_grants.live(out, now=now)
+    repos = []
+    for repo in sorted({str(g["repo"]) for g in grants}):
+        rows = []
+        for lv in tag_grants.LEVELS:
+            d = server_tag.decide(repo, lv, output_dir=out, now=now, **kw)
+            rows.append({"level": lv, "would_tag": d["would_tag"], "tag": d.get("tag"), "sha": d.get("sha"),
+                         "text": d["text"],
+                         "codes": [{"code": c, "text": server_tag.CONDITIONS.get(c, c)} for c in d["codes"]],
+                         "reasons": list(d["reasons"])})
+        repos.append({"repo": repo, "granted": server_tag.levels_for(grants, repo), "levels": rows})
+    return {"generated_at": now.isoformat(timespec="seconds"), "repos": repos,
+            "not_checked": dict(server_tag.NOT_PREVIEWED),
+            "source": "auditor/server_tag.py: decide, per live tag grant's repo and level"}
 
 
 def _cell(agent: str, tier: str, units: Mapping[str, Any], cfg: Any, out: Path, now: datetime,
@@ -341,8 +396,9 @@ def _cell(agent: str, tier: str, units: Mapping[str, Any], cfg: Any, out: Path, 
     }
 
 
-def text(doc: Mapping[str, Any], *, only_history: bool = True) -> Iterable[str]:
-    """The document as lines for the CLI (``ai-audit trust status``)."""
+def text(doc: Mapping[str, Any], *, only_history: bool = True,
+         forecast: Mapping[str, Any] | None = None) -> Iterable[str]:
+    """The document as lines for the CLI (``ai-audit trust status``), with *forecast* (:func:`tag_forecast`)."""
     p = doc["policy"]
     yield (f"ceiling {p['ceiling']}; merge needs a harm run of "
            + ", ".join(f"{t} {n}" for t, n in p["earn"].items())
@@ -389,3 +445,30 @@ def text(doc: Mapping[str, Any], *, only_history: bool = True) -> Iterable[str]:
                 + f": {row['who']}"
     if not shown:
         yield "No unit has a history, a grant, a pin or a suspension yet."
+    yield from tagging_text(doc.get("tagging") or {}, forecast)
+
+
+def tagging_text(t: Mapping[str, Any], forecast: Mapping[str, Any] | None = None) -> Iterable[str]:
+    """The tagging block (and, when given, :func:`tag_forecast`) as lines for the CLI."""
+    if not t:
+        return
+    yield "Tagging (#608): a person grants each level per repo; a level includes those below it."
+    for lv in t["levels"]:
+        yield f"  {lv['level']}: tags {lv['tags']}"
+        for c in lv["requires"]:
+            yield f"      {c['code']}: {c['text']}"
+    yield "  every level: " + "; ".join(c["code"] for c in t["every_level"])
+    for g in t["grants"]:
+        yield f"  grant {g['id']}: {g['repo']} up to {g['level']}, by {g['by']}, until {g['expires']}"
+    if not t["grants"]:
+        yield "  no live tag grant: the server tags nothing"
+    for r in t["recent"]:
+        yield f"  tagged {r['repo']} {r['tag']} on {str(r.get('sha') or '')[:12]} at {r['at']} ({r['level']}, " \
+              f"asked by {r.get('caller') or 'unknown'})"
+    n = t.get("nightly")
+    if n:
+        yield f"  last nightly step {n.get('at')}{' (dry run)' if n.get('dry_run') else ''}: " + (
+            n.get("note") or ", ".join(f"{k} {v}" for k, v in (n.get("counts") or {}).items()))
+    for repo in (forecast or {}).get("repos") or []:
+        for row in repo["levels"]:
+            yield f"  next {repo['repo']} {row['level']}: {row['text']}"

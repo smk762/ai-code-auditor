@@ -238,6 +238,16 @@ def _stat_hunt(out: Path) -> dict[str, str]:
     return {"summary": ", ".join(bits) or "ran", "at": str(last.get("at") or last.get("started_at") or "")}
 
 
+def _stat_tag_nightly(out: Path) -> dict[str, str]:
+    t = _json(out / "tag_nightly.json")
+    calls = t.get("calls") or []
+    tagged = [f"{c.get('repo')} {c.get('tag')}" for c in calls if c.get("outcome") == "tagged"]
+    refused = sum(c.get("outcome") == "refused" for c in calls)
+    return {"summary": t.get("note") or (f"{t.get('date')}: {len(calls)} asked, "
+                                         + (f"tagged {', '.join(tagged[:3])}" if tagged else "none tagged")
+                                         + f", {refused} refused"), "at": t.get("at") or "", "link": "/ui/trust#tagging"}
+
+
 STATS: dict[str, Callable[[Path], dict[str, str]]] = {
     "ai-audit-pack-loop": _stat_pack_loop,
     "ai-audit-watchdog": _stat_watchdog,
@@ -248,6 +258,7 @@ STATS: dict[str, Callable[[Path], dict[str, str]]] = {
     "ai-audit-rest": _stat_rest,
     "ai-audit-wiki-refresh": _stat_wiki,
     "ai-audit-hunt-weekly": _stat_hunt,
+    "ai-audit-tag-nightly": _stat_tag_nightly,
 }
 
 

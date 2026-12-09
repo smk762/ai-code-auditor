@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Code Auditor — nightly tags: ask the tag route for every level each live tag grant covers (#608)
+Documentation=file://%h/ai-code-auditor/auditor/server_tag.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# For each repo with a person's live tag grant: nightly, then rc, then release, up to the grant's level, through
+# server_tag.tag (every condition read now; reports/server_tags.jsonl, reports/tag_nightly.json). A refusal is an
+# answer, exit 0; it exits 1 only when a tag call errored. With no grant it asks nothing and reads nothing on GitHub.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit tag nightly
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=default.target
