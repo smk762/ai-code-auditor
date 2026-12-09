@@ -1222,6 +1222,9 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
 # ── CI as a merge signal ─────────────────────────────────────────────────────
 
 MERGE_SIGNAL_CHECKS = ("ci_tests", "ci_green")
+# Hours generated_at may sit ahead of now and still count as fresh. Further ahead is unreadable: a future
+# timestamp makes age negative, so the max-age check never fires and the report never goes stale.
+MERGE_SIGNAL_FUTURE_SKEW_H = 1.0
 
 
 @dataclass(frozen=True)
@@ -1255,8 +1258,9 @@ def merge_signal(result: dict[str, Any] | None) -> MergeSignal:
 def ci_merge_signal(repo: str, output_dir: str | Path | None = None, *,
                     now: datetime | None = None) -> MergeSignal:
     """Does *repo*'s CI count as a merge signal? Yes only when the latest readiness report, no older than
-    ``readiness.merge_signal_max_age_hours``, has CI running the tests and green on dev. A missing, stale or
-    unreadable report, or an unknown check, is a no with the reason. Reads the report; never raises."""
+    ``readiness.merge_signal_max_age_hours`` and not more than :data:`MERGE_SIGNAL_FUTURE_SKEW_H` ahead of now,
+    has CI running the tests and green on dev. A missing, stale, future-dated or unreadable report, or an
+    unknown check, is a no with the reason. Reads the report; never raises."""
     from auditor import limits
 
     rep = load_report(_output_dir(output_dir))
@@ -1268,6 +1272,9 @@ def ci_merge_signal(repo: str, output_dir: str | Path | None = None, *,
     except ValueError:
         return MergeSignal(False, "the readiness report has no readable generated_at")
     age_h = ((now or datetime.now(UTC)) - at).total_seconds() / 3600
+    if age_h < -MERGE_SIGNAL_FUTURE_SKEW_H:
+        return MergeSignal(False, f"the readiness report is {-age_h:.1f}h ahead of now "
+                                   f"(over {MERGE_SIGNAL_FUTURE_SKEW_H:g}h of clock skew)")
     max_age = limits.number("readiness.merge_signal_max_age_hours")
     if age_h > max_age:
         return MergeSignal(False, f"the readiness report is {age_h:.0f}h old (over {max_age:g}h)")
