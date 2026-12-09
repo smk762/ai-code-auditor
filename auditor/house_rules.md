@@ -64,7 +64,10 @@ after validating, or validated with the shared token) never gets `auto_merge`; n
 read from GitHub.
 
 Merge (`gh pr merge <pr> --merge --delete-branch`) only if it answers `"level": "auto_merge"` and the
-PR isn't a draft. Otherwise leave the PR open and ready for review, and you're done. A PR that touches the
+PR isn't a draft. If it doesn't but its `route` block answers `"would_merge": true` (a person's merge grant
+covers your PR), ask the server to merge it instead: MCP `merge_pr`, or `POST /audit/autonomy/merge` with your
+own agent token. A grant lets the server merge; it never lets you run `gh pr merge` yourself. Otherwise leave
+the PR open and ready for review, and you're done. A PR that touches the
 merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill switch, these rules),
 conflict resolutions included, never gets `auto_merge`.
 

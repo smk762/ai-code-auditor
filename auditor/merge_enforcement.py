@@ -12,8 +12,12 @@ merge identity and the owner update it. Nothing here changes a GitHub setting. I
   means the forge refuses an out-of-band merge; ``open`` means any writer can merge; ``unknown`` is anything the
   token couldn't read, never a pass. With a GitHub App as the merge credential (``auditor/merge_app.py``), each repo
   also says whether the App is installed there (``app_installed``, read with the App's own JWT, nothing minted) and
-  whether it is on the bypass list of a rule restricting updates to ``dev`` (``app_bypass``; None where the list
-  couldn't be read).
+  whether it is on the bypass list of a rule restricting updates to ``dev`` (``app_bypass``, :func:`app_bypass`: a
+  ruleset's ``Integration`` actor whose id is the App's numeric id). The rulesets and classic protection are read
+  apart: classic protection needs admin read, and its 403 says so on its own without making a ruleset-derived
+  answer unknown. Each repo lists who else may update ``dev`` (``bypass``, in words) and warns when no person or
+  role is on it (``person_can_merge`` False): then only the route merges into ``dev``, and a PR it refuses waits for
+  a person to edit the ruleset. Repos are read concurrently (:data:`WORKERS`).
 - :func:`credential` (``ai-audit merge-enforcement credential``): which merge credential is configured and, for an
   App, one mint per repo (or the one asked for), with the identity it merges as. It reports success or the
   reason, never the token.
@@ -98,60 +102,135 @@ def _targets(repos: list[str] | None) -> list[tuple[str, str]]:
 
 # ── the check ────────────────────────────────────────────────────────────────
 
+# A ruleset bypass actor's type that is a person or a role people hold (so a person can still update dev past the
+# rule); an Integration (a GitHub App) or a DeployKey is not.
+PERSON_TYPES = frozenset({"User", "Team", "RepositoryRole", "OrganizationAdmin", "EnterpriseOwner"})
+# The built-in repository roles by the id a ruleset's bypass list names them with. A custom role's id isn't here:
+# it shows as "repository role #<id>".
+REPOSITORY_ROLES = {5: "Repository admin role", 4: "Write role", 2: "Maintain role"}
+_MODES = {"always": "always", "pull_request": "pull requests only", "exempt": "exempt"}
+WORKERS = 8  # repos read at once: each read opens its own connection, and a slow resolver costs seconds apiece
+NO_PERSON = ("no person or role is on {branch}'s bypass list: only the merge route can merge into {branch}, so a PR "
+             "it refuses (a sensitive change, a merge-policy path, a PR no agent validated such as Dependabot's) "
+             "can't be merged until a person edits the ruleset")
+
+
 def _actor(a: dict[str, Any]) -> str:
     mode = f" ({a['bypass_mode']})" if a.get("bypass_mode") else ""
     return f"{a.get('actor_type') or '?'}:{a.get('actor_id')}{mode}"
 
 
+def _actor_text(kind: str, aid: Any) -> str:
+    """A bypass actor in words a person reads: the role's name where the id says which, else its kind and id."""
+    if kind == "RepositoryRole":
+        return REPOSITORY_ROLES.get(aid, f"repository role #{aid}") if isinstance(aid, int) else "repository role"
+    return {"OrganizationAdmin": "Organization admins", "EnterpriseOwner": "Enterprise owners",
+            "DeployKey": "Deploy keys", "Integration": f"GitHub App #{aid}", "Team": f"team #{aid}",
+            "User": f"user #{aid}"}.get(kind, f"{kind or '?'} #{aid}")
+
+
+def _ruleset_actor(a: dict[str, Any], rid: Any) -> dict[str, Any]:
+    kind, aid = str(a.get("actor_type") or ""), a.get("actor_id")
+    mode = _MODES.get(str(a.get("bypass_mode") or ""), str(a.get("bypass_mode") or ""))
+    return {"source": f"ruleset {rid}", "type": kind, "id": aid, "person": kind in PERSON_TYPES,
+            "mode": mode, "text": _with_mode(_actor_text(kind, aid), mode)}
+
+
+def _with_mode(text: str, mode: str) -> str:
+    return text + (f" ({mode})" if mode else "")
+
+
 def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
-    """One repo's ``dev``: protected, restricted to whom, or unknown with why."""
+    """One repo's ``dev``: protected, restricted to whom, or unknown with why.
+
+    The rulesets and classic branch protection are read apart, and each says whether it was read:
+    ``rulesets_read`` (the rules on dev, and the bypass list of every ruleset restricting updates) and
+    ``classic_read`` (None where dev isn't protected, so there is nothing to read). ``bypass`` lists who may still
+    update dev, in words; ``person_can_merge`` is False when a rule restricting updates was read and no person or
+    role is on its bypass list (``warning`` says what that means), None where that couldn't be read."""
     out: dict[str, Any] = {"repo": name, "slug": slug, "branch": BRANCH, "protected": None, "restricted": None,
-                           "requires_pr": None, "who": None, "status": UNKNOWN, "detail": ""}
-    out["apps"] = None  # the Apps that may update dev: ruleset Integration ids and classic restriction slugs
+                           "requires_pr": None, "who": None, "status": UNKNOWN, "detail": "",
+                           "rulesets_read": False, "classic_read": None, "bypass": None, "person_can_merge": None,
+                           "warning": None}
+    # The Apps that may update dev: a ruleset's Integration ids (None where the rulesets weren't all read), and
+    # classic restriction slugs (None where classic protection wasn't read or doesn't restrict).
+    out["ruleset_apps"], out["classic_apps"], out["ruleset_restricts"] = None, None, False
     code, branch = hub.get(f"/repos/{slug}/branches/{BRANCH}")
     if code != 200 or not isinstance(branch, dict):
         out["detail"] = f"the {BRANCH} branch couldn't be read (HTTP {code or 'error'})"
         return out
     out["protected"] = bool(branch.get("protected"))
     restricted, who, requires_pr, unread = False, [], False, []
-    apps: list[str] = []
+    actors: list[dict[str, Any]] = []
+    lists_without_person = 0  # restricting rules whose bypass list was read and names no person or role
+    lists_unread = False
     code, rules = hub.get(f"/repos/{slug}/rules/branches/{BRANCH}")
     if code == 200 and isinstance(rules, list):
-        ids = set()
+        ids, nameless = set(), False
         for r in rules:
             if not isinstance(r, dict):
                 continue
             if r.get("type") == "update":
-                restricted = True
+                restricted = out["ruleset_restricts"] = True
                 if r.get("ruleset_id"):
                     ids.add(r["ruleset_id"])
+                else:
+                    nameless = True
             requires_pr |= r.get("type") == "pull_request"
+        ruleset_apps: list[int] | None = []
+        if nameless:
+            unread.append(f"the bypass list of a rule restricting updates to {BRANCH} that names no ruleset")
+            ruleset_apps, lists_unread = None, True
         for rid in sorted(ids):
             c, rs = hub.get(f"/repos/{slug}/rulesets/{rid}")
-            actors = rs.get("bypass_actors") if c == 200 and isinstance(rs, dict) else None
-            if isinstance(actors, list):
-                who += [_actor(a) for a in actors if isinstance(a, dict)]
-                apps += [f"id:{a.get('actor_id')}" for a in actors
-                         if isinstance(a, dict) and a.get("actor_type") == "Integration"]
+            listed = rs.get("bypass_actors") if c == 200 and isinstance(rs, dict) else None
+            if isinstance(listed, list):
+                got = [_ruleset_actor(a, rid) for a in listed if isinstance(a, dict)]
+                actors += got
+                who += [_actor(a) for a in listed if isinstance(a, dict)]
+                lists_without_person += not any(a["person"] for a in got)
+                if ruleset_apps is not None:
+                    ruleset_apps += [a["id"] for a in got if a["type"] == "Integration" and isinstance(a["id"], int)]
             else:
-                unread.append(f"ruleset {rid}'s bypass list (needs admin read)")
+                unread.append(f"ruleset {rid}'s bypass list (HTTP {c or 'error'}; needs admin read)")
+                ruleset_apps, lists_unread = None, True
+        out["rulesets_read"] = ruleset_apps is not None
+        out["ruleset_apps"] = sorted(set(ruleset_apps)) if ruleset_apps is not None else None
     else:
         unread.append(f"the rules on {BRANCH} (HTTP {code or 'error'})")
+        lists_unread = True
     if out["protected"]:
         c, prot = hub.get(f"/repos/{slug}/branches/{BRANCH}/protection")
         if c == 200 and isinstance(prot, dict):
+            out["classic_read"] = True
             requires_pr |= bool(prot.get("required_pull_request_reviews"))
             rest = prot.get("restrictions")
             if isinstance(rest, dict):
                 restricted = True
-                who += [f"User:{u.get('login')}" for u in rest.get("users") or [] if isinstance(u, dict)]
-                who += [f"Team:{t.get('slug')}" for t in rest.get("teams") or [] if isinstance(t, dict)]
-                who += [f"App:{a.get('slug')}" for a in rest.get("apps") or [] if isinstance(a, dict)]
-                apps += [f"slug:{a.get('slug')}" for a in rest.get("apps") or [] if isinstance(a, dict)]
+                users = [u.get("login") for u in rest.get("users") or [] if isinstance(u, dict)]
+                teams = [t.get("slug") for t in rest.get("teams") or [] if isinstance(t, dict)]
+                apps = [a.get("slug") for a in rest.get("apps") or [] if isinstance(a, dict)]
+                who += [f"User:{u}" for u in users] + [f"Team:{t}" for t in teams] + [f"App:{a}" for a in apps]
+                actors += ([{"source": "classic", "type": "User", "id": u, "person": True, "text": f"user {u}"}
+                            for u in users]
+                           + [{"source": "classic", "type": "Team", "id": t, "person": True, "text": f"team {t}"}
+                              for t in teams]
+                           + [{"source": "classic", "type": "App", "id": a, "person": False, "text": f"GitHub App {a}"}
+                              for a in apps])
+                lists_without_person += not (users or teams)
+                out["classic_apps"] = sorted({str(a) for a in apps if a})
         else:
+            out["classic_read"] = False
             unread.append(f"classic branch protection (HTTP {c or 'error'}; needs admin read)")
     out["requires_pr"] = requires_pr
-    out["apps"] = None if unread else sorted(set(apps))
+    out["bypass"] = [{"mode": "", **a} for a in actors]
+    if lists_without_person:
+        out["person_can_merge"] = False
+        out["warning"] = NO_PERSON.format(branch=BRANCH)
+    elif restricted and not lists_unread and out["classic_read"] is not False:
+        out["person_can_merge"] = True
+    elif not restricted and not unread:
+        out["person_can_merge"] = True  # open: any writer can merge
     if restricted:
         out.update(restricted=True, status=RESTRICTED, who=sorted(set(who)) if who or not unread else None,
                    detail=f"updates to {BRANCH} are restricted" + (
@@ -166,8 +245,30 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
     return out
 
 
+def app_bypass(row: dict[str, Any], app_id: int | None, app_slug: str) -> bool | None:
+    """Whether the merge App is on the bypass list of what restricts updates to dev in *row*.
+
+    True: a ruleset names it (an Integration with the App's numeric id) or classic protection's restrictions list
+    its slug. False: every ruleset restricting updates was read and none names it, where a ruleset restricts them
+    (classic protection unread can't change that: a push must pass both), or where nothing restricts and classic
+    protection was read or isn't there. None only when the rulesets couldn't be read, or nothing but an unread
+    classic protection could hold it."""
+    in_rulesets = app_id is not None and app_id in (row.get("ruleset_apps") or [])
+    in_classic = bool(app_slug) and app_slug in (row.get("classic_apps") or [])
+    if in_rulesets or in_classic:
+        return True
+    if not row.get("rulesets_read") or app_id is None:
+        return None
+    if row.get("ruleset_restricts") or row.get("classic_read") is not False:
+        return False
+    return None
+
+
 def _app_rows(rows: list[dict[str, Any]], app: Any) -> dict[str, Any]:
-    """Each row's ``app_installed`` and ``app_bypass`` for the merge App *app* (``merge_app.AppTokens``)."""
+    """Each row's ``app_installed`` and ``app_bypass`` for the merge App *app* (``merge_app.AppTokens``); a ruleset
+    bypass actor that is the App is named as the merge App."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from auditor import merge_app
 
     try:
@@ -177,13 +278,16 @@ def _app_rows(rows: list[dict[str, Any]], app: Any) -> dict[str, Any]:
     else:
         problem = ""
     app_id = app.app_id_number()
-    marks = {f"id:{app_id}"} if app_id is not None else set()
-    if ident:
-        marks.add(f"slug:{ident.removesuffix('[bot]')}")
-    for r in rows:
-        r["app_installed"] = app.installed_on(r["slug"])
-        listed = r.get("apps")
-        r["app_bypass"] = None if listed is None or not marks else bool(marks & set(listed))
+    app_slug = ident.removesuffix("[bot]")
+    with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="merge-check-app") as ex:
+        installed = list(ex.map(lambda r: app.installed_on(r["slug"]), rows))
+    for r, inst in zip(rows, installed, strict=True):
+        r["app_installed"] = inst
+        r["app_bypass"] = app_bypass(r, app_id, app_slug)
+        for a in r.get("bypass") or []:
+            if (a["type"] == "Integration" and app_id is not None and a["id"] == app_id) or (
+                    a["type"] == "App" and app_slug and a["id"] == app_slug):
+                a["text"] = _with_mode(f"the merge App ({ident or app_id})", a.get("mode") or "")
     return {"identity": ident or None, "app_id": app_id, "problem": problem or None}
 
 
@@ -191,11 +295,15 @@ def check(repos: list[str] | None = None, *, hub: ReadHub | None = None, output_
           targets: list[tuple[str, str]] | None = None, app: Any = None) -> dict[str, Any]:
     """Every suite repo's ``dev`` (or *repos*'). Reads only; writes ``merge_enforcement.json``. With a GitHub App
     as the merge credential (or *app*, a ``merge_app.AppTokens``), whether it is installed on each repo and on its
-    bypass list."""
+    bypass list. The repos are read :data:`WORKERS` at a time."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from auditor import github_auth, merge_app
 
     hub = hub or GitHubReadHub()
-    rows = [check_repo(n, s, hub) for n, s in (targets if targets is not None else _targets(repos))]
+    todo = targets if targets is not None else _targets(repos)
+    with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="merge-check") as ex:
+        rows = list(ex.map(lambda t: check_repo(t[0], t[1], hub), todo))
     cred = github_auth.merge_credential()
     if app is None and cred.kind == github_auth.APP and (settings := merge_app.settings_from_env()):
         app = merge_app.tokens_for(settings)
