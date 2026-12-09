@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -245,3 +246,39 @@ def test_a_plain_directory_inside_another_repo_is_not_a_suite_checkout(repo: Pat
     (repo / "sub").mkdir()
     monkeypatch.setattr(config, "load_ecosystem_config", lambda: SimpleNamespace(repos=[SimpleNamespace(name="sub")]))
     assert "sub" not in [name for name, _ in st.suite_checkouts(home=repo)]
+
+
+def _aged(path: Path, age_s: float = 7200) -> None:
+    t = time.time() - age_s
+    os.utime(path, (t, t))
+
+
+def test_a_recent_edit_to_a_file_git_would_quote_counts_as_touched(repo: Path) -> None:
+    """pack-ai-code-auditor-15e6259cf5: porcelain output without -z names it "caf\\303\\251.py", which is no file,
+    so the edit was skipped and the worktree could be pruned as idle."""
+    (repo / "café.py").write_text("x\n", encoding="utf-8")
+    assert st._dirty(repo, untracked=True) == ["café.py"]
+    _aged(repo / ".git/logs/HEAD")
+    assert st._touched_since(st.Worktree(repo, "dev", "a" * 40), time.time() - 3600) is True
+
+
+def test_a_rename_is_reported_by_its_new_path(repo: Path) -> None:
+    _git(repo, "mv", "README.md", "READ ME.md")
+    assert st._dirty(repo, untracked=False) == ["READ ME.md"]
+
+
+def test_a_recent_deletion_counts_as_touched(repo: Path) -> None:
+    """pack-ai-code-auditor-b8e65a7a08: a deleted file has no mtime, so uncommitted deletions were no evidence of
+    work. The directory it was deleted from has one."""
+    (repo / "docs").mkdir()
+    _commit(repo, "docs/a.md")
+    _commit(repo, "docs/b.md")
+    for p in (repo / "docs", repo / "docs/a.md", repo / "docs/b.md", repo / ".git/logs/HEAD"):
+        _aged(p)
+    wt = st.Worktree(repo, "dev", "a" * 40)
+    assert st._touched_since(wt, time.time() - 3600) is False  # clean and old
+    (repo / "docs/a.md").unlink()
+    assert st._dirty(repo, untracked=True) == ["docs/a.md"]
+    assert st._touched_since(wt, time.time() - 3600) is True
+    _aged(repo / "docs")
+    assert st._touched_since(wt, time.time() - 3600) is False  # an old deletion is not recent work

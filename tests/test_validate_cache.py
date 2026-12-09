@@ -232,3 +232,34 @@ def test_a_touch_after_the_marker_is_taken_refuses_the_env(tmp_path: Path, monke
         validate_cache.touch(Path(p))))
     validate_cache._remove(tmp_path, e, idle_before=now - 3600)
     assert seen == [False]  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env
+
+
+def _node_entry(cache_dir):
+    modules = cache_dir / "proj-abc/node_modules"
+    modules.mkdir(parents=True)
+    (modules.parent / ".ready").write_text("package-lock.json")
+    (cache_dir / ".proj-abc.lock").write_text("")
+    return modules
+
+
+def test_a_look_alike_outside_the_install_cache_is_not_a_cache_entry(tmp_path):
+    """pack-ai-code-auditor-201deb68c4: the markers are files a patch can commit to its own tree, and they were
+    all that was checked, so a confined run could be given a directory that only looked like a cache entry."""
+    from auditor import validate_cache
+
+    assert not validate_cache.is_cache_modules(_node_entry(tmp_path / "tree/vendor"))
+    assert not validate_cache.is_cache_modules(tmp_path / "tree/gone/node_modules")
+
+
+def test_only_an_entry_directly_in_a_cache_this_process_installed_into_counts(tmp_path):
+    from auditor import validate_cache
+
+    forged = _node_entry(tmp_path / "tree/vendor")
+    real = _node_entry(tmp_path / "cache")
+    validate_cache.register_root(tmp_path / "cache")
+    assert validate_cache.is_cache_modules(real) and not validate_cache.is_cache_modules(forged)
+    deeper = _node_entry(tmp_path / "cache/proj-abc/node_modules/pkg")  # inside the cache, not an entry of it
+    assert not validate_cache.is_cache_modules(deeper)
+    link = tmp_path / "tree/node_modules"
+    link.symlink_to(real)  # the link itself is not the entry; fs_paths passes its resolved target
+    assert not validate_cache.is_cache_modules(link) and validate_cache.is_cache_modules(link.resolve())

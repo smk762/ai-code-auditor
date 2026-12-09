@@ -552,7 +552,8 @@ def _read_regular(p: Path) -> bytes | None:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
             return None
-        return fh.read(MAX_FILE_BYTES + 1)[:MAX_FILE_BYTES]
+        data = fh.read(MAX_FILE_BYTES + 1)  # one byte over: a file that grew past the limit since the fstat
+        return None if len(data) > MAX_FILE_BYTES else data
 
 
 def scan_tree(root: Path) -> dict[str, Any]:

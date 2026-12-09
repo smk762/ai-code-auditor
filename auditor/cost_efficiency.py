@@ -156,7 +156,10 @@ def diff_interval(k1: int, n1: int, k2: int, n2: int) -> list[float]:
 
 
 def mean_interval(xs: list[float]) -> tuple[float, list[float] | None]:
-    """The mean of *xs* and a normal-approximation 95% interval on it (None below 2 values)."""
+    """The mean of *xs* and a normal-approximation 95% interval on it (None below 2 values). No values have no
+    mean: NaN."""
+    if not xs:
+        return math.nan, None
     m = statistics.fmean(xs)
     if len(xs) < 2:
         return m, None
@@ -414,7 +417,7 @@ def estimate(model: str | None, tier: str | None, bucket: str,
     if mine is None:
         return None
     models = sorted({m for m, t, b in comp if t is None and b is None and m != model and input_price(m)},
-                    key=lambda m: -len(comp[(m, None, None)]))
+                    key=lambda m: (-len(comp[(m, None, None)]), str(m)))  # by name on a tie, not by set order
     for ref in models:
         ratio = mine / float(input_price(ref) or 1)
         if (got := look(ref, ratio, f" of {ref}, scaled x{ratio:.3g} by list input price")) is not None:
@@ -628,7 +631,8 @@ def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
             here = [w for w in ws if w.tier == tier]
             models = sorted({*(w.model for w in here if w.model), *(routed.get(tier, []) if kind == "session"
                                                                        else [])},
-                            key=lambda m: (input_price(m) or 1e9, m))
+                            # no price sorts last; a price of 0 (a free or local model) is the cheapest
+                            key=lambda m: (p if (p := input_price(m)) is not None else 1e9, m))
             for i, cheap in enumerate(models):
                 for dear in models[i + 1:]:
                     pc, pd = input_price(cheap), input_price(dear)

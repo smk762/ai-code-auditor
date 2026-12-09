@@ -52,13 +52,16 @@ def load(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     rows = []
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
+    # Bytes, split on "\n" and decoded a line at a time: a torn append can end inside a multi-byte character,
+    # which must cost that line only, and splitlines() would also break a record at a raw U+2028 in a string.
+    for n, raw in enumerate(path.read_bytes().split(b"\n"), 1):
+        if not raw.strip():
             continue
         try:
+            line = raw.decode("utf-8")
             row = json.loads(line)
-        except json.JSONDecodeError:
-            logger.warning("%s:%d: skipped a line that isn't JSON: %r", path, n, line[:80])
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            logger.warning("%s:%d: skipped a line that isn't JSON: %r", path, n, raw[:80])
             continue
         if isinstance(row, dict):
             rows.append(row)

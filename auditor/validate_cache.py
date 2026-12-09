@@ -43,13 +43,31 @@ def max_bytes() -> int:
 ENV_GONE = "the cached test env was evicted while this run was using it, so its tests did not run; validate again"
 
 
+_roots: set[Path] = set()
+
+
+def register_root(cache_dir: Path) -> None:
+    """Record *cache_dir* as a cache this process installs ``node_modules`` into (``ensure_node_modules`` calls
+    it), so :func:`is_cache_modules` can tell its entries from a look-alike directory."""
+    _roots.add(Path(cache_dir).resolve())
+
+
 def is_cache_modules(path: Path) -> bool:
     """Whether *path* is the ``node_modules`` of a finished ``validate_node.ensure_node_modules`` cache entry (its
     ``.ready`` marker written, its lock file beside it): the only ``node_modules`` link a confined run
-    may read through (``netns.fs_paths``)."""
-    entry = path.parent
-    return (path.name == "node_modules" and path.is_dir() and (entry / ".ready").is_file()
-            and (entry.parent / f".{entry.name}.lock").is_file())
+    may read through (``netns.fs_paths``).
+
+    The entry must sit directly in a cache this process installed into (:func:`register_root`), and *path* must be
+    that directory itself, not a link to one. The markers alone prove nothing: a patch can commit
+    ``x/node_modules``, ``x/.ready`` and ``.x.lock`` to its own tree."""
+    path = Path(path)
+    try:
+        real = path.resolve(strict=True)
+    except OSError:
+        return False
+    entry = real.parent
+    return (real.name == "node_modules" and not path.is_symlink() and real.is_dir() and entry.parent in _roots
+            and (entry / ".ready").is_file() and (entry.parent / f".{entry.name}.lock").is_file())
 
 
 def touch(entry: Path) -> bool:

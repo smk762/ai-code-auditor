@@ -296,7 +296,9 @@ def diff_trees(base: Path, tree: Path) -> str:
     out = []
     for rel in changed_files(base, tree):
         a, b = base / rel, tree / rel
-        r = subprocess.run(["git", "diff", "--no-index", "--binary", "--no-color", "--",
+        # core.quotePath off: a non-ASCII path stays as it is in the header, not C-quoted ("caf\303\251.py"),
+        # so the rewrite below finds it
+        r = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--no-index", "--binary", "--no-color", "--",
                             str(a) if a.exists() else "/dev/null", str(b) if b.exists() else "/dev/null"],
                            capture_output=True, timeout=60, check=False)
         if r.returncode > 1:

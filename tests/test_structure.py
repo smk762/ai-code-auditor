@@ -302,3 +302,21 @@ def test_a_directory_that_cannot_be_listed_makes_the_scan_incomplete(tmp_path: P
     monkeypatch.setattr(os, "scandir", scandir)
     out = structure.scan_tree(tmp_path)
     assert "locked/" in out["unparsed"] and not out["complete"]
+
+
+def test_a_file_that_grows_past_the_limit_after_the_size_check_is_refused(tmp_path, monkeypatch):
+    # pack-ai-code-auditor-f3589a948f: the read took one byte over the limit to notice, then cut it off and
+    # returned the first MAX_FILE_BYTES as if they were the file
+    import os
+    from types import SimpleNamespace
+
+    from auditor import structure
+
+    monkeypatch.setattr(structure, "MAX_FILE_BYTES", 8)
+    p = tmp_path / "grows.py"
+    p.write_bytes(b"x" * 9)
+    real = os.fstat
+    monkeypatch.setattr(structure.os, "fstat", lambda fd: SimpleNamespace(st_mode=real(fd).st_mode, st_size=4))
+    assert structure._read_regular(p) is None
+    p.write_bytes(b"x" * 8)
+    assert structure._read_regular(p) == b"x" * 8

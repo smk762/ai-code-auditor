@@ -449,3 +449,23 @@ def test_a_merge_pack_reads_the_export_for_a_path_under_a_symlinked_mirror(tmp_p
                 line=1, title="t", description="d", evidence="e", recommendation="r", source="llm")
     pack = build_pack_from_finding(f, repo_path=alias, code_root=tree)
     assert "merged = 2" in pack.location["code_snippet"], pack.location
+
+
+def test_a_failed_scanner_names_files_as_the_mirror_does_not_as_the_discarded_copy(world, monkeypatch) -> None:
+    """pack-ai-code-auditor-01da88e345: findings and warnings were renamed from the temporary export to the
+    mirror, a failure's text (the tool's stderr) was not."""
+    import auditor.diff_auditor as da
+    import auditor.static_tools as st
+
+    roots = []
+
+    def static(repo, files, root=None, exclude=()):
+        roots.append(str(root))
+        st._record("semgrep", "exit 2", f"could not read {Path(root) / 'f.py'}")
+        return []
+
+    monkeypatch.setattr(da, "run_static_checks_on_files", static)
+    merged = _commit(world.upstream, "x = 1\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
+    assert roots and roots[0] != str(world.mirror)
+    assert out["static_failures"] == [f"semgrep: exit 2: could not read {world.mirror / 'f.py'}"], out

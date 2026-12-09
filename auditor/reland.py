@@ -82,6 +82,7 @@ def diff_lines(diff: str, sign: str) -> dict[str, list[str]]:
     ``--- comment`` and is a deleted line, not a file header."""
     out: dict[str, list[str]] = {}
     path = ""
+    hunked = False  # the current file has had a hunk: its content is inside hunks only
     header = "+++ " if sign == "+" else "--- "
     old_left = new_left = 0  # content lines left in the current hunk, per side
     for line in diff.split("\n"):  # not splitlines(): a form feed or \x1c inside a line isn't a line break
@@ -101,16 +102,20 @@ def diff_lines(diff: str, sign: str) -> dict[str, list[str]]:
         if m := _HUNK_RE.match(line):
             old_left = 1 if m.group(1) is None else int(m.group(1))
             new_left = 1 if m.group(2) is None else int(m.group(2))
+            hunked = True
             continue
         if line.startswith(("+++ ", "--- ")):
+            hunked = False
             if line.startswith(header):
                 name = line[4:].split("\t", 1)[0].strip()
                 path = "" if name == "/dev/null" else re.sub(r"^[ab]/", "", name)
             continue
         if line.startswith("diff --git "):
-            path = ""
+            path, hunked = "", False
             continue
-        if path and line.startswith(sign):
+        # Outside a hunk, a +/- line is content only in a diff with no hunk headers at all. After a file's
+        # hunks it is something else: a format-patch "-- " signature, a bullet in the next commit's message.
+        if path and not hunked and line.startswith(sign):
             out.setdefault(path, []).append(line[1:])
     return out
 

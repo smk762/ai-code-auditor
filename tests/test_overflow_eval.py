@@ -151,3 +151,34 @@ def test_a_call_that_fails_early_does_not_report_the_previous_calls_metadata(tmp
     assert res[("m", "u1")]["cost"] == 0.5
     second = res[("m", "u2")]
     assert "budget" in second["error"] and "cost" not in second and "input_tokens" not in second
+
+
+def test_a_judgement_is_not_reused_for_other_findings_under_the_same_labels(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-491dd05662: the labels (F1 -> arm) depend only on the unit and each arm's finding
+    # count, so an arm re-run to a different finding kept them and the old verdicts were credited to it
+    oe = _load(monkeypatch)
+    out = _judge_dir(tmp_path)
+
+    def raw(title: str) -> None:
+        finding = {"title": title, "severity": "HIGH", "line": 1, "description": title, "recommendation": ""}
+        (out / "raw.jsonl").write_text("".join(
+            json.dumps({"arm": oe.BASELINE.name, "unit": u, "parse_ok": True, "findings": [finding]}) + "\n"
+            for u in ("u1", "u2")))
+
+    judged = []
+
+    def call(client, arm, content, max_tokens, schema=None):
+        judged.append(content)
+        verdict = {"id": "F1", "verdict": "real", "issue_key": "k", "true_severity": "HIGH"}
+        return {"text": json.dumps({"findings": [verdict], "missed_issues": []}), "cost": 0.01}
+
+    monkeypatch.setattr(oe.me, "call", call)
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: None))
+    raw("an off-by-one")
+    oe.step_judge(SimpleNamespace(judge=str(out)))
+    assert len(judged) == 2
+    oe.step_judge(SimpleNamespace(judge=str(out)))
+    assert len(judged) == 2  # unchanged findings: both judgements reused
+    raw("a missing lock")
+    oe.step_judge(SimpleNamespace(judge=str(out)))
+    assert len(judged) == 4 and all("a missing lock" in c for c in judged[2:])

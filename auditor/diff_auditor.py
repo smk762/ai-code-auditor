@@ -220,6 +220,9 @@ def run_diff_audit(
     if path_root is not None:
         static = [_renamed_finding(f, repo_path, named_root) for f in static]
         static_warned = [{**w, "file": _moved(w.get("file", ""), repo_path, named_root)} for w in static_warned]
+        # a failure is "<tool>: <why>" with the tool's own words (its stderr), which name files where it ran
+        for src in dict.fromkeys((str(repo_path.resolve()), str(repo_path))):
+            static_failed = [f.replace(src, str(named_root)) for f in static_failed]
     findings.extend(static)
 
     return DiffAuditResult(

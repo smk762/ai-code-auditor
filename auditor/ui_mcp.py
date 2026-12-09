@@ -36,7 +36,7 @@ def _type(schema: dict[str, Any]) -> str:
 
 
 def _cell(text: str) -> str:
-    return text.replace("|", "\\|")
+    return " ".join(text.replace("|", "\\|").splitlines())  # a line break would end the table row
 
 
 def tools_markdown() -> str:

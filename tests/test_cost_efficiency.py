@@ -3,6 +3,7 @@ verdict off a thin sample, estimates kept apart from money, and cost never read 
 from __future__ import annotations
 
 import ast
+import os
 import random
 from dataclasses import fields
 from datetime import UTC, datetime, timedelta
@@ -362,3 +363,47 @@ def test_rule_outcomes_list_only_rules_still_scanned_with_enough_closed_packs() 
     assert (row["rule"], row["closed"], row["wontfix"], row["resolved"], row["wontfix_share"]) == (
         "hardcoded_sql_expressions", 10, 9, 1, 0.9)
     assert row["wontfix_interval"][0] < 0.9 < row["wontfix_interval"][1]
+
+
+def test_no_values_have_no_mean_and_no_interval() -> None:
+    # pack-ai-code-auditor-b1e511caf9: fmean raised StatisticsError before the "below 2 values" check
+    mean, ci = cost_efficiency.mean_interval([])
+    assert mean != mean and ci is None  # NaN
+    assert cost_efficiency.mean_interval([2.0]) == (2.0, None)
+
+
+def test_the_reference_model_on_a_tie_does_not_depend_on_the_hash_seed() -> None:
+    # pack-ai-code-auditor-0558ea98cb: equally sampled reference models kept their set order, which changes with
+    # PYTHONHASHSEED, so the same data gave a different estimate from one process to the next
+    import subprocess
+    import sys
+
+    code = (
+        "from auditor import cost_efficiency as ce\n"
+        "from auditor.spend_ledger import PRICES\n"
+        "ms = sorted(m for m, r in PRICES.items() if r[0])\n"
+        "comp = {(m, None, None): [float(i + 1)] * ce.MIN_ESTIMATE_N for i, m in enumerate(ms[1:])}\n"
+        "print(ce.estimate(ms[0], 'LOW', 'resolved', comp)['basis'], '|', ms[1], '|', len(ms))\n")
+    seen = set()
+    for seed in range(8):
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                           env={**os.environ, "PYTHONHASHSEED": str(seed)})
+        basis, first, n = (s.strip() for s in r.stdout.strip().rsplit("|", 2))
+        assert int(n) >= 4, "needs a few priced models to tie"
+        assert f" of {first}," in basis, (seed, basis)  # the first by name
+        seen.add(basis)
+    assert len(seen) == 1
+
+
+def test_a_model_priced_at_zero_is_the_cheapest_not_the_dearest(monkeypatch) -> None:
+    # pack-ai-code-auditor-13d02a02d0: `input_price(m) or 1e9` sorted a free model last, where nothing is compared
+    # against it as the cheaper side
+    from auditor import spend_ledger
+
+    monkeypatch.setitem(spend_ledger.PRICES, "local-free", (0.0, 0.0))
+    at = datetime(2026, 12, 1, tzinfo=UTC)
+    work = [Work(kind="session", id=f"s{i}", at=at, agent="pack-loop", model=m, tier="MEDIUM", repo="r",
+                 pack_id=f"pack-r-{i}", bucket="resolved", cause=None, billing="api")
+            for i, m in enumerate(["local-free", SONNET])]
+    pairs = {(c["cheaper"], c["dearer"]) for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"}
+    assert ("local-free", SONNET) in pairs and not any(d == "local-free" for _c, d in pairs), pairs

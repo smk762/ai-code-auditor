@@ -216,3 +216,19 @@ def test_endpoint_keeps_the_reland_guard_with_the_evidence_bar_off(mono, tmp_pat
     reviewed = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"],
                      reland_reviewed="a person checked the extras against the revert's reason; it no longer applies")
     assert reviewed["pack"]["status"] == "resolved", reviewed["pack"]
+
+
+def test_lines_after_a_files_hunks_are_not_its_content():
+    # pack-ai-code-auditor-1fea89c4bb: format-patch output has a "-- " signature after the last hunk and, in a
+    # series, the next commit's message, whose "- bullet" lines were taken for lines the last file deleted
+    from auditor.reland import diff_lines
+
+    series = "\n".join([
+        "diff --git a/app.py b/app.py", "--- a/app.py", "+++ b/app.py", "@@ -1,2 +1,2 @@", " keep", "-old", "+new",
+        "-- ", "2.43.0", "", "From 1234 Mon Sep 17 00:00:00 2001", "Subject: [PATCH 2/2] more", "",
+        "- drop the cache", "+ add a lock", "---", " other.py | 2 +-",
+        "diff --git a/other.py b/other.py", "--- a/other.py", "+++ b/other.py", "@@ -1 +1 @@", "-a", "+b", ""])
+    assert diff_lines(series, "-") == {"app.py": ["old"], "other.py": ["a"]}
+    assert diff_lines(series, "+") == {"app.py": ["new"], "other.py": ["b"]}
+    hunkless = "--- a/x.py\n+++ b/x.py\n-gone\n+here\n"  # no @@ lines at all: still read
+    assert diff_lines(hunkless, "-") == {"x.py": ["gone"]} and diff_lines(hunkless, "+") == {"x.py": ["here"]}

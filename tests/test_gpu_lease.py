@@ -397,3 +397,24 @@ def test_tenant_manifest_validates_and_matches_the_code() -> None:
     assert kinds[gpu_lease.KIND_REPO].target == f"ollama:{generator['providers']['ollama']['model']}"
     embedder = yaml.safe_load(Path("config/embedder.yaml").read_text(encoding="utf-8"))
     assert kinds[gpu_lease.KIND_EMBED].target == f"ollama:{embedder['providers']['ollama']['model']}"
+
+
+def test_an_unforeseen_error_taking_the_lease_neither_escapes_nor_leaves_the_scope_silently_unleased(monkeypatch) -> None:
+    """pack-ai-code-auditor-b46a9b2c33: anything but GpuLeaseUnavailable out of ollama_lease escaped generate(),
+    and the scope's later calls then ran with no lease and no record of it."""
+    import auditor.llm_client as lc
+
+    def broken(*a: Any, **k: Any):
+        raise ConnectionError("iris unreachable")
+
+    monkeypatch.setattr(lc, "ollama_lease", broken)
+    posts = _record_posts(monkeypatch)
+    c = _client()
+    with c.gpu_lease("r1"):
+        c.generate("a")
+        c.generate("b")
+    assert len(posts) == 2 and all(p.startswith(LOCAL) for p in posts)  # fails open, as ollama_lease does
+    assert c.lease_counts["unleased"] == 1  # one lease attempt for the scope, on the run's record
+    assert "ConnectionError: iris unreachable" in c.lease_events[0]["detail"]
+    c.generate("outside any scope")
+    assert c.lease_counts["unleased"] == 2 and len(posts) == 3
