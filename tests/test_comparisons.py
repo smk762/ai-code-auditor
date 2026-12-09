@@ -242,6 +242,47 @@ def test_only_a_resolution_the_server_credits_to_the_arms_agent_counts(tmp_path,
     assert haiku["cost"]["tokens_per_resolved"] == 5500
 
 
+def test_a_forced_session_on_an_arms_pack_is_shown_never_counted(tmp_path, set_comparisons):
+    """A session a person forced onto the arm's model (pack-loop --model) on a pack the hash deals that arm is shown
+    as forced and stays out of attempted, resolved and cost: the hash didn't pick it. Another model's forced run, or
+    one on a pack dealt the other arm, isn't this arm's."""
+    set_comparisons(TRIAL_ONLY)
+    mine, theirs = _packs_of(HAIKU_AGENT, 2), _packs_of(SONNET_AGENT, 1)
+    _index(tmp_path, [_e(p, status="resolved") for p in mine + theirs])
+    forced = {"comparison": None, "tier": "forced", "route_why": "--model", "after": "resolved"}
+    _write(tmp_path, [_session(p, pack_loop.HAIKU, **forced) for p in mine]
+           + [_session(mine[0], pack_loop.HAIKU, **forced),  # the same pack forced twice: one pack, two sessions
+              _session(theirs[0], pack_loop.HAIKU, **forced), _session(mine[1], pack_loop.SONNET, **forced)],
+           [_credit(p, HAIKU_AGENT) for p in mine])
+    rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+    (c,) = rep["comparisons"]
+    haiku, sonnet = (next(a for a in c["arms"] if a["agent"] == g) for g in (HAIKU_AGENT, SONNET_AGENT))
+    assert haiku["forced_not_counted"] == {"packs": 2, "sessions": 3}
+    assert (haiku["attempted"], haiku["resolved"], haiku["cost"]["usd"]) == (0, 0, None)
+    assert sonnet["forced_not_counted"] == {"packs": 0, "sessions": 0} and sonnet["attempted"] == 0
+    assert "forced on this arm's packs, not counted: 2 packs" in comparison_report.render(rep)
+
+
+def test_a_comparison_with_no_session_says_why_from_the_run_logs(tmp_path, set_comparisons):
+    """Dealt packs and no session by the deal: one line says which tiers the loop's routed sessions were at and how
+    its last run stopped. Gone once a session ran by the deal."""
+    set_comparisons(TRIAL_ONLY)
+    mine = _packs_of(HAIKU_AGENT, 1)
+    _index(tmp_path, [_e(p) for p in mine])
+    opus = [_session(f"pack-h-{i}", pack_loop.MODEL, comparison=None, tier="opus",
+                     pick={"id": f"pack-h-{i}", "repo": "r", "severity": sev}) for i, sev in
+            enumerate(["HIGH", "HIGH", "CRITICAL"])]
+    _write(tmp_path, opus + [_session(mine[0], pack_loop.HAIKU, comparison=None, tier="forced")], [])
+    (tmp_path / "pack_loop" / "LATEST.json").write_text(json.dumps({"stopped": "budget: $7.18 spent"}))
+    (c,) = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})["comparisons"]
+    assert c["no_sessions_why"] == ("The nightly loop has worked only HIGH-tier packs so far: 3 routed sessions "
+                                    "(3 HIGH), 0 at LOW; 1 forced session(s) on its packs aren't counted. "
+                                    "Last run: budget: $7.18 spent.")
+    _write(tmp_path, opus + [_session(mine[0], pack_loop.HAIKU)], [])
+    (c,) = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})["comparisons"]
+    assert c["no_sessions_why"] is None
+
+
 def test_skips_the_loop_logs_show_in_the_report_so_an_uneven_split_is_visible(tmp_path, monkeypatch,
                                                                              set_comparisons):
     """The run passes over a comparison's picks once the provider has worked its per-severity cap: each is written
@@ -363,6 +404,7 @@ def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(cl
     assert '<a href="/ui/trust/comparisons" aria-current="page">Comparisons</a>' in page
     assert "/audit/trust/comparisons.json" in page and "/audit/trust/comparisons/assign" in page
     assert "no rank moves" in page.lower() or "moves no rank" in page
+    assert "forced on this arm's packs, not counted" in page and "c.no_sessions_why" in page
     assert "/ui/trust/comparisons" in [p for p, _ in ui.NAV_ITEMS]
     monkeypatch.setattr(comparison_report, "build", build)
     (tmp_path / "empty").mkdir()
