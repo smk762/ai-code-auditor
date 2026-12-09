@@ -824,6 +824,12 @@ def _build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--cached", action="store_true", help="Show the last report instead of recomputing")
     tr.add_argument("--history", action="store_true", help="Show the recorded trend instead")
     tr.add_argument("--github", action="store_true", help="Re-list agent PRs from GitHub (needs GITHUB_TOKEN)")
+    tr.add_argument("view", nargs="?", choices=["status"],
+                    help="status: where each agent stands per tier (rank and why, the run toward the next, what "
+                         "broke the last, unlocks, cost beside it), as GET /audit/trust/ranks.json and /ui/trust")
+    tr.add_argument("--agent", default="", help="status: only this agent")
+    tr.add_argument("--tier", default="", choices=["", "LOW", "MEDIUM", "HIGH"], help="status: only this tier")
+    tr.add_argument("--all", action="store_true", help="status: every agent × tier cell, those with no history too")
 
     wk = sub.add_parser("wiki", help="Generated per-repo wiki (DeepWiki-style): build or show status")
     wk_sub = wk.add_subparsers(dest="wiki_command", required=True)
@@ -3237,6 +3243,17 @@ def main() -> None:
                 raise SystemExit(str(exc)) from exc
         else:
             print(trailers.summary_markdown(_output_dir_default(), ids))
+    elif args.command == "trust" and args.view == "status":
+        from auditor import trust_status
+
+        try:
+            doc = trust_status.build(cfg.output_dir, agent=args.agent, tier=args.tier)
+        except ValueError as exc:
+            raise SystemExit(f"ai-audit trust status: {exc}") from exc
+        if args.json:
+            print(json.dumps(doc, indent=2))
+        else:
+            print("\n".join(trust_status.text(doc, only_history=not args.all)))
     elif args.command == "trust":
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":

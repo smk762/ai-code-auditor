@@ -446,13 +446,15 @@ def _sum(xs: Iterable[float | int | None]) -> float | None:
     return round(sum(vals), 4) if vals else None
 
 
-def efficiency_rows(work: list[Work]) -> list[dict[str, Any]]:
-    """Table 1: per action type × model × tier, outcomes, backed cost and cost per success, beside the estimate."""
-    groups: dict[tuple[str, str | None, str | None], list[Work]] = defaultdict(list)
+def efficiency_rows(work: list[Work], *, by_agent: bool = False) -> list[dict[str, Any]]:
+    """Table 1: per action type × model × tier, outcomes, backed cost and cost per success, beside the estimate.
+    *by_agent*: per action type × agent × model × tier instead (each row also names its ``agent``), the cost the
+    trust page shows beside each unit (``auditor/trust_status.py``)."""
+    groups: dict[tuple[str, str | None, str | None, str | None], list[Work]] = defaultdict(list)
     for w in work:
-        groups[(w.kind, w.model, w.tier)].append(w)
+        groups[(w.kind, w.agent if by_agent else None, w.model, w.tier)].append(w)
     rows: list[dict[str, Any]] = []
-    for (kind, model, tier), ws in groups.items():
+    for (kind, agent, model, tier), ws in groups.items():
         n = len(ws)
         k = sum(w.success for w in ws)
         priced = [w for w in ws if w.usd is not None]
@@ -462,7 +464,7 @@ def efficiency_rows(work: list[Work]) -> list[dict[str, Any]]:
         tok_k = sum(w.success for w in tok)
         est = [w for w in ws if w.usd_estimate is not None]
         rows.append({
-            "action_type": kind, "model": model, "tier": tier, "n": n,
+            "action_type": kind, **({"agent": agent} if by_agent else {}), "model": model, "tier": tier, "n": n,
             **{b: sum(w.bucket == b for w in ws) for b in BUCKETS},
             "success_share": round(k / n, 4) if n else None, "success_interval": share_interval(k, n),
             "resolved_share": round(sum(w.bucket == "resolved" for w in ws) / n, 4) if n else None,
@@ -791,6 +793,7 @@ def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: d
         "since": since.isoformat(timespec="seconds"), "until": until.isoformat(timespec="seconds"),
         "definitions": SUCCESS_DEFINITIONS, "buckets": list(BUCKETS),
         "efficiency": efficiency_rows(work),
+        "efficiency_by_agent": efficiency_rows(work, by_agent=True),
         "waste": {**waste(work), "repeat_offenders": repeat_offenders(work, index, excluded_rules),
                   "rule_outcomes": rule_outcomes(index, excluded_rules),
                   "preflight_skips": preflight_skips(loop_runs, since, until)},
