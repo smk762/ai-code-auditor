@@ -204,3 +204,23 @@ def test_an_accepted_change_without_a_repo_key_does_not_redispatch_the_pending_m
     sent: list = []
     poll_dev_tips(mirrors_path=mirrors, state_path=state, dispatch=lambda ev: sent.append(ev) or {"accepted": True})
     assert [ev.source for ev in sent] == ["poll"]
+
+
+@pytest.mark.parametrize("branch, path", [("feat#1", "heads/feat%231"), ("a?b", "heads/a%3Fb"),
+                                          ("x%2Fy", "heads/x%252Fy"), ("fix/topic", "heads/fix/topic")])
+def test_fetch_branch_tip_encodes_branch_in_url(branch: str, path: str):
+    """A ``#`` in a branch name must not cut the URL to another branch's ref (``heads/feat`` for ``feat#1``)."""
+    import io
+    import json as _json
+
+    from auditor import merge_poll
+
+    seen: list[str] = []
+
+    def fake_open(req, timeout=None):
+        seen.append(req.full_url)
+        return io.BytesIO(_json.dumps({"object": {"sha": "c" * 40}}).encode())
+
+    with patch.object(merge_poll.http_open, "urlopen", side_effect=fake_open):
+        assert merge_poll.fetch_branch_tip("o/r", branch) == "c" * 40
+    assert seen == [f"https://api.github.com/repos/o/r/git/ref/{path}"]
