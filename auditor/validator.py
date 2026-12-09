@@ -1082,7 +1082,10 @@ def _stub_dist_info(root: Path, data: dict) -> str | None:
     name = project.get("name")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
         return None
-    version = project.get("version") if isinstance(project.get("version"), str) else "0.0.0+validate"
+    version = project.get("version")
+    # the repo's own text names a directory: a "/" or ".." in it would put the stub outside *root*
+    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+!_-]*", version) or ".." in version:
+        version = "0.0.0+validate"
     info = root / f"{canonicalize_name(name).replace('-', '_')}-{version}.dist-info"
     if any(root.glob("*.dist-info")):
         return None  # the tree ships its own, or an earlier run wrote one
