@@ -1,0 +1,369 @@
+"""The merge route's GitHub App credential (auditor/merge_app.py): installation tokens minted from the App's key,
+scoped to one repo and the route's permissions, cached until near expiry, re-minted once on a 401, never logged.
+GitHub is faked throughout and the key is a throwaway made here: no network, no real App."""
+from __future__ import annotations
+
+import json
+import logging
+import urllib.error
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from pathlib import Path
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from auditor import github_auth, merge_app, merge_enforcement, server_merge
+
+NOW = 1_800_000_000.0
+SLUG = "owner/demo"
+
+
+@pytest.fixture(scope="module")
+def keypair() -> tuple[bytes, bytes]:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption())
+    pub = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return pem, pub
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakeApp:
+    """GitHub's App endpoints. ``calls`` records (method, path, bearer, body); ``installed`` the repos it is on."""
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+        self.calls: list[tuple[str, str, str, object]] = []
+        self.installed = {SLUG: 4242, "owner/other": 4242}
+        self.mint: tuple[int, dict] | None = None  # a forced answer to the mint
+        self.jwt_status = 200
+        self.server_date: datetime | None = None
+        self.minted: list[str] = []
+
+    def request(self, method, path, *, bearer, body=None):
+        self.calls.append((method, path, bearer, body))
+        date = self.server_date
+        if self.jwt_status != 200:
+            return self.jwt_status, {"message": "A JSON web token could not be decoded"}, date
+        if path == "/app":
+            return 200, {"id": 777, "slug": "audit-merge"}, date
+        if path.startswith("/repos/") and path.endswith("/installation"):
+            slug = path[len("/repos/"):-len("/installation")]
+            return (200, {"id": self.installed[slug]}, date) if slug in self.installed else (404, {}, date)
+        if path.startswith("/app/installations/"):
+            if self.mint:
+                return (*self.mint, date)
+            if not any(f"owner/{r}" in self.installed for r in body["repositories"]):
+                return 422, {"message": "There is at least one repository that does not exist or is not accessible "
+                                        "to the parent installation."}, date
+            tok = f"ghs_minted{len(self.minted):02d}" + "t" * 30
+            self.minted.append(tok)
+            expires = datetime.fromtimestamp(self.clock() + 3600, UTC).isoformat().replace("+00:00", "Z")
+            return 201, {"token": tok, "expires_at": expires}, date
+        return 404, {}, date
+
+    def mints(self) -> list[tuple]:
+        return [c for c in self.calls if c[0] == "POST"]
+
+
+@pytest.fixture
+def app(tmp_path: Path, keypair, monkeypatch: pytest.MonkeyPatch):
+    pem, _ = keypair
+    key = tmp_path / "merge-app.pem"
+    key.write_bytes(pem)
+    key.chmod(0o600)
+    clock = Clock()
+    fake = FakeApp(clock)
+    tokens = merge_app.AppTokens(merge_app.AppSettings("12345", str(key)), hub=fake, clock=clock)
+    return {"tokens": tokens, "fake": fake, "clock": clock, "key": key, "pem": pem}
+
+
+# ── minting, scope and reuse ─────────────────────────────────────────────────
+
+def test_a_token_is_minted_scoped_to_the_one_repo_and_the_routes_permissions(app, keypair) -> None:
+    tok = app["tokens"].token(SLUG)
+    [(method, path, bearer, body)] = app["fake"].mints()
+    assert tok == app["fake"].minted[0]
+    assert (method, path) == ("POST", "/app/installations/4242/access_tokens")
+    assert body == {"repositories": ["demo"], "permissions": merge_app.PERMISSIONS}
+    assert merge_app.PERMISSIONS == {"contents": "write", "pull_requests": "read", "checks": "read",
+                                     "statuses": "read", "metadata": "read"}
+    claims = jwt.decode(bearer, keypair[1], algorithms=["RS256"], options={"verify_exp": False, "verify_iat": False})
+    assert claims == {"iss": "12345", "iat": int(NOW) - 60, "exp": int(NOW) + 300}
+    assert claims["exp"] - claims["iat"] < 600  # GitHub's 10 minute limit
+    assert jwt.get_unverified_header(bearer)["alg"] == "RS256"
+
+
+def test_a_token_is_reused_within_its_lifetime_and_minted_again_near_expiry(app) -> None:
+    first = app["tokens"].token(SLUG)
+    app["clock"].now += 3600 - merge_app.REFRESH_MARGIN_S - 1
+    assert app["tokens"].token(SLUG) == first and len(app["fake"].mints()) == 1
+    app["clock"].now += 2  # inside the safety margin
+    second = app["tokens"].token(SLUG)
+    assert second != first and len(app["fake"].mints()) == 2
+
+
+def test_each_repo_gets_its_own_token_and_its_installation_is_looked_up_once(app) -> None:
+    a, b = app["tokens"].token(SLUG), app["tokens"].token("owner/other")
+    assert a != b
+    assert [c[3]["repositories"] for c in app["fake"].mints()] == [["demo"], ["other"]]
+    app["tokens"].token(SLUG)
+    assert [c[1] for c in app["fake"].calls if c[1].endswith("/installation")] == [
+        "/repos/owner/demo/installation", "/repos/owner/other/installation"]
+
+
+def test_a_set_installation_id_skips_the_lookup(app) -> None:
+    t = merge_app.AppTokens(merge_app.AppSettings("12345", str(app["key"]), "99"), hub=app["fake"],
+                            clock=app["clock"])
+    t.token(SLUG)
+    assert [c[1] for c in app["fake"].calls] == ["/app/installations/99/access_tokens"]
+
+
+def test_the_cache_is_thread_safe(app) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        got = set(pool.map(lambda _: app["tokens"].token(SLUG), range(32)))
+    assert len(got) == 1 and len(app["fake"].mints()) == 1
+
+
+# ── failures: each its own reason, nothing secret in it ──────────────────────
+
+@pytest.mark.parametrize(("setup", "reason"), [
+    (lambda a: a["fake"].installed.clear(), "not_installed"),
+    (lambda a: setattr(a["fake"], "mint", (422, {"message": "permissions not granted"})), "permissions"),
+    (lambda a: setattr(a["fake"], "mint", (500, {"message": "boom"})), "github_error"),
+    (lambda a: setattr(a["fake"], "jwt_status", 401), "jwt_refused"),
+    (lambda a: (setattr(a["fake"], "jwt_status", 401),
+                setattr(a["fake"], "server_date", datetime.fromtimestamp(NOW + 400, UTC))), "clock_skew"),
+    (lambda a: a["key"].write_text("not a key"), "key_invalid"),
+    (lambda a: a["key"].unlink(), "key_unreadable"),
+])
+def test_a_mint_that_fails_names_its_reason_and_no_secret(app, setup, reason) -> None:
+    setup(app)
+    with pytest.raises(merge_app.MintError) as err:
+        app["tokens"].token(SLUG)
+    assert err.value.reason == reason
+    assert app["pem"].decode().splitlines()[1] not in str(err.value)
+    assert "BEGIN" not in str(err.value)
+
+
+def test_a_key_where_a_confined_validate_run_can_read_it_is_refused_unread(app) -> None:
+    assert merge_app.exposed_reason("/etc/argus/merge-app.pem")
+    assert merge_app.exposed_reason("/opt/keys/app.pem")
+    assert not merge_app.exposed_reason(app["key"])
+    t = merge_app.AppTokens(merge_app.AppSettings("12345", "/etc/argus/merge-app.pem"), hub=app["fake"])
+    with pytest.raises(merge_app.MintError) as err:
+        t.token(SLUG)
+    assert err.value.reason == "key_exposed" and app["fake"].calls == []
+
+
+def test_the_clock_skew_message_is_put_by_a_server_date_in_the_header(app) -> None:
+    app["fake"].jwt_status = 401
+    app["fake"].server_date = datetime.fromtimestamp(NOW - 3600, UTC)
+    with pytest.raises(merge_app.MintError, match="clock"):
+        app["tokens"].token(SLUG)
+    # the real hub reads that header from an RFC 7231 date
+    assert merge_app._date(format_datetime(datetime.fromtimestamp(NOW, UTC), usegmt=True)).timestamp() == NOW
+
+
+# ── a 401 on a cached token: one fresh mint, never more ──────────────────────
+
+def _hub_on(app, monkeypatch, answers: list) -> tuple[server_merge.GitHubMergeHub, list[str]]:
+    hub = server_merge.GitHubMergeHub(merge_app.AppTokenSource(app["tokens"], SLUG))
+    used: list[str] = []
+
+    def send(token, method, path, body, accept):
+        used.append(token)
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(hub, "_send", send)
+    return hub, used
+
+
+def _http(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://api.github.com/x", code, "nope", {}, None)  # type: ignore[arg-type]
+
+
+def test_a_401_on_a_cached_token_mints_once_more_and_retries_once(app, monkeypatch) -> None:
+    hub, used = _hub_on(app, monkeypatch, [_http(401), {"state": "open"}])
+    assert hub.pull_state(SLUG, 7)["state"] == "open"
+    assert len(app["fake"].mints()) == 2 and used == app["fake"].minted
+
+
+def test_a_second_401_is_final(app, monkeypatch) -> None:
+    hub, used = _hub_on(app, monkeypatch, [_http(401), _http(401), {"state": "open"}])
+    with pytest.raises(urllib.error.HTTPError):
+        hub.pull_state(SLUG, 7)
+    assert len(app["fake"].mints()) == 2 and len(used) == 2
+
+
+def test_a_static_token_is_never_retried(monkeypatch) -> None:
+    hub = server_merge.GitHubMergeHub("static-" + "s" * 30)
+    used: list[str] = []
+
+    def send(token, *a):
+        used.append(token)
+        raise _http(401)
+
+    monkeypatch.setattr(hub, "_send", send)
+    with pytest.raises(urllib.error.HTTPError):
+        hub.pull_state(SLUG, 7)
+    assert used == ["static-" + "s" * 30]
+
+
+def test_the_ci_read_retries_a_401_the_same_way(app, monkeypatch) -> None:
+    from auditor import pr_intel
+
+    hub = server_merge.GitHubMergeHub(merge_app.AppTokenSource(app["tokens"], SLUG))
+    used: list[str] = []
+
+    def graphql(token):
+        def call(q, v):
+            used.append(token)
+            if len(used) == 1:
+                raise _http(401)
+            return {"repository": {"object": {"statusCheckRollup": {"state": "SUCCESS"}}}}
+        return call
+
+    monkeypatch.setattr(pr_intel, "github_graphql", graphql)
+    assert hub.rollup(SLUG, "a" * 40) == {"statusCheckRollup": {"state": "SUCCESS"}}
+    assert used == app["fake"].minted and len(used) == 2
+
+
+# ── the credential kind and the identity ─────────────────────────────────────
+
+def _app_env(monkeypatch, key: Path, **extra: str) -> None:
+    monkeypatch.setenv(merge_app.APP_ID_ENV, "12345")
+    monkeypatch.setenv(merge_app.APP_KEY_FILE_ENV, str(key))
+    for k, v in extra.items():
+        monkeypatch.setenv(k, v)
+
+
+def test_the_credential_kind_is_read_from_the_settings_alone(app, monkeypatch) -> None:
+    monkeypatch.delenv(github_auth.MERGE_TOKEN_ENV, raising=False)
+    assert github_auth.merge_credential().kind == "none"
+    monkeypatch.setenv(github_auth.MERGE_TOKEN_ENV, "static-" + "s" * 30)
+    assert github_auth.merge_credential().kind == "static_token"
+    _app_env(monkeypatch, app["key"])
+    both = github_auth.merge_credential()
+    assert both.kind == "misconfigured" and "both" in both.problem and "never a mix" in both.problem
+    monkeypatch.delenv(github_auth.MERGE_TOKEN_ENV)
+    assert github_auth.merge_credential().kind == "app"
+    monkeypatch.delenv(merge_app.APP_KEY_FILE_ENV)
+    half = github_auth.merge_credential()
+    assert half.kind == "misconfigured" and merge_app.APP_KEY_FILE_ENV in half.problem
+
+
+def test_in_app_mode_the_identity_is_the_apps_slug_read_once(app, monkeypatch) -> None:
+    _app_env(monkeypatch, app["key"])
+    monkeypatch.delenv(github_auth.MERGE_IDENTITY_ENV, raising=False)
+    monkeypatch.setattr(merge_app, "GitHubAppHub", lambda: app["fake"])
+    assert github_auth.merge_identity() == "audit-merge[bot]"
+    assert github_auth.merge_identity() == "audit-merge[bot]"
+    assert [c[1] for c in app["fake"].calls] == ["/app"]
+    monkeypatch.setenv(github_auth.MERGE_IDENTITY_ENV, "explicit[bot]")
+    assert github_auth.merge_identity() == "explicit[bot]"  # the setting wins
+
+
+def test_an_identity_that_cant_be_read_is_empty_never_a_guess(app, monkeypatch) -> None:
+    _app_env(monkeypatch, app["key"])
+    monkeypatch.delenv(github_auth.MERGE_IDENTITY_ENV, raising=False)
+    app["fake"].jwt_status = 401
+    monkeypatch.setattr(merge_app, "GitHubAppHub", lambda: app["fake"])
+    assert github_auth.merge_identity() == ""
+
+
+def test_a_static_token_never_touches_the_app(monkeypatch) -> None:
+    monkeypatch.setenv(github_auth.MERGE_TOKEN_ENV, "static-" + "s" * 30)
+    monkeypatch.delenv(github_auth.MERGE_IDENTITY_ENV, raising=False)
+    monkeypatch.setattr(merge_app, "GitHubAppHub", lambda: pytest.fail("the App was asked in static-token mode"))
+    assert github_auth.merge_identity() == ""
+
+
+# ── never logged ─────────────────────────────────────────────────────────────
+
+def test_minting_logs_neither_the_token_nor_the_key(app, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    tok = app["tokens"].token(SLUG)
+    app["fake"].mint = (500, {"message": "boom"})
+    app["clock"].now += 4000
+    with pytest.raises(merge_app.MintError):
+        app["tokens"].token(SLUG)
+    text = caplog.text
+    assert tok not in text and "BEGIN" not in text and app["pem"].decode().splitlines()[1] not in text
+    assert tok in merge_app.live_tokens()  # so the route can scrub it
+
+
+# ── the forge check and the one-command verification ─────────────────────────
+
+class ReadHub:
+    def __init__(self, answers: dict) -> None:
+        self.answers = answers
+
+    def get(self, path: str):
+        return self.answers.get(path, (404, {}))
+
+
+def _rules(slug: str, actors: list[dict]) -> dict:
+    return {f"/repos/{slug}/branches/dev": (200, {"protected": False}),
+            f"/repos/{slug}/rules/branches/dev": (200, [{"type": "update", "ruleset_id": 3}]),
+            f"/repos/{slug}/rulesets/3": (200, {"bypass_actors": actors})}
+
+
+def test_the_check_says_per_repo_whether_the_app_is_installed_and_on_the_bypass_list(app, tmp_path) -> None:
+    hub = ReadHub({**_rules(SLUG, [{"actor_type": "Integration", "actor_id": 777, "bypass_mode": "always"}]),
+                   **_rules("owner/other", [{"actor_type": "RepositoryRole", "actor_id": 5}]),
+                   "/repos/owner/gone/branches/dev": (200, {"protected": False}),
+                   "/repos/owner/gone/rules/branches/dev": (403, {})})
+    app["fake"].installed.pop("owner/other")
+    rep = merge_enforcement.check(hub=hub, output_dir=tmp_path, app=app["tokens"],
+                                  targets=[("demo", SLUG), ("other", "owner/other"), ("gone", "owner/gone")])
+    rows = {r["repo"]: r for r in rep["repos"]}
+    assert (rows["demo"]["app_installed"], rows["demo"]["app_bypass"]) == (True, True)
+    assert (rows["other"]["app_installed"], rows["other"]["app_bypass"]) == (False, False)
+    assert (rows["gone"]["app_installed"], rows["gone"]["app_bypass"]) == (False, None)  # rules unread: unknown
+    assert rep["app"]["identity"] == "audit-merge[bot]" and app["fake"].mints() == []  # nothing minted
+
+
+def test_the_credential_command_mints_once_per_repo_and_never_prints_a_token(app, monkeypatch) -> None:
+    _app_env(monkeypatch, app["key"])
+    monkeypatch.delenv(github_auth.MERGE_IDENTITY_ENV, raising=False)
+    app["fake"].installed.pop("owner/other")
+    rep = merge_enforcement.credential(app=app["tokens"], targets=[("demo", SLUG), ("other", "owner/other")])
+    text = json.dumps(rep)
+    assert rep["identity"] == "audit-merge[bot]" and rep["ok"] is False
+    assert [(r["repo"], r["ok"], r["reason"]) for r in rep["repos"]] == [("demo", True, None),
+                                                                        ("other", False, "not_installed")]
+    assert all(t not in text for t in app["fake"].minted) and "BEGIN" not in text
+
+
+def test_the_credential_command_flags_an_identity_setting_the_app_doesnt_merge_as(app, monkeypatch) -> None:
+    _app_env(monkeypatch, app["key"], AI_AUDIT_MERGE_IDENTITY="someone-else[bot]")
+    rep = merge_enforcement.credential(app=app["tokens"], targets=[("demo", SLUG)])
+    assert rep["ok"] is False and "reconciliation" in rep["warning"]
+
+
+def test_the_credential_command_in_static_mode_mints_nothing(monkeypatch) -> None:
+    monkeypatch.setenv(github_auth.MERGE_TOKEN_ENV, "static-" + "s" * 30)
+    rep = merge_enforcement.credential(targets=[("demo", SLUG)])
+    assert rep["credential"]["kind"] == "static_token" and rep["ok"] is True and rep["repos"] == []
+    assert "static-" not in json.dumps(rep)
+
+
+def test_the_jwt_lifetime_stays_under_githubs_limit() -> None:
+    assert merge_app.JWT_BACKDATE_S + merge_app.JWT_LIFETIME_S < 600
+    assert timedelta(seconds=merge_app.REFRESH_MARGIN_S) < timedelta(hours=1)

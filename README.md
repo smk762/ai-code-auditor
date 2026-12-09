@@ -319,7 +319,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit merge-grant add` | Let the merge route merge for an agent in named repos while its rank is pr (never past the sensitive list, policy paths, a suspension, an unvalidated diff, red CI or a repo whose CI isn't a merge signal) |
 | `ai-audit merge-grant revoke` | End a live grant now |
 | `ai-audit merge-grant list` | The live grants |
-| `ai-audit merge-enforcement` | Is the merge route the only thing merging into dev? Read-only: branch protection per repo (check), merges the route's log doesn't account for (reconcile) |
+| `ai-audit merge-enforcement` | Is the merge route the only thing merging into dev? Read-only: branch protection per repo (check), merges the route's log doesn't account for (reconcile), the merge credential works (credential) |
 | `ai-audit agents` | Per-agent reports (#501) |
 | `ai-audit agents usage` | Per agent token (and the shared token): API calls, claims, validate_patch runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and the last 7 days |
 | `ai-audit actions` | The action record (#546): each agent action with model, tier, outcome, tokens and backed cost, joined from the action log, pack-loop logs and spend ledger |

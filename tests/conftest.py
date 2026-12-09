@@ -72,6 +72,17 @@ def _patch_tests_may_use_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_merge_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never mint with this host's GitHub App (a checkout's .env may name its key file): every test starts with no
+    App settings and an empty token cache; tests of the App set their own key and fake GitHub."""
+    from auditor import merge_app
+
+    for var in merge_app.APP_ENVS:
+        monkeypatch.delenv(var, raising=False)
+    merge_app.reset()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests from reading or writing the real review cache under index/."""
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "0")
