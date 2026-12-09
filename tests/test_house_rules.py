@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -228,3 +229,12 @@ def test_caller_supplied_class_and_paths_never_earn_auto_merge(client, tmp_path:
     body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent, "class": "style",
                                                          "paths": "app/x.py", "title": "Tidy"}).json()
     assert body["may_merge"] is False and body["level"] != "auto_merge", body
+
+
+@pytest.mark.parametrize("doc", ["AGENTS.md", ".env.example"])
+def test_the_documented_api_base_is_https(doc: str) -> None:
+    # pack-ai-code-auditor-5f8efcdecf: agents send their token on every write; an http:// base sends it in cleartext
+    text = (Path(__file__).resolve().parent.parent / doc).read_text(encoding="utf-8")
+    bases = re.findall(r"(?:audit API base \(`|AI_AUDIT_PUBLIC_BASE_URL=)(\S+?)[`\s]", text)
+    assert bases, f"{doc}: documents no API base"
+    assert not [b for b in bases if b.startswith("http://")], f"{doc}: the API base must be https://, not {bases}"
