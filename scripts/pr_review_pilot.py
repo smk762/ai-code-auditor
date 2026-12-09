@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Pilot: would `/code-review` on feature PRs into `dev` catch what the post-merge diff audit later found?
+
+Feature PRs (no ``Pack:`` trailer, no "Audit packs" section) carry ~75% of introduced findings (#617), and they
+reach `dev` with CI only. Before a house rule asks every authoring session to run `/code-review`, this measures
+it on PRs already merged, where the answer is partly known.
+
+The answer key ("oracle") is #617's proxy: a ``diff_audit`` pack detected within ``--window-h`` hours after the
+PR merged whose flagged line is one the PR added. It is a proxy in both directions: the diff audit misses bugs
+and flags non-bugs, so findings the review makes that the oracle lacks go to a CSV for a person to label.
+
+    select   pick PRs: half with oracle hits (recall), half without (extra-finding rate); writes plan.json
+    run      one headless Opus session per PR: `/code-review <level> <pr>`, read-only, in a scratch clone
+    score    recall against the oracle, findings per PR, cost per PR; writes labels.csv for a person
+
+`run --dry-run` prints the worst-case cost (PRs x session cap) and spends nothing. Sessions bill the login's
+plan by default (``--billing plan``), as an authoring session would; ``--billing api`` puts them in the
+spend ledger's ``pack_loop`` lane. Nothing here writes a mirror: the scratch clone is made from it, read-only.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO = "ai-code-auditor"
+SLUG = "smk762/ai-code-auditor"
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+LINE_TOLERANCE = 5
+SESSION_CAP_USD = 4.0
+PROMPT = (
+    "Use the Skill tool to run the code-review skill with args \"{level} {pr}\" on pull request #{pr} of this "
+    "repository. Review only: don't pass --fix or --comment, change no file, post nothing to GitHub.\n"
+    "When it finishes, end your reply with every finding as one JSON array in a ```json block, each item "
+    "{{\"file\": repo-relative path, \"line\": int, \"severity\": \"CRITICAL|HIGH|MEDIUM|LOW\", "
+    "\"summary\": one sentence}}. An empty review is []."
+)
+
+
+def is_feature_pr(body: str | None) -> bool:
+    """A PR no audit pack produced: no ``Pack:`` trailer and no "Audit packs" section."""
+    return not re.search(r"^Pack:|Audit packs", body or "", re.MULTILINE)
+
+
+def added_lines(diff: str) -> dict[str, set[int]]:
+    """Lines each file gains in a ``git diff -U0``, in the new file's numbering."""
+    out: dict[str, set[int]] = {}
+    path = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+        elif path and (m := re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)):
+            start, count = int(m.group(1)), int(m.group(2) or 1)
+            out.setdefault(path, set()).update(range(start, start + count))
+    return out
+
+
+def rel_path(file_path: str, repo_path: str = "") -> str:
+    """A pack's file path relative to the repo: its ``repo.path`` prefix, else everything up to the repo's name
+    (merge audits read an export whose root is a temp dir), else as given."""
+    if repo_path and file_path.startswith(repo_path.rstrip("/") + "/"):
+        return file_path[len(repo_path.rstrip("/")) + 1:]
+    if (i := file_path.find(f"/{REPO}/")) >= 0:
+        return file_path[i + len(REPO) + 2:]
+    return file_path.lstrip("/")
+
+
+def _parse_time(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+def load_diff_packs(packs_dir: Path) -> list[dict[str, Any]]:
+    """This repo's ``diff_audit`` packs as {file, line, severity, detected_at, id, status}."""
+    out = []
+    for f in packs_dir.glob("pack-*.yaml"):
+        text = f.read_text(errors="replace")
+        if "kind: diff_audit" not in text or f"name: {REPO}\n" not in text:
+            continue
+        p = yaml.safe_load(text) or {}
+        loc, prov = p.get("location") or {}, p.get("provenance") or {}
+        if p.get("kind") != "diff_audit" or (p.get("repo") or {}).get("name") != REPO or not loc.get("line"):
+            continue
+        out.append({"id": p.get("work_item_id", f.stem), "file": rel_path(loc.get("file_path", ""),
+                                                                           (p.get("repo") or {}).get("path", "")),
+                    "line": int(loc["line"]), "severity": str((p.get("priority") or {}).get("severity", "")).upper(),
+                    "detected_at": prov.get("detected_at", ""), "status": p.get("status", "")})
+    return out
+
+
+def oracle_for(pr: dict[str, Any], added: dict[str, set[int]], packs: list[dict[str, Any]],
+               window_h: float) -> list[dict[str, Any]]:
+    """Packs detected within *window_h* hours after *pr* merged that flag a line it added."""
+    merged = _parse_time(pr["mergedAt"])
+    hits = []
+    for p in packs:
+        if not p["detected_at"]:
+            continue
+        if not merged <= _parse_time(p["detected_at"]) <= merged + timedelta(hours=window_h):
+            continue
+        if p["line"] in added.get(p["file"], ()):
+            hits.append(p)
+    return hits
+
+
+def choose(prs: list[dict[str, Any]], n: int, seed: int) -> list[dict[str, Any]]:
+    """Up to n/2 PRs with oracle hits and the rest without, drawn with *seed*; fewer seeded ones leave room."""
+    rng = random.Random(seed)
+    seeded = [p for p in prs if p["oracle"]]
+    clean = [p for p in prs if not p["oracle"]]
+    rng.shuffle(seeded)
+    rng.shuffle(clean)
+    take = seeded[: n // 2]
+    take += clean[: n - len(take)]
+    return sorted(take, key=lambda p: p["number"])
+
+
+def parse_findings(text: str) -> list[dict[str, Any]] | None:
+    """The last ```json array in a session's reply; None when there is none that parses."""
+    for block in reversed(re.findall(r"```json\s*(.*?)```", text or "", re.DOTALL)):
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        if isinstance(data, list):
+            return [f for f in data if isinstance(f, dict)]
+    return None
+
+
+def matches(finding: dict[str, Any], oracle_pack: dict[str, Any], tol: int = LINE_TOLERANCE) -> bool:
+    try:
+        line = int(finding.get("line") or 0)
+    except (TypeError, ValueError):
+        return False
+    path = str(finding.get("file") or "").lstrip("./")
+    return path == oracle_pack["file"] and abs(line - oracle_pack["line"]) <= tol
+
+
+def _sh(*cmd: str, cwd: Path | None = None) -> str:
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def cmd_select(a: argparse.Namespace) -> int:
+    mirror = Path(a.mirror).expanduser()
+    prs = json.loads(_sh("gh", "pr", "list", "--repo", SLUG, "--state", "merged", "--base", "dev", "--limit",
+                         "1000", "--search", f"merged:{a.since}..{a.until}",
+                         "--json", "number,title,mergedAt,mergeCommit,additions,body,author"))
+    packs = load_diff_packs(Path(a.packs_dir))
+    pool = []
+    for pr in prs:
+        sha = (pr.get("mergeCommit") or {}).get("oid", "")
+        if (not is_feature_pr(pr.get("body")) or not sha or pr["additions"] > a.max_additions
+                or (pr.get("author") or {}).get("is_bot")):
+            continue
+        try:
+            added = added_lines(_sh("git", "-C", str(mirror), "diff", "-U0", "--no-renames", f"{sha}^1", sha))
+        except subprocess.CalledProcessError:
+            continue  # merge commit not in the mirror yet
+        hits = oracle_for(pr, added, packs, a.window_h)
+        pool.append({"number": pr["number"], "title": pr["title"], "mergedAt": pr["mergedAt"], "merge": sha,
+                     "additions": pr["additions"], "oracle": hits})
+    plan = choose(pool, a.n, a.seed)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "plan.json").write_text(json.dumps({"since": a.since, "until": a.until, "window_h": a.window_h,
+                                               "seed": a.seed, "pool": len(pool),
+                                               "pool_with_oracle": sum(bool(p["oracle"]) for p in pool),
+                                               "prs": plan}, indent=1) + "\n")
+    print(f"{len(pool)} feature PRs in range, {sum(bool(p['oracle']) for p in pool)} with oracle hits; "
+          f"chose {len(plan)} ({sum(bool(p['oracle']) for p in plan)} seeded) -> {out / 'plan.json'}")
+    return 0
+
+
+def cmd_run(a: argparse.Namespace) -> int:
+    out = Path(a.out)
+    plan = json.loads((out / "plan.json").read_text())["prs"]
+    results_path = out / f"results-{a.level}.jsonl"
+    done = {json.loads(x)["number"] for x in results_path.read_text().splitlines()} if results_path.exists() else set()
+    todo = [p for p in plan if p["number"] not in done][: a.limit or None]
+    lines = sum(p["additions"] for p in todo)
+    print(f"{len(todo)} PR(s) to review at {a.level} ({lines} added lines), {a.model}, billing={a.billing}; "
+          f"worst case {len(todo)} x ${a.cap:.2f} = ${len(todo) * a.cap:.2f}"
+          + (" (plan usage, not ledger dollars)" if a.billing == "plan" else " (pack_loop lane)"))
+    if a.dry_run or not todo:
+        return 0
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from auditor import pack_loop
+
+    with tempfile.TemporaryDirectory(prefix="pr-review-pilot-") as tmp:
+        clone = Path(tmp) / REPO
+        _sh("git", "clone", "-q", "--no-checkout", str(Path(a.mirror).expanduser()), str(clone))
+        _sh("git", "remote", "set-url", "origin", f"https://github.com/{SLUG}.git", cwd=clone)
+        for pr in todo:
+            _sh("git", "checkout", "-q", "--detach", "--force", f"{pr['merge']}^2", cwd=clone)
+            res = pack_loop.run_session(a.binary, PROMPT.format(level=a.level, pr=pr["number"]), clone,
+                                        budget_usd=a.cap, model=a.model, timeout_s=a.timeout_s,
+                                        note=f"pr-review-pilot:{pr['number']}:{a.level}", billing=a.billing)
+            row = {"number": pr["number"], "level": a.level, "model": a.model, "billing": a.billing,
+                   "is_error": bool(res.get("is_error")), "cost_usd": res.get("total_cost_usd"),
+                   "num_turns": res.get("num_turns"), "tokens": pack_loop.session_tokens(res),
+                   "findings": parse_findings(str(res.get("result") or "")),
+                   "result_tail": str(res.get("result") or "")[-4000:]}
+            with results_path.open("a") as fh:
+                fh.write(json.dumps(row) + "\n")
+            print(f"#{pr['number']}: {'error' if row['is_error'] else 'ok'} cost={row['cost_usd']} "
+                  f"findings={None if row['findings'] is None else len(row['findings'])}")
+    return 0
+
+
+def cmd_score(a: argparse.Namespace) -> int:
+    out = Path(a.out)
+    plan = {p["number"]: p for p in json.loads((out / "plan.json").read_text())["prs"]}
+    rows = [json.loads(x) for x in (out / f"results-{a.level}.jsonl").read_text().splitlines()]
+    ok = [r for r in rows if not r["is_error"] and r["findings"] is not None]
+    min_sev = SEVERITIES.index(a.min_severity)
+    caught = total = 0
+    labels = []
+    for r in ok:
+        oracle = [p for p in plan[r["number"]]["oracle"] if p["severity"] in SEVERITIES[: min_sev + 1]]
+        total += len(oracle)
+        caught += sum(any(matches(f, o) for f in r["findings"]) for o in oracle)
+        for f in r["findings"]:
+            hit = next((o["id"] for o in plan[r["number"]]["oracle"] if matches(f, o)), "")
+            labels.append({"pr": r["number"], "file": f.get("file"), "line": f.get("line"),
+                           "severity": f.get("severity"), "summary": f.get("summary"), "oracle_pack": hit,
+                           "label": ""})
+    costs = [float(r["cost_usd"]) for r in ok if r.get("cost_usd") is not None]
+    with (out / f"labels-{a.level}.csv").open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(labels[0]) if labels else ["pr"])
+        w.writeheader()
+        w.writerows(labels)
+    seeded = [r for r in ok if plan[r["number"]]["oracle"]]
+    summary = {
+        "level": a.level, "reviewed": len(ok), "errors": len(rows) - len(ok),
+        f"oracle_{a.min_severity}+": total, "caught": caught, "recall": round(caught / total, 2) if total else None,
+        "findings_per_pr": round(len(labels) / len(ok), 2) if ok else None,
+        "findings_per_pr_seeded": round(sum(len(r["findings"]) for r in seeded) / len(seeded), 2) if seeded else None,
+        "findings_per_pr_clean": round(sum(len(r["findings"]) for r in ok if r not in seeded) / (len(ok) - len(seeded)), 2)
+        if len(ok) > len(seeded) else None,
+        "cost_usd_mean": round(statistics.mean(costs), 2) if costs else None,
+        "cost_usd_median": round(statistics.median(costs), 2) if costs else None,
+        "labels_csv": str(out / f"labels-{a.level}.csv"),
+    }
+    print(json.dumps(summary, indent=1))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--out", default="reports/pr_review_pilot")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("select")
+    s.add_argument("--since", required=True, help="merged on or after, YYYY-MM-DD")
+    s.add_argument("--until", required=True, help="merged on or before, YYYY-MM-DD")
+    s.add_argument("--n", type=int, default=20)
+    s.add_argument("--seed", type=int, default=617)
+    s.add_argument("--window-h", type=float, default=48)
+    s.add_argument("--max-additions", type=int, default=1500, help="skip bigger PRs (cost outliers)")
+    s.add_argument("--packs-dir", default="reports/agent_packs")
+    s.add_argument("--mirror", default=f"~/mirrors/{REPO}")
+    r = sub.add_parser("run")
+    r.add_argument("--level", default="high", choices=("low", "medium", "high", "xhigh"))
+    r.add_argument("--model", default="claude-opus-5-5")
+    r.add_argument("--billing", default="plan", choices=("plan", "api"))
+    r.add_argument("--cap", type=float, default=SESSION_CAP_USD, help="USD cap per session (--max-budget-usd)")
+    r.add_argument("--limit", type=int, default=0, help="review at most this many PRs this run (0: all)")
+    r.add_argument("--timeout-s", type=int, default=3600)
+    r.add_argument("--binary", default="claude")
+    r.add_argument("--mirror", default=f"~/mirrors/{REPO}")
+    r.add_argument("--dry-run", action="store_true")
+    c = sub.add_parser("score")
+    c.add_argument("--level", default="high")
+    c.add_argument("--min-severity", default="MEDIUM", choices=SEVERITIES)
+    a = ap.parse_args(argv)
+    return {"select": cmd_select, "run": cmd_run, "score": cmd_score}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
