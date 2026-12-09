@@ -291,8 +291,10 @@ async def merge_pr(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
 async def tag_decide(ctx: Context, repo: str, level: str) -> dict[str, Any]:
     """Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not:
     would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with
-    its reason, read from GitHub and the server's own records. not_checked lists what only the act checks. Never
-    make a nightly-* or v* tag any other way: tags come only from the tag route."""
+    its reason, read from GitHub and the server's own records. Only confirmed harm (a revert, or a fix-forward a
+    person labelled harmful) refuses; facts.harm counts the packs that came back and the fix-forwards waiting for a
+    label, which don't. not_checked lists what only the act checks. Never make a nightly-* or v* tag any other way:
+    tags come only from the tag route."""
     return (await _call(ctx, "GET", "/audit/autonomy/tag/decide", params={"repo": repo, "level": level})).json()
 
 

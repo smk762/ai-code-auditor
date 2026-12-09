@@ -64,7 +64,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `tag_decide(repo, level)`
 
-**Read-only.** Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not: would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with its reason, read from GitHub and the server's own records. not_checked lists what only the act checks. Never make a nightly-* or v* tag any other way: tags come only from the tag route.
+**Read-only.** Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not: would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with its reason, read from GitHub and the server's own records. Only confirmed harm (a revert, or a fix-forward a person labelled harmful) refuses; facts.harm counts the packs that came back and the fix-forwards waiting for a label, which don't. not_checked lists what only the act checks. Never make a nightly-* or v* tag any other way: tags come only from the tag route.
 
 ### `work_handoff(ids, repo)`
 
