@@ -14,7 +14,10 @@ the harm labels:
   with the holds the config decides: an outside model in a repo that hasn't opted in, or with no night budget, is
   ``held`` and its pack goes on; a key missing from the loop's env is the loop's to say). Eligible: work, not a
   class guard or readiness pack, of the tier, and not a security or sensitive pack (those go to Opus, never split).
-* **attempted**: packs a pack-loop session worked with this comparison's deal, on the arm's own model.
+* **attempted**: packs a pack-loop session worked with this comparison's deal, on the arm's own model. A session a
+  person forced onto the arm's model (``pack-loop --model``, tier ``forced``) on one of its packs is shown as
+  ``forced_not_counted`` and never counted: the hash didn't pick the pack. A comparison with dealt packs and no
+  session says why in ``no_sessions_why``, from the run logs.
 * **resolved (verified)**: an attempted pack that validate_patch resolved on a run the server credits to the arm's
   agent (its own token, ``merge_trust.record``): the rule ranks earn by. A pack resolved any other way (another
   agent, the shared token) is shown as ``resolved_not_credited`` and never counted. By evidence kind from the pack.
@@ -306,6 +309,10 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
     rows = [r for r in sessions if not r.get("preflight") and r.get("comparison") == c.name
             and r.get("model") == arm.model and (comparisons.deal(c, pid := str((r.get("pick") or {}).get("id") or ""))
                                                  or Arm("", "")).model == arm.model and pid]
+    # sessions a person forced onto this arm's model (``pack-loop --model``) on packs dealt to it: the hash didn't
+    # pick them, so counting them would let a hand-picked sample into the comparison; shown, never counted
+    forced = [r for r in sessions if not r.get("preflight") and r.get("tier") == "forced"
+              and r.get("model") == arm.model and str((r.get("pick") or {}).get("id") or "") in mine]
     by_pack: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in sorted(rows, key=lambda r: str(r.get("started_at") or "")):
         by_pack[str(r["pick"]["id"])].append(r)
@@ -383,6 +390,7 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
         "assigned": len(assigned), "assigned_open": sum(repos.values()), "assigned_open_by_repo": dict(repos.most_common()),
         "held": dict(held.most_common()),
         "attempted": n, "sessions": len(rows),
+        "forced_not_counted": {"packs": len({str(r["pick"]["id"]) for r in forced}), "sessions": len(forced)},
         "resolved": k, "resolve_rate": round(k / n, 4) if n else None,
         "resolve_interval": cost_efficiency.share_interval(k, n),
         "by_evidence": dict(evidence.most_common()),
@@ -444,6 +452,39 @@ def pair(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
 
 # ── the report ───────────────────────────────────────────────────────────────
 
+def _last_stop(output_dir: Path) -> str:
+    """Why the pack loop's last run stopped (``LATEST.json``'s ``stopped``), or ""."""
+    from auditor.pack_loop import REPORT_DIR
+
+    try:
+        rep = json.loads((output_dir / REPORT_DIR / "LATEST.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(rep.get("stopped") or "") if isinstance(rep, dict) else ""
+
+
+def no_sessions_why(c: Comparison, arms: list[dict[str, Any]], sessions: list[dict[str, Any]],
+                    last_stop: str = "") -> str | None:
+    """One line on why comparison *c* has dealt packs but no session ever ran by its deal, from the run logs: the
+    tiers the loop's routed sessions were at, and how its last run stopped. None once a session ran by the deal."""
+    if any(a["sessions"] for a in arms):
+        return None
+    routed = [r for r in sessions if not r.get("preflight") and r.get("tier") and r.get("tier") != "forced"]
+    by_tier = Counter(tier_of({"severity": (r.get("pick") or {}).get("severity")}) or "unknown" for r in routed)
+    if not routed:
+        line = "The pack loop hasn't routed a session yet"
+    elif by_tier.get(c.tier):
+        line = (f"The loop routed {by_tier[c.tier]} {c.tier} session(s), none by this comparison's deal "
+                f"(before its start, or routed by an earlier rule)")
+    else:
+        seen = ", ".join(f"{n} {t}" for t, n in sorted(by_tier.items(), key=lambda kv: -kv[1]))
+        line = (f"The nightly loop has worked only {' and '.join(sorted(by_tier))}-tier packs so far: "
+                f"{len(routed)} routed sessions ({seen}), 0 at {c.tier}")
+    forced = sum(a["forced_not_counted"]["sessions"] for a in arms)
+    return (line + (f"; {forced} forced session(s) on its packs aren't counted" if forced else "")
+            + (f". Last run: {last_stop}" if last_stop else "") + ".")
+
+
 def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Comparison] | None = None,
           trust: dict[str, Any] | None = None, labels: dict[str, str] | None = None) -> dict[str, Any]:
     """The report, built from the records under *output_dir*. Read-only; seconds at most (one pass over the index)."""
@@ -464,6 +505,7 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
         except (OSError, ValueError):
             trust = {}
     labels = harm_labels.harm_map(out) if labels is None else labels
+    last_stop = _last_stop(out)
     rows = []
     for c in comps:
         arms = [arm_report(c, a, assigned=d["arm"].get((c.name, a.agent), []), held=d["held"].get((c.name, a.agent),
@@ -475,7 +517,8 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
         for a in arms:
             a["assigned_share"] = round(a["assigned"] / assigned, 4) if assigned else None
         rows.append({**c.as_dict(), "started": c.started(now.date()), "arms": arms, "pairs": pairs,
-                     "eligible_in_tier": d["eligible"].get(c.tier, 0)})
+                     "eligible_in_tier": d["eligible"].get(c.tier, 0),
+                     "no_sessions_why": no_sessions_why(c, arms, sessions, last_stop) if assigned else None})
     return {
         "generated_at": now.isoformat(timespec="seconds"),
         "config": str(comparisons.config_file()),
@@ -490,6 +533,8 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
                         "now, by sha256(salt:pack id), after the earlier comparisons of the tier. Held: the config "
                         "keeps the pack from the arm (an outside model in a repo without allow_outside_models, or "
                         "with no night budget): it goes on to the next comparison.",
+            "forced_not_counted": "Sessions a person forced onto the arm's model (pack-loop --model) on packs it "
+                                  "deals this arm: the hash didn't pick them, so they stay out of every count.",
             "resolve_rate": "Resolved with a validate_patch run credited to the arm's agent, over packs attempted "
                             "by the arm's sessions under this comparison.",
             "interval": "90% two-sided (Newcombe, from each rate's Clopper-Pearson bounds).",
@@ -674,6 +719,9 @@ def render(rep: dict[str, Any]) -> str:
                          f"{a['outcomes']['error']:>6} {a['skipped_for_budget']:>11} "
                          f"{_usd(a['cost']['usd_per_resolved']):>11} "
                          f"{(str(a['cost']['tokens_per_resolved']) if a['cost']['tokens_per_resolved'] else '-'):>12}")
+            if (fc := a["forced_not_counted"])["sessions"]:
+                lines.append(f"      forced on this arm's packs, not counted: {fc['packs']} packs "
+                             f"({fc['sessions']} sessions, pack-loop --model)")
             for reason, n in a["held"].items():
                 lines.append(f"      held {n}: {reason}")
             for reason, s in a["skipped"].items():
@@ -683,6 +731,8 @@ def render(rep: dict[str, Any]) -> str:
                 lines.append(f"      later: {lt['prs']} PRs ({lt['mature']} mature), {lt['reverted']} reverted, "
                              f"{lt['harm_labelled']} harmful, {lt['harm_pending_label']} waiting for a label, "
                              f"{lt['came_back']} came back")
+        if c.get("no_sessions_why"):
+            lines.append(f"  {c['no_sessions_why']}")
         for p in c["pairs"]:
             lines.append(f"  {p['a']} vs {p['b']}: {p['state']}. {p['text']}")
     return "\n".join(lines)
