@@ -17,6 +17,25 @@
     <p class="hint">What defines trust, how it is earned and what it unlocks: <a href="/ui/trust/policy">the trust policy</a>. Cost per successful outcome per model and tier, and where tokens could be cut: <a href="/ui/cost">cost efficiency</a> (cost never moves a rank).</p>
   </header>
 
+  <section class="grid" id="ranks-card">
+    <div class="card span-12">
+      <h2>Where each agent stands</h2>
+      <p class="hint" id="ranks-sub">Loading…</p>
+      <p class="hint">Each unit is an agent in a risk tier. Its rank and the sentence after it are what <span class="mono">/audit/autonomy/decide</span> answers for a change in that tier alone; the run toward the next rank is the nightly state's. Ranks: <span class="mono">report</span> (findings only) → <span class="mono">pr</span> (opens PRs a person merges) → <span class="mono">merge</span> (the server merges on green CI). Same answer without the page: <span class="mono">GET /audit/trust/ranks.json?agent=&amp;tier=</span> or <span class="mono">ai-audit trust status [--agent A] [--tier T]</span>.</p>
+      <div class="table-wrap"><table id="ranks-grid"><thead><tr><th>Agent</th><th>LOW</th><th>MEDIUM</th><th>HIGH</th></tr></thead><tbody><tr><td colspan="4" class="empty">Loading…</td></tr></tbody></table></div>
+      <p class="hint" id="ranks-empty"></p>
+      <div id="ranks-units"></div>
+    </div>
+  </section>
+
+  <section class="grid" id="comparisons-card">
+    <div class="card span-12">
+      <h2>Comparisons</h2>
+      <p class="hint">Agents compared on like work: packs of a tier dealt between them by a hash of the pack id. A comparison informs a person; it never moves a rank.</p>
+      <div id="comparisons">Loading…</div>
+    </div>
+  </section>
+
   <section class="grid" id="kpis" aria-label="Headline numbers"></section>
 
   <section class="grid" id="gates-card" hidden>
@@ -425,7 +444,141 @@ function renderSpendGain(rep) {
   }).join("");
 }
 
+// ── where each agent stands (GET /audit/trust/ranks.json, auditor/trust_status.py): JS only formats ──
+const pct1 = (x) => x == null ? "—" : `${(x * 100).toFixed(1).replace(/\.0$/, "")}%`;
+const code = (s) => `<span class="mono">${esc(s)}</span>`;
+const unitId = (key) => `unit-${String(key).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+const prLink = (u) => safeUrl(u) ? `<a href="${esc(safeUrl(u))}">${esc(String(u).replace(/^https:\/\/github\.com\/[^/]+\//, "").replace("/pull/", "#"))}</a>` : esc(u || "—");
+const when = (iso) => iso ? `<span title="${esc(iso)}">${esc(String(iso).slice(0, 10))}</span>` : "—";
+const bar = (fraction, label) => `<div class="rank-bar" role="img" aria-label="${esc(label)}"><div class="track"><div class="fill" style="width:${Math.max(0, Math.min(1, Number(fraction) || 0)) * 100}%"></div></div><div class="muted">${esc(label)}</div></div>`;
+
+function badges(c) {
+  const b = c.badges, out = [];
+  if (b.provisional) out.push(`<span class="tag" title="one rank below its predecessor until its own record earns it">provisional${b.inherited_from ? ` (from ${esc(b.inherited_from)})` : ""}</span>`);
+  if (b.pinned) out.push(`<span class="tag regressed" title="${esc(b.pinned.reason)}">pinned ${esc(b.pinned.rank)}</span>`);
+  b.repo_pins.forEach((o) => out.push(`<span class="tag" title="${esc(o.reason)}">pinned ${esc(o.rank)} in ${esc(o.repo)}</span>`));
+  b.suspended.forEach((s) => out.push(`<span class="tag regressed" title="${esc(s.reason)}">suspended ${esc(s.id)} (${esc(`${s.repo}/${s.finding_class}/${s.agent}`)})</span>`));
+  b.grants.forEach((g) => out.push(`<span class="tag ok" title="${esc(g.reason)}">grant ${esc(g.id)}, expires <span title="${esc(g.expires)}">${esc(UI.until(g.expires))}</span></span>`));
+  if (b.eligible_for) out.push(`<span class="tag" title="its record earns this; held below it">eligible for ${esc(b.eligible_for)}</span>`);
+  return out.join(" ");
+}
+
+function cell(c) {
+  if (!c) return `<td class="muted">—</td>`;
+  if (!c.history) return `<td class="muted">${code(c.rank)} <span class="muted">no history</span></td>`;
+  const r = c.run, e = c.effectiveness;
+  return `<td><a href="#${unitId(c.unit)}" data-open="${esc(unitId(c.unit))}">${code(c.rank)}</a> ${badges(c)}` +
+    bar(c.next.progress.fraction, `harm run ${r.run} / ${r.n}${r.maturing.count ? ` · ${r.maturing.count} maturing` : ""}`) +
+    `<div class="muted">effectiveness ${esc(e.verdict)}: ${int(e.packs)} / ${int(e.min_sample)} packs</div></td>`;
+}
+
+function interval(e) {
+  // the 95% interval drawn against the tolerance line; the scale is the page's (0 to a bit past the larger)
+  const top = Math.min(1, Math.max(e.upper || 0, (e.tolerance || 0) * 2, 0.1));
+  const at = (x) => `${(Math.min(top, x || 0) / top) * 100}%`;
+  return `<div class="ci" role="img" aria-label="95% bounds ${pct1(e.lower)} to ${pct1(e.upper)} against the tolerance ${pct1(e.tolerance)}">` +
+    `<div class="ci-span" style="left:${at(e.lower)};width:calc(${at(e.upper)} - ${at(e.lower)})"></div>` +
+    (e.rate != null ? `<div class="ci-rate" style="left:${at(e.rate)}"></div>` : "") +
+    `<div class="ci-tol" style="left:${at(e.tolerance)}" title="tolerance ${pct1(e.tolerance)}"></div></div>` +
+    `<div class="muted">0 to ${pct1(top)} · the line is the tolerance ${pct1(e.tolerance)}</div>`;
+}
+
+const KIND = { revert: "reverted", harm_label: "fix-forward labelled harmful" };
+
+function unitDetail(c, doc) {
+  const r = c.run, e = c.effectiveness, nx = c.next, lh = c.last_harm;
+  const needs = nx.rank ? (nx.needs.length
+      ? `<ol class="needs">${nx.needs.map((x, i) => `<li${i === 0 ? ` class="first"` : ""}>${esc(x.text)}${x.code === "harm_labels" ? ` (<a href="${esc(doc.harm_label_page)}">label them</a>)` : ""}</li>`).join("")}</ol>`
+      : `<p>Nothing left: its record earns ${esc(nx.rank)}.</p>`)
+    : `<p>${esc(nx.keeps || "")}</p>`;
+  const mat = r.maturing;
+  const effLine = e.verdict === "short"
+    ? `${int(e.packs)} of the ${int(e.min_sample)} verified packs effectiveness needs before it is judged`
+    : `${int(e.came_back)} of ${int(e.packs)} packs came back (${pct1(e.rate)}); 95% bounds ${pct1(e.lower)}–${pct1(e.upper)} vs the tolerance ${pct1(e.tolerance)}: <span class="mono">${esc(e.verdict)}</span>`;
+  const cost = c.cost.rows.length ? `<div class="table-wrap"><table><thead><tr><th>Work</th><th>Model</th><th class="num">n</th><th class="num">Resolved</th><th class="num">$ per success</th><th class="num">Tokens per success</th></tr></thead><tbody>` +
+    c.cost.rows.map((x) => `<tr><td>${esc(x.action_type)}${x.is_estimate ? ` <span class="tag" title="interactive work is priced at the mean pack-loop session of the same model and tier: an order of magnitude, not a bill">estimated</span>` : ""}</td><td class="mono">${esc(x.model || "—")}</td><td class="num">${int(x.n)}</td><td class="num">${int(x.resolved)}</td>` +
+      `<td class="num">${x.is_estimate ? (x.estimate_per_success == null ? "—" : `~${UI.money(x.estimate_per_success)}`) : UI.money(x.usd_per_success)}</td><td class="num">${x.tokens_per_success == null ? "—" : int(x.tokens_per_success)}</td></tr>`).join("") + `</tbody></table></div>`
+    : `<p class="muted">${esc(doc.cost.missing || "No priced work for this agent in this tier in the cost window.")}</p>`;
+  const recent = c.recent.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>PR</th><th>Outcome</th><th>Who</th><th>Why not</th></tr></thead><tbody>` +
+    c.recent.map((x) => `<tr><td>${when(x.at)}</td><td>${x.url ? prLink(x.url) : `${esc(x.repo)}#${int(x.pr)}`}</td><td>${esc(x.outcome)}</td><td>${esc(x.who)}</td>` +
+      `<td>${x.codes.map((k) => `<div>${code(k.code)}: ${esc(k.text)}</div>`).join("") || "—"}</td></tr>`).join("") + `</tbody></table></div>`
+    : `<p class="muted">No merge-route answer or merge outside the route for this unit yet.</p>`;
+  const repos = Object.entries(c.by_repo || {}).map(([k, n]) => `${esc(k)} ${int(n)}`).join(" · ");
+  const classes = Object.entries(c.by_class || {}).map(([k, n]) => `${esc(k)} ${int(n)}`).join(" · ");
+  return `<details class="unit" id="${unitId(c.unit)}"><summary>${code(c.unit)} · ${code(c.rank)} ${badges(c)}</summary>
+    <h3>Rank and why</h3>
+    <p>${code(c.rank)}${c.since ? ` <span class="muted">since ${when(c.since)}</span>` : ""}: ${esc(c.reason)}</p>
+    <h3>Toward ${esc(nx.rank || "nothing higher")}</h3>
+    ${needs}
+    ${bar(nx.progress.fraction, `harm run: ${r.run} of ${r.n} mature verified PRs with no harm`)}
+    <ul class="facts">
+      <li>${int(mat.count)} PR(s) still maturing (${int(mat.mature_days)} days after merge)${mat.oldest_matures_at ? `; the oldest matures <span title="${esc(mat.oldest_matures_at)}">${esc(UI.until(mat.oldest_matures_at))}</span> (${when(mat.oldest_matures_at)})` : ""}${mat.prs.length ? `: ${mat.prs.slice(0, 8).map((m) => prLink(m.pr)).join(", ")}${mat.prs.length > 8 ? ` +${int(mat.prs.length - 8)}` : ""}` : ""}</li>
+      <li>${int(r.candidates.count)} fix-forward(s) waiting for a person's harm label${r.candidates.count ? `: <a href="${esc(r.candidates.page)}">label them</a>` : ""}</li>
+      <li>${int(r.prs)} verified PR(s) observed, ${int(r.harms)} harm event(s), ${int(r.unproven)} without validate_patch evidence (not counted)${r.not_counted ? `, ${int(r.not_counted)} not verified or not observable (never count)` : ""}</li>
+      <li>Effectiveness: ${effLine}</li>
+    </ul>
+    ${bar(e.sample_fraction, `effectiveness sample: ${e.packs} of ${e.min_sample} packs`)}
+    ${e.packs ? interval(e) : ""}
+    <h3>What broke the last run</h3>
+    ${lh ? `<p>${prLink(lh.pr)}, merged ${when(lh.at)}: ${esc(KIND[lh.kind] || lh.kind)}. ${esc(lh.why)}${lh.labelled_by ? ` Labelled by ${esc(lh.labelled_by)} ${when(lh.labelled_at)}.` : ""}${(lh.reverts || []).length ? ` Revert commit(s): ${lh.reverts.slice(0, 3).map((x) => code(String(x).slice(0, 9))).join(", ")}.` : ""}</p>` : `<p class="muted">Nothing has broken its run.</p>`}
+    <h3>What it unlocks now</h3>
+    <ul>${c.unlocks.lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>
+    <h3>Before records (doesn't count)</h3>
+    <p>${c.prior ? `<span class="tag">prior: never added in</span> ${esc(c.prior.text)}` : `<span class="muted">none</span>`}</p>
+    <h3>Cost <span class="tag">${esc(c.cost.note)}</span></h3>
+    ${cost}
+    <h3>Recent merges and refusals</h3>
+    ${recent}
+    ${repos ? `<p class="hint">Shown, never gated on: repos ${repos}${classes ? `; classes ${classes}` : ""}.</p>` : ""}
+  </details>`;
+}
+
+function renderRanks(doc) {
+  const p = doc.policy;
+  document.getElementById("ranks-sub").innerHTML =
+    `State refreshed ${doc.refreshed_at ? UI.ago(doc.refreshed_at) : "never"}${doc.state_has_ranks ? "" : " (the stored state is from before ranks: the nightly refresh writes the first)"} · ceiling ${code(p.ceiling)} · merge needs a harm run of ${Object.entries(p.earn).map(([t, n]) => `${esc(t)} ${int(n)}`).join(", ")} and effectiveness on ${int(p.effectiveness.min_sample)}+ packs · ${int(doc.grants_live)} live grant(s) · ${int(doc.suspensions_active)} suspension(s) · <a href="${esc(p.page)}">the policy</a> · <a href="/audit/trust/ranks.json">JSON</a>`;
+  const by = {};
+  doc.units.forEach((c) => { (by[c.agent] = by[c.agent] || {})[c.tier] = c; });
+  const tiers = ["LOW", "MEDIUM", "HIGH"];
+  const rows = doc.agents.filter((a) => tiers.some((t) => by[a]?.[t]?.history));
+  document.querySelector("#ranks-grid tbody").innerHTML = rows.map((a) =>
+    `<tr><td class="mono">${esc(a)}</td>${tiers.map((t) => cell(by[a]?.[t])).join("")}</tr>`).join("")
+    || `<tr><td colspan="4" class="empty">No unit has a history, a grant, a pin or a suspension yet.</td></tr>`;
+  const quiet = doc.agents.filter((a) => !rows.includes(a));
+  document.getElementById("ranks-empty").innerHTML = quiet.length
+    ? `No history in any tier: ${quiet.map(code).join(", ")} (each at ${code(p.default)}, the default).` : "";
+  document.getElementById("ranks-units").innerHTML = doc.units.filter((c) => c.history).map((c) => unitDetail(c, doc)).join("");
+  document.querySelectorAll("#ranks-grid a[data-open]").forEach((a) => a.addEventListener("click", () => {
+    const d = document.getElementById(a.dataset.open);
+    if (d) d.open = true;
+  }));
+  if (location.hash) { const d = document.getElementById(location.hash.slice(1)); if (d && d.tagName === "DETAILS") d.open = true; }
+}
+
+// The comparison report is another worker's (#546 task 6): shown when its route exists, a 404 is "none yet".
+async function loadComparisons(doc) {
+  const box = document.getElementById("comparisons");
+  const page = doc ? doc.comparisons.page : "/ui/trust/comparisons", url = doc ? doc.comparisons.json : "/audit/trust/comparisons.json";
+  try {
+    const r = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!r.ok) { box.innerHTML = `<p class="muted">No comparison configured${r.status === 404 ? "" : ` (${int(r.status)})`}: <a href="${esc(page)}">comparisons</a>.</p>`; return; }
+    const j = await r.json();
+    const items = Array.isArray(j) ? j : (j.comparisons || j.items || []);
+    box.innerHTML = items.length ? `<div class="table-wrap"><table><thead><tr><th>Comparison</th><th>Tier</th><th>Arms</th><th>Verdict</th></tr></thead><tbody>` +
+      items.map((x) => `<tr><td class="mono">${esc(x.name || x.id || "—")}</td><td>${esc(x.tier || "—")}</td>` +
+        `<td>${(x.arms || []).map((a) => code(typeof a === "string" ? a : (a.agent || a.model || ""))).join(" vs ")}</td>` +
+        `<td>${esc(x.verdict || x.status || "—")}</td></tr>`).join("") + `</tbody></table></div><p class="hint"><a href="${esc(page)}">The full report</a>.</p>`
+      : `<p class="muted">No comparison configured: <a href="${esc(page)}">comparisons</a>.</p>`;
+  } catch (e) {
+    box.innerHTML = `<p class="muted">No comparison configured: <a href="${esc(page)}">comparisons</a>.</p>`;
+  }
+}
+
 async function load() {
+  UI.getJSON("/audit/trust/ranks.json").then((doc) => { renderRanks(doc); loadComparisons(doc); }).catch((e) => {
+    document.getElementById("ranks-sub").innerHTML = `<span class="err">Could not load /audit/trust/ranks.json: ${esc(e.message)}</span>`;
+    loadComparisons(null);
+  });
   const sub = document.getElementById("sub");
   fetch("/audit/trust/eval.json").then((r) => r.ok ? r.json() : null).then((ev) => { if (ev) renderGates(ev); }).catch(() => {});
   fetch("/audit/actions.json").then((r) => r.ok ? r.json() : null).then((rep) => { if (rep) renderActions(rep); }).catch(() => {});

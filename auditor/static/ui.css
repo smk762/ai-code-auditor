@@ -480,6 +480,20 @@ select, input[type="search"], input[type="text"], input[type="password"], textar
 :where(.page-trust) .gate.pass { color: var(--ok); border-color: var(--ok); }
 :where(.page-trust) .gate.fail { color: var(--critical); border-color: var(--critical); }
 :where(.page-trust) .gate.insufficient, :where(.page-trust) .gate.pending { color: var(--text-muted); }
+:where(.page-trust) .tag.ok { border-color: var(--ok); color: var(--ok); }
+:where(.page-trust) #ranks-grid td { vertical-align: top; min-width: 170px; }
+:where(.page-trust) .rank-bar { margin-top: 4px; font-size: 11px; max-width: 320px; }
+:where(.page-trust) .rank-bar .fill { background: var(--series-1); }
+:where(.page-trust) details.unit { border-top: 1px solid var(--border); padding: 6px 0; }
+:where(.page-trust) details.unit[open] { padding-bottom: 12px; }
+:where(.page-trust) details.unit summary { font-size: 13px; color: var(--text-primary); margin-top: 4px; }
+:where(.page-trust) details.unit h3 { font-size: 12px; font-weight: 600; color: var(--text-secondary); margin: 12px 0 4px; }
+:where(.page-trust) details.unit p, :where(.page-trust) details.unit ul, :where(.page-trust) details.unit ol { font-size: 13px; margin: 2px 0 6px; }
+:where(.page-trust) ol.needs li.first { font-weight: 600; }
+:where(.page-trust) .ci { position: relative; height: 12px; max-width: 320px; background: var(--surface-2); border-radius: 4px; margin-top: 6px; }
+:where(.page-trust) .ci-span { position: absolute; top: 2px; height: 8px; background: var(--seq-3); border-radius: 3px; }
+:where(.page-trust) .ci-rate { position: absolute; top: 0; width: 2px; height: 12px; background: var(--text-primary); }
+:where(.page-trust) .ci-tol { position: absolute; top: -3px; width: 2px; height: 18px; background: var(--critical); }
 :where(.page-trust) .exit { display: flex; flex-wrap: wrap; gap: 16px; margin: 4px 0 10px; font-size: 13px; }
 /* ── usage_dashboard.html (body.page-usage-dashboard) ── */
 /* usage-page specifics; tokens and shared components come from ui.css */

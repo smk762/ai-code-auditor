@@ -53,6 +53,8 @@ GET  /audit/findings.json             Filtered findings + severity × repo matri
 POST /audit/packs/gc                 Close stale finding packs as obsolete (auth; dry run unless ?dry_run=0)
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
 GET  /audit/trust/policy.json         The trust policy, built from what the code loads (#546); each item names its source
+GET  /audit/trust/ranks.json          Where each agent stands per tier (#546): rank and why, the run toward the next, what
+                                     broke the last, unlocks, prior, cost beside it, recent merges (?agent=&tier=)
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
 GET  /audit/actions/records.json     The action record (#546): each agent action with model, tier, outcome, tokens,
                                      backed cost (agent, model, tier, action_type, repo, since, until, limit, offset;
@@ -2303,6 +2305,20 @@ def get_trust_policy_json() -> JSONResponse:
 
     try:
         return JSONResponse(trust_policy.build(_output_dir()))
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+
+
+@app.get("/audit/trust/ranks.json")
+def get_trust_ranks_json(agent: str = "", tier: str = "") -> JSONResponse:
+    """Where each agent stands in each tier (#546 task 8): ``trust_status.build``, the same answer as ``ai-audit trust
+    status``. Read-only, no GitHub call. 422 for an unknown tier; 500 when the autonomy config is invalid."""
+    from auditor import risk, trust_status
+
+    if tier and not risk.is_tier(tier):
+        raise HTTPException(status_code=422, detail=f"tier must be one of {list(risk.TIERS)}")
+    try:
+        return JSONResponse(trust_status.build(_output_dir(), agent=agent.strip(), tier=tier))
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
 

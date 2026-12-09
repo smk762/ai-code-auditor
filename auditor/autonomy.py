@@ -53,8 +53,10 @@ resolved on that exact diff and the token that called it (``auditor/merge_trust.
 closed: never ``merge`` when the PR can't be read, no validate_patch run backs the diff, or the PR is a draft. Answers
 carry the rank and, until the house rules move to ranks (#546 task 9), the old ``level`` (:data:`LEVEL_OF_RANK`).
 
-State is ``reports/autonomy.json`` (per unit: rank, earned rank, since, harm run and N, what restarted it, pending
-harm candidates, the effectiveness verdict with its counts and bounds, the prior, provisional, eligible for).
+State is ``reports/autonomy.json`` (per unit: rank, earned rank, since, harm run and N, what restarted it and how,
+the PRs still maturing, pending harm candidates, the effectiveness verdict with its counts and bounds, the prior,
+provisional, eligible for). :func:`promotion_needs` is what still stands between a record and ``merge``: the rule
+``_place`` promotes on, which the trust page (``auditor/trust_status.py``) shows.
 ``refresh`` runs nightly after the trust metrics and appends one line to ``reports/autonomy_history.jsonl``, which is
 never rewritten; a (repo, class, agent) scope from before ranks is retired there with its reason.
 """
@@ -440,19 +442,29 @@ def _fix_candidates(pr: Mapping[str, Any]) -> list[str]:
     return [candidate_id(str(pr.get("url") or ""), str(fc.get("sha") or "")) for fc in fcs if isinstance(fc, dict)]
 
 
-def harm(pr: Mapping[str, Any], labels: Mapping[str, str]) -> tuple[str, list[str]]:
-    """``(why it harmed, or "", its unlabelled fix-forward candidates)``: harm is a revert at any date, or a
-    fix-forward a person labelled ``harmful``. A candidate labelled ``incomplete`` or ``false_match`` is nothing."""
+def harm_event(pr: Mapping[str, Any], labels: Mapping[str, str]) -> tuple[dict[str, Any] | None, list[str]]:
+    """``(the harm, or None, its unlabelled fix-forward candidates)``: harm is a revert at any date, or a
+    fix-forward a person labelled ``harmful``. A candidate labelled ``incomplete`` or ``false_match`` is nothing. The
+    harm says ``why`` in words and its ``kind``: ``revert`` (with the ``reverts`` shas) or ``harm_label`` (with the
+    labelled ``candidate``)."""
     pending = []
     if pr.get("reverts"):
-        return f"reverted ({', '.join(str(s)[:9] for s in pr['reverts'][:3])})", []
+        shas = [str(s) for s in pr["reverts"]]
+        return {"why": f"reverted ({', '.join(s[:9] for s in shas[:3])})", "kind": "revert", "reverts": shas}, []
     for cid in _fix_candidates(pr):
         lab = labels.get(cid)
         if lab == "harmful":
-            return f"fix-forward {cid.rsplit('@', 1)[-1][:9]} labelled harmful by a person", []
+            return {"why": f"fix-forward {cid.rsplit('@', 1)[-1][:9]} labelled harmful by a person",
+                    "kind": "harm_label", "candidate": cid}, []
         if lab is None:
             pending.append(cid)
-    return "", pending
+    return None, pending
+
+
+def harm(pr: Mapping[str, Any], labels: Mapping[str, str]) -> tuple[str, list[str]]:
+    """``(why it harmed, or "", its unlabelled fix-forward candidates)`` (:func:`harm_event` in words)."""
+    ev, pending = harm_event(pr, labels)
+    return (ev["why"] if ev else ""), pending
 
 
 @dataclass
@@ -467,9 +479,11 @@ class Run:
     fixed_forward: int = 0
     candidates: list[str] = field(default_factory=list)  # since the last harm: fix-forwards no person has labelled
     not_counted: int = 0  # PRs in the unit that never count: not verified, or no mirror to look for reverts in
+    # since the last harm, the ``pending`` PRs: {pr, merged_at, matures_at}, oldest first (reporting only)
+    maturing: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
-        return {**self.__dict__, "candidates": list(self.candidates)}
+        return {**self.__dict__, "candidates": list(self.candidates), "maturing": [dict(m) for m in self.maturing]}
 
 
 def assess(prs: Iterable[Mapping[str, Any]], cfg: Config, now: datetime,
@@ -485,15 +499,17 @@ def assess(prs: Iterable[Mapping[str, Any]], cfg: Config, now: datetime,
             continue
         r.prs += 1
         r.fixed_forward += bool(pr.get("fixes"))
-        why, cands = harm(pr, labels)
-        if why:
+        ev, cands = harm_event(pr, labels)
+        if ev:
             r.harms += 1
-            r.run, r.pending, r.unproven, r.candidates = 0, 0, 0, []
-            r.last_harm = {"pr": pr.get("url"), "why": why, "at": pr.get("merged_at")}
+            r.run, r.pending, r.unproven, r.candidates, r.maturing = 0, 0, 0, [], []
+            r.last_harm = {"pr": pr.get("url"), "at": pr.get("merged_at"), **ev}
             continue
         r.candidates += cands
         if now - merged < timedelta(days=cfg.mature_days):
             r.pending += 1
+            r.maturing.append({"pr": pr.get("url"), "merged_at": pr.get("merged_at"),
+                               "matures_at": (merged + timedelta(days=cfg.mature_days)).isoformat()})
         elif pr.get("unproven"):
             r.unproven += 1
         else:
@@ -543,6 +559,34 @@ def upper_bound(run: int) -> float:
     return round(interval(0, run)[1], 4) if run else 1.0
 
 
+UNKNOWN_REASON = "PRs credited to no agent earn nothing (validate_patch with your own agent token)"
+
+
+def promotion_needs(n: int, run: int, candidates: int, eff: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What still stands between a unit's record and ``merge``, each ``{code, text, ...counts}`` in the order
+    :func:`_place` checks them; empty when the record earns it (the ceiling, an override or a suspension can still
+    hold it). *n* is the tier's ``earn``, *run* the harm run, *candidates* the fix-forwards waiting for a label, *eff*
+    :func:`effectiveness`'s verdict. ``_place`` promotes on exactly this list being empty, and the trust page
+    (``auditor/trust_status.py``) shows it, so the two can't disagree."""
+    out: list[dict[str, Any]] = []
+    if run < n:
+        out.append({"code": "harm_run", "more": n - run, "have": run, "need": n,
+                    "text": f"needs {n - run} more mature verified PR(s) with no harm ({run} of {n})"})
+    if candidates:
+        out.append({"code": "harm_labels", "more": candidates,
+                    "text": f"{candidates} fix-forward(s) waiting for a person's harm label"})
+    verdict, packs, need = eff["verdict"], int(eff["packs"]), int(eff["min_sample"])
+    if verdict == "short":
+        out.append({"code": "effectiveness_short", "more": need - packs, "have": packs, "need": need,
+                    "text": f"needs {need - packs} more verified pack(s) before effectiveness can be judged "
+                            f"({packs} of {need})"})
+    elif verdict != "below":
+        out.append({"code": f"effectiveness_{verdict}",
+                    "text": f"effectiveness {verdict}: the 95% upper bound {eff['upper']:.1%} is not below the "
+                            f"tolerance {eff['tolerance']:.0%}"})
+    return out
+
+
 def _place(cfg: Config, agent: str, tier: Tier, run: Run, eff: Mapping[str, Any], was: Rank | None,
            pred: dict[str, Any] | None) -> dict[str, Any]:
     """A unit's earned rank (before any override or the ceiling): ``merge`` needs a harm run of ``earn[tier]``, no
@@ -551,7 +595,7 @@ def _place(cfg: Config, agent: str, tier: Tier, run: Run, eff: Mapping[str, Any]
     n = cfg.earn[tier]
     out: dict[str, Any] = {"rank": cfg.default, "provisional": False, "inherited_from": None}
     if agent == UNKNOWN_AGENT:
-        out["reason"] = "PRs credited to no agent earn nothing (validate_patch with your own agent token)"
+        out["reason"] = UNKNOWN_REASON
         return out
     harm_ok = run.run >= n
     verdict = eff["verdict"]
@@ -559,7 +603,7 @@ def _place(cfg: Config, agent: str, tier: Tier, run: Run, eff: Mapping[str, Any]
             f"{eff['lower']:.1%}–{eff['upper']:.1%} vs tolerance {eff['tolerance']:.0%})")
     if was == "merge" and harm_ok and verdict != "above":
         out.update(rank="merge", reason=f"holds merge: harm run {run.run} of {n}; {rate}")
-    elif harm_ok and not run.candidates and verdict == "below":
+    elif not promotion_needs(n, run.run, len(run.candidates), eff):
         out.update(rank="merge", reason=f"earned: {run.run} mature verified PRs with no harm (needs {n}); {rate}")
     else:
         why = [f"harm run {run.run} of {n}"]
