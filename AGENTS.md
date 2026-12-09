@@ -71,7 +71,8 @@ connect a client.
    Say who you are with `"agent": "<tool>:<model>"`, the same value as an `Agent:` trailer
    (`claude-code:claude-opus-5.5`, `cursor`). Every run is kept on the pack, pass or fail, and its brief shows the
    last few with who made them, so the next agent sees what was tried. It is display only (anyone can send
-   any name); autonomy is earned from merged commits' trailers.
+   any name); autonomy is credited to the agent whose own token ran `validate_patch` on the PR's exact diff
+   (see "Commit trailers").
    A **429** means the server's validation slots are full: wait `Retry-After` seconds and send the same
    request again. Don't retry on a client timeout while a validation may still be running; it starts a
    duplicate run.
@@ -235,7 +236,8 @@ HTTP:
 
 On disk: `reports/agent_packs/INDEX.json` (includes `layers`, `kind_counts`, `status_counts`).
 
-After a fix: pack `suggested_test_commands` or `POST /audit/validate_patch` (include `pack_id`).
+After a fix: `POST /audit/validate_patch` (include `pack_id`), which is the only thing that resolves the pack.
+The pack's `suggested_test_commands` are a local check to run first.
 
 Refresh full loop: `python scripts/emit_agent_packs.py`
 
