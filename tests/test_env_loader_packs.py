@@ -75,6 +75,17 @@ def test_the_suite_file_supplies_what_dotenv_and_the_process_dont(suite_env, mon
     assert "SUITEH_BOTH" in caplog.text and "from-" not in caplog.text
 
 
+def test_a_blank_dotenv_line_does_not_clear_the_suite_files_key(suite_env, tmp_path):
+    # pack-ai-code-auditor-208c2d1345: .env.example shipped ANTHROPIC_API_KEY= and the like; copied unedited, the
+    # blank line won over the suite file's real key and nightly calls ran keyless.
+    import os
+
+    (tmp_path / "checkout" / ".env").write_text("SUITEH_ONLY=\nSUITEH_BOTH=from-dotenv\n", encoding="utf-8")
+    load_env_file()
+    assert os.environ["SUITEH_ONLY"] == "from-suite"
+    assert os.environ["SUITEH_BOTH"] == "from-dotenv"
+
+
 def test_argus_env_file_off_reads_no_suite_file(suite_env, monkeypatch):
     import os
 

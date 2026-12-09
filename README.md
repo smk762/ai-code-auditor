@@ -182,7 +182,7 @@ conductor's models and fallbacks are in `config/generator.yaml`.
 | "Ask" questions | The question and retrieved context (the wiki's pages and notes), to the scan provider |
 | Draft PRs, PR intel, merge polling | Branches, PR text and API queries, to GitHub |
 | Semgrep, if installed | Runs with `--config=auto`, which fetches rules from and reports metrics to semgrep.dev |
-| Patch validation | Runs the patch's Python and npm tests and checks with no network route out and with file access confined to system directories, the tools it runs and the tree under test (a network namespace plus Landlock); where the host can't isolate, those tests don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` / `AI_AUDIT_VALIDATE_FS=allow` opts out. Installing the patch's declared dependencies happens before that, with network access: `pip install` (which can run a package's build code) runs confined to its venv and caches, unable to read the tree, HOME or the auditor's checkout, and `npm ci --ignore-scripts` from allow-listed registries. `go test` and `cargo test` don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` or `config/validate_network.yaml` names the project: they have no sandbox yet. API keys and service URLs are removed from every step's environment |
+| Patch validation | Runs the patch's Python and npm tests and checks with no network route out and with file access confined to system directories, the tools it runs and the tree under test (a network namespace plus Landlock); where the host can't isolate, those tests don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` / `AI_AUDIT_VALIDATE_FS=allow` opts out. Installing the patch's declared dependencies happens before that, with network access: `pip install` (which can run a package's build code) runs confined by Landlock to its venv and caches, unable to read the tree, HOME or the auditor's checkout (where the host can't confine it, nothing is installed and the tests don't run; only `AI_AUDIT_VALIDATE_FS=allow` runs it unconfined, and each result says so), but its build code can still reach the network, and `npm ci --ignore-scripts` from allow-listed registries. `go test` and `cargo test` don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` or `config/validate_network.yaml` names the project: they have no sandbox yet. API keys and service URLs are removed from every step's environment |
 | RAG ingest, webhooks | Packs, wiki text and status reports, to the URLs you configure. Pack ingest is on unless `AI_AUDIT_PACK_RAG_INGEST=0` |
 
 With Ollama on localhost, scan review sends no code off the machine.
@@ -357,7 +357,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 - Patch validation covers Python and TypeScript/JavaScript. Where a project's tests can't run, Python falls back to lint and
   TypeScript is skipped; neither resolves a bug pack.
 - Validation executes the patch. Its tests run isolated, and its dependency installs run with network access, confined
-  to their own venv and caches. Go and Rust tests don't run at all unless isolation is switched off. Run it only on code
+  by Landlock to their own venv and caches (not installed at all where the host can't confine them), so a package's
+  build code can reach the network but not the repo or HOME. Go and Rust tests don't run at all unless isolation is switched off. Run it only on code
   you would run yourself, or isolate the host.
 - The structure scan is Python only, and the wiki builder reads only Python, JavaScript and TypeScript.
 - Read-only API pages have no authentication. Don't expose the port.

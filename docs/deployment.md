@@ -37,7 +37,7 @@ Each entry under `repos` in `config/ecosystem.yaml` needs a `name` and a `path`.
 
 `allow_outside_models: true` lets a model that is neither Anthropic nor local (OpenAI, xAI, Gemini) see that
 repo's code and findings. It is off by default. With it off, an outside scan provider, conductor model, remote
-embedder or outside judge refuses the repo. A call that covers no single repo is allowed only when every
+embedder, outside judge or fix-loop session (Grok, Gemini in the pack loop) refuses the repo. A call that covers no single repo is allowed only when every
 enabled repo has opted in. Ollama, and an OpenAI-compatible server on a loopback or private address, count as local.
 
 ```yaml

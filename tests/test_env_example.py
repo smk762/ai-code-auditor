@@ -38,3 +38,11 @@ def test_no_well_known_default_credential_is_shipped_as_a_value() -> None:
     known = ("testpass", "testuser", "minioadmin", "change-me", "changeme")
     hits = [(k, v) for k, v in _assignments() if any(s in v.lower() for s in known)]
     assert hits == []
+
+
+def test_the_suite_files_shared_keys_are_not_assigned() -> None:
+    # pack-ai-code-auditor-208c2d1345: these live in the Argus suite file. A blank `NAME=` copied into .env wins
+    # over the suite file in docker compose (its later env_file wins), so the example must leave them commented.
+    shared = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY", "AI_AUDIT_API_TOKEN",
+              "AI_AUDIT_PUBLIC_BASE_URL"}
+    assert sorted(k for k, _ in _assignments() if k in shared or k.startswith("AUDIT_WORK_")) == []
