@@ -220,6 +220,24 @@ async def _time_requests(request: Request, call_next):
     return response
 
 
+# ── revalidate the UI ────────────────────────────────────────────────────────
+# Pages link /audit/static/ui.js and ui.css with no version in the URL. A response with only an etag and
+# last-modified is heuristically cacheable, so after a deploy a browser ran its old ui.js against new HTML
+# ("UI.until is not a function"). Every static asset and every HTML page is sent `no-cache`: the browser asks
+# each time, and the etag keeps an unchanged asset a 304. A route that sets its own Cache-Control keeps it.
+REVALIDATE = "no-cache"
+
+
+@app.middleware("http")
+async def _revalidate_ui(request: Request, call_next):
+    response = await call_next(request)
+    if "cache-control" not in response.headers and (
+            request.url.path.startswith(STATIC_URL + "/")
+            or response.headers.get("content-type", "").startswith("text/html")):
+        response.headers["Cache-Control"] = REVALIDATE
+    return response
+
+
 def _route_template(request: Request) -> str:
     """The route's template, never the raw path (which carries whatever the caller put in it). Plain
     Starlette routes such as /mcp don't set ``scope["route"]``, so they are matched here."""
