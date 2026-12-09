@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -145,8 +147,42 @@ def test_the_handoff_points_at_the_suite_file_for_the_agent_token(tmp_path: Path
     assert agent_tokens.SUITE_TOKEN_STEP in text
     assert "/etc/argus/suite.env" in text and "sed -n 's/^AUDIT_WORK_OPUS=//p'" in text
     assert all(v in text for v in agent_tokens.SUITE_TOKEN_VARS)
+    # pack-ai-code-auditor-f912acdfcd: a person's own suite file comes first, and the agent uses its own model's
+    # token or none (a token already in the environment may be another model's)
+    assert text.index("/.config}/argus/suite.env") < text.index("/etc/argus/suite.env 2>/dev/null")
+    assert "`attribution.agent`" in text and "never work under another model's token" in text
     for reach in (". /etc/argus/suite.env", "source /etc/argus", "cat /etc/argus", "set -a"):
         assert reach not in text, reach
+
+
+def _load(tmp_path: Path, home: Path, var: str, etc: Path) -> subprocess.CompletedProcess:
+    from auditor import agent_tokens
+
+    cmd = agent_tokens.suite_token_command(var, (agent_tokens.USER_SUITE_FILE, shlex.quote(str(etc))))
+    return subprocess.run(["sh", "-c", cmd + ' && printf %s "$AI_AUDIT_AGENT_TOKEN"'], capture_output=True, text=True,
+                          env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, cwd=tmp_path, check=False)
+
+
+def test_the_token_command_reads_the_first_suite_file_that_has_the_models_line(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-f912acdfcd: the command read /etc/argus/suite.env only, so a machine whose tokens are in
+    the user's own suite file exported an empty token. Run for real, against files of the test's own."""
+    from auditor import agent_tokens
+
+    home, etc = tmp_path / "home", tmp_path / "etc-suite.env"
+    (home / ".config/argus").mkdir(parents=True)
+    user = home / ".config/argus/suite.env"
+    user.write_text("AI_AUDIT_API_TOKEN=shared\nAUDIT_WORK_OPUS=\"aat_user_opus\"\nXAUDIT_WORK_FABLE=no\n")
+    etc.write_text("AUDIT_WORK_OPUS=aat_etc_opus\nAUDIT_WORK_FABLE='aat_etc_fable'\nAUDIT_WORK_FABLE=second\n")
+    assert _load(tmp_path, home, "AUDIT_WORK_OPUS", etc).stdout == "aat_user_opus"   # the user's file first, unquoted
+    assert _load(tmp_path, home, "AUDIT_WORK_FABLE", etc).stdout == "aat_etc_fable"  # not there: the next file
+    user.unlink()
+    assert _load(tmp_path, home, "AUDIT_WORK_OPUS", etc).stdout == "aat_etc_opus"    # no user file at all
+    missing = _load(tmp_path, home, "AUDIT_WORK_HAIKU", etc)
+    assert missing.returncode != 0 and missing.stdout == "" and "no AUDIT_WORK_HAIKU" in missing.stderr
+    assert "shared" not in missing.stdout + missing.stderr
+    assert agent_tokens.SUITE_TOKEN_COMMAND == agent_tokens.suite_token_command(
+        "AUDIT_WORK_OPUS", (agent_tokens.USER_SUITE_FILE, agent_tokens.SUITE_FILE))
+    assert agent_tokens.SUITE_TOKEN_COMMAND in (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text()
 
 
 def test_every_agent_surface_names_the_suite_file_token() -> None:

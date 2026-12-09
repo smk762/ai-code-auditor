@@ -80,17 +80,34 @@ ENV_VAR = "AI_AUDIT_AGENT_TOKEN"  # where an agent reads its own token; never th
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
 
-# Where an agent finds its own work token when AI_AUDIT_AGENT_TOKEN is empty: the Argus suite file holds one per model
-# (AUDIT_WORK_OPUS, _SONNET, _HAIKU, _FABLE). Only that one line is read: sourcing the whole file would put the shared
-# AI_AUDIT_API_TOKEN and the provider keys in the agent's shell. Every surface that hands agents the loop says this.
-SUITE_FILE = "/etc/argus/suite.env"
+# Where an agent finds its own work token: the Argus suite file holds one per model (AUDIT_WORK_OPUS, _SONNET, _HAIKU,
+# _FABLE). An agent says which model it is and reads that model's line, and only that line: sourcing the whole file
+# would put the shared AI_AUDIT_API_TOKEN and the provider keys in the agent's shell. A token already in
+# AI_AUDIT_AGENT_TOKEN may be another model's (one settings file serves every model a person runs), and work done
+# with it is credited to that model. Every surface that hands agents the loop says this.
+SUITE_FILE = "/etc/argus/suite.env"  # the host-wide copy; a person's own comes first
+USER_SUITE_FILE = '"${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env"'  # as the shell command names it
 SUITE_TOKEN_VARS = ("AUDIT_WORK_OPUS", "AUDIT_WORK_SONNET", "AUDIT_WORK_HAIKU", "AUDIT_WORK_FABLE")
+
+
+def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (USER_SUITE_FILE, SUITE_FILE)) -> str:
+    """The shell line that puts *var*'s value, from the first of *files* that has it, in AI_AUDIT_AGENT_TOKEN, and
+    fails (exit 1, a line on stderr) when none has it. *files* are shell words: quote them as the shell needs. It
+    prints nothing of the token, reads no other line, and drops quotes around the value."""
+    return (f"export AI_AUDIT_AGENT_TOKEN=\"$(sed -n 's/^{var}=//p' {' '.join(files)} 2>/dev/null | head -n 1 "
+            f"| tr -d \"\\\"'\")\"; [ -n \"$AI_AUDIT_AGENT_TOKEN\" ] || {{ echo 'no {var} in the Argus suite file' >&2; false; }}")
+
+
+SUITE_TOKEN_COMMAND = suite_token_command()
 SUITE_TOKEN_STEP = (
-    "If AI_AUDIT_AGENT_TOKEN is empty, load your model's work token from the Argus suite file " + SUITE_FILE
-    + ", reading only that one line and never printing it: "
-    "`export AI_AUDIT_AGENT_TOKEN=\"$(sed -n 's/^AUDIT_WORK_OPUS=//p' " + SUITE_FILE + ")\"` "
+    "Use the work token of the model you are running as. Say which model that is, then check the token you hold: "
+    "every claim and validate_patch answer names the agent it credits (`attribution.agent`), which must be your own "
+    "tool and model. If AI_AUDIT_AGENT_TOKEN is empty or credits another model, load your model's line from the Argus "
+    "suite file (your own ~/.config/argus/suite.env first, then " + SUITE_FILE + "), reading only that one line and "
+    "never printing it: `" + SUITE_TOKEN_COMMAND + "` "
     "(AUDIT_WORK_SONNET, AUDIT_WORK_HAIKU or AUDIT_WORK_FABLE on those models). Don't source the whole file: it also "
-    "holds the shared token and provider keys. If the file has no token for your model, or you still get a 401, ask the user for one "
+    "holds the shared token and provider keys. If that fails (no token for your model) or you still get a 401, stop "
+    "and say so: never work under another model's token or the shared one. Ask the user for a token "
     "(`ai-audit agent-token add --agent <tool>:<model> --scope work`); don't search .env or settings files for it."
 )
 
