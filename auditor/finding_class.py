@@ -148,7 +148,7 @@ def evaluate(rows: list[dict[str, Any]], *, tax: Taxonomy | None = None,
     for s in sorted({r.get("set", "dev") for r in rows}):
         sub = [r for r in rows if r.get("set", "dev") == s]
         per: dict[str, dict[str, int]] = {}
-        wrong: list[dict[str, str]] = []
+        wrong: list[dict[str, Any]] = []
         classified = right = right_family = 0
         for r in sub:
             m = classify(r["title"], tax=tax) if predict is None else Match(predict(r), "llm")
