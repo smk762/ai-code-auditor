@@ -62,6 +62,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.
 
+### `tag_decide(repo, level)`
+
+**Read-only.** Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not: would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with its reason, read from GitHub and the server's own records. not_checked lists what only the act checks. Never tag any other way.
+
 ### `work_handoff(ids, repo)`
 
 **Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
@@ -77,6 +81,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 ### `pack_set_status(pack_id, status, note, force)`
 
 **Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A pack resolves only through validate_patch, never here.
+
+### `tag_repo(repo, level)`
+
+**Changes state (needs the token).** Ask the server to tag repo at level: nightly (dev's tip, nightly-YYYY-MM-DD), rc (an aged nightly, vX.Y.Z-rc.N) or release (main's merge commit of a person-merged dev to main PR, vX.Y.Z). It tags with its own GitHub identity only when a person's live tag grant covers the repo at that level and every condition of the level holds now; it never merges anything. Answers tagged, the tag and the commit, or every reason it refused. A refusal is the answer: don't work around it.
 
 ### `validate_patch(repo, patch, pack_id, pack_ids, pack_tests, evidence_waiver, base_ref, agent)`
 

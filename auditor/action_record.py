@@ -71,6 +71,8 @@ ActionType = Literal[
     "validate", "feedback", "guard",
     # the server merging an agent's PR on its request (#546 task 5), merged or refused
     "merge",
+    # the server tagging a repo nightly, rc or release on a request (#608), tagged or refused
+    "tag",
     # model sessions: a pack-loop session, a CI fix session
     "session", "ci_fix",
     # model calls of the server's own jobs, by ledger lane
@@ -121,6 +123,9 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/autonomy/merge": "merge",
     "POST /audit/autonomy/grants": "admin",
     "POST /audit/autonomy/grants/{grant_id}/revoke": "admin",
+    "POST /audit/autonomy/tag": "tag",
+    "POST /audit/autonomy/tag-grants": "admin",
+    "POST /audit/autonomy/tag-grants/{grant_id}/revoke": "admin",
     "POST /audit/agents/tokens/revoke": "admin",
     "POST /audit/agents/tokens/{sha_prefix}/rotate": "admin",
     "POST /audit/usage/credit": "admin",

@@ -81,6 +81,16 @@
       </form>
       <p class="hint">An agent asks the server to merge its own green PR with its own token (MCP: <span class="mono">merge_pr</span>; whether it may: <span class="mono">merge_decide</span>):</p>
       <textarea id="merge-line" class="mono" rows="3" readonly></textarea>
+      <h3>Server-side tags</h3>
+      <p class="hint" id="tag-rule"></p>
+      <div class="table-wrap"><table id="tag-conditions"><thead><tr><th>Refusal code</th><th>Level</th><th>Must hold</th><th>Source</th></tr></thead><tbody></tbody></table></div>
+      <p class="hint">Nothing on this page tags a repo. A person grants a level here (<a href="#tag-grants">Tag grants</a>, below); the tag route tags when it is asked and every condition holds then. Ask it with this line (an agent's own token, or a person's credential), MCP <span class="mono">tag_repo</span>, or <span class="mono">ai-audit tag run</span>; whether it would: <span class="mono">tag_decide</span>.</p>
+      <form id="tag-form" class="token-form">
+        <label>Repo <input type="text" name="repo" required placeholder="ai-code-auditor"></label>
+        <label>Level <select name="level"><option>nightly</option><option>rc</option><option>release</option></select></label>
+        <div><button class="secondary" type="submit">Copy the line</button> <span class="flash" id="tag-flash" role="status"></span></div>
+      </form>
+      <textarea id="tag-line" class="mono" rows="3" readonly></textarea>
       <h3>Pack-loop model tiers</h3>
       <p class="hint" id="tiers-note"></p>
       <div class="table-wrap"><table id="tiers"><thead><tr><th>When</th><th>Tier</th><th>Model (agent)</th><th>Max token scope</th><th>Source</th></tr></thead><tbody></tbody></table></div>
@@ -114,6 +124,19 @@
         <div><button class="primary" type="submit">Grant</button> <span class="flash" id="grant-flash" role="status"></span></div>
       </form>
       <p class="hint">A person's credential only (the shared token or an admin JWT): every agent token is refused, admin included. Same request: <span class="mono" id="cmd-grant"></span></p>
+      <h3 id="tag-grants-head">Tag grants</h3>
+      <p class="hint" id="tag-grants-rule"></p>
+      <p class="hint">Per grant, the tag route's answer now for its repo at its level, read from GitHub and the server's records (nothing is tagged): <span class="mono">GET /audit/autonomy/tag/decide</span>.</p>
+      <div class="table-wrap"><table id="tag-grants"><thead><tr><th>Id</th><th>Repo</th><th>Up to</th><th>Reason</th><th>By</th><th>Expires</th><th>The route would</th><th></th></tr></thead><tbody></tbody></table></div>
+      <form id="tag-grant-form" class="token-form">
+        <label>Repo <input type="text" name="repo" required placeholder="ai-code-auditor"></label>
+        <label>Up to <select name="level"><option>nightly</option><option>rc</option><option>release</option></select></label>
+        <label>Expires in (days) <input type="number" name="days" min="1" max="30" value="7" required></label>
+        <label>Reason <input type="text" name="reason" minlength="20" maxlength="1000" required></label>
+        <label>Given by <input type="text" name="by" maxlength="80" required></label>
+        <div><button class="primary" type="submit">Grant</button> <span class="flash" id="tag-grant-flash" role="status"></span></div>
+      </form>
+      <p class="hint">A person's credential only (the shared token or an admin JWT): every agent token is refused, admin included. Same request: <span class="mono" id="cmd-tag-grant"></span></p>
       <h3>Caps on a change</h3>
       <div class="table-wrap"><table id="caps"><thead><tr><th>When</th><th>Never above</th><th>Source</th></tr></thead><tbody></tbody></table></div>
     </div>
@@ -228,7 +251,23 @@ function grantBody() {
            tier_ceiling: fd.get("tier_ceiling") || "", reason: String(fd.get("reason") || "").trim(), by: String(fd.get("by") || "").trim(),
            expires: new Date(Date.now() + days * 86400000).toISOString() };
 }
+function tagLine() {
+  const fd = new FormData(document.getElementById("tag-form"));
+  const body = JSON.stringify({ repo: String(fd.get("repo") || "").trim() || "<repo>", level: fd.get("level") || "nightly" });
+  return `curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/tag" -H 'Content-Type: application/json' ` +
+    `-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d ${sq(body)}`;
+}
+function tagGrantBody() {
+  const fd = new FormData(document.getElementById("tag-grant-form"));
+  const days = Number(fd.get("days")) || 0;
+  return { repo: String(fd.get("repo") || "").trim(), level: fd.get("level") || "nightly",
+           reason: String(fd.get("reason") || "").trim(), by: String(fd.get("by") || "").trim(),
+           expires: new Date(Date.now() + days * 86400000).toISOString() };
+}
 function updateLines() {
+  document.getElementById("tag-line").value = tagLine();
+  document.getElementById("cmd-tag-grant").textContent =
+    `curl -s -X POST -H "X-API-Token: $AI_AUDIT_API_TOKEN" -H 'Content-Type: application/json' -d ${sq(JSON.stringify(tagGrantBody()))} "${BASE}/audit/autonomy/tag-grants"`;
   document.getElementById("merge-line").value = mergeLine();
   document.getElementById("cmd-grant").textContent =
     `curl -s -X POST -H "X-API-Token: $AI_AUDIT_API_TOKEN" -H 'Content-Type: application/json' -d ${sq(JSON.stringify(grantBody()))} "${BASE}/audit/autonomy/grants"`;
@@ -245,6 +284,54 @@ function renderMerge(p) {
     `<span title="${esc(r.expires || "")}">${esc(UI.until(r.expires))}</span>`, `<button class="secondary" data-revoke="${esc(r.id)}" type="button">Revoke</button>`], "no live grant");
   updateLines();
 }
+function renderTags(p) {
+  const t = p.unlocks.tag_route, g = p.overrides.tag_grants;
+  const versions = Object.entries(t.next_version).map(([r, v]) => `${r}: ${v}`);
+  document.getElementById("tag-rule").innerHTML = `${esc(t.rule)} ${code(t.route)}; ahead of time ${code(t.decide)}. ` +
+    `An rc waits ${int(t.rc_age_nights)} night(s) after its nightly; next versions ${list(versions)}. ${src(t.source)}`;
+  fill("tag-conditions", t.conditions, (r) => [code(r.code), list(r.levels), esc(r.rule), src(r.source)]);
+  document.getElementById("tag-grants-rule").innerHTML = `${esc(g.rule)} ${src(g.source)}`;
+  loadTagGrants();
+}
+function loadTagGrants() {
+  const row = (r) => [code(r.id), code(r.repo), code(r.level), esc(r.reason), esc(r.by),
+    `<span title="${esc(r.expires || "")}">${esc(UI.until(r.expires))}</span>`,
+    r.decide ? `${r.decide.would_tag ? "tag" : `<span class="muted">not tag</span>`}<div class="muted">${esc(r.decide.text)}</div>` : "—",
+    `<button class="secondary" data-revoke-tag="${esc(r.id)}" type="button">Revoke</button>`];
+  fill("tag-grants", [], row, "loading: the route's answer reads GitHub");
+  UI.load("/audit/autonomy/tag-grants.json", (d) => fill("tag-grants", d.grants, row, "no live tag grant"),
+    document.getElementById("tag-grant-flash"));
+}
+document.getElementById("tag-form").addEventListener("input", updateLines);
+document.getElementById("tag-grant-form").addEventListener("input", updateLines);
+document.getElementById("tag-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  updateLines();
+  const ok = await UI.copyText(document.getElementById("tag-line"));
+  document.getElementById("tag-flash").textContent = ok ? "Copied" : "Select the line and copy it";
+});
+document.getElementById("tag-grant-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fl = document.getElementById("tag-grant-flash");
+  try {
+    const res = await UI.send("POST", "/audit/autonomy/tag-grants", tagGrantBody());
+    fl.className = "flash"; fl.textContent = `Granted ${res.id} until ${res.expires}`;
+    loadTagGrants();
+  } catch (err) { fl.className = "flash err"; fl.textContent = `Not granted: ${err.message}`; }
+});
+document.querySelector("#tag-grants tbody").addEventListener("click", async (e) => {
+  const id = e.target.dataset.revokeTag;
+  if (!id) return;
+  const reason = prompt(`Why revoke ${id}? (20+ characters)`);
+  const by = reason && prompt("Your name:");
+  if (!reason || !by) return;
+  const fl = document.getElementById("tag-grant-flash");
+  try {
+    await UI.send("POST", `/audit/autonomy/tag-grants/${encodeURIComponent(id)}/revoke`, { reason, by });
+    fl.className = "flash"; fl.textContent = `Revoked ${id}`;
+    loadTagGrants();
+  } catch (err) { fl.className = "flash err"; fl.textContent = `Not revoked: ${err.message}`; }
+});
 document.getElementById("merge-form").addEventListener("input", updateLines);
 document.getElementById("grant-form").addEventListener("input", updateLines);
 document.getElementById("merge-form").addEventListener("submit", async (e) => {
@@ -259,7 +346,7 @@ document.getElementById("grant-form").addEventListener("submit", async (e) => {
   try {
     const res = await UI.send("POST", "/audit/autonomy/grants", grantBody());
     fl.className = "flash"; fl.textContent = `Granted ${res.id} until ${res.expires}`;
-    UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); }, document.getElementById("sub"));
+    UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); renderTags(p); }, document.getElementById("sub"));
   } catch (err) { fl.className = "flash err"; fl.textContent = `Not granted: ${err.message}`; }
 });
 document.querySelector("#grants tbody").addEventListener("click", async (e) => {
@@ -272,11 +359,11 @@ document.querySelector("#grants tbody").addEventListener("click", async (e) => {
   try {
     await UI.send("POST", `/audit/autonomy/grants/${encodeURIComponent(id)}/revoke`, { reason, by });
     fl.className = "flash"; fl.textContent = `Revoked ${id}`;
-    UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); }, document.getElementById("sub"));
+    UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); renderTags(p); }, document.getElementById("sub"));
   } catch (err) { fl.className = "flash err"; fl.textContent = `Not revoked: ${err.message}`; }
 });
 
-UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); }, document.getElementById("sub"));
+UI.load("/audit/trust/policy.json", (p) => { render(p); renderMerge(p); renderTags(p); }, document.getElementById("sub"));
 </script>
 </body>
 </html>

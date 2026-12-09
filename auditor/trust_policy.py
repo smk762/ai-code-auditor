@@ -55,13 +55,17 @@ CONFIG_MEANING = {
     "sensitive_titles": "PR title patterns (data deletion) a person signs off at every rank.",
     "predecessors": "New agent id -> the agent it replaces: it starts one rank below the predecessor, provisionally.",
     "overrides": "Ranks pinned regardless of the record (agent, tier, repo), each with a reason.",
+    "tag_rc_age_nights": "Tags (#608): nights a nightly tag ages before the tag route may tag its commit as an rc; "
+                         "also how long a harm event keeps nightly tags back.",
+    "tag_next_version": "Tags (#608): the next version per repo, set by a person; rc and release tags are only of it.",
 }
 
 # The YAML key a Config field is read from, where it differs from the field name.
 _CONFIG_KEY = {"sensitive_classes": "sensitive.classes", "sensitive_paths": "sensitive.paths",
                "sensitive_titles": "sensitive.title_patterns", "effectiveness_signal": "effectiveness.signal",
                "effectiveness_window": "effectiveness.window", "effectiveness_min_sample": "effectiveness.min_sample",
-               "effectiveness_tolerance": "effectiveness.tolerance"}
+               "effectiveness_tolerance": "effectiveness.tolerance", "tag_rc_age_nights": "tag.rc_age_nights",
+               "tag_next_version": "tag.next_version"}
 
 
 def _jsonable(v: Any) -> Any:
@@ -341,7 +345,7 @@ def risk_severities(tier: str) -> tuple[str, ...]:
 
 
 def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
-    from auditor import autonomy, merge_grants, risk, suspension
+    from auditor import autonomy, merge_grants, risk, suspension, tag_grants
 
     return {
         "suspensions": {"active": suspension.active(output_dir),
@@ -373,6 +377,12 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
                                  "the merge route (MCP merge_pr) when route.would_merge is true, and never merges "
                                  "any other way.",
                          "source": f"auditor/merge_grants.py: live ({merge_grants.LOG_NAME})"},
+        "tag_grants": {"live": tag_grants.live(output_dir), "levels": list(tag_grants.LEVELS),
+                       "rule": "A person's standing permission for the tag route in one repo, up to one level "
+                               f"(nightly < rc < release), with an expiry of at most {merge_grants.MAX_DAYS} days. "
+                               "It tags nothing by itself: the route tags only when every condition of the level "
+                               "holds at that moment. Only a person adds or revokes one.",
+                       "source": f"auditor/tag_grants.py: live ({tag_grants.LOG_NAME})"},
         "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "pr",
                          "rule": "A PR touching the merge policy itself never reaches merge: a person merges it.",
                          "source": "auditor/autonomy.py: POLICY_PATHS"},
@@ -428,6 +438,25 @@ def _merge_route() -> dict[str, Any]:
                     "the conditions read on GitHub with the merge identity are listed there as not checked.",
             "not_previewed": sorted(server_merge.NOT_PREVIEWED),
             "source": "auditor/server_merge.py"}
+
+
+def _tag_route(cfg: Any, path: str) -> dict[str, Any]:
+    from auditor import server_tag, tag_grants
+
+    shared = [c for c in server_tag.CONDITIONS if not any(c in codes for codes in server_tag.LEVEL_CODES.values())]
+    return {"route": "POST /audit/autonomy/tag", "decide": "GET /audit/autonomy/tag/decide",
+            "levels": list(tag_grants.LEVELS),
+            "conditions": [{"code": c, "rule": r, "levels": [lv for lv, codes in server_tag.LEVEL_CODES.items()
+                                                             if c in codes] or (["every level"] if c in shared else []),
+                            "source": "auditor/server_tag.py: CONDITIONS"}
+                           for c, r in server_tag.CONDITIONS.items()],
+            "rc_age_nights": cfg.tag_rc_age_nights, "next_version": dict(cfg.tag_next_version),
+            "rule": "Three levels above merge, per repo: nightly tags dev's tip nightly-YYYY-MM-DD (UTC), rc tags an "
+                    "aged nightly vX.Y.Z-rc.N, release tags vX.Y.Z on main's merge commit after a person merged the "
+                    "dev to main PR. A person grants each level with a reason and an expiry; a level includes those "
+                    "below it. Every condition is read from the forge and the server's records at the moment of the "
+                    "tag, never from the caller. The server never grants itself a level, and nothing here merges.",
+            "source": f"auditor/server_tag.py; {path}: tag"}
 
 
 def _gates(output_dir: str | Path) -> dict[str, Any]:
@@ -506,7 +535,7 @@ def build(output_dir: str | Path) -> dict[str, Any]:
         "earned": _earning(cfg, path),
         "state": _units(output_dir),
         "unlocks": {"ranks": _ranks(cfg), "tokens": _tokens(), "model_tiers": _model_tiers(),
-                    "merge_route": _merge_route()},
+                    "merge_route": _merge_route(), "tag_route": _tag_route(cfg, path)},
         "overrides": _overrides(cfg, path, output_dir),
         "gates": _gates(output_dir),
     }

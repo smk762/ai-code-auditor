@@ -112,6 +112,9 @@ RETIRED_KEYS = {"window_prs": "earn", "min_days_at_level": "earn", "thresholds":
                 "recurrence_breaks": "effectiveness.signal (a recurrence is a rate now, never a run-breaker)",
                 "unproven_breaks_run": "nothing: unproven packs count toward neither signal"}
 DEFAULT_TOLERANCE = 0.06
+DEFAULT_RC_AGE_NIGHTS = 3
+_TAG_KEYS = ("rc_age_nights", "next_version")
+_VERSION = re.compile(r"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$")
 # A level-era value (a profile's own autonomy.yaml is laid by its owner, and may be older than ranks) read as the rank
 # that permits no more than it did: draft_pr opened only drafts, which no rank does, so it reads as report.
 RANK_OF_OLD_LEVEL: dict[str, Rank] = {"draft_pr": "report", "ready_pr": "pr", "auto_merge": "merge"}
@@ -153,6 +156,10 @@ class Config:
     sensitive_titles: tuple[re.Pattern[str], ...] = ()
     predecessors: Mapping[str, str] = field(default_factory=dict)
     overrides: tuple[Override, ...] = ()
+    # tagging levels (#608, auditor/server_tag.py): how many nights a nightly ages before an rc may tag it, and the
+    # next version per repo, set by a person
+    tag_rc_age_nights: int = DEFAULT_RC_AGE_NIGHTS
+    tag_next_version: Mapping[str, str] = field(default_factory=dict)
 
 
 # A profile (auditor/profile.py) starts at the lowest rank, and stays there: no PR opens unless the profile's own
@@ -229,13 +236,47 @@ def load_config(path: str | Path | None = None) -> Config:
             errors.append(f"sensitive.title_patterns: {pat!r}: {exc}")
     preds = _predecessors(raw.get("predecessors"), errors)
     overrides = _overrides(raw.get("overrides"), ceiling, errors, path)
+    tag = _tag(raw.get("tag"), base, errors)
     if errors:
         raise ValueError(f"{path}: " + "; ".join(errors))
     return Config(
         default=default, floor=floor, ceiling=ceiling, mature_days=int(mature), earn=earn, **eff,
         sensitive_classes=frozenset(str(c) for c in sens.get("classes") or []),
         sensitive_paths=tuple(str(p) for p in sens.get("paths") or []),
-        sensitive_titles=tuple(titles), predecessors=preds, overrides=tuple(overrides))
+        sensitive_titles=tuple(titles), predecessors=preds, overrides=tuple(overrides), **tag)
+
+
+def _tag(raw: Any, base: Config, errors: list[str]) -> dict[str, Any]:
+    """The ``tag`` section (#608): ``rc_age_nights`` (a positive integer) and ``next_version`` (repo name -> ``X.Y.Z``,
+    plain numbers, no ``v`` and no suffix). Anything else is an error, never guessed at."""
+    out: dict[str, Any] = {"tag_rc_age_nights": base.tag_rc_age_nights, "tag_next_version": dict(base.tag_next_version)}
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        errors.append("tag: must be a mapping")
+        return out
+    for k in raw:
+        if k not in _TAG_KEYS:
+            errors.append(f"tag.{k}: unknown key (known: {_TAG_KEYS})")
+    age = raw.get("rc_age_nights", base.tag_rc_age_nights)
+    if isinstance(age, bool) or not isinstance(age, int) or age < 1:
+        errors.append("tag.rc_age_nights: must be a positive integer")
+    else:
+        out["tag_rc_age_nights"] = age
+    nv = raw.get("next_version", {})
+    if nv is None:
+        nv = {}
+    if not isinstance(nv, dict):
+        errors.append("tag.next_version: must be a mapping of repo name to X.Y.Z")
+        return out
+    for repo, v in nv.items():
+        if not isinstance(repo, str) or not repo or "/" in repo or repo == ANY:
+            errors.append(f"tag.next_version: {repo!r} is not a repo name")
+        elif not isinstance(v, str) or not _VERSION.match(v):
+            errors.append(f"tag.next_version.{repo}: {v!r} must be a version X.Y.Z (quoted, no v, no suffix)")
+        else:
+            out["tag_next_version"][repo] = v
+    return out
 
 
 _SENSITIVE_KEYS = ("classes", "paths", "title_patterns")
@@ -817,6 +858,8 @@ POLICY_PATHS: tuple[str, ...] = (
     "auditor/house_rules.md", "auditor/merge_trust.py",
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py",
+    # the server-side tags (#608): the tag route's gate and the tag grants it honours
+    "auditor/server_tag.py", "auditor/tag_grants.py",
     # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
     "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
     "auditor/merge_enforcement.py",

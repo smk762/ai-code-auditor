@@ -522,7 +522,8 @@ def test_only_a_person_can_add_or_revoke_a_grant_never_an_agent_token(world) -> 
 def test_the_work_scope_gains_exactly_the_merge_route() -> None:
     assert ("POST", "/audit/autonomy/merge") in agent_tokens.WORK_ROUTES
     assert not [r for r in agent_tokens.WORK_ROUTES if "grant" in r[1]]
-    assert len(agent_tokens.WORK_ROUTES) == 5
+    assert len(agent_tokens.WORK_ROUTES) == 6  # and the tag route (#608, test_server_tag)
+    assert ("POST", "/audit/autonomy/tag") in agent_tokens.WORK_ROUTES
 
 
 def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> None:
