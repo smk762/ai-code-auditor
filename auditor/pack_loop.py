@@ -1295,7 +1295,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str | None = None,
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
-        month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None) -> Report:
+        month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None,
+        report: Report | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -1308,9 +1309,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     *max_misses* sessions in a row end without a decision, runs no more sessions in this run; the others go on.
 
     *holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
-    :class:`pack_preflight.Preflight` on the configured mirrors unless given."""
+    :class:`pack_preflight.Preflight` on the configured mirrors unless given.
+
+    *report*: the caller's own :class:`Report` to fill, so what was spent before a raise is still in its hands."""
     out = Path(output_dir)
-    rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
+    rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
         raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")

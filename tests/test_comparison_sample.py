@@ -167,6 +167,23 @@ def test_run_works_each_sampled_pack_once_within_tonights_budgets(tmp_path, monk
     assert comparison_sample.night_budgets(tmp_path, anthropic=None, now=NOW + timedelta(days=1))["anthropic"] == 10.0
 
 
+def test_run_that_raises_still_records_what_its_sessions_spent(tmp_path, monkeypatch, set_comparisons, set_limits):
+    """A loop that raises after a billed session still writes the runs row, so the nightly loop takes that spend
+    off its night, and the error still reaches the caller."""
+    set_comparisons(OPEN)
+    set_limits({"spend.pack_loop_night_usd.anthropic": 10})
+    _queue(tmp_path, monkeypatch, {"big": 40, "mid": 40})
+    _write_sample(set_comparisons, comparison_sample.draw(tmp_path, NAME, 3, now=NOW))
+
+    def runner(out, **kw):
+        kw["report"].outcomes.append(SimpleNamespace(model=pack_loop.SONNET, cost_usd=2.5))
+        raise RuntimeError("provider went away")
+
+    with pytest.raises(RuntimeError, match="provider went away"):
+        comparison_sample.run(tmp_path, NAME, budget_usd=20.0, runner=runner, now=NOW)
+    assert comparison_sample.night_budgets(tmp_path, anthropic=None, now=NOW + timedelta(hours=1))["anthropic"] == 7.5
+
+
 def test_run_on_a_finished_sample_says_so_and_starts_nothing(tmp_path, monkeypatch, set_comparisons):
     set_comparisons(OPEN)
     _queue(tmp_path, monkeypatch, {"big": 20})
