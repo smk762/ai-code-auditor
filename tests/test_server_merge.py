@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import (action_log, agent_tokens, audit_api, autonomy, merge_enforcement, merge_grants, merge_trust,
-                     repo_readiness, server_merge, suspension, watchdog)
+                     repo_readiness, server_merge, suspension, trust_policy, watchdog)
 
 CC = "claude-code:claude-opus-5.5"
 OTHER = "cursor"
@@ -441,8 +441,10 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
     p = trust_policy.build(world["out"])
     assert [x["id"] for x in p["overrides"]["merge_grants"]["live"]] == [g["id"]]
     assert {c["code"] for c in p["unlocks"]["merge_route"]["conditions"]} == set(server_merge.CONDITIONS)
-    assert p["unlocks"]["merge_route"]["credential"] == {"setting": "AI_AUDIT_MERGE_TOKEN", "set": True,
-                                                          "source": "auditor/github_auth.py: merge_token"}
+    cred = p["unlocks"]["merge_route"]["credential"]
+    assert (cred["kind"], cred["set"], cred["setting"], cred["problem"]) == ("static_token", True,
+                                                                            "AI_AUDIT_MERGE_TOKEN", None)
+    assert cred["source"].startswith("auditor/github_auth.py: merge_credential")
     page = world["client"].get("/ui/trust/policy").text
     assert 'id="grant-form"' in page and 'id="merge-form"' in page and "/audit/autonomy/merge" in page
     assert "Only verified records earn a rank, so a grant is how a person vouches" in page
@@ -452,7 +454,7 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
 
 @pytest.mark.parametrize("path", ["auditor/server_merge.py", "auditor/merge_grants.py", "auditor/repo_readiness.py",
                                   "auditor/agent_tokens.py", "auditor/github_auth.py",
-                                  "auditor/merge_enforcement.py"])
+                                  "auditor/merge_app.py", "auditor/merge_enforcement.py"])
 def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
     assert autonomy.policy_reason([path])
     assert Path(path).is_file()
@@ -723,3 +725,133 @@ def test_a_fix_loop_agent_merges_on_a_grant_and_reconciles_like_any_other(world)
                                       targets=[("demo", "owner/demo")], now=now, identity="audit-merge-bot",
                                       owners={"owner-login"})
     assert rep["by_route"] == 1 and rep["flagged"] == []
+
+
+# ── a GitHub App as the merge credential (auditor/merge_app.py) ──────────────
+
+APP_TOKEN = "ghs_app-installation-" + "i" * 30
+
+
+class FakeAppHub:
+    """GitHub's App endpoints for the route's tests: installed on owner/demo, minting APP_TOKEN."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, object]] = []
+        self.installed = True
+
+    def request(self, method, path, *, bearer, body=None):
+        self.calls.append((method, path, body))
+        if path == "/app":
+            return 200, {"id": 777, "slug": "audit-merge"}, None
+        if path.endswith("/installation"):
+            return (200, {"id": 4242}, None) if self.installed else (404, {"message": "Not Found"}, None)
+        if path.endswith("/access_tokens"):
+            return 201, {"token": APP_TOKEN, "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}, None
+        return 404, {}, None
+
+
+@pytest.fixture
+def app_world(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The world with a GitHub App as the merge credential instead of the static token."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from auditor import merge_app
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption())
+    path = tmp_path / "keys" / "merge-app.pem"
+    path.parent.mkdir()
+    path.write_bytes(pem)
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    monkeypatch.setenv(merge_app.APP_ID_ENV, "12345")
+    monkeypatch.setenv(merge_app.APP_KEY_FILE_ENV, str(path))
+    fake = FakeAppHub()
+    monkeypatch.setattr(merge_app, "GitHubAppHub", lambda: fake)
+    sources: list[object] = []
+    monkeypatch.setattr(server_merge, "GitHubMergeHub", lambda cred: sources.append(cred) or world["hub"])
+    world.update(app=fake, pem=pem.decode(), sources=sources)
+    return world
+
+
+def test_with_a_github_app_the_route_merges_on_a_token_minted_for_that_one_repo(app_world) -> None:
+    status, body = _merge(app_world)
+    assert status == 200 and body["merged"] is True, body
+    [source] = app_world["sources"]
+    assert source.get() == APP_TOKEN and source.slug == "owner/demo"
+    [(_, path, req)] = [c for c in app_world["app"].calls if c[0] == "POST"]
+    assert path == "/app/installations/4242/access_tokens"
+    assert req == {"repositories": ["demo"], "permissions": {"contents": "write", "pull_requests": "read",
+                                                             "checks": "read", "statuses": "read",
+                                                             "metadata": "read"}}
+
+
+@pytest.mark.parametrize("static", [True, False])
+def test_both_credentials_or_a_half_set_app_refuse_every_merge(app_world, monkeypatch, static) -> None:
+    from auditor import merge_app
+
+    if static:
+        monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
+    else:
+        monkeypatch.delenv(merge_app.APP_KEY_FILE_ENV)
+    body = _refused(app_world, "merge_credential_misconfigured")
+    assert app_world["sources"] == [] and app_world["app"].calls == []  # nothing minted, no hub built
+    assert ("never a mix" if static else merge_app.APP_KEY_FILE_ENV) in body["error"]
+    cred = trust_policy.build(app_world["out"])["unlocks"]["merge_route"]["credential"]
+    assert cred["kind"] == "misconfigured" and cred["set"] is False and cred["problem"]
+    assert app_world["app"].calls == []  # the policy page mints nothing
+
+
+def test_a_mint_that_fails_refuses_and_never_falls_back_to_the_read_token(app_world, monkeypatch) -> None:
+    app_world["app"].installed = False
+    seen: list[object] = []
+    monkeypatch.setattr(server_merge, "GitHubMergeHub", lambda cred: seen.append(cred) or app_world["hub"])
+    body = _refused(app_world, "merge_credential_failed")
+    assert seen == [] and "not_installed" in body["error"] and "install it there" in body["error"]
+    assert READ_SECRET not in json.dumps(body)
+
+
+def test_a_minted_token_and_the_key_appear_in_no_log_and_no_reason(app_world, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+
+    def leaky(slug, n):
+        raise RuntimeError(f"Authorization: Bearer {APP_TOKEN} rejected")
+
+    assert _merge(app_world)[0] == 200  # a token minted and used
+    app_world["hub"].merges.clear()
+    monkeypatch.setattr(app_world["hub"], "pull_state", leaky)
+    body = _refused(app_world, "pr_unreadable")
+    app_world["app"].installed = False
+    from auditor import merge_app
+
+    merge_app.reset()
+    _refused(app_world, "merge_credential_failed")
+    key_line = app_world["pem"].splitlines()[1]
+    text = (json.dumps(body) + server_merge.log_path(app_world["out"]).read_text()
+            + Path(action_log.log_path()).read_text() + caplog.text)
+    assert APP_TOKEN not in text and key_line not in text and "PRIVATE KEY" not in text
+    assert "[redacted]" in json.dumps(body)
+
+
+def test_the_policy_row_names_the_app_without_minting(app_world, monkeypatch) -> None:
+    monkeypatch.delenv("AI_AUDIT_MERGE_IDENTITY", raising=False)
+    cred = trust_policy.build(app_world["out"])["unlocks"]["merge_route"]["credential"]
+    assert cred["kind"] == "app" and cred["set"] is True and cred["problem"] is None
+    assert cred["permissions"]["contents"] == "write" and "GET /app" in cred["identity"]
+    assert app_world["app"].calls == []
+    assert "credential.text" in app_world["client"].get("/ui/trust/policy").text
+
+
+def test_in_app_mode_the_reconciliation_tells_the_routes_merges_by_the_apps_slug(app_world, monkeypatch) -> None:
+    monkeypatch.delenv("AI_AUDIT_MERGE_IDENTITY", raising=False)
+    assert _merge(app_world)[0] == 200
+    now = datetime.now(UTC)
+    hub = _github(_prs(now, (7, MERGE_SHA), (8, "d" * 40)), {7: "audit-merge[bot]", 8: "someone-else"})
+    rep = merge_enforcement.reconcile(app_world["out"], hub=hub, targets=[("demo", "owner/demo")], now=now,
+                                      owners=set())
+    assert rep["merge_identity"] == "audit-merge[bot]"
+    assert {r["pr"]: r["category"] for r in rep["repos"]["demo"]["outside_route"]} == {8: "other"}
+    assert rep["by_route"] == 1

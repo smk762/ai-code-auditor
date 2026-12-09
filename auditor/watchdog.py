@@ -640,7 +640,8 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
         out.append(Check("merges:identity_unlogged", "fail",
                          f"{len(stolen)} merge(s) into dev by the merge identity that the merge route's log doesn't "
                          f"hold: {names(stolen)}",
-                         "Its credential was used outside the route: rotate AI_AUDIT_MERGE_TOKEN and see "
+                         "Its credential was used outside the route: rotate AI_AUDIT_MERGE_TOKEN (or the GitHub App's "
+                         "private key) and see "
                          "reports/merge_reconciliation.json",
                          alert_key="identity:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in stolen))))
     if other:

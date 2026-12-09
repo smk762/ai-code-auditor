@@ -2,12 +2,15 @@
 
 Before this, an agent asked ``/audit/autonomy/decide`` and ran its own ``gh pr merge``: every merge showed as the
 owner's GitHub user, and nothing on the forge refused one decide hadn't allowed. Now the server merges with its own
-identity (``AI_AUDIT_MERGE_TOKEN``, ``github_auth.merge_token``; never the read token) and only when every one of
-these holds, all checked at call time on the PR's current head:
+identity (``github_auth.merge_credential``: a static ``AI_AUDIT_MERGE_TOKEN``, or a GitHub App whose installation
+token it mints for the one repo it merges, ``auditor/merge_app.py``; never the read token) and only when every one
+of these holds, all checked at call time on the PR's current head:
 
 1. **The caller is an agent**: the request carries a per-agent token (``action_log.agent()``). The shared token, an
    auth code or a JWT is a person, who merges on GitHub, not here.
-2. **The merge credential is set.** Without it nothing merges.
+2. **The merge credential is set, one kind only, and works.** Without it nothing merges; with both the static token
+   and the App configured, or the App half-configured, nothing merges; with an App whose token can't be minted for
+   this repo (bad key, not installed there, GitHub down, clock skew), nothing merges. No fallback, ever.
 3. **Decide allows it** (``autonomy.decide_pr``, not repeated here): the credited agent's rank is ``merge`` in the
    PR's tier, under the ceiling, the change isn't sensitive, touches no policy path, no suspension covers it, a
    validate_patch run by that agent's token resolved packs on this exact diff, and it isn't a draft. Or a live
@@ -32,8 +35,8 @@ not have merged; the nightly reconciliation in ``auditor/merge_enforcement.py`` 
 
 Every call, merged or refused, is written twice: onto the request's action-log line (``action_log.note``: repo, pr,
 head, outcome, refusal codes, grant, merge sha; labels only) and as one line of ``reports/server_merges.jsonl`` with
-the reasons in words, which the reconciliation reads. Neither holds a token; any reason text is scrubbed of both
-GitHub tokens before it is kept or returned. This file is merge policy (``autonomy.POLICY_PATHS``).
+the reasons in words, which the reconciliation reads. Neither holds a token; any reason text is scrubbed of the
+read token, the static merge token and every App token minted in this process before it is kept or returned. This file is merge policy (``autonomy.POLICY_PATHS``).
 """
 from __future__ import annotations
 
@@ -63,7 +66,13 @@ COMPARE_FILES_CAP = 300  # GitHub's compare lists at most this many files: a lis
 # test_server_merge checks each code the route can give is here.
 CONDITIONS: dict[str, str] = {
     "no_agent_token": "The caller sends an agent's own token: a person merges on GitHub, not here.",
-    "no_merge_credential": "The server has its own merge identity (AI_AUDIT_MERGE_TOKEN); never the read token.",
+    "no_merge_credential": "The server has its own merge identity (AI_AUDIT_MERGE_TOKEN, or a GitHub App: "
+                           "AI_AUDIT_MERGE_APP_ID and AI_AUDIT_MERGE_APP_KEY_FILE); never the read token.",
+    "merge_credential_misconfigured": "One kind of merge credential is configured, whole: not the static token and "
+                                      "the GitHub App together, not an App missing its ID or key file.",
+    "merge_credential_failed": "The GitHub App's installation token for this repo is minted (the key reads and "
+                               "signs, the App is installed on the repo with the permissions the route needs, "
+                               "GitHub answers); a failed mint never falls back to another token.",
     "no_github_mirror": "The repo has a GitHub mirror in the mirror config.",
     "pr_unreadable": "The PR can be read from GitHub, by decide and by the merge identity.",
     "no_credited_agent": "Decide credits one agent: a validate_patch run by that agent's own token resolved packs on "
@@ -99,16 +108,55 @@ class MergeHub(Protocol):
     def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict[str, Any]: ...
 
 
-class GitHubMergeHub:
-    """REST and GraphQL with the merge identity's token, which nothing else here ever sees."""
+class TokenSource(Protocol):
+    """Where the hub gets its token: a static one, or an App's minted per repo (``merge_app.AppTokenSource``)."""
+    refreshable: bool
 
-    def __init__(self, token: str, api: str = API) -> None:
-        if not token:
-            raise ValueError("the merge route needs its own token (AI_AUDIT_MERGE_TOKEN)")
+    def get(self) -> str: ...
+    def invalidate(self, stale: str) -> None: ...
+
+
+class StaticToken:
+    """``AI_AUDIT_MERGE_TOKEN``: one token, nothing to refresh, so a 401 is final."""
+    refreshable = False
+
+    def __init__(self, token: str) -> None:
         self._token = token
+
+    def get(self) -> str:
+        return self._token
+
+    def invalidate(self, stale: str) -> None:
+        return None
+
+
+class GitHubMergeHub:
+    """REST and GraphQL with the merge identity's token, which nothing else here ever sees. A 401 on a token the
+    source can refresh (an App's, minted and cached) mints once more and retries the call once; never twice. A 401
+    means GitHub didn't act, so a retried merge can't merge twice."""
+
+    def __init__(self, token: str | TokenSource, api: str = API) -> None:
+        source = StaticToken(token) if isinstance(token, str) else token
+        if isinstance(token, str) and not token:
+            raise ValueError("the merge route needs its own credential (AI_AUDIT_MERGE_TOKEN or a GitHub App)")
+        self._source = source
         self.api = api
 
+    def _authed(self, fn: Callable[[str], Any]) -> Any:
+        tok = self._source.get()
+        try:
+            return fn(tok)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401 or not self._source.refreshable:
+                raise
+            logger.info("merge route: GitHub answered 401 to a cached App token; minting once more")
+            self._source.invalidate(tok)
+            return fn(self._source.get())
+
     def _call(self, method: str, path: str, body: Any = None, *, accept: str = "application/vnd.github+json") -> Any:
+        return self._authed(lambda tok: self._send(tok, method, path, body, accept))
+
+    def _send(self, token: str, method: str, path: str, body: Any, accept: str) -> Any:
         from urllib.parse import urlsplit
 
         from auditor import http_open
@@ -118,7 +166,7 @@ class GitHubMergeHub:
             raise ValueError("the GitHub API base must be http(s)")
         req = urllib.request.Request(url, method=method,
                                      data=None if body is None else json.dumps(body).encode(),
-                                     headers={"Authorization": f"Bearer {self._token}",
+                                     headers={"Authorization": f"Bearer {token}",
                                               "Accept": accept,
                                               "Content-Type": "application/json",
                                               "User-Agent": "ai-code-auditor-merge-route"})
@@ -140,7 +188,7 @@ class GitHubMergeHub:
         from auditor.repo_readiness import ROLLUP_QUERY
 
         owner, name = slug.split("/", 1)
-        data = github_graphql(self._token)(ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha})
+        data = self._authed(lambda tok: github_graphql(tok)(ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha}))
         return ((data or {}).get("repository") or {}).get("object")
 
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]:
@@ -196,11 +244,13 @@ class Outcome:
 
 
 def _scrub(text: str) -> str:
-    """*text* with either GitHub token, should one ever appear in it, replaced."""
+    """*text* with any GitHub token (the read token, the static merge token, an App token minted here), should one
+    ever appear in it, replaced."""
+    from auditor import merge_app
     from auditor.github_auth import github_token, merge_token
 
     out = str(text)
-    for secret in (merge_token(), github_token()):
+    for secret in (merge_token(), github_token(), *merge_app.live_tokens()):
         if secret and len(secret) >= 8:
             out = out.replace(secret, "[redacted]")
     return out
@@ -361,23 +411,50 @@ def merge(repo: str, pr: int, *, agent: str, output_dir: str | Path | None = Non
     return o
 
 
+def _source(o: Outcome, cred: Any, slug: str) -> str | TokenSource | None:
+    """The hub's credential: the static token, or the App's token source for *slug* with a token minted now (so a
+    mint that fails refuses before anything reads GitHub). None, refused, when the App's mint fails."""
+    from auditor import github_auth, merge_app
+
+    if cred.kind == github_auth.STATIC:
+        return github_auth.merge_token()
+    settings = merge_app.settings_from_env()
+    if settings is None:  # the settings changed between the two reads
+        o.refuse("merge_credential_misconfigured", "the GitHub App settings vanished while the call read them")
+        return None
+    source = merge_app.AppTokenSource(merge_app.tokens_for(settings), slug)
+    try:
+        source.get()
+    except merge_app.MintError as exc:
+        o.refuse("merge_credential_failed", f"the GitHub App's token for {slug} couldn't be minted "
+                                            f"[{exc.reason}]: {exc}; nothing merges and no other token is tried")
+        return None
+    return source
+
+
 def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: MergeHub | None,
          fetch: Callable[[str, int], dict[str, Any]] | None, cfg: Any, now: datetime) -> None:
-    from auditor import autonomy, merge_trust, repo_readiness
-    from auditor.github_auth import merge_token
+    from auditor import autonomy, github_auth, merge_trust, repo_readiness
 
     if not o.agent:
         o.refuse("no_agent_token", "the merge route merges for an agent: send your own AI_AUDIT_AGENT_TOKEN as "
                                    "X-API-Token (a person merges on GitHub, not here)")
         return
-    secret = merge_token()
-    if not secret:
-        o.refuse("no_merge_credential", "the server has no merge identity (AI_AUDIT_MERGE_TOKEN is unset), so "
-                                        "nothing merges: a person merges this PR")
+    cred = github_auth.merge_credential()
+    if cred.kind == github_auth.MISCONFIGURED:
+        o.refuse("merge_credential_misconfigured", f"the merge credential is misconfigured: {cred.problem}; "
+                                                   "nothing merges: a person merges this PR")
+        return
+    if cred.kind == github_auth.NONE:
+        o.refuse("no_merge_credential", "the server has no merge identity (neither AI_AUDIT_MERGE_TOKEN nor a "
+                                        "GitHub App is set), so nothing merges: a person merges this PR")
         return
     slug = merge_trust.github_slug(repo)
     if not slug:
         o.refuse("no_github_mirror", f"{repo} has no GitHub mirror in the mirror config")
+        return
+    credential = _source(o, cred, slug)
+    if credential is None:
         return
     cache: dict[tuple[str, int], dict[str, Any]] = {}
 
@@ -389,7 +466,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     _decide(o, repo, pr, output_dir=output_dir, cfg=cfg or autonomy.load_config(), fetch=once, now=now)
     if "pr_unreadable" in o.codes:
         return
-    hub = hub or GitHubMergeHub(secret)
+    hub = hub or GitHubMergeHub(credential)
     _github(o, hub, slug, pr)
     if not o.codes:
         _pinned(o, hub, slug, once(repo, pr))

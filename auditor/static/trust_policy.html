@@ -227,7 +227,9 @@ function updateLines() {
 function renderMerge(p) {
   const m = p.unlocks.merge_route, g = p.overrides.merge_grants;
   document.getElementById("merge-rule").innerHTML = `${esc(m.rule)} ${code(m.route)}, method ${code(m.method)} into ${code(m.base)}. ` +
-    `Merge identity ${code(m.credential.setting)}: ${m.credential.set ? "set" : "<strong>not set, so nothing merges</strong>"}. ${src(m.credential.source)}`;
+    `Merge identity ${code(m.credential.setting)}: ${m.credential.set ? esc(m.credential.text) : `<strong>${esc(m.credential.text)}</strong>`}` +
+    `${m.credential.problem ? `: ${esc(m.credential.problem)}` : ""}. ` +
+    `${m.credential.identity ? `Merges as ${code(m.credential.identity)}. ` : ""}${esc(m.credential.rule)} ${src(m.credential.source)}`;
   fill("merge-conditions", m.conditions, (r) => [code(r.code), esc(r.rule), src(r.source)]);
   document.getElementById("grants-rule").innerHTML = `${esc(g.rule)} ${src(g.source)}`;
   fill("grants", g.live, (r) => [code(r.id), code(r.agent), list(r.repos), code(r.tier_ceiling || "any"), esc(r.reason), esc(r.by),

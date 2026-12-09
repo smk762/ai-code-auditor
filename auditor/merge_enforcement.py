@@ -10,7 +10,13 @@ merge identity and the owner update it. Nothing here changes a GitHub setting. I
   updates to it are restricted to named actors (a ruleset's "restrict updates" rule, or classic protection's push
   restrictions), and who those actors are where the token can see them. ``restricted`` is the only status that
   means the forge refuses an out-of-band merge; ``open`` means any writer can merge; ``unknown`` is anything the
-  token couldn't read, never a pass.
+  token couldn't read, never a pass. With a GitHub App as the merge credential (``auditor/merge_app.py``), each repo
+  also says whether the App is installed there (``app_installed``, read with the App's own JWT, nothing minted) and
+  whether it is on the bypass list of a rule restricting updates to ``dev`` (``app_bypass``; None where the list
+  couldn't be read).
+- :func:`credential` (``ai-audit merge-enforcement credential``): which merge credential is configured and, for an
+  App, one mint per repo (or the one asked for), with the identity it merges as. It reports success or the
+  reason, never the token.
 - :func:`reconcile` (nightly, and ``ai-audit merge-enforcement reconcile``): every PR merged into ``dev`` in the
   last ``days`` days, by who GitHub says merged it (``merged_by``), set against the merge route's log by merge
   commit sha (:data:`CATEGORY_MEANING`). The merge identity (``AI_AUDIT_MERGE_IDENTITY``) must be in the log, else
@@ -101,12 +107,14 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
     """One repo's ``dev``: protected, restricted to whom, or unknown with why."""
     out: dict[str, Any] = {"repo": name, "slug": slug, "branch": BRANCH, "protected": None, "restricted": None,
                            "requires_pr": None, "who": None, "status": UNKNOWN, "detail": ""}
+    out["apps"] = None  # the Apps that may update dev: ruleset Integration ids and classic restriction slugs
     code, branch = hub.get(f"/repos/{slug}/branches/{BRANCH}")
     if code != 200 or not isinstance(branch, dict):
         out["detail"] = f"the {BRANCH} branch couldn't be read (HTTP {code or 'error'})"
         return out
     out["protected"] = bool(branch.get("protected"))
     restricted, who, requires_pr, unread = False, [], False, []
+    apps: list[str] = []
     code, rules = hub.get(f"/repos/{slug}/rules/branches/{BRANCH}")
     if code == 200 and isinstance(rules, list):
         ids = set()
@@ -123,6 +131,8 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
             actors = rs.get("bypass_actors") if c == 200 and isinstance(rs, dict) else None
             if isinstance(actors, list):
                 who += [_actor(a) for a in actors if isinstance(a, dict)]
+                apps += [f"id:{a.get('actor_id')}" for a in actors
+                         if isinstance(a, dict) and a.get("actor_type") == "Integration"]
             else:
                 unread.append(f"ruleset {rid}'s bypass list (needs admin read)")
     else:
@@ -137,9 +147,11 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
                 who += [f"User:{u.get('login')}" for u in rest.get("users") or [] if isinstance(u, dict)]
                 who += [f"Team:{t.get('slug')}" for t in rest.get("teams") or [] if isinstance(t, dict)]
                 who += [f"App:{a.get('slug')}" for a in rest.get("apps") or [] if isinstance(a, dict)]
+                apps += [f"slug:{a.get('slug')}" for a in rest.get("apps") or [] if isinstance(a, dict)]
         else:
             unread.append(f"classic branch protection (HTTP {c or 'error'}; needs admin read)")
     out["requires_pr"] = requires_pr
+    out["apps"] = None if unread else sorted(set(apps))
     if restricted:
         out.update(restricted=True, status=RESTRICTED, who=sorted(set(who)) if who or not unread else None,
                    detail=f"updates to {BRANCH} are restricted" + (
@@ -154,20 +166,100 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
     return out
 
 
+def _app_rows(rows: list[dict[str, Any]], app: Any) -> dict[str, Any]:
+    """Each row's ``app_installed`` and ``app_bypass`` for the merge App *app* (``merge_app.AppTokens``)."""
+    from auditor import merge_app
+
+    try:
+        ident = app.identity()
+    except merge_app.MintError as exc:
+        ident, problem = "", f"[{exc.reason}] {exc}"
+    else:
+        problem = ""
+    app_id = app.app_id_number()
+    marks = {f"id:{app_id}"} if app_id is not None else set()
+    if ident:
+        marks.add(f"slug:{ident.removesuffix('[bot]')}")
+    for r in rows:
+        r["app_installed"] = app.installed_on(r["slug"])
+        listed = r.get("apps")
+        r["app_bypass"] = None if listed is None or not marks else bool(marks & set(listed))
+    return {"identity": ident or None, "app_id": app_id, "problem": problem or None}
+
+
 def check(repos: list[str] | None = None, *, hub: ReadHub | None = None, output_dir: str | Path | None = None,
-          targets: list[tuple[str, str]] | None = None) -> dict[str, Any]:
-    """Every suite repo's ``dev`` (or *repos*'). Reads only; writes ``merge_enforcement.json``."""
+          targets: list[tuple[str, str]] | None = None, app: Any = None) -> dict[str, Any]:
+    """Every suite repo's ``dev`` (or *repos*'). Reads only; writes ``merge_enforcement.json``. With a GitHub App
+    as the merge credential (or *app*, a ``merge_app.AppTokens``), whether it is installed on each repo and on its
+    bypass list."""
+    from auditor import github_auth, merge_app
+
     hub = hub or GitHubReadHub()
     rows = [check_repo(n, s, hub) for n, s in (targets if targets is not None else _targets(repos))]
+    cred = github_auth.merge_credential()
+    if app is None and cred.kind == github_auth.APP and (settings := merge_app.settings_from_env()):
+        app = merge_app.tokens_for(settings)
+    app_info = _app_rows(rows, app) if app is not None else None
     counts: dict[str, int] = {}
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
-    rep = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "branch": BRANCH, "counts": counts, "repos": rows}
+    rep = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "branch": BRANCH, "counts": counts, "repos": rows,
+           "credential": cred.as_dict(), "app": app_info}
     try:
         atomic_write_text(_out(output_dir) / CHECK_NAME, json.dumps(rep, indent=1))
     except OSError as exc:
         logger.info("merge enforcement: report not written: %s", exc)
     return rep
+
+
+def credential(repos: list[str] | None = None, *, app: Any = None,
+               targets: list[tuple[str, str]] | None = None) -> dict[str, Any]:
+    """Which merge credential is configured and whether it works: for a GitHub App, one token minted per repo
+    (scoped as the route scopes it) and the identity it merges as. Never returns or logs a token."""
+    from auditor import github_auth, merge_app
+
+    cred = github_auth.merge_credential()
+    out: dict[str, Any] = {"credential": cred.as_dict(), "ok": cred.kind == github_auth.STATIC, "identity": None,
+                           "repos": []}
+    explicit = os.getenv(github_auth.MERGE_IDENTITY_ENV, "").strip()
+    if cred.kind == github_auth.STATIC:
+        out["identity"] = explicit or None
+        out["note"] = ("a static token: nothing to mint. Set AI_AUDIT_MERGE_IDENTITY to the login it acts as"
+                       if not explicit else "a static token: nothing to mint")
+        return out
+    if cred.kind != github_auth.APP and app is None:
+        out["note"] = cred.problem or "no merge credential is configured: nothing merges"
+        return out
+    settings = merge_app.settings_from_env()
+    app = app or (merge_app.tokens_for(settings) if settings else None)
+    if app is None:
+        out["note"] = "the GitHub App settings couldn't be read"
+        return out
+    try:
+        derived = app.identity()
+    except merge_app.MintError as exc:
+        out["note"] = f"the App's JWT doesn't work [{exc.reason}]: {exc}"
+        return out
+    out["identity"] = explicit or derived
+    if explicit and explicit.lower() != derived.lower():
+        out["warning"] = (f"AI_AUDIT_MERGE_IDENTITY is {explicit} but the App merges as {derived}: the nightly "
+                          "reconciliation would flag every route merge")
+    rows = []
+    for name, slug in (targets if targets is not None else _targets(repos)):
+        try:
+            app.token(slug)
+        except merge_app.MintError as exc:
+            rows.append({"repo": name, "slug": slug, "ok": False, "reason": exc.reason, "detail": str(exc)})
+        else:
+            rows.append({"repo": name, "slug": slug, "ok": True, "reason": None,
+                         "detail": "a token minted, scoped to this repo"})
+    out["repos"] = rows
+    out["permissions"] = dict(merge_app.PERMISSIONS)
+    if os.getenv("AI_AUDIT_VALIDATE_FS", "").strip().lower() == "allow":
+        out["exposure"] = ("AI_AUDIT_VALIDATE_FS=allow here: validate_patch runs a patch's tests unconfined, so they "
+                           "can read the App's key file. Leave it unset (isolate) where the key is mounted")
+    out["ok"] = bool(rows) and all(r["ok"] for r in rows) and "warning" not in out
+    return out
 
 
 # ── the reconciliation ───────────────────────────────────────────────────────

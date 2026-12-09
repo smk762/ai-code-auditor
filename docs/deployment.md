@@ -200,23 +200,45 @@ the repo's CI is a merge signal. The trust policy page (`/ui/trust/policy`) list
 the only way into `dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
 
 **1. A merge identity of its own.** Not the owner's account and not the read token (`GITHUB_TOKEN`), so the forge can
-tell the route's merges from a person's, and the identity can be cut off alone. Put its token in the API's `.env` as
-`AI_AUDIT_MERGE_TOKEN` and rebuild the API. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
+tell the route's merges from a person's, and the identity can be cut off alone. It is one of two kinds, never both:
+with both set, or an App missing its ID or key file, the route refuses every merge and the trust policy page says
+why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
 
-- **What it needs**, on the suite repos only: Contents read and write (a merge writes `dev`), Pull requests read and
-  write, Metadata read, and Commit statuses and Checks read (the route reads the head's check rollup).
+- **A GitHub App** (the intended setup). The route mints its own installation token for each merge
+  (`auditor/merge_app.py`): a JWT signed with the App's key, then a token scoped to the one repository being merged
+  and to the permissions below, reused until five minutes before its hour is up. A mint that fails (bad key, App
+  not installed on the repo, a permission not granted, this host's clock off, GitHub down) refuses the merge with
+  its own reason (`merge_credential_failed`).
+  1. Create the App (Settings → Developer settings → GitHub Apps → New): no webhook, "Only on this account".
+     Repository permissions: **Contents: Read and write** (the merge itself), **Pull requests: Read**, **Checks:
+     Read**, **Commit statuses: Read**; Metadata: Read comes with it. Nothing else: a PR that changes
+     `.github/workflows/` then can't be merged by the App (that needs Workflows: write), and a person merges it.
+  2. Generate a private key, and keep it as a file under your home, mode 0600, e.g.
+     `~/.config/ai-code-auditor/merge-app.pem`. Never under `/etc`, `/opt` or `/usr`: a confined validate_patch run
+     can read those, and the route refuses a key there (`key_exposed`).
+  3. Install the App on the suite repos only ("Only select repositories").
+  4. In this checkout's `.env` (not the suite file, which compose doesn't interpolate), with `AI_AUDIT_MERGE_TOKEN`
+     unset:
+     ```
+     AI_AUDIT_MERGE_APP_ID=<the App ID or client ID>
+     AI_AUDIT_MERGE_APP_KEY_FILE=/home/<you>/.config/ai-code-auditor/merge-app.pem
+     # optional; looked up per repo when unset
+     # AI_AUDIT_MERGE_APP_INSTALLATION_ID=
+     ```
+     `docker-compose.yml` mounts that file read-only into the containers at the same path, so the one setting works
+     in the API, the nightly reconciliation and the host CLI.
+  5. Rebuild the API (`docker compose up -d --build audit-api`), then check it in one command:
+     `ai-audit merge-enforcement credential` mints one token per suite repo, prints the identity it merges as
+     (`<app-slug>[bot]`) and `OK`, or each repo's reason, and never the token.
 - **Machine account with a fine-grained token**: a separate GitHub user, added as a collaborator on each suite repo,
-  with a fine-grained personal access token limited to those repos and the permissions above. The route reads a
-  static token, so this works today. Rotate it before it expires, as with the agent tokens.
-- **A GitHub App** installed on the suite repos only, with the same permissions. Apps get the clearest bypass
-  entries in rulesets, but an installation token lasts an hour, and the route has no step that mints one from the
-  App's key yet. That would be a follow-up.
+  with a fine-grained personal access token limited to those repos and the permissions above, as
+  `AI_AUDIT_MERGE_TOKEN`. Rotate it before it expires, as with the agent tokens.
 
 **2. A rule on `dev` that only that identity and the owner can merge into it.** In each suite repo, a branch ruleset
 (Settings → Rules → Rulesets) targeting `dev`:
 
 - **Restrict updates**: only actors on the bypass list may update `dev`. A PR merge is an update.
-- **Bypass list**: the merge identity, and the owner (the Repository admin role) for releases and hand merges. Which
+- **Bypass list**: the merge identity (for an App, add it under "Apps"), and the owner (the Repository admin role) for releases and hand merges. Which
   actors a bypass list can name depends on whether the repo belongs to a user or an organization. Check it there,
   and don't add a role that every collaborator holds.
 - Keep the existing `dev` rules (require a PR, block force pushes and deletion).
@@ -229,10 +251,14 @@ Classic branch protection can do the same with "Restrict who can push", but only
   - `restricted`: updates are restricted, with the actors on the list where the token can read them;
   - `open`: anyone with write access can merge;
   - `unknown`: the token couldn't read the rules. Reading a bypass list or classic protection needs admin read.
+  With a GitHub App as the merge credential, each repo also says whether the App is installed there and whether it
+  is on `dev`'s bypass list (unknown where the list couldn't be read).
+- `ai-audit merge-enforcement credential` says which merge credential is configured and, for an App, mints one
+  token per repo and reports success or the reason, without printing a token.
 - `ai-audit merge-enforcement reconcile`, which the nightly repo audit also runs, sorts every PR merged into `dev`
   in the last 14 days by who GitHub says merged it, against the route's log (`reports/server_merges.jsonl`) by
-  merge commit sha. Set `AI_AUDIT_MERGE_IDENTITY` (the login the merge token acts as) and `AI_AUDIT_MERGE_OWNER`
-  (your login) beside the token:
+  merge commit sha. Set `AI_AUDIT_MERGE_IDENTITY` (the login the merge credential acts as; with an App and this
+  unset, it is read from the App's slug) and `AI_AUDIT_MERGE_OWNER` (your login) beside it:
   - a merge by the merge identity must be in the route's log; one that isn't means the credential was used elsewhere;
   - a merge by the owner is a person's: listed and counted, never an alert;
   - a merge by anyone else bypassed the route.

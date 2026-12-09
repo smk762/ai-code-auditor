@@ -365,14 +365,40 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
     }
 
 
+_CREDENTIAL_TEXT = {
+    "none": "not set, so nothing merges",
+    "static_token": "a static token",
+    "app": "a GitHub App: the route mints an installation token per merge, scoped to that one repo",
+    "misconfigured": "misconfigured, so nothing merges",
+}
+
+
+def _merge_credential() -> dict[str, Any]:
+    """Which merge credential is configured, from the settings alone: nothing is minted and no secret is read."""
+    from auditor import github_auth, merge_app
+
+    cred = github_auth.merge_credential()
+    identity = os.getenv(github_auth.MERGE_IDENTITY_ENV, "").strip()
+    return {"kind": cred.kind, "set": cred.kind in (github_auth.STATIC, github_auth.APP),
+            "text": _CREDENTIAL_TEXT[cred.kind], "problem": cred.problem or None,
+            "setting": ", ".join(cred.settings) if cred.settings else
+            f"{github_auth.MERGE_TOKEN_ENV} or {merge_app.APP_ID_ENV} + {merge_app.APP_KEY_FILE_ENV}",
+            "permissions": dict(merge_app.PERMISSIONS) if cred.kind == github_auth.APP else None,
+            "identity": identity or ("derived from the App's slug (GET /app)" if cred.kind == github_auth.APP
+                                     else None),
+            "rule": "One credential, never a mix and never the read token: the static token or the GitHub App. Both "
+                    "set, or the App half-set, refuses every merge. Check the App with `ai-audit merge-enforcement "
+                    "credential`.",
+            "source": "auditor/github_auth.py: merge_credential; auditor/merge_app.py"}
+
+
 def _merge_route() -> dict[str, Any]:
-    from auditor import github_auth, server_merge
+    from auditor import server_merge
 
     return {"route": "POST /audit/autonomy/merge",
             "conditions": [{"code": c, "rule": r, "source": "auditor/server_merge.py: CONDITIONS"}
                            for c, r in server_merge.CONDITIONS.items()],
-            "credential": {"setting": github_auth.MERGE_TOKEN_ENV, "set": bool(github_auth.merge_token()),
-                           "source": "auditor/github_auth.py: merge_token"},
+            "credential": _merge_credential(),
             "method": server_merge.MERGE_METHOD, "base": server_merge.BASE_BRANCH,
             "rule": "The server merges an agent's PR itself, with its own GitHub identity, only when every condition "
                     "holds at call time on the PR's current head; the merge is pinned to that head. Every call is "

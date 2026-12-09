@@ -583,8 +583,11 @@ def _build_parser() -> argparse.ArgumentParser:
     mgl.add_argument("--json", action="store_true", help="Print them as JSON")
 
     me = sub.add_parser("merge-enforcement", help="Is the merge route the only thing merging into dev? Read-only: "
-                        "branch protection per repo (check), merges the route's log doesn't account for (reconcile)")
-    me.add_argument("action", choices=["check", "reconcile"])
+                        "branch protection per repo (check), merges the route's log doesn't account for (reconcile), "
+                        "the merge credential works (credential)")
+    me.add_argument("action", choices=["check", "reconcile", "credential"],
+                    help="credential: which merge credential is set and, for a GitHub App, mint one token per repo "
+                         "and report success or why not (the token is never printed)")
     me.add_argument("--repo", action="append", default=None, help="Only this repo (repeat for more)")
     me.add_argument("--days", type=int, default=14, help="reconcile: how far back to look")
     me.add_argument("--json", action="store_true", help="Print the report as JSON")
@@ -1690,9 +1693,37 @@ def _run_merge_enforcement(args: argparse.Namespace) -> None:
             print(json.dumps(rep, indent=1))
             return
         print(f"dev on {len(rep['repos'])} repo(s): " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
+        if rep.get("app"):
+            app = rep["app"]
+            print(f"merge credential: GitHub App {app['identity'] or '(identity unread)'}"
+                  + (f": {app['problem']}" if app.get("problem") else ""))
         for r in rep["repos"]:
             who = f"  who: {', '.join(r['who'])}" if r.get("who") else ""
-            print(f"  {r['status']:10s} {r['repo']}: {r['detail']}{who}")
+            app_bits = ""
+            if "app_installed" in r:
+                yes = {True: "yes", False: "NO", None: "unknown"}
+                app_bits = f"  app installed: {yes[r['app_installed']]}, on dev's bypass list: {yes[r['app_bypass']]}"
+            print(f"  {r['status']:10s} {r['repo']}: {r['detail']}{who}{app_bits}")
+        return
+    if args.action == "credential":
+        rep = me.credential(args.repo)
+        if args.json:
+            print(json.dumps(rep, indent=1))
+        else:
+            c = rep["credential"]
+            print(f"merge credential: {c['kind']}" + (f" ({', '.join(c['settings'])})" if c["settings"] else ""))
+            for key in ("note", "warning", "exposure"):
+                if rep.get(key):
+                    print(f"  {key}: {rep[key]}")
+            if rep.get("identity"):
+                print(f"  merges as: {rep['identity']}")
+            if rep.get("permissions"):
+                print("  token scope: " + ", ".join(f"{k} {v}" for k, v in rep["permissions"].items()))
+            for r in rep["repos"]:
+                print(f"  {'ok' if r['ok'] else 'FAILED':6s} {r['repo']}: {r['detail']}")
+            print("OK" if rep["ok"] else "NOT OK")
+        if not rep["ok"]:
+            raise SystemExit(1)
         return
     rep = me.reconcile(out, repos=args.repo, days=args.days)
     if args.json:

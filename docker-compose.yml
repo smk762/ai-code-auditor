@@ -43,6 +43,12 @@ x-auditor-base: &auditor-base
     # so the atomic rename shows up on both sides. Create it first (`ai-audit agent-token list` does), or docker
     # makes it owned by root.
     - ${HOME}/.config/ai-code-auditor/agents:${HOME}/.config/ai-code-auditor/agents
+    # The merge route's GitHub App key (auditor/merge_app.py), read-only, at the same path as on the host so the one
+    # AI_AUDIT_MERGE_APP_KEY_FILE in .env works for the API, the nightly reconciliation and the host CLI. Set it in
+    # this checkout's .env (compose interpolates from .env, never from /etc/argus/suite.env), outside the system
+    # directories a confined validate_patch run may read (/etc, /opt, /usr...: the route refuses a key there), e.g.
+    # under ~/.config/ai-code-auditor/. Unset, /dev/null is mounted at a placeholder and nothing reads it.
+    - ${AI_AUDIT_MERGE_APP_KEY_FILE:-/dev/null}:${AI_AUDIT_MERGE_APP_KEY_FILE:-/run/ai-audit-no-merge-app-key}:ro
   # Only values compose computes go here. `environment:` beats env_file, and `${KEY}` is interpolated from the
   # shell and this directory's .env alone, never from /etc/argus/suite.env: a `KEY=${KEY}` pass-through for a key
   # only the suite file holds would override it with an empty value. The env_files above supply the rest.
