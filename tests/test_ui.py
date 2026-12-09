@@ -97,6 +97,41 @@ def test_landing_and_static_routes(client: TestClient) -> None:
     assert client.get("/audit/static/ui.js").status_code == 200
 
 
+# ── caching: a deploy never leaves a page on an old ui.js ────────────────────
+# The assets' URLs carry no version, so a heuristically cached ui.js outlived a deploy ("UI.until is not a
+# function"). Every asset and page must be revalidated; the etag keeps an unchanged asset a 304.
+
+def test_static_assets_and_pages_are_revalidated_every_time(client: TestClient, memdb) -> None:
+    for asset in sorted(p.name for p in ui.STATIC_DIR.iterdir() if p.is_file()):
+        r = client.get(f"{ui.STATIC_URL}/{asset}")
+        assert r.status_code == 200 and r.headers.get("cache-control") == "no-cache", asset
+    for path, _label in ui.NAV_ITEMS:
+        r = client.get(path)
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), path
+        assert r.headers.get("cache-control") == "no-cache", path
+
+
+def test_an_unchanged_static_asset_is_a_304(client: TestClient) -> None:
+    for asset in ("ui.js", "ui.css"):
+        first = client.get(f"{ui.STATIC_URL}/{asset}")
+        etag = first.headers["etag"]
+        again = client.get(f"{ui.STATIC_URL}/{asset}", headers={"If-None-Match": etag})
+        assert again.status_code == 304 and again.content == b"", asset
+        assert again.headers.get("cache-control") == "no-cache", asset
+        changed = client.get(f"{ui.STATIC_URL}/{asset}", headers={"If-None-Match": '"stale"'})
+        assert changed.status_code == 200 and changed.content == first.content, asset
+
+
+def test_a_routes_own_cache_control_is_kept(client: TestClient, monkeypatch) -> None:
+    from auditor import brand
+
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+    monkeypatch.setattr(brand, "mark_svg", lambda out, pkg, variant: svg)
+    r = client.get("/audit/brand/packages/forge.svg")
+    assert r.status_code == 200 and r.headers["cache-control"] == "public, max-age=86400"
+    assert "cache-control" not in client.get("/audit/health").headers
+
+
 # ── markdown ─────────────────────────────────────────────────────────────────
 
 def test_markdown_escapes_html_and_unsafe_links() -> None:
