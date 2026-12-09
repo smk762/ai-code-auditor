@@ -539,8 +539,9 @@ def plan_for(root: Path) -> Plan:
     elif reason := probe():
         return Plan(isolate=True, skip=f"network isolation unavailable, so the tests didn't run: {reason}")
     if fs_mode() == ALLOW:
-        _warn_fs_off()
-        return Plan(isolate=isolate, note=note)
+        _warn_fs_off()  # the log, once a process; the note goes into every result that ran this way
+        off = f"filesystem isolation is off ({FS_MODE_ENV}={ALLOW}), so the tests could read any file this user can"
+        return Plan(isolate=isolate, note="; ".join(n for n in (note, off) if n))
     if reason := probe_fs():
         return Plan(isolate=isolate, note=note,
                     skip=f"filesystem isolation unavailable, so the tests didn't run: {reason}")

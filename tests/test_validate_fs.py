@@ -166,6 +166,16 @@ def test_allow_mode_runs_unconfined(tmp_path, monkeypatch):
     assert not plan.fs and plan.wrap([sys.executable]) == [sys.executable]
 
 
+def test_allow_mode_is_named_in_every_runs_note(tmp_path, monkeypatch):
+    # pack-ai-code-auditor-5dca8ef620: the opt-out was logged once a process, so a stray AI_AUDIT_VALIDATE_FS=allow
+    # left no trace in the results it weakened. The network opt-out was already in each run's note.
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
+    assert f"{netns.FS_MODE_ENV}={netns.ALLOW}" in netns.plan_for(tmp_path).note
+    monkeypatch.setenv(netns.MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(netns, "probe", lambda: "")
+    assert netns.plan_for(tmp_path).note.startswith("filesystem isolation is off")
+
+
 def test_a_rule_the_wrapper_cannot_set_never_runs_the_command(tmp_path, confines):
     unreadable = tmp_path / "locked"
     unreadable.mkdir(mode=0o000)
