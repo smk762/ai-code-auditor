@@ -1404,6 +1404,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
             o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=session_usd,
                        stale_days=stale_days, model=model)
+            o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
             rep.outcomes.append(o)
             worked[slot] += 1
             _append(out, o)
