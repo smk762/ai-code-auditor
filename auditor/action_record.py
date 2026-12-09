@@ -197,7 +197,7 @@ class ActionRecord:
             raise ValueError(f"unknown source {self.source!r}")
         if self.tier is not None and self.tier not in TIERS:
             raise ValueError(f"unknown tier {self.tier!r}")
-        if (self.usd is None) != (self.cost_basis is None) or (self.cost_basis or "") not in ("", *COST_BASES):
+        if (self.usd is None) != (self.cost_basis is None) or (self.cost_basis is not None and self.cost_basis not in COST_BASES):
             raise ValueError(f"usd {self.usd!r} with cost basis {self.cost_basis!r}")
         if self.usd is not None and self.billing != "api":
             raise ValueError(f"usd on a {self.billing} record: only API billing is money")

@@ -142,6 +142,8 @@ def test_the_model_is_the_one_the_agent_id_names() -> None:
 def test_usd_is_null_unless_a_record_backs_it() -> None:
     with pytest.raises(ValueError):
         _rec(usd=0.5, billing="api")  # money with nothing behind it
+    with pytest.raises(ValueError):
+        _rec(usd=0.5, cost_basis="", billing="api")  # an empty basis backs nothing either
     with pytest.raises(ValueError, match="only API billing"):
         _rec(usd=0.5, cost_basis="run_log", billing="plan")
     fx = _fixture()
