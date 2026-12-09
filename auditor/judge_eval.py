@@ -40,7 +40,6 @@ from auditor.agent_pack import load_pack
 from auditor.prompt_retention import Known, _relative
 from auditor.recurrence_labels import wilson
 from auditor.repo_scanner import SOURCE_EXTENSIONS
-from auditor.textio import LENIENT_TEXT
 
 MIN_PER_SET = 30
 MIN_REASON = 40  # a false_positive note shorter than this rarely says why the code is fine
@@ -61,7 +60,8 @@ def dev_at(mirror: Path, branch: str, when: str) -> str | None:
     for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
         try:
             r = subprocess.run(["git", "--no-optional-locks", "rev-list", "-1", f"--before={when}", ref, "--"],
-                               cwd=mirror, capture_output=True, timeout=30, check=False, **LENIENT_TEXT)
+                               cwd=mirror, capture_output=True, timeout=30, check=False, encoding="utf-8",
+                               errors="replace")
         except (OSError, subprocess.SubprocessError):
             return None
         sha = r.stdout.strip()
