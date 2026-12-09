@@ -216,6 +216,21 @@ def test_a_change_to_the_merge_policy_is_refused(world) -> None:
     assert "merge policy" in body["error"]
 
 
+@pytest.mark.parametrize("grant", [False, True])
+def test_a_change_to_a_workflow_is_refused_and_decide_says_so(world, grant: bool) -> None:
+    """The merge App has no Workflows permission, so GitHub would refuse its merge: the route refuses first with its
+    own code, at rank merge and on a grant, and decide's route block says it wouldn't merge."""
+    if grant:
+        _rank(world["out"], CC, "pr")
+        _grant(world)
+    world["diff"] = _diff("app/x.py", ".github/workflows/ci.yml")
+    _validated(world["out"], world["diff"], CC)
+    route = _decide(world)["route"]
+    assert route["would_merge"] is False and "workflow_change" in route["codes"], route
+    body = _refused(world, "workflow_change")
+    assert "Workflows permission" in body["error"] and "a person merges" in body["error"]
+
+
 def test_a_suspended_agent_is_refused(world) -> None:
     suspension.suspend(reason="a reason of at least twenty characters", repo="demo", agent=CC,
                        output_dir=world["out"])

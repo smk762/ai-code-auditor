@@ -14,7 +14,8 @@ def test_the_house_rules_route_serves_every_rule(client) -> None:
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/markdown")
     text = r.text
     for rule in ("git worktree add", "origin/dev", "without asking", "gh pr checks", "/audit/autonomy/decide",
-                 "auto_merge", "needs-human", "the way past it", "git merge origin/dev", "alembic merge heads",
+                 '"would_merge": true', "merge_pr", "/audit/autonomy/merge", "route.reasons", ".github/workflows/",
+                 "needs-human", "the way past it", "git merge origin/dev", "alembic merge heads",
                  "/code-review high", "issue for each finding left unfixed", "never merge `main` back"):
         assert rule in text, f"house rules lost: {rule}"
 
@@ -24,6 +25,47 @@ def test_the_pr_step_points_every_surface_at_the_house_rules() -> None:
     from auditor import trailers
 
     assert "/audit/house-rules" in trailers.PR_STEP and "/audit/autonomy/decide" in trailers.PR_STEP
+    assert "route.would_merge" in trailers.PR_STEP and "never any other way" in trailers.PR_STEP
+
+
+def _flat(text: str) -> str:
+    return " ".join(str(text).split())
+
+
+def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path) -> None:
+    """#546: the merge route is the only way an agent merges, and `dev` refuses everything else but an admin bypass.
+    `gh pr merge` is named once, in the prohibition the house rules state (trailers.NO_OTHER_MERGE); any other
+    mention in a text an agent reads is an instruction to merge around the route, or a hint that it may."""
+    from auditor import agent_pack, audit_api, fix_loop, mcp_server, pack_awareness, pack_loop, server_merge, trailers
+    from auditor import work
+
+    root = Path(__file__).resolve().parents[1]
+    rule = _flat(trailers.NO_OTHER_MERGE)
+    assert rule in _flat((root / "auditor" / "house_rules.md").read_text(encoding="utf-8")), \
+        "the house rules must state the one prohibition"
+    entry = [{"id": "p1", "repo": "demo", "kind": "nightly", "status": "open"}]
+    brief = agent_pack.AgentCodingPack.from_dict({"work_item_id": "pack-x", "kind": "nightly", "repo": {"name": "demo"},
+                                                  "narrative": {"title": "t"}})
+    cycle = agent_pack.AgentCodingPack.from_dict({"work_item_id": "pack-y", "kind": "module_cycle",
+                                                  "repo": {"name": "demo"}, "narrative": {"title": "t"}})
+    surfaces = {
+        **{f: (root / f).read_text(encoding="utf-8")
+           for f in ("auditor/house_rules.md", "AGENTS.md", "CLAUDE.md", "docs/mcp.md", "docs/deployment.md")},
+        "PR_STEP": trailers.PR_STEP, "LOOP_PR_STEP": trailers.LOOP_PR_STEP,
+        "awareness block": pack_awareness.render_agents_section("demo"),
+        "cursor rule": pack_awareness.render_rule("demo"), "PR template": pack_awareness.render_pr_section(),
+        "MCP instructions": mcp_server.INSTRUCTIONS,
+        "work hand-off": work._handoff(entry, "demo", ["p1"], base_url="http://api")["prompt"],
+        "loop hand-off": work._handoff(entry, "demo", ["p1"], base_url="http://api", loop=True)["prompt"],
+        "pack-loop prompts": pack_loop.PREAMBLE + pack_loop.CI_FIX,
+        "fix-loop prompts": fix_loop.SYSTEM + fix_loop.CI_SYSTEM,
+        "pack briefs": brief.to_brief_md() + cycle.to_brief_md(),
+        "decide's route block": json.dumps(server_merge.preview("demo", 7, output_dir=tmp_path)),
+        "decide and merge routes": f"{audit_api.get_autonomy_decide.__doc__} {audit_api.post_autonomy_merge.__doc__}",
+        "trust policy": client.get("/audit/trust/policy.json").text,
+    }
+    told = [name for name, text in surfaces.items() if "gh pr merge" in _flat(text).replace(rule, "").lower()]
+    assert not told, f"these name `gh pr merge` outside the house rules' one prohibition: {told}"
 
 
 def _state(tmp_path: Path, agent: str, rank: str) -> None:

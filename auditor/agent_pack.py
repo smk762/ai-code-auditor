@@ -83,7 +83,7 @@ Fix it from first principles, not with the smallest diff:
 - Keep behaviour the same.
 - Put a before/after diagram of the modules in the PR.
 
-Do not auto-merge."""
+Merge only as the house rules say: through the server's merge route."""
 
 PACK_DISCOVERY: dict[str, str] = {
     "list": "/audit/packs",
@@ -297,7 +297,8 @@ class AgentCodingPack:
             lines.extend(["", f"Full pack: {pack_url}"])
         lines.append("")
         lines.append(_STRUCTURE_GUIDANCE if self.kind in STRUCTURE_KINDS
-                     else "Do not auto-merge. Prefer minimal patches with citations.")
+                     else "Merge only as the house rules say: through the server's merge route. Prefer minimal patches with "
+                          "citations.")
         return "\n".join(lines)
 
     def done_means(self, *, short: bool = False) -> str:
