@@ -742,10 +742,9 @@ def log_path(output_dir: str | Path | None = None) -> Path:
 
 def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     """Every line of the tag route's log, oldest first; a line that isn't a JSON object is skipped."""
-    try:
-        lines = log_path(output_dir).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
+    from auditor.textio import read_text_lenient
+
+    lines = read_text_lenient(log_path(output_dir), default="").splitlines()
     out = []
     for line in lines:
         try:

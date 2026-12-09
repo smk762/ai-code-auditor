@@ -323,7 +323,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit tag-grant add` | Let the tag route tag a repo at a level and those below it (nightly < rc < release), while every other condition of the level holds |
 | `ai-audit tag-grant revoke` | End a live tag grant now |
 | `ai-audit tag-grant list` | The live tag grants |
-| `ai-audit tag` | The tag route (#608): decide says whether the server would tag a repo at a level now and why; run tags it (nightly, rc or release), refusing with every reason |
+| `ai-audit tag` | The tag route (#608): decide says whether the server would tag a repo at a level now and why; run tags it (nightly, rc or release), refusing with every reason; nightly (the timer's step) asks it for every level each live tag grant covers |
 | `ai-audit merge-enforcement` | Is the merge route the only thing merging into dev? Read-only: branch protection per repo (check), merges the route's log doesn't account for (reconcile), the merge credential works (credential) |
 | `ai-audit agents` | Per-agent reports (#501) |
 | `ai-audit agents usage` | Per agent token (and the shared token): API calls, claims, validate_patch runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and the last 7 days |
