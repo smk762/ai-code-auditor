@@ -16,6 +16,7 @@ import threading
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeGuard, get_args
 from urllib.parse import quote
@@ -984,6 +985,47 @@ class DirectResolveRefused(ValueError):
     """A ``resolved`` status set outside validate_patch without an override reason."""
 
 
+# A wontfix is a judgment about one pack's code (#645). On 2026-12-06/07 one note closed 1,709 packs nobody had looked
+# at one by one, and a later re-detection of each kept that status: real findings were hidden. A note already used on
+# BULK_WONTFIX_MAX other packs in the last BULK_WONTFIX_HOURS is refused, unless a person gives an override reason
+# (written into the note, as for a direct resolve). Pack GC's own closes don't come through here.
+BULK_WONTFIX_MAX = 20
+BULK_WONTFIX_HOURS = 24
+_WONTFIX_NOTES = ".wontfix_notes.jsonl"  # under agent_packs/: {"at", "key", "pack"} per wontfix set here
+BULK_WONTFIX_REFUSAL = (
+    "a wontfix is a judgment about this pack's code: give a note about it (what you checked and why it isn't a "
+    "defect here). The same note on many packs reads as a bulk close; a person can pass an override reason.")
+
+
+class BulkWontfixRefused(ValueError):
+    """A ``wontfix`` whose note was already used on many packs lately, without an override reason."""
+
+
+def _wontfix_key(note: str) -> str:
+    return hashlib.sha256(" ".join(note.lower().split()).encode()).hexdigest()[:16]
+
+
+def _bulk_wontfix_uses(output_dir: str | Path, key: str, pack_id: str, now: datetime) -> tuple[int, list[str]]:
+    """How many other packs got this note within the window, and the log's lines still in it (to rewrite)."""
+    from auditor.textio import read_text_lenient
+
+    since = now - timedelta(hours=BULK_WONTFIX_HOURS)
+    keep: list[str] = []
+    uses = set()
+    for ln in read_text_lenient(Path(output_dir) / "agent_packs" / _WONTFIX_NOTES, default="").splitlines():
+        try:
+            row = json.loads(ln)
+            at = datetime.fromisoformat(str(row["at"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+        if at < since:
+            continue
+        keep.append(ln)
+        if row.get("key") == key and row.get("pack") != pack_id:
+            uses.add(str(row.get("pack")))
+    return len(uses), keep
+
+
 def update_pack_status(
     output_dir: str | Path,
     pack_id: str,
@@ -1016,6 +1058,7 @@ def update_pack_status(
         if len(reason) < MIN_OVERRIDE_CHARS:
             raise DirectResolveRefused(f"not resolved: {DIRECT_RESOLVE_REFUSAL}")
         note = OVERRIDE_PREFIX + reason + (f" ({note.strip()})" if note and note.strip() else "")
+    bulk_log: list[str] | None = None
     # Locked end to end so two writers on one pack can't interleave, and the index is patched in
     # place: a full rebuild per claim took ~12 s of GIL-bound parsing and queued every other agent.
     with pack_lock(output_dir):
@@ -1026,6 +1069,17 @@ def update_pack_status(
         current = pack.status or DEFAULT_PACK_STATUS
         if expect is not None and current not in expect:
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
+        if status == "wontfix" and note and note.strip():
+            now = datetime.now(UTC)
+            key = _wontfix_key(note)
+            uses, bulk_log = _bulk_wontfix_uses(output_dir, key, pack_id, now)
+            if uses >= BULK_WONTFIX_MAX:
+                reason = (override_reason or "").strip()
+                if len(reason) < MIN_OVERRIDE_CHARS:
+                    raise BulkWontfixRefused(f"not wontfix: this note closed {uses} other packs in the last "
+                                             f"{BULK_WONTFIX_HOURS}h; {BULK_WONTFIX_REFUSAL}")
+                note = OVERRIDE_PREFIX + reason + f" ({note.strip()})"
+            bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
         pack.apply_status(status, (note or "")[:2000])
         if repair_updates:
             pack.repair.update(repair_updates)
@@ -1033,6 +1087,8 @@ def update_pack_status(
             pack.verification.update(verification_updates)
         write_pack(pack, output_dir, preserve_status=False)
         _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
+        if bulk_log is not None:
+            atomic_write_text(Path(output_dir) / "agent_packs" / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
     return pack.to_dict()
 
 

@@ -4438,6 +4438,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
     from auditor.agent_pack import (
         CLAIMABLE_STATUSES,
+        BulkWontfixRefused,
         DirectResolveRefused,
         PackStatusConflict,
         refresh_pack_rag,
@@ -4464,7 +4465,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
             expect=expect,
             override_reason=request.override_reason,
         )
-    except DirectResolveRefused as exc:
+    except (DirectResolveRefused, BulkWontfixRefused) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PackStatusConflict as exc:
         raise HTTPException(status_code=409, detail={
