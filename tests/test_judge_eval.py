@@ -297,3 +297,29 @@ def test_rescore_reads_an_earlier_run_and_calls_no_model(tmp_path: Path, monkeyp
     monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--rescore", str(run), "--labels", str(checklist)])
     assert mod.main() == 0
     assert json.loads((run / "result_labelled.json").read_text())["person"]["agreement"] == 1.0
+
+
+def test_a_replay_judges_the_same_cases_and_stops_when_one_no_longer_cuts_the_same(tmp_path, monkeypatch) -> None:
+    """The packs change through the day, and a seed's draw with them; a comparison with a person's labels needs
+    the very cases they labelled."""
+    from types import SimpleNamespace
+
+    import pytest
+
+    from auditor import prompt_retention
+
+    script = _script(monkeypatch)
+    k = prompt_retention.Known(pack="pack-r-1", repo="r", severity="HIGH", title="t", description="d", rel_path="a.py",
+                               line=1, symbol="f", base_sha="abc")
+    sample = tmp_path / "sample.json"
+    sample.write_text(json.dumps([{"set": "real", **dataclasses.asdict(k), "unit": "r:a.py:f"},
+                                   {"set": "false", **dataclasses.asdict(k), "pack": "pack-r-2", "unit": "r:a.py:f"}]))
+    monkeypatch.setattr(prompt_retention, "cut_unit", lambda known, mirror: (SimpleNamespace(id="r:a.py:f"), ""))
+    real, false = script.replay(sample, {"r": tmp_path})
+    assert [x.pack for x, _ in real] == ["pack-r-1"] and [x.pack for x, _ in false] == ["pack-r-2"]
+
+    monkeypatch.setattr(prompt_retention, "cut_unit", lambda known, mirror: (SimpleNamespace(id="r:a.py:g"), ""))
+    with pytest.raises(SystemExit, match="no longer cuts"):
+        script.replay(sample, {"r": tmp_path})
+    with pytest.raises(SystemExit, match="no mirror"):
+        script.replay(sample, {})

@@ -274,3 +274,4 @@ def test_another_defect_that_fails_the_same_way_is_not_a_guard(monkeypatch) -> N
     text = _load(monkeypatch).MIRROR_INSTRUCTIONS
     assert "another defect that fails first or the same way" in text and "would happen anyway" in text
     assert "Follow the input back to where it is produced" in text and "repo argument" in text
+    assert "anything its wire format carries" in text and "none of those is contrived" in text  # case 19
