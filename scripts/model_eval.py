@@ -2,7 +2,14 @@
 """Compare Claude models on the per-unit audit task, judged blind by a stronger model.
 
     python scripts/model_eval.py --n 50 --dry-run      # sample + cost estimate, no API calls
-    python scripts/model_eval.py --n 50                 # run (spends API credit)
+    python scripts/model_eval.py --n 50                 # run (spends API credit) as Message Batches, half price
+    python scripts/model_eval.py --n 50 --sync          # the same calls one by one, full price, answers now
+    python scripts/model_eval.py --n 50 --resume reports/model_eval/<run>   # finish an interrupted batched run
+
+Each phase's single-shot calls (the arms' reviews, the judge, the gate's reruns, the retention set's reviews and
+match calls) go out as one Message Batch through ``wiki.batch.Runner`` unless ``--sync`` or ``AI_AUDIT_EVAL_SYNC=1``:
+the same requests, priced and reserved in the ledger's ``eval`` lane before sending, recorded at the batch rate.
+``--judge-mirror``'s judge is a tool loop and always runs sync.
 
 Every arm gets the exact production prompt (LLMClient.build_prompt). The judge sees each
 unit's code plus all arms' findings, shuffled and anonymised, and labels each finding
@@ -211,9 +218,202 @@ LEDGER_LANE = "eval"
 RUN_NOTE = "model_eval"  # set to the run's directory name in main(), so the ledger rows name their run
 
 
+# Batch by default (the owner, 2026-12-10: half price, and nobody waits on an eval): every phase's single-shot calls go out
+# as one Message Batch through wiki.batch.Runner, the same machinery as the wiki and the classifier. ``--sync`` (or
+# AI_AUDIT_EVAL_SYNC=1) sends them one by one at full price, for a person waiting at the terminal. The mirror judge
+# is a tool loop and always runs sync.
+EVAL_SYNC_ENV = "AI_AUDIT_EVAL_SYNC"
+MODE = "batch"  # "batch" | "sync"; main() sets it from --sync / EVAL_SYNC_ENV
+RUN_TAG = "eval"  # the run's directory name: part of every batch custom_id, so --resume finds its own results
+BATCH_ROOT: Path | None = None  # Runner output dir; None: ROOT / "reports" (gitignored: results quote code)
+BATCH_SUBDIR = "eval_batch"
+BATCH_POLL_S = 60
+BATCH_MAX_WAIT_S = 24 * 3600  # a batch ends within 24 h; past that a --resume run harvests it
+BATCH_DISCOUNT = 0.5  # Message Batches: half price on every token type, caching discounts stacked on top
+BATCH_ATTEMPTS = 3  # a phase retried after a transient API error: stored replies and running batches carry over
+USED_IDS: list[str] = []  # custom_ids this run read, forgotten from the Runner's store once its outputs are written
+RUN_FILE = "run.json"  # the run's batch tag and the flags that drew its sample, read back by --resume
+RUN_DIR: Path | None = None
+RESUMING = False
+
+
+class BatchStopped(RuntimeError):
+    """A batched phase can't finish now (still running past the wait, or the API keeps failing): its replies stay
+    stored and in flight, and ``--resume`` finishes the run without paying again."""
+
+
+class ResumeRefused(RuntimeError):
+    """``--resume`` would not find the first run's replies (no run file, other flags, another sample): it would
+    pay for the whole eval again."""
+
+
+def resume_hint() -> str:
+    return (f"rerun with --resume {RUN_DIR} and the same flags to finish it without paying again"
+            if RUN_DIR else "rerun with --resume <run dir> and the same flags")
+
+
+def _set_run(tag: str, out: Path, *, resuming: bool) -> None:
+    global RUN_TAG, RUN_DIR, RESUMING
+    RUN_TAG = re.sub(r"[^A-Za-z0-9_-]", "_", tag)[:32]  # custom_ids allow [A-Za-z0-9_-]
+    RUN_DIR, RESUMING = out, resuming
+
+
+def open_run(runs_dir: Path, prefix: str, resume: str, run_args: dict[str, Any]) -> Path:
+    """The run's output dir: a new one under *runs_dir*, with its batch tag and *run_args* in ``run.json``, or
+    with *resume*, the dir an earlier run wrote, refused (ResumeRefused) unless its ``run.json`` is there and
+    names the same *run_args*."""
+    if resume:
+        out = Path(resume).resolve()
+        try:
+            saved = json.loads((out / RUN_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ResumeRefused(f"--resume {resume}: no readable {RUN_FILE} there ({exc}); only a run this version "
+                                "started can be resumed") from exc
+        if not isinstance(saved, dict) or not isinstance(saved.get("tag"), str):
+            raise ResumeRefused(f"--resume {resume}: {RUN_FILE} names no run tag")
+        if saved.get("args") != json.loads(json.dumps(run_args)):
+            raise ResumeRefused(f"--resume {resume}: the run was started with {saved.get('args')}, not "
+                                f"{run_args}; resume it with the same flags")
+        _set_run(saved["tag"], out, resuming=True)
+        return out
+    out = runs_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True, exist_ok=True)
+    tag = f"{prefix}-{out.name}"
+    (out / RUN_FILE).write_text(json.dumps({"tag": tag, "args": run_args}, indent=1), encoding="utf-8")
+    _set_run(tag, out, resuming=False)
+    return out
+
+
+def write_sample(path: Path, text: str) -> None:
+    """Write a run's sample file. Resuming, a sample that differs from the first run's is refused: its prompts
+    would be new requests, paid for again."""
+    if RESUMING and path.exists() and path.read_text(encoding="utf-8") != text:
+        raise ResumeRefused(f"{path.name} differs from the first run's (the code or the packs changed since): "
+                            "resuming would pay for the eval again; start a new run instead")
+    path.write_text(text, encoding="utf-8")
+
+
+def eval_mode(sync: bool = False) -> str:
+    """``sync`` when asked for (a person waiting), else ``batch``."""
+    forced = os.getenv(EVAL_SYNC_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+    return "sync" if sync or forced else "batch"
+
+
+def request_params(arm: Arm, content: str, max_tokens: int, schema: dict | None = None) -> dict[str, Any]:
+    """The Messages request for one review, judge or match call: the same params sync and batched."""
+    output_config: dict[str, Any] = {"effort": arm.effort}
+    if schema:
+        output_config["format"] = {"type": "json_schema", "schema": schema}
+    return {"model": arm.model, "max_tokens": max_tokens, "output_config": output_config,
+            "messages": [{"role": "user", "content": content}]}
+
+
+@dataclass(frozen=True)
+class Job:
+    """One single-shot call in a phase. *key* is unique in its phase (e.g. ``arm::unit``): two jobs with the same
+    params (two arms on one model and prompt) are still two samples."""
+    key: str
+    arm: Arm
+    content: str
+    max_tokens: int
+    schema: dict | None = None
+    out_tokens: int = 1500  # expected output, for the batch reservation (the price check before submitting)
+
+
+def call_many(client: Any, phase: str, jobs: list[Job], concurrency: int = 6) -> dict[str, dict]:
+    """Run a phase's single-shot calls: one Message Batch (``MODE == "batch"``), or :func:`call` in a thread pool
+    (``sync``). Returns job key → the dict :func:`call` returns (text, stop_reason, tokens, cost, or error).
+
+    Batched: the lane is reserved for the phase's estimate before anything is sent (BudgetExceeded: every job
+    errors, nothing is sent), each reply is recorded in the ``eval`` lane at the batch rate with ``batch=1``, and a
+    reply is stored as soon as it is harvested, so a run killed mid-wait is finished by ``--resume <run dir>``
+    without paying again (``wiki.batch.Runner``)."""
+    if not jobs:
+        return {}
+    if MODE == "sync":
+        out: dict[str, dict] = {}
+
+        def one(job: Job) -> None:
+            out[job.key] = call(client, job.arm, job.content, max_tokens=job.max_tokens, schema=job.schema)
+
+        with ThreadPoolExecutor(max(1, concurrency)) as pool:
+            list(pool.map(one, jobs))
+        return out
+    return _call_batch(client, phase, jobs)
+
+
+def _batch_runner(client: Any = None) -> Any:
+    """This run's Runner: its own subdir, so it harvests (and waits on) only its own batches."""
+    from wiki.batch import Runner
+
+    return Runner(BATCH_ROOT or ROOT / "reports", mode="batch", client=client, lane=LEDGER_LANE,
+                  subdir=f"{BATCH_SUBDIR}/{RUN_TAG}", poll_s=BATCH_POLL_S, max_wait_s=BATCH_MAX_WAIT_S)
+
+
+def _unfinished(r: Any) -> bool:
+    """A Runner result that is still in a batch (not an answer, not an API error)."""
+    err = getattr(r, "error", None) or ""
+    return r is None or "unfinished batch" in err or "batch not finished" in err
+
+
+def _call_batch(client: Any, phase: str, jobs: list[Job]) -> dict[str, dict]:
+    from auditor.spend_ledger import BudgetExceeded
+    from wiki.batch import Request, estimate_usd, request_id
+
+    requests, ids = [], {}
+    for job in jobs:
+        params = request_params(job.arm, job.content, job.max_tokens, job.schema)
+        # the phase is hashed too: the prefix is cut at 40 characters, and a rerun must stay a fresh sample
+        cid = request_id(f"{RUN_TAG}-{phase}", {"phase": phase, "job": job.key, "params": params})
+        ids[job.key] = cid
+        requests.append(Request(cid, params, estimate_usd(params, job.out_tokens), f"{RUN_NOTE} {job.arm.name}"))
+    USED_IDS.extend(ids.values())
+    runner = _batch_runner(client)
+    for attempt in range(1, BATCH_ATTEMPTS + 1):
+        try:
+            results, stats = runner.run(phase, requests)
+            break
+        except BudgetExceeded as exc:
+            return {job.key: {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0} for job in jobs}
+        except anthropic.APIError as exc:
+            # A blip (connection, 429, 5xx) while submitting or polling: replies already stored are reused and
+            # batches already sent are harvested, never sent again. A refusal (4xx) or a third failure stops the run.
+            status = getattr(exc, "status_code", None)
+            if attempt == BATCH_ATTEMPTS or (status is not None and 400 <= status < 500 and status != 429):
+                raise BatchStopped(f"{phase}: {type(exc).__name__}: {exc}; {resume_hint()}") from exc
+            print(f"  {phase}: {type(exc).__name__} ({exc}); trying again", file=sys.stderr)
+            time.sleep(BATCH_POLL_S)
+    waiting = sum(1 for cid in ids.values() if _unfinished(results.get(cid)))
+    if waiting:
+        raise BatchStopped(f"{phase}: {waiting} request(s) still in a batch after {BATCH_MAX_WAIT_S}s; "
+                           f"{resume_hint()}")
+    print(f"  {phase}: {stats.submitted} batched, {stats.reused} reused, ${stats.cost_usd:.2f}"
+          + (f", {stats.failed} without an answer" if stats.failed else ""))
+    return {key: batch_result(results.get(cid)) for key, cid in ids.items()}
+
+
+def batch_result(r: Any) -> dict:
+    """A ``wiki.batch.Result`` as :func:`call`'s dict. Latency is the batch's, not the call's: left at 0."""
+    if r is None or r.text is None or r.error:
+        return {"error": (r.error if r is not None else None) or "no result", "latency_s": 0.0,
+                "cost": float(getattr(r, "cost", 0.0) or 0.0)}
+    usage = r.usage or {}
+    return {"text": r.text, "stop_reason": r.stop_reason, "latency_s": 0.0, "batch": True,
+            "input_tokens": int(usage.get("input_tokens") or 0), "output_tokens": int(usage.get("output_tokens") or 0),
+            "cost": float(r.cost or 0.0)}
+
+
+def forget_batch_results() -> None:
+    """Drop this run's stored batch replies once its own files hold them."""
+    if MODE == "batch" and USED_IDS:
+        _batch_runner().forget(list(USED_IDS))
+        USED_IDS.clear()
+
+
 def call(client: anthropic.Anthropic, arm: Arm, content: str, max_tokens: int, schema: dict | None = None) -> dict:
-    """One review, judge or match call. Every call is checked against and recorded in the spend ledger's
-    ``eval`` lane, so evals count toward the total cap and show up beside the other spend."""
+    """One review, judge or match call, sent now at full price (``--sync``). Every call is checked against and
+    recorded in the spend ledger's ``eval`` lane, so evals count toward the total cap and show up beside the other
+    spend."""
     from auditor.spend_ledger import BudgetExceeded, get_ledger
 
     ledger = get_ledger()
@@ -221,17 +421,9 @@ def call(client: anthropic.Anthropic, arm: Arm, content: str, max_tokens: int, s
         ledger.check(LEDGER_LANE, arm.model)
     except BudgetExceeded as exc:
         return {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0}
-    kwargs: dict[str, Any] = {"effort": arm.effort}
-    if schema:
-        kwargs["format"] = {"type": "json_schema", "schema": schema}
     t0 = time.time()
     try:
-        msg = client.messages.create(
-            model=arm.model,
-            max_tokens=max_tokens,
-            output_config=kwargs,
-            messages=[{"role": "user", "content": content}],
-        )
+        msg = client.messages.create(**request_params(arm, content, max_tokens, schema))
     except anthropic.APIError as exc:
         return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
     text = "".join(b.text for b in msg.content if b.type == "text")
@@ -559,11 +751,12 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
                 results: dict[tuple[str, str], dict], arm_prompts: dict[tuple[str, str], str],
                 judgements: dict[str, dict], labels: dict[str, dict[str, str]],
                 first_judgements: dict[str, dict], first_labels: dict[str, dict[str, str]],
-                run_judge: Any, out: Path, concurrency: int, unit_of: dict[str, Any],
+                run_judges: Any, out: Path, concurrency: int, unit_of: dict[str, Any],
                 retention: list[dict[str, Any]] | None = None,
                 extra: dict[str, Any] | None = None) -> tuple[dict[str, Any], float]:
     """The prompt gate (#224): rerun the units the two arms disagree on, judge them again with both runs
-    pooled, decide on the final judgements, and write ``outcomes.jsonl`` / ``prompt_gate.json``."""
+    pooled, decide on the final judgements, and write ``outcomes.jsonl`` / ``prompt_gate.json``.
+    *run_judges*(extras, phase) judges each unit in *extras* with those findings added to its pool."""
     names = [a.name for a in arms]
     first_issues, first_fps = prompt_gate.item_outcomes(first_judgements, first_labels, names)
     redo = prompt_gate.disagreements(first_issues, *compare)
@@ -572,27 +765,22 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
     if redo:
         units = set(redo)
         again: dict[tuple[str, str], dict] = {}
-
-        def rerun(job: tuple[str, str]) -> None:
-            name, uid = job
-            arm = by_name[name]
-            r = call(client, arm, arm_prompts[(arm.prompt, uid)], max_tokens=8192)
+        pairs = [(n, uid) for n in compare for uid in sorted(units)]
+        got = call_many(client, "rerun", [Job(f"{n}::{uid}", by_name[n], arm_prompts[(by_name[n].prompt, uid)], 8192)
+                                          for n, uid in pairs], concurrency)
+        for n, uid in pairs:
+            r = got[f"{n}::{uid}"]
             parsed = _parse_findings_json(r.get("text", ""), unit_of[uid]) if "text" in r else None
             # a call that errored or returned no findings list is a failed rerun, not a clean "found nothing"
             r["failed"] = "error" in r or parsed is None
             r["findings"] = [asdict(f) for f in (parsed or [])]
-            again[job] = r
-
-        with ThreadPoolExecutor(concurrency) as pool:
-            list(pool.map(rerun, [(n, uid) for n in compare for uid in sorted(units)]))
+            again[(n, uid)] = r
         cost += sum(r.get("cost", 0.0) for r in again.values())
         with (out / "raw_rerun.jsonl").open("w") as fh:
             for (name, uid), r in sorted(again.items()):
                 fh.write(json.dumps({"arm": name, "unit": uid, **{k: v for k, v in r.items() if k != "text"}}) + "\n")
-        with ThreadPoolExecutor(concurrency) as pool:
-            list(pool.map(lambda uid: run_judge(uid, [{**f, "arm": n} for n in compare
-                                                      for f in again[(n, uid)].get("findings", [])]),
-                          sorted(units)))
+        run_judges({uid: [{**f, "arm": n} for n in compare for f in again[(n, uid)].get("findings", [])]
+                    for uid in sorted(units)}, "judge-rerun")
         cost += sum(judgements[uid].get("cost", 0.0) for uid in units)
         with (out / "judgements_rerun.jsonl").open("w") as fh:
             for uid in sorted(units):
@@ -642,30 +830,38 @@ def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm]
     reviews: dict[tuple[int, str, str], dict] = {}  # (run, arm, unit)
     matches: dict[tuple[int, str], dict] = {}  # (run, unit)
 
-    def review(job: tuple[int, str, str]) -> None:
-        _, name, uid = job
-        arm = by_name[name]
-        r = call(client, arm, arm_prompts[(arm.prompt, uid)], max_tokens=8192)
-        parsed = _parse_findings_json(r.get("text", ""), units[uid]) if "text" in r else None
-        r["parse_ok"] = parsed is not None
-        r["findings"] = [asdict(f) for f in (parsed or [])]
-        reviews[job] = r
+    def review(run: int, todo: list[str]) -> None:
+        pairs = [(n, uid) for n in compare for uid in todo]
+        got = call_many(client, f"ret{run}-review", [Job(f"{n}::{uid}", by_name[n],
+                                                         arm_prompts[(by_name[n].prompt, uid)], 8192)
+                                                     for n, uid in pairs], concurrency)
+        for n, uid in pairs:
+            r = got[f"{n}::{uid}"]
+            parsed = _parse_findings_json(r.get("text", ""), units[uid]) if "text" in r else None
+            r["parse_ok"] = parsed is not None
+            r["findings"] = [asdict(f) for f in (parsed or [])]
+            reviews[(run, n, uid)] = r
 
-    def match(job: tuple[int, str]) -> None:
-        run, uid = job
-        pooled = [{**f, "arm": n} for n in compare for f in reviews[(run, n, uid)].get("findings", [])]
-        random.Random(f"{uid}:{run}").shuffle(pooled)
-        labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
-        r = call(client, MATCHER, match_prompt(context[uid], known[uid], labelled), max_tokens=4000,
-                 schema=MATCH_SCHEMA)
-        try:
-            r["judgement"] = json.loads(r.get("text", ""))
-        except json.JSONDecodeError:
-            r["judgement"] = None
-        r["labels"] = {f["id"]: f["arm"] for f in labelled}
-        r["shown"] = [{k: f.get(k) for k in ("id", "arm", "severity", "line", "type", "title", "description")}
-                      for f in labelled]
-        matches[job] = r
+    def match(run: int, todo: list[str]) -> None:
+        shown: dict[str, list[dict]] = {}
+        jobs = []
+        for uid in todo:
+            pooled = [{**f, "arm": n} for n in compare for f in reviews[(run, n, uid)].get("findings", [])]
+            random.Random(f"{uid}:{run}").shuffle(pooled)
+            shown[uid] = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+            jobs.append(Job(uid, MATCHER, match_prompt(context[uid], known[uid], shown[uid]), 4000,
+                            schema=MATCH_SCHEMA, out_tokens=MATCH_OUT_TOKENS))
+        got = call_many(client, f"ret{run}-match", jobs, concurrency)
+        for uid in todo:
+            r, labelled = got[uid], shown[uid]
+            try:
+                r["judgement"] = json.loads(r.get("text", ""))
+            except json.JSONDecodeError:
+                r["judgement"] = None
+            r["labels"] = {f["id"]: f["arm"] for f in labelled}
+            r["shown"] = [{k: f.get(k) for k in ("id", "arm", "severity", "line", "type", "title", "description")}
+                          for f in labelled]
+            matches[(run, uid)] = r
 
     def rows() -> list[dict[str, Any]]:
         return [prompt_gate.retention_row(
@@ -676,10 +872,8 @@ def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm]
     redo: list[str] = []
     for run in (1, 2):
         todo = sorted(units) if run == 1 else redo
-        with ThreadPoolExecutor(concurrency) as pool:
-            list(pool.map(review, [(run, n, uid) for n in compare for uid in todo]))
-        with ThreadPoolExecutor(concurrency) as pool:
-            list(pool.map(match, [(run, uid) for uid in todo]))
+        review(run, todo)
+        match(run, todo)
         if run == 1:
             redo = prompt_gate.disagreements(rows(), *compare)
     with (out / "raw_retention.jsonl").open("w") as fh:
@@ -728,6 +922,17 @@ def gate_markdown(gate: dict[str, Any]) -> list[str]:
 
 
 def main() -> int:
+    try:
+        return _main()
+    except ResumeRefused as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except BatchStopped as exc:  # what was paid for is stored; --resume finishes it
+        print(f"stopped: {exc}", file=sys.stderr)
+        return 3
+
+
+def _main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n", type=int, default=50)
     ap.add_argument("--seed", type=int, default=42)
@@ -745,7 +950,15 @@ def main() -> int:
                     help="let the judge read each unit's repo at the reviewed commit (read_file, grep, list_dir)")
     ap.add_argument("--packs-dir", default="", metavar="DIR",
                     help="output dir holding agent_packs/ for --retention (default: AI_AUDIT_OUTPUT_DIR or reports)")
+    ap.add_argument("--sync", action="store_true",
+                    help=f"send each call now at full price, for a person waiting (default: Message Batches at half "
+                         f"price; {EVAL_SYNC_ENV}=1 does the same)")
+    ap.add_argument("--resume", default="", metavar="RUN_DIR",
+                    help="finish an interrupted batched run in RUN_DIR: replies already harvested are reused, "
+                         "batches still running are harvested, nothing answered is paid for again")
     args = ap.parse_args()
+    global MODE
+    MODE = eval_mode(args.sync)
 
     arms = [a for a in ARMS if a.name in args.arms.split(",")]
     by_name = {a.name: a for a in arms}
@@ -763,8 +976,9 @@ def main() -> int:
         if a.prompt and a.prompt not in PROMPTS:
             print(f"arm {a.name}: no prompt {a.prompt!r} (have {', '.join(PROMPTS)})", file=sys.stderr)
             return 2
-    out = ROOT / "reports" / "model_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
-    out.mkdir(parents=True, exist_ok=True)
+    run_args = {k: getattr(args, k) for k in ("n", "seed", "risky_share", "arms", "compare", "retention",
+                                                "judge_mirror", "packs_dir")}
+    out = open_run(ROOT / "reports" / "model_eval", "me", args.resume, run_args)
 
     sample = sample_units(args.n, args.seed, args.risky_share) if args.n > 0 else []
     packs_dir = Path(args.packs_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports")
@@ -808,17 +1022,18 @@ def main() -> int:
             ret_prompts[(v, unit.id)] = llm.build_prompt(unit, repo_path=root,
                                                          instructions=PROMPTS[v] if v else None)
         ret_context[unit.id] = llm.build_prompt(unit, repo_path=root, instructions="")
-    (out / "sample.json").write_text(
-        json.dumps([{**asdict(u), "raw_text": None} for u, _, _ in sample], indent=1, default=str)
-    )
+    write_sample(out / "sample.json",
+                 json.dumps([{**asdict(u), "raw_text": None} for u, _, _ in sample], indent=1, default=str))
     if retained:
-        (out / "retention_sample.json").write_text(json.dumps(
+        write_sample(out / "retention_sample.json", json.dumps(
             [{"pack": k.pack, "repo": k.repo, "severity": k.severity, "base_sha": k.base_sha,
               "unit": {**asdict(u), "raw_text": None}} for k, u, _, _ in retained], indent=1, default=str))
 
+    rate = BATCH_DISCOUNT if MODE == "batch" else 1.0  # the single-shot calls' share of full price
+
     def arm_cost(a: Arm, units: float) -> float:
         tokens = sum(len(arm_prompts[(a.prompt, uid)]) for uid in prompts) / 3.5 * units / len(sample)
-        return (tokens * PRICES[a.model][0] + units * 1500 * PRICES[a.model][1]) / 1e6
+        return (tokens * PRICES[a.model][0] + units * 1500 * PRICES[a.model][1]) / 1e6 * rate
 
     approx_in = sum(len(p) for p in prompts.values()) / 3.5
 
@@ -826,7 +1041,8 @@ def main() -> int:
         # a mirror judge re-sends its prompt each turn (cached after the first) and reads ~3k tokens a turn
         turns = MIRROR_TURNS_EST if args.judge_mirror else 1
         per_unit_in = approx_in / len(sample) * 1.3 * (1 + 0.1 * (turns - 1)) + 3000 * (turns - 1) * turns / 2
-        return units * (per_unit_in * PRICES[JUDGE.model][0] + (4000 + 1000 * (turns - 1)) * PRICES[JUDGE.model][1]) / 1e6
+        return units * (per_unit_in * PRICES[JUDGE.model][0] + (4000 + 1000 * (turns - 1)) * PRICES[JUDGE.model][1]) / 1e6 \
+            * (1.0 if args.judge_mirror else rate)  # the mirror judge is a tool loop: sync, full price
 
     est = 0.0
     if sample:
@@ -840,15 +1056,17 @@ def main() -> int:
         share = 1 + RERUN_SHARE  # every unit once, the disagreeing ones again
         ret_arms = sum((sum(len(ret_prompts[(by_name[n].prompt, u.id)]) for _, u, _, _ in retained) / 3.5
                         * PRICES[by_name[n].model][0] + len(retained) * 1500 * PRICES[by_name[n].model][1]) / 1e6
-                       for n in compare) * share
+                       for n in compare) * share * rate
         # the matcher reads the code and context plus both arms' findings (~1500 output tokens' worth of text)
         ret_in = sum(len(c) for c in ret_context.values()) / 3.5 + len(retained) * 2 * 1500
         ret_match = (ret_in * PRICES[MATCHER.model][0]
-                     + len(retained) * MATCH_OUT_TOKENS * PRICES[MATCHER.model][1]) / 1e6 * share
+                     + len(retained) * MATCH_OUT_TOKENS * PRICES[MATCHER.model][1]) / 1e6 * share * rate
         est += ret_arms + ret_match
         print(f"retention: {len(retained)} units, ~{sum(len(c) for c in ret_context.values()) / 3.5 / len(retained):.0f}"
               f" input tokens each; arms ${ret_arms:.2f}, match calls ${ret_match:.2f}")
         print(f"rough cost estimate, all told ${est:.2f}")
+    print("priced at the Message Batches rate (half); --sync for full price, answers now" if MODE == "batch"
+          else "priced at the full sync rate (--sync)")
     if args.dry_run:
         print(f"dry run — sample written to {out}")
         return 0
@@ -871,6 +1089,7 @@ def main() -> int:
         md = [f"# Model eval — {out.name}", "", f"Retention set only, seed {args.seed}. Spend ${ret_cost:.2f}.",
               *gate_markdown(gate)]
         (out / "summary.md").write_text("\n".join(md) + "\n")
+        forget_batch_results()
         if args.harness_change:
             print("--harness-change not recorded: it reads the random sample's first-run recall (--n 0)",
                   file=sys.stderr)
@@ -880,21 +1099,17 @@ def main() -> int:
     units = {u.id: u for u, _, _ in sample}
 
     # 1) Every arm reviews every unit.
-    jobs = [(a, uid) for a in arms for uid in prompts]
+    pairs = [(a, uid) for a in arms for uid in prompts]
     results: dict[tuple[str, str], dict] = {}
-
-    def run_arm(job: tuple[Arm, str]) -> None:
-        arm, uid = job
-        r = call(client, arm, arm_prompts[(arm.prompt, uid)], max_tokens=8192)
+    got = call_many(client, "review", [Job(f"{a.name}::{uid}", a, arm_prompts[(a.prompt, uid)], 8192)
+                                       for a, uid in pairs], args.concurrency)
+    for arm, uid in pairs:
+        r = got[f"{arm.name}::{uid}"]
         parsed = _parse_findings_json(r.get("text", ""), units[uid]) if "text" in r else None
         r["parse_ok"] = parsed is not None
         r["findings"] = [asdict(f) for f in (parsed or [])]
         results[(arm.name, uid)] = r
-
-    with ThreadPoolExecutor(args.concurrency) as pool:
-        for i, _ in enumerate(pool.map(run_arm, jobs), 1):
-            if i % 25 == 0:
-                print(f"  reviewed {i}/{len(jobs)}")
+    print(f"  reviewed {len(pairs)}")
     with (out / "raw.jsonl").open("w") as fh:
         for (arm_name, uid), r in results.items():
             fh.write(json.dumps({"arm": arm_name, "unit": uid, **{k: v for k, v in r.items() if k != "text"}}) + "\n")
@@ -903,32 +1118,44 @@ def main() -> int:
     judgements: dict[str, dict] = {}
     labels: dict[str, dict[str, str]] = {}  # uid -> {label: arm}
 
-    def run_judge(uid: str, extra: list[dict] | None = None) -> None:
-        pooled = [
-            {**f, "arm": a.name} for a in arms for f in results[(a.name, uid)].get("findings", [])
-        ] + list(extra or [])
-        random.Random(uid).shuffle(pooled)
-        labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
-        labels[uid] = {f["id"]: f["arm"] for f in labelled}
-        if args.judge_mirror:
-            r = call_with_mirror(client, JUDGE, judge_prompt(prompts[uid], labelled, mirror=True), readers[uid],
-                                 max_tokens=16000, schema=JUDGE_MIRROR_SCHEMA)
-        else:
-            r = call(client, JUDGE, judge_prompt(prompts[uid], labelled), max_tokens=16000, schema=JUDGE_SCHEMA)
-        try:
-            r["judgement"] = json.loads(r.get("text", ""))
-        except json.JSONDecodeError:
-            r["judgement"] = None
-        if args.judge_mirror:
-            r["judgement"] = ground(r["judgement"], readers[uid])
-        # what the judge was shown, so each verdict can be read against its finding later (the labels index a
-        # shuffled pool, and a rerun's findings are kept nowhere else)
-        r["shown"] = [{k: f.get(k) for k in ("id", "arm", "severity", "line", "type", "title", "description")}
-                      for f in labelled]
-        judgements[uid] = r
+    def run_judges(extras: dict[str, list[dict]], phase: str) -> None:
+        """Judge each unit in *extras* blind, with those findings pooled in beside the arms' first-run ones."""
+        shown: dict[str, list[dict]] = {}
+        for uid, extra in extras.items():
+            pooled = [
+                {**f, "arm": a.name} for a in arms for f in results[(a.name, uid)].get("findings", [])
+            ] + list(extra or [])
+            random.Random(uid).shuffle(pooled)
+            shown[uid] = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+            labels[uid] = {f["id"]: f["arm"] for f in shown[uid]}
+        if args.judge_mirror:  # a tool loop: sync, one unit at a time per thread
+            got: dict[str, dict] = {}
 
-    with ThreadPoolExecutor(args.concurrency) as pool:
-        list(pool.map(run_judge, list(prompts)))
+            def one(uid: str) -> None:
+                got[uid] = call_with_mirror(client, JUDGE, judge_prompt(prompts[uid], shown[uid], mirror=True),
+                                            readers[uid], max_tokens=16000, schema=JUDGE_MIRROR_SCHEMA)
+
+            with ThreadPoolExecutor(args.concurrency) as pool:
+                list(pool.map(one, list(extras)))
+        else:
+            got = call_many(client, phase, [Job(uid, JUDGE, judge_prompt(prompts[uid], shown[uid]), 16000,
+                                                schema=JUDGE_SCHEMA, out_tokens=4000) for uid in extras],
+                            args.concurrency)
+        for uid in extras:
+            r, labelled = got[uid], shown[uid]
+            try:
+                r["judgement"] = json.loads(r.get("text", ""))
+            except json.JSONDecodeError:
+                r["judgement"] = None
+            if args.judge_mirror:
+                r["judgement"] = ground(r["judgement"], readers[uid])
+            # what the judge was shown, so each verdict can be read against its finding later (the labels index a
+            # shuffled pool, and a rerun's findings are kept nowhere else)
+            r["shown"] = [{k: f.get(k) for k in ("id", "arm", "severity", "line", "type", "title", "description")}
+                          for f in labelled]
+            judgements[uid] = r
+
+    run_judges({uid: [] for uid in prompts}, "judge")
     with (out / "judgements.jsonl").open("w") as fh:
         for uid, r in judgements.items():
             fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **r}) + "\n")
@@ -937,7 +1164,7 @@ def main() -> int:
     gate: dict[str, Any] | None = None
     if compare:
         gate, rerun_cost = run_compare(client, compare, by_name, arms, results, arm_prompts, judgements, labels,
-                                       first_judgements, first_labels, run_judge, out, args.concurrency,
+                                       first_judgements, first_labels, run_judges, out, args.concurrency,
                                        units, retention=ret_rows,
                                        extra={"retention_reruns": ret_reruns} if ret_rows is not None else None)
         if ret_rows is not None:
@@ -988,7 +1215,8 @@ def main() -> int:
             "real_issues": len(found[a.name]),
             "cost": cost,
             "cost_per_unit": cost / len(rs),
-            "full_sweep_batch": cost / len(rs) * 6357 / 2,
+            # cost is already at the batch rate when the arms ran batched
+            "full_sweep_batch": cost / len(rs) * 6357 * (1.0 if MODE == "batch" else BATCH_DISCOUNT),
             "latency_s": sum(r.get("latency_s", 0) for r in rs) / len(rs),
             "errors": sum(1 for r in rs if "error" in r),
             "parse_fail": sum(1 for r in rs if "error" not in r and not r["parse_ok"]),
@@ -1011,17 +1239,21 @@ def main() -> int:
         md.append(
             f"| {r['arm']} | {r['findings']} | {r['precision']:.0%} | {r['recall']:.0%} | "
             f"{r['high_recall']:.0%} | {r['real_issues']} | ${r['cost_per_unit']:.4f} | "
-            f"${r['full_sweep_batch']:.2f} | {r['latency_s']:.1f}s | {r['errors']} | {r['parse_fail']} |"
+            f"${r['full_sweep_batch']:.2f} | {'batched' if MODE == 'batch' else f"{r['latency_s']:.1f}s"} | "
+            f"{r['errors']} | {r['parse_fail']} |"
         )
     md += [
         "",
         "Recall is relative to the pooled set of real issues (all arms + judge's missed_issues), "
         "not absolute. The judge is an Opus model and may favour Opus-style findings despite anonymisation. "
-        "'Full sweep via batch' = $/unit × 6357 units × 0.5.",
+        "'Full sweep via batch' = $/unit at the batch rate × 6357 units. "
+        + ("Calls went out as Message Batches (half price, no per-call latency)." if MODE == "batch"
+           else "Calls were sent one by one (--sync, full price)."),
     ]
     if gate:
         md += gate_markdown(gate)
     (out / "summary.md").write_text("\n".join(md) + "\n")
+    forget_batch_results()
     if gate and args.harness_change:
         record_harness_change(args.harness_change, gate, out)
     print("\n".join(md))

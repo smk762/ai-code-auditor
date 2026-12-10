@@ -80,15 +80,207 @@ def test_a_failed_rerun_is_not_read_as_found_nothing_and_cannot_pass_the_gate(tm
             return {"error": "OverloadedError: overloaded", "latency_s": 0.0, "cost": 0.0}
         return {"text": json.dumps([{"title": "g", "severity": "MEDIUM", "line": 2}]), "cost": 0.001}
 
-    def run_judge(uid, extra=None):  # the rerun judge agrees: still only the candidate found "g"
-        judgements[uid], labels[uid] = first[uid], first_labels[uid]
+    def run_judges(extras, phase):  # the rerun judge agrees: still only the candidate found "g"
+        for uid in extras:
+            judgements[uid], labels[uid] = first[uid], first_labels[uid]
 
     monkeypatch.setattr(me, "call", fake_call)
+    monkeypatch.setattr(me, "MODE", "sync")
     result, _ = me.run_compare(object(), ("v2", "v3"), {"v2": inc, "v3": cand}, [inc, cand], {},
                                {("v2", "u1"): "p", ("v3", "u1"): "p"}, judgements, labels, first, first_labels,
-                               run_judge, tmp_path, 1, {"u1": unit})
+                               run_judges, tmp_path, 1, {"u1": unit})
     assert result["status"] == "insufficient", result["reason"]
     assert result["rerun_failures"] == ["u1::v2"]
     rows = {r["arm"]: r for r in map(json.loads, (tmp_path / "raw_rerun.jsonl").read_text().splitlines())}
     assert rows["v2"]["failed"] is True and rows["v3"]["failed"] is False
     assert json.loads((tmp_path / prompt_gate.GATE_NAME).read_text())["status"] == "insufficient"
+
+
+# ── batched by default (the owner, 2026-12-10: half price; nobody waits on an eval) ───────────────────────────
+
+class _Killed(BaseException):
+    """The process dying while it waits on a batch."""
+
+
+def _batch_setup(tmp_path: Path, monkeypatch):
+    me = _load(monkeypatch)
+    monkeypatch.setattr(me, "ROOT", tmp_path)
+    monkeypatch.setattr(me, "MODE", "batch")
+    monkeypatch.setattr(me, "RUN_TAG", "me-20261210-000000")
+    monkeypatch.setattr(me, "BATCH_POLL_S", 0)
+    return me
+
+
+def test_a_batched_eval_call_sends_the_sync_request_and_is_ledgered_at_the_batch_rate(tmp_path: Path,
+                                                                                       monkeypatch) -> None:
+    """Batching changes the price, not the question: the batch request is the exact params ``call`` sends, and its
+    reply is in the eval lane at half price with ``batch=1``."""
+    from types import SimpleNamespace
+
+    from auditor import spend_ledger
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    sent = []
+    usage = SimpleNamespace(input_tokens=2000, output_tokens=500, cache_creation_input_tokens=0,
+                            cache_read_input_tokens=0, cache_creation=None)
+
+    def create(**kw):
+        sent.append(kw)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="[]")], stop_reason="end_turn", usage=usage)
+
+    arm = me.Arm("opus-medium", "claude-opus-5-5", "medium")
+    me.call(SimpleNamespace(messages=SimpleNamespace(create=create)), arm, "review this", 16000,
+            schema=me.JUDGE_SCHEMA)
+    client = FakeClient(reply=lambda p: "[]")
+    got = me.call_many(client, "judge", [me.Job("u1", arm, "review this", 16000, schema=me.JUDGE_SCHEMA)])
+    [[request]] = client.batches_created
+    assert request["params"] == sent[0]
+    assert got["u1"]["text"] == "[]" and got["u1"]["output_tokens"] == 500
+    rows = spend_ledger.get_ledger().rows_since(0)
+    assert sorted(r[6] for r in rows) == [0, 1]  # the sync call, then the batched one
+    batched = next(r for r in rows if r[6] == 1)
+    assert batched[7] == got["u1"]["cost"] == spend_ledger.cost_usd("claude-opus-5-5", 2000, 500, batch=True)
+
+
+def test_two_jobs_with_the_same_params_are_two_samples_and_a_rerun_phase_is_sent_again(tmp_path: Path,
+                                                                                         monkeypatch) -> None:
+    """Two arms on one model and prompt, or the gate's rerun of a unit, are fresh samples, never one reply reused."""
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    arm = me.Arm("haiku-low", "claude-haiku-5-5", "low")
+    client = FakeClient(reply=lambda p: "[]")
+    me.call_many(client, "review", [me.Job("a::u1", arm, "p", 8192), me.Job("b::u1", arm, "p", 8192)])
+    me.call_many(client, "rerun", [me.Job("a::u1", arm, "p", 8192)])
+    assert [len(b) for b in client.batches_created] == [2, 1]
+    assert len({r["custom_id"] for b in client.batches_created for r in b}) == 3
+
+
+def test_a_run_killed_while_its_batch_runs_is_finished_by_resume_without_paying_again(tmp_path: Path,
+                                                                                        monkeypatch) -> None:
+    import pytest
+
+    from auditor import spend_ledger
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    arm = me.Arm("haiku-low", "claude-haiku-5-5", "low")
+    jobs = [me.Job(f"haiku-low::u{i}", arm, f"p{i}", 8192) for i in range(3)]
+    client = FakeClient(reply=lambda p: "[]")
+    ended = client.messages.batches.retrieve
+    client.messages.batches.retrieve = lambda bid: (_ for _ in ()).throw(_Killed())
+    with pytest.raises(_Killed):
+        me.call_many(client, "review", jobs)
+    assert spend_ledger.get_ledger().rows_since(0) == []  # submitted, never harvested
+
+    client.messages.batches.retrieve = ended  # the rerun (--resume: the same run tag) finds the batch ended
+    me.USED_IDS.clear()
+    got = me.call_many(client, "review", jobs)
+    assert len(client.batches_created) == 1  # harvested, not sent again
+    assert all(r["text"] == "[]" for r in got.values())
+    rows = spend_ledger.get_ledger().rows_since(0)
+    assert len(rows) == 3 and all(r[6] == 1 for r in rows)
+
+
+def test_a_batch_the_budget_cannot_hold_is_never_sent(tmp_path: Path, monkeypatch, set_limits) -> None:
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    set_limits({"spend.total_usd": 0.000001})
+    client = FakeClient(reply=lambda p: "[]")
+    got = me.call_many(client, "review", [me.Job("a::u1", me.Arm("o", "claude-opus-5-5", "medium"), "p", 8192)])
+    assert "BudgetExceeded" in got["a::u1"]["error"] and client.batches_created == []
+
+
+def test_sync_is_asked_for_by_flag_or_env(monkeypatch) -> None:
+    me = _load(monkeypatch)
+    monkeypatch.delenv(me.EVAL_SYNC_ENV, raising=False)
+    assert me.eval_mode() == "batch" and me.eval_mode(sync=True) == "sync"
+    monkeypatch.setenv(me.EVAL_SYNC_ENV, "1")
+    assert me.eval_mode() == "sync"
+
+
+def test_a_transient_api_error_is_tried_again_without_sending_twice(tmp_path: Path, monkeypatch) -> None:
+    import anthropic
+    import httpx
+
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    client = FakeClient(reply=lambda p: "[]")
+    ended, fails = client.messages.batches.retrieve, []
+
+    def flaky(bid):
+        if not fails:
+            fails.append(bid)
+            raise anthropic.APIConnectionError(request=httpx.Request("GET", "https://api.anthropic.com"))
+        return ended(bid)
+
+    client.messages.batches.retrieve = flaky
+    got = me.call_many(client, "review", [me.Job("a::u1", me.Arm("h", "claude-haiku-5-5", "low"), "p", 8192)])
+    assert got["a::u1"]["text"] == "[]" and len(client.batches_created) == 1 and fails
+
+
+def test_a_batch_still_running_past_the_wait_stops_the_run_and_keeps_what_was_paid(tmp_path: Path,
+                                                                                    monkeypatch) -> None:
+    """Not read as errors and then forgotten: the run stops, naming --resume."""
+    import pytest
+    from types import SimpleNamespace
+
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(me, "BATCH_MAX_WAIT_S", 0)
+    monkeypatch.setattr(me, "RUN_DIR", tmp_path / "run")
+    client = FakeClient(reply=lambda p: "[]")
+    client.messages.batches.retrieve = lambda bid: SimpleNamespace(processing_status="in_progress",
+                                                                   request_counts=SimpleNamespace(processing=1))
+    with pytest.raises(me.BatchStopped, match="--resume"):
+        me.call_many(client, "review", [me.Job("a::u1", me.Arm("h", "claude-haiku-5-5", "low"), "p", 8192)])
+    assert me._batch_runner().in_flight()  # still recorded: a --resume harvests it
+
+
+def test_resume_needs_the_first_runs_file_flags_and_sample(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    me = _load(monkeypatch)
+    runs = tmp_path / "runs"
+    out = me.open_run(runs, "me", "", {"n": 50, "seed": 42})
+    tag = me.RUN_TAG
+    me.write_sample(out / "sample.json", "[1]")
+    assert me.open_run(runs, "me", str(out), {"n": 50, "seed": 42}) == out.resolve() and me.RUN_TAG == tag
+    me.write_sample(out / "sample.json", "[1]")  # the same sample: fine
+    with pytest.raises(me.ResumeRefused, match="differs"):
+        me.write_sample(out / "sample.json", "[2]")
+    with pytest.raises(me.ResumeRefused, match="same flags"):
+        me.open_run(runs, "me", str(out), {"n": 40, "seed": 42})
+    with pytest.raises(me.ResumeRefused, match="run.json"):
+        me.open_run(runs, "me", str(tmp_path / "typo"), {"n": 50, "seed": 42})
+
+
+def test_a_long_run_tag_still_keeps_phases_apart(tmp_path: Path, monkeypatch) -> None:
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    me._set_run("me-" + "x" * 60 + ".v3", tmp_path, resuming=False)
+    assert len(me.RUN_TAG) <= 32 and "." not in me.RUN_TAG
+    arm = me.Arm("haiku-low", "claude-haiku-5-5", "low")
+    client = FakeClient(reply=lambda p: "[]")
+    me.call_many(client, "ret1-review", [me.Job("a::u1", arm, "p", 8192)])
+    me.call_many(client, "ret2-review", [me.Job("a::u1", arm, "p", 8192)])
+    assert len(client.batches_created) == 2
+
+
+def test_a_stored_result_with_a_field_this_version_lacks_is_still_read(tmp_path: Path) -> None:
+    """A newer version's stored reply is reused, not read as missing and paid for again."""
+    import json
+
+    from wiki.batch import Runner
+
+    runner = Runner(tmp_path, subdir="x")
+    runner.results_dir.mkdir(parents=True)
+    (runner.results_dir / "c1.json").write_text(json.dumps({"custom_id": "c1", "text": "[]", "stop_reason": "end_turn",
+                                                            "error": None, "cost": 0.1, "unpaid": None,
+                                                            "a_later_field": 1}))
+    assert runner._stored("c1").text == "[]"

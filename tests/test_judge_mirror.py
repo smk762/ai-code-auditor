@@ -196,7 +196,7 @@ def test_model_eval_pins_the_judges_commit_when_it_samples_not_after_the_reviews
 
     monkeypatch.setattr(me, "call", review)
     monkeypatch.setattr(me, "call_with_mirror", judge)
-    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "1", "--arms", "opus-medium", "--judge-mirror"])
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--sync", "--n", "1", "--arms", "opus-medium", "--judge-mirror"])
     me.main()
     assert pinned == [reviewed]
 

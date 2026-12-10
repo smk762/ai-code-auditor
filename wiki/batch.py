@@ -13,6 +13,7 @@ price): useful for a quick look at one repo without waiting for a batch.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import fcntl
 import hashlib
 import json
@@ -105,12 +106,16 @@ class Result:
     # clears ``unpaid`` aren't one transaction, so a crash between them is charged again on the next
     # read, and the key makes that second write a no-op. Results stored before keys have none.
     unpaid: dict[str, Any] | None = None
+    # The reply's token usage (``_usage_dict``), kept after it is charged so a caller can report tokens. Absent on
+    # results stored before this field existed and on errors.
+    usage: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
         return self.text is not None and self.error is None and self.stop_reason == "end_turn"
 
 
+_RESULT_FIELDS = frozenset(f.name for f in dataclasses.fields(Result))
 _USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 
@@ -236,8 +241,11 @@ class Runner:
 
     def _stored(self, custom_id: str) -> Result | None:
         try:
-            return Result(**json.loads(self._result_path(custom_id).read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError):
+            data = json.loads(self._result_path(custom_id).read_text(encoding="utf-8"))
+            # fields this version doesn't know (written by a newer one) are dropped, not read as a missing reply
+            # that would be paid for again
+            return Result(**{k: v for k, v in data.items() if k in _RESULT_FIELDS})
+        except (OSError, ValueError, TypeError, AttributeError):
             return None
 
     def _store(self, r: Result) -> None:
@@ -286,8 +294,9 @@ class Runner:
         # the response is paid for: store it before anything that can fail, so a rerun reuses it,
         # marked unpaid until the ledger has the charge, so a crash in between is charged later
         text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
-        r = Result(custom_id, text=text, stop_reason=msg.stop_reason,
-                   unpaid={"model": getattr(msg, "model", ""), "usage": _usage_dict(msg.usage),
+        usage = _usage_dict(msg.usage)
+        r = Result(custom_id, text=text, stop_reason=msg.stop_reason, usage=usage,
+                   unpaid={"model": getattr(msg, "model", ""), "usage": usage,
                            "batch": batch, "note": note, "key": key})
         self._store(r)
         self._charge(r)

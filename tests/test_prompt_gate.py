@@ -165,10 +165,14 @@ REPORTS = {
 SEVERITY = {"a": "HIGH", "b": "MEDIUM", "c": "HIGH", "d": "MEDIUM"}
 
 
-def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("mode", ["sync", "batch"])
+def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: Path, monkeypatch, mode) -> None:
+    """The same run sent one call at a time (``--sync``) and as Message Batches (the default) reaches the same
+    verdict; batched, each phase is one batch and every reply is in the eval lane at the batch rate."""
     mod = _load_eval(monkeypatch)
     monkeypatch.setattr(mod, "ROOT", tmp_path)
     monkeypatch.setattr(pg, "MIN_MEDIUM", 2)
+    monkeypatch.delenv(mod.EVAL_SYNC_ENV, raising=False)
     units = [CodeUnit(id=u, repo="r", file_path=f"{u}.py", symbol="f", kind="function", language="python",
                       start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n") for u in ("u1", "u2", "u3", "u4")]
     monkeypatch.setattr(mod, "sample_units", lambda *a, **k: [(u, str(tmp_path), "briefing") for u in units])
@@ -191,12 +195,30 @@ def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: 
         return {"cost": 0.001, "text": json.dumps([{"title": k, "severity": SEVERITY.get(k, "LOW"), "line": 2}
                                                    for k in keys])}
 
-    monkeypatch.setattr(mod, "call", fake_call)
+    client = None
+    if mode == "sync":
+        monkeypatch.setattr(mod, "call", fake_call)
+    else:
+        from tests.test_wiki import FakeClient
+
+        arms = {a.name: a for a in mod.ARMS}
+
+        def reply(params):
+            content = params["messages"][0]["content"]
+            schema = (params["output_config"].get("format") or {}).get("schema")
+            arm = mod.JUDGE if schema == mod.JUDGE_SCHEMA else next(
+                arms[n] for n in ("haiku-v2", "haiku-v3") if PROMPTS[arms[n].prompt] in content)
+            return fake_call(None, arm, content, params["max_tokens"], schema)["text"]
+
+        client = FakeClient(reply=reply)
+        monkeypatch.setattr(mod.anthropic, "Anthropic", lambda **k: client)
+        monkeypatch.setattr(mod, "call", lambda *a, **k: pytest.fail("a batched run sends nothing one by one"))
     from auditor import harness_changes as hc
     change = hc.add(tmp_path / "reports", component="scan_prompt", change="v3", rationale=WHY,
                     metric="manual:model_eval.medium_recall", better="up",
                     before={"value": 0.5, "n": 4, "min_n": 2})
-    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "4", "--arms", "haiku-v2,haiku-v3",
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", *(["--sync"] if mode == "sync" else []), "--n", "4",
+                                      "--arms", "haiku-v2,haiku-v3",
                                       "--compare", "haiku-v2:haiku-v3", "--harness-change", change["id"]])
     assert mod.main() == 0
 
@@ -221,6 +243,16 @@ def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: 
     assert "Prompt gate: haiku-v3 against haiku-v2: **fail**" in (run_dir / "summary.md").read_text()
     [obs] = hc.load(tmp_path / "reports")[0]["observations"]
     assert obs["after"] == {"value": 0.5, "n": 4, "min_n": 2} and obs["source"] == f"model_eval:{run_dir.name}"
+    if mode == "batch":
+        from auditor import spend_ledger
+
+        # review, judge, the disagreements' rerun and their judge: one batch each
+        assert len(client.batches_created) == 4
+        rows = spend_ledger.get_ledger().rows_since(0)
+        assert len(rows) == 8 + 4 + 6 + 3 and all(r[1] == "eval" and r[6] == 1 for r in rows)
+        assert {r[7] for r in rows if r[2] == "claude-haiku-5-5"} == {
+            spend_ledger.cost_usd("claude-haiku-5-5", 2000, 500, batch=True)}
+        assert not list((tmp_path / "reports" / mod.BATCH_SUBDIR).glob("*/_results/*.json"))  # forgotten once written
 
 
 def test_a_missing_outcomes_file_is_refused_not_read_as_nothing_lost(tmp_path: Path, capsys) -> None:
