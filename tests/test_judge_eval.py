@@ -33,7 +33,7 @@ def test_unclear_counts_as_wrong_and_a_failed_call_is_left_out() -> None:
     res = judge_eval.score(_rows({"real": 30, "unclear": 10, "": 5}, {"false_positive": 35}))
     r = res["known_real"]
     assert (r["n"], r["right"], r["failed"], r["rate"]) == (40, 30, 5, 0.75)
-    assert r["verdicts"] == {"real": 30, "false_positive": 0, "unclear": 10}
+    assert r["verdicts"] == {"real": 30, "latent": 0, "false_positive": 0, "unclear": 10}
 
 
 def test_below_the_minimum_a_set_is_insufficient_with_no_interval() -> None:
@@ -156,6 +156,30 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch,
         assert "rough cost $" in capsys.readouterr().out
 
 
+def test_exclude_leaves_out_an_earlier_samples_packs(tmp_path: Path, monkeypatch, capsys) -> None:
+    """A held-out run draws from neither pool's earlier cases."""
+    mod = _script(monkeypatch)
+    seen: dict[str, list[str]] = {}
+    a = judge_eval.Known(pack="p-seen", repo="r", severity="MEDIUM", title="t", description="d", rel_path="a.py",
+                         line=1, symbol="f", base_sha="0" * 40)
+    b = dataclasses.replace(a, pack="p-new")
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "load_ecosystem_config", lambda: type("E", (), {"repos": []})())
+    monkeypatch.setattr(mod.prompt_retention, "eligible", lambda *a_, **k: [a, b])
+    monkeypatch.setattr(mod.judge_eval, "known_false", lambda *a_, **k: ([a, b], {}))
+
+    def sample(c, *a_, **k):
+        seen.setdefault("calls", []).append([x.pack for x in c])
+        return [], {}
+
+    monkeypatch.setattr(mod.prompt_retention, "sample", sample)
+    prior = tmp_path / "sample.json"
+    prior.write_text(json.dumps([{"set": "real", "pack": "p-seen"}]))
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--dry-run", "--exclude", str(prior)])
+    assert mod.main() == 1  # nothing sampled by the fake; what matters is what it was offered
+    assert seen["calls"] == [["p-new"], ["p-new"]]
+
+
 def test_nothing_that_resolves_closes_or_measures_packs_reads_it() -> None:
     root = ROOT / "auditor"
     for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
@@ -163,3 +187,67 @@ def test_nothing_that_resolves_closes_or_measures_packs_reads_it() -> None:
                 "pack_classes", "repro_fidelity", "audit_api", "work", "mcp_server", "prompt_gate"):
         src = (root / f"{mod}.py").read_text(encoding="utf-8")
         assert "judge_eval" not in src, f"{mod}.py reads the judge check: it is a report, never evidence"
+
+
+def test_latent_is_never_a_free_answer_on_either_set() -> None:
+    """A judge that always says latent scores zero on both sets: only a person's label can make it right."""
+    res = judge_eval.score(_rows({"latent": 40}, {"latent": 40}))
+    assert res["known_real"]["rate"] == 0.0 and res["known_false"]["rate"] == 0.0
+    assert res["known_real"]["verdicts"]["latent"] == 40
+
+
+CHECKLIST = """# Label these
+
+## 1. r: one
+`pack-r-a` · MEDIUM
+-> label: latent
+-> repro tests the finding? (yes / no / partly): no
+
+## 2. r: two
+`pack-r-b` · MEDIUM
+-> label: **Real**
+-> repro tests the finding? (yes / no / partly): yes
+
+## 3. r: three
+`pack-r-c` · MEDIUM
+-> label:
+-> repro tests the finding? (yes / no / partly):
+
+## 4. r: four
+`pack-r-d` · MEDIUM
+-> label: maybe
+"""
+
+
+def test_a_persons_checklist_is_read_and_blank_or_unknown_labels_are_left_out() -> None:
+    labels = judge_eval.labels_from_checklist(CHECKLIST)
+    assert labels == {"pack-r-a": {"label": "latent", "repro": "no"}, "pack-r-b": {"label": "real", "repro": "yes"}}
+
+
+def test_labelled_cases_are_scored_against_the_person_with_a_confusion_matrix() -> None:
+    labels = judge_eval.labels_from_checklist(CHECKLIST)
+    rows = [{"set": "real", "pack": "pack-r-a", "verdict": "latent"},
+            {"set": "real", "pack": "pack-r-b", "verdict": "false_positive"},
+            {"set": "real", "pack": "pack-r-c", "verdict": "real"},  # unlabelled: not in the person's score
+            {"set": "real", "pack": "pack-r-b", "verdict": ""}]  # a failed call is no verdict
+    person = judge_eval.score(rows, labels)["person"]
+    assert (person["n"], person["agreement"]) == (2, 0.5)
+    assert person["per_label"]["latent"]["right"] == 1
+    assert person["per_label"]["real"] == {"n": 1, "right": 0, "failed": 1,
+                                          "verdicts": {"real": 0, "latent": 0, "false_positive": 1, "unclear": 0}}
+    assert "Against a person's labels (2 cases)" in judge_eval.markdown(judge_eval.score(rows, labels), "m")
+
+
+def test_rescore_reads_an_earlier_run_and_calls_no_model(tmp_path: Path, monkeypatch, capsys) -> None:
+    import anthropic
+
+    mod = _script(monkeypatch)
+    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: (_ for _ in ()).throw(AssertionError("a client")))
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "judgements.jsonl").write_text(json.dumps({"set": "real", "pack": "pack-r-a", "verdict": "latent"}) + "\n")
+    checklist = tmp_path / "LABEL_THESE.md"
+    checklist.write_text(CHECKLIST)
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--rescore", str(run), "--labels", str(checklist)])
+    assert mod.main() == 0
+    assert json.loads((run / "result_labelled.json").read_text())["person"]["agreement"] == 1.0

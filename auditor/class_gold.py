@@ -5,7 +5,8 @@ measuring again needs findings nobody has labelled. This samples finding packs t
 static rule doesn't already class, in a fixed order (sha256 of a seed and the pack id), and snapshots their title and
 description, so a later edit to a pack can't change what was labelled.
 
-A person labels them on ``/ui/class-gold``, seeing the finding's text only: no class, no model answer, no repo. Each
+A person labels them on ``/ui/class-gold``, seeing the finding's text and its file path (repo-relative, so
+``test_quality`` can be decided by location, v4): no class, no model answer, no repo. Each
 label is written as a gold row (``set: test2``) to ``finding_classes_test2.jsonl`` in the eval dir, so the gold loader
 and ``ai-audit eval classes`` score it as its own set while labelling goes on. When it is complete, the earlier
 ``test`` rows become ``dev`` and these become ``test`` (``promote``).
@@ -53,7 +54,7 @@ def build_queue(output_dir: str | Path, *, n: int = SIZE, directory: Path | None
         row = pack_classes._row(p)
         if row["id"] in gold or not row["title"].strip() or pack_classes.static_class(p):
             continue
-        cands.append({"id": row["id"], "title": row["title"], "desc": row["desc"]})
+        cands.append({"id": row["id"], "title": row["title"], "desc": row["desc"], "path": row["path"]})
     cands.sort(key=lambda r: _order(seed, r["id"]))
     q = {"set": SET, "seed": seed, "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
          "candidates": len(cands), "items": cands[:n]}
@@ -104,7 +105,8 @@ def save_label(pid: str, label: str, *, directory: Path | None = None) -> dict[s
         raise ValueError(f"not a class: {label!r}")
     labels = load_labels(directory)
     if label:
-        labels[pid] = {"id": pid, "title": item["title"], "desc": item["desc"], "label": label, "set": SET,
+        labels[pid] = {"id": pid, "title": item["title"], "desc": item["desc"], "path": item.get("path", ""),
+                       "label": label, "set": SET,
                        "at": datetime.now(UTC).isoformat(timespec="seconds")}
     else:
         labels.pop(pid, None)

@@ -507,6 +507,10 @@ def _build_parser() -> argparse.ArgumentParser:
     hca.add_argument("--expect", choices=["better", "hold"], default="better",
                      help="better: the metric moves its good way; hold: it doesn't get worse")
     hca.add_argument("--problem", default="", help="Tag shared by changes aimed at the same recurring problem")
+    hca.add_argument("--gulf", choices=["comprehension", "specification", "generalization"], default="",
+                     help="Which gap the change closes (#636): comprehension (we hadn't read enough real "
+                          "inputs/outputs), specification (the prompt never said it), generalization (it said so "
+                          "and the model still slips: examples, a guard or a check)")
     hca.add_argument("--judge-days", type=int, default=None, help="Judge no sooner than this many days (default: 3 for a counted or point gate, 14 for a rolling one)")
     hca.add_argument("--better", choices=["up", "down"], default="", help="Manual metric: which way is good")
     hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now")
@@ -1123,6 +1127,10 @@ def _run_eval_classes(args) -> None:
     rows = review.load_gold()
     if not rows:
         raise SystemExit(f"No gold set under {fc.eval_dir()} (finding_classes_*.jsonl).")
+    if args.llm:
+        from auditor import finding_class_llm as llm
+
+        rows = llm.with_paths(rows, _output_dir_default())  # v4 decides test_quality by location
     reports = {"rules": fc.evaluate(rows)}
     priced = []
     for model in [m.strip() for m in args.llm.split(",") if m.strip()]:
@@ -1793,10 +1801,21 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
         sys.exit(f"ai-audit compare run: {exc}")
     if args.dry_run:
         price = comparison_report.sample(out, c.name, max(1, len(c.sample_ids)))
-        night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
-        print(json.dumps({"plan": pl, "price": price, "night_budgets_left": night}, indent=2, default=str)
+        night = comparison_sample.night_budgets(out, anthropic=None)
+        claude = args.budget_usd
+        if args.nightly and claude is None:
+            from auditor import limits
+
+            claude = limits.usd("spend.compare_night_usd") or 0.0
+        if claude is not None:  # as the run itself caps Claude's: by what Anthropic's night budget has left
+            left = night.get("anthropic")
+            night["anthropic"] = min(claude, left) if left is not None else 0.0
+        by_lane = {k: v for k, v in comparison_sample.lanes(c, pl).items() if v["ids"]}
+        print(json.dumps({"plan": pl, "price": price, "night_budgets_left": night, "lanes": by_lane}, indent=2,
+                         default=str)
               if args.json else "\n".join([comparison_sample.render_plan(pl), comparison_report.render_sample(price),
-                                           f"night budgets left for this run: {night}"]))
+                                           f"night budgets left for this run: {night}",
+                                           comparison_sample.render_lanes(by_lane, night, deadline=args.until)]))
         return
     if pl["complete"]:
         print(comparison_sample.render_plan({**pl, "stopped": "the sample is done: nothing to run"}))
@@ -2166,7 +2185,7 @@ def _run_harness_change(args: argparse.Namespace) -> None:
                          spend_lanes=[ln for ln in args.spend_lane.split(",") if ln.strip()],
                          spend_note_prefix=args.spend_note_prefix, spend_since=args.spend_since,
                          spend_until=args.spend_until, spend_usd=args.spend_usd,
-                         expected_effect=args.expected_effect, expected_value=args.expected_value)
+                         expected_effect=args.expected_effect, expected_value=args.expected_value, gulf=args.gulf)
             cost = hc.spend_of({**row, "spend_lines": []})
             print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}; "
                   f"spend {_usd_or_unknown(cost['usd'])}")
@@ -2188,9 +2207,11 @@ def _run_harness_change(args: argparse.Namespace) -> None:
         print(json.dumps(rep, indent=2))
         return
     print(", ".join(f"{n} {k}" for k, n in rep["counts"].items()))
+    for gulf, states in rep["by_gulf"].items():
+        print(f"  {gulf}: " + ", ".join(f"{n} {k}" for k, n in states.items() if n))
     for c in rep["changes"]:
         per = f"  ${c['usd_per_unit']:.2f}/unit" if c.get("usd_per_unit") is not None else ""
-        print(f"  {c['state']:12s} {c['id']}  {c['component']:12s} {c['metric']}  "
+        print(f"  {c['state']:12s} {c['id']}  {c['component']:12s} {c.get('gulf') or '-':14s} {c['metric']}  "
               f"spend {_usd_or_unknown(c['spend']['usd'])}{per}  {c['change'][:80]}")
 
 

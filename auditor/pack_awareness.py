@@ -21,12 +21,13 @@ Local files only: nothing here runs git. Installs are idempotent via marker comm
   audit API's shared token is never written into a checkout: one already in the file's ``env`` is taken out,
   since agents use their own ``AI_AUDIT_AGENT_TOKEN`` (#270).
 
-CLI entry point: ``scripts/install_agent_pack_awareness.py`` (wrapped by the ``.sh`` script). Installed
-copies are a stub (``_stub``) that fetches the flow from ``GET /audit/agent-flow`` (``render_flow``), so a
-change to the flow text needs no re-install; a change to the stub does (``scripts/migrate_pack_awareness_stub.py``).
+CLI entry point: ``scripts/install_agent_pack_awareness.py`` (wrapped by the ``.sh`` script). A suite
+repo commits only the short stub (:func:`_stub`); ``GET /audit/agent-flow`` serves the flow, so a change
+to the flow text needs no reinstall. The stub changes only when the route or its variable does.
 ``scripts/check_pack_awareness.py`` (CI: ``.github/workflows/pack-awareness.yml``) reads each other
 suite repo's committed ``AGENTS.md`` and ``.cursor/rules/agent-coding-packs.mdc`` from GitHub at that
-repo's ``dev`` and fails when they are not what this module renders now.
+repo's ``dev`` and fails when they are not that stub. ``scripts/migrate_pack_awareness_stub.py`` moves
+a repo onto the stub once, after the route is deployed.
 """
 from __future__ import annotations
 

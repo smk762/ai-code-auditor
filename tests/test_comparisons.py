@@ -46,13 +46,20 @@ def _h(salt: str, pid: str) -> int:
     return int(hashlib.sha256(f"{salt}:{pid}".encode()).hexdigest(), 16)
 
 
+# Grok's share of LOW (outside-low), owner's call 2026-12-10: 10% -> 50%. Its band is the one after Gemini's, so it
+# only widens: every pack Grok had stays Grok's, Gemini's 10% is the same packs, and the new packs come out of the
+# LOW trial's remainder. MEDIUM stays 10% each.
+GROK_SHARE = {"MEDIUM": 10.0, "LOW": 50.0, "INFO": 50.0}
+
+
 def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
     """The pack loop's split before #546 task 6, copied as the oracle: pack_loop.outside (Gemini and Grok, tier
-    sonnet, 10% each, model-id order, salt outside-1), then the LOW trial (salt low-haiku-vs-sonnet-1, mod 2)."""
+    sonnet, 10% each, model-id order, salt outside-1), then the LOW trial (salt low-haiku-vs-sonnet-1, mod 2); with
+    Grok's LOW band widened to :data:`GROK_SHARE` on 2026-12-10."""
     point = _h("outside-1", pid) % 10000 / 100
     edge = 0.0
-    for model in ("gemini/gemini-4-neon", "xai/grok-4.7"):
-        lo, edge = edge, edge + 10.0
+    for model, share in (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", GROK_SHARE[severity])):
+        lo, edge = edge, edge + share
         if lo <= point < edge and outside_may:
             return model
     if severity == "MEDIUM":
@@ -65,8 +72,8 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
 @pytest.mark.parametrize("opted_in", [True, False])
 def test_the_checked_in_comparisons_deal_every_pack_as_the_old_split_did(monkeypatch, set_limits, opted_in):
     """Moving the LOW trial and the outside shares into config/comparisons.yaml changed no pack's model: the
-    checked-in file deals 3000 ids of each split severity exactly as the old code did, with outside models allowed
-    and with them held."""
+    checked-in file deals 3000 ids of each split severity exactly as the old code did (Grok's LOW band widened to
+    50%, GROK_SHARE), with outside models allowed and with them held."""
     from auditor import model_scope
 
     monkeypatch.setenv("XAI_API_KEY", "xk")
@@ -281,6 +288,17 @@ def test_a_comparison_with_no_session_says_why_from_the_run_logs(tmp_path, set_c
     _write(tmp_path, opus + [_session(mine[0], pack_loop.HAIKU)], [])
     (c,) = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})["comparisons"]
     assert c["no_sessions_why"] is None
+
+
+def test_a_comparisons_note_shows_in_the_report(tmp_path, set_comparisons):
+    """A comparison's note (a share changed on a date, when to read it) is in the text report and the JSON the
+    page renders, so a reader of the rates knows the deal moved."""
+    set_comparisons(TRIAL_ONLY.replace("    tier: LOW\n", "    tier: LOW\n    note: share changed on 2026-12-10\n"))
+    _index(tmp_path, [_e(p) for p in _packs_of(HAIKU_AGENT, 1)])
+    _write(tmp_path, [], [])
+    rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+    assert rep["comparisons"][0]["note"] == "share changed on 2026-12-10"
+    assert "\n  share changed on 2026-12-10\n" in comparison_report.render(rep)
 
 
 def test_skips_the_loop_logs_show_in_the_report_so_an_uneven_split_is_visible(tmp_path, monkeypatch,

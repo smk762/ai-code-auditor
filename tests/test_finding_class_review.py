@@ -148,6 +148,7 @@ def test_a_taxonomy_relabel_queues_the_rows_a_new_class_may_take_and_wins_over_t
 def test_the_relabel_routes(client, monkeypatch, tmp_path: Path) -> None:
     from auditor import finding_class_llm as llm
 
+    monkeypatch.setattr(llm, "PROMPT_VERSION", "v3")  # the v2/v3 relabel round; v4 has none (it relabels nothing)
     ed = tmp_path / "gold"
     ed.mkdir()
     monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
@@ -165,3 +166,16 @@ def test_the_relabel_routes(client, monkeypatch, tmp_path: Path) -> None:
     assert client.post("/audit/class-relabel", json={"id": "u1", "label": "bogus"}).status_code == 422
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret-token-value")
     assert client.post("/audit/class-relabel", json={"id": "u1", "label": ""}).status_code == 401
+
+
+def test_keep_on_an_adjudicated_row_keeps_the_adjudicated_label(tmp_path) -> None:
+    """#649: the queue's ``label`` is the current one, so the page's Keep can't write the first label back over a
+    second labeller's adjudication."""
+    _relabel_gold(tmp_path)
+    rv._append(tmp_path, {"id": "u2", "second": "missing_validation"})
+    rv._append(tmp_path, {"id": "u2", "final": "missing_validation"})
+    rows = rv.load_gold(tmp_path, reviewed=False)
+    item = {r["id"]: r for r in rv.relabel_queue(rows, rv.load_reviews(tmp_path), "v2")}["u2"]
+    assert (item["label"], item["label_first"]) == ("missing_validation", "unhandled_error")
+    rv.save_relabel("u2", item["label"], "v2", directory=tmp_path)  # what Keep sends
+    assert {r["id"]: r for r in rv.load_gold(tmp_path)}["u2"]["label"] == "missing_validation"
