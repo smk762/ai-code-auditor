@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from auditor import history_replay as hr
 from auditor import trust_eval
@@ -156,6 +157,21 @@ def test_read_only_does_not_leak_to_the_next_session_on_the_pooled_connection(tm
         s.execute(row)
         s.commit()
         assert s.execute(select(func.count()).select_from(FindingRecord)).scalar() == 1
+
+
+def test_read_only_never_touches_a_connection_the_session_already_let_go(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-585d0658c9: the switch-off runs while the connection is being handed back, not after.
+    With NullPool the connection is closed on checkin, so a reset after it raised from the session's close."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'audit.db'}", poolclass=NullPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        hr.load_runs(s)
+        s.commit()  # ends the read-only transaction: must not run SQL on the closed connection
+    with Session(engine) as s:
+        s.execute(FindingRecord.__table__.insert().values(
+            run_id="r", repo="x", file_path="a", line=1, finding_type="bug", severity="LOW", title="t",
+            source="llm", created_at=T0))
+        s.commit()
 
 
 def test_landings_only_read_the_mirrors(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

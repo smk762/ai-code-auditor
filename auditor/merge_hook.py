@@ -280,6 +280,14 @@ LLM_ALERT_NAME = "llm_health_alert.json"
 LLM_ALERT_EVERY_S = 24 * 3600
 
 
+def _alert_delivered(results: Any) -> bool:
+    """Whether a notify call got the alert out. ``notify_extra_targets`` never raises: it answers one result per
+    target, so a list with entries but none ``sent`` is a failed delivery. No targets at all is nothing to retry."""
+    if isinstance(results, list) and results:
+        return any(isinstance(r, dict) and r.get("sent") for r in results)
+    return True
+
+
 def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]], Any] | None = None) -> str:
     """Why the audit model can't be called, or ``""``. Free for Anthropic (a token count through the same base URL
     and key). A failure is sent to the status webhooks once per reason, and again after a day: from 2026-12-03 to
@@ -311,14 +319,19 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
 
                 def notify(status: dict[str, Any]) -> Any:
                     return notify_extra_targets(status=status)
-            notify({"type": "llm_unhealthy", "source": "ai-code-auditor", "summary": summary,
-                    "summary_one_liner": summary})
+            results = notify({"type": "llm_unhealthy", "source": "ai-code-auditor", "summary": summary,
+                              "summary_one_liner": summary})
+            sent = _alert_delivered(results)
+            if not sent:
+                logger.error("llm health alert reached no target: %s", results)
         except Exception:  # noqa: BLE001 - alerting never stops the refresh
             logger.exception("llm health alert failed")
-        try:
-            atomic_write_text(path, json.dumps({"reason": reason, "at": now}))
-        except OSError:  # alerting never stops the refresh: at worst the next refresh alerts again
-            logger.exception("could not record the llm health alert in %s", path)
+            sent = False
+        if sent:  # an alert that didn't go out is tried again on the next refresh, not held for a day
+            try:
+                atomic_write_text(path, json.dumps({"reason": reason, "at": now}))
+            except OSError:  # alerting never stops the refresh: at worst the next refresh alerts again
+                logger.exception("could not record the llm health alert in %s", path)
     logger.error("audit model unhealthy: %s", reason)
     return reason
 

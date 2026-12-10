@@ -692,16 +692,18 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> No
             pack.verification[key] = prev.verification[key]
     if prev.status == DEFAULT_PACK_STATUS and not prev.status_history:
         return
+    for key in ("duplicate_of", "gc"):
+        if prev.governance.get(key):
+            pack.governance[key] = prev.governance[key]
     if pack.status != DEFAULT_PACK_STATUS:
-        return  # caller set an explicit status (e.g. conductor in_progress)
+        # The caller set an explicit status (e.g. conductor in_progress): keep it, but on top of the stored trail,
+        # never in place of it (the trust metrics read GC reopenings and closures from that history).
+        pack.status_history = [*prev.status_history, *pack.status_history][-_STATUS_HISTORY_MAX:]
+        return
     pack.status = prev.status
     pack.status_note = prev.status_note
     pack.status_updated_at = prev.status_updated_at
     pack.status_history = prev.status_history
-    if prev.governance.get("duplicate_of"):
-        pack.governance["duplicate_of"] = prev.governance["duplicate_of"]
-    if prev.governance.get("gc"):
-        pack.governance["gc"] = prev.governance["gc"]
     if pack.status == "obsolete":
         # Closed because no scan reported it; a scan just did, so it's open work again (#67). The note names
         # GC only when GC closed it: the trust metrics judge GC's rules by these reopenings.
