@@ -507,6 +507,10 @@ def _build_parser() -> argparse.ArgumentParser:
     hca.add_argument("--expect", choices=["better", "hold"], default="better",
                      help="better: the metric moves its good way; hold: it doesn't get worse")
     hca.add_argument("--problem", default="", help="Tag shared by changes aimed at the same recurring problem")
+    hca.add_argument("--gulf", choices=["comprehension", "specification", "generalization"], default="",
+                     help="Which gap the change closes (#636): comprehension (we hadn't read enough real "
+                          "inputs/outputs), specification (the prompt never said it), generalization (it said so "
+                          "and the model still slips: examples, a guard or a check)")
     hca.add_argument("--judge-days", type=int, default=None, help="Judge no sooner than this many days (default: 3 for a counted or point gate, 14 for a rolling one)")
     hca.add_argument("--better", choices=["up", "down"], default="", help="Manual metric: which way is good")
     hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now")
@@ -2166,7 +2170,7 @@ def _run_harness_change(args: argparse.Namespace) -> None:
                          spend_lanes=[ln for ln in args.spend_lane.split(",") if ln.strip()],
                          spend_note_prefix=args.spend_note_prefix, spend_since=args.spend_since,
                          spend_until=args.spend_until, spend_usd=args.spend_usd,
-                         expected_effect=args.expected_effect, expected_value=args.expected_value)
+                         expected_effect=args.expected_effect, expected_value=args.expected_value, gulf=args.gulf)
             cost = hc.spend_of({**row, "spend_lines": []})
             print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}; "
                   f"spend {_usd_or_unknown(cost['usd'])}")
@@ -2188,9 +2192,11 @@ def _run_harness_change(args: argparse.Namespace) -> None:
         print(json.dumps(rep, indent=2))
         return
     print(", ".join(f"{n} {k}" for k, n in rep["counts"].items()))
+    for gulf, states in rep["by_gulf"].items():
+        print(f"  {gulf}: " + ", ".join(f"{n} {k}" for k, n in states.items() if n))
     for c in rep["changes"]:
         per = f"  ${c['usd_per_unit']:.2f}/unit" if c.get("usd_per_unit") is not None else ""
-        print(f"  {c['state']:12s} {c['id']}  {c['component']:12s} {c['metric']}  "
+        print(f"  {c['state']:12s} {c['id']}  {c['component']:12s} {c.get('gulf') or '-':14s} {c['metric']}  "
               f"spend {_usd_or_unknown(c['spend']['usd'])}{per}  {c['change'][:80]}")
 
 
