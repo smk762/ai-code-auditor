@@ -78,3 +78,45 @@ def test_a_static_scanner_pack_is_not_in_the_oracle():
     hit = {"file": "a.py", "line": 10, "detected_at": "2026-12-01T01:00:00+00:00", "status": "open"}
     assert pilot.oracle_for(pr, {"a.py": {10}}, [{**hit, "source": "semgrep"}], 48) == []
     assert pilot.oracle_for(pr, {"a.py": {10}}, [{**hit, "source": "llm"}], 48) == [{**hit, "source": "llm"}]
+
+
+def _git(cwd: Path, *args: str) -> str:
+    import subprocess
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_run_reviews_squash_merged_prs_and_skips_those_without_a_head(tmp_path, monkeypatch):
+    import argparse
+    import json
+
+    from auditor import pack_loop
+
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q", "-b", "dev")
+    (mirror / "a").write_text("1\n")
+    _git(mirror, "add", "a")
+    _git(mirror, "commit", "-q", "-m", "base")
+    _git(mirror, "checkout", "-q", "-b", "feat")
+    (mirror / "a").write_text("2\n")
+    _git(mirror, "commit", "-q", "-am", "feat")
+    head = _git(mirror, "rev-parse", "HEAD")
+    _git(mirror, "checkout", "-q", "dev")
+    _git(mirror, "merge", "-q", "--squash", "feat")
+    _git(mirror, "commit", "-q", "-m", "squash")
+    squash = _git(mirror, "rev-parse", "HEAD")
+    out = tmp_path / "out"
+    out.mkdir()
+    pr = {"title": "t", "mergedAt": "2026-12-01T00:00:00Z", "merge": squash, "additions": 1, "oracle": []}
+    plan = [{**pr, "number": 1}, {**pr, "number": 2, "head": head}]
+    (out / "plan.json").write_text(json.dumps({"prs": plan}))
+    reviewed = []
+    monkeypatch.setattr(pack_loop, "run_session",
+                        lambda binary, prompt, cwd, **kw: reviewed.append(_git(cwd, "rev-parse", "HEAD")) or {})
+    monkeypatch.setattr(pack_loop, "session_tokens", lambda res: 0)
+    args = argparse.Namespace(out=str(out), level="high", limit=0, model="m", billing="plan", cap=1.0,
+                              dry_run=False, mirror=str(mirror), binary="claude", timeout_s=1)
+    # A squash merge has one parent: PR 1 (no head recorded) is skipped, not fatal; PR 2 reviews its head.
+    assert pilot.cmd_run(args) == 0
+    assert reviewed == [head]

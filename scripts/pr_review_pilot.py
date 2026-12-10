@@ -155,11 +155,24 @@ def _sh(*cmd: str, cwd: Path | None = None) -> str:
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+def review_commit(pr: dict[str, Any], clone: Path) -> str | None:
+    """The PR's own tip to review: its recorded head, else the merge's second parent (true merges only).
+    A squash or rebase merge has one parent, so with no head in the clone there is nothing to check out."""
+    for ref in (pr.get("head"), f"{pr['merge']}^2"):
+        if not ref:
+            continue
+        try:
+            return _sh("git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", cwd=clone).strip()
+        except subprocess.CalledProcessError:
+            continue
+    return None
+
+
 def cmd_select(a: argparse.Namespace) -> int:
     mirror = Path(a.mirror).expanduser()
     prs = json.loads(_sh("gh", "pr", "list", "--repo", SLUG, "--state", "merged", "--base", "dev", "--limit",
                          "1000", "--search", f"merged:{a.since}..{a.until}",
-                         "--json", "number,title,mergedAt,mergeCommit,additions,body,author"))
+                         "--json", "number,title,mergedAt,mergeCommit,headRefOid,additions,body,author"))
     packs = load_diff_packs(Path(a.packs_dir))
     pool = []
     for pr in prs:
@@ -173,7 +186,7 @@ def cmd_select(a: argparse.Namespace) -> int:
             continue  # merge commit not in the mirror yet
         hits = oracle_for(pr, added, packs, a.window_h)
         pool.append({"number": pr["number"], "title": pr["title"], "mergedAt": pr["mergedAt"], "merge": sha,
-                     "additions": pr["additions"], "oracle": hits})
+                     "head": pr.get("headRefOid") or "", "additions": pr["additions"], "oracle": hits})
     plan = choose(pool, a.n, a.seed)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -206,7 +219,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         _sh("git", "clone", "-q", "--no-checkout", str(Path(a.mirror).expanduser()), str(clone))
         _sh("git", "remote", "set-url", "origin", f"https://github.com/{SLUG}.git", cwd=clone)
         for pr in todo:
-            _sh("git", "checkout", "-q", "--detach", "--force", f"{pr['merge']}^2", cwd=clone)
+            commit = review_commit(pr, clone)
+            if commit is None:
+                print(f"#{pr['number']}: skipped, PR head not in the mirror (squash or rebase merge)")
+                continue
+            _sh("git", "checkout", "-q", "--detach", "--force", commit, cwd=clone)
             res = pack_loop.run_session(a.binary, PROMPT.format(level=a.level, pr=pr["number"]), clone,
                                         budget_usd=a.cap, model=a.model, timeout_s=a.timeout_s,
                                         note=f"pr-review-pilot:{pr['number']}:{a.level}", billing=a.billing)
