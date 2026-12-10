@@ -1,0 +1,139 @@
+"""The pre-merge review check: a feature PR into dev that is sensitive or big carries a review of its head.
+
+A feature PR (no ``Pack:`` trailer, no "Audit packs" section, not a bot's) into ``dev`` *needs* a review when it
+touches a sensitive path (``autonomy.sensitive_reason``), the merge policy (``autonomy.policy_reason``) or
+``.github/workflows/``, or adds ``pre_merge_review.min_added_lines`` lines or more (``config/limits.yaml``). It *has*
+one when a comment by an owner, member or collaborator carries :data:`MARKER` naming the PR's current head commit:
+the authoring session posts it after ``/code-review high --fix`` and pushing the fixes (house rules §2).
+
+Why these PRs: in the 2026-12-10 pilot (#622), PRs of 400+ added lines carried 82% of the MEDIUM+ findings their
+lines later drew, and the review caught bugs the post-merge diff audit didn't (2 of 7 overlap; 22 of 28 HIGH/MEDIUM
+review findings real, but only 6 really MEDIUM+), so its fix step re-checks severity first.
+
+CI (``.github/workflows/pre-merge-review.yml``) sets the ``pre-merge review`` commit status on the head from
+:func:`check`. It reminds and records; it can't prove a review ran: anyone who may comment as a collaborator can
+post the marker (INVARIANTS.md).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+STATUS_CONTEXT = "pre-merge review"
+BASE = "dev"
+LEVELS = ("high", "xhigh", "max")
+MARKER = "<!-- pre-merge-review head={sha} level={level} -->"
+MARKER_RE = re.compile(r"<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->")
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+WORKFLOW_GLOB = ".github/workflows/*"
+
+
+@dataclass(frozen=True)
+class Result:
+    state: str  # "success" or "failure", as a commit status
+    description: str  # <= 140 chars, shown on the PR
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "success"
+
+
+def is_pack_pr(body: str | None) -> bool:
+    """A PR an audit pack produced: it carries validate_patch evidence and is exempt."""
+    return bool(re.search(r"^Pack:|Audit packs", body or "", re.MULTILINE))
+
+
+def min_added_lines() -> int:
+    from auditor import limits
+
+    return limits.count("pre_merge_review.min_added_lines")
+
+
+def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: int, paths: Sequence[str],
+               title: str, min_lines: int | None = None) -> str:
+    """Why this PR needs a pre-merge review, or "" when it doesn't."""
+    import fnmatch
+
+    from auditor import autonomy
+
+    if base != BASE or author_is_bot or is_pack_pr(body):
+        return ""
+    if sens := autonomy.sensitive_reason(autonomy.load_config(), [], paths, title):
+        return f"sensitive: {sens}"
+    if pol := autonomy.policy_reason(paths):
+        return f"merge policy: {pol}"
+    if wf := next((p for p in paths if fnmatch.fnmatch(p, WORKFLOW_GLOB)), None):
+        return f"CI workflow: {wf}"
+    floor = min_added_lines() if min_lines is None else min_lines
+    if additions >= floor:
+        return f"{additions} added lines (>= {floor})"
+    return ""
+
+
+def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
+    """The level of the newest trusted review marker naming *head*, or ""."""
+    level = ""
+    for c in comments:
+        if str(c.get("author_association") or "").upper() not in TRUSTED_ASSOCIATIONS:
+            continue
+        for sha, lvl in MARKER_RE.findall(str(c.get("body") or "")):
+            if sha == head:
+                level = lvl
+    return level
+
+
+def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mapping[str, Any]], *,
+          min_lines: int | None = None) -> Result:
+    """The commit status for *pr* (GitHub's REST pull object), its changed *paths* and its issue *comments*."""
+    head = str((pr.get("head") or {}).get("sha") or "")
+    why = why_needed(base=str((pr.get("base") or {}).get("ref") or ""), body=pr.get("body"),
+                     author_is_bot=str((pr.get("user") or {}).get("type") or "") == "Bot",
+                     additions=int(pr.get("additions") or 0), paths=paths, title=str(pr.get("title") or ""),
+                     min_lines=min_lines)
+    if not why:
+        return Result("success", "not needed: not a sensitive or big feature PR into dev")
+    if level := review_marker(head, comments):
+        return Result("success", f"reviewed at {level} on {head[:12]} ({why})"[:140])
+    return Result("failure", f"needs /code-review high --fix on {head[:12]}, then the marker comment ({why})"[:140])
+
+
+def _gh(*args: str) -> Any:
+    out = subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
+    return json.loads(out) if out.strip() else None
+
+
+def _pages(path: str) -> list[dict[str, Any]]:
+    got: list[dict[str, Any]] = []
+    for page in _gh("--paginate", "--slurp", path) or []:
+        got.extend(page)
+    return got
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Set the 'pre-merge review' commit status on a PR's head.")
+    ap.add_argument("--repo", required=True, help="owner/name")
+    ap.add_argument("--pr", required=True, type=int)
+    ap.add_argument("--dry-run", action="store_true", help="print the status, don't set it")
+    a = ap.parse_args(argv)
+    pr = _gh(f"repos/{a.repo}/pulls/{a.pr}")
+    if pr.get("state") != "open":
+        print(f"#{a.pr} is {pr.get('state')}: nothing to check")
+        return 0
+    paths = [f["filename"] for f in _pages(f"repos/{a.repo}/pulls/{a.pr}/files?per_page=100")]
+    comments = _pages(f"repos/{a.repo}/issues/{a.pr}/comments?per_page=100")
+    res = check(pr, paths, comments)
+    print(f"{res.state}: {res.description}")
+    if not a.dry_run:
+        _gh(f"repos/{a.repo}/statuses/{pr['head']['sha']}", "-f", f"state={res.state}",
+            "-f", f"context={STATUS_CONTEXT}", "-f", f"description={res.description}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -288,7 +288,7 @@ _SEARCH = """query($q: String!, $cursor: String) {
       id number url isDraft body headRefOid baseRefName
       repository { name nameWithOwner }
       labels(first: 30) { nodes { name } }
-      commits(last: 100) { nodes { commit { message } } }
+      commits(last: 100) { pageInfo { hasPreviousPage } nodes { commit { message } } }
     } }
   }
 }"""
@@ -336,8 +336,9 @@ class GitHubHub:
                     "repo": (n.get("repository") or {}).get("name") or "",
                     "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
                     "labels": [x["name"] for x in ((n.get("labels") or {}).get("nodes") or []) if x],
-                    "messages": [c["commit"].get("message") or "" for c in ((n.get("commits") or {}).get("nodes") or [])
-                                 if c and c.get("commit")],
+                    # commits(last: 100) drops older messages with no signal. A Pack: trailer on one of them
+                    # would never be re-validated. A cut page is re-read from REST, which pages and raises at the cap.
+                    "messages": self._search_messages(n),
                 })
             info = search.get("pageInfo") or {}
             if not info.get("hasNextPage"):
@@ -395,6 +396,20 @@ class GitHubHub:
         except Exception as exc:  # noqa: BLE001 — no file list: a binary change then matches nothing (fails closed)
             logger.info("PR files of %s#%s unavailable: %s", slug, number, exc)
             return None
+
+    def _search_messages(self, node: dict[str, Any]) -> list[str]:
+        """Commit messages for one search hit. The query's ``commits(last: 100)`` is the whole list only when
+        its page says so; otherwise the REST list (``_pr_commits``), which raises rather than stop at GitHub's cap."""
+        conn = node.get("commits") or {}
+        nodes = conn.get("nodes") or []
+        info = conn.get("pageInfo") or {}
+        # No pageInfo: a full page is indistinguishable from a list that stopped at 100.
+        cut = bool(info.get("hasPreviousPage")) or ("hasPreviousPage" not in info and len(nodes) >= 100)
+        if cut:
+            slug = (node.get("repository") or {}).get("nameWithOwner") or ""
+            nodes = self._pr_commits(slug, int(node["number"]))
+        return [str((c.get("commit") or {}).get("message") or "") for c in nodes
+                if isinstance(c, dict) and c.get("commit")]
 
     def _pr_commits(self, slug: str, number: int) -> list[Any]:
         """Every commit of a PR, page by page. GitHub lists at most ``PR_COMMITS_CAP``; a PR that reaches it

@@ -595,11 +595,14 @@ def test_decide_route_and_the_act_route(world) -> None:
                headers={"X-API-Token": world["token"]})
     assert r.status_code == 409 and r.json()["detail"]["codes"] == ["no_grant"]
     _grant(world, "nightly")
+    # the route reads the real clock (it takes no `now`), so its tag names today's UTC date, not NOW's
+    before = f"nightly-{datetime.now(UTC).date().isoformat()}"
     r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"},
                headers={"X-API-Token": world["token"]})
-    assert r.status_code == 200 and r.json()["tag"] == "nightly-2026-12-09", r.text
+    after = f"nightly-{datetime.now(UTC).date().isoformat()}"
+    assert r.status_code == 200 and r.json()["tag"] in {before, after}, r.text
     assert r.json()["caller"] == "claude-code:claude-opus-5.5"
-    world["hub"].refs.pop("nightly-2026-12-09")
+    world["hub"].refs.pop(r.json()["tag"])
     r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"}, headers={"X-API-Token": SHARED})
     assert r.status_code == 200, "a person's credential may ask too: the grant scopes it, not the caller"
 
@@ -638,6 +641,42 @@ def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world)
     assert c.post(f"/audit/autonomy/tag-grants/{gid}/revoke", json=rv,
                   headers={"X-API-Token": SHARED}).status_code == 200
     assert tag_grants.live(out) == []
+
+
+def _admin_jwt(monkeypatch, sub: str) -> str:
+    import time
+
+    import jwt
+
+    from auditor import auth
+    from auditor.settings import get_settings
+
+    monkeypatch.setenv("JWT_SECRET", "j" * 40)
+    monkeypatch.setattr(auth, "audit_auth_event", lambda *a, **k: None)
+    s = get_settings()
+    claims = {"sub": sub, "iss": s.jwt_issuer, "aud": s.jwt_audience, "exp": int(time.time()) + 600,
+              "roles": ["admin"]}
+    return "Bearer " + jwt.encode(claims, s.jwt_secret, algorithm=s.jwt_algorithm)
+
+
+def test_a_grant_is_recorded_in_the_authenticated_persons_name_never_the_bodys(world, monkeypatch) -> None:
+    from auditor import merge_grants
+
+    c, out = world["client"], world["out"]
+    alice = {"Authorization": _admin_jwt(monkeypatch, "alice")}
+    exp = (datetime.now(UTC) + timedelta(days=3)).isoformat()
+    tag = {"repo": "demo", "level": "nightly", "reason": "tagging levels, said the owner", "expires": exp}
+    merge = {"agent": "*", "repos": ["demo"], "reason": "merging on green, said the owner", "expires": exp}
+    assert c.post("/audit/autonomy/tag-grants", json={**tag, "by": "owner"}, headers=alice).status_code == 403
+    assert c.post("/audit/autonomy/grants", json={**merge, "by": "owner"}, headers=alice).status_code == 403
+    assert tag_grants.live(out) == [] and merge_grants.live(out) == []
+    r = c.post("/audit/autonomy/tag-grants", json={**tag, "by": "alice"}, headers=alice)
+    assert r.status_code == 200, r.text
+    assert (r.json()["by"], r.json()["recorded_by"]) == ("alice", "jwt:alice")
+    rv = {"reason": "the release freeze starts today", "by": "owner"}
+    assert c.post(f"/audit/autonomy/tag-grants/{r.json()['id']}/revoke", json=rv, headers=alice).status_code == 403
+    r = c.post("/audit/autonomy/tag-grants", json={**tag, "by": "owner"}, headers={"X-API-Token": SHARED})
+    assert (r.status_code, r.json()["recorded_by"]) == (200, "token"), "the shared token names nobody: its by stands"
 
 
 def test_merge_grants_are_untouched_by_tag_grants(world) -> None:

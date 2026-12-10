@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -184,13 +185,13 @@ def test_the_brief_links_the_pack_at_the_apis_current_base(client, tmp_path: Pat
 @pytest.mark.parametrize("path", ["config/autonomy.yaml", "profiles/acme/autonomy.yaml", "config/guard_seeds.yaml",
                                   "auditor/evidence.py", "auditor/reland.py", "auditor/autonomy.py",
                                   "auditor/house_rules.md", "./auditor/suspension.py",
-                                  "auditor/merge_trust.py"])
+                                  "auditor/merge_trust.py", "auditor//reland.py", "app/../auditor/autonomy.py"])
 def test_a_change_to_the_merge_policy_is_never_mergeable_by_an_agent(client, tmp_path: Path, merge_ceiling,
                                                                      monkeypatch, path: str) -> None:
     # A conflict an agent resolves in autonomy.yaml must not loosen the rules that then let it merge (house rules §4).
     agent = "claude-code:claude-opus-5.5"
     _state(tmp_path, agent, "merge")
-    body = _ask(client, tmp_path, monkeypatch, ("app/x.py", path.removeprefix("./")))
+    body = _ask(client, tmp_path, monkeypatch, ("app/x.py", path))
     assert body["level"] == "ready_pr" and body["may_merge"] is False and "merge policy" in body["reason"], body
 
 
@@ -228,3 +229,12 @@ def test_caller_supplied_class_and_paths_never_earn_auto_merge(client, tmp_path:
     body = client.get("/audit/autonomy/decide", params={"repo": "demo", "agent": agent, "class": "style",
                                                          "paths": "app/x.py", "title": "Tidy"}).json()
     assert body["may_merge"] is False and body["level"] != "auto_merge", body
+
+
+@pytest.mark.parametrize("doc", ["AGENTS.md", ".env.example"])
+def test_the_documented_api_base_is_https(doc: str) -> None:
+    # pack-ai-code-auditor-5f8efcdecf: agents send their token on every write; an http:// base sends it in cleartext
+    text = (Path(__file__).resolve().parent.parent / doc).read_text(encoding="utf-8")
+    bases = re.findall(r"(?:audit API base \(`|AI_AUDIT_PUBLIC_BASE_URL=)(\S+?)[`\s]", text)
+    assert bases, f"{doc}: documents no API base"
+    assert not [b for b in bases if b.startswith("http://")], f"{doc}: the API base must be https://, not {bases}"
