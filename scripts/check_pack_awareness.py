@@ -126,16 +126,17 @@ def repo_visible(slug: str) -> bool:
 def suite_targets(ecosystem: str | Path | None = None, mirrors: str | Path | None = None) -> list[Target]:
     """Enabled scanned repos except the flow source, at each mirror's GitHub slug and scan branch.
 
-    Paths default to this repo's own config, not a profile's: the blocks being checked are the ones
-    this repo's installer writes.
+    The paths go through ``profile.config_path``. ``main`` refuses in a profile before calling this, so
+    the CLI only ever reads the suite's set; a direct call follows the active profile.
     """
     from auditor.config import load_ecosystem_config
     from auditor.merge_poll import parse_github_slug
+    from auditor.profile import config_path
     from conductor.mirrors import load_mirrors_config
 
     root = Path(__file__).resolve().parents[1]
-    eco = load_ecosystem_config(ecosystem or root / "config" / "ecosystem.yaml")
-    mir = load_mirrors_config(mirrors or root / "config" / "repo_mirrors.yaml")
+    eco = load_ecosystem_config(ecosystem or config_path("ecosystem.yaml", root / "config" / "ecosystem.yaml"))
+    mir = load_mirrors_config(mirrors or config_path("repo_mirrors.yaml", root / "config" / "repo_mirrors.yaml"))
     by_name = {str(m.get("name") or ""): m for m in mir.get("mirrors") or []}
     default_branch = str(mir.get("default_branch") or "dev")
     out: list[Target] = []
