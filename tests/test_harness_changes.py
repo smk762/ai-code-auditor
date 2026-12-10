@@ -233,3 +233,38 @@ def test_the_report_says_each_changes_window_and_when_it_gives_up(tmp_path: Path
     rolling, counted = hc.report(tmp_path, now=T0)["changes"]
     assert (counted["window"], rolling["window"]) == ("since_change", "rolling")
     assert datetime.fromisoformat(counted["give_up_after"]) - T0 == hc.CEILING and rolling["give_up_after"] is None
+
+
+# ── #636: which gap a change targets ─────────────────────────────────────────────────────────────────
+def test_a_change_may_name_its_gulf_and_the_report_counts_verdicts_by_gulf(tmp_path: Path) -> None:
+    _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
+    spec = _add(tmp_path, gulf="specification")
+    _add(tmp_path, change="add worked examples", gulf="generalization", now=T0 + timedelta(hours=1))
+    _add(tmp_path, change="older entry, no gulf", now=T0 + timedelta(hours=2))
+    assert spec["gulf"] == "specification" and "gulf" not in hc.load(tmp_path)[2]
+    hc.observe(tmp_path, spec["id"], now=T0 + timedelta(days=20))
+    rep = hc.report(tmp_path, now=T0 + timedelta(days=20))
+    assert rep["by_gulf"]["specification"]["no_change"] == 1
+    assert rep["by_gulf"]["generalization"]["waiting"] == 1 and rep["by_gulf"]["unset"]["waiting"] == 1
+    assert sum(sum(s.values()) for s in rep["by_gulf"].values()) == sum(rep["counts"].values())
+
+
+def test_an_unknown_gulf_is_refused_and_the_cli_passes_it_through(tmp_path: Path, monkeypatch, capsys) -> None:
+    _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
+    with pytest.raises(hc.HarnessChangeError, match="gulf must be one of"):
+        _add(tmp_path, gulf="vibes")
+    assert hc.load(tmp_path) == []
+
+    import sys
+
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "harness-change", "add", "--component", "scan_prompt", "--change",
+                                      "say what a finding must cite", "--why", WHY, "--metric", "scan.persistence",
+                                      "--gulf", "specification"])
+    cli.main()
+    assert hc.load(tmp_path)[0]["gulf"] == "specification"
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "harness-change", "list"])
+    cli.main()
+    assert "specification: 1 waiting" in capsys.readouterr().out
