@@ -325,6 +325,15 @@ JUDGE_MIRROR_SCHEMA: dict[str, Any] = {
 _CITATION = re.compile(r"^\s*`?([^\s:`]+):(\d+)")
 
 
+def arm_precision(verdicts: dict[str, Any]) -> dict[str, Any]:
+    """An arm's finding count and precision from its verdict counts. A mirror judge's "latent" (a defect a guard
+    covers today) counts as a finding and, as before it had a name, against precision: the gate keeps one bar."""
+    real, latent = verdicts.get("real", 0), verdicts.get("latent", 0)
+    judged = real + verdicts.get("false_positive", 0) + latent
+    return {"findings": int(judged + verdicts.get("unclear", 0)), "latent": int(latent),
+            "precision": real / judged if judged else 0.0}
+
+
 def ground(judgement: dict | None, reader: Any) -> dict | None:
     """A mirror judgement with each "real", "latent" or "false_positive" verdict checked against its evidence: one with no
     item naming a file that exists at the reader's commit becomes "unclear", the judge's own word kept as
@@ -881,11 +890,9 @@ def main() -> int:
         rs = [results[(a.name, uid)] for uid in prompts]
         cost = sum(r.get("cost", 0.0) for r in rs)
         s = stats[a.name]
-        judged = s["real"] + s["false_positive"]
         rows.append({
             "arm": a.name,
-            "findings": int(s["real"] + s["false_positive"] + s["unclear"]),
-            "precision": s["real"] / judged if judged else 0.0,
+            **arm_precision(s),
             "recall": len(found[a.name]) / len(all_real) if all_real else 0.0,
             "high_recall": len(found_high[a.name]) / len(all_high) if all_high else 0.0,
             "real_issues": len(found[a.name]),

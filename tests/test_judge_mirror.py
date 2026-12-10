@@ -195,3 +195,11 @@ def test_model_eval_pins_the_judges_commit_when_it_samples_not_after_the_reviews
     monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "1", "--arms", "opus-medium", "--judge-mirror"])
     me.main()
     assert pinned == [reviewed]
+
+
+def test_a_latent_verdict_is_a_finding_that_counts_against_precision(monkeypatch) -> None:
+    """#661: "latent" took the guarded cases that were "false_positive"; the gate's precision must not rise for it."""
+    me = _load(monkeypatch)
+    got = me.arm_precision({"real": 2, "false_positive": 1, "latent": 1, "unclear": 3})
+    assert got == {"findings": 7, "latent": 1, "precision": 0.5}
+    assert me.arm_precision({})["precision"] == 0.0
