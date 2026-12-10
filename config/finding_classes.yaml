@@ -31,7 +31,7 @@ classes:
       - '^Timer or retry papering over a race: '
 
   - id: test_quality
-    description: A test cannot detect the regression it claims to guard, or passes vacuously.
+    description: The finding is in a test file (a tests/ or test/ directory, test_*.py, *_test.py, conftest.py, *.test.ts or *.spec.ts) and the test cannot detect the regression it claims to guard, or passes vacuously. Decided by location - a gap in non-test code is classed by its mechanism, even when it reads as cases the code misses.
     guard: none
     title:
       - '\btest\w*\b.*\b(cannot|can''t|does not|doesn''t|never|can pass|passes even|without checking|ignores)\b'
@@ -153,7 +153,7 @@ classes:
       - '\brendered as (clickable )?links?\b'
 
   - id: unbounded_resource
-    description: Input size, count or work is unbounded, so memory, GPU or cost can be exhausted.
+    description: Input size, count or work has no upper bound the code sets, so one input or request can exhaust memory, GPU or cost. Something acquired and never released is resource_leak, not this.
     cwe: 400
     guard: helper  # bounded read / bounded queue helpers
     title:
@@ -203,7 +203,7 @@ classes:
       - '\bcancellation\b.*\bstill running\b'
 
   - id: resource_leak
-    description: A handle, buffer, file, process or GPU allocation is not released on some path.
+    description: A handle, buffer, file, process, subprocess or GPU allocation is acquired and not released on some path (never closed, left running after a stop or an error).
     cwe: 404
     guard: semgrep
     title:

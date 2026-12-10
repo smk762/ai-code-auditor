@@ -148,6 +148,7 @@ def test_a_taxonomy_relabel_queues_the_rows_a_new_class_may_take_and_wins_over_t
 def test_the_relabel_routes(client, monkeypatch, tmp_path: Path) -> None:
     from auditor import finding_class_llm as llm
 
+    monkeypatch.setattr(llm, "PROMPT_VERSION", "v3")  # the v2/v3 relabel round; v4 has none (it relabels nothing)
     ed = tmp_path / "gold"
     ed.mkdir()
     monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
