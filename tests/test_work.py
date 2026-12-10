@@ -191,7 +191,7 @@ def test_every_agent_surface_names_the_suite_file_token() -> None:
 
     root = Path(__file__).resolve().parents[1]
     surfaces = {
-        "awareness": pack_awareness.render_agents_section("r", "http://h"),
+        "awareness (served flow)": pack_awareness.render_flow("r", "http://h"),
         "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
         "mcp": Path(mcp_server.__file__).read_text(encoding="utf-8"),
     }

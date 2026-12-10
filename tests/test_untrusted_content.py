@@ -150,8 +150,7 @@ def test_the_hand_off_keeps_titles_and_paths_in_a_block_and_says_so_once(tmp_pat
 def test_agents_md_and_mcp_say_once_what_the_blocks_are() -> None:
     from auditor.mcp_server import INSTRUCTIONS
 
-    assert pack_awareness.render_agents_section("r").count(untrusted.NOTE) == 1
-    assert pack_awareness.render_rule("r").count(untrusted.NOTE) == 1
+    assert pack_awareness.render_flow("r").count(untrusted.NOTE) == 1
     assert INSTRUCTIONS.count(untrusted.NOTE) == 1
 
 

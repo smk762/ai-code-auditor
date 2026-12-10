@@ -1,0 +1,244 @@
+"""The installed awareness block in suite repos matches what pack_awareness generates.
+
+Fixtures under tests/fixtures/pack_awareness_drift are the committed copies read from GitHub dev
+on 2026-12-10 (the stale generations named in the check's task). The live check is
+scripts/check_pack_awareness.py, run in CI by .github/workflows/pack-awareness.yml.
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+from auditor import pack_awareness as pa
+
+ROOT = Path(__file__).resolve().parents[1]
+FIX = ROOT / "tests" / "fixtures" / "pack_awareness_drift"
+# The copies observed stale on 2026-12-10. agent-composer is in the fixture tree too; the walk
+# below flags every file, and this list is the set the report named.
+OBSERVED = (
+    "argus-cull", "argus-echo", "argus-lens", "argus-realms",
+    "argus-assay", "argus-atlas", "argus-ci", "argus-cortex", "argus-curator", "argus-darkroom",
+    "argus-forge", "argus-halo", "argus-handbook", "argus-herald", "argus-iris", "argus-lightbox",
+    "argus-mint", "argus-proof", "argus-puppet", "argus-quarry", "argus-retina", "argus-safelight",
+    "argus-scout", "argus-sightline", "argus-studio", "argus-survey",
+    "argus-mask", "argus-pkg-template",
+)
+
+
+def _script():
+    # Register the module before exec: a dataclass looks itself up in sys.modules.
+    name = "check_pack_awareness"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "check_pack_awareness.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def check():
+    return _script()
+
+
+def test_real_stale_copies_are_flagged() -> None:
+    flagged = []
+    repos = sorted(p for p in FIX.iterdir() if p.is_dir())
+    assert repos, "no fixtures: the proof copies were not committed"
+    for repo_dir in repos:
+        for rel in pa.AWARENESS_FILES:
+            text = (repo_dir / rel).read_text(encoding="utf-8")
+            msg = pa.installed_drift(repo_dir.name, rel, text)
+            assert msg, f"{repo_dir.name} {rel} matches the generator; the fixture is no longer a stale copy"
+            assert msg.startswith(f"{repo_dir.name} {rel}:")
+            assert pa.INSTALLER in msg
+            flagged.append(f"{repo_dir.name} {rel}")
+    missing = [name for name in OBSERVED if not (FIX / name).is_dir()]
+    assert not missing, missing
+    assert len(flagged) == len(repos) * len(pa.AWARENESS_FILES)
+
+
+def test_the_fixtures_are_the_copies_observed_on_dev() -> None:
+    """The bytes are the generations named in the task, not a synthetic stand-in."""
+    cull = (FIX / "argus-cull" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "says auto_merge" in cull and "merge_pr" not in cull and "merge_decide" not in cull
+    assay = (FIX / "argus-assay" / "AGENTS.md").read_text(encoding="utf-8")
+    assert assay.startswith("## Setup")  # repo prose around the block must not hide a stale block
+    assert "X-API-Token: $AI_AUDIT_API_TOKEN" in assay and "http://<AUDIT_HOST>:8765" in assay
+    assert "Push the branch" not in assay
+    mask = (FIX / "argus-mask" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "https://<AUDIT_HOST>" in mask and "http://<AUDIT_HOST>" not in mask
+    assert "X-API-Token: $AI_AUDIT_API_TOKEN" in mask
+    template = (FIX / "argus-pkg-template" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "says auto_merge" in template and "X-API-Token: $AI_AUDIT_API_TOKEN" in template
+    rule = (FIX / "argus-cull" / pa.RULE_RELPATH).read_text(encoding="utf-8")
+    assert "says auto_merge" in rule and "merge_pr" not in rule
+
+
+def test_a_freshly_generated_block_matches(tmp_path: Path) -> None:
+    repo = "argus-cull"
+    pa.install_into_repo(repo, tmp_path, guard_hook=False)
+    agents = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    rule = (tmp_path / pa.RULE_RELPATH).read_text(encoding="utf-8")
+    assert pa.installed_drift(repo, "AGENTS.md", agents) is None
+    assert pa.installed_drift(repo, pa.RULE_RELPATH.as_posix(), rule) is None
+    wrapped = "# Mine\n\n" + agents + "\n## Trailing\nstay\n"
+    assert pa.installed_drift(repo, "AGENTS.md", wrapped) is None
+    assert pa.installed_drift(repo, "AGENTS.md", agents.replace("\n", "\r\n")) is None
+    assert pa.installed_drift(repo, pa.RULE_RELPATH.as_posix(), rule.replace("\n", "\r\n")) is None
+    # the block names its repo; another repo's copy of the same text is drift
+    assert pa.installed_drift("argus-echo", "AGENTS.md", agents)
+
+
+def test_a_missing_block_names_the_repo_and_the_installer() -> None:
+    for rel in pa.AWARENESS_FILES:
+        msg = pa.installed_drift("argus-x", rel, None)
+        assert msg and msg.startswith(f"argus-x {rel}:") and pa.INSTALLER in msg
+    with pytest.raises(ValueError):
+        pa.installed_drift("argus-x", "README.md", "x")
+
+
+def test_the_check_reads_every_scanned_repo_except_the_flow_source(check) -> None:
+    from auditor.config import load_ecosystem_config
+
+    targets = check.suite_targets()
+    names = {t.repo for t in targets}
+    configured = {r.name for r in load_ecosystem_config(ROOT / "config" / "ecosystem.yaml").repos}
+    assert names == configured - {pa.FLOW_SOURCE_REPO}
+    cull = next(t for t in targets if t.repo == "argus-cull")
+    assert (cull.slug, cull.branch) == ("smk762/argus-cull", "dev")
+    assert check.copy_url(cull.slug, cull.branch, "AGENTS.md") == \
+        "https://raw.githubusercontent.com/smk762/argus-cull/dev/AGENTS.md"
+    with pytest.raises(ValueError):
+        check.copy_url(cull.slug, cull.branch, "etc/passwd")
+
+
+def test_a_missing_file_on_a_visible_repo_is_drift(check, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(check, "suite_targets", lambda: [check.Target("argus-x", "smk762/argus-x", "dev")])
+    monkeypatch.setattr(check, "fetch_file", lambda *_a: None)
+    monkeypatch.setattr(check, "repo_visible", lambda _slug: True)
+    assert check.main([]) == 1
+    out = capsys.readouterr().out
+    for rel in pa.AWARENESS_FILES:
+        assert f"argus-x {rel}:" in out
+    assert pa.INSTALLER in out
+
+
+def test_an_unreadable_repo_is_not_told_to_reinstall(check, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(check, "suite_targets", lambda: [check.Target("voluptas", "smk762/voluptas", "dev")])
+    monkeypatch.setattr(check, "fetch_file", lambda *_a: None)
+    monkeypatch.setattr(check, "repo_visible", lambda _slug: False)
+    assert check.main([]) == 0
+    out = capsys.readouterr().out
+    assert "voluptas: not checked (github.com/smk762/voluptas returned HTTP 404)" in out
+    assert pa.INSTALLER not in out
+
+
+def test_a_failed_read_is_not_a_clean_result(check, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(check, "suite_targets", lambda: [check.Target("argus-cull", "smk762/argus-cull", "dev")])
+
+    def boom(*_a):
+        raise check.ReadFailure("HTTP 503")
+
+    monkeypatch.setattr(check, "fetch_file", boom)
+    assert check.main([]) == 2
+    out = capsys.readouterr().out
+    assert "argus-cull AGENTS.md: could not be read (HTTP 503)" in out
+    assert pa.INSTALLER not in out
+
+
+def test_the_workflow_runs_the_checker() -> None:
+    text = (ROOT / ".github" / "workflows" / "pack-awareness.yml").read_text(encoding="utf-8")
+    assert "scripts/check_pack_awareness.py" in text
+    assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in text
+
+
+# ── #667: the one-time move onto the stub ───────────────────────────────────────────────────────
+
+def _migrate():
+    spec = importlib.util.spec_from_file_location("migrate_stub", ROOT / "scripts" / "migrate_pack_awareness_stub.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_migration_writes_the_stub_keeps_the_repos_prose_and_then_has_nothing_to_do() -> None:
+    m = _migrate()
+    old = "# Mine\n\nKeep me.\n\n" + pa.MARKER_START + "\nthe whole old flow\n" + pa.MARKER_END + "\n\n## After\nstay\n"
+    files, why = m.stub_files("argus-x", old, pa.MARKER_START + "\nold rule\n" + pa.MARKER_END)
+    assert why == "" and set(files) == {"AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"}
+    assert files["AGENTS.md"].startswith("# Mine\n\nKeep me.\n") and files["AGENTS.md"].endswith("## After\nstay\n")
+    for rel, text in files.items():
+        assert pa.installed_drift("argus-x", rel, text) is None  # what the drift check then accepts
+    assert m.stub_files("argus-x", files["AGENTS.md"], files[".cursor/rules/agent-coding-packs.mdc"]) == \
+        ({}, "already on the stub")
+
+
+def test_the_migration_leaves_a_hand_written_rule_to_a_person() -> None:
+    files, why = _migrate().stub_files("argus-x", None, "my own rule\n")
+    assert files == {} and "hand-written" in why
+
+
+def test_the_migration_writes_from_the_clone_not_the_cached_raw_read(monkeypatch, tmp_path: Path) -> None:
+    """raw.githubusercontent.com caches: writing the plan's read would revert prose committed since. The PR's
+    AGENTS.md is the clone's, with only the marked section replaced."""
+    import subprocess
+
+    m = _migrate()
+    stale = "# Old prose\n\n" + pa.MARKER_START + "\nold flow\n" + pa.MARKER_END + "\n"
+    fresh = "# Fresh prose, committed after the cache\n\n" + pa.MARKER_START + "\nold flow\n" + pa.MARKER_END + "\n"
+    rule = pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n"
+    monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
+    monkeypatch.setattr(m.drift, "fetch_file", lambda _s, _b, rel: stale if rel == "AGENTS.md" else rule)
+    monkeypatch.setattr(m, "_open_pr", lambda _s: "")
+    monkeypatch.setattr(m, "flow_served", lambda _r: "")
+    pushed: dict[str, str] = {}
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(args, cwd=None, **_kw):
+        calls.append(tuple(args))
+        if list(args[:3]) == ["gh", "repo", "clone"]:
+            work = Path(args[4])
+            (work / ".cursor" / "rules").mkdir(parents=True)
+            (work / "AGENTS.md").write_text(fresh, encoding="utf-8")
+            (work / pa.RULE_RELPATH).write_text(rule, encoding="utf-8")
+        if list(args[:2]) == ["git", "push"]:
+            pushed.update({rel: (Path(cwd) / rel).read_text(encoding="utf-8") for rel in pa.AWARENESS_FILES})
+        out = "https://github.com/o/argus-x/pull/1" if list(args[:3]) == ["gh", "pr", "create"] else ""
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
+    assert out.startswith("done argus-x:") and out.endswith("/pull/1"), out
+    assert pushed["AGENTS.md"].startswith("# Fresh prose, committed after the cache\n")
+    assert "# Old prose" not in pushed["AGENTS.md"]
+    for rel, text in pushed.items():
+        assert pa.installed_drift("argus-x", rel, text) is None
+
+
+def test_the_migration_never_writes_through_a_symlink_out_of_the_clone(tmp_path: Path) -> None:
+    m = _migrate()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "agent-coding-packs.mdc").write_text(pa.MARKER_START + "\nmine\n" + pa.MARKER_END, encoding="utf-8")
+    work = tmp_path / "clone"
+    (work / ".cursor").mkdir(parents=True)
+    (work / ".cursor" / "rules").symlink_to(outside)
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "symlink" in why
+    assert (outside / "agent-coding-packs.mdc").read_text(encoding="utf-8").endswith("mine\n" + pa.MARKER_END)
+    assert not (work / "AGENTS.md").exists()
+
+
+def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch) -> None:
+    m = _migrate()
+    monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
+    monkeypatch.setattr(m.drift, "fetch_file", lambda *_a: None)
+    monkeypatch.setattr(m, "_open_pr", lambda _s: "")
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: pytest.fail(f"ran {a}"))
+    assert "unset" in m.flow_served("argus-x", base="")
+    monkeypatch.setattr(m, "flow_served", lambda _r: "https://api/audit/agent-flow?repo=argus-x does not serve")
+    out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
+    assert out.startswith("argus-x: skipped (") and "does not serve" in out
