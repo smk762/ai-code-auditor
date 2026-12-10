@@ -382,7 +382,7 @@ async function copyHandoff() {
                              : `<span class="status warn">Select the text below and copy it</span>`) + (skipped ? ` · ${skipped}` : "");
 }
 
-$("f-repo").addEventListener("change", (e) => { state.repo = e.target.value; selected.clear(); state.kind = ""; $("prompt-box").hidden = true; $("flash").textContent = ""; load(); });
+$("f-repo").addEventListener("change", (e) => { state.repo = e.target.value; selected.clear(); state.kind = ""; $("prompt-box").hidden = true; $("flash").textContent = ""; $("cp-box").hidden = true; $("cp-flash").textContent = ""; load(); });
 $("f-kind").addEventListener("change", (e) => { state.kind = e.target.value; syncUrl(); renderGroups(); });
 $("f-severity").addEventListener("change", (e) => { state.severity = e.target.value; syncUrl(); renderGroups(); });
 let qTimer;

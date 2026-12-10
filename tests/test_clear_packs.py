@@ -74,6 +74,9 @@ def test_an_unknown_repo_or_one_without_a_mirror_answers_none(tmp_path, mirrored
     assert unknown["known"] is False and "no packs for a repo named" in unknown["none"]
     no_mirror = clear_packs.next_pack(tmp_path, "elsewhere")
     assert no_mirror["known"] is True and "no mirror" in no_mirror["none"] and no_mirror["pack"] is None
+    # a mirror the config names but that isn't on disk: the same answer, not a crash or "nothing left"
+    gone = clear_packs.next_pack(tmp_path, REPO, mirrors={REPO: tmp_path / "not-cloned"})
+    assert "no mirror" in gone["none"] and gone["pack"] is None
 
 
 def test_a_fixed_samples_pack_is_held_until_its_arm_has_worked_it(tmp_path, mirrored, monkeypatch) -> None:

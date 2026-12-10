@@ -113,7 +113,7 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
         return {**res, "known": False,
                 "none": f"the ai-code-auditor has no packs for a repo named {repo!r}: stop, and check the name"}
     mirror = (mirrors if mirrors is not None else mirror_paths()).get(repo)
-    if mirror is None:
+    if mirror is None or not Path(mirror).is_dir():
         return {**res, "known": True,
                 "none": f"the server has no mirror of {repo}, so validate_patch can't test a fix there: stop"}
     try:
@@ -173,8 +173,9 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "",
         work.api_note(base) + " packs_next is the MCP tool for the next pack; without MCP, curl the route given.",
         "",
-        "Work one pack at a time: carry it to a result (below) before you take the next, and never hold more than one "
-        "claim. Each pack gets its own worktree cut from origin/dev, never a shared checkout (house rules §1): "
+        "Work one pack at a time: carry it to a result (below) before you take the next, and claim nothing beside it "
+        "but packs in its own file that step 4 lets you fix with it. Each pack gets its own worktree cut from "
+        "origin/dev, never a shared checkout (house rules §1): "
         f"`git fetch origin && git worktree add ../{name}-<id> -b fix/<id> origin/dev`.",
         "",
         "For each pack:",
@@ -183,8 +184,8 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "with its brief, and how many are left per severity (`remaining`). It claims nothing. It never hands out a "
         "pack a fixed comparison sample is waiting to work. An answer with `none` means stop.",
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
-        f"{len(steps) + 2}. Then the next pack, from step 1. A pack you claimed in step 2 and "
-        "skipped (409), released or gave up goes into skip, so packs_next doesn't offer it again.",
+        f"{len(steps) + 2}. Then the next pack, from step 1. A pack whose claim in step 2 got a 409, or that you "
+        "released or gave up, goes into skip, so packs_next doesn't offer it again.",
         "",
         "Stop when any of these holds, and say which:",
         (f"- You have taken {n} pack{'s' if n != 1 else ''} (each claim counts, whatever its result)." if n else
