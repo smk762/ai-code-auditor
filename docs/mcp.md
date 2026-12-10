@@ -33,6 +33,15 @@ Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp
   tool timeout to match (Claude Code: `MCP_TOOL_TIMEOUT`, in milliseconds), and don't call it again while one may
   still be running.
 
+## Clear packs from an IDE
+
+`/mcp__ai-audit__clear_packs high 44` in Claude Code (arguments in order: severity, count, repo) loads the
+`clear_packs` prompt: the agent works the repo of its checkout one pack at a time, asking `packs_next` for each, until
+44 are taken, none is left, or a stop condition holds, and ends with a tally. `/mcp__ai-audit__clear_packs` alone
+works every severity until none is left. The same text is `GET /audit/work/clear-packs?severity=&count=&repo=&format=text`
+for an agent without MCP, and the work page's "Clear packs from an IDE" form shows both lines. Cursor lists MCP
+prompts as a supported capability; where it offers no way to pick one, paste the curl line instead.
+
 ## Tools
 
 Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
@@ -53,6 +62,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 ### `packs_list(repo, status, kind, q, limit)`
 
 **Read-only.** List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved, wontfix, obsolete), kind or a substring of id/title/path. packs_bundle is the better start.
+
+### `packs_next(repo, severity, skip)`
+
+**Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, your skip list). none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip.
 
 ### `pr_summary(packs, evidence, waiver, agent)`
 
@@ -89,3 +102,15 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 ### `validate_patch(repo, patch, pack_id, pack_ids, pack_tests, evidence_waiver, base_ref, agent)`
 
 **Changes state (needs the token).** Apply a unified diff to a clean copy of the repo's dev tip and run its tests, before and after. With pack_id (or pack_ids, up to 25), a pass resolves each pack only with evidence; otherwise it becomes unverified and pack.reason says what's missing. For a bug or security pack, include a test that fails on dev and passes with the fix. pack_tests names each pack's tests when they live outside a file named for its module. evidence_waiver (20+ chars) says why no test can exercise it. base_ref is the dev commit a fix that already merged was built on. agent is who made the fix, as `<tool>:<model>`. A patch that re-lands what a recent revert removed stays unverified, waiver or not, until a person reviews it against the revert's reason; that review can't be sent through this tool. Takes up to several minutes; don't call it again while one may still be running.
+
+## Prompts
+
+A prompt is a ready-made instruction the client fills in and sends as your message. Claude Code lists each as a slash command, `/mcp__ai-audit__<name>`, its arguments given in order after it.
+
+### `/mcp__ai-audit__clear_packs [severity] [count] [repo]`
+
+Work a repo's audit packs one at a time until a count, nothing left, or a stop condition: next pack, claim, fix, validate_patch, PR, CI, merge only through merge_pr. Arguments: severity (critical, high, medium, low, all), count (a number, or all), repo (default: your checkout's).
+
+- `severity`: critical, high, medium, low or all (default)
+- `count`: packs to take; all or empty: until none is left
+- `repo`: the repo; empty: the one your checkout is of

@@ -479,9 +479,10 @@ def checkouts() -> dict[str, Path]:
 
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
            severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
-           checkout_map: dict[str, Path] | None = None,
+           checkout_map: dict[str, Path] | None = None, interactive: bool = False,
            failed_attempts: Callable[[Path, str], int] = _failed_attempts) -> tuple[list[Pick], list[dict[str, str]]]:
-    """The packs the loop may work, most severe first, and each pack it skipped with why."""
+    """The packs the loop may work, most severe first, and each pack it skipped with why. *interactive*: the selection
+    for an interactive agent (``auditor/clear_packs.py``), which may take a readiness pack the unattended loop leaves."""
     from auditor.agent_pack import load_pack
 
     out = Path(output_dir)
@@ -525,7 +526,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if str(e.get("kind") or "") in PERSON_KINDS:
             skip(e, "a class guard: a new guard across repos needs a harness-change record and a person")
             continue
-        if str(e.get("kind") or "") == "readiness" and not ids and not limits.flag("readiness.pack_loop_eligible"):
+        if str(e.get("kind") or "") == "readiness" and not ids and not interactive and not limits.flag("readiness.pack_loop_eligible"):
             skip(e, "a readiness pack: it edits the repo's CI, so a person or an interactive agent picks it "
                     "(readiness.pack_loop_eligible)")
             continue

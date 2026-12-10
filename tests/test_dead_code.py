@@ -24,6 +24,7 @@ DECORATORS = ["@app.*", "@_tool", "@*.middleware", "@field_validator", "@pytest.
 KNOWN = {
     "auditor/fixer_proxy.py:log_message": "BaseHTTPRequestHandler override",
     "auditor/fixer_proxy.py:do_POST": "BaseHTTPRequestHandler dispatches by method name",
+    "auditor/mcp_server.py:clear_packs_prompt": "FastMCP serves it as the clear_packs prompt (@mcp.prompt)",
 }
 
 
