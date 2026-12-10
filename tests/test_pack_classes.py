@@ -160,3 +160,36 @@ def test_the_v2_classes_and_their_title_rules() -> None:
 
 def test_no_frozen_prompt_skips(tmp_path: Path) -> None:
     assert "skipped" in pack_classes.run(tmp_path)
+
+
+def test_a_prompt_bump_keeps_each_class_until_a_complete_new_consensus_replaces_it(tmp_path: Path, monkeypatch) -> None:
+    """#650: after a bump that asks a pack again, the pack keeps its earlier consensus class while the new answers
+    come in (a model that fails, a run cut short), and only a complete new consensus changes it."""
+    llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
+    write(tmp_path, "p", "Non-UTF-8 file crashes the loader")
+    sha = pack_classes._row(load_pack(tmp_path, "p"))["sha"]
+    pack_classes._save_cache(tmp_path, {"p": {"sha": sha, "votes": dict.fromkeys(llm.MODELS, "path_traversal"),
+                                              "class": "path_traversal", "v": "v8"}})
+    pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, line: "path_traversal"))
+    assert load_pack(tmp_path, "p")["governance"]["finding_class"]["id"] == "path_traversal"
+
+    monkeypatch.setattr(llm, "PROMPT_VERSION", "v9")
+    monkeypatch.setattr(llm, "RECONSIDER", {"v9": frozenset({"path_traversal"})})
+    first = llm.MODELS[0]
+    # only the first model answers this run: the pack keeps its v8 class
+    pack_classes.run(tmp_path, runner_factory=lambda: Fake(
+        lambda stage, line: "undecodable_input" if stage.endswith(first) else ""))
+    got = load_pack(tmp_path, "p")["governance"]["finding_class"]
+    assert (got["id"], got["by"]) == ("path_traversal", "consensus:cls-v8")
+    assert pack_classes._load_cache(tmp_path)["p"]["kept"] == {"class": "path_traversal", "v": "v8"}
+    # the rest answer: the complete v9 consensus replaces it
+    pack_classes.run(tmp_path, runner_factory=lambda: Fake(lambda s, line: "undecodable_input"))
+    got = load_pack(tmp_path, "p")["governance"]["finding_class"]
+    assert (got["id"], got["by"]) == ("undecodable_input", "consensus:cls-v9")
+    assert "kept" not in pack_classes._load_cache(tmp_path)["p"]
+
+
+def test_changed_text_keeps_no_earlier_class(tmp_path: Path) -> None:
+    assert pack_classes._kept({"sha": "a", "class": "ssrf"}, "b") is None
+    assert pack_classes._kept({"sha": "a", "class": "ssrf"}, "a") == {"class": "ssrf", "v": "v1"}
+    assert pack_classes._kept({"sha": "a", "kept": {"class": "ssrf", "v": "v3"}}, "a") == {"class": "ssrf", "v": "v3"}
