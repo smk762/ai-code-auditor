@@ -32,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
@@ -264,6 +265,8 @@ def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dic
     got: dict[str, float] = defaultdict(float)
     # Fails closed: no log is "nothing spent", but a log that exists and can't be read raises rather than reading as
     # zero, and a damaged byte spoils only its own line (decoded with errors="replace", then skipped as bad JSON).
+    # json.loads and float() both take NaN and Infinity, and one of those (or a negative) in the sum would leave the
+    # night's budget zero or unlimited, so an amount that can't be dollars spent is skipped with a warning.
     try:
         raw = (Path(output_dir) / REPORT_DIR / RUNS_NAME).read_bytes()
     except FileNotFoundError:
@@ -276,7 +279,11 @@ def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dic
             continue
         if now - ended <= timedelta(hours=TONIGHT_HOURS):
             for prov, usd in (row.get("spent") or {}).items():
-                got[str(prov)] += float(usd or 0)
+                value = float(usd or 0)
+                if not math.isfinite(value) or value < 0:
+                    logger.warning("%s: skipped a bad spend for %s: %r", RUNS_NAME, prov, usd)
+                    continue
+                got[str(prov)] += value
     return {k: round(v, 4) for k, v in got.items()}
 
 

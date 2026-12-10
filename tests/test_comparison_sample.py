@@ -287,6 +287,18 @@ def test_the_nightly_loop_gets_what_tonights_compare_run_left(tmp_path, monkeypa
     assert seen["budget_usd"] == 7.5 and seen["provider_budgets"]["xai"] == 4.0
 
 
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", '"nan"', "-5.0"])
+def test_spent_tonight_skips_an_amount_that_cant_be_dollars(tmp_path, bad):
+    # json.loads and float() take NaN/Infinity: summed, they made the night's budget zero or unlimited
+    log = tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME
+    log.parent.mkdir()
+    good = json.dumps({"ended_at": NOW.isoformat(), "spent": {"anthropic": 3.5}})
+    line = f'{{"ended_at": "{NOW.isoformat()}", "spent": {{"anthropic": {bad}, "xai": 1.0}}}}'
+    log.write_text(f"{good}\n{line}\n{good}\n")
+    assert comparison_sample.spent_tonight(tmp_path, now=NOW) == {"anthropic": 7.0, "xai": 1.0}
+    assert comparison_sample.night_budgets(tmp_path, anthropic=10.0, now=NOW)["anthropic"] == 3.0
+
+
 def test_spent_tonight_keeps_good_rows_past_a_damaged_byte_and_fails_closed_when_unreadable(tmp_path):
     # one bad byte in the runs log spoils only its own line, never tonight's whole spend (fail_open pack)
     log = tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME
