@@ -1,4 +1,4 @@
-"""Status webhooks at wrap-up: mithrandir unchanged, extra targets from AI_AUDIT_STATUS_WEBHOOKS."""
+"""Status webhooks at wrap-up: mithrandir, and extra targets from AI_AUDIT_STATUS_WEBHOOKS."""
 
 from __future__ import annotations
 
@@ -40,11 +40,21 @@ def posts(monkeypatch):
 
     monkeypatch.setattr(webhook.requests, "post", fake_post)
     monkeypatch.delenv(webhook.STATUS_WEBHOOKS_ENV, raising=False)
+    monkeypatch.delenv(webhook.MITHRANDIR_TOKEN_ENV, raising=False)
     return calls, codes
 
 
 def _targets(monkeypatch, targets):
     monkeypatch.setenv(webhook.STATUS_WEBHOOKS_ENV, json.dumps(targets))
+
+
+def test_mithrandir_gets_its_bearer_token_when_set(posts, monkeypatch):
+    calls, _ = posts
+    monkeypatch.setenv(webhook.MITHRANDIR_WEBHOOK_ENV, "http://m:8400/api/companion/events")
+    monkeypatch.setenv(webhook.MITHRANDIR_TOKEN_ENV, " s3cret ")
+    assert webhook.notify_mithrandir(status=STATUS)["sent"] is True
+    (call,) = calls
+    assert call["headers"] == {"Authorization": "Bearer s3cret"}
 
 
 def test_mithrandir_still_gets_the_envelope_without_auth(posts, monkeypatch):

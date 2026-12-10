@@ -276,7 +276,8 @@ merge is caught the next morning.
 ## Status reports and webhooks
 
 At wrap-up the rest session writes a status envelope, served at `GET /reports/mithrandir/LATEST.json`, and posts it to
-`AI_AUDIT_MITHRANDIR_WEBHOOK_URL` when set. `AI_AUDIT_STATUS_WEBHOOKS` adds targets as a JSON list of
+`AI_AUDIT_MITHRANDIR_WEBHOOK_URL` when set, with `AI_AUDIT_MITHRANDIR_WEBHOOK_TOKEN` as the bearer token (the same
+value as mithrandir's `MITHRANDIR_EVENTS_TOKEN`). `AI_AUDIT_STATUS_WEBHOOKS` adds targets as a JSON list of
 `{"name", "url", "token_env"}`. `token_env` names the variable with that target's bearer token; when it is empty the
 target is skipped rather than sent without a token.
 
