@@ -337,15 +337,8 @@ def ground(judgement: dict | None, reader: Any) -> dict | None:
         root = f"{getattr(reader, 'root', '')}/"
         cited = [m.group(1).removeprefix(root).removeprefix("./")
                  for e in f.get("evidence") or [] if isinstance(e, str) and (m := _CITATION.match(e))]
-        ok = False
-        for path in cited:
-            try:
-                ok = reader.has_file(path)
-            except Exception:  # noqa: BLE001 - a refused or odd path is no citation
-                ok = False
-            if ok:
-                break
-        if not ok:
+        # has_file answers False for a refused or odd path (it confines as the tools do): no citation
+        if not any(reader.has_file(path) for path in cited):
             f["verdict_raw"], f["verdict"] = f["verdict"], "unclear"
     return judgement
 
@@ -688,9 +681,15 @@ def main() -> int:
     neutral = len(versions) > 1
     prompts: dict[str, str] = {}
     arm_prompts: dict[tuple[str, str], str] = {}  # (prompt version, unit) -> what that arm is sent
-    roots: dict[str, str] = {}  # unit -> its scan root, for --judge-mirror
+    # --judge-mirror: each repo pinned now, as its units are read from the mirror's checkout, so a mirror that
+    # syncs during the reviews doesn't change what the judge sees; a root that can't be read fails before any spend
+    readers: dict[str, Any] = {}
+    by_root: dict[str, Any] = {}
     for unit, root, briefing in sample:
-        roots[unit.id] = root
+        if args.judge_mirror:
+            if root not in by_root:
+                by_root[root] = mirror_reader(root)
+            readers[unit.id] = by_root[root]
         llm = LLMClient(
             provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
             repo_briefing=briefing,
@@ -801,13 +800,7 @@ def main() -> int:
         for (arm_name, uid), r in results.items():
             fh.write(json.dumps({"arm": arm_name, "unit": uid, **{k: v for k, v in r.items() if k != "text"}}) + "\n")
 
-    # 2) Blind judging, one call per unit. A mirror judge reads each repo at the commit pinned here, before any
-    # judging, so a mirror that syncs mid-run doesn't change what a later unit's judge sees.
-    readers: dict[str, Any] = {}
-    if args.judge_mirror:
-        by_root: dict[str, Any] = {}
-        for uid, root in roots.items():
-            readers[uid] = by_root.get(root) or by_root.setdefault(root, mirror_reader(root))
+    # 2) Blind judging, one call per unit. A mirror judge reads each repo at the commit pinned when it was sampled.
     judgements: dict[str, dict] = {}
     labels: dict[str, dict[str, str]] = {}  # uid -> {label: arm}
 

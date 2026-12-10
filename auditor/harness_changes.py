@@ -7,8 +7,11 @@ kinds of line:
 
 - ``change``: what changed and why, the metric that judges it, the expected effect (``better``: the metric
   moves its good way; ``hold``: it doesn't get worse), the earliest date it can be judged (``judge_after``),
-  a ``problem`` tag grouping changes aimed at the same recurring problem, and the metric's value when the
-  change was recorded (``before``).
+  a ``problem`` tag grouping changes aimed at the same recurring problem, the metric's value when the
+  change was recorded (``before``), and optionally the ``gulf`` the change targets (#636, ``GULFS``):
+  ``comprehension`` (we hadn't read enough real inputs or outputs), ``specification`` (the prompt or rule never
+  said what we want) or ``generalization`` (it said so clearly and the model still slips: examples, a guard or a
+  check). The report counts verdicts by gulf, so the log shows which kind of fix tends to work.
 - ``observation``: the metric's value later, with its sample, and a verdict.
 - ``spend``: a cost paid for the change after it was recorded, outside the spend ledger (``harness-change
   spend``), such as a model eval that doesn't write to the ledger.
@@ -58,6 +61,7 @@ logger = logging.getLogger(__name__)
 HISTORY_NAME = "harness_changes.jsonl"
 COMPONENTS = ("scan_prompt", "class_prompt", "guard", "guard_seed", "evidence_bar", "autonomy", "other")
 EXPECTS = ("better", "hold")
+GULFS = ("comprehension", "specification", "generalization")
 MANUAL = "manual:"
 # An insufficient nightly observation of a rolling gate is tried again after this long, not every night.
 RETRY_INSUFFICIENT = timedelta(days=7)
@@ -277,7 +281,7 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
         spend_lanes: list[str] | None = None, spend_note_prefix: str = "",
         spend_since: str | datetime | None = None, spend_until: str | datetime | None = None,
         spend_usd: float | None = None, expected_effect: float | None = None,
-        expected_value: str = "") -> dict[str, Any]:
+        expected_value: str = "", gulf: str = "") -> dict[str, Any]:
     """Record a change. A gate metric's ``before`` is read from the current gate; a manual one takes
     *before* (``value``/``n``/``min_n``) and *better* (``up`` or ``down``) from the caller. *judge_days*
     overrides the wait (``FLOOR`` for a counted or point gate, ``GATE_WINDOW_DAYS`` for a rolling one).
@@ -292,6 +296,8 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
         raise HarnessChangeError(f"component must be one of {', '.join(COMPONENTS)}")
     if expect not in EXPECTS:
         raise HarnessChangeError(f"expect must be one of {', '.join(EXPECTS)}")
+    if gulf and gulf not in GULFS:
+        raise HarnessChangeError(f"gulf must be one of {', '.join(GULFS)}")
     if not change.strip() or len(rationale.strip()) < 20:
         raise HarnessChangeError("say what changed, and why in at least 20 characters")
     metric = metric.strip()
@@ -334,6 +340,8 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
         row["expected_effect"] = float(expected_effect)
     if expected_value.strip():
         row["expected_value"] = expected_value.strip()
+    if gulf:
+        row["gulf"] = gulf
     _append(out, row)
     return row
 
@@ -441,14 +449,18 @@ def observe_due(output_dir: str | Path | None = None, *, now: datetime | None = 
 
 
 def report(output_dir: str | Path | None = None, *, now: datetime | None = None) -> dict[str, Any]:
-    """Every change with its latest observation, newest first, and counts by state."""
+    """Every change with its latest observation, newest first, counts by state, and those counts per gulf (a
+    change recorded without one counts under ``unset``)."""
     now = now or datetime.now(UTC)
     rows, counts = [], {"waiting": 0, "as_expected": 0, "no_change": 0, "contrary": 0, "insufficient": 0}
+    by_gulf: dict[str, dict[str, int]] = {}
     spent, unknown = 0.0, 0
     for c in load(output_dir):
         last = c["observations"][-1] if c["observations"] else None
         state = last["verdict"] if last else "waiting"
         counts[state] = counts.get(state, 0) + 1
+        per = by_gulf.setdefault(c.get("gulf") or "unset", dict.fromkeys(counts, 0))
+        per[state] = per.get(state, 0) + 1
         kind = c.get("window") or window(c["metric"])
         start = _at(c["at"]) or now
         cost = spend_of(c, now=now)
@@ -462,7 +474,7 @@ def report(output_dir: str | Path | None = None, *, now: datetime | None = None)
                      "give_up_after": (start + CEILING).isoformat() if kind in ("since_change", "point") else None,
                      "due": (_at(c["judge_after"]) or now) <= now,
                      "spend": cost, "spend_lines": c["spend_lines"], **gain_of(c, last, cost)})
-    return {"changes": rows[::-1], "counts": counts,
+    return {"changes": rows[::-1], "counts": counts, "by_gulf": by_gulf,
             "spend": {"usd": round(spent, 4), "changes_priced": len(rows) - unknown, "changes_unknown": unknown}}
 
 

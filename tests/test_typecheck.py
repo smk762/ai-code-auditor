@@ -40,7 +40,6 @@ KNOWN = frozenset({
     "auditor/merge_hook.py",
     "auditor/netns.py",
     "auditor/pack_awareness.py",
-    "auditor/pack_classes.py",
     "auditor/pack_loop.py",
     "auditor/persistence.py",
     "auditor/proc.py",

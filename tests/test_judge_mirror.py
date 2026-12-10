@@ -157,3 +157,41 @@ def test_a_verdict_needs_a_citation_of_a_file_at_the_commit(tmp_path) -> None:
         assert (f["verdict"], f["verdict_raw"]) == ("unclear", "real"), ev
     assert me.ground(_finding("unclear"), reader)["findings"][0]["verdict"] == "unclear"
     assert me.ground(None, reader) is None
+
+
+def test_model_eval_pins_the_judges_commit_when_it_samples_not_after_the_reviews(tmp_path, monkeypatch) -> None:
+    """The units are read from the mirror's checkout when sampled; a sync during the reviews must not move the
+    judge onto a later commit than the one the reviewers saw."""
+    from auditor.contracts import CodeUnit
+
+    me = _load(monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    (repo / "guard.py").write_text("def check(x):\n    if x is None:\n        raise ValueError\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "one")
+    reviewed = _git(repo, "rev-parse", "HEAD")
+    unit = CodeUnit(id="r:guard.py:check", repo="r", file_path=str(repo / "guard.py"), symbol="check",
+                    kind="function", language="python", start_line=1, end_line=3,
+                    raw_text=(repo / "guard.py").read_text())
+    monkeypatch.setattr(me, "ROOT", tmp_path)
+    monkeypatch.setattr(me, "sample_units", lambda *a, **k: [(unit, str(repo), "")])
+    monkeypatch.setattr(me.anthropic, "Anthropic", lambda **k: object())
+
+    def review(*a, **k):  # the mirror syncs while the arms review
+        (repo / "guard.py").write_text("def check(x):\n    pass\n")
+        _git(repo, "commit", "-qam", "two")
+        return {"text": "[]", "cost": 0.0}
+
+    pinned = []
+
+    def judge(client, arm, content, reader, **k):
+        pinned.append(reader.sha)
+        return {"text": ANSWER, "cost": 0.0}
+
+    monkeypatch.setattr(me, "call", review)
+    monkeypatch.setattr(me, "call_with_mirror", judge)
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "1", "--arms", "opus-medium", "--judge-mirror"])
+    me.main()
+    assert pinned == [reviewed]
