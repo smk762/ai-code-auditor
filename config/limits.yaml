@@ -127,6 +127,11 @@ scan:
   # Seconds the nightly batch review waits for its Message Batch before leaving it for the next run.
   batch_max_wait_s: 21600
 
+pre_merge_review:
+  # Added lines from which a feature PR into dev needs a pre-merge review (auditor/pre_merge_review.py). In the
+  # 2026-11-26..12-09 sample, PRs at 400+ carried 82% of the MEDIUM+ findings their lines later drew; under 100, 1%.
+  min_added_lines: 400
+
 class_packs:
   # Open findings of one class before it gets a class pack.
   min_instances: 5
