@@ -470,7 +470,7 @@ def _ignored(root: Path, rel: str) -> bool | None:
     return ignored
 
 
-SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE")  # people and the CLI only (#270)
+SHARED_SECRET_VARS = agent_tokens.SHARED_SECRET_VARS  # people, the CLI and the server only (#270)
 
 
 def without_shared_secrets(settings: dict) -> tuple[dict, list[str]]:

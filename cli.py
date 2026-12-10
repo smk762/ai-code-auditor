@@ -1629,10 +1629,9 @@ def _run_validate_circuit(args: argparse.Namespace) -> None:
     from auditor import validate_circuit
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
-    if args.clear:
-        cleared = validate_circuit.clear(out, args.clear.strip(), by="cli")
-        print(json.dumps(cleared, indent=2) if args.json else
-              f"cleared {len(cleared)} timeout circuit(s) for {args.clear.strip()}")
+    if repo := args.clear.strip():  # the same test main()'s person-only gate makes (_person_only_action)
+        cleared = validate_circuit.clear(out, repo, by="cli")
+        print(json.dumps(cleared, indent=2) if args.json else f"cleared {len(cleared)} timeout circuit(s) for {repo}")
         return
     rows = validate_circuit.entries(out)
     if args.json:
@@ -1662,15 +1661,12 @@ def _run_revalidate(args: argparse.Namespace) -> None:
 
 def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
     """``ai-audit harm-label``: the CLI side of the harm review (#546; the page is /ui/harm-labels). Only a person
-    labels: an agent session (AI_AUDIT_AGENT_TOKEN set) is refused, and with auth on ``add`` needs an admin JWT."""
+    labels: main() refuses ``add`` in an agent session (``PERSON_ONLY``), and with auth on it needs an admin JWT."""
     import getpass
 
     from auditor import harm_labels, untrusted
 
     if args.action == "add":
-        if os.getenv("AI_AUDIT_AGENT_TOKEN", "").strip():
-            raise SystemExit("ai-audit harm-label add: an agent session can't label harm (AI_AUDIT_AGENT_TOKEN is "
-                             "set); only a person does")
         if not args.id or not args.label:
             raise SystemExit("ai-audit harm-label add <id> <label>: both are needed (ids: ai-audit harm-label list)")
         try:
@@ -1862,12 +1858,38 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
 
 
 def _refuse_agent_session(what: str) -> None:
-    """A grant is a person's: an agent session (``AI_AUDIT_AGENT_TOKEN`` set) is refused, as the API refuses
-    every agent token. With auth off the admin JWT check passes without one, so this is the only check there, and a
-    weak one: it reads an env var the session controls (a session that clears it, or never had it, passes)."""
+    """A person-only action (``PERSON_ONLY``): an agent session (``AI_AUDIT_AGENT_TOKEN`` set) is refused. With
+    auth off the admin JWT check passes without one, so this is the only check there, and a weak one: it reads an
+    env var the session controls (a session that clears it, or never had it, passes)."""
     if os.getenv("AI_AUDIT_AGENT_TOKEN", "").strip():
-        raise SystemExit(f"ai-audit {what}: an agent session can't add or revoke a grant (AI_AUDIT_AGENT_TOKEN is "
-                         "set); only a person does")
+        raise SystemExit(f"ai-audit {what}: an agent session can't do this (AI_AUDIT_AGENT_TOKEN is set); only a "
+                         "person does, from a shell without it")
+
+
+# Person-only actions: command -> (the args attribute naming the action, the actions only a person takes; None:
+# any non-empty value of that option). main() refuses them in an agent session before the command runs; the rest
+# of each command (list, show, decide) stays open. `autonomy suspend` is left open on purpose: stopping autonomous
+# work is the safe direction, and lifting a suspension (resume) is a person's.
+PERSON_ONLY: dict[str, tuple[str, frozenset[str] | None]] = {
+    "merge-grant": ("mg_command", frozenset({"add", "revoke"})),
+    "tag-grant": ("tg_command", frozenset({"add", "revoke"})),
+    "agent-token": ("at_command", frozenset({"add", "revoke", "rotate"})),
+    "harm-label": ("action", frozenset({"add"})),
+    "autonomy": ("action", frozenset({"resume"})),
+    "validate-circuit": ("clear", None),  # reopening validation a repo's tests timed out is a person's call
+}
+
+
+def _person_only_action(args: argparse.Namespace) -> str:
+    """The person-only action *args* asks for (``"merge-grant add"``, ``"validate-circuit --clear"``), or ""."""
+    spec = PERSON_ONLY.get(getattr(args, "command", ""))
+    if spec is None:
+        return ""
+    attr, actions = spec
+    value = getattr(args, attr, None)
+    if actions is None:
+        return f"{args.command} --{attr.replace('_', '-')}" if str(value or "").strip() else ""
+    return f"{args.command} {value}" if value in actions else ""
 
 
 def _run_merge_grant(args: argparse.Namespace) -> None:
@@ -1876,8 +1898,6 @@ def _run_merge_grant(args: argparse.Namespace) -> None:
     from auditor import merge_grants
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
-    if args.mg_command in ("add", "revoke"):
-        _refuse_agent_session(f"merge-grant {args.mg_command}")
     try:
         if args.mg_command == "add":
             now = datetime.now(UTC)
@@ -1910,8 +1930,6 @@ def _run_tag_grant(args: argparse.Namespace) -> None:
     from auditor import tag_grants
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
-    if args.tg_command in ("add", "revoke"):
-        _refuse_agent_session(f"tag-grant {args.tg_command}")
     try:
         if args.tg_command == "add":
             now = datetime.now(UTC)
@@ -2906,6 +2924,8 @@ def _run_profile(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
+    if action := _person_only_action(args):
+        _refuse_agent_session(action)
     if args.profile:
         from auditor import profile
 

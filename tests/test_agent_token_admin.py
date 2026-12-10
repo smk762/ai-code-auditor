@@ -114,6 +114,7 @@ def test_an_admin_token_needs_confirmation(api: TestClient, tmp_path: Path, monk
     r = api.post("/audit/agents/tokens", headers=_h(SHARED), json={"tool": "person", "scope": "admin"})
     assert r.status_code == 422 and "confirm_admin" in r.json()["detail"] and agent_tokens.listing() == []
     assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)  # a person's shell: an agent session is refused first
     cli = subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", "add", "--agent", "person2",
                           "--scope", "admin"], check=False, capture_output=True, text=True, cwd=ROOT)
     assert cli.returncode != 0 and "--confirm-admin" in cli.stderr

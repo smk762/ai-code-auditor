@@ -126,10 +126,8 @@ BILLING_VAR = "AI_AUDIT_PACK_LOOP_BILLING"
 BILLING_UNTIL_VAR = "AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL"
 BILLING_TRIAL_SALT = "billing-1"
 API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-# The audit API's people-and-CLI secrets: a session never gets them, only its own agent token (#270). The CLI's
-# admin JWT and the merge route's own GitHub token are a person's and the server's: with either, a session could
-# grant itself a merge or merge on GitHub without the route.
-SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN")
+# A session never gets the people-and-CLI secrets, only its own agent token (#270); one list for every surface.
+SHARED_SECRET_VARS = agent_tokens.SHARED_SECRET_VARS
 # A plan session refused for usage: every later plan session that night would be refused too.
 USAGE_LIMIT = re.compile(r"(?i)usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage")
 ANTHROPIC = "anthropic"  # the provider of every Claude Code session (auditor/providers.py)

@@ -143,6 +143,22 @@ def test_the_install_never_writes_the_shared_token_into_a_checkout(tmp_path, mon
     assert "X-API-Token: $AI_AUDIT_AGENT_TOKEN" in pa.render_flow("repo-a")  # the served flow names the agent's own
 
 
+def test_the_install_drops_every_secret_a_session_never_gets(tmp_path):
+    """One list of the people-and-CLI secrets: the install takes out of a checkout's settings every one the pack
+    loop keeps out of a session's env, the CLI's admin JWT and the merge route's token included."""
+    from auditor import agent_tokens, pack_loop
+
+    assert pa.SHARED_SECRET_VARS is pack_loop.SHARED_SECRET_VARS is agent_tokens.SHARED_SECRET_VARS
+    cfg, _, home = _configs(tmp_path)
+    root = home / "repo-a"
+    settings = root / pa.CLAUDE_SETTINGS_RELPATH
+    settings.parent.mkdir(parents=True)
+    secrets = {v: "secret-" + "s" * 20 for v in ("AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN")}
+    settings.write_text(json.dumps({"env": {**secrets, "KEEP": "1"}}))
+    pa.install_all(home=home, repo="repo-a", **cfg)
+    assert json.loads(settings.read_text(encoding="utf-8"))["env"] == {"KEEP": "1"}
+
+
 def test_hook_only_writes_only_the_hook(tmp_path):
     cfg, _, home = _configs(tmp_path)
     res = pa.install_all(home=home, repo="repo-a", hook_only=True, **cfg)
