@@ -441,3 +441,16 @@ def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     assert "diff --git a/pkg/café.py b/pkg/café.py" in patch and str(tmp_path) not in patch, patch
     fe.apply_patch(base, patch)
     assert (base / "pkg/café.py").read_text(encoding="utf-8") == "x = 2\n"
+
+
+def test_two_correct_fixes_differ_in_quality_and_quality_never_decides_correct(setup):
+    """#675: the axis the hidden tests can't see. A scoped fix and a sprawling one are both correct; only
+    the quality block tells them apart, and a sprawling fix is not made incorrect by it."""
+    scoped = _candidate(setup, {"calc.py": FIXED})
+    sprawl = FIXED + "\n\n# HACK: keep the old path around until the caller is fixed\ndef add_v2(a, b):\n    return a + b\n"
+    wide = _candidate_again(setup, {"calc.py": sprawl, "requirements.txt": "six\n"})
+    assert scoped["correct"] and wide["correct"]
+    assert scoped["quality"]["vs_reference"] == 1.0 and scoped["quality"]["off_target"] == 0
+    q = wide["quality"]
+    assert q["vs_reference"] > 1 and q["off_target"] == 1 and q["new_workarounds"] == 1
+    assert q["new_cycles"] == 0 and q["new_private_imports"] == 0  # the real structure scan ran
