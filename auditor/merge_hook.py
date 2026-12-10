@@ -355,6 +355,7 @@ def run_merge_refresh(
     import shutil
     import tempfile
 
+    from auditor import merge_credit
     from auditor.agent_pack import (
         emit_packs_from_findings,
         emit_world_model_packs,
@@ -363,6 +364,7 @@ def run_merge_refresh(
     from auditor.config import load_ecosystem_config
     from auditor.diff_auditor import (
         added_lines,
+        added_path,
         blind_reason,
         INTRODUCED,
         finding_origin,
@@ -513,6 +515,7 @@ def run_merge_refresh(
     findings_count = 0
     by_origin: dict[str, int] = {}  # findings on lines the merge added vs older code beside them (#617)
     introduced_sev: dict[str, int] = {}
+    pr_credit: dict[str, Any] = {}  # introduced findings split by the PR that wrote the line (#675)
     unreviewed: list[str] = []
     static_failed: list[str] = []
     static_warned: list[dict[str, str]] = []
@@ -556,6 +559,12 @@ def run_merge_refresh(
                     by_origin = dict(Counter(origins))
                     introduced_sev = dict(Counter(f.severity for f, o in zip(result.findings, origins, strict=True)
                                                   if o == INTRODUCED))
+                    assert git_dir is not None  # a refresh without one is not audited (above)
+                    pr_credit = merge_credit.credit(
+                        git_dir, before, after,
+                        [(added_path(f.file_path, added, mirror) or "", f.line, f.severity)
+                         for f, o in zip(result.findings, origins, strict=True) if o == INTRODUCED],
+                        prefix=base.prefix)
                     packs = emit_packs_from_findings(
                         result.findings,
                         output_dir=out,
@@ -584,7 +593,7 @@ def run_merge_refresh(
                                      f"{len(static_warned)} scanner warning(s) to triage (static_warnings)"))
             if not_audited:
                 findings_count = 0  # none were emitted
-                by_origin, introduced_sev = {}, {}
+                by_origin, introduced_sev, pr_credit = {}, {}, {}
                 message = "merge not audited; world pack left as the last audited run built it"
             else:
                 # The world pack describes the merged code, read before the export goes.
@@ -607,7 +616,7 @@ def run_merge_refresh(
     if not not_audited:
         record_merge_audit(out, {"repo": repo_cfg.name, "run_id": run_id, "before": range_start, "after": after,
                                  "findings": findings_count, "findings_by_origin": by_origin,
-                                 "introduced_by_severity": introduced_sev})
+                                 "introduced_by_severity": introduced_sev, **pr_credit})
     return {
         "repo": repo_cfg.name,
         "ok": not not_audited,
