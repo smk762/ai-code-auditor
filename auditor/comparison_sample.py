@@ -244,7 +244,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     the most Claude sessions may spend (capped by what Anthropic's night budget has left). Never loops: one pass,
     then it stops and says why."""
     from auditor import limits
-    from auditor.pack_loop import REPORT_DIR, provider_of
+    from auditor.pack_loop import REPORT_DIR, Report, provider_of
     from auditor.pack_loop import run as loop_run
 
     out = Path(output_dir)
@@ -258,24 +258,31 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     anthropic_left = night.get("anthropic")
     budgets = {**night, "anthropic": min(budget_usd, anthropic_left) if anthropic_left is not None else 0.0}
     t0 = datetime.now(UTC)
-    rep = (runner or loop_run)(
-        out, api=api, binary=binary, limit=None, per_severity=limits.night_packs_per_severity(),
-        provider_budgets={k: v for k, v in budgets.items() if k != "anthropic"},
-        budget_usd=float(budgets["anthropic"] or 0.0), per_pack_usd=limits.number("spend.pack_loop_session_usd"),
-        deadline=deadline, ids=pl["runnable"])
-    spent: dict[str, float] = defaultdict(float)
-    for o in rep.outcomes:
-        spent[provider_of(o.model or "")] += float(o.cost_usd or 0)
-    for ci in rep.ci:
-        spent[provider_of(ci.model or "")] += float(ci.cost_usd or 0)
-    row = {"comparison": name, "started_at": now.isoformat(timespec="seconds"),  # *now*: the clock of this run
-           "ended_at": (now + (datetime.now(UTC) - t0)).isoformat(timespec="seconds"),
-           "spent": {k: round(v, 4) for k, v in spent.items()}, "sessions": len(rep.outcomes),
-           "stopped": rep.stopped}
-    d = out / REPORT_DIR
-    d.mkdir(parents=True, exist_ok=True)
-    with (d / RUNS_NAME).open("a", encoding="utf-8") as f:
-        f.write(json.dumps(row) + "\n")
+    rep = Report(started_at=t0.isoformat(timespec="seconds"))  # filled as sessions end: a raise keeps what was spent
+    try:
+        rep = (runner or loop_run)(
+            out, api=api, binary=binary, limit=None, per_severity=limits.night_packs_per_severity(),
+            provider_budgets={k: v for k, v in budgets.items() if k != "anthropic"},
+            budget_usd=float(budgets["anthropic"] or 0.0), per_pack_usd=limits.number("spend.pack_loop_session_usd"),
+            deadline=deadline, ids=pl["runnable"], report=rep)
+    except BaseException as exc:
+        rep.stopped = f"raised {type(exc).__name__}: {exc}"
+        raise
+    finally:
+        # written however the run ended: what its sessions spent comes off the night budget either way
+        spent: dict[str, float] = defaultdict(float)
+        for o in rep.outcomes:
+            spent[provider_of(o.model or "")] += float(o.cost_usd or 0)
+        for ci in rep.ci:
+            spent[provider_of(ci.model or "")] += float(ci.cost_usd or 0)
+        row = {"comparison": name, "started_at": now.isoformat(timespec="seconds"),  # *now*: the clock of this run
+               "ended_at": (now + (datetime.now(UTC) - t0)).isoformat(timespec="seconds"),
+               "spent": {k: round(v, 4) for k, v in spent.items()}, "sessions": len(rep.outcomes),
+               "stopped": rep.stopped}
+        d = out / REPORT_DIR
+        d.mkdir(parents=True, exist_ok=True)
+        with (d / RUNS_NAME).open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
     return {**pl, "budgets": budgets, "stopped": rep.stopped, "sessions": len(rep.outcomes), "spent": row["spent"]}
 
 
