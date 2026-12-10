@@ -254,11 +254,13 @@ def _deps(repo_path: str, sha: str, sub: str) -> set[str]:
         except tomllib.TOMLDecodeError:
             data = {}
         # a scanned repo's manifest is data: any shape it has must not stop the plan for every repo
-        project = data.get("project") if isinstance(data.get("project"), dict) else {}
-        specs = project.get("dependencies") if isinstance(project.get("dependencies"), list) else []
+        raw = data.get("project")
+        project: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        deps = project.get("dependencies")
+        specs: list[Any] = list(deps) if isinstance(deps, list) else []
         groups = project.get("optional-dependencies")
         for group in (groups.values() if isinstance(groups, dict) else ()):
-            specs = specs + (group if isinstance(group, list) else [])
+            specs += group if isinstance(group, list) else []
         out |= {f"py:{m.group(1).lower()}" for s in specs if isinstance(s, str) and (m := _DEP_NAME.match(s))}
         scripts = project.get("scripts")
         out |= {f"cli:{k}" for k in (scripts if isinstance(scripts, dict) else {})}  # console scripts are CLI surface
