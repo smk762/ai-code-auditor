@@ -18,7 +18,7 @@ SCANNED = ["auditor", "conductor", "pipelines", "patterns", "semantic", "wiki", 
            "security", "qa", "memory", "scripts", "demo/build.py", "cli.py", "tests"]
 EXCLUDE = ["tests/fixtures/*", "*/demo/vendor/*"]
 # Entry points vulture can't see: FastAPI routes, MCP tools, middleware, pydantic validators, pytest fixtures.
-DECORATORS = ["@app.*", "@_tool", "@*.middleware", "@field_validator", "@pytest.fixture*"]
+DECORATORS = ["@app.*", "@_tool", "@*.middleware", "@field_validator", "@model_validator", "@pytest.fixture*"]
 
 # Used by something vulture can't follow. Each entry says what.
 KNOWN = {
