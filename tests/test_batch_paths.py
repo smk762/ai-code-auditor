@@ -66,8 +66,11 @@ SYNC_CALLERS: dict[str, str] = {
     "auditor/llm_client.py::_anthropic_generate": "LLMClient's Anthropic send; its callers are listed",
     "conductor/llm.py::completion": "conductor.llm.completion's litellm fallback chain calls itself",
     # nobody waits: to move
-    "auditor/diff_auditor.py::run_diff_audit": FOLLOW_UP + " (the Haiku audit lane: merge-poll's hourly refresh, "
-                                                         "the merge webhook, POST /audit/diff; ~$1.78/day)",
+    "auditor/diff_auditor.py::run_diff_audit": "background=True (the merge refresh: merge-poll and the webhook; "
+                                               "POST /audit/diff with background) sends its misses as one batch "
+                                               "(batch_review.audit_queue); sync only where a caller waits (POST "
+                                               "/audit/diff by default, the diff-audit CLI) or a batch already "
+                                               "tried the unit",
     "auditor/repo_auditor.py::run_repo_audit": FOLLOW_UP + " (repo-run without --batch; with --batch it reads the "
                                                          "cache audit_batch filled)",
     "pipelines/nightly_repo_audit.py::run": FOLLOW_UP + " (as run_repo_audit)",

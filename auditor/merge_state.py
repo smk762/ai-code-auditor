@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -168,6 +169,7 @@ def record_outcome(
     after: str,
     covered: dict[str, Any] | None,
     error: str = "",
+    batch: list[str] | None = None,
 ) -> str:
     """Record one refresh of *repo* and return what was done (for the log and tests).
 
@@ -178,7 +180,12 @@ def record_outcome(
     still the one *covered* (another process may have recorded a newer one meanwhile).
     Not audited: the pending entry keeps the earliest start (an existing entry's ``before``, never the later
     merge's), takes *after*, and counts the attempt; a new merge commit restarts the count. With no *after*
-    nothing is recorded: the poll could never match it to a merge."""
+    nothing is recorded: the poll could never match it to a merge.
+
+    *batch*: not audited only because its reviews are in these Message Batches (the merge refresh's background
+    audit). The merge waits: the entry keeps its attempts (0 for a new one), so the wait never uses up
+    ``merge_retry_max``, and ``batch`` records the ids and since when it has waited (kept while the same merge
+    keeps waiting). The watchdog reads an entry waiting less than :data:`BATCH_WAIT_S` as waiting, not failing."""
 
     def change(state: dict[str, Any]) -> str:
         pending = state.setdefault("pending", {})
@@ -195,24 +202,47 @@ def record_outcome(
             return "audited" + ("; pending kept (not covered)" if current is not None else "")
         if not after:
             return "not audited; merge commit unknown, nothing recorded"
+        same = isinstance(current, dict) and str(current.get("after") or "") == after
         if isinstance(current, dict):
             start = str(current.get("before") or "")
-            same = str(current.get("after") or "") == after
-            attempts = attempts_of(current) + 1 if same else 1
             first = str(current.get("first_failed_at") or now)
+            attempts = attempts_of(current) if same else 0
         else:
-            start, attempts, first = before, 1, now
-        pending[key or repo] = {
+            start, attempts, first = before, 0, now
+        entry: dict[str, Any] = {
             "before": start,
             "after": after,
-            "attempts": attempts,
+            "attempts": attempts if batch else attempts + 1,
             "error": (error or "not audited")[:400],
             "first_failed_at": first,
             "last_attempt_at": now,
         }
-        return f"not audited; pending attempt {attempts}"
+        if batch:
+            earlier = current.get("batch") if same and isinstance(current, dict) else None
+            since = str(earlier.get("since") or "") if isinstance(earlier, dict) else ""
+            entry["batch"] = {"ids": list(batch), "since": since or now}
+            pending[key or repo] = entry
+            return f"waiting on batch {', '.join(batch)}; pending, attempts {attempts} (not counted)"
+        pending[key or repo] = entry
+        return f"not audited; pending attempt {entry['attempts']}"
 
     return update_state(path, change)
+
+
+BATCH_WAIT_S = 24 * 3600  # Message Batches expire at 24 h: a merge waiting longer is late, not waiting
+
+
+def batch_waiting(entry: dict[str, Any], now: float | None = None) -> bool:
+    """Whether a pending *entry* is waiting on a batch younger than :data:`BATCH_WAIT_S` (not a failure)."""
+    batch = entry.get("batch") if isinstance(entry, dict) else None
+    if not isinstance(batch, dict) or not batch.get("ids"):
+        return False
+    try:
+        since = datetime.fromisoformat(str(batch.get("since") or "")).timestamp()
+    except ValueError:
+        return False
+    now = time.time() if now is None else now
+    return now - since < BATCH_WAIT_S
 
 
 def attempts_of(entry: dict[str, Any]) -> int:

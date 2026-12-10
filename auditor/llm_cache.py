@@ -123,8 +123,24 @@ class ReviewCache:
                 custom_id TEXT NOT NULL,
                 PRIMARY KEY (batch_id, custom_id)
             );
+            CREATE TABLE IF NOT EXISTS batch_keys (
+                batch_id TEXT NOT NULL,
+                custom_id TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (batch_id, custom_id)
+            );
+            CREATE INDEX IF NOT EXISTS batch_keys_custom_id ON batch_keys (custom_id);
             """
         )
+        # The spend lane a batch is charged to: the nightly prefetch's (audit_batch, every batch before this
+        # column) or the merge refresh's (audit). Each lane harvests only its own.
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batches)")}
+        if "lane" not in cols:
+            try:
+                self._conn.execute("ALTER TABLE batches ADD COLUMN lane TEXT NOT NULL DEFAULT 'audit_batch'")
+            except sqlite3.OperationalError as exc:  # another process added it first
+                if "duplicate column" not in str(exc).lower():
+                    raise
         self._conn.commit()
 
     @classmethod
@@ -199,20 +215,66 @@ class ReviewCache:
             self._conn.commit()
 
     # ── Message Batch bookkeeping ────────────────────────────────────────────
-    def add_batch(self, batch_id: str, model: str) -> None:
+    def add_batch(self, batch_id: str, model: str, *, lane: str = "audit_batch",
+                  keys: list[str] | tuple[str, ...] = (), notes: dict[str, str] | None = None) -> None:
+        """Record a submitted batch, charged to *lane*. *keys* (its custom_ids, the review keys) are kept so a
+        later refresh knows a unit is in flight, or was already tried by a batch (:meth:`batch_keys`); *notes*
+        (key -> repo) label its ledger rows when it is harvested without its units."""
+        notes = notes or {}
         with self._lock:
             self._conn.execute(
-                "INSERT OR IGNORE INTO batches (batch_id, model, created_at) VALUES (?, ?, ?)",
-                (batch_id, model, time.time()),
+                "INSERT OR IGNORE INTO batches (batch_id, model, created_at, lane) VALUES (?, ?, ?, ?)",
+                (batch_id, model, time.time(), lane),
             )
+            self._conn.executemany("INSERT OR IGNORE INTO batch_keys (batch_id, custom_id, note) VALUES (?, ?, ?)",
+                                   [(batch_id, k, notes.get(k, "")) for k in keys])
             self._conn.commit()
 
-    def pending_batches(self) -> list[str]:
+    def batch_request_keys(self, batch_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT custom_id FROM batch_keys WHERE batch_id = ?", (batch_id,)).fetchall()
+        return [r[0] for r in rows]
+
+    def batch_notes(self, batch_id: str) -> dict[str, str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT custom_id, note FROM batch_keys WHERE batch_id = ?",
+                                      (batch_id,)).fetchall()
+        return {r[0]: r[1] for r in rows if r[1]}
+
+    def pending_batches(self, lane: str | None = None) -> list[str]:
+        """Batches not harvested yet, oldest first; with *lane*, only that lane's."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT batch_id FROM batches WHERE harvested = 0 ORDER BY created_at"
+                "SELECT batch_id FROM batches WHERE harvested = 0 AND (? IS NULL OR lane = ?) ORDER BY created_at",
+                (lane, lane),
             ).fetchall()
         return [r[0] for r in rows]
+
+    def batch_lane(self, batch_id: str) -> str:
+        with self._lock:
+            row = self._conn.execute("SELECT lane FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+        return str(row[0]) if row else "audit_batch"
+
+    def batch_keys(self, lane: str, *, stale_after_s: float,
+                   tried_within_s: float = 7 * 86400) -> tuple[dict[str, str], set[str]]:
+        """*lane*'s review keys as its batches hold them: (in flight: key -> batch id, for a batch not harvested
+        and younger than *stale_after_s*; tried: keys a batch of the last *tried_within_s* was sent for that has
+        ended, or is older than *stale_after_s*, whether or not it answered)."""
+        now = time.time()
+        cutoff = now - stale_after_s
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT k.custom_id, b.batch_id, b.harvested, b.created_at FROM batch_keys k "
+                "JOIN batches b ON b.batch_id = k.batch_id WHERE b.lane = ? AND b.created_at >= ?",
+                (lane, now - tried_within_s)).fetchall()
+        inflight: dict[str, str] = {}
+        tried: set[str] = set()
+        for key, bid, harvested, created in rows:
+            if harvested or created < cutoff:
+                tried.add(key)
+            else:
+                inflight[key] = bid
+        return inflight, tried - set(inflight)
 
     def harvested_results(self, batch_id: str) -> set[str]:
         """custom_ids of this batch whose result was already processed (usage recorded), so a

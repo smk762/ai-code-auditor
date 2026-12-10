@@ -166,3 +166,7 @@ class DiffAuditResult:
     static_failures: list[str] = field(default_factory=list)
     # files a scanner couldn't analyse ({"tool", "file", "message"}): reported, but the scan still counts
     static_warnings: list[dict[str, str]] = field(default_factory=list)
+    # a background audit (Message Batches): the batches holding reviews it is waiting for, and the files whose
+    # units are in them (also in unreviewed_files: waiting, not reviewed)
+    pending_batches: list[str] = field(default_factory=list)
+    pending_files: list[str] = field(default_factory=list)

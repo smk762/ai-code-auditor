@@ -425,7 +425,7 @@ def test_each_diff_audit_gets_its_own_run_id(monkeypatch: pytest.MonkeyPatch, tm
     monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     impact = SimpleNamespace(directly_changed=set(), transitively_affected=set())
-    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff: SimpleNamespace(
+    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: SimpleNamespace(
         repo="r1", findings=[], impact=impact, units_analyzed=[], unreviewed_files=set(), generated_at="now"))
     seen: list[str] = []
 
@@ -455,7 +455,7 @@ def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.Mo
     result = SimpleNamespace(
         repo="r1", findings=[], units_analyzed=[SimpleNamespace(file_path=changed)], unreviewed_files={changed},
         impact=SimpleNamespace(directly_changed={"x.py"}, transitively_affected=set()), generated_at="now")
-    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff: result)
+    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: result)
     emitted: list[object] = []
     monkeypatch.setattr(agent_pack, "emit_packs_from_findings", lambda findings, **kw: emitted.append(1) or [])
     client = TestClient(audit_api.app)

@@ -689,13 +689,15 @@ def _state(state_path: Path | None) -> dict[str, Any]:
 
 
 def check_retries(*, state_path: Path | None = None, now: float | None = None) -> list[Check]:
-    from auditor.merge_state import attempts_of, merge_retry_max
+    from auditor.merge_state import attempts_of, batch_waiting, merge_retry_max
 
     now = time.time() if now is None else now
     pending = dict(_state(state_path).get("pending") or {})
     limit = merge_retry_max()
-    stuck = sorted(r for r, e in pending.items() if attempts_of(e) >= limit)
-    old = sorted(r for r, e in pending.items() if r not in stuck
+    # A merge waiting on its batch review (under 24 h) is waiting, not failing: never stuck or old.
+    waiting = sorted(r for r, e in pending.items() if batch_waiting(e, now))
+    stuck = sorted(r for r, e in pending.items() if r not in waiting and attempts_of(e) >= limit)
+    old = sorted(r for r, e in pending.items() if r not in stuck and r not in waiting
                  and (_age_s(e.get("first_failed_at", ""), now) or 0) >= 2 * DAY)
     out: list[Check] = []
     if stuck:
@@ -709,7 +711,8 @@ def check_retries(*, state_path: Path | None = None, now: float | None = None) -
         out.append(Check("retries:old", "warn", f"{len(old)} merge(s) unaudited for over 2 days: {', '.join(old)}",
                          "Read each entry's error in reports/merge_poll_state.json"))
     if not out:
-        out.append(Check("retries", "ok", f"{len(pending)} merge(s) pending, none stuck"))
+        out.append(Check("retries", "ok", f"{len(pending)} merge(s) pending, none stuck"
+                         + (f"; {len(waiting)} waiting on a batch review" if waiting else "")))
     return out
 
 
