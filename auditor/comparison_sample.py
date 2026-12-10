@@ -326,6 +326,14 @@ class RepoGuard:
         self._poll_s = poll_s
         self.busy: dict[str, str] = {}  # repo → the lane in it
         self.waits: Counter[str] = Counter()  # lane → times every repo it had left was taken
+        self._wanted: dict[str, set[str]] = {}  # a waiting lane → the repos it has left
+        self._stopped = False
+
+    def stop(self) -> None:
+        """Hand out no more picks: each lane's loop ends once its session in hand is done."""
+        with self._cv:
+            self._stopped = True
+            self._cv.notify_all()
 
     def _let_go(self, repo: str) -> None:
         if repo:
@@ -343,24 +351,37 @@ class RepoGuard:
                 queues.setdefault((arms or {}).get(p.id, ""), []).append(p)
             turns, last, held = list(queues), -1, ""
 
-            def free() -> tuple[int, Any]:
+            def free(avoid: str = "") -> tuple[int, Any]:
                 for step in range(1, len(turns) + 1):
                     i = (last + step) % len(turns)
-                    if p := next((x for x in queues[turns[i]] if x.repo not in self.busy), None):
+                    if p := next((x for x in queues[turns[i]] if x.repo not in self.busy and x.repo != avoid),
+                                 None):
                         return i, p
                 return -1, None
 
             try:
                 while any(queues.values()):
                     with self._cv:
+                        if self._stopped:
+                            return
                         self._let_go(held)
+                        # a lane waiting for the repo just let go gets it first, or a lane with more packs there
+                        # would keep it until they were all worked
+                        avoid = held if any(held in want for k, want in self._wanted.items() if k != lane) else ""
                         held = ""
-                        i, nxt = free()
+                        i, nxt = free(avoid)
                         if nxt is None:
                             self.waits[lane] += 1
-                        while nxt is None and not (deadline and datetime.now(UTC) >= deadline):
-                            self._cv.wait(self._poll_s)
-                            i, nxt = free()
+                            self._wanted[lane] = {x.repo for q in queues.values() for x in q}
+                        try:
+                            while nxt is None and not self._stopped and not (deadline and
+                                                                             datetime.now(UTC) >= deadline):
+                                self._cv.wait(self._poll_s)
+                                i, nxt = free()
+                        finally:
+                            self._wanted.pop(lane, None)
+                        if self._stopped:
+                            return
                         if nxt is None:  # past the deadline: run() stops on it before any session
                             i = next(j for j, k in enumerate(turns) if queues[k])
                             nxt = queues[turns[i]][0]
@@ -485,13 +506,18 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
         room = float(budgets.get(provider) or 0.0) - spent(provider)
         return min(room, month_left()) if provider == ANTHROPIC else room
 
-    def lane_run(lane: str, ids: list[str]) -> None:
+    def after_ci(provider: str) -> float | None:
+        """*provider*'s night budget less what the CI pass before the lanes spent: a lane's run starts empty."""
+        b = budgets.get(provider)
+        return None if b is None else max(0.0, round(float(b) - spent(provider), 4))
+
+    def lane_run(lane: str, ids: list[str], room: float | None) -> None:
         kw = {k: v for k, v in loop_kw.items() if k != "worker"}
         try:
             got = (runner or loop.run)(
                 out, api=api, binary=binary, limit=None, per_severity=limits.night_packs_per_severity(),
-                provider_budgets={} if lane == ANTHROPIC else {lane: budgets.get(lane)},
-                budget_usd=float(budgets["anthropic"] or 0.0) if lane == ANTHROPIC else 0.0,
+                provider_budgets={} if lane == ANTHROPIC else {lane: room},
+                budget_usd=float(room or 0.0) if lane == ANTHROPIC else 0.0,
                 per_pack_usd=per_pack, deadline=deadline, ids=ids, report=reps[lane], locked=True,
                 ci=lambda *a, **k: [], recover_map={}, order=guard.order(lane, deadline=deadline, arms=arm_of), latest=False,
                 worker=reserving(loop_kw.get("worker") or loop.work_one, hold), **kw)
@@ -511,12 +537,18 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
                 rep.ci += first
                 loop._append_ci(out, first)
                 _premint([a.agent for a in c.arms])
-                threads = [threading.Thread(target=lane_run, args=(k, v["ids"]), name=f"compare-lane-{k}")
-                           for k, v in by_lane.items()]
+                threads = [threading.Thread(target=lane_run, args=(k, v["ids"], after_ci(k)),
+                                            name=f"compare-lane-{k}") for k, v in by_lane.items()]
                 for t in threads:
                     t.start()
-                for t in threads:
-                    t.join()
+                try:
+                    for t in threads:
+                        t.join()
+                except BaseException:  # e.g. Ctrl-C: no new session, and the lock and the row wait for the lanes
+                    guard.stop()
+                    for t in threads:
+                        t.join()
+                    raise
                 if errors:
                     raise errors[0]
                 if any(getattr(o, "pr_url", "") for r in reps.values() for o in r.outcomes):

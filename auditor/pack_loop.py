@@ -1425,79 +1425,81 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         picks = [] if ci_only else rep.picks
         dealt = iter(order(picks) if order else picks)
         reached: set[str] = set()  # picks the loop has had in hand, worked or passed over
-        for pick in dealt:
-            r = None if model else route(pick)
-            if limit is not None and len(rep.outcomes) >= limit:
-                rep.stopped = f"limit of {limit} packs"
-                break
-            if all(p in ended for p in budgets):
-                break  # every provider with a budget is done: no pick left could run
-            reached.add(pick.id)
-            slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
-            provider = slot[0]
-            if provider in ended or provider not in budgets:
-                # its provider is done for tonight (or has no budget): the pack waits for it
-                passed_over(pick, r, ended_code.get(provider, "no_budget"),
-                            ended.get(provider, f"no night budget for {provider}"))
-                continue
-            cap = (per_severity or {}).get(provider)
-            if cap is not None and worked[slot] >= cap:
-                capped.add(f"{provider} {pick.severity or 'unknown'}")
-                passed_over(pick, r, "severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
-                continue  # this provider has had its share of this severity tonight: on to the next
-            session_usd, spent = session_cap(provider), spent_by(provider)
-            if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
-                ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
-                                   f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
-                ended_code[provider] = "night_budget"
-                passed_over(pick, r, "night_budget", ended[provider])
-                continue
-            if spent + session_usd > budgets[provider]:
-                ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
-                                   f"${budgets[provider]:.2f}")
-                ended_code[provider] = "night_budget"
-                passed_over(pick, r, "night_budget", ended[provider])
-                continue
-            if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
-                ended[provider] = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
-                                   f"under the next session's ${per_pack_usd:.2f} cap")
-                ended_code[provider] = "month_budget"
-                passed_over(pick, r, "month_budget", ended[provider])
-                continue
-            if deadline and datetime.now(UTC) >= deadline:
-                rep.stopped = "deadline"
-                reached.discard(pick.id)
-                break
-            if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
-                passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
-                continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
-            if why := check(pick.id, pick.status):
-                skip_preflight(out, rep, pick, why)
-                continue  # nothing spent: not a session, not a miss
-            logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
-            try:
-                o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=session_usd,
-                           stale_days=stale_days, model=model)
-            except NotStarted as no:  # refused before anything was spent: the provider's night ends, the pick waits
-                ended[provider], ended_code[provider] = no.why, no.code
-                passed_over(pick, r, no.code, no.why)
-                continue
-            o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
-            rep.outcomes.append(o)
-            worked[slot] += 1
-            _append(out, o)
-            if o.limited:
-                plan_limited = True
-                continue  # a usage refusal says nothing about the pack: not counted as a miss
-            # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
-            # every other's
-            misses[provider] = 0 if o.decided else misses[provider] + 1
-            if misses[provider] >= max_misses:
-                ended[provider] = f"{misses[provider]} sessions in a row ended without a decision"
-                ended_code[provider] = "provider_failing"
-        close = getattr(dealt, "close", None)
-        if close is not None:
-            close()  # an order holding a pick (a lane's repo) lets it go
+        try:
+            for pick in dealt:
+                r = None if model else route(pick)
+                if limit is not None and len(rep.outcomes) >= limit:
+                    rep.stopped = f"limit of {limit} packs"
+                    break
+                if all(p in ended for p in budgets):
+                    break  # every provider with a budget is done: no pick left could run
+                reached.add(pick.id)
+                slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
+                provider = slot[0]
+                if provider in ended or provider not in budgets:
+                    # its provider is done for tonight (or has no budget): the pack waits for it
+                    passed_over(pick, r, ended_code.get(provider, "no_budget"),
+                                ended.get(provider, f"no night budget for {provider}"))
+                    continue
+                cap = (per_severity or {}).get(provider)
+                if cap is not None and worked[slot] >= cap:
+                    capped.add(f"{provider} {pick.severity or 'unknown'}")
+                    passed_over(pick, r, "severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
+                    continue  # this provider has had its share of this severity tonight: on to the next
+                session_usd, spent = session_cap(provider), spent_by(provider)
+                if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
+                    ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
+                                       f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
+                    ended_code[provider] = "night_budget"
+                    passed_over(pick, r, "night_budget", ended[provider])
+                    continue
+                if spent + session_usd > budgets[provider]:
+                    ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
+                                       f"${budgets[provider]:.2f}")
+                    ended_code[provider] = "night_budget"
+                    passed_over(pick, r, "night_budget", ended[provider])
+                    continue
+                if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
+                    ended[provider] = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
+                                       f"under the next session's ${per_pack_usd:.2f} cap")
+                    ended_code[provider] = "month_budget"
+                    passed_over(pick, r, "month_budget", ended[provider])
+                    continue
+                if deadline and datetime.now(UTC) >= deadline:
+                    rep.stopped = "deadline"
+                    reached.discard(pick.id)
+                    break
+                if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
+                    passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
+                    continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
+                if why := check(pick.id, pick.status):
+                    skip_preflight(out, rep, pick, why)
+                    continue  # nothing spent: not a session, not a miss
+                logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
+                try:
+                    o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=session_usd,
+                               stale_days=stale_days, model=model)
+                except NotStarted as no:  # refused before anything was spent: the provider's night ends, the pick waits
+                    ended[provider], ended_code[provider] = no.why, no.code
+                    passed_over(pick, r, no.code, no.why)
+                    continue
+                o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
+                rep.outcomes.append(o)
+                worked[slot] += 1
+                _append(out, o)
+                if o.limited:
+                    plan_limited = True
+                    continue  # a usage refusal says nothing about the pack: not counted as a miss
+                # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
+                # every other's
+                misses[provider] = 0 if o.decided else misses[provider] + 1
+                if misses[provider] >= max_misses:
+                    ended[provider] = f"{misses[provider]} sessions in a row ended without a decision"
+                    ended_code[provider] = "provider_failing"
+        finally:
+            close = getattr(dealt, "close", None)
+            if close is not None:
+                close()  # an order holding a pick (a lane's repo) lets it go, also when a session raises
         stop = rep.stopped or "every provider with a budget is done"
         for pick in (p for p in picks if p.id not in reached):
             if not model:

@@ -1793,11 +1793,15 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
         sys.exit(f"ai-audit compare run: {exc}")
     if args.dry_run:
         price = comparison_report.sample(out, c.name, max(1, len(c.sample_ids)))
-        night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
-        if args.nightly and args.budget_usd is None:  # as the run itself caps Claude's
+        night = comparison_sample.night_budgets(out, anthropic=None)
+        claude = args.budget_usd
+        if args.nightly and claude is None:
             from auditor import limits
 
-            night["anthropic"] = min(limits.usd("spend.compare_night_usd") or 0.0, night.get("anthropic") or 0.0)
+            claude = limits.usd("spend.compare_night_usd") or 0.0
+        if claude is not None:  # as the run itself caps Claude's: by what Anthropic's night budget has left
+            left = night.get("anthropic")
+            night["anthropic"] = min(claude, left) if left is not None else 0.0
         by_lane = {k: v for k, v in comparison_sample.lanes(c, pl).items() if v["ids"]}
         print(json.dumps({"plan": pl, "price": price, "night_budgets_left": night, "lanes": by_lane}, indent=2,
                          default=str)

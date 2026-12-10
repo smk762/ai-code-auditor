@@ -212,6 +212,75 @@ def test_the_repo_guard_skips_ahead_to_a_free_repo_and_waits_when_none_is():
     assert guard.busy == {}
 
 
+def test_the_repo_guard_hands_a_repo_to_the_lane_waiting_for_it():
+    """a has two packs in r, b one: once a's first is done, b (waiting for r) gets r before a's second."""
+    guard = comparison_sample.RepoGuard(poll_s=0.05)
+
+    def pick(pid, repo):
+        return pack_loop.Pick(id=pid, repo=repo, severity="LOW", score=0, status="open", checkout="")
+
+    a = guard.order("a")([pick("a1", "r"), pick("a2", "r")])
+    b = guard.order("b")([pick("b1", "r")])
+    assert next(a).id == "a1"
+    got: list[str] = []
+    waiting = threading.Thread(target=lambda: got.append(next(b).id))
+    waiting.start()
+    with guard._cv:
+        assert guard._cv.wait_for(lambda: guard.waits["b"] == 1, WAIT_S)
+    second: list[str] = []
+    again = threading.Thread(target=lambda: second.append(next(a).id))
+    again.start()  # a lets r go and, b waiting for it, waits itself
+    waiting.join(WAIT_S)
+    assert got == ["b1"] and guard.busy == {"r": "b"}
+    b.close()
+    again.join(WAIT_S)
+    assert second == ["a2"] and guard.busy == {"r": "a"}
+    a.close()
+    assert guard.busy == {}
+
+
+def test_a_session_that_raises_lets_its_repo_go_so_the_other_lanes_finish(four_way, tmp_path):
+    """Every pack in one repo, no deadline: the Claude lane's first session raises; the other lanes still get the
+    repo, and the run raises once they are done instead of waiting for ever."""
+    four_way(repos=("only",), per_arm=2)
+    sessions = FakeSessions()
+
+    def worker(pick, **kw):
+        if pack_loop.provider_of(pack_loop.route(pick).model) == "anthropic":
+            raise RuntimeError("session went away")
+        return sessions(pick, **kw)
+
+    raised: list[BaseException] = []
+
+    def go():
+        try:
+            _run(tmp_path, worker)
+        except BaseException as exc:  # noqa: BLE001
+            raised.append(exc)
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(WAIT_S)
+    assert not t.is_alive(), "a lane waited for ever on the repo a raised session held"
+    assert raised and "session went away" in str(raised[0])
+    assert Counter(agent for agent, _ in sessions.done) == {GROK: 2, GEMINI: 2}
+
+
+def test_what_the_ci_pass_before_the_lanes_spent_comes_off_the_lanes_budget(four_way, tmp_path):
+    """--budget-usd 3.5 with a $3 session cap: last night's PR fix spent $1 of Claude's, so no Claude session fits."""
+    four_way()
+    sessions = FakeSessions(cost=1.0)
+    fixes = [[pack_loop.CiResult(url="https://x/pr/1", pack_id="p", repo="big", state="red", action="fix",
+                                 model=pack_loop.MODEL, cost_usd=1.0)]]
+    got = comparison_sample.run(tmp_path, NAME, now=NOW, budget_usd=3.5, recover_map={},
+                                ci=lambda *a, **k: fixes.pop() if fixes else [], worker=sessions,
+                                holds=lambda *a: "", month_left=lambda: 1000.0)
+    by_arm = Counter(agent for agent, _ in sessions.done)
+    assert by_arm[HAIKU] + by_arm[SONNET] == 0 and by_arm[GROK] == 3
+    assert got["lanes"]["anthropic"]["stopped"].startswith("budget")
+    assert got["spent"]["anthropic"] == 1.0
+
+
 def test_a_claude_session_holds_its_cap_in_the_ledger_and_one_that_wont_fit_ends_the_lane(four_way, tmp_path):
     """The fix-loop lanes spend in the same ledger lane: a Claude session reserves its cap while it runs, and one
     whose cap doesn't fit what the month has left isn't started, isn't counted as worked, and ends only the Claude
