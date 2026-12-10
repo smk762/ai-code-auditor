@@ -216,3 +216,12 @@ def test_a_status_change_says_which_agent_the_server_credits(api: TestClient) ->
     assert r.status_code == 200, r.text
     got = r.json()["attribution"]
     assert got["agent"] == "" and got["caller"] == "token" and "merge trust" in got["warning"]
+
+
+def test_revoking_by_agent_matches_the_model_ids_dashed_form() -> None:
+    # A person revoking by the API's model id (claude-opus-5-5) must cut off the token stored under the dotted
+    # canonical id: a revoke that silently matches nothing leaves a compromised token live.
+    tok = agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
+    assert agent_tokens.revoke(agent="claude-code:claude-opus-5-5") == 1
+    with pytest.raises(agent_tokens.TokenRefused):
+        agent_tokens.resolve(tok)

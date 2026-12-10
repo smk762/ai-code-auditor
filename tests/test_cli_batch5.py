@@ -142,3 +142,28 @@ def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> 
     with pytest.raises(PermissionError, match="admin JWT"):
         cli.main()
     assert ran == []
+
+
+@pytest.mark.parametrize("run, ns", [
+    ("_run_merge_grant", {"mg_command": "add", "agent": "*", "repo": ["r"], "reason": "a reason of twenty chars",
+                          "by": "me", "expires_days": 1, "tier_ceiling": ""}),
+    ("_run_merge_grant", {"mg_command": "revoke", "id": "mg-1", "reason": "a reason of twenty chars", "by": "me"}),
+    ("_run_tag_grant", {"tg_command": "add", "repo": "r", "level": "nightly", "reason": "a reason of twenty chars",
+                        "by": "me", "expires_days": 1}),
+    ("_run_tag_grant", {"tg_command": "revoke", "id": "tg-1", "reason": "a reason of twenty chars", "by": "me"}),
+], ids=["merge_grant_add", "merge_grant_revoke", "tag_grant_add", "tag_grant_revoke"])
+def test_an_agent_session_can_not_change_a_grant_even_with_auth_off(monkeypatch, tmp_path: Path, run, ns) -> None:
+    # With auth off the admin-JWT gate passes without a JWT, so an agent session on the host could grant itself a
+    # merge; the API refuses every agent token, and the CLI must as well.
+    import auditor.merge_grants
+    import auditor.tag_grants
+
+    ran: list = []
+    for mod in (auditor.merge_grants, auditor.tag_grants):
+        monkeypatch.setattr(mod, "add", lambda *a, **k: ran.append("add") or {})
+        monkeypatch.setattr(mod, "revoke", lambda *a, **k: ran.append("revoke") or {})
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")
+    with pytest.raises(SystemExit, match="agent session"):
+        getattr(cli, run)(SimpleNamespace(**ns, json=False))
+    assert ran == []

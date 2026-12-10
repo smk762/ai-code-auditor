@@ -386,7 +386,7 @@ def _github(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
                  "GitHub says the PR can't be merged (a conflict with dev)" if m is False else
                  "GitHub hasn't worked out whether the PR can be merged yet: ask again in a minute")
     try:
-        ci = repo_readiness.rollup_result(hub.rollup(slug, head), head)
+        ci = repo_readiness.rollup_result(hub.rollup(slug, head), head, where="the PR head")
     except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
         o.refuse("ci_not_green", f"CI on {head[:12]} couldn't be read: {type(exc).__name__}: {exc}")
         return

@@ -174,6 +174,8 @@ def test_rotate_keeps_agent_scope_label_and_expiry_and_the_old_token_works_until
     assert n["label"] == "box-1" and n["note"] == "opus on box-1" and n["rotated_from"] == o["sha256"]
     assert abs(datetime.fromisoformat(n["expires"]) - (now + timedelta(days=30))) < timedelta(minutes=5)
     assert o["revoke_pending"] and o["rotated_to"] == n["sha256"]
+    # rotating the old one again would push its cut-off out and leave a third token live
+    assert api.post(f"/audit/agents/tokens/{o['sha256']}/rotate", headers=_h(SHARED), json={}).status_code == 422
     # the old token works through the grace period and not after it
     assert agent_tokens.resolve(old, now=now + timedelta(hours=5)).agent == OPUS
     with pytest.raises(agent_tokens.TokenRefused, match="rotated out"):

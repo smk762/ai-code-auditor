@@ -747,23 +747,24 @@ ROLLUP_QUERY = _ROLLUP_QUERY  # the merge route (auditor/server_merge.py) reads 
 _RED = frozenset({"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"})
 
 
-def rollup_result(obj: Any, sha: str) -> Result:
-    """Green only on a rollup that reads SUCCESS; red on FAILURE or ERROR, naming the failed checks."""
+def rollup_result(obj: Any, sha: str, where: str = "dev") -> Result:
+    """Green only on a rollup that reads SUCCESS; red on FAILURE or ERROR, naming the failed checks. *where* names
+    the commit in the detail: dev's tip for readiness, a PR's head for the merge route."""
     short = sha[:12]
     if not isinstance(obj, dict):
-        return Result(UNKNOWN, f"GitHub doesn't have dev's commit {short}")
+        return Result(UNKNOWN, f"GitHub doesn't have {where}'s commit {short}")
     rollup = obj.get("statusCheckRollup")
     if not isinstance(rollup, dict):
-        return Result(UNKNOWN, f"no CI ran on dev's commit {short}")
+        return Result(UNKNOWN, f"no CI ran on {where}'s commit {short}")
     state = str(rollup.get("state") or "").upper()
     if state == "SUCCESS":
-        return Result(PASS, f"CI green on dev ({short})")
+        return Result(PASS, f"CI green on {where} ({short})")
     if state in ("FAILURE", "ERROR"):
         nodes = ((rollup.get("contexts") or {}).get("nodes") or [])
         red = sorted({str(n.get("name") or n.get("context") or "?") for n in nodes if isinstance(n, dict)
                       and str(n.get("conclusion") or n.get("state") or "").upper() in _RED})
-        return Result(FAIL, f"CI red on dev ({short}): " + (", ".join(red[:8]) or state.lower()))
-    return Result(UNKNOWN, f"CI on dev ({short}) is {state.lower() or 'not reported'}")
+        return Result(FAIL, f"CI red on {where} ({short}): " + (", ".join(red[:8]) or state.lower()))
+    return Result(UNKNOWN, f"CI on {where} ({short}) is {state.lower() or 'not reported'}")
 
 
 # ── agent docs ───────────────────────────────────────────────────────────────

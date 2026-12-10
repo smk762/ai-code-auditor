@@ -347,15 +347,20 @@ def revoke_matching(*, agent: str = "", sha_prefix: str = "", label: str = "", n
         raise ValueError("name an agent, a label, or at least 8 characters of a token's sha256 (from `list`)")
     if sha_prefix and len(sha_prefix) < 8:
         raise ValueError("a sha256 prefix needs at least 8 characters (from `list`)")
+    from auditor.trailers import parse_agent
+
     now = now or datetime.now(UTC)
     stamp = now.isoformat(timespec="seconds")
+    # agent ids compare canonically (trailers.parse_agent): claude-opus-5-5 and claude-opus-5.5 are one agent
+    want = (parse_agent(agent) or agent.strip()) if agent else ""
     done: list[dict[str, Any]] = []
     with _locked():
         rows = _rows_for_edit()
         for r in rows:
             if not _live(r, now):
                 continue
-            if agent and r.get("agent") != agent:
+            stored = str(r.get("agent") or "")
+            if want and (parse_agent(stored) or stored) != want:
                 continue
             if label and label_of(r) != label:
                 continue
@@ -397,6 +402,11 @@ def rotate(sha_prefix: str, *, grace_hours: float | None = None, now: datetime |
         if len(hits) != 1:
             raise ValueError(f"{len(hits)} live tokens start with {sha_prefix}: name exactly one")
         old = hits[0]
+        # one already rotated is in its grace period: rotating it again would push its cut-off out and leave a
+        # third token live.
+        if old.get("revoke_at"):
+            raise ValueError(f"{sha_prefix} was rotated already (to {old.get('rotated_to') or 'another token'}): "
+                             "rotate that one, or revoke this one now")
         check_scope(str(old.get("agent") or ""), str(old.get("scope") or ""))
         days = None
         created, expires = _when(old.get("created")), _when(old.get("expires"))
