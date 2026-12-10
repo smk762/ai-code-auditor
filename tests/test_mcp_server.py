@@ -68,7 +68,7 @@ def test_a_write_tool_is_refused_without_the_token_and_works_with_it(mcp, monkey
 def test_a_held_claim_says_to_pick_another_pack(mcp) -> None:
     assert not _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")[0]
     err, text = _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")
-    assert err and "already claimed" in text and "Pick another pack" in text
+    assert err and "already claimed" in text and "pick another pack" in text.lower()
 
 
 def test_a_pack_cannot_be_resolved_except_through_validate_patch(mcp, tmp_path: Path) -> None:

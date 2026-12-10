@@ -35,6 +35,7 @@ from typing import Any, Iterable
 
 from auditor.fsutil import atomic_write_text
 from auditor.agent_pack import (
+    ACTIVE_PACK_STATUSES,
     CHARS_PER_TOKEN,
     DEFAULT_BUNDLE_TOKEN_BUDGET,
     AgentCodingPack,
@@ -113,7 +114,10 @@ def measure_repo(
     ecosystem_md: Path | None,
     token_budget: int = DEFAULT_BUNDLE_TOKEN_BUDGET,
 ) -> dict[str, Any]:
-    bundle = build_pack_bundle(output_dir, repo=name, token_budget=token_budget)
+    # Every active pack, as before the bundle's default narrowed to the claimable ones (#670): the saving measures
+    # what a bundle costs against reading the repo, and shouldn't move when packs are claimed.
+    bundle = build_pack_bundle(output_dir, repo=name, token_budget=token_budget,
+                               status=",".join(ACTIVE_PACK_STATUSES))
     cited = sorted(
         {str(f) for s in bundle["specialists"] if s.get("in_brief") and (f := cited_file(s, repo_path))}
     )

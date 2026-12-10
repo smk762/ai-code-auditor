@@ -280,6 +280,35 @@ def test_a_rejected_body_names_its_fields_and_never_their_values(api: TestClient
     assert "VALUE_SECRET" not in raw and "MSG_SECRT" not in raw
 
 
+def test_a_rejected_dict_field_never_logs_the_callers_keys(api: TestClient) -> None:
+    """A dict field's keys are the caller's words: a failing entry under one names its place as ``@key``."""
+    r = api.post("/audit/validate_patch", headers={"X-API-Token": TOKEN},
+                 json={"repo": "x", "patch": "p", "pack_tests": {"ghp_SECRETKEY123": [1]}})
+    assert r.status_code == 422
+    detail = action_log.read()[-1]["detail"]
+    assert detail["refusal"] == "invalid_request"
+    assert "body.pack_tests.@key.0:string_type" in detail["invalid"]
+    assert "SECRETKEY" not in action_log.log_path().read_text()
+
+
+def test_a_missing_pack_is_labelled(api: TestClient) -> None:
+    r = api.post("/audit/packs/no-such-pack/status", headers={"X-API-Token": TOKEN}, json={"status": "claimed"})
+    assert r.status_code == 404
+    assert action_log.read()[-1]["detail"]["refusal"] == "pack_not_found"
+
+
+def test_mcp_gives_the_pick_another_pack_advice_once() -> None:
+    import httpx
+
+    from auditor import mcp_server
+
+    held = httpx.Response(409, json={"detail": {"error": "pack p is already claimed; pick another pack: "
+                                                         "packs_bundle lists only packs a claim can take"}})
+    assert mcp_server._explain(held).lower().count("pick another pack") == 1
+    other = httpx.Response(409, json={"detail": "conflict"})
+    assert mcp_server._explain(other).endswith("Pick another pack from packs_bundle.")
+
+
 def test_a_busy_validator_is_logged_as_busy(api: TestClient, monkeypatch) -> None:
     import threading
 
