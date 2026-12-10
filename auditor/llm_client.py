@@ -156,6 +156,28 @@ def prompt_blocks(segments: list[tuple[str, bool]], *, ttl: str | None = None) -
     return blocks
 
 
+class BatchQueue:
+    """A background audit's cache misses, sent as one Message Batch instead of one call each (the owner,
+    2026-12-10: half price, and nobody waits on a merge refresh). Built by ``batch_review.audit_queue``.
+
+    *inflight* maps a review key to the batch already holding it; *tried* are keys a batch was sent for that ended
+    (or went stale) without leaving a review in the cache: those get one sync call, never a second batch."""
+
+    def __init__(self, inflight: dict[str, str] | None = None, tried: set[str] | None = None) -> None:
+        self.inflight = dict(inflight or {})
+        self.tried = set(tried or ())
+        self.items: dict[str, dict[str, Any]] = {}  # review key -> the Messages params, as the sync call sends
+        self.notes: dict[str, str] = {}  # review key -> repo (the ledger note)
+        self.files: dict[str, str] = {}  # review key -> the unit's file
+        self.waiting: set[str] = set()  # batch ids this audit's units are in
+        self.pending_files: set[str] = set()
+
+    def wait_on(self, key: str, batch_id: str) -> None:
+        self.waiting.add(batch_id)
+        if key in self.files:
+            self.pending_files.add(self.files[key])
+
+
 class LLMClient:
     def __init__(
         self,
@@ -209,6 +231,8 @@ class LLMClient:
         self._ecosystem_overview = build_ecosystem_overview()
         self._repo_briefing = repo_briefing
         self._anthropic: Any = None  # SDK client, built on first Anthropic call
+        # Set by a background audit (batch_review.audit_queue): cache misses join it instead of calling now.
+        self.batch_queue: BatchQueue | None = None
 
     def _breaker_for(self, endpoint: str):
         return breaker_for(
@@ -370,22 +394,7 @@ class LLMClient:
         lane = self._lane()
         ledger = get_ledger()
         ledger.check(lane)
-        if self._anthropic is None:
-            import anthropic
-
-            # The key and endpoint health_check vouched for, not the SDK's own env defaults.
-            self._anthropic = anthropic.Anthropic(
-                api_key=self.api_key or None, base_url=_anthropic_base_url(self.endpoint),
-                max_retries=4, timeout=float(self.timeout_s or 600),
-            )
-        params: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": 8192,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-        if self.effort:
-            params["output_config"] = {"effort": self.effort}
-        msg = self._anthropic.messages.create(**params)
+        msg = self.anthropic_client().messages.create(**self.request_params(prompt))
         try:
             ledger.record_usage(lane, self.model, msg.usage, note=self._note)
         except Exception:  # never fail a paid call over bookkeeping
@@ -393,6 +402,29 @@ class LLMClient:
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"Anthropic refusal: {getattr(msg, 'stop_details', None)}")
         return "".join(b.text for b in msg.content if b.type == "text")
+
+    def anthropic_client(self) -> Any:
+        """The SDK client for this scan's calls and batches: the key and endpoint health_check vouched for, not
+        the SDK's own env defaults."""
+        if self._anthropic is None:
+            import anthropic
+
+            self._anthropic = anthropic.Anthropic(
+                api_key=self.api_key or None, base_url=_anthropic_base_url(self.endpoint),
+                max_retries=4, timeout=float(self.timeout_s or 600),
+            )
+        return self._anthropic
+
+    def request_params(self, prompt: str | list[dict[str, Any]]) -> dict[str, Any]:
+        """The Messages request for one review: the same params sent now or in a batch."""
+        params: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": 8192,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if self.effort:
+            params["output_config"] = {"effort": self.effort}
+        return params
 
     def _lane(self) -> str:
         return self.lane or os.getenv("AI_AUDIT_SPEND_LANE", "audit")
@@ -553,6 +585,21 @@ class LLMClient:
                     self.cache_hits += 1
                     dropped_findings.model_reply(unit, cached, _extract_json_array(cached))
                     return parsed
+        q = self.batch_queue
+        if q is not None and key and self.provider == "anthropic":
+            # A background audit: the miss waits for a batch (the review lands in the cache when it is
+            # harvested), so the file is unreviewed for now. A key a batch already tried gets one call now.
+            if key in q.inflight:
+                q.files[key] = unit.file_path
+                q.wait_on(key, q.inflight[key])
+                self.unreviewed_files.add(unit.file_path)
+                return []
+            if key not in q.tried:
+                model_scope.check(unit.repo, self.provider, endpoint=self.endpoint)
+                q.items[key] = self.request_params(self.build_prompt_blocks(unit, repo_path))
+                q.notes[key], q.files[key] = unit.repo, unit.file_path
+                self.unreviewed_files.add(unit.file_path)
+                return []
         if self.cache_only:
             self.cache_misses += 1
             self.unreviewed_files.add(unit.file_path)
