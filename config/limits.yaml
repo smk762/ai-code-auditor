@@ -16,23 +16,26 @@ spend:
   # USD a budget month for Anthropic (and manual ledger entries) across every lane. Mirrors the Console workspace
   # limit, so a spent Claude budget doesn't stop an outside model. Anthropic has no entry under providers:
   # this is its cap. Default 190.
-  total_usd: 305
+  total_usd: 400   # was 305; raised 2026-12-10 for a 3-day measurement; re-evaluate after 2026-12-13
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
     gemini_usd: 30   # Google Gemini
-    xai_usd: 30      # xAI (Grok)
+    xai_usd: 110     # xAI (Grok); was 30, raised 2026-12-10 for a 3-day measurement; re-evaluate after 2026-12-13
     openai_usd: 10   # OpenAI
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
-    pack_loop_usd: 60       # the nightly pack loop's headless sessions (#412), API-billed ones only
+    pack_loop_usd: 150      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
+                            # raised 2026-12-10 for a 3-day measurement; re-evaluate after 2026-12-13
     audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
     audit_batch_usd: 200    # the nightly Opus batch review. Default 100
     conductor_usd: 80       # the night conductor's tasks
     wiki_usd: 150           # the generated repo wiki. Default 30
-    classes_usd: 15          # the LLM finding classifier (#53)
+    classes_usd: 25         # the LLM finding classifier (#53); was 15,
+                            # raised 2026-12-10 for a 3-day measurement; re-evaluate after 2026-12-13
     prose_rules_usd: 15      # `ai-audit prose-rules --llm`. Default 2
     fixer_eval_usd: 50      # scripts/fixer_eval_run.py (#167)
-    hunter_loop_usd: 15     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210)
+    hunter_loop_usd: 25     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210); was 15,
+                            # raised 2026-12-10 for a 3-day measurement; re-evaluate after 2026-12-13
     hunter_weekly_usd: 15   # the weekly Opus bughunt (`ai-audit hunt-weekly`)
     recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
   # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend on each model provider's
@@ -40,7 +43,8 @@ spend:
   # Default null. An outside provider's sessions also count toward its monthly cap under providers: above.
   pack_loop_night_usd:
     anthropic: 10   # Claude Code sessions
-    xai: 5          # Grok fix-loop sessions (auditor/fix_loop.py); the 30 USD month cap under providers: still binds
+    xai: 25         # Grok fix-loop sessions (auditor/fix_loop.py); the month cap under providers: still binds. Was 5,
+                    # raised 2026-12-10 for a 3-day measurement; re-evaluate after 2026-12-13 (Grok's LOW share is 50%)
     gemini: 5       # Gemini fix-loop sessions: likewise
     openai: null    # no OpenAI model takes packs
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by

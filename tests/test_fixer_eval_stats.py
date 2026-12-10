@@ -147,7 +147,7 @@ def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
                 "trust_metrics", "autonomy", "extraction", "structure_packs", "outcome_causes", "harness_changes",
                 "pack_classes", "repro_fidelity", "audit_api", "work", "mcp_server"):
         src = (root / f"{mod}.py").read_text(encoding="utf-8")
-        for name in ("fixer_eval", "fixer_proxy", "fixer-eval"):
+        for name in ("fixer_eval", "fixer_proxy", "fixer_quality", "fixer-eval"):
             assert name not in src, f"{mod}.py reads the fixer eval: its results are a report, never evidence"
     cli = (SRC / "cli.py").read_text(encoding="utf-8")
     assert "fixer_eval" not in cli and "fixer-eval" not in cli
@@ -162,3 +162,29 @@ def test_a_line_torn_inside_a_character_costs_that_line_only(tmp_path):
              '{"run": "r3", "note": "caf\u00e9'.encode()[:-1]]
     log.write_bytes(b"\n".join(rows_))
     assert [r["run"] for r in st.load(log)] == ["r1", "r2"]
+
+
+def _q(lines, **kw):
+    return {"code_added": lines, "code_removed": 0, "test_added": 3, "test_removed": 0, "files": 1, "off_target": 0,
+            "vs_reference": lines / 2, "new_workarounds": 0, "new_cycles": 0, "new_private_imports": 0, **kw}
+
+
+def test_quality_is_its_own_axis_over_correct_runs_and_leaves_correctness_alone():
+    """#675: the same correctness, different upkeep. Quality reads only correct runs, is insufficient below
+    the floor, and adding it changes no correctness comparison."""
+    r = rows(st.MIN_TASKS, a1=lambda i, rep: True, a0=lambda i, rep: True)
+    plain = st.analyze([{k: v for k, v in x.items()} for x in r])
+    for x in r:
+        x["quality"] = _q(40 if x["arm"] == "A0" else 4 + x["rep"], off_target=int(x["arm"] == "A0"))
+    r.append({"pack_id": "pack-r-wrong", "arm": "A1", "rep": 0, "fixer": "f:m", "correct": False,
+              "quality": _q(10_000, new_cycles=9)})
+    res = st.analyze(r)
+    assert res["comparisons"] == plain["comparisons"]
+    sides = {s["side"]: s for s in res["quality"]["sides"]}
+    assert sides["f:m/A1"]["median_code_lines"] == 4.5 and sides["f:m/A1"]["new_cycles"] == 0
+    assert sides["f:m/A0"]["off_target_share"] == 1.0
+    [cmp] = res["quality"]["comparisons"]
+    assert cmp["verdict"] == "f:m/A1 fewer lines" and cmp["interval"][1] < 0
+    few = st.analyze(r, min_tasks=st.MIN_TASKS + 5)["quality"]
+    assert all(s["verdict"] == "insufficient" and "median_code_lines" not in s for s in few["sides"])
+    assert few["comparisons"][0]["verdict"] == "insufficient"
