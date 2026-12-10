@@ -683,6 +683,29 @@ def test_the_reconciliation_tells_the_route_the_owner_and_anyone_else_apart(worl
     assert "demo#9" in checks["merges:outside_route"].detail and "demo#8" not in checks["merges:outside_route"].detail
 
 
+def test_the_reconciliation_reads_who_merged_each_merge_once(world) -> None:
+    """#638: merged_by never changes once a PR is merged, so the next night reads only new merges; an unread one
+    is asked again, and a merge that left the window leaves the cache."""
+    now = datetime.now(UTC)
+    old = [{"number": 6, "html_url": "u6", "merged_at": (now - timedelta(days=20)).isoformat(),
+            "merge_commit_sha": "c" * 40, "updated_at": now.isoformat()}]
+    hub = _github(old + _prs(now, (8, "d" * 40), (9, "e" * 40)), {6: "owner-login", 8: "owner-login", 9: None})
+    kw = {"targets": [("demo", "owner/demo")], "identity": "audit-merge-bot", "owners": {"owner-login"}}
+    first = merge_enforcement.reconcile(world["out"], hub=hub, now=now, **kw)
+    assert (first["lookups"], first["cached"]) == (2, 0)
+    hub.paths.clear()
+    hub.answers["/repos/owner/demo/pulls/9"] = (200, {"merged_by": {"login": "someone-else"}})
+    second = merge_enforcement.reconcile(world["out"], hub=hub, now=now, **kw)
+    assert [p for p in hub.paths if "/pulls/" in p] == ["/repos/owner/demo/pulls/9"]  # 8 from the cache
+    assert (second["lookups"], second["cached"]) == (1, 1)
+    assert {r["pr"]: r["category"] for r in second["repos"]["demo"]["outside_route"]} == {8: "owner", 9: "other"}
+    cache = json.loads((Path(world["out"]) / merge_enforcement.CACHE_NAME).read_text())
+    assert set(cache) == {"d" * 40, "e" * 40}
+    later = merge_enforcement.reconcile(world["out"], hub=hub, now=now + timedelta(days=15), **kw)
+    assert later["merged"] == 0
+    assert json.loads((Path(world["out"]) / merge_enforcement.CACHE_NAME).read_text()) == {}
+
+
 def test_the_owners_merges_alone_never_alert(world) -> None:
     now = datetime.now(UTC)
     hub = _github(_prs(now, (8, "d" * 40)), {8: "owner-login"})
