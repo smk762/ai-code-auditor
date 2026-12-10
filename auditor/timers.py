@@ -348,7 +348,7 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
             "stats": _stats(name, out),
         })
     order = {"fail": 0, "running": 1, "warn": 2, "paused": 3, "ok": 4}
-    units.sort(key=lambda u: (order.get(u["health"], 4), u["next_run"] or "9999", u["unit"]))
+    units.sort(key=lambda u: (order.get(u["health"], 5), u["next_run"] or "9999", u["unit"]))
     return {"generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "run_days": RUN_DAYS, "units": units}
 
 

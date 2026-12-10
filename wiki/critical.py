@@ -4,11 +4,11 @@ A page is a set of claims, each citing ``[path:Lstart-Lend]``, plus, for some pa
 repo's public surface. It is rebuilt (a paid model call) only when one of those can now be wrong:
 
 - **cited code changed in substance**, in more than ``wiki.critical_share`` of the ranges the page cites: the
-  text at a cited range differs from the text it was built from, once whitespace, blank lines, comments and the
-  order of import lines are left out, and the old text can't be found anywhere else in the file either (code
-  that only moved is tracked to its new lines, and the page's citations are renumbered for free:
-  :func:`reanchor`). A page cites some 30-60 ranges; one edited function among them doesn't make it wrong
-  enough to pay for, and changes add up against the text the page was built from until they do;
+  text at a cited range differs from the text it was built from, once whitespace (but a Python or YAML
+  statement's indentation), blank lines, comments and the order of import lines are left out, and the old text
+  can't be found anywhere else in the file either, as many times as the old file held it (code that only moved
+  is tracked to its new lines, and the page's citations are renumbered for free: :func:`reanchor`). A page
+  cites some 30-60 ranges; one edited function among them doesn't make it wrong enough to pay for, and changes add up against the text the page was built from until they do;
 - **a cited file is gone** (deleted or renamed), or a cited range no longer exists in it;
 - **the public surface the page documents changed** (``PAGE_SURFACE``): an HTTP route, CLI command or option,
   or environment variable added or removed for the interfaces page; a declared dependency for the integration
@@ -47,7 +47,13 @@ _HASH_LANGS = {"py", "sh", "bash", "yaml", "yml", "toml", "cfg", "ini", "txt", "
 _SLASH_LANGS = {"js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "c", "h", "cpp", "css", "scss"}
 _HASH_COMMENT = re.compile(r"(^|\s)#.*$")
 _SLASH_COMMENT = re.compile(r"(^|\s)//.*$")
-_INLINE_BLOCK = re.compile(r"/\*.*?\*/")
+# a block comment opens only at a line's start or after whitespace: "dist/*" or "/api/*" in a string is code
+_INLINE_BLOCK = re.compile(r"(?:^|(?<=\s))/\*.*?\*/")
+_BLOCK_OPEN = re.compile(r"(?:^|(?<=\s))/\*")
+# a JSDoc continuation line is "*", "* text" or "*/"; "*p = 1" (a Go/C/Rust dereference) is code
+_JSDOC_LINE = re.compile(r"^\s*\*(\s|/|$)")
+# languages whose indentation is structure: a statement moved into or out of a block changes what it does
+_INDENT_LANGS = {"py", "yaml", "yml"}
 _WS = re.compile(r"\s+")
 _IMPORT = re.compile(r"^\s*(import\s|from\s+\S+\s+import\s|export\s+\{?.*\}?\s*from\s)")
 
@@ -65,10 +71,10 @@ def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, b
                 return "", True
             line, in_block = line.split("*/", 1)[1], False
         line = _INLINE_BLOCK.sub("", line)
-        if "/*" in line:
-            line, in_block = line.split("/*", 1)[0], True
+        if m := _BLOCK_OPEN.search(line):
+            line, in_block = line[:m.start()], True
         line = _SLASH_COMMENT.sub("", line)
-        if line.lstrip().startswith("*"):  # a JSDoc continuation line
+        if _JSDOC_LINE.match(line):  # a JSDoc continuation line
             line = ""
     elif lang in _HASH_LANGS:
         line = _HASH_COMMENT.sub("", line)
@@ -76,13 +82,34 @@ def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, b
 
 
 def _normalized(lines: list[str], lang: str) -> list[tuple[int, str]]:
-    """(1-based line number, normalized text) for every line that keeps any text."""
-    out, block = [], False
+    """(1-based line number, normalized text) for every line that keeps any text.
+
+    In an indentation language a statement's indentation is kept (``4>``): dedenting a line out of an ``if``
+    changes what it does. A continuation line inside brackets is re-indented freely by formatters, so it
+    isn't."""
+    out, block, depth = [], False, 0
+    indent = lang in _INDENT_LANGS
     for i, line in enumerate(lines, 1):
         text, block = normalize_line(line, lang, block)
         if text:
+            if indent:
+                if depth == 0:
+                    raw = line.expandtabs(8)
+                    text = f"{len(raw) - len(raw.lstrip())}>{text}"
+                depth = max(0, depth + sum(map(text.count, "([{")) - sum(map(text.count, ")]}")))
             out.append((i, text))
     return out
+
+
+def _line_hits(text: str, starts: list[int], block: str) -> list[int]:
+    """Offsets of *block* in *text* that run from a line's start to a line's end: "return 2" isn't in "return 20"."""
+    bounds, ends = set(starts), set(starts[1:]) | {len(text)}
+    hits, at = [], text.find(block)
+    while at != -1:
+        if at in bounds and at + len(block) in ends:
+            hits.append(at)
+        at = text.find(block, at + 1)
+    return hits
 
 
 @dataclass
@@ -113,18 +140,17 @@ def classify_range(old_lines: list[str], new_lines: list[str], a: int, b: int, l
         return RangeVerdict((a, b), "changed")  # the page cited lines that weren't there: can't vouch for it
     if b <= len(new_lines) and old_lines[a - 1:b] == new_lines[a - 1:b]:
         return RangeVerdict((a, b), "unchanged", (a, b))
-    old_block = "".join(t for _, t in _normalized(old_lines[a - 1:b], lang))
+    # normalized over the whole file, as the new side is: a range that starts inside a comment or a bracket
+    # reads the same as the file around it
+    old_norm = _normalized(old_lines, lang)
+    old_block = "".join(t for n, t in old_norm if a <= n <= b)
     if not old_block:  # only comments or blank lines were cited
         return RangeVerdict((a, b), "cosmetic", (a, min(b, max(len(new_lines), 1))))
     text, starts, numbers = _stream(_normalized(new_lines, lang))
-    # a copy counts only from a line's start to a line's end: "return 2" is not found in "return 20"
-    bounds, ends = set(starts), set(starts[1:]) | {len(text)}
-    hits, at = [], text.find(old_block)
-    while at != -1:
-        if at in bounds and at + len(old_block) in ends:
-            hits.append(at)
-        at = text.find(old_block, at + 1)
-    if hits:
+    hits = _line_hits(text, starts, old_block)
+    old_text, old_starts, _ = _stream(old_norm)
+    # fewer copies than the file had: the cited one changed (or went), and the one left is some other code
+    if hits and len(hits) >= len(_line_hits(old_text, old_starts, old_block)):
         def lines_of(pos: int) -> tuple[int, int]:
             first = numbers[bisect.bisect_right(starts, pos) - 1]
             last = numbers[bisect.bisect_right(starts, pos + len(old_block) - 1) - 1]
@@ -227,12 +253,15 @@ def _deps(repo_path: str, sha: str, sub: str) -> set[str]:
             data = tomllib.loads(text)
         except tomllib.TOMLDecodeError:
             data = {}
-        project = data.get("project") or {}
-        specs = list(project.get("dependencies") or [])
-        for group in (project.get("optional-dependencies") or {}).values():
-            specs += list(group or [])
+        # a scanned repo's manifest is data: any shape it has must not stop the plan for every repo
+        project = data.get("project") if isinstance(data.get("project"), dict) else {}
+        specs = project.get("dependencies") if isinstance(project.get("dependencies"), list) else []
+        groups = project.get("optional-dependencies")
+        for group in (groups.values() if isinstance(groups, dict) else ()):
+            specs = specs + (group if isinstance(group, list) else [])
         out |= {f"py:{m.group(1).lower()}" for s in specs if isinstance(s, str) and (m := _DEP_NAME.match(s))}
-        out |= {f"cli:{k}" for k in (project.get("scripts") or {})}  # console scripts are CLI surface
+        scripts = project.get("scripts")
+        out |= {f"cli:{k}" for k in (scripts if isinstance(scripts, dict) else {})}  # console scripts are CLI surface
     if text := show("requirements.txt"):
         out |= {f"py:{m.group(1).lower()}" for line in text.splitlines()
                 if not line.lstrip().startswith(("#", "-")) and (m := _DEP_NAME.match(line))}
@@ -240,6 +269,8 @@ def _deps(repo_path: str, sha: str, sub: str) -> set[str]:
         try:
             pkg = json.loads(text)
         except ValueError:
+            pkg = {}
+        if not isinstance(pkg, dict):
             pkg = {}
         for key in ("dependencies", "peerDependencies", "optionalDependencies"):
             out |= {f"js:{k}" for k in (pkg.get(key) or {}) if isinstance(pkg.get(key), dict)}
@@ -284,10 +315,10 @@ def surface(repo, sha: str) -> dict[str, set[str]] | None:
 @dataclass
 class SurfaceCache:
     """Surfaces read once per (repo, sha) within one plan: every page of a repo shares them."""
-    seen: dict[tuple[str, str], dict[str, set[str]] | None] = field(default_factory=dict)
+    seen: dict[tuple[str, str, str], dict[str, set[str]] | None] = field(default_factory=dict)
 
     def get(self, repo, sha: str) -> dict[str, set[str]] | None:
-        key = (repo.path, sha)
+        key = (repo.path, (getattr(repo, "subpath", "") or "").strip("/"), sha)  # two repos can share a mirror
         if key not in self.seen:
             self.seen[key] = surface(repo, sha)
         return self.seen[key]

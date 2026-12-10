@@ -392,6 +392,26 @@ def test_import_order_and_comment_only_changes_are_classified_cosmetic() -> None
     assert critical.classify_range(["return 2"], ["return 20"], 1, 1, "py").critical  # not a prefix match
 
 
+def test_changes_that_alter_what_code_does_are_never_read_as_cosmetic() -> None:
+    from wiki import critical
+
+    # a statement dedented out of an if: same characters, different program
+    old = ["def f(user):", "    if user.admin:", "        grant()", "        audit()", "    return 1"]
+    new = ["def f(user):", "    if user.admin:", "        grant()", "    audit()", "    return 1"]
+    assert critical.classify_range(old, new, 1, 5, "py").critical
+    # a formatter re-indenting a continuation line inside brackets is still cosmetic
+    call = ["x = run(", "    a,", "    b,", ")"]
+    assert not critical.classify_range(call, ["x = run(", "        a,", "        b,", ")"], 1, 4, "py").critical
+    # a Go dereference is code, not a JSDoc line
+    assert critical.classify_range(["*p = 1"], ["*p = 2"], 1, 1, "go").critical
+    # "/*" inside a string opens no comment, so the lines after it still count
+    js = ['app.get("/static/*", serve);', "const limit = 10;"]
+    assert critical.classify_range(js, [js[0], "const limit = 99;"], 1, 2, "ts").critical
+    # an edited line whose old text is still elsewhere in the file changed; it didn't move there
+    dup = ["def a():", "    return None", "", "def b():", "    return None"]
+    assert critical.classify_range(dup, [*dup[:4], "    return user"], 5, 5, "py").critical
+
+
 def test_a_new_env_var_rebuilds_only_the_page_that_documents_it(eco) -> None:
     out, repo = eco
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)

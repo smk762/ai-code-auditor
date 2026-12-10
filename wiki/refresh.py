@@ -463,12 +463,12 @@ def _renumber(out: Path, moves: dict[str, dict[str, dict[str, dict[tuple[int, in
     done: dict[str, list[str]] = {}
     for key, per_page in sorted(moves.items()):
         name, variant = key.split("/", 1)
-        done[key] = sorted(per_page)
-        if dry_run or name not in repos:
+        if dry_run:
+            done[key] = sorted(per_page)
             continue
         d = _wiki(out) / ("_public" if variant == "public" else "") / name
         idx = _index(out, name, variant == "public")
-        if idx is None:
+        if idx is None or name not in repos:
             continue
         root, head = resolve_scan_root(repos[name]), _head(repos[name].path)
         for e in idx.get("pages", []):
@@ -477,12 +477,15 @@ def _renumber(out: Path, moves: dict[str, dict[str, dict[str, dict[tuple[int, in
             if not page_moves or f is None or (md := read_text(f)) is None:
                 continue
             md = critical.reanchor(md, page_moves)
-            f.write_text(md, encoding="utf-8")
+            atomic_write_text(f, md)
+            done.setdefault(key, []).append(e["slug"])
             e |= {"cited_ranges": cited_ranges(md, root), "cited_files": cited_files(md, root),
                   "renumbered_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             if head:
                 e["source_sha"] = head  # the baseline is now: what changed since was checked and isn't critical
-        atomic_write_text(d / "INDEX.json", json.dumps(idx, indent=2))
+        if key in done:
+            done[key].sort()
+            atomic_write_text(d / "INDEX.json", json.dumps(idx, indent=2))
     return done
 
 
