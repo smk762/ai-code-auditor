@@ -5,6 +5,7 @@ import dataclasses
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -150,10 +151,54 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch,
     monkeypatch.setattr(anthropic, "Anthropic", no_client)
     monkeypatch.setattr(mod, "load_ecosystem_config",
                         lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
-    for argv in (["--dry-run"], [], ["--dry-run", "--yes"]):
+    prices = {}
+    for argv in (["--dry-run"], [], ["--dry-run", "--yes"], ["--dry-run", "--sync"]):
         monkeypatch.setattr(sys, "argv", ["judge_eval.py", *argv])
         assert mod.main() == 0
-        assert "rough cost $" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "rough cost $" in out
+        prices[" ".join(argv)] = float(re.search(r"rough cost \$([0-9.]+)", out).group(1))
+        assert ("sync, full price" if "--sync" in argv else "Message Batches, half price") in out
+    # batched by default: priced at half the sync rate (each rounded to the cent printed)
+    assert prices["--dry-run"] < prices["--dry-run --sync"] and abs(prices["--dry-run"] * 2 - prices["--dry-run --sync"]) <= 0.02
+
+
+def test_a_run_sends_its_judge_calls_as_one_batch_at_half_price(tmp_path: Path, monkeypatch, capsys) -> None:
+    """--yes without --sync: every case's judge call goes out in one Message Batch, recorded in the eval lane at the
+    batch rate, and the verdicts are read as before."""
+    import anthropic
+
+    from auditor import spend_ledger
+    from auditor.contracts import CodeUnit
+    from tests.test_wiki import FakeClient
+
+    mod = _script(monkeypatch)
+    unit = CodeUnit(id="u1", repo="r", file_path=str(tmp_path / "a.py"), language="python", symbol="f", kind="function",
+                    start_line=1, end_line=2, raw_text="def f():\n    return 1\n", ast_features={})
+    known = judge_eval.Known(pack="p1", repo="r", severity="MEDIUM", title="t", description="d", rel_path="a.py",
+                             line=1, symbol="f", base_sha="0" * 40)
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod.prompt_retention, "eligible", lambda *a, **k: [known])
+    monkeypatch.setattr(mod.prompt_retention, "sample", lambda c, *a, **k: ([(x, unit) for x in c], {}))
+    monkeypatch.setattr(mod.judge_eval, "known_false", lambda *a, **k: ([known], {}))
+    monkeypatch.setattr(mod, "build_repo_briefing", lambda *a, **k: "")
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda r: tmp_path)
+    monkeypatch.setattr(mod, "load_ecosystem_config",
+                        lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
+    monkeypatch.delenv("AI_AUDIT_EVAL_SYNC", raising=False)
+    answer = json.dumps({"findings": [{"id": "F1", "verdict": "real", "issue_key": "k", "true_severity": "MEDIUM"}],
+                         "missed_issues": []})
+    client = FakeClient(reply=lambda p: answer)
+    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: client)
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--yes"])
+    assert mod.main() == 0
+    [batch] = client.batches_created
+    assert len(batch) == 2  # one known-real and one known-false case
+    rows = spend_ledger.get_ledger().rows_since(0)
+    assert len(rows) == 2 and all(r[1] == "eval" and r[6] == 1 for r in rows)
+    [run] = list((tmp_path / "reports" / "judge_eval").iterdir())
+    verdicts = [json.loads(ln)["verdict"] for ln in (run / "judgements.jsonl").read_text().splitlines()]
+    assert verdicts == ["real", "real"]
 
 
 def test_exclude_leaves_out_an_earlier_samples_packs(tmp_path: Path, monkeypatch, capsys) -> None:

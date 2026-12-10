@@ -105,6 +105,9 @@ class Result:
     # clears ``unpaid`` aren't one transaction, so a crash between them is charged again on the next
     # read, and the key makes that second write a no-op. Results stored before keys have none.
     unpaid: dict[str, Any] | None = None
+    # The reply's token usage (``_usage_dict``), kept after it is charged so a caller can report tokens. Absent on
+    # results stored before this field existed and on errors.
+    usage: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -286,8 +289,9 @@ class Runner:
         # the response is paid for: store it before anything that can fail, so a rerun reuses it,
         # marked unpaid until the ledger has the charge, so a crash in between is charged later
         text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
-        r = Result(custom_id, text=text, stop_reason=msg.stop_reason,
-                   unpaid={"model": getattr(msg, "model", ""), "usage": _usage_dict(msg.usage),
+        usage = _usage_dict(msg.usage)
+        r = Result(custom_id, text=text, stop_reason=msg.stop_reason, usage=usage,
+                   unpaid={"model": getattr(msg, "model", ""), "usage": usage,
                            "batch": batch, "note": note, "key": key})
         self._store(r)
         self._charge(r)

@@ -240,7 +240,7 @@ def test_retention_runs_both_arms_reruns_disagreements_and_matches_blind(tmp_pat
                                                    for k in REPORTS[(arm.name, uid)][n - 1]])}
 
     monkeypatch.setattr(mod, "call", fake_call)
-    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "0", "--arms", f"{INC},{CAND}",
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--sync", "--n", "0", "--arms", f"{INC},{CAND}",
                                       "--compare", f"{INC}:{CAND}", "--retention", "4"])
     assert mod.main() == 0
 

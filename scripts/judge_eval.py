@@ -4,6 +4,10 @@
     python scripts/judge_eval.py --dry-run          # sample + price, no model calls
     python scripts/judge_eval.py --mirror --dry-run # the judge may read the repo at each case's commit
     python scripts/judge_eval.py --yes              # run (spends API credit, in the ledger's eval lane)
+    python scripts/judge_eval.py --yes --sync       # answers now, at full price, for a person waiting
+
+The judge calls go out as one Message Batch (half price) unless ``--sync`` or ``AI_AUDIT_EVAL_SYNC=1``; ``--mirror``
+is a tool loop and always runs sync. ``--resume RUN_DIR`` finishes a batched run that was interrupted.
 
 Puts each known-real (repro-proven MEDIUM+) and known-false (agent said false_positive) finding to the judge
 alone, with the code and context the scan saw, and reports the share of each set it gets right. Writes
@@ -60,6 +64,11 @@ def main() -> int:
                     help="score an earlier run's judgements.jsonl again (with --labels); calls no model")
     ap.add_argument("--dry-run", action="store_true", help="sample and price; call no model")
     ap.add_argument("--yes", action="store_true", help="spend: without it the run stops after the price")
+    ap.add_argument("--sync", action="store_true",
+                    help="send each call now at full price, for a person waiting (default: Message Batches at half "
+                         "price; AI_AUDIT_EVAL_SYNC=1 does the same)")
+    ap.add_argument("--resume", default="", metavar="RUN_DIR",
+                    help="finish an interrupted batched run in RUN_DIR without paying again for replies harvested")
     args = ap.parse_args()
 
     labels = judge_eval.labels_from_checklist(Path(args.labels).read_text(encoding="utf-8")) if args.labels else {}
@@ -91,7 +100,9 @@ def main() -> int:
         print("nothing sampled; nothing to judge", file=sys.stderr)
         return 1
 
-    out = ROOT / "reports" / "judge_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    out = Path(args.resume) if args.resume else ROOT / "reports" / "judge_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    me.MODE = me.eval_mode(args.sync)
+    me.RUN_TAG, me.BATCH_ROOT = f"je-{out.name}", ROOT / "reports"
     out.mkdir(parents=True, exist_ok=True)
     cases = [(judge_eval.REAL, k, u) for k, u in real] + [(judge_eval.FALSE, k, u) for k, u in false]
     briefings: dict[str, str] = {}
@@ -109,11 +120,14 @@ def main() -> int:
 
     rate_in, rate_out = me.PRICES[me.JUDGE.model]
     turns = me.MIRROR_TURNS_EST if args.mirror else 1  # each extra turn re-reads the prompt (cached) and ~3k tokens
+    batched = me.MODE == "batch" and not args.mirror  # the mirror judge is a tool loop: sync
     est = sum((len(p) / 3.5 * (1 + 0.1 * (turns - 1)) + 3000 * (turns - 1) * turns / 2) * rate_in
-              + (JUDGE_OUT_TOKENS + 1000 * (turns - 1)) * rate_out for p in prompts) / 1e6
+              + (JUDGE_OUT_TOKENS + 1000 * (turns - 1)) * rate_out for p in prompts) / 1e6 \
+        * (me.BATCH_DISCOUNT if batched else 1.0)
     print(f"{len(cases)} judge {f'tool loops (~{turns} turns)' if args.mirror else 'calls'} on "
           f"{me.JUDGE.model} @ {me.JUDGE.effort}, "
-          f"~{sum(len(p) for p in prompts) / 3.5 / len(prompts):.0f} input tokens each; rough cost ${est:.2f}")
+          f"~{sum(len(p) for p in prompts) / 3.5 / len(prompts):.0f} input tokens each; rough cost ${est:.2f}"
+          f" ({'Message Batches, half price' if batched else 'sync, full price'})")
     print(f"sample written to {out}")
     if args.dry_run or not args.yes:
         if not args.dry_run:
@@ -128,13 +142,21 @@ def main() -> int:
     # pinned before any call: each case's repo at the commit its code was cut from
     readers = [me.mirror_reader(mirrors[k.repo], ref=k.base_sha) for _, k, _ in cases] if args.mirror else []
 
-    def run(i: int) -> None:
-        s, k, u = cases[i]
-        if args.mirror:
-            r = me.call_with_mirror(client, me.JUDGE, prompts[i], readers[i], max_tokens=16000,
-                                    schema=me.JUDGE_MIRROR_SCHEMA)
-        else:
-            r = me.call(client, me.JUDGE, prompts[i], max_tokens=16000, schema=me.JUDGE_SCHEMA)
+    if args.mirror:  # a tool loop per case: sync
+        got: dict[str, dict] = {}
+
+        def one(i: int) -> None:
+            got[str(i)] = me.call_with_mirror(client, me.JUDGE, prompts[i], readers[i], max_tokens=16000,
+                                              schema=me.JUDGE_MIRROR_SCHEMA)
+
+        with ThreadPoolExecutor(args.concurrency) as pool:
+            list(pool.map(one, range(len(cases))))
+    else:
+        got = me.call_many(client, "judge", [me.Job(str(i), me.JUDGE, prompts[i], 16000, schema=me.JUDGE_SCHEMA,
+                                                    out_tokens=JUDGE_OUT_TOKENS) for i in range(len(cases))],
+                           args.concurrency)
+    for i, (s, k, u) in enumerate(cases):
+        r = got[str(i)]
         try:
             j = json.loads(r.get("text", "")) if "text" in r else None
         except json.JSONDecodeError:
@@ -144,9 +166,6 @@ def main() -> int:
         results[i] = {"set": s, "pack": k.pack, "repo": k.repo, "unit": u.id, "verdict": judge_eval.verdict(j),
                       "judgement": j, **{x: r.get(x) for x in ("error", "cost", "input_tokens", "output_tokens", "turns",
                                                                 "tool_calls", "trajectory")}}
-
-    with ThreadPoolExecutor(args.concurrency) as pool:
-        list(pool.map(run, range(len(cases))))
     with (out / "judgements.jsonl").open("w", encoding="utf-8") as fh:
         for r in results:
             fh.write(json.dumps(r) + "\n")
@@ -155,6 +174,7 @@ def main() -> int:
     (out / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     md = judge_eval.markdown(result, f"{me.JUDGE.model} @ {me.JUDGE.effort}" + (", reading the repo" if args.mirror else "")) + f"\nSpend: ${result['cost']:.2f}\n"
     (out / "summary.md").write_text(md, encoding="utf-8")
+    me.forget_batch_results()
     print(md)
     return 0
 
