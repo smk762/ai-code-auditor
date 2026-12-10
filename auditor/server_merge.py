@@ -244,6 +244,7 @@ class Outcome:
     unit: str = ""
     grant: str | None = None
     decision: dict[str, Any] | None = None
+    record_error: str = ""
 
     @property
     def merged(self) -> bool:
@@ -253,12 +254,16 @@ class Outcome:
         self.codes.append(code)
         self.reasons.append(_scrub(reason)[:REASON_MAX])
 
+    def note_record_error(self, reason: str) -> None:
+        cleaned = _scrub(reason)[:REASON_MAX]
+        self.record_error = f"{self.record_error}; {cleaned}"[:REASON_MAX] if self.record_error else cleaned
+
     def as_dict(self) -> dict[str, Any]:
         return {"merged": self.merged, "outcome": self.outcome, "repo": self.repo, "pr": self.pr,
                 "agent": self.agent or None, "credited_agent": self.credited or None, "head": self.head or None,
                 "merge_sha": self.merge_sha or None, "codes": list(self.codes), "reasons": list(self.reasons),
                 "rank": self.rank or None, "unit": self.unit or None, "grant": self.grant,
-                "decision": self.decision}
+                "decision": self.decision, "record_error": self.record_error or None}
 
 
 def _scrub(text: str) -> str:
@@ -433,7 +438,11 @@ def merge(repo: str, pr: int, *, agent: str, output_dir: str | Path | None = Non
         if o.outcome != "error":
             o.outcome = "refused"
         o.refuse("internal_error", f"the merge route hit an internal error ({type(exc).__name__}): nothing merged")
-    _record(o, output_dir, now)
+    try:
+        _record(o, output_dir, now)
+    except Exception as exc:  # noqa: BLE001 — never let a record failure escape after a possible merge
+        logger.exception("merge route: could not record %s#%s", repo, pr)
+        o.note_record_error(f"could not record call ({type(exc).__name__}): {exc}")
     return o
 
 
@@ -596,17 +605,30 @@ def _record(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:
     """The call onto its action-log line (labels only) and into the merge route's own log (reasons in words)."""
     from auditor import action_log
 
-    action_log.note(repo=o.repo, pr=o.pr, head=o.head[:40] or None, outcome=o.outcome, codes=o.codes,
-                    credited=o.credited or None, grant=o.grant, merge_sha=o.merge_sha or None, rank=o.rank or None)
-    row = {"at": now.isoformat(timespec="seconds"), "request": action_log.request_id() or None, **o.as_dict()}
-    row.pop("decision", None)
-    p = log_path(output_dir)
+    req_id: str | None = None
     try:
+        req_id = action_log.request_id() or None
+    except Exception:  # noqa: BLE001 — never block recording the merge log on a missing request id
+        logger.exception("merge route: could not read request id for %s#%s", o.repo, o.pr)
+    p: Path | None = None
+    try:
+        row = {"at": now.isoformat(timespec="seconds"), "request": req_id, **o.as_dict()}
+        row.pop("decision", None)
+        row.pop("record_error", None)
+        p = log_path(output_dir)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, sort_keys=True) + "\n")
-    except OSError:
-        logger.exception("merge route: could not append to %s", p)
+            fh.write(json.dumps(row, sort_keys=True, default=str) + "\n")
+    except Exception as exc:  # noqa: BLE001 — log and surface on Outcome instead of escaping after a merge
+        logger.exception("merge route: could not append to %s", p or output_dir)
+        o.note_record_error(f"could not append merge log ({type(exc).__name__}): {exc}")
+    try:
+        action_log.note(repo=o.repo, pr=o.pr, head=o.head[:40] or None, outcome=o.outcome, codes=o.codes,
+                        credited=o.credited or None, grant=o.grant, merge_sha=o.merge_sha or None,
+                        rank=o.rank or None, record_error=bool(o.record_error) or None)
+    except Exception as exc:  # noqa: BLE001 — log and surface on Outcome instead of escaping after a merge
+        logger.exception("merge route: could not note action log for %s#%s", o.repo, o.pr)
+        o.note_record_error(f"could not note action log ({type(exc).__name__}): {exc}")
 
 
 def log_path(output_dir: str | Path | None = None) -> Path:
