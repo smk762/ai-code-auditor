@@ -329,6 +329,20 @@ def test_a_request_with_an_agent_token_logs_its_sha_prefix(api: TestClient) -> N
 
 # ── watchdog ─────────────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("field", ["expires", "revoke_at"])
+def test_the_watchdog_notices_a_token_whose_date_cannot_be_read(field: str) -> None:
+    """pack-ai-code-auditor-01ce4bfc04: the API refuses such a token, and the watchdog counted it as live."""
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    row = {"sha256": "a" * 12, "agent": OPUS, "scope": "work", "created": "2026-12-01T00:00:00+00:00",
+           field: "soon"}
+    [c] = watchdog.check_tokens(rows=[row], actions=[], now=now.timestamp())
+    assert (c.name, c.status) == (f"tokens:unreadable:{'a' * 12}", "warn") and c.alert_key
+    assert field in c.detail and "soon" not in c.detail  # the value is never echoed: it could be a pasted token
+    gone = watchdog.check_tokens(rows=[{**row, "revoked": "2026-12-02T00:00:00+00:00"}], actions=[],
+                                 now=now.timestamp())
+    assert [c.status for c in gone] == ["ok"]
+
+
 def test_the_watchdog_notices_expiring_and_unused_tokens_once(tmp_path: Path, set_limits) -> None:
     set_limits({"tokens.expiry_notice_days": 7, "tokens.unused_days": 20})
     now = datetime(2026, 12, 10, tzinfo=UTC)
