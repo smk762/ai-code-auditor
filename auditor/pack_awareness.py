@@ -22,7 +22,8 @@ Local files only: nothing here runs git. Installs are idempotent via marker comm
   since agents use their own ``AI_AUDIT_AGENT_TOKEN`` (#270).
 
 CLI entry point: ``scripts/install_agent_pack_awareness.py`` (wrapped by the ``.sh`` script). Installed
-copies don't follow changes: re-run it after changing the API base or the flow text.
+copies are a stub (``_stub``) that fetches the flow from ``GET /audit/agent-flow`` (``render_flow``), so a
+change to the flow text needs no re-install; a change to the stub does (``scripts/migrate_pack_awareness_stub.py``).
 ``scripts/check_pack_awareness.py`` (CI: ``.github/workflows/pack-awareness.yml``) reads each other
 suite repo's committed ``AGENTS.md`` and ``.cursor/rules/agent-coding-packs.mdc`` from GitHub at that
 repo's ``dev`` and fails when they are not what this module renders now.
@@ -156,13 +157,14 @@ def _stub(repo: str, api_base: str) -> str:
     return f"""This repo gets audit packs from ai-code-auditor: findings, each with a brief and the evidence that \
 closes it. Don't wait for a pasted brief. Before you change code here, fetch the current flow and follow it:
 
-`curl -s "{base}{FLOW_ROUTE}?repo={repo}"`
+`curl -fsS "{base}{FLOW_ROUTE}?repo={repo}"` (it needs no token)
 
-The base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment or the Argus suite file, not this repo's
-`.env`. With the `ai-audit` MCP server connected, its instructions carry the same flow. In short: bundle, claim,
-fix, `validate_patch` with a test that fails on `dev` and passes with the fix, then a PR into `dev` taken to a
-result by the house rules (`{base}/audit/house-rules`). Can't reach the API or find the variable? Say so and ask
-the user; don't guess the steps."""
+The base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment or else the Argus suite file
+`~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings` says which is in use),
+not this repo's `.env`. With the `ai-audit` MCP server connected, its instructions carry the same flow. In short:
+bundle, claim, fix, `validate_patch` with a test that fails on `dev` and passes with the fix, then a PR into `dev`
+taken to a result by the house rules (`{base}/audit/house-rules`). The fetch failed, printed nothing, or you can't
+find the variable? Say so and ask the user; don't guess the steps."""
 
 
 def render_agents_section(repo: str, api_base: str = DEFAULT_API_BASE) -> str:

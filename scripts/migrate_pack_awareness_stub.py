@@ -12,9 +12,11 @@ Run it only once the API serving ``/audit/agent-flow`` is deployed: a stub point
 
 For each repo the drift check (``scripts/check_pack_awareness.py``) flags, it clones the repo's scan
 branch from GitHub into a throwaway directory (never a mirror or a working checkout), writes the
-stub, commits with ``TZ=UTC``, pushes ``BRANCH`` and opens a PR into that branch. A repo already on
-the stub, one GitHub doesn't serve, one with an open PR from ``BRANCH``, or one whose Cursor rule is
-hand-written (no marker: the installer leaves those alone) is skipped and said so.
+stub (computed from the clone's own files, not the plan's read), commits with ``TZ=UTC``, pushes ``BRANCH``
+and opens a PR into that branch. A repo already on the stub, one GitHub doesn't serve, one with an open PR
+from ``BRANCH``, one whose Cursor rule is hand-written (no marker: the installer leaves those alone) or
+whose awareness files are symlinks out of the clone, and with ``--yes`` one whose flow
+``AI_AUDIT_PUBLIC_BASE_URL`` doesn't serve yet, is skipped and said so.
 
 Without ``--yes`` it only prints the plan. Suite-only: a profile is refused.
 """
@@ -35,8 +37,10 @@ import check_pack_awareness as drift  # noqa: E402
 
 from auditor.pack_awareness import (  # noqa: E402
     AGENTS_RELPATH,
+    FLOW_ROUTE,
     MARKER_START,
     RULE_RELPATH,
+    _escapes,
     _splice_section,
     render_agents_section,
     render_rule,
@@ -77,6 +81,51 @@ def stub_files(repo: str, agents: str | None, rule: str | None) -> tuple[dict[st
     return out, "" if out else "already on the stub"
 
 
+def write_stub(work: Path, repo: str) -> tuple[list[str], str]:
+    """Write the stub into the clone at *work*, from that clone's own files: the plan read raw.githubusercontent.com,
+    which caches, so writing what it read could revert a change made to ``AGENTS.md`` since. A file (or a
+    directory on its way) that is a symlink leading outside the clone is left to a person: the clone's files are
+    the repo's, untrusted, and the write would land wherever the link points. ``(written relpaths, why not)``."""
+    for rel in (AGENTS_RELPATH, RULE_RELPATH):
+        if _escapes(work, rel):
+            return [], f"{rel.as_posix()} leads outside the clone (symlink): a person decides"
+
+    def read(rel: Path) -> str | None:
+        path = work / rel
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
+    files, why = stub_files(repo, read(AGENTS_RELPATH), read(RULE_RELPATH))
+    for rel, text in files.items():
+        path = work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return sorted(files), why
+
+
+def flow_served(repo: str, base: str | None = None) -> str:
+    """``""`` when the deployed API serves *repo*'s flow at ``FLOW_ROUTE``, else why not. The stub is only as
+    good as that route: pushed before it is deployed, it leaves agents with the one-line outline."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    from auditor import http_open
+    from conductor.publish import public_base_url
+
+    base = (base if base is not None else public_base_url()).rstrip("/")
+    if not base:
+        return "AI_AUDIT_PUBLIC_BASE_URL is unset: can't check that the API serves the flow"
+    url = f"{base}{FLOW_ROUTE}?{urllib.parse.urlencode({'repo': repo})}"
+    try:
+        with http_open.urlopen(url, timeout=20) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return f"{url} could not be read ({exc})"
+    if not text.startswith(f"# Agent coding packs for {repo} "):
+        return f"{url} does not serve the flow (is the API deployed?)"
+    return ""
+
+
 def _run(cwd: Path, *args: str) -> str:
     env = {**os.environ, "TZ": "UTC"}
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
@@ -100,16 +149,18 @@ def migrate(target: drift.Target, *, yes: bool) -> str:
     plan = f"{target.repo}: {', '.join(sorted(files))} -> PR into {target.branch}"
     if not yes:
         return f"would do {plan}"
+    if unserved := flow_served(target.repo):
+        return f"{target.repo}: skipped ({unserved})"
     with tempfile.TemporaryDirectory(prefix="agent-flow-stub-") as tmp:
         work = Path(tmp) / target.repo
         subprocess.run(["gh", "repo", "clone", target.slug, str(work), "--", "--depth", "1", "--branch",
                         target.branch, "--quiet"], check=True, capture_output=True)
         _run(work, "git", "switch", "-q", "-c", BRANCH)
-        for rel, text in files.items():
-            path = work / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        _run(work, "git", "add", *files)
+        written, why = write_stub(work, target.repo)
+        if not written:
+            return f"{target.repo}: skipped ({why})"
+        plan = f"{target.repo}: {', '.join(written)} -> PR into {target.branch}"
+        _run(work, "git", "add", "--", *written)
         _run(work, "git", "commit", "-q", "-m", COMMIT)
         _run(work, "git", "push", "-q", "-u", "origin", BRANCH)
         url = _run(work, "gh", "pr", "create", "-R", target.slug, "--base", target.branch, "--head", BRANCH,

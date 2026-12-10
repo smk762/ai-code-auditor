@@ -179,3 +179,66 @@ def test_the_migration_writes_the_stub_keeps_the_repos_prose_and_then_has_nothin
 def test_the_migration_leaves_a_hand_written_rule_to_a_person() -> None:
     files, why = _migrate().stub_files("argus-x", None, "my own rule\n")
     assert files == {} and "hand-written" in why
+
+
+def test_the_migration_writes_from_the_clone_not_the_cached_raw_read(monkeypatch, tmp_path: Path) -> None:
+    """raw.githubusercontent.com caches: writing the plan's read would revert prose committed since. The PR's
+    AGENTS.md is the clone's, with only the marked section replaced."""
+    import subprocess
+
+    m = _migrate()
+    stale = "# Old prose\n\n" + pa.MARKER_START + "\nold flow\n" + pa.MARKER_END + "\n"
+    fresh = "# Fresh prose, committed after the cache\n\n" + pa.MARKER_START + "\nold flow\n" + pa.MARKER_END + "\n"
+    rule = pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n"
+    monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
+    monkeypatch.setattr(m.drift, "fetch_file", lambda _s, _b, rel: stale if rel == "AGENTS.md" else rule)
+    monkeypatch.setattr(m, "_open_pr", lambda _s: "")
+    monkeypatch.setattr(m, "flow_served", lambda _r: "")
+    pushed: dict[str, str] = {}
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(args, cwd=None, **_kw):
+        calls.append(tuple(args))
+        if list(args[:3]) == ["gh", "repo", "clone"]:
+            work = Path(args[4])
+            (work / ".cursor" / "rules").mkdir(parents=True)
+            (work / "AGENTS.md").write_text(fresh, encoding="utf-8")
+            (work / pa.RULE_RELPATH).write_text(rule, encoding="utf-8")
+        if list(args[:2]) == ["git", "push"]:
+            pushed.update({rel: (Path(cwd) / rel).read_text(encoding="utf-8") for rel in pa.AWARENESS_FILES})
+        out = "https://github.com/o/argus-x/pull/1" if list(args[:3]) == ["gh", "pr", "create"] else ""
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
+    assert out.startswith("done argus-x:") and out.endswith("/pull/1"), out
+    assert pushed["AGENTS.md"].startswith("# Fresh prose, committed after the cache\n")
+    assert "# Old prose" not in pushed["AGENTS.md"]
+    for rel, text in pushed.items():
+        assert pa.installed_drift("argus-x", rel, text) is None
+
+
+def test_the_migration_never_writes_through_a_symlink_out_of_the_clone(tmp_path: Path) -> None:
+    m = _migrate()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "agent-coding-packs.mdc").write_text(pa.MARKER_START + "\nmine\n" + pa.MARKER_END, encoding="utf-8")
+    work = tmp_path / "clone"
+    (work / ".cursor").mkdir(parents=True)
+    (work / ".cursor" / "rules").symlink_to(outside)
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "symlink" in why
+    assert (outside / "agent-coding-packs.mdc").read_text(encoding="utf-8").endswith("mine\n" + pa.MARKER_END)
+    assert not (work / "AGENTS.md").exists()
+
+
+def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch) -> None:
+    m = _migrate()
+    monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
+    monkeypatch.setattr(m.drift, "fetch_file", lambda *_a: None)
+    monkeypatch.setattr(m, "_open_pr", lambda _s: "")
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: pytest.fail(f"ran {a}"))
+    assert "unset" in m.flow_served("argus-x", base="")
+    monkeypatch.setattr(m, "flow_served", lambda _r: "https://api/audit/agent-flow?repo=argus-x does not serve")
+    out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
+    assert out.startswith("argus-x: skipped (") and "does not serve" in out

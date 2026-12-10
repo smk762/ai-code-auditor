@@ -182,6 +182,11 @@ def test_the_block_reads_the_api_base_from_the_environment_or_suite_file_never_t
     assert "python -m argus_cortex.settings" in text
     assert "local `.env`" not in text and "read it there" not in text
     assert "It is not kept in this repo's `.env`" in text
+    # #667: the committed stub must find the base on its own, or the agent never reaches the served flow above.
+    for stub in (pa.render_agents_section("argus-x"), pa.render_rule("argus-x")):
+        flat = " ".join(stub.split())
+        assert "~/.config/argus/suite.env" in flat and "/etc/argus/suite.env" in flat, stub
+        assert "python -m argus_cortex.settings" in flat and "not this repo's `.env`" in flat
 
 
 def test_the_block_never_points_agents_at_a_credentials_file():
@@ -382,6 +387,8 @@ def test_the_committed_stub_fetches_the_flow_and_stays_short() -> None:
         flat = " ".join(text.split())
         assert '$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-x' in flat
         assert "/audit/house-rules" in flat and "a PR into `dev`" in flat
+        # a failed fetch must say so (not print nothing), and the one fetch is named as needing no token
+        assert '`curl -fsS "$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-x"` (it needs no token)' in flat
         assert len(pa.managed_block(text).splitlines()) <= 16
     assert pa.render_flow("argus-x").startswith("# Agent coding packs for argus-x")
     assert "/audit/packs/bundle?repo=argus-x" in pa.render_flow("argus-x")
