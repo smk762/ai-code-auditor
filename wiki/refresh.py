@@ -1,13 +1,22 @@
-"""Keep the wiki fresh: rebuild only stale pages, at a set interval per repo, then export + publish.
+"""Keep the wiki fresh: rebuild only pages a change made wrong, at a set interval per repo, then export + publish.
 
-A page is stale when the text at a line range it cites changed, or the cited file
-disappeared (``cited_ranges`` in the repo's INDEX; older entries fall back to whole-file
-hashes in ``cited_files``). Those are rebuilt only when the mirror moved past the SHA the repo
-was built from, and at most once every ``wiki.min_interval_days`` days (config/limits.yaml), or
-``wiki.internal_min_interval_days`` for internal pages that never reach the public site, unless forced. Pages whose last build failed, or that don't exist yet, are retried on the next
-run regardless: they aren't waiting on new code. That retry also rebuilds the repo's other
-stale pages, because the build stamps the repo with the mirror's HEAD. Both variants are kept:
-the internal wiki and, for public argus repos, the public one.
+A page is rebuilt only for a critical change (wiki/critical.py): code it cites changed in substance (not
+whitespace, comments, import order or a move, which are tracked; a move renumbers the page's citations for
+free), a cited file is gone, or the public surface the page documents changed. Never because some other file
+changed. Its cited lines are ``cited_ranges`` in the repo's INDEX (older entries get them from the mirror's
+history, or fall back to whole-file hashes in ``cited_files``). A page older than ``wiki.max_page_age_days`` is
+rebuilt whatever changed. Each run records, per page, why it was rebuilt or kept (``reasons`` and ``kept``).
+
+Pages are checked only when the mirror moved past the SHA the repo was built from, and at most once every
+``wiki.min_interval_days`` days (config/limits.yaml), or ``wiki.internal_min_interval_days`` for internal pages
+that never reach the public site, unless forced. Pages whose last build failed, or that don't exist yet, are
+retried on the next run regardless: they aren't waiting on new code. Both variants are kept: the internal wiki
+and, for public argus repos, the public one, built in that order so the public pages read the internal pages'
+cached repo context (wiki/pages.py ``context_blocks``).
+
+``wiki.refresh_paused`` stops a refresh before it plans or spends (the weekly timer then exits cleanly);
+``ignore_pause`` (``ai-audit wiki refresh --ignore-pause``) is a person running it anyway, and a dry run is
+never paused: it spends nothing.
 
 After building, the public bundle is re-exported and published to the private docs repo; the
 publish step only commits when the bundle's content hash changed, and dragonhound-site's pin
@@ -28,6 +37,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from auditor import limits
+from auditor.fsutil import atomic_write_text
 from wiki import pages as pages_mod
 from wiki.citations import range_hash
 from wiki.sources import content_hash, read_text
@@ -126,42 +136,112 @@ def _read_cited(root: Path, path: str) -> tuple[str | None, str]:
     return read_text(full), f"cited file removed: {path}"
 
 
-def stale_pages(repo, idx: dict[str, Any] | None, page_dir: Path | None = None) -> tuple[set[str], dict[str, str]]:
-    """(pages to rebuild, why per page) from the cited line ranges (or, failing that, the
-    cited-file hashes) in the index."""
-    from auditor.repo_resolver import resolve_scan_root
+def paused() -> str | None:
+    """Why a refresh is paused (``wiki.refresh_paused`` in config/limits.yaml), or None."""
+    if limits.flag("wiki.refresh_paused"):
+        return ("paused on purpose (wiki.refresh_paused in config/limits.yaml): set it to false to resume, "
+                "or run `ai-audit wiki refresh --ignore-pause`")
+    return None
 
+
+def max_page_age() -> timedelta | None:
+    days = limits.get("wiki.max_page_age_days")
+    return timedelta(days=float(days)) if days is not None else None
+
+
+@dataclass
+class PageCheck:
+    """One page's verdict: rebuilt (``why``) or kept (``kept``), and the citations to renumber if kept."""
+    why: dict[str, str] = field(default_factory=dict)
+    kept: dict[str, str] = field(default_factory=dict)
+    moves: dict[str, dict[str, dict[tuple[int, int], tuple[int, int]]]] = field(default_factory=dict)
+
+
+def _page_age(e: dict[str, Any], now: datetime) -> timedelta | None:
+    try:
+        return now - _aware(datetime.fromisoformat(e.get("generated_at") or ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _check_ranges(repo, e: dict[str, Any], ranges: dict[str, dict[str, Any]], root: Path,
+                  moves: dict[str, dict[tuple[int, int], tuple[int, int]]]) -> tuple[str | None, list[str]]:
+    """(why the page must be rebuilt, or None; what changed that isn't critical) from its cited ranges."""
+    from wiki import critical
+
+    notes: list[str] = []
+    for path, info in ranges.items():
+        text, missing = _read_cited(root, path)
+        if text is None:
+            return missing, notes
+        if range_hash(text.splitlines(), info["ranges"]) == info["hash"]:
+            continue  # the cited text is exactly as built
+        sha = e.get("source_sha")
+        old = _text_at(repo, sha, path) if sha else None
+        if old is None or range_hash(old.splitlines(), info["ranges"]) != info["hash"]:
+            # the text the page was built from can't be read back: only an exact match vouches for it
+            return f"cited lines changed: {path}", notes
+        verdicts = critical.classify_file(path, old, text, info["ranges"])
+        if any(v.critical for v in verdicts):
+            return critical.describe(path, verdicts), notes
+        notes.append(critical.describe(path, verdicts))
+        if moved := {v.old: v.new for v in verdicts if v.kind == "moved" and v.new}:
+            moves[path] = moved
+    return None, notes
+
+
+def stale_pages(repo, idx: dict[str, Any] | None, page_dir: Path | None = None, *, now: datetime | None = None,
+                surfaces=None) -> PageCheck:
+    """Each page's verdict: rebuilt for a critical change (wiki/critical.py), or kept and why."""
+    from auditor.repo_resolver import resolve_scan_root
+    from wiki import critical
+
+    out = PageCheck()
     if idx is None:
-        return set(pages_mod.PAGES), {p: "never built" for p in pages_mod.PAGES}
+        out.why = {p: "never built" for p in pages_mod.PAGES}
+        return out
+    now = _aware(now or datetime.now(timezone.utc))
     root = resolve_scan_root(repo)
     entries = {p["slug"]: p for p in idx.get("pages", [])}
-    why: dict[str, str] = {}
+    cache = surfaces or critical.SurfaceCache()
+    head = _head(repo.path)
+    oldest = max_page_age()
     for page in pages_mod.PAGES:
         e = entries.get(page)
         if e is None:
-            why[page] = "no page yet"
-        elif e.get("stale"):
-            why[page] = "last build failed"
-        elif ranges := (e.get("cited_ranges") or _ranges_from_history(repo, e, page_dir)):
-            # precise: only the cited lines matter
-            for path, info in ranges.items():
-                text, missing = _read_cited(root, path)
-                if text is None:
-                    why[page] = missing
-                    break
-                if range_hash(text.splitlines(), info["ranges"]) != info["hash"]:
-                    why[page] = f"cited lines changed: {path}"
-                    break
+            out.why[page] = "no page yet"
+            continue
+        if e.get("stale"):
+            out.why[page] = "last build failed"
+            continue
+        age = _page_age(e, now)
+        if oldest is not None and age is not None and age >= oldest:
+            out.why[page] = f"older than {oldest.days}d (max-age backstop; built {age.days}d ago)"
+            continue
+        notes: list[str] = []
+        moves: dict[str, dict[tuple[int, int], tuple[int, int]]] = {}
+        if ranges := (e.get("cited_ranges") or _ranges_from_history(repo, e, page_dir)):
+            why, notes = _check_ranges(repo, e, ranges, root, moves)
         else:
+            why = None
             for path, h in (e.get("cited_files") or {}).items():  # older entries: whole-file hashes
                 text, missing = _read_cited(root, path)
                 if text is None:
-                    why[page] = missing
+                    why = missing
                     break
                 if content_hash(text) != h:
-                    why[page] = f"cited file changed: {path}"
+                    why = f"cited file changed: {path}"
                     break
-    return set(why), why
+        sha = e.get("source_sha")
+        if why is None and critical.PAGE_SURFACE.get(page) and sha and head and sha != head:
+            why = critical.surface_change(page, cache.get(repo, sha), cache.get(repo, head))
+        if why is not None:
+            out.why[page] = why
+            continue
+        out.kept[page] = "no critical change" + (f" ({'; '.join(notes)})" if notes else ": cited lines as built")
+        if moves:
+            out.moves[page] = moves
+    return out
 
 
 @dataclass
@@ -170,12 +250,16 @@ class PlanItem:
     variant: str  # internal | public
     pages: list[str]
     reasons: dict[str, str]
+    kept: dict[str, str] = field(default_factory=dict)  # pages not rebuilt: why not
 
 
 @dataclass
 class Plan:
     items: list[PlanItem] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)  # "repo/variant" → why
+    kept: dict[str, dict[str, str]] = field(default_factory=dict)  # "repo/variant" → page → why not rebuilt
+    # "repo/variant" → page → path → old range → new range: cited code that only moved (renumbered, not rebuilt)
+    moves: dict[str, dict[str, dict[str, dict[tuple[int, int], tuple[int, int]]]]] = field(default_factory=dict)
 
 
 def _aware(t: datetime) -> datetime:
@@ -200,9 +284,11 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
     last export refused. Other public repos ship their internal pages, which pass the same gate
     on every export. ``all_public`` builds it for every public argus repo."""
     from auditor.config import load_ecosystem_config
+    from wiki.critical import SurfaceCache
     from wiki.sources import source_files
 
     out, now = Path(output_dir), _aware(now or datetime.now(timezone.utc))
+    surfaces = SurfaceCache()  # both variants of a repo read the same surfaces
     repos = [r for r in load_ecosystem_config().repos if r.enabled and (not repo_names or r.name in repo_names)]
     result = Plan()
     refused, live = _refused_by_last_export(out), _live_repos(out)
@@ -225,7 +311,7 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
             incomplete = any(p not in have or have[p].get("stale") for p in pages_mod.PAGES)
             # Pages that failed or don't exist yet aren't waiting on new code, so they skip the
             # mirror and interval gates. stale_pages() still runs over every page: the build
-            # stamps the repo with the mirror's HEAD, so a page whose cited lines changed has to
+            # stamps the repo with the mirror's HEAD, so a page with a critical change has to
             # be rebuilt in the same build or the stamp would hide it.
             if idx is not None and not force and not incomplete:
                 if head and idx.get("source_sha") == head:
@@ -240,12 +326,19 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
                 if built and now - built < (wait := min_interval(private=private)):
                     result.skipped[key] = f"built {(now - built).days}d ago (every {wait.days}d at most)"
                     continue
-            pages, why = (set(pages_mod.PAGES), {p: "forced" for p in pages_mod.PAGES}) if force else stale_pages(
-                repo, idx, _wiki(out) / ("_public" if variant == "public" else "") / repo.name)
-            if not pages:
-                result.skipped[key] = "mirror moved, but no cited file changed"
+            if force:
+                check = PageCheck(why={p: "forced" for p in pages_mod.PAGES})
+            else:
+                check = stale_pages(repo, idx, _wiki(out) / ("_public" if variant == "public" else "") / repo.name,
+                                    now=now, surfaces=surfaces)
+            if check.kept:
+                result.kept[key] = check.kept
+            if check.moves:
+                result.moves[key] = check.moves
+            if not check.why:
+                result.skipped[key] = "mirror moved, but no page has a critical change"
                 continue
-            result.items.append(PlanItem(repo.name, variant, sorted(pages), why))
+            result.items.append(PlanItem(repo.name, variant, sorted(check.why), check.why, check.kept))
     return result
 
 
@@ -328,9 +421,46 @@ def last_run(output_dir: str | Path) -> dict[str, Any] | None:
         return None
 
 
+def _renumber(out: Path, moves: dict[str, dict[str, dict[str, dict[tuple[int, int], tuple[int, int]]]]],
+              *, dry_run: bool) -> dict[str, list[str]]:
+    """Point kept pages' citations at the lines their code moved to, and re-baseline those pages' cited ranges
+    against the mirror as it is now (no model call). Returns "repo/variant" → pages renumbered (or, in a dry
+    run, that would be)."""
+    from auditor.config import load_ecosystem_config
+    from auditor.repo_resolver import resolve_scan_root
+    from wiki import critical
+    from wiki.citations import cited_files, cited_ranges
+
+    repos = {r.name: r for r in load_ecosystem_config().repos}
+    done: dict[str, list[str]] = {}
+    for key, per_page in sorted(moves.items()):
+        name, variant = key.split("/", 1)
+        done[key] = sorted(per_page)
+        if dry_run or name not in repos:
+            continue
+        d = _wiki(out) / ("_public" if variant == "public" else "") / name
+        idx = _index(out, name, variant == "public")
+        if idx is None:
+            continue
+        root, head = resolve_scan_root(repos[name]), _head(repos[name].path)
+        for e in idx.get("pages", []):
+            page_moves = per_page.get(e.get("slug"))
+            f = _inside(d, e.get("file") or "")
+            if not page_moves or f is None or (md := read_text(f)) is None:
+                continue
+            md = critical.reanchor(md, page_moves)
+            f.write_text(md, encoding="utf-8")
+            e |= {"cited_ranges": cited_ranges(md, root), "cited_files": cited_files(md, root),
+                  "renumbered_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            if head:
+                e["source_sha"] = head  # the baseline is now: what changed since was checked and isn't critical
+        atomic_write_text(d / "INDEX.json", json.dumps(idx, indent=2))
+    return done
+
+
 def refresh(output_dir: str | Path, repo_names: list[str] | None = None, *, force: bool = False,
             mode: str = "batch", dry_run: bool = False, publish: bool = True, push: bool = True,
-            all_public: bool = False, runner=None) -> dict[str, Any]:
+            all_public: bool = False, runner=None, ignore_pause: bool = False) -> dict[str, Any]:
     from auditor.profile import refuse
 
     refuse("a wiki refresh (rebuild, export and publish)")  # public or suite-only (auditor/profile.py)
@@ -339,10 +469,17 @@ def refresh(output_dir: str | Path, repo_names: list[str] | None = None, *, forc
     out = Path(output_dir)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     record: dict[str, Any] = {"started_at": started, "repos": repo_names, "force": force, "dry_run": dry_run}
+    if not dry_run and not ignore_pause and (why := paused()):
+        # before the lock, the plan and the budget: nothing is read from the API, nothing is spent or written
+        logger.info("wiki refresh: %s", why)
+        return record | {"paused": why, "plan": [], "skipped": {}, "kept": {}, "builds": {}, "cost_usd": 0.0,
+                         "estimate_usd": 0.0, "deferred": []}
     with _lock(out):
         pl = plan(out, repo_names, force=force, all_public=all_public)
-        record |= {"plan": [asdict(i) for i in pl.items], "skipped": pl.skipped, "builds": {}, "cost_usd": 0.0,
-                   "estimate_usd": 0.0, "deferred": []}
+        record |= {"plan": [asdict(i) for i in pl.items], "skipped": pl.skipped, "kept": pl.kept, "builds": {},
+                   "cost_usd": 0.0, "estimate_usd": 0.0, "deferred": []}
+        if pl.moves:
+            record["renumbered"] = _renumber(out, pl.moves, dry_run=dry_run)
         # price each item, and if the lot won't fit the wiki lane, build the most valuable part
         # (a busy week then defers some pages instead of the budget check refusing everything)
         from auditor.spend_ledger import get_ledger

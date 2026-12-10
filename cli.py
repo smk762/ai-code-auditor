@@ -864,7 +864,8 @@ def _build_parser() -> argparse.ArgumentParser:
     wkp.add_argument("--push", action="store_true", help="Push the commit (without it: commit locally only)")
     wkp.add_argument("--denylist", default="", help="Private deny-list file (as for export)")
     wkp.add_argument("--json", action="store_true", help="Print the result as JSON")
-    wkr = wk_sub.add_parser("refresh", help="Rebuild stale pages (weekly at most per repo), then export + publish")
+    wkr = wk_sub.add_parser("refresh", help="Rebuild pages with a critical change (at most every wiki.min_interval_days "
+                            "per repo), then export + publish; exits without spending while wiki.refresh_paused")
     wkr.add_argument("--repos", default="", help="Comma-separated repo names (default: every enabled repo)")
     wkr.add_argument("--force", action="store_true", help="Rebuild every page now, ignoring staleness and the weekly limit")
     wkr.add_argument("--dry-run", action="store_true", help="Show the plan and its price; no API calls, nothing written")
@@ -872,6 +873,8 @@ def _build_parser() -> argparse.ArgumentParser:
     wkr.add_argument("--no-push", action="store_true", help="Commit to the docs checkout but don't push")
     wkr.add_argument("--all-public", action="store_true",
                      help="Also build a public variant for public repos whose internal pages already pass the gate")
+    wkr.add_argument("--ignore-pause", action="store_true",
+                     help="Run even while wiki.refresh_paused is true in config/limits.yaml (a person's choice to spend)")
     wkr.add_argument("--json", action="store_true", help="Print the run record as JSON")
     wki = wk_sub.add_parser("ingest", help="Send wiki sections to the audit RAG collection (rag-ingest)")
     wki.add_argument("--repos", default="", help="Comma-separated repo names (default: every built repo)")
@@ -935,13 +938,23 @@ def _run_wiki(args) -> None:
         from wiki.refresh import refresh
 
         names = [n.strip() for n in args.repos.split(",") if n.strip()] or None
-        rec = refresh(out, names, force=args.force, dry_run=args.dry_run,
-                      publish=not args.no_publish, push=not args.no_push, all_public=args.all_public)
+        rec = refresh(out, names, force=args.force, dry_run=args.dry_run, publish=not args.no_publish,
+                      push=not args.no_push, all_public=args.all_public, ignore_pause=args.ignore_pause)
         if args.json:
             print(_json.dumps(rec, indent=2))
             return
+        if rec.get("paused"):
+            print(f"wiki refresh {rec['paused']}; nothing spent")
+            return
         for item in rec["plan"]:
             print(f"  rebuild   {item['repo'] + '/' + item['variant']:32} {', '.join(item['pages'])}")
+            for page, why in sorted(item["reasons"].items()):
+                print(f"              {page:13} {why[:110]}")
+        for key, pages in sorted((rec.get("kept") or {}).items()):
+            for page, why in sorted(pages.items()):
+                print(f"  keep      {key:32} {page:13} {why[:90]}")
+        for key, pages in sorted((rec.get("renumbered") or {}).items()):
+            print(f"  renumber  {key:32} {', '.join(pages)} (cited code moved; citations follow it, no model call)")
         for key, why in sorted(rec["skipped"].items()):
             print(f"  skip      {key:32} {why}")
         for item in rec.get("deferred") or []:

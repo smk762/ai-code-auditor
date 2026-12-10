@@ -123,3 +123,35 @@ def test_a_run_whose_end_the_journal_lost_is_not_still_running() -> None:
     journal = "\n".join([_j(timers.MSG_STARTING, 0, "Starting x..."), _j(timers.MSG_STARTING, 500, "Starting x...")])
     rs = timers.runs("ai-audit-x", lambda _cmd: journal)
     assert [r["result"] for r in rs] == ["running", "unknown"]  # newest first: only the last one may still run
+
+
+def test_a_job_paused_on_purpose_reads_paused_not_a_broken_timer(tmp_path: Path, set_limits) -> None:
+    off = {"UnitFileState": "disabled"}
+    svc = {"ActiveState": "inactive", "Result": "success"}
+    assert timers.health(svc, off, []) == "warn"  # a timer that is off by mistake still asks for a look
+    assert timers.health(svc, off, [], "paused on purpose") == "paused"
+    assert timers.health(svc, {"UnitFileState": "enabled"}, [{"result": "success"}], "why") == "paused"
+    assert timers.health({"ActiveState": "failed", "Result": "exit-code"}, off, [], "why") == "fail"  # never hidden
+    assert timers.paused("ai-audit-wiki-refresh") is None
+    set_limits({"wiki.refresh_paused": True})
+    assert "wiki.refresh_paused" in timers.paused("ai-audit-wiki-refresh")
+    d = tmp_path / "units"
+    d.mkdir()
+    (d / "ai-audit-wiki-refresh.service").write_text("[Unit]\n")
+    (d / "ai-audit-wiki-refresh.timer").write_text("")
+    run = _runner({"ai-audit-wiki-refresh.service": svc, "ai-audit-wiki-refresh.timer": off}, {})
+    u, = timers.collect(tmp_path, runner=lambda c: "" if c[:3] == ["systemctl", "--user", "list-units"] else run(c),
+                        unit_dir=d)["units"]
+    assert u["health"] == "paused" and "wiki.refresh_paused" in u["paused"]
+    page = (Path(timers.__file__).parent / "static" / "timers.html").read_text()
+    assert 'paused: ["paused"' in page and "u.paused" in page
+
+
+def test_the_spend_forecast_expects_nothing_from_a_paused_job() -> None:
+    from auditor import spend_forecast
+
+    unit = {"unit": "ai-audit-wiki-refresh", "enabled": True, "schedule": "Sun *-*-* 04:30:00",
+            "next_run": "2026-12-12T20:30:00+00:00", "runs": []}
+    now = spend_forecast._epoch("2026-12-11T00:00:00+00:00")
+    assert spend_forecast.occurrences(unit, {}, now, 7 * 86400)
+    assert spend_forecast.occurrences(unit | {"paused": "paused on purpose"}, {}, now, 7 * 86400) == []

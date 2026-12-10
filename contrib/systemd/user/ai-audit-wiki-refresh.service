@@ -8,8 +8,9 @@ Wants=network-online.target
 Type=oneshot
 WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
-# Rebuilds only pages whose cited files changed on dev (Batch API, wiki budget lane), then
-# exports the gated bundle and pushes it to the private docs repo when it changed.
+# Rebuilds only pages with a critical change on dev (wiki/critical.py; Batch API, wiki budget lane), then
+# exports the gated bundle and pushes it to the private docs repo when it changed. While
+# wiki.refresh_paused is true (config/limits.yaml) it exits at once without spending.
 # dragonhound-site's docs.lock.json pin bump stays the review gate before anything goes live.
 ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit wiki refresh
 TimeoutStartSec=8h

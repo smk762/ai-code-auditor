@@ -102,6 +102,16 @@ wiki:
   min_interval_days: 28
   # Days for internal pages that never reach the public site; null = min_interval_days. Default null.
   internal_min_interval_days: 56
+  # A page is rebuilt only for a critical change (wiki/critical.py: cited code changed in substance, a cited
+  # file gone, or the surface the page documents changed). This backstop rebuilds a page this many days old
+  # whatever changed; null = never. Default null. 168 = six of the 28-day intervals.
+  max_page_age_days: 168
+  # true: `ai-audit wiki refresh` (the weekly timer) exits without spending, and the timers page shows the
+  # timer as paused on purpose; a person can still run `ai-audit wiki refresh --ignore-pause`. Default false.
+  # Paused 2026-12-10 (money is tight) until the shared-cache wiki prompt (the public variant reading the
+  # internal variant's cached repo context) is merged and the owner re-enables it: set false, then
+  # `systemctl --user enable --now ai-audit-wiki-refresh.timer` (or scripts/install_overnight_timers.sh).
+  refresh_paused: true
 
 watchdog:
   # Days a stopped spend lane (or provider) stays flagged before it is reported once as no longer watched.

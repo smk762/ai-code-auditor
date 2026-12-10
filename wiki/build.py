@@ -186,8 +186,10 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
         if not repo_notes:
             res.skipped = "no file notes"
             continue
-        structure = scrub(structure_block(repo))
-        context = scrub(pages_mod.repo_context(repo, repo_notes, structure, ecosystem_text=eco_text))
+        raw_structure = structure_block(repo)
+        structure = scrub(raw_structure)
+        # scrubbed block by block, so a block scrubbing leaves alone stays byte-identical to the internal one
+        context = pages_mod.context_blocks(repo, repo_notes, raw_structure, ecosystem_text=eco_text, scrub=scrub)
         wanted = [p for p in pages_mod.PAGES if pages is None or p in pages.get(repo.name, set())]
         ctx[repo.name] = {"repo": repo, "structure": structure, "root": resolve_scan_root(repo), "drafts": {},
                           "requested": set(wanted)}
@@ -247,11 +249,14 @@ def _estimate_pages(repos, report: BuildReport, out: Path, jobs_by_repo, batch: 
             continue
         repo_notes = notes_mod.load_notes(repo, out)
         structure = structure_block(repo)
-        context = pages_mod.repo_context(repo, repo_notes, structure) + "x" * (EST_NOTE_CHARS * len(jobs_by_repo.get(repo.name, [])))
+        blocks = pages_mod.context_blocks(repo, repo_notes, structure)
+        blocks[1] += "x" * (EST_NOTE_CHARS * len(jobs_by_repo.get(repo.name, [])))
+        context = "".join(blocks)
         for page in pages_mod.PAGES:
             if pages is not None and page not in pages.get(repo.name, set()):
                 continue
-            total += estimate_usd(pages_mod.draft_params(page, context), EST_OUTPUT["draft"], batch=batch)
+            # priced as uncached input: what a build costs with no cache hit at all (estimates run high)
+            total += estimate_usd(pages_mod.draft_params(page, blocks), EST_OUTPUT["draft"], batch=batch)
             # check-and-fix sends structure + cited code (~1/3 of the context) + the draft
             fake = pages_mod.verify_params(page, "x" * 24_000, structure, "x" * (len(context) // 3))
             total += estimate_usd(fake, EST_OUTPUT["verify"], batch=batch)
