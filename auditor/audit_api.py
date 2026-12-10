@@ -4155,9 +4155,11 @@ def post_autonomy_merge(body: _MergeRequest) -> JSONResponse:
 def _require_person(
     _auth: None = Depends(_require_mutating_auth),
     x_api_token: str | None = Header(default=None, alias="X-API-Token"),
-) -> None:
+    authorization: str | None = Header(default=None),
+) -> str:
     """A person only (the shared token, an auth code, an admin JWT): every agent token is refused, admin included,
-    so no agent can grant itself anything."""
+    so no agent can grant itself anything. Returns the person the credential names: an admin JWT's subject, or ""
+    for the shared token and an auth code, which name nobody."""
     from auditor import agent_tokens
 
     try:
@@ -4167,6 +4169,27 @@ def _require_person(
     if grant is not None or action_log.agent():
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
                                                     "revoke one (admin included); use the shared token or an admin JWT")
+    if action_log.caller() != "jwt":
+        return ""
+    from auditor.auth import verify_jwt_token
+
+    return verify_jwt_token((authorization or "").strip()[7:].strip()).subject  # verified by _require_mutating_auth
+
+
+def _grantor(claimed: str, person: str) -> tuple[str, str]:
+    """``(by, recorded_by)`` for a grant change. When the credential names a person (an admin JWT's subject), that
+    person is the grantor and a ``by`` naming anyone else is refused (403): nobody records a grant in another's
+    name. The shared token and an auth code name nobody, so their ``by`` stands. *recorded_by* is how the request
+    authenticated, never a generic stand-in."""
+    how = action_log.caller()
+    if not how:
+        raise HTTPException(status_code=401, detail="a grant change needs an authenticated person")
+    if not person:
+        return claimed, how
+    if claimed.strip() != person:
+        raise HTTPException(status_code=403, detail=f"by {claimed.strip()!r} isn't the authenticated person "
+                                                    f"{person!r}: a grant is recorded only in its giver's name")
+    return person, f"{how}:{person}"
 
 
 class _GrantAdd(BaseModel):
@@ -4192,31 +4215,34 @@ def get_merge_grants() -> JSONResponse:
                          "min_reason": merge_grants.MIN_REASON})
 
 
-@app.post("/audit/autonomy/grants", dependencies=[Depends(_require_person)])
-def post_merge_grant(body: _GrantAdd) -> JSONResponse:
+@app.post("/audit/autonomy/grants")
+def post_merge_grant(body: _GrantAdd, person: str = Depends(_require_person)) -> JSONResponse:
     """Record a merge grant: a person's standing permission for the merge route, with a required expiry (at most
     30 days). It never beats the sensitive list, policy paths, a suspension, the validated-diff match, green CI or
     the merge signal. Same as ``ai-audit merge-grant add``."""
     from auditor import merge_grants
 
+    by, recorded_by = _grantor(body.by, person)
     try:
-        row = merge_grants.add(agent=body.agent, repos=body.repos, reason=body.reason, by=body.by,
+        row = merge_grants.add(agent=body.agent, repos=body.repos, reason=body.reason, by=by,
                                expires=body.expires, tier_ceiling=body.tier_ceiling, output_dir=_output_dir(),
-                               recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+                               recorded_by=recorded_by)
     except merge_grants.GrantError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     action_log.note(grant=row["id"])
     return JSONResponse(row)
 
 
-@app.post("/audit/autonomy/grants/{grant_id}/revoke", dependencies=[Depends(_require_person)])
-def post_merge_grant_revoke(grant_id: str, body: _GrantRevoke) -> JSONResponse:
+@app.post("/audit/autonomy/grants/{grant_id}/revoke")
+def post_merge_grant_revoke(grant_id: str, body: _GrantRevoke,
+                            person: str = Depends(_require_person)) -> JSONResponse:
     """End a live merge grant now. Same as ``ai-audit merge-grant revoke``."""
     from auditor import merge_grants
 
+    by, recorded_by = _grantor(body.by, person)
     try:
-        row = merge_grants.revoke(grant_id, reason=body.reason, by=body.by, output_dir=_output_dir(),
-                                  recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+        row = merge_grants.revoke(grant_id, reason=body.reason, by=by, output_dir=_output_dir(),
+                                  recorded_by=recorded_by)
     except merge_grants.GrantError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse(row)
@@ -4245,31 +4271,33 @@ def get_tag_grants() -> JSONResponse:
                          "min_reason": merge_grants.MIN_REASON})
 
 
-@app.post("/audit/autonomy/tag-grants", dependencies=[Depends(_require_person)])
-def post_tag_grant(body: _TagGrantAdd) -> JSONResponse:
+@app.post("/audit/autonomy/tag-grants")
+def post_tag_grant(body: _TagGrantAdd, person: str = Depends(_require_person)) -> JSONResponse:
     """Record a tag grant: a person's standing permission for the tag route in one repo at one level (and those
     below it), with a required expiry (at most 30 days). It tags nothing by itself. Same as ``ai-audit tag-grant
     add``."""
     from auditor import tag_grants
 
+    by, recorded_by = _grantor(body.by, person)
     try:
-        row = tag_grants.add(repo=body.repo, level=body.level, reason=body.reason, by=body.by, expires=body.expires,
-                             output_dir=_output_dir(),
-                             recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+        row = tag_grants.add(repo=body.repo, level=body.level, reason=body.reason, by=by, expires=body.expires,
+                             output_dir=_output_dir(), recorded_by=recorded_by)
     except tag_grants.GrantError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     action_log.note(grant=row["id"])
     return JSONResponse(row)
 
 
-@app.post("/audit/autonomy/tag-grants/{grant_id}/revoke", dependencies=[Depends(_require_person)])
-def post_tag_grant_revoke(grant_id: str, body: _GrantRevoke) -> JSONResponse:
+@app.post("/audit/autonomy/tag-grants/{grant_id}/revoke")
+def post_tag_grant_revoke(grant_id: str, body: _GrantRevoke,
+                          person: str = Depends(_require_person)) -> JSONResponse:
     """End a live tag grant now. Same as ``ai-audit tag-grant revoke``."""
     from auditor import tag_grants
 
+    by, recorded_by = _grantor(body.by, person)
     try:
-        row = tag_grants.revoke(grant_id, reason=body.reason, by=body.by, output_dir=_output_dir(),
-                                recorded_by=str((action_log.current() or {}).get("caller") or "api"))
+        row = tag_grants.revoke(grant_id, reason=body.reason, by=by, output_dir=_output_dir(),
+                                recorded_by=recorded_by)
     except tag_grants.GrantError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse(row)
