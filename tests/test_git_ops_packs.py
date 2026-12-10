@@ -32,6 +32,9 @@ def _init(repo: Path, *, commit: bool = True) -> Path:
     _run(repo, "config", "user.email", "t@example.com")
     _run(repo, "config", "user.name", "t")
     _run(repo, "config", "commit.gpgsign", "false")
+    # no background maintenance: its transient objects/maintenance.lock vanished mid-copytree and failed CI (#658)
+    _run(repo, "config", "maintenance.auto", "false")
+    _run(repo, "config", "gc.auto", "0")
     if commit:
         (repo / "a.py").write_text("a = 1\n")
         (repo / "other.txt").write_text("o\n")
