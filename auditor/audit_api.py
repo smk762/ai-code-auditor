@@ -153,7 +153,6 @@ from collections.abc import Callable
 from typing import Any, Literal, get_args
 from urllib.parse import urlsplit
 
-import dataclasses
 from dataclasses import asdict
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
@@ -2785,10 +2784,9 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     # A diff the model couldn't review is not a clean one (#289): say so, and emit no packs from it, the same
     # rule the merge refresh follows.
     # Files whose reviews wait in a batch are judged apart, as the merge refresh does: waiting, not blind.
-    in_flight = set(result.pending_files)
-    blind = blind_reason(dataclasses.replace(
-        result, unreviewed_files=[f for f in result.unreviewed_files if f not in in_flight]), resolve_repo_path(repo))
-    waiting = list(result.pending_batches) if not blind else []
+    in_flight = set(getattr(result, "pending_files", None) or [])
+    blind = blind_reason(result, resolve_repo_path(repo), waiting=in_flight)
+    waiting = list(getattr(result, "pending_batches", None) or []) if not blind else []
     try:
         packs = [] if blind or waiting else emit_packs_from_findings(
             result.findings,
@@ -2811,7 +2809,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
         "status": "not_audited" if blind else "pending" if waiting else "audited",
         "unreviewed_files": sorted(result.unreviewed_files),
         **({"message": f"not audited: {blind}; no packs emitted"} if blind else {}),
-        **({"pending_batches": waiting, "pending_files": sorted(result.pending_files),
+        **({"pending_batches": waiting, "pending_files": sorted(in_flight),
             "message": (f"pending: {len(in_flight)} file(s) wait for reviews in batch {', '.join(waiting)} "
                         "(at most 24 h); send the same request again once it ends; no packs emitted")}
            if waiting else {}),

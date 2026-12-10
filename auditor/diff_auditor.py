@@ -100,7 +100,7 @@ def get_diff_between_refs(repo_path: Path, before: str, after: str = "HEAD", *, 
     return result.stdout
 
 
-def blind_reason(result: DiffAuditResult, root: Path) -> str:
+def blind_reason(result: DiffAuditResult, root: Path, *, waiting: set[str] | frozenset[str] = frozenset()) -> str:
     """Why *result* can't be read as an audit, or ``""`` when it can. *root* is the checkout its units are
     named under (``path_root``, else the repo path).
 
@@ -108,8 +108,9 @@ def blind_reason(result: DiffAuditResult, root: Path) -> str:
     review that went unreviewed, or nothing the change affects reviewed at all (no changed file had a unit,
     an import line say, and every importer went unreviewed, or there was no unit to review at all). Judged on the changed files first: their
     importers are mostly cached reviews, which would make a change whose own code went unreviewed look
-    audited (#287, #289)."""
-    unreviewed = set(result.unreviewed_files)
+    audited (#287, #289). Files in *waiting* (their reviews are in a batch still running: ``pending_files``) are
+    judged as reviewed here: the caller reports the result as waiting on them, not as blind."""
+    unreviewed = set(result.unreviewed_files) - set(waiting)
     unit_files = {u.file_path for u in result.units_analyzed}
     changed = {str(Path(root) / p) for p in result.impact.directly_changed}
     changed_with_units = changed & unit_files
@@ -252,7 +253,7 @@ def run_diff_audit(
 def _batch_queue(llm: LLMClient) -> Any:
     """A background audit's batch queue, set on *llm*; None (calls go out one by one) for a provider without
     Message Batches, a cache-only or cacheless client, or when the queue can't be built."""
-    if llm.provider != "anthropic" or llm.cache is None or llm.cache_only:
+    if getattr(llm, "provider", "") != "anthropic" or getattr(llm, "cache", None) is None or llm.cache_only:
         return None
     from auditor import batch_review
 

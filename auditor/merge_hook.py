@@ -17,7 +17,6 @@ Debounce
 from __future__ import annotations
 
 import copy
-import dataclasses
 import hashlib
 import hmac
 import json
@@ -561,13 +560,11 @@ def run_merge_refresh(
                 # A blind audit's other findings wait for a full audit rather than stand in for one. Files waiting
                 # on a batch are judged apart: a merge whose only gap is reviews in flight waits for them (pending,
                 # no attempt counted); one the model failed on besides is an ordinary failed attempt.
-                in_flight = set(result.pending_files)
-                failed = dataclasses.replace(
-                    result, unreviewed_files=[f for f in result.unreviewed_files if f not in in_flight])
-                if blind := blind_reason(failed, mirror):
+                in_flight = set(getattr(result, "pending_files", None) or [])
+                if blind := blind_reason(result, mirror, waiting=in_flight):
                     not_audited = f"{blind}; no packs emitted"
-                elif result.pending_batches:
-                    waiting = list(result.pending_batches)
+                elif pending_batches := list(getattr(result, "pending_batches", None) or []):
+                    waiting = pending_batches
                     not_audited = (f"pending batch {', '.join(waiting)}: {len(in_flight)} file(s) wait for their "
                                    f"reviews; no packs emitted")
                 else:
