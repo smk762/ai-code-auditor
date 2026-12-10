@@ -427,7 +427,11 @@ def load_notes(repo) -> list[dict]:
             continue
         p = note_path(repo.name, rel(f, root), text)
         if p.exists():
-            notes.append(json.loads(p.read_text()))
+            try:
+                notes.append(json.loads(p.read_text()))
+            except (OSError, ValueError):
+                # A truncated or unreadable cache file must not discard notes already loaded.
+                continue
     return notes
 
 

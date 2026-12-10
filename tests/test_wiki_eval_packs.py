@@ -150,6 +150,29 @@ def _note_reply(text: str) -> dict:
     return {"text": text, "latency_s": 1.0, "cost": 0.25, "input_tokens": 10, "output_tokens": 5}
 
 
+def test_one_malformed_note_file_does_not_abort_the_load(we, repo, tmp_path: Path, monkeypatch) -> None:
+    """A truncated or unreadable note is skipped; notes already collected are kept."""
+    root = Path(repo.path)
+    (root / "b.py").write_text("def g():\n    return 2\n")
+    (root / "c.py").write_text("def h():\n    return 3\n")
+    monkeypatch.setattr(we, "NOTES_DIR", tmp_path / "notes")
+    monkeypatch.setattr(we, "source_files", lambda repo: sorted(root.glob("*.py")))
+
+    def cache(name: str) -> Path:
+        text = (root / name).read_text(encoding="utf-8")
+        path = we.note_path(repo.name, name, text)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    cache("app.py").write_text("{truncated")  # ValueError: json.JSONDecodeError
+    cache("b.py").mkdir()  # OSError: IsADirectoryError on read_text
+    good = {"path": "c.py", "lines": 2, "summary": "ok", "role": "helper",
+            "key_symbols": [], "interfaces": [], "dependencies": []}
+    cache("c.py").write_text(json.dumps(good))
+
+    assert we.load_notes(repo) == [good]
+
+
 def test_one_bad_note_is_counted_not_fatal(we, repo, tmp_path: Path, monkeypatch) -> None:
     def call(cl, model, effort, *, system=None, content, max_tokens, schema=None):
         if "app.py" in content:
