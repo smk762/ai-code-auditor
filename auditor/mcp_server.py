@@ -134,8 +134,8 @@ def _explain(resp: httpx.Response) -> str:
     if code == 429:
         wait = resp.headers.get("retry-after", "a few")
         return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."
-    if code == 409:
-        return f"{detail}. Pick another pack from packs_bundle."
+    if code == 409:  # a held pack's 409 already says where to look next
+        return detail if "packs_bundle" in detail else f"{detail}. Pick another pack from packs_bundle."
     return f"{code}: {detail}"
 
 

@@ -149,7 +149,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from dataclasses import asdict
@@ -166,7 +166,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
-from auditor.agent_pack import CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
+from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
@@ -254,18 +254,51 @@ def _route_template(request: Request) -> str:
     return "(unmatched)"
 
 
-# ── action log (#269) ────────────────────────────────────────────────────────
-# One append-only line per write request, refused ones included (auditor/action_log.py). Added after the
-# timer, so it is the outer middleware and sees every status, a crash's 500 too.
+def _declared_fields(route: object) -> frozenset[str]:
+    """Every field name the route declares: its path, query, header and body parameters and, walking the body
+    models' annotations, their fields at any depth. A validation ``loc`` part outside this set is a key the
+    caller chose (``action_log.invalid_fields``)."""
+    names: set[str] = set()
+    seen: set[type] = set()
+
+    def walk(tp: object) -> None:
+        if isinstance(tp, type) and issubclass(tp, BaseModel):
+            if tp in seen:
+                return
+            seen.add(tp)
+            for name, f in tp.model_fields.items():
+                names.add(name)
+                if f.alias:
+                    names.add(f.alias)
+                walk(f.annotation)
+        for arg in get_args(tp):
+            walk(arg)
+
+    dep = getattr(route, "dependant", None)
+    stack = [dep] if dep is not None else []
+    while stack:
+        d = stack.pop()
+        stack.extend(d.dependencies)
+        for group in (d.path_params, d.query_params, d.header_params, d.cookie_params, d.body_params):
+            for f in group:
+                names.update({f.name, f.alias})
+                walk(f.field_info.annotation)
+    return frozenset(n for n in names if n)
+
+
+# A body or query the route's model rejects, logged before FastAPI answers it.
 @app.exception_handler(RequestValidationError)
 async def _log_invalid_request(request: Request, exc: RequestValidationError):
     """A body or query the route's model rejects: logged as ``invalid_request`` with the failing fields, then
     answered exactly as FastAPI would."""
     action_log.refuse("invalid_request")
-    action_log.note(invalid=action_log.invalid_fields(exc.errors()))
+    action_log.note(invalid=action_log.invalid_fields(exc.errors(), _declared_fields(request.scope.get("route"))))
     return await request_validation_exception_handler(request, exc)
 
 
+# ── action log (#269) ────────────────────────────────────────────────────────
+# One append-only line per write request, refused ones included (auditor/action_log.py). Added after the
+# timer, so it is the outer middleware and sees every status, a crash's 500 too.
 @app.middleware("http")
 async def _log_actions(request: Request, call_next):
     if request.method in action_log.READ_METHODS:
@@ -1826,6 +1859,7 @@ def _require_admin_auth(
         action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     if grant is not None and grant.scope != "admin":
+        action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}; "
                                                     "managing agent tokens needs admin")
 
@@ -2319,6 +2353,7 @@ def _require_person_auth(
         action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     if grant is not None:
+        action_log.refuse("agent_not_person")
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token can't label harm: only a person does")
 
 
@@ -4195,6 +4230,7 @@ def _require_person(
         action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     if grant is not None or action_log.agent():
+        action_log.refuse("agent_not_person")
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
                                                     "revoke one (admin included); use the shared token or an admin JWT")
     if action_log.caller() != "jwt":
@@ -4398,7 +4434,7 @@ def get_agent_pack_bundle(
     q: str = Query(default="", description="Boost specialists matching id/title/path/kind"),
     limit_specialists: int = Query(default=5, ge=0, le=50),
     status: str = Query(
-        default="open,unverified",
+        default=",".join(BUNDLE_STATUSES),
         description="Specialist statuses to include (comma-separated); the default is the claimable ones",
     ),
 ) -> JSONResponse:
@@ -4476,6 +4512,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
 
     action_log.note(to=request.status, force=bool(request.force), override=bool(request.override_reason))
     if action_log.scope() == "work" and (request.force or request.override_reason):
+        action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
                                                     "override_reason; ask a person (admin)")
     expect = request.expect_status
@@ -4493,7 +4530,11 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
             expect=expect,
             override_reason=request.override_reason,
         )
-    except (DirectResolveRefused, BulkWontfixRefused) as exc:
+    except DirectResolveRefused as exc:
+        action_log.refuse("direct_resolve_refused")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except BulkWontfixRefused as exc:
+        action_log.refuse("bulk_wontfix_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PackStatusConflict as exc:
         action_log.refuse("pack_held")
@@ -4503,6 +4544,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
             "status": exc.current, "status_note": exc.note, "status_updated_at": exc.at,
         }) from exc
     if updated is None:
+        action_log.refuse("pack_not_found")
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
     # Retrieval reflects the new status (best-effort), sent after the response so a slow RAG
     # service never holds up the claim.
