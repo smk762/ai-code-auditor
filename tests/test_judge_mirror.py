@@ -123,7 +123,7 @@ def test_the_mirror_prompt_states_the_bar_for_both_verdicts_alike(monkeypatch) -
     together with its opposite."""
     me = _load(monkeypatch)
     text = me.MIRROR_INSTRUCTIONS
-    for verdict in ('"real"', '"false_positive"', '"unclear"'):
+    for verdict in ('"real"', '"latent"', '"false_positive"', '"unclear"'):
         assert f"- {verdict}:" in text
     assert "A guard you did not trace is not a refutation, and a scenario you did" in text
     assert "not trace is not a confirmation" in text
@@ -144,6 +144,10 @@ def test_a_verdict_needs_a_citation_of_a_file_at_the_commit(tmp_path) -> None:
     spec.loader.exec_module(me)
     repo, reviewed = _repo(tmp_path)
     reader = me.mirror_reader(repo, ref=reviewed)
+    latent = me.ground(_finding("latent", "guard.py:1: no check here", "guard.py:2: caller raises"), reader)
+    assert latent["findings"][0]["verdict"] == "latent"
+    assert me.ground(_finding("latent"), reader)["findings"][0]["verdict"] == "unclear"
+    assert "latent" in me.JUDGE_MIRROR_SCHEMA["properties"]["findings"]["items"]["properties"]["verdict"]["enum"]
     kept = me.ground(_finding("false_positive", "guard.py:2-3: raises on None"), reader)["findings"][0]
     assert kept["verdict"] == "false_positive" and "verdict_raw" not in kept
     absolute = me.ground(_finding("real", f"{repo}/guard.py:1: no check"), reader)["findings"][0]

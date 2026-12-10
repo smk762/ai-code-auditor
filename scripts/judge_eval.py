@@ -54,9 +54,23 @@ def main() -> int:
                     help="let the judge read the repo at each case's commit (model_eval --judge-mirror)")
     ap.add_argument("--exclude", action="append", default=[], metavar="SAMPLE_JSON",
                     help="leave out every pack in an earlier run's sample.json (a held-out set); repeatable")
+    ap.add_argument("--labels", default="", metavar="LABEL_THESE.md",
+                    help="a person's filled-in checklist: score the labelled cases against it too")
+    ap.add_argument("--rescore", default="", metavar="RUN_DIR",
+                    help="score an earlier run's judgements.jsonl again (with --labels); calls no model")
     ap.add_argument("--dry-run", action="store_true", help="sample and price; call no model")
     ap.add_argument("--yes", action="store_true", help="spend: without it the run stops after the price")
     args = ap.parse_args()
+
+    labels = judge_eval.labels_from_checklist(Path(args.labels).read_text(encoding="utf-8")) if args.labels else {}
+    if args.rescore:
+        run = Path(args.rescore)
+        rows = [json.loads(line) for line in (run / "judgements.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+        result = judge_eval.score(rows, labels)
+        (run / "result_labelled.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        print(judge_eval.markdown(result, f"rescored {run.name}, {len(labels)} person labels"))
+        return 0
 
     me = _model_eval()
     packs_dir = Path(args.packs_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports")
@@ -136,7 +150,7 @@ def main() -> int:
     with (out / "judgements.jsonl").open("w", encoding="utf-8") as fh:
         for r in results:
             fh.write(json.dumps(r) + "\n")
-    result = {**judge_eval.score(results), "model": me.JUDGE.model, "effort": me.JUDGE.effort, "mirror": args.mirror,
+    result = {**judge_eval.score(results, labels), "model": me.JUDGE.model, "effort": me.JUDGE.effort, "mirror": args.mirror,
               "cost": round(sum(r.get("cost") or 0.0 for r in results), 4)}
     (out / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     md = judge_eval.markdown(result, f"{me.JUDGE.model} @ {me.JUDGE.effort}" + (", reading the repo" if args.mirror else "")) + f"\nSpend: ${result['cost']:.2f}\n"

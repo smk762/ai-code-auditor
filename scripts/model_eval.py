@@ -280,8 +280,11 @@ Then give each finding a verdict:
 - "real": you can state a concrete case (an input or state that reaches the line through code you read) in which \
 the failure happens, and nothing you read stops it; or the finding names a genuine contract violation or \
 maintainability problem that a senior engineer on this codebase would want fixed, and the code shows it.
+- "latent": the code does what the finding says and that is a defect in the code itself, but a guard you read \
+covers every way in that exists today, so the failure cannot happen now. It would if a new caller, or a change \
+to a guard, let the input through.
 - "false_positive": code you read shows the claim is wrong: the described code is not there or does not behave as \
-claimed, a guard covering every way in prevents the failure, or the behaviour is intended and harmless.
+claimed, or the behaviour is intended and harmless.
 - "unclear": what you can read does not settle it, for example when the deciding code is outside the repository \
 (a dependency, a deployment setting) or you could not trace the ways in.
 
@@ -291,7 +294,8 @@ where it would be and found nothing. Do not settle doubt by leaning either way.
 
 For each finding also give:
 - evidence: the code your verdict rests on, each item "path:line[-line]: what it shows", with paths relative to the \
-repository root. A "real" or "false_positive" verdict needs at least one item.
+repository root. A "real", "latent" or "false_positive" verdict needs at least one item; for "latent", cite both the \
+defect and the guard.
 - reason: one or two sentences that connect the evidence to the verdict.
 - issue_key: a short snake_case key for the underlying issue. Findings that describe the SAME underlying issue MUST \
 share the same issue_key, even if worded differently or given different severities. False positives get the key \
@@ -310,6 +314,8 @@ JUDGE_MIRROR_SCHEMA: dict[str, Any] = {
         "findings": {"type": "array", "items": {
             **JUDGE_SCHEMA["properties"]["findings"]["items"],
             "properties": {**JUDGE_SCHEMA["properties"]["findings"]["items"]["properties"],
+                           "verdict": {"type": "string",
+                                       "enum": ["real", "latent", "false_positive", "unclear"]},
                            "evidence": {"type": "array", "items": {"type": "string"}},
                            "reason": {"type": "string"}},
             "required": [*JUDGE_SCHEMA["properties"]["findings"]["items"]["required"], "evidence", "reason"],
@@ -320,13 +326,13 @@ _CITATION = re.compile(r"^\s*`?([^\s:`]+):(\d+)")
 
 
 def ground(judgement: dict | None, reader: Any) -> dict | None:
-    """A mirror judgement with each "real" or "false_positive" verdict checked against its evidence: one with no
+    """A mirror judgement with each "real", "latent" or "false_positive" verdict checked against its evidence: one with no
     item naming a file that exists at the reader's commit becomes "unclear", the judge's own word kept as
     ``verdict_raw``. A citation is a claim too; only one that points at real code counts."""
     if not judgement:
         return judgement
     for f in judgement.get("findings") or []:
-        if not isinstance(f, dict) or f.get("verdict") not in ("real", "false_positive"):
+        if not isinstance(f, dict) or f.get("verdict") not in ("real", "latent", "false_positive"):
             continue
         root = f"{getattr(reader, 'root', '')}/"
         cited = [m.group(1).removeprefix(root).removeprefix("./")
