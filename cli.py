@@ -2529,8 +2529,8 @@ def _run_repair(
         if pack_id and audit_api_base:
             # rag-chat fetches the pack from --audit-api-base, not from this host: the gate below judges the
             # local copy, so the pushed run must be on the same pack (pack-ai-code-auditor-0a9bba0ff5)
-            remote = _fetch_remote_pack(audit_api_base, pack_id)
-            if _repair_gate_fields(remote) != fields:
+            remote_pack = _fetch_remote_pack(audit_api_base, pack_id)
+            if _repair_gate_fields(remote_pack) != fields:
                 raise SystemExit(f"Pack {pack_id} at {audit_api_base} differs from {cfg.output_dir}'s copy "
                                  "(repo, class, severity, file or title): the autonomy gate judged the local "
                                  "one, so not pushing a run on the other.")
@@ -3051,7 +3051,7 @@ def main() -> None:
 
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
-            from auditor.agent_pack import DirectResolveRefused
+            from auditor.agent_pack import BulkWontfixRefused, DirectResolveRefused
 
             try:
                 updated = update_pack_status(
@@ -3062,7 +3062,7 @@ def main() -> None:
                     public_base_url=public_base_url(),
                     override_reason=args.override_reason,
                 )
-            except DirectResolveRefused as exc:
+            except (DirectResolveRefused, BulkWontfixRefused) as exc:
                 raise SystemExit(str(exc)) from exc
             if updated is None:
                 raise SystemExit(f"Pack not found: {args.pack_id}")

@@ -19,6 +19,11 @@
 #            With share_pct on every arm, a pack's point in 0-100 (sha256 mod 10000 / 100) falls in an arm's band,
 #            in the order listed, and the rest of the tier falls through (one arm is then allowed: a share). Without
 #            share_pct the arms split the tier evenly: sha256 mod the number of arms indexes the list.
+#   sample   optional fixed sample (samples/<name>.json, beside this file; even split only), drawn by
+#            `ai-audit compare draw`: the comparison deals only the pack ids listed there, each to the arm the hash
+#            gives it (loading refuses a file that moves one), and every other pack of the tier falls through to
+#            the next comparison, as a pack past the arms' shares does. Without it the comparison deals the whole tier.
+#   note     optional free text, shown in the report.
 #
 # Order matters: a pack of a tier goes to the first comparison of that tier that deals it an arm which may take it;
 # one that falls through, or whose arm is held (an outside model in a repo that hasn't set allow_outside_models, its

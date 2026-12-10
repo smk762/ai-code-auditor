@@ -32,6 +32,27 @@ def test_bad_taxonomy_is_refused(tmp_path: Path) -> None:
     p.write_text("classes:\n  - {id: a, title: [x]}\nstatic_rules:\n  bandit: {B1: nope}\n")
     with pytest.raises(ValueError, match="unknown classes"):
         fc.load_taxonomy(p)
+    p.write_text("classes:\n  - {id: a, title: [x]}\nfamilies:\n  f: [a, nope]\n")
+    with pytest.raises(ValueError, match="unknown label"):
+        fc.load_taxonomy(p)
+    p.write_text("classes:\n  - {id: a, title: [x]}\n  - {id: b, title: [y]}\nfamilies:\n  f: [a]\n  g: [a, b]\n")
+    with pytest.raises(ValueError, match="two families"):
+        fc.load_taxonomy(p)
+
+
+def test_families_group_only_the_coin_toss_classes() -> None:
+    """The correctness family holds the generic classes; no guardable class and no `unclear` is in one."""
+    tax = fc.taxonomy()
+    assert tax.family("missing_validation") == tax.family("logic_error") == "correctness"
+    assert tax.family("ssrf") == "ssrf" and tax.family("unclear") == "unclear"
+    guardable = {c.id for c in tax.classes if c.guard != "none"}
+    assert not guardable & set(tax.families), "a guardable class must be scored exactly"
+
+
+def test_family_extra_labels_match_the_models_extra_labels() -> None:
+    from auditor.finding_class_llm import EXTRA_LABELS
+
+    assert fc.FAMILY_EXTRA_LABELS == EXTRA_LABELS
 
 
 @pytest.mark.parametrize("title,cls", [
@@ -89,6 +110,8 @@ def test_evaluate_reports_precision_coverage_and_mistakes(tmp_path: Path, monkey
     assert (t["n"], t["classified"], t["right"]) == (4, 3, 2)
     assert t["precision"] == pytest.approx(2 / 3, abs=1e-3) and t["coverage"] == 0.75
     assert t["wrong"][0]["gold"] == "logic_error" and t["wrong"][0]["got"] == "unhandled_error"
+    # logic_error and unhandled_error share the correctness family: right by family, wrong exactly
+    assert t["wrong"][0]["same_family"] and t["right_family"] == 3 and t["precision_family"] == 1.0
     assert r["sets"]["dev"]["precision"] == 1.0
 
     eval_dir = tmp_path / "eval"

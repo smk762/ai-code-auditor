@@ -33,6 +33,7 @@ from typing import Any
 from sqlalchemy import text
 
 from auditor import finding_embeddings as fe
+from auditor.fsutil import atomic_write_text
 
 THRESHOLD = 0.12  # the loosest threshold where the neighbour vote stayed at 100% (49/49, 2026-12-05)
 MIN_VOTES = 2  # classed neighbours a suggestion needs
@@ -99,6 +100,7 @@ def vectors(output_dir: str | Path, packs: list[dict[str, Any]], *, embedder: fe
         cache = {}
     keys = {p["pack_id"]: _sha(emb.identity, p["text"]) for p in packs}
     todo = [p for p in packs if keys[p["pack_id"]] not in cache]
+    live = set(keys.values())
     for i in range(0, len(todo), fe.BATCH):
         chunk = todo[i:i + fe.BATCH]
         texts = [p["text"] for p in chunk]
@@ -109,10 +111,8 @@ def vectors(output_dir: str | Path, packs: list[dict[str, Any]], *, embedder: fe
                 got = session(texts)
         for p, v in zip(chunk, got, strict=True):
             cache[keys[p["pack_id"]]] = v
-    if todo:
-        live = set(keys.values())
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({k: v for k, v in cache.items() if k in live}), encoding="utf-8")
+        atomic_write_text(path, json.dumps({k: v for k, v in cache.items() if k in live}))
     return {pid: cache[k] for pid, k in keys.items()}
 
 

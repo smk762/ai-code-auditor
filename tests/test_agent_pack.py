@@ -833,3 +833,51 @@ def test_stable_pack_id_digest_never_changes():
 
     assert stable_pack_id(repo="ai-code-auditor", file_path="auditor/x.py", title="A title",
                           source="nightly") == "pack-ai-code-auditor-0bc67d0c8d"
+
+
+def test_one_wontfix_note_on_many_packs_is_refused_as_a_bulk_close(tmp_path: Path, monkeypatch):
+    """#645: one note closed 1,709 packs nobody had looked at one by one. A note already used on
+    BULK_WONTFIX_MAX other packs within the window is refused unless a person gives a reason."""
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+
+    from auditor import agent_pack as ap
+
+    monkeypatch.setattr(ap, "BULK_WONTFIX_MAX", 3)
+    for i in range(6):
+        write_pack(_mk_pack(f"pack-{i}"), tmp_path)
+    rebuild_index(tmp_path)
+    note = "Closed: importer-only finding, the nightly reviews these"
+    for i in range(3):
+        assert ap.update_pack_status(tmp_path, f"pack-{i}", "wontfix", note)["status"] == "wontfix"
+    # the same note again for the same pack isn't another pack; a differently worded note is its own
+    assert ap.update_pack_status(tmp_path, "pack-0", "wontfix", note)["status"] == "wontfix"
+    with pytest.raises(ap.BulkWontfixRefused, match="closed 3 other packs"):
+        ap.update_pack_status(tmp_path, "pack-3", "wontfix", "  closed: IMPORTER-only finding,  the nightly reviews these")
+    assert load_pack(tmp_path, "pack-3")["status"] == "open"  # nothing written
+    assert ap.update_pack_status(tmp_path, "pack-3", "wontfix", "the guard at line 40 already checks the scheme")
+    # a person's reason lets it through, in the note
+    got = ap.update_pack_status(tmp_path, "pack-4", "wontfix", note,
+                                override_reason="checked each of these against dev by hand")
+    assert got["status_note"].startswith(ap.OVERRIDE_PREFIX + "checked each")
+    # outside the window, the old uses don't count
+    log = tmp_path / "agent_packs" / ap._WONTFIX_NOTES
+    old = (datetime.now(UTC) - timedelta(hours=ap.BULK_WONTFIX_HOURS + 1)).isoformat()
+    log.write_text("".join(_json.dumps({**_json.loads(ln), "at": old}) + "\n"
+                           for ln in log.read_text().splitlines()))
+    assert ap.update_pack_status(tmp_path, "pack-5", "wontfix", note)["status"] == "wontfix"
+    assert len(log.read_text().splitlines()) == 1  # expired lines are dropped on the next write
+
+
+def test_the_status_route_answers_a_bulk_wontfix_with_422(tmp_path: Path, monkeypatch):
+    from auditor import agent_pack as ap
+
+    monkeypatch.setattr(ap, "BULK_WONTFIX_MAX", 1)
+    for i in range(2):
+        write_pack(_mk_pack(f"pack-{i}"), tmp_path)
+    rebuild_index(tmp_path)
+    client = _client(tmp_path, monkeypatch)
+    body = {"status": "wontfix", "note": "same note for all"}
+    assert client.post("/audit/packs/pack-0/status", json=body).status_code == 200
+    resp = client.post("/audit/packs/pack-1/status", json=body)
+    assert resp.status_code == 422 and "bulk close" in resp.text
