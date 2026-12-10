@@ -33,4 +33,6 @@ jobs:
           scripts/install_locked.sh --editable
 
       - name: Check suite copies on dev
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # API rate limit only; it sees no other repo's private files
         run: python scripts/check_pack_awareness.py
