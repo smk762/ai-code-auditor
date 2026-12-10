@@ -69,7 +69,7 @@ PENDING_BATCH = "pending batch"  # a merge job's state while its reviews wait in
 
 def merge_audit_batch() -> bool:
     """A merge refresh sends its review-cache misses as one Message Batch (half price) and waits for it as
-    ``pending batch`` (the owner, 2026-12-10: nobody waits on a merge refresh). Off, it calls the model per miss."""
+    ``pending batch`` (nobody waits on a merge refresh). Off, it calls the model per miss."""
     return _bool_env("AI_AUDIT_MERGE_AUDIT_BATCH", True)
 
 

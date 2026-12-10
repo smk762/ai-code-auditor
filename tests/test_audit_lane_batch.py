@@ -1,4 +1,4 @@
-"""The Haiku ``audit`` lane on Message Batches (the owner, 2026-12-10: "move haiku to batch, I can wait").
+"""The Haiku ``audit`` lane on Message Batches.
 
 A background audit (the merge refresh, ``POST /audit/diff`` with ``background``) sends its review-cache misses as
 one batch under the sync call's own request and key, reserves it in the ``audit`` lane, and reports itself waiting;

@@ -353,7 +353,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
 
 # ── The merge refresh's audit on Message Batches (lane ``audit``) ─────────────────────────────────────────────
 #
-# The owner, 2026-12-10: "move haiku to batch, I can wait". A merge refresh (merge-poll, the webhook) no longer calls
+# Nobody waits on a merge refresh, so its reviews go at the batch rate. A merge refresh (merge-poll, the webhook) no longer calls
 # the model per cache miss: :func:`audit_queue` first harvests whatever of the lane's batches has ended into the
 # review cache, the misses that are left join one batch (:func:`submit_queue`), and the refresh reports the merge
 # ``pending batch`` (merge_state keeps it pending without counting an attempt). The next poll's retry finds the

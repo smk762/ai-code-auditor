@@ -157,8 +157,8 @@ def prompt_blocks(segments: list[tuple[str, bool]], *, ttl: str | None = None) -
 
 
 class BatchQueue:
-    """A background audit's cache misses, sent as one Message Batch instead of one call each (the owner,
-    2026-12-10: half price, and nobody waits on a merge refresh). Built by ``batch_review.audit_queue``.
+    """A background audit's cache misses, sent as one Message Batch instead of one call each (half
+    price; nobody waits on a merge refresh). Built by ``batch_review.audit_queue``.
 
     *inflight* maps a review key to the batch already holding it; *tried* are keys a batch was sent for that ended
     (or went stale) without leaving a review in the cache: those get one sync call, never a second batch."""
