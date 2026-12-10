@@ -146,7 +146,9 @@ RELABEL["v3"] = RELABEL["v2"]  # v3 only narrows undecodable_input: the same row
 
 def relabel_queue(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]], version: str,
                   tax: Taxonomy | None = None) -> list[dict[str, Any]]:
-    """Gold rows (first labels) the taxonomy change in *version* may have moved, each with its saved relabel."""
+    """Gold rows the taxonomy change in *version* may have moved, each with its saved relabel. ``label`` is the row's
+    current label: the adjudicated one where a second labeller settled it (the first kept as ``label_first``), so the
+    page's Keep saves that, never the first label over an adjudication (#649)."""
     from auditor.finding_class import classify
 
     spec = RELABEL[version]
@@ -155,7 +157,9 @@ def relabel_queue(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]]
     for r in sorted(rows, key=lambda r: _order_key(r["id"])):
         text = f"{r.get('title') or ''} {r.get('desc') or ''}"
         if classify(str(r.get("title") or ""), tax=tax).cls in spec["classes"] or spec["hint"].search(text):
-            out.append({**r, "relabel": (reviews.get(r["id"]) or {}).get("relabel", "")})
+            rv = reviews.get(r["id"]) or {}
+            current = rv["final"] if rv.get("final") not in (None, UNCLEAR) else r["label"]
+            out.append({**r, "label": current, "label_first": r["label"], "relabel": rv.get("relabel", "")})
     return out
 
 
