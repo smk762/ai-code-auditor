@@ -24,9 +24,9 @@ a draft only when the change touches auth, secrets, migrations, data deletion or
 or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body
 what it waits for.
 
-**Review a sensitive or big feature PR before it merges.** A PR into `dev` that no pack produced (no `Pack:`
-trailer) needs a review of its head when it touches a sensitive path, the merge policy or `.github/workflows/`, or
-adds 400 lines or more (`pre_merge_review.min_added_lines`). Run `/code-review high --fix` on it in the session
+**Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it
+touches a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no
+`Pack:` trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). Run `/code-review high --fix` on it in the session
 that wrote it. Before fixing, re-check each finding's severity
 against the code: the review over-grades, and in its pilot only 6 of 28 HIGH/MEDIUM findings were really MEDIUM+.
 Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. Push the fixes, then record the review on

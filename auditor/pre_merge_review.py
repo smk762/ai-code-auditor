@@ -1,8 +1,9 @@
 """The pre-merge review check: a feature PR into dev that is sensitive or big carries a review of its head.
 
-A feature PR (no ``Pack:`` trailer, no "Audit packs" section, not a bot's) into ``dev`` *needs* a review when it
-touches a sensitive path (``autonomy.sensitive_reason``), the merge policy (``autonomy.policy_reason``) or
-``.github/workflows/``, or adds ``pre_merge_review.min_added_lines`` lines or more (``config/limits.yaml``). It *has*
+A PR into ``dev`` that isn't a bot's *needs* a review when it touches a sensitive path
+(``autonomy.sensitive_reason``), the merge policy (``autonomy.policy_reason``) or ``.github/workflows/``, or, for a
+feature PR (no ``Pack:`` trailer, no "Audit packs" section), adds ``pre_merge_review.min_added_lines`` lines or more
+(``config/limits.yaml``). The body is the author's free text, so a pack marker in it waives only the size floor. It *has*
 one when a comment by an owner, member or collaborator carries :data:`MARKER` naming the PR's current head commit:
 the authoring session posts it after ``/code-review high --fix`` and pushing the fixes (house rules §2).
 
@@ -45,7 +46,9 @@ class Result:
 
 
 def is_pack_pr(body: str | None) -> bool:
-    """A PR an audit pack produced: it carries validate_patch evidence and is exempt."""
+    """A PR an audit pack produced: it carries validate_patch evidence, so the size floor is waived.
+
+    The body is the author's free text: it never waives the sensitive, merge-policy or workflow gates."""
     return bool(re.search(r"^Pack:|Audit packs", body or "", re.MULTILINE))
 
 
@@ -62,7 +65,7 @@ def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: i
 
     from auditor import autonomy
 
-    if base != BASE or author_is_bot or is_pack_pr(body):
+    if base != BASE or author_is_bot:
         return ""
     if sens := autonomy.sensitive_reason(autonomy.load_config(), [], paths, title):
         return f"sensitive: {sens}"
@@ -71,7 +74,7 @@ def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: i
     if wf := next((p for p in paths if fnmatch.fnmatch(p, WORKFLOW_GLOB)), None):
         return f"CI workflow: {wf}"
     floor = min_added_lines() if min_lines is None else min_lines
-    if additions >= floor:
+    if additions >= floor and not is_pack_pr(body):
         return f"{additions} added lines (>= {floor})"
     return ""
 
