@@ -667,17 +667,20 @@ def _declared_deps(root: Path) -> tuple[list[Path], list[str]]:
         import tomllib
 
         try:
-            project = (tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project") or {})
+            project = _table(tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project"))
         except (OSError, ValueError):
             project = {}
-        extras = project.get("optional-dependencies") or {}
+        # what isn't a list of requirements is ignored, as a malformed [project] is: one bad file, not a crash
+        extras = {name: [str(s) for s in deps] for name, deps in _table(project.get("optional-dependencies")).items()
+                  if isinstance(deps, list)}
+        deps = project.get("dependencies")
         own = canonicalize_name(str(project.get("name") or ""))
-        specs += _expand_self_refs([str(s) for s in project.get("dependencies") or []], own, extras)
+        specs += _expand_self_refs([str(s) for s in deps] if isinstance(deps, list) else [], own, extras)
         names = [*_PYPROJECT_EXTRAS, *ci_test_extras(root)]
         if ALL_EXTRAS in names:
             names = [*_PYPROJECT_EXTRAS, *extras]
         for name in dict.fromkeys(n for n in names if n != ALL_EXTRAS):
-            specs += _expand_self_refs([str(s) for s in extras.get(name) or []], own, extras, frozenset({name}))
+            specs += _expand_self_refs(extras.get(name, []), own, extras, frozenset({name}))
     return req_files, list(dict.fromkeys(specs))
 
 
@@ -777,7 +780,7 @@ def requires_python(root: Path) -> str:
     import tomllib
 
     try:
-        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project") or {}
+        project = _table(tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project"))
     except (OSError, ValueError):
         return ""
     return str(project.get("requires-python") or "").strip()
