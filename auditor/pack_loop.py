@@ -43,7 +43,7 @@ split instead of hiding it.
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
 step stops at the open PR instead of watching CI), with a 1-hour prompt cache (:func:`session_env`), under
-``--max-budget-usd``. A session authenticates as its own agent, with a work-scoped token
+``--max-budget-usd`` and at a fixed effort (:data:`EFFORT`). A session authenticates as its own agent, with a work-scoped token
 (``AI_AUDIT_AGENT_TOKEN``, :func:`session_settings`); the shared ``AI_AUDIT_API_TOKEN`` is the loop's own, for
 the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs (the nightly
 run has no total: each model provider works at most its ``pack_loop.night_packs_per_severity`` packs of each
@@ -153,6 +153,11 @@ OUTSIDE_MIN_SESSION_USD = 0.25
 # fit, which leaves up to a cap unspent; a fix session takes what is left instead, so the night's red PRs aren't left
 # for the next one. Sessions averaged $0.42 and the dearest resolve $0.79 (2026-12-08/09).
 CLAUDE_MIN_FIX_USD = 1.00
+# Every Claude session's reasoning effort, passed explicitly so a person's own settings (effortLevel in
+# ~/.claude/settings.json) can't change what the model comparisons measure or cost. medium is what every session on
+# record ran at (2026-12-05 to 12-09 transcripts).
+EFFORT = "medium"
+EFFORT_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
@@ -332,6 +337,7 @@ class Outcome:
     model: str = ""
     tier: str = ""
     route_why: str = ""
+    effort: str = ""  # the --effort a Claude session ran at; "" for an outside model, which is sent none
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
@@ -392,6 +398,7 @@ class CiResult:
     action: str = "none"  # none | fix | needs_human
     started_at: str = ""
     model: str = ""
+    effort: str = ""
     billing: str = "api"
     limited: bool = False
     cost_usd: float = 0.0
@@ -653,7 +660,7 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
-    for var in SHARED_SECRET_VARS:
+    for var in (*SHARED_SECRET_VARS, EFFORT_VAR):  # the effort is --effort's (EFFORT), not the host's
         env.pop(var, None)
     if agent_token:
         env[agent_tokens.ENV_VAR] = agent_token
@@ -750,7 +757,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
                          budget_usd=budget_usd, model=model, note=note, billing=billing)
     # the prefix the action log writes for the session's requests (never the token): the action record joins them
     sha = {"token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]}
-    cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
+    cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
            "--max-budget-usd", f"{budget_usd:.2f}", "--settings", str(settings)]
     try:
         proc = _run_group(cmd, cwd=cwd, timeout_s=timeout_s, env=session_env(billing=billing, agent_token=token))
@@ -951,7 +958,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     r = Route(model, "forced", "--model") if model else route(pick)
     outside = is_outside(r.model)  # an outside model's session is the fix loop's, billed to its provider's key
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model, tier=r.tier,
-                route_why=r.why, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
+                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
     t0 = time.monotonic()
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     try:
@@ -1221,6 +1228,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
                                max_fixes=max_fixes, problem=problem, detail=detail)
         outside = is_outside(model)
+        r.effort = "" if outside else EFFORT
         r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
         if outside:
             from auditor import fix_loop

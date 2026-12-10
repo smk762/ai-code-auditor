@@ -830,6 +830,20 @@ def test_ci_pass_counts_a_fix_before_running_it_and_survives_a_crash(tmp_path):
     assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 1
 
 
+def test_a_session_runs_at_the_loops_effort_whatever_the_host_set(tmp_path, monkeypatch):
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw, cmd=cmd)
+        return pack_loop.subprocess.CompletedProcess(cmd, 0, stdout='{"total_cost_usd": 0.1}', stderr="")
+
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "xhigh")
+    monkeypatch.setattr(pack_loop, "_run_group", run)
+    pack_loop.run_session("claude", "p", tmp_path, budget_usd=1)
+    assert seen["cmd"][seen["cmd"].index("--effort") + 1] == pack_loop.EFFORT
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in seen["env"]
+
+
 def test_a_timed_out_api_session_is_charged_at_its_cap(tmp_path, monkeypatch):
     from auditor.spend_ledger import get_ledger
 
