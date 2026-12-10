@@ -17,7 +17,6 @@ import auditor.batch_review as br
 from auditor import diff_auditor, merge_state, watchdog
 from auditor.config import ModelProviderConfig
 from auditor.contracts import CodeUnit
-from auditor.llm_cache import ReviewCache
 from auditor.llm_client import BatchQueue, LLMClient
 from auditor.spend_ledger import SpendLedger, get_ledger
 
