@@ -1876,12 +1876,11 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
 
 
 def _refuse_agent_session(what: str) -> None:
-    """A person-only action (``PERSON_ONLY``): an agent session (``AI_AUDIT_AGENT_TOKEN`` set) is refused. With
-    auth off the admin JWT check passes without one, so this is the only check there, and a weak one: it reads an
-    env var the session controls (a session that clears it, or never had it, passes)."""
-    if os.getenv("AI_AUDIT_AGENT_TOKEN", "").strip():
-        raise SystemExit(f"ai-audit {what}: an agent session can't do this (AI_AUDIT_AGENT_TOKEN is set); only a "
-                         "person does, from a shell without it")
+    """A person-only action (``PERSON_ONLY``) in an agent session is refused (``agent_tokens.refuse_agent_session``).
+    With auth off the admin JWT check passes without one, so this is the only check there."""
+    from auditor import agent_tokens
+
+    agent_tokens.refuse_agent_session(what)
 
 
 # Person-only actions, each (command, the args attribute naming its action or None, the actions only a person takes

@@ -18,7 +18,8 @@ agent can hold its own token. The file (``AI_AUDIT_AGENT_TOKENS``, default
 
 Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, feedback, validate_patch, a
 cycle proposal, asking the server to merge its own PR), never ``force`` or an ``override_reason``; ``admin`` is
-everything, decisions and overrides included (a merge grant is a person's alone: no agent token adds one). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
+every route but a person's, decisions and overrides included (``audit_api.PERSON_ROUTES`` refuse every agent token:
+grants, harm labels, issuing, revoking or rotating a token, a credit reading, a circuit clear, an extraction decision). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
 unsetting it. The file is re-read when it changes, so a revocation takes effect on the next request.
 
 Agents use their own tokens, read from ``AI_AUDIT_AGENT_TOKEN``; the shared token is for people and the CLI.
@@ -79,6 +80,14 @@ _LEGACY_HOST_RE = re.compile(r"(?:^|[\s,;(])host=([A-Za-z0-9][A-Za-z0-9._-]{0,63
 DEFAULT_PATH = "~/.config/ai-code-auditor/agents/tokens.yaml"
 TOKEN_PREFIX = "aat_"
 ENV_VAR = "AI_AUDIT_AGENT_TOKEN"  # where an agent reads its own token; never the shared AI_AUDIT_API_TOKEN
+
+
+def refuse_agent_session(what: str) -> None:
+    """Refuse a person-only action (cli.PERSON_ONLY) in an agent session (``AI_AUDIT_AGENT_TOKEN`` set). A weak check:
+    it reads an env var the session controls (a session that clears it, or never had it, passes)."""
+    if os.getenv(ENV_VAR, "").strip():
+        raise SystemExit(f"ai-audit {what}: an agent session can't do this ({ENV_VAR} is set); only a person does, "
+                         "from a shell without it")
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
 # The audit API's people-and-CLI secrets, which an agent never holds: not in a pack-loop session's env

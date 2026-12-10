@@ -323,3 +323,14 @@ def test_a_suspension_from_an_agent_session_is_recorded_and_shown_as_the_agents(
 
     shown = trust_policy._overrides(autonomy.load_config(), "", tmp_path)["suspensions"]["active"]
     assert [s["by"] for s in shown] == [by]  # what the trust policy page renders in its By column
+
+
+def test_a_waiver_is_refused_in_an_agent_session_however_the_gate_is_run(monkeypatch, tmp_path: Path) -> None:
+    # `python -m auditor.prompt_gate` takes --waive too, beside `ai-audit prompt-gate`
+    from auditor import prompt_gate
+
+    monkeypatch.setattr(prompt_gate, "decide", lambda *a, **k: (_ for _ in ()).throw(AssertionError("decided")))
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")
+    with pytest.raises(SystemExit, match="prompt-gate --waive: an agent session"):
+        prompt_gate.main([str(tmp_path), "--waive", "u::i=a reason of twenty characters"])
+    assert list(tmp_path.iterdir()) == []

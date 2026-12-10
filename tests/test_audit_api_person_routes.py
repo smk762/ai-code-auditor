@@ -43,7 +43,7 @@ def test_every_person_route_is_gated_and_every_gated_route_is_listed() -> None:
     assert gated == set(audit_api.PERSON_ROUTES)
 
 
-@pytest.mark.parametrize("method, route", sorted(getattr(audit_api, "PERSON_ROUTES", None) or __import__("tests_shim").ROUTES))
+@pytest.mark.parametrize("method, route", sorted(audit_api.PERSON_ROUTES))
 def test_an_admin_agent_token_is_refused_and_a_person_is_not(api: TestClient, method: str, route: str) -> None:
     admin = agent_tokens.add("claude-code:claude-opus-5.5", "admin")
     body = None if method == "DELETE" else BAD_BODY
@@ -51,7 +51,7 @@ def test_an_admin_agent_token_is_refused_and_a_person_is_not(api: TestClient, me
     assert r.status_code == 403, (route, r.text)
     assert "only a person" in r.text or "a person's" in r.text
     r = api.request(method, _url(route), json=body, headers={"X-API-Token": SHARED})
-    assert r.status_code not in (401, 403), (route, r.text)
+    assert r.status_code not in (401, 403) and r.status_code < 500, (route, r.text)
 
 
 def test_an_admin_agent_token_can_still_read_the_token_list(api: TestClient) -> None:
