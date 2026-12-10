@@ -225,6 +225,46 @@ KIND_NOTES = {
 }
 
 
+AUTH_HEADER = '-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN"'
+
+
+def api_note(base: str) -> str:
+    """Where the audit API is, whose token its writes take, and that the MCP tools do the same: the one statement every
+    hand-off (the work hand-off, ``clear_packs``) opens with."""
+    return (f"Audit API: {base}. Status changes, feedback and validate_patch need {AUTH_HEADER}: your own agent token, "
+            "AI_AUDIT_AGENT_TOKEN, from your environment (the pack loop sets it for its sessions; Claude Code sets it "
+            "from ~/.claude/settings.json). Never send AI_AUDIT_API_TOKEN: that shared token is for people and the CLI. "
+            + agent_tokens.SUITE_TOKEN_STEP + " If this API is connected as the ai-audit MCP server, its "
+            "tools (pack_brief, pack_set_status, validate_patch, pack_feedback, pr_summary) do the same as the curl "
+            "commands below.")
+
+
+def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
+    """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
+    work hand-off after reading the brief, ``clear_packs`` after asking for the next pack)."""
+    auth = AUTH_HEADER
+    return [
+        f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
+        "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
+        "Check it against the current code. If it is wrong or blocked, say why with "
+        f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.CATEGORIES)}>\", "
+        "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
+        "fix lives in another repo: name it), then set status \"wontfix\" (wrong) or back to \"open\" "
+        "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
+        "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
+        "the API refuses it, because a pack resolves only with evidence.",
+        "Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all.",
+        f"Validate: POST {base}/audit/validate_patch "
+        "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. A pass with evidence "
+        "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: wait Retry-After "
+        "seconds and resend. If it times out or can't run the tests, don't retry: open the PR as a draft labelled "
+        "awaiting-evidence (house rules §2) and a nightly pass re-validates it.",
+        f"Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
+        "(the evidence kind validate_patch reported).",
+        trailers.LOOP_PR_STEP if loop else trailers.PR_STEP,
+    ]
+
+
 def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str, loop: bool = False) -> dict[str, Any]:
     """The agent instructions for working the packs *ids* in *repo*: the text the work page copies, and what
     an agent or an autonomous loop reads from ``GET /audit/work/handoff`` without the page.
@@ -272,41 +312,18 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                 for e in packs[MAX_HANDOFF:]]
     packs = packs[:MAX_HANDOFF]
     base = base_url.rstrip("/")
-    auth = '-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN"'
     kinds = list(dict.fromkeys(str(e.get("kind") or "") for e in packs))
     n = len(packs)
     lines = [
         f"Work {'this pack' if n == 1 else f'these {n} packs'} from the ai-code-auditor in {repo}. "
         f"{'It has' if n == 1 else 'Each has'} a brief with the code, what to change and what proves it done.",
         "",
-        f"Audit API: {base}. Status changes, feedback and validate_patch need {auth}: your own agent token, "
-        "AI_AUDIT_AGENT_TOKEN, from your environment (the pack loop sets it for its sessions; Claude Code sets it "
-        "from ~/.claude/settings.json). Never send AI_AUDIT_API_TOKEN: that shared token is for people and the CLI. "
-        + agent_tokens.SUITE_TOKEN_STEP + " If this API is connected as the ai-audit MCP server, its "
-        "tools (pack_brief, pack_set_status, validate_patch, pack_feedback, pr_summary) do the same as the curl "
-        "commands below.",
+        api_note(base),
         f"Work on a branch cut from origin/dev of {repo}.",
         "",
         "For each pack:",
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
-        f"2. Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
-        "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
-        "3. Check it against the current code. If it is wrong or blocked, say why with "
-        f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.CATEGORIES)}>\", "
-        "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
-        "fix lives in another repo: name it), then set status \"wontfix\" (wrong) or back to \"open\" "
-        "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
-        "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
-        "the API refuses it, because a pack resolves only with evidence.",
-        "4. Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all.",
-        f"5. Validate: POST {base}/audit/validate_patch "
-        "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. A pass with evidence "
-        "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: wait Retry-After "
-        "seconds and resend. If it times out or can't run the tests, don't retry: open the PR as a draft labelled "
-        "awaiting-evidence (house rules §2) and a nightly pass re-validates it.",
-        f"6. Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
-        "(the evidence kind validate_patch reported).",
-        f"7. {trailers.LOOP_PR_STEP if loop else trailers.PR_STEP}",
+        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop), start=2)],
     ]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:

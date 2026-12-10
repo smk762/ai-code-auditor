@@ -34,6 +34,8 @@ GET  /ui/trust/comparisons            Hash-split comparisons: each arm's packs a
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
+GET  /audit/work/clear-packs          The clear-packs loop for an interactive agent (?severity=&count=&repo=[&format=text]): MCP prompt clear_packs
+GET  /audit/work/next                 The next pack an interactive agent takes in a repo (?repo=&severity=&skip=), its brief and what is left; claims nothing
 GET  /ui/packs, /ui/packs/{id}        Packs board and pack page (data: /audit/packs/board.json)
 GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]])
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
@@ -1118,6 +1120,55 @@ def get_work_handoff(
            else handoff_many(_output_dir(), ids.split(","), base_url=base))
     if format == "text":
         return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
+
+
+@app.get("/audit/work/clear-packs")
+def get_work_clear_packs(
+    request: Request,
+    severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
+    count: str = Query(default="", max_length=10, description="packs to take; empty or all: until none is left"),
+    repo: str = Query(default="", max_length=200, description="omit: the agent takes it from its own checkout"),
+    format: Literal["json", "text"] = Query(default="json"),  # noqa: A002 — query-parameter name
+):
+    """The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt
+    ``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes
+    needs the agent's token."""
+    from conductor.publish import public_base_url
+
+    from auditor import clear_packs
+
+    if repo.strip() and repo.strip() not in clear_packs.known_repos(_output_dir()):
+        raise HTTPException(status_code=404, detail=f"the ai-code-auditor has no packs for a repo named {repo.strip()!r}")
+    try:
+        res = clear_packs.instructions(public_base_url() or str(request.base_url).rstrip("/"), repo=repo.strip(),
+                                       severity=severity, count=count)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if format == "text":
+        return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
+
+
+@app.get("/audit/work/next")
+def get_work_next(
+    repo: str = Query(..., min_length=1, max_length=200),
+    severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
+    skip: str = Query(default="", max_length=40000, description="comma-separated pack ids this session passed over"),
+) -> JSONResponse:
+    """The next pack an interactive agent should take in *repo* (``clear_packs.next_pack``): the most severe one the
+    nightly loop would pick, not in a fixed comparison sample still waiting for its arm, with its brief and how many
+    are left per severity, or ``none`` with why. Read-only, no auth: it claims nothing (the claim route's
+    compare-and-set decides who gets a pack)."""
+    from auditor import clear_packs
+
+    ids = [i for i in skip.split(",") if i.strip()][:clear_packs.MAX_SKIP]
+    try:
+        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if res.get("pack"):
+        res["brief"] = bytes(get_agent_pack_brief(res["pack"]["id"]).body).decode("utf-8")
     return JSONResponse(res)
 
 
