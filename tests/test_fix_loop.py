@@ -368,6 +368,23 @@ def test_a_session_past_its_tool_output_can_still_end(tree: Path, tmp_path: Path
     assert res["result"].startswith("RESULT: resolved") and len(prs) == 1
 
 
+def test_a_session_is_told_its_limits_as_the_loop_enforces_them(tree: Path, tmp_path: Path, keys,
+                                                                outside_models_allowed, monkeypatch) -> None:
+    monkeypatch.setattr(fix_loop, "MAX_TURNS", 8)
+    monkeypatch.setattr(fix_loop, "LOW_TURNS", 5)
+    read = [_call("read_file", path="pkg/m.py"), _call("list_dir")]
+    provider = Provider(read, "thinking aloud", read, VALIDATE)  # VALIDATE: refused, nothing has changed
+    res, _ = _run(tree, provider, Api(), tmp_path)
+    sent = [json.loads(b["body"])["messages"] for b in provider.bodies]
+    assert "You have 8 turns" in sent[0][0]["content"]
+    assert "[loop: 7 of 8 turns left; $0." in sent[1][-1]["content"] and "of the $1.00 cap" in sent[1][-1]["content"]
+    assert "[loop:" not in sent[1][-2]["content"]  # once a turn, after its last answer
+    assert sent[2][-1]["role"] == "user" and "[loop: 6 of 8 turns left" in sent[2][-1]["content"]
+    assert "Few turns" not in sent[2][-1]["content"]
+    assert "Few turns are left" in sent[3][-1]["content"] and "validate or give_up" in sent[3][-1]["content"]
+    assert res["is_error"]
+
+
 def test_the_loops_commit_and_push_run_no_hook_and_carry_no_secret(tree: Path, tmp_path: Path, keys,
                                                                  outside_models_allowed) -> None:
     marker = tmp_path / "hooked"
@@ -447,6 +464,7 @@ def test_a_red_pr_is_fixed_committed_and_pushed_by_the_loop(tree: Path, tmp_path
     assert _git(tree, "rev-parse", "HEAD") == _git(tree, "rev-parse", "origin/fix/pack-loop-p1")
     tools = {t["function"]["name"] for t in json.loads(provider.bodies[0]["body"])["tools"]}
     assert "validate" not in tools and {"done", "cant_fix"} <= tools
+    assert f"You have {fix_loop.MAX_TURNS} turns" in provider.bodies[0]["body"]
 
 
 def test_a_ci_fix_that_cant_be_made_says_so_and_changes_nothing(tree: Path, tmp_path: Path, keys,
