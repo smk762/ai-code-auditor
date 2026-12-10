@@ -1861,12 +1861,23 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
         print(f"comparisons: {comparison_report.refresh_quietly(out)}", file=sys.stderr)
 
 
+def _refuse_agent_session(what: str) -> None:
+    """A grant is a person's: an agent session (``AI_AUDIT_AGENT_TOKEN`` set) is refused, as the API refuses
+    every agent token. With auth off the admin JWT check passes without one, so this is the only check there, and a
+    weak one: it reads an env var the session controls (a session that clears it, or never had it, passes)."""
+    if os.getenv("AI_AUDIT_AGENT_TOKEN", "").strip():
+        raise SystemExit(f"ai-audit {what}: an agent session can't add or revoke a grant (AI_AUDIT_AGENT_TOKEN is "
+                         "set); only a person does")
+
+
 def _run_merge_grant(args: argparse.Namespace) -> None:
     from datetime import UTC, datetime, timedelta
 
     from auditor import merge_grants
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if args.mg_command in ("add", "revoke"):
+        _refuse_agent_session(f"merge-grant {args.mg_command}")
     try:
         if args.mg_command == "add":
             now = datetime.now(UTC)
@@ -1899,6 +1910,8 @@ def _run_tag_grant(args: argparse.Namespace) -> None:
     from auditor import tag_grants
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if args.tg_command in ("add", "revoke"):
+        _refuse_agent_session(f"tag-grant {args.tg_command}")
     try:
         if args.tg_command == "add":
             now = datetime.now(UTC)

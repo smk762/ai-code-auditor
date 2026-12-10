@@ -267,7 +267,9 @@ def test_main_as_the_base_is_refused_whatever_decide_says(world) -> None:
 ], ids=["no_commit", "no_ci", "pending", "expected", "red"])
 def test_ci_that_is_not_green_on_the_head_is_refused(world, ci) -> None:
     world["hub"].ci = ci
-    _refused(world, "ci_not_green")
+    said = json.dumps(_refused(world, "ci_not_green"))
+    # the refusal names the commit it read, the PR's head, never dev's tip
+    assert "the PR head" in said and "dev's commit" not in said and "on dev (" not in said, said
 
 
 def test_ci_that_cant_be_read_is_refused(world, monkeypatch) -> None:

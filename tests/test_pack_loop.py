@@ -668,6 +668,8 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
     shared = "shared-" + "t" * 25
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", shared)
     monkeypatch.setenv("AI_AUDIT_AUTH_CODE", "code-" + "c" * 20)
+    monkeypatch.setenv("AI_AUDIT_AUTH_TOKEN", "jwt-" + "j" * 20)  # a person's admin JWT for the CLI
+    monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", "merge-" + "m" * 20)  # the merge route's own GitHub identity
     seen = []
 
     def run(cmd, **kw):
@@ -683,11 +685,12 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
 
     cmd, env, tok = session(pack_loop.SONNET)
     assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.5", "work")
-    assert "AI_AUDIT_API_TOKEN" not in env and "AI_AUDIT_AUTH_CODE" not in env
+    assert not {"AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN"} & set(env)
     assert shared not in " ".join(cmd) and tok not in " ".join(cmd)  # never on the command line either
     settings = Path(cmd[cmd.index("--settings") + 1])
     assert json.loads(settings.read_text())["env"] == {agent_tokens.ENV_VAR: tok, "AI_AUDIT_API_TOKEN": "",
-                                                       "AI_AUDIT_AUTH_CODE": ""}
+                                                       "AI_AUDIT_AUTH_CODE": "", "AI_AUDIT_AUTH_TOKEN": "",
+                                                       "AI_AUDIT_MERGE_TOKEN": ""}
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
     opus = session(pack_loop.MODEL)[2]
