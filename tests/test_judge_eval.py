@@ -151,6 +151,7 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch,
     monkeypatch.setattr(anthropic, "Anthropic", no_client)
     monkeypatch.setattr(mod, "load_ecosystem_config",
                         lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
+    monkeypatch.delenv("AI_AUDIT_EVAL_SYNC", raising=False)
     prices = {}
     for argv in (["--dry-run"], [], ["--dry-run", "--yes"], ["--dry-run", "--sync"]):
         monkeypatch.setattr(sys, "argv", ["judge_eval.py", *argv])

@@ -21,7 +21,6 @@ import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +46,19 @@ def _model_eval():
 
 
 def main() -> int:
+    try:
+        return _main()
+    except RuntimeError as exc:  # model_eval's, loaded lazily: what was paid for is stored, --resume finishes it
+        if type(exc).__name__ == "ResumeRefused":
+            print(exc, file=sys.stderr)
+            return 2
+        if type(exc).__name__ == "BatchStopped":
+            print(f"stopped: {exc}", file=sys.stderr)
+            return 3
+        raise
+
+
+def _main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n-real", type=int, default=40)
     ap.add_argument("--n-false", type=int, default=40)
@@ -100,10 +112,9 @@ def main() -> int:
         print("nothing sampled; nothing to judge", file=sys.stderr)
         return 1
 
-    out = Path(args.resume) if args.resume else ROOT / "reports" / "judge_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
-    me.MODE = me.eval_mode(args.sync)
-    me.RUN_TAG, me.BATCH_ROOT = f"je-{out.name}", ROOT / "reports"
-    out.mkdir(parents=True, exist_ok=True)
+    me.MODE, me.BATCH_ROOT = me.eval_mode(args.sync), ROOT / "reports"
+    out = me.open_run(ROOT / "reports" / "judge_eval", "je", args.resume,
+                      {k: getattr(args, k) for k in ("n_real", "n_false", "seed", "mirror", "exclude", "packs_dir")})
     cases = [(judge_eval.REAL, k, u) for k, u in real] + [(judge_eval.FALSE, k, u) for k, u in false]
     briefings: dict[str, str] = {}
     prompts: list[str] = []
@@ -114,9 +125,9 @@ def main() -> int:
                         repo_briefing=briefings[k.repo])
         context = llm.build_prompt(u, repo_path=str(mirrors[k.repo]), instructions="")
         prompts.append(me.judge_prompt(context, [judge_eval.finding(k)], mirror=args.mirror))
-    (out / "sample.json").write_text(json.dumps(
+    me.write_sample(out / "sample.json", json.dumps(
         judge_eval.sample_rows(real, judge_eval.REAL) + judge_eval.sample_rows(false, judge_eval.FALSE),
-        indent=1, default=str), encoding="utf-8")
+        indent=1, default=str))
 
     rate_in, rate_out = me.PRICES[me.JUDGE.model]
     turns = me.MIRROR_TURNS_EST if args.mirror else 1  # each extra turn re-reads the prompt (cached) and ~3k tokens

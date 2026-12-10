@@ -230,7 +230,67 @@ BATCH_SUBDIR = "eval_batch"
 BATCH_POLL_S = 60
 BATCH_MAX_WAIT_S = 24 * 3600  # a batch ends within 24 h; past that a --resume run harvests it
 BATCH_DISCOUNT = 0.5  # Message Batches: half price on every token type, caching discounts stacked on top
+BATCH_ATTEMPTS = 3  # a phase retried after a transient API error: stored replies and running batches carry over
 USED_IDS: list[str] = []  # custom_ids this run read, forgotten from the Runner's store once its outputs are written
+RUN_FILE = "run.json"  # the run's batch tag and the flags that drew its sample, read back by --resume
+RUN_DIR: Path | None = None
+RESUMING = False
+
+
+class BatchStopped(RuntimeError):
+    """A batched phase can't finish now (still running past the wait, or the API keeps failing): its replies stay
+    stored and in flight, and ``--resume`` finishes the run without paying again."""
+
+
+class ResumeRefused(RuntimeError):
+    """``--resume`` would not find the first run's replies (no run file, other flags, another sample): it would
+    pay for the whole eval again."""
+
+
+def resume_hint() -> str:
+    return (f"rerun with --resume {RUN_DIR} and the same flags to finish it without paying again"
+            if RUN_DIR else "rerun with --resume <run dir> and the same flags")
+
+
+def _set_run(tag: str, out: Path, *, resuming: bool) -> None:
+    global RUN_TAG, RUN_DIR, RESUMING
+    RUN_TAG = re.sub(r"[^A-Za-z0-9_-]", "_", tag)[:32]  # custom_ids allow [A-Za-z0-9_-]
+    RUN_DIR, RESUMING = out, resuming
+
+
+def open_run(runs_dir: Path, prefix: str, resume: str, run_args: dict[str, Any]) -> Path:
+    """The run's output dir: a new one under *runs_dir*, with its batch tag and *run_args* in ``run.json``, or
+    with *resume*, the dir an earlier run wrote, refused (ResumeRefused) unless its ``run.json`` is there and
+    names the same *run_args*."""
+    if resume:
+        out = Path(resume).resolve()
+        try:
+            saved = json.loads((out / RUN_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ResumeRefused(f"--resume {resume}: no readable {RUN_FILE} there ({exc}); only a run this version "
+                                "started can be resumed") from exc
+        if not isinstance(saved, dict) or not isinstance(saved.get("tag"), str):
+            raise ResumeRefused(f"--resume {resume}: {RUN_FILE} names no run tag")
+        if saved.get("args") != json.loads(json.dumps(run_args)):
+            raise ResumeRefused(f"--resume {resume}: the run was started with {saved.get('args')}, not "
+                                f"{run_args}; resume it with the same flags")
+        _set_run(saved["tag"], out, resuming=True)
+        return out
+    out = runs_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True, exist_ok=True)
+    tag = f"{prefix}-{out.name}"
+    (out / RUN_FILE).write_text(json.dumps({"tag": tag, "args": run_args}, indent=1), encoding="utf-8")
+    _set_run(tag, out, resuming=False)
+    return out
+
+
+def write_sample(path: Path, text: str) -> None:
+    """Write a run's sample file. Resuming, a sample that differs from the first run's is refused: its prompts
+    would be new requests, paid for again."""
+    if RESUMING and path.exists() and path.read_text(encoding="utf-8") != text:
+        raise ResumeRefused(f"{path.name} differs from the first run's (the code or the packs changed since): "
+                            "resuming would pay for the eval again; start a new run instead")
+    path.write_text(text, encoding="utf-8")
 
 
 def eval_mode(sync: bool = False) -> str:
@@ -282,23 +342,51 @@ def call_many(client: Any, phase: str, jobs: list[Job], concurrency: int = 6) ->
     return _call_batch(client, phase, jobs)
 
 
+def _batch_runner(client: Any = None) -> Any:
+    """This run's Runner: its own subdir, so it harvests (and waits on) only its own batches."""
+    from wiki.batch import Runner
+
+    return Runner(BATCH_ROOT or ROOT / "reports", mode="batch", client=client, lane=LEDGER_LANE,
+                  subdir=f"{BATCH_SUBDIR}/{RUN_TAG}", poll_s=BATCH_POLL_S, max_wait_s=BATCH_MAX_WAIT_S)
+
+
+def _unfinished(r: Any) -> bool:
+    """A Runner result that is still in a batch (not an answer, not an API error)."""
+    err = getattr(r, "error", None) or ""
+    return r is None or "unfinished batch" in err or "batch not finished" in err
+
+
 def _call_batch(client: Any, phase: str, jobs: list[Job]) -> dict[str, dict]:
     from auditor.spend_ledger import BudgetExceeded
-    from wiki.batch import Request, Runner, estimate_usd, request_id
+    from wiki.batch import Request, estimate_usd, request_id
 
     requests, ids = [], {}
     for job in jobs:
         params = request_params(job.arm, job.content, job.max_tokens, job.schema)
-        cid = request_id(f"{RUN_TAG}-{phase}", {"job": job.key, "params": params})
+        # the phase is hashed too: the prefix is cut at 40 characters, and a rerun must stay a fresh sample
+        cid = request_id(f"{RUN_TAG}-{phase}", {"phase": phase, "job": job.key, "params": params})
         ids[job.key] = cid
         requests.append(Request(cid, params, estimate_usd(params, job.out_tokens), f"{RUN_NOTE} {job.arm.name}"))
     USED_IDS.extend(ids.values())
-    runner = Runner(BATCH_ROOT or ROOT / "reports", mode="batch", client=client, lane=LEDGER_LANE,
-                    subdir=BATCH_SUBDIR, poll_s=BATCH_POLL_S, max_wait_s=BATCH_MAX_WAIT_S)
-    try:
-        results, stats = runner.run(phase, requests)
-    except BudgetExceeded as exc:
-        return {job.key: {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0} for job in jobs}
+    runner = _batch_runner(client)
+    for attempt in range(1, BATCH_ATTEMPTS + 1):
+        try:
+            results, stats = runner.run(phase, requests)
+            break
+        except BudgetExceeded as exc:
+            return {job.key: {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0} for job in jobs}
+        except anthropic.APIError as exc:
+            # A blip (connection, 429, 5xx) while submitting or polling: replies already stored are reused and
+            # batches already sent are harvested, never sent again. A refusal (4xx) or a third failure stops the run.
+            status = getattr(exc, "status_code", None)
+            if attempt == BATCH_ATTEMPTS or (status is not None and 400 <= status < 500 and status != 429):
+                raise BatchStopped(f"{phase}: {type(exc).__name__}: {exc}; {resume_hint()}") from exc
+            print(f"  {phase}: {type(exc).__name__} ({exc}); trying again", file=sys.stderr)
+            time.sleep(BATCH_POLL_S)
+    waiting = sum(1 for cid in ids.values() if _unfinished(results.get(cid)))
+    if waiting:
+        raise BatchStopped(f"{phase}: {waiting} request(s) still in a batch after {BATCH_MAX_WAIT_S}s; "
+                           f"{resume_hint()}")
     print(f"  {phase}: {stats.submitted} batched, {stats.reused} reused, ${stats.cost_usd:.2f}"
           + (f", {stats.failed} without an answer" if stats.failed else ""))
     return {key: batch_result(results.get(cid)) for key, cid in ids.items()}
@@ -318,9 +406,7 @@ def batch_result(r: Any) -> dict:
 def forget_batch_results() -> None:
     """Drop this run's stored batch replies once its own files hold them."""
     if MODE == "batch" and USED_IDS:
-        from wiki.batch import Runner
-
-        Runner(BATCH_ROOT or ROOT / "reports", lane=LEDGER_LANE, subdir=BATCH_SUBDIR).forget(list(USED_IDS))
+        _batch_runner().forget(list(USED_IDS))
         USED_IDS.clear()
 
 
@@ -748,6 +834,17 @@ def gate_markdown(gate: dict[str, Any]) -> list[str]:
 
 
 def main() -> int:
+    try:
+        return _main()
+    except ResumeRefused as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except BatchStopped as exc:  # what was paid for is stored; --resume finishes it
+        print(f"stopped: {exc}", file=sys.stderr)
+        return 3
+
+
+def _main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n", type=int, default=50)
     ap.add_argument("--seed", type=int, default=42)
@@ -772,7 +869,7 @@ def main() -> int:
                     help="finish an interrupted batched run in RUN_DIR: replies already harvested are reused, "
                          "batches still running are harvested, nothing answered is paid for again")
     args = ap.parse_args()
-    global MODE, RUN_TAG
+    global MODE
     MODE = eval_mode(args.sync)
 
     arms = [a for a in ARMS if a.name in args.arms.split(",")]
@@ -791,9 +888,9 @@ def main() -> int:
         if a.prompt and a.prompt not in PROMPTS:
             print(f"arm {a.name}: no prompt {a.prompt!r} (have {', '.join(PROMPTS)})", file=sys.stderr)
             return 2
-    out = Path(args.resume) if args.resume else ROOT / "reports" / "model_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
-    out.mkdir(parents=True, exist_ok=True)
-    RUN_TAG = f"me-{out.name}"
+    run_args = {k: getattr(args, k) for k in ("n", "seed", "risky_share", "arms", "compare", "retention",
+                                                "judge_mirror", "packs_dir")}
+    out = open_run(ROOT / "reports" / "model_eval", "me", args.resume, run_args)
 
     sample = sample_units(args.n, args.seed, args.risky_share) if args.n > 0 else []
     packs_dir = Path(args.packs_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports")
@@ -835,11 +932,10 @@ def main() -> int:
             ret_prompts[(v, unit.id)] = llm.build_prompt(unit, repo_path=root,
                                                          instructions=PROMPTS[v] if v else None)
         ret_context[unit.id] = llm.build_prompt(unit, repo_path=root, instructions="")
-    (out / "sample.json").write_text(
-        json.dumps([{**asdict(u), "raw_text": None} for u, _, _ in sample], indent=1, default=str)
-    )
+    write_sample(out / "sample.json",
+                 json.dumps([{**asdict(u), "raw_text": None} for u, _, _ in sample], indent=1, default=str))
     if retained:
-        (out / "retention_sample.json").write_text(json.dumps(
+        write_sample(out / "retention_sample.json", json.dumps(
             [{"pack": k.pack, "repo": k.repo, "severity": k.severity, "base_sha": k.base_sha,
               "unit": {**asdict(u), "raw_text": None}} for k, u, _, _ in retained], indent=1, default=str))
 

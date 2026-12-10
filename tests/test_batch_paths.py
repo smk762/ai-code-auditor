@@ -32,8 +32,8 @@ SYNC_CALLERS: dict[str, str] = {
     "auditor/batch_review.py::prefetch_reviews": "the scan's batch path: LLMClient builds the batched prompts",
     "wiki/batch.py::_run_sync.one": "Runner's --sync mode, for a person waiting; batch is its default",
     "scripts/model_eval.py::call": "model_eval's --sync / AI_AUDIT_EVAL_SYNC mode; call_many batches by default",
-    "scripts/model_eval.py::main": PROMPT_ONLY,
-    "scripts/judge_eval.py::main": PROMPT_ONLY,
+    "scripts/model_eval.py::_main": PROMPT_ONLY,
+    "scripts/judge_eval.py::_main": PROMPT_ONLY,
     "scripts/model_eval_round2.py::main.client_for": PROMPT_ONLY,
     "scripts/overflow_eval.py::public_prompts.take": PROMPT_ONLY,
     # probes
@@ -43,8 +43,8 @@ SYNC_CALLERS: dict[str, str] = {
     "conductor/llm.py::tool_turn": TOOL_LOOP,
     "conductor/hunter_loop.py::run_tool_loop.turn": TOOL_LOOP,
     "scripts/model_eval.py::call_with_mirror": TOOL_LOOP + " (the repo-reading judge)",
-    "scripts/model_eval.py::main.run_judges.one": TOOL_LOOP + " (the repo-reading judge)",
-    "scripts/judge_eval.py::main.one": TOOL_LOOP + " (judge_eval --mirror)",
+    "scripts/model_eval.py::_main.run_judges.one": TOOL_LOOP + " (the repo-reading judge)",
+    "scripts/judge_eval.py::_main.one": TOOL_LOOP + " (judge_eval --mirror)",
     # someone waits
     "auditor/equivalence.py::classify_patch": PERSON_WAITS + ": validate_patch's opt-in semantic check",
     "wiki/ask.py::ask": PERSON_WAITS + ": the wiki's ask box",
@@ -74,6 +74,9 @@ SYNC_CALLERS: dict[str, str] = {
     "conductor/workers.py::run_worker": FOLLOW_UP + " (the night conductor's single-shot security worker, ~$0.26/day)",
     "conductor/code_review.py::review_draft_pr": FOLLOW_UP + " (the conductor's review of its own draft PR)",
     "scripts/hunter_eval.py::run.one": BY_HAND + " (hunter_eval's single-shot arm beside its loop arm)",
+    "scripts/hunter_eval.py::judge_task": BY_HAND + " (one Opus judge call per task, each behind the run's --max-usd "
+                                                    "check; batching it moves that check to the batch reservation: "
+                                                    "a follow-up)",
 }
 
 
@@ -105,7 +108,8 @@ def _sender(f: ast.expr) -> str | None:
         return f.id
     if isinstance(f, ast.Attribute) and f.attr in SENDERS:
         return f.attr
-    if isinstance(f, ast.Attribute) and f.attr == "call" and isinstance(f.value, ast.Name) and f.value.id == "me":
+    if isinstance(f, ast.Attribute) and f.attr == "call" and isinstance(f.value, ast.Name) \
+            and f.value.id in ("me", "model_eval"):  # the eval scripts' sync call, however the module is bound
         return "model_eval.call"
     return None
 

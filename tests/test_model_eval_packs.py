@@ -199,3 +199,88 @@ def test_sync_is_asked_for_by_flag_or_env(monkeypatch) -> None:
     assert me.eval_mode() == "batch" and me.eval_mode(sync=True) == "sync"
     monkeypatch.setenv(me.EVAL_SYNC_ENV, "1")
     assert me.eval_mode() == "sync"
+
+
+def test_a_transient_api_error_is_tried_again_without_sending_twice(tmp_path: Path, monkeypatch) -> None:
+    import anthropic
+    import httpx
+
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    client = FakeClient(reply=lambda p: "[]")
+    ended, fails = client.messages.batches.retrieve, []
+
+    def flaky(bid):
+        if not fails:
+            fails.append(bid)
+            raise anthropic.APIConnectionError(request=httpx.Request("GET", "https://api.anthropic.com"))
+        return ended(bid)
+
+    client.messages.batches.retrieve = flaky
+    got = me.call_many(client, "review", [me.Job("a::u1", me.Arm("h", "claude-haiku-5-5", "low"), "p", 8192)])
+    assert got["a::u1"]["text"] == "[]" and len(client.batches_created) == 1 and fails
+
+
+def test_a_batch_still_running_past_the_wait_stops_the_run_and_keeps_what_was_paid(tmp_path: Path,
+                                                                                    monkeypatch) -> None:
+    """Not read as errors and then forgotten: the run stops, naming --resume."""
+    import pytest
+    from types import SimpleNamespace
+
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(me, "BATCH_MAX_WAIT_S", 0)
+    monkeypatch.setattr(me, "RUN_DIR", tmp_path / "run")
+    client = FakeClient(reply=lambda p: "[]")
+    client.messages.batches.retrieve = lambda bid: SimpleNamespace(processing_status="in_progress",
+                                                                   request_counts=SimpleNamespace(processing=1))
+    with pytest.raises(me.BatchStopped, match="--resume"):
+        me.call_many(client, "review", [me.Job("a::u1", me.Arm("h", "claude-haiku-5-5", "low"), "p", 8192)])
+    assert me._batch_runner().in_flight()  # still recorded: a --resume harvests it
+
+
+def test_resume_needs_the_first_runs_file_flags_and_sample(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    me = _load(monkeypatch)
+    runs = tmp_path / "runs"
+    out = me.open_run(runs, "me", "", {"n": 50, "seed": 42})
+    tag = me.RUN_TAG
+    me.write_sample(out / "sample.json", "[1]")
+    assert me.open_run(runs, "me", str(out), {"n": 50, "seed": 42}) == out.resolve() and me.RUN_TAG == tag
+    me.write_sample(out / "sample.json", "[1]")  # the same sample: fine
+    with pytest.raises(me.ResumeRefused, match="differs"):
+        me.write_sample(out / "sample.json", "[2]")
+    with pytest.raises(me.ResumeRefused, match="same flags"):
+        me.open_run(runs, "me", str(out), {"n": 40, "seed": 42})
+    with pytest.raises(me.ResumeRefused, match="run.json"):
+        me.open_run(runs, "me", str(tmp_path / "typo"), {"n": 50, "seed": 42})
+
+
+def test_a_long_run_tag_still_keeps_phases_apart(tmp_path: Path, monkeypatch) -> None:
+    from tests.test_wiki import FakeClient
+
+    me = _batch_setup(tmp_path, monkeypatch)
+    me._set_run("me-" + "x" * 60 + ".v3", tmp_path, resuming=False)
+    assert len(me.RUN_TAG) <= 32 and "." not in me.RUN_TAG
+    arm = me.Arm("haiku-low", "claude-haiku-5-5", "low")
+    client = FakeClient(reply=lambda p: "[]")
+    me.call_many(client, "ret1-review", [me.Job("a::u1", arm, "p", 8192)])
+    me.call_many(client, "ret2-review", [me.Job("a::u1", arm, "p", 8192)])
+    assert len(client.batches_created) == 2
+
+
+def test_a_stored_result_with_a_field_this_version_lacks_is_still_read(tmp_path: Path) -> None:
+    """A newer version's stored reply is reused, not read as missing and paid for again."""
+    import json
+
+    from wiki.batch import Runner
+
+    runner = Runner(tmp_path, subdir="x")
+    runner.results_dir.mkdir(parents=True)
+    (runner.results_dir / "c1.json").write_text(json.dumps({"custom_id": "c1", "text": "[]", "stop_reason": "end_turn",
+                                                            "error": None, "cost": 0.1, "unpaid": None,
+                                                            "a_later_field": 1}))
+    assert runner._stored("c1").text == "[]"

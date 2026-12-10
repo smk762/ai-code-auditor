@@ -13,6 +13,7 @@ price): useful for a quick look at one repo without waiting for a batch.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import fcntl
 import hashlib
 import json
@@ -114,6 +115,7 @@ class Result:
         return self.text is not None and self.error is None and self.stop_reason == "end_turn"
 
 
+_RESULT_FIELDS = frozenset(f.name for f in dataclasses.fields(Result))
 _USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 
@@ -239,8 +241,11 @@ class Runner:
 
     def _stored(self, custom_id: str) -> Result | None:
         try:
-            return Result(**json.loads(self._result_path(custom_id).read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError):
+            data = json.loads(self._result_path(custom_id).read_text(encoding="utf-8"))
+            # fields this version doesn't know (written by a newer one) are dropped, not read as a missing reply
+            # that would be paid for again
+            return Result(**{k: v for k, v in data.items() if k in _RESULT_FIELDS})
+        except (OSError, ValueError, TypeError, AttributeError):
             return None
 
     def _store(self, r: Result) -> None:

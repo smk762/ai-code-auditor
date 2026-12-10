@@ -172,6 +172,7 @@ def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: 
     mod = _load_eval(monkeypatch)
     monkeypatch.setattr(mod, "ROOT", tmp_path)
     monkeypatch.setattr(pg, "MIN_MEDIUM", 2)
+    monkeypatch.delenv(mod.EVAL_SYNC_ENV, raising=False)
     units = [CodeUnit(id=u, repo="r", file_path=f"{u}.py", symbol="f", kind="function", language="python",
                       start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n") for u in ("u1", "u2", "u3", "u4")]
     monkeypatch.setattr(mod, "sample_units", lambda *a, **k: [(u, str(tmp_path), "briefing") for u in units])
@@ -251,7 +252,7 @@ def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: 
         assert len(rows) == 8 + 4 + 6 + 3 and all(r[1] == "eval" and r[6] == 1 for r in rows)
         assert {r[7] for r in rows if r[2] == "claude-haiku-5-5"} == {
             spend_ledger.cost_usd("claude-haiku-5-5", 2000, 500, batch=True)}
-        assert not list((tmp_path / "reports" / mod.BATCH_SUBDIR / "_results").glob("*.json"))  # forgotten once written
+        assert not list((tmp_path / "reports" / mod.BATCH_SUBDIR).glob("*/_results/*.json"))  # forgotten once written
 
 
 def test_a_missing_outcomes_file_is_refused_not_read_as_nothing_lost(tmp_path: Path, capsys) -> None:
