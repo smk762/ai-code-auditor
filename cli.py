@@ -1797,10 +1797,21 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
         sys.exit(f"ai-audit compare run: {exc}")
     if args.dry_run:
         price = comparison_report.sample(out, c.name, max(1, len(c.sample_ids)))
-        night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
-        print(json.dumps({"plan": pl, "price": price, "night_budgets_left": night}, indent=2, default=str)
+        night = comparison_sample.night_budgets(out, anthropic=None)
+        claude = args.budget_usd
+        if args.nightly and claude is None:
+            from auditor import limits
+
+            claude = limits.usd("spend.compare_night_usd") or 0.0
+        if claude is not None:  # as the run itself caps Claude's: by what Anthropic's night budget has left
+            left = night.get("anthropic")
+            night["anthropic"] = min(claude, left) if left is not None else 0.0
+        by_lane = {k: v for k, v in comparison_sample.lanes(c, pl).items() if v["ids"]}
+        print(json.dumps({"plan": pl, "price": price, "night_budgets_left": night, "lanes": by_lane}, indent=2,
+                         default=str)
               if args.json else "\n".join([comparison_sample.render_plan(pl), comparison_report.render_sample(price),
-                                           f"night budgets left for this run: {night}"]))
+                                           f"night budgets left for this run: {night}",
+                                           comparison_sample.render_lanes(by_lane, night, deadline=args.until)]))
         return
     if pl["complete"]:
         print(comparison_sample.render_plan({**pl, "stopped": "the sample is done: nothing to run"}))
