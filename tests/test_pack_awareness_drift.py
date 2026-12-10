@@ -242,3 +242,34 @@ def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch)
     monkeypatch.setattr(m, "flow_served", lambda _r: "https://api/audit/agent-flow?repo=argus-x does not serve")
     out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
     assert out.startswith("argus-x: skipped (") and "does not serve" in out
+
+
+def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monkeypatch) -> None:
+    """A 403 from the unauthenticated API rate limit made the daily run an error; the token lifts the limit."""
+    check = _script()
+    seen = []
+
+    class Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def fake_open(req, timeout=0):
+        seen.append((req.host, req.unredirected_hdrs.get("Authorization"), req.headers.get("Authorization")))
+        return Resp()
+
+    monkeypatch.setattr(check._OPENER, "open", fake_open)
+    monkeypatch.setenv("GITHUB_TOKEN", "t0k")
+    check._get(check.repo_url("o/r"))
+    check._get(check.copy_url("o/r", "dev", "AGENTS.md"))
+    assert seen == [("api.github.com", "Bearer t0k", None), ("raw.githubusercontent.com", None, None)]
+    monkeypatch.delenv("GITHUB_TOKEN")
+    check._get(check.repo_url("o/r"))
+    assert seen[-1][1] is None
