@@ -69,6 +69,7 @@ CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tok
           "merges")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
+CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
 
 # A shell=True call and an eval: semgrep's p/default flags both (subprocess-shell-true, eval-detected), and bandit
 # flags both (B602, B307). Anything that runs a scanner on this and gets nothing back is not scanning.
@@ -627,7 +628,7 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
     if not rep:
         return [Check("merges", "ok", "no merge reconciliation yet (the nightly run writes it)")]
     age = _age_s(str(rep.get("at") or ""), now)
-    if age is None or age > 2 * DAY:
+    if age is None or age < -CLOCK_SKEW_S or age > 2 * DAY:
         return [Check("merges:stale", "warn", f"the merge reconciliation is from {rep.get('at') or 'an unknown time'}",
                       "Run ai-audit merge-enforcement reconcile; the nightly repo audit runs it")]
     out: list[Check] = []
