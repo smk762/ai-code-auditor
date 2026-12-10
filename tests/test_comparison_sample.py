@@ -264,3 +264,19 @@ def test_the_nightly_loop_gets_what_tonights_compare_run_left(tmp_path, monkeypa
                            claude="", stale_days=7, severity=[], repo=[], ids="", ci_only=False, model="", json=False)
     cli._run_pack_loop(args, str(tmp_path))
     assert seen["budget_usd"] == 7.5 and seen["provider_budgets"]["xai"] == 4.0
+
+
+def test_spent_tonight_keeps_good_rows_past_a_damaged_byte_and_fails_closed_when_unreadable(tmp_path):
+    # one bad byte in the runs log spoils only its own line, never tonight's whole spend (fail_open pack)
+    log = tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME
+    log.parent.mkdir()
+    row = json.dumps({"ended_at": NOW.isoformat(), "spent": {"anthropic": 3.5}}).encode()
+    log.write_bytes(row + b"\n\xff\xfe garbage\n" + row + b"\n")
+    assert comparison_sample.spent_tonight(tmp_path, now=NOW) == {"anthropic": 7.0}
+    assert comparison_sample.night_budgets(tmp_path, anthropic=10.0, now=NOW)["anthropic"] == 3.0
+    # no log at all is "nothing spent"; a log that exists but can't be read is not
+    assert comparison_sample.spent_tonight(tmp_path / "none", now=NOW) == {}
+    log.unlink()
+    log.mkdir()
+    with pytest.raises(OSError):
+        comparison_sample.spent_tonight(tmp_path, now=NOW)

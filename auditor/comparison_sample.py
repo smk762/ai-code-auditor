@@ -206,11 +206,13 @@ def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dic
 
     now = now or datetime.now(UTC)
     got: dict[str, float] = defaultdict(float)
+    # Fails closed: no log is "nothing spent", but a log that exists and can't be read raises rather than reading as
+    # zero, and a damaged byte spoils only its own line (decoded with errors="replace", then skipped as bad JSON).
     try:
-        lines = (Path(output_dir) / REPORT_DIR / RUNS_NAME).read_text(encoding="utf-8").splitlines()
-    except (OSError, ValueError):  # ValueError: UnicodeDecodeError, a damaged log is read as none
+        raw = (Path(output_dir) / REPORT_DIR / RUNS_NAME).read_bytes()
+    except FileNotFoundError:
         return {}
-    for line in lines:
+    for line in raw.decode("utf-8", errors="replace").splitlines():
         try:
             row = json.loads(line)
             ended = datetime.fromisoformat(str(row["ended_at"]))
