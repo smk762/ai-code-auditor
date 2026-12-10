@@ -410,6 +410,29 @@ def test_changes_that_alter_what_code_does_are_never_read_as_cosmetic() -> None:
     # an edited line whose old text is still elsewhere in the file changed; it didn't move there
     dup = ["def a():", "    return None", "", "def b():", "    return None"]
     assert critical.classify_range(dup, [*dup[:4], "    return user"], 5, 5, "py").critical
+    # a line continuing a product starts with "*" but is code, not a JSDoc line
+    product = ["const total = price", "    * rate;"]
+    assert critical.classify_range(product, [product[0], "    * discount;"], 1, 2, "js").critical
+    # a bracket inside a string (or a docstring) opens nothing: the dedent after it still counts
+    for head in (['s = "("'], ['"""See (above', '"""']):
+        old = [*head, "if a:", "    go()", "    stop()"]
+        new = [*old[:-1], "stop()"]
+        assert critical.classify_range(old, new, len(old) - 2, len(old), "py").critical, head
+    # a cited range of comments only, now past the file's end, is gone
+    assert critical.classify_range(["x = 1", "# a", "# b"], ["x = 1"], 2, 3, "py").kind == "gone"
+
+
+def test_a_citation_keeps_the_comment_lines_it_opens_or_closes_with() -> None:
+    from wiki import critical
+
+    old = ["x = 0", "# explain", "def f():", "    return 1", "y = 2"]
+    # a whitespace edit in place: cosmetic, the citation unchanged
+    assert critical.classify_range(old, ["x = 0", "# explain", "def f( ):", "    return 1", "y = 2"],
+                                   2, 4, "py") == critical.RangeVerdict((2, 4), "cosmetic", (2, 4))
+    # moved down a line: the citation moves whole, its comment line included
+    assert critical.classify_range(old, ["import os", *old], 2, 4, "py").new == (3, 5)
+    # the comment went with the move: only the code is cited
+    assert critical.classify_range(old, ["import os", "x = 0", "def f():", "    return 1"], 2, 4, "py").new == (3, 4)
 
 
 def test_a_new_env_var_rebuilds_only_the_page_that_documents_it(eco) -> None:
@@ -434,6 +457,10 @@ def test_a_page_past_the_max_age_is_rebuilt_whatever_changed(eco, set_limits) ->
     item, = rf.plan(out).items
     assert item.pages == sorted(rf.pages_mod.PAGES)
     assert set(item.reasons.values()) == {"older than 30d (max-age backstop; built 31d ago)"}
+    # a mirror that hasn't moved since the last build doesn't hold the backstop back either
+    rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    _age_pages(out, 31)
+    assert rf.plan(out).items[0].pages == sorted(rf.pages_mod.PAGES)
 
 
 # ── the pause (wiki.refresh_paused) ───────────────────────────────────────────

@@ -1189,7 +1189,7 @@ def post_wiki_regenerate(repo: str, force: bool = False) -> JSONResponse:
     """Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
 
     Runs in the background through the Batch API; GET /audit/wiki/refresh shows progress.
-    409 while another refresh is running.
+    409 while another refresh is running, or while ``wiki.refresh_paused`` is true.
     """
     from auditor.config import load_ecosystem_config
     from wiki.refresh import is_running, refresh

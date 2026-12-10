@@ -16,7 +16,7 @@ repo's public surface. It is rebuilt (a paid model call) only when one of those 
   the page was built from and at the mirror's HEAD; nothing is written to the mirror.
 
 Never because some other file changed. Comments are recognised by line shape (``#`` after whitespace or at
-the start, ``//`` likewise, ``/* */`` and JSDoc lines), the same way on both sides, so a ``#`` inside a string
+the start, ``//`` likewise, and ``/* */`` blocks, JSDoc included), the same way on both sides, so a ``#`` inside a string
 is read as a comment on both sides too. Docstrings count as substance: a page can quote them.
 
 Config keys are not part of the surface (no reliable way to read them across the repos' languages); a page
@@ -50,10 +50,12 @@ _SLASH_COMMENT = re.compile(r"(^|\s)//.*$")
 # a block comment opens only at a line's start or after whitespace: "dist/*" or "/api/*" in a string is code
 _INLINE_BLOCK = re.compile(r"(?:^|(?<=\s))/\*.*?\*/")
 _BLOCK_OPEN = re.compile(r"(?:^|(?<=\s))/\*")
-# a JSDoc continuation line is "*", "* text" or "*/"; "*p = 1" (a Go/C/Rust dereference) is code
-_JSDOC_LINE = re.compile(r"^\s*\*(\s|/|$)")
+# JSDoc lines (" * text") are inside the "/** ... */" block, so the open block blanks them; a line that only
+# starts with "*" outside one is code: "    * rate" continues a product, "*p = 1" is a dereference
 # languages whose indentation is structure: a statement moved into or out of a block changes what it does
 _INDENT_LANGS = {"py", "yaml", "yml"}
+# a string literal, or a triple quote that opens or closes one: brackets inside strings aren't nesting
+_STRING = re.compile(r"(\"\"\"|''')|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
 _WS = re.compile(r"\s+")
 _IMPORT = re.compile(r"^\s*(import\s|from\s+\S+\s+import\s|export\s+\{?.*\}?\s*from\s)")
 
@@ -74,11 +76,30 @@ def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, b
         if m := _BLOCK_OPEN.search(line):
             line, in_block = line[:m.start()], True
         line = _SLASH_COMMENT.sub("", line)
-        if _JSDOC_LINE.match(line):  # a JSDoc continuation line
-            line = ""
     elif lang in _HASH_LANGS:
         line = _HASH_COMMENT.sub("", line)
     return _WS.sub("", line), in_block
+
+
+def _bracket_depth(text: str, depth: int, triple: str | None) -> tuple[int, str | None]:
+    """*depth* after *text*'s brackets, counting none inside a string (a ``"("`` or a docstring's "(see
+    above" would otherwise leave every later line of the file read as a continuation, indentation ignored),
+    and the triple quote still open after it."""
+    pos = 0
+    while pos < len(text):
+        if triple:
+            end = text.find(triple, pos)
+            if end == -1:
+                break
+            pos, triple = end + 3, None
+            continue
+        m = _STRING.search(text, pos)
+        code = text[pos:m.start() if m else len(text)]
+        depth = max(0, depth + sum(map(code.count, "([{")) - sum(map(code.count, ")]}")))
+        if not m:
+            break
+        pos, triple = m.end(), m.group(1)
+    return depth, triple
 
 
 def _normalized(lines: list[str], lang: str) -> list[tuple[int, str]]:
@@ -87,16 +108,18 @@ def _normalized(lines: list[str], lang: str) -> list[tuple[int, str]]:
     In an indentation language a statement's indentation is kept (``4>``): dedenting a line out of an ``if``
     changes what it does. A continuation line inside brackets is re-indented freely by formatters, so it
     isn't."""
-    out, block, depth = [], False, 0
+    out: list[tuple[int, str]] = []
+    block, depth, triple = False, 0, None
     indent = lang in _INDENT_LANGS
     for i, line in enumerate(lines, 1):
         text, block = normalize_line(line, lang, block)
         if text:
             if indent:
-                if depth == 0:
+                counted = text
+                if depth == 0 and not triple:
                     raw = line.expandtabs(8)
                     text = f"{len(raw) - len(raw.lstrip())}>{text}"
-                depth = max(0, depth + sum(map(text.count, "([{")) - sum(map(text.count, ")]}")))
+                depth, triple = _bracket_depth(counted, depth, triple)
             out.append((i, text))
     return out
 
@@ -143,17 +166,29 @@ def classify_range(old_lines: list[str], new_lines: list[str], a: int, b: int, l
     # normalized over the whole file, as the new side is: a range that starts inside a comment or a bracket
     # reads the same as the file around it
     old_norm = _normalized(old_lines, lang)
+    old_code = [n for n, _ in old_norm if a <= n <= b]
     old_block = "".join(t for n, t in old_norm if a <= n <= b)
     if not old_block:  # only comments or blank lines were cited
-        return RangeVerdict((a, b), "cosmetic", (a, min(b, max(len(new_lines), 1))))
+        return RangeVerdict((a, b), "gone") if b > len(new_lines) else RangeVerdict((a, b), "cosmetic", (a, b))
     text, starts, numbers = _stream(_normalized(new_lines, lang))
     hits = _line_hits(text, starts, old_block)
     old_text, old_starts, _ = _stream(old_norm)
     # fewer copies than the file had: the cited one changed (or went), and the one left is some other code
     if hits and len(hits) >= len(_line_hits(old_text, old_starts, old_block)):
+        code_lines, lead, trail = set(numbers), old_code[0] - a, b - old_code[-1]
+
         def lines_of(pos: int) -> tuple[int, int]:
             first = numbers[bisect.bisect_right(starts, pos) - 1]
             last = numbers[bisect.bisect_right(starts, pos + len(old_block) - 1) - 1]
+            # the comment or blank lines the citation opened or closed with, where the new file still has some
+            for _ in range(lead):
+                if first - 1 < 1 or first - 1 in code_lines:
+                    break
+                first -= 1
+            for _ in range(trail):
+                if last + 1 > len(new_lines) or last + 1 in code_lines:
+                    break
+                last += 1
             return first, last
 
         new = min((lines_of(h) for h in hits), key=lambda r: abs(r[0] - a))  # the nearest copy

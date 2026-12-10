@@ -317,6 +317,7 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
 
     out, now = Path(output_dir), _aware(now or datetime.now(timezone.utc))
     surfaces = SurfaceCache()  # both variants of a repo read the same surfaces
+    oldest = max_page_age()
     repos = [r for r in load_ecosystem_config().repos if r.enabled and (not repo_names or r.name in repo_names)]
     result = Plan()
     refused, live = _refused_by_last_export(out), _live_repos(out)
@@ -337,11 +338,14 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
                 continue
             have = {p["slug"]: p for p in (idx or {}).get("pages", [])}
             incomplete = any(p not in have or have[p].get("stale") for p in pages_mod.PAGES)
-            # Pages that failed or don't exist yet aren't waiting on new code, so they skip the
-            # mirror and interval gates. stale_pages() still runs over every page: the build
+            # past the max-age backstop: rebuilt whatever changed, so a quiet mirror doesn't hold it back
+            overdue = oldest is not None and any(
+                (age := _page_age(have[p], now)) is not None and age >= oldest for p in pages_mod.PAGES if p in have)
+            # Pages that failed, don't exist yet or are overdue aren't waiting on new code, so they
+            # skip the mirror and interval gates. stale_pages() still runs over every page: the build
             # stamps the repo with the mirror's HEAD, so a page with a critical change has to
             # be rebuilt in the same build or the stamp would hide it.
-            if idx is not None and not force and not incomplete:
+            if idx is not None and not force and not incomplete and not overdue:
                 if head and idx.get("source_sha") == head:
                     result.skipped[key] = "up to date with the mirror"
                     continue
