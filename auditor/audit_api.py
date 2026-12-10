@@ -18,11 +18,11 @@ GET  /                               Web UI landing page (also /ui); shared nav 
 GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend)
 GET  /audit/usage                    Model API usage dashboard, every provider (+ /audit/usage.json)
 GET  /audit/usage/forecast.json      Scheduled paid runs in the next 7 days against the caps they draw on
-POST /audit/usage/credit             Record a provider account's prepaid-credit reading (auth, admin scope)
+POST /audit/usage/credit             Record a provider account's prepaid-credit reading (a person only: no agent token)
 GET  /audit/agents/tokens            Agent token page (#512; data: /audit/agents/tokens.json, admin only)
-POST /audit/agents/tokens            Issue an agent token, shown once with its suite file line (admin)
-POST /audit/agents/tokens/revoke     Revoke by sha256 prefix, agent or label (admin)
-POST /audit/agents/tokens/{sha}/rotate  Replace a token; the old one stops after the grace period (admin)
+POST /audit/agents/tokens            Issue an agent token, shown once with its suite file line (a person only)
+POST /audit/agents/tokens/revoke     Revoke by sha256 prefix, agent or label (a person only)
+POST /audit/agents/tokens/{sha}/rotate  Replace a token; the old one stops after the grace period (a person only)
 GET  /ui/runs, /ui/runs/{run_id}      Runs list and run summary pages (live via the SSE stream)
 GET  /ui/findings                     Findings page: trend, severity × repo matrix with +/-, filters, new/fixed
 GET  /audit/dropped-findings.json    Candidates the newest scan dropped, per repo, stage and reason (#166)
@@ -43,8 +43,8 @@ POST /audit/wiki/{repo}/ask           Answer a question from the repo's wiki + n
 GET  /ui/night                        Night summary (data: /audit/night.json?run=)
 GET  /ui/timers                       Host timers and jobs: health, schedule, recent runs (data: /audit/timers.json)
 GET  /ui/architecture                 Architecture & patterns (data: /audit/architecture.json)
-POST /audit/extraction/{id}/decision  Approve or dismiss an extraction candidate (writes its pack; auth)
-DELETE /audit/extraction/{id}/decision  Withdraw that decision (auth)
+POST /audit/extraction/{id}/decision  Approve or dismiss an extraction candidate (writes its pack; a person only)
+DELETE /audit/extraction/{id}/decision  Withdraw that decision (a person only)
 POST /audit/cycles/{id}/decision      Approve (with a note on what to move) or dismiss a module cycle (auth)
 DELETE /audit/cycles/{id}/decision    Withdraw that decision (auth)
 POST /audit/cycles/{id}/proposal      Store an agent's proposed fix for a cycle; decides nothing (auth)
@@ -125,7 +125,7 @@ POST /audit/autonomy/tag-grants       Record a tag grant (a person only: no agen
 POST /audit/autonomy/tag-grants/{id}/revoke  End a live tag grant (a person only)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 GET  /audit/validate/circuits.json    The timeout circuit: (repo, base commit)s whose validate_patch runs keep timing out
-POST /audit/validate/circuits/clear   A person (admin) closes a repo's timeout circuits
+POST /audit/validate/circuits/clear   A person (no agent token) closes a repo's timeout circuits
 GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
 
@@ -360,6 +360,47 @@ def _require_mutating_auth(
     """The write routes' dependency: ``_check_mutating_auth`` for this request's method and route."""
     _check_mutating_auth(authorization, x_auth_code, x_api_token,
                          method=request.method, route=_route_template(request), repo=_path_repo(request))
+
+
+def _require_person_auth(
+    request: Request,
+    _auth: None = Depends(_require_mutating_auth),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
+) -> None:
+    """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
+    included. For a person's own decisions (``PERSON_ROUTES``): a harm label (#546), agent token management, a
+    timeout circuit clear, a credit reading and an extraction decision. Builds on ``_require_mutating_auth``."""
+    from auditor import agent_tokens
+
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None or action_log.agent():
+        action_log.refuse("agent_not_person")
+        who = grant.agent if grant is not None else action_log.agent()
+        raise HTTPException(status_code=403, detail=f"{who}'s token can't call {request.method} "
+                                                    f"{_route_template(request)}: only a person does (the shared "
+                                                    "token or an admin login)")
+
+
+# Routes only a person calls: every agent token is refused, admin scope included (_require_person_auth; the grant
+# routes do the same through _require_person). test_audit_api_person_routes checks each one refuses an admin token.
+PERSON_ROUTES = frozenset({
+    ("POST", "/audit/trust/harm-labels"),
+    ("POST", "/audit/agents/tokens"),
+    ("POST", "/audit/agents/tokens/revoke"),
+    ("POST", "/audit/agents/tokens/{sha_prefix}/rotate"),
+    ("POST", "/audit/validate/circuits/clear"),
+    ("POST", "/audit/usage/credit"),
+    ("POST", "/audit/extraction/{candidate_id}/decision"),
+    ("DELETE", "/audit/extraction/{candidate_id}/decision"),
+    ("POST", "/audit/autonomy/grants"),
+    ("POST", "/audit/autonomy/grants/{grant_id}/revoke"),
+    ("POST", "/audit/autonomy/tag-grants"),
+    ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
+})
 
 
 def _path_repo(request: Request) -> str:
@@ -1512,7 +1553,7 @@ def _repo_paths() -> dict[str, str]:
     return out
 
 
-@app.post("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_person_auth)])
 def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) -> JSONResponse:
     """Approve (writes the candidate's pack, reopening it if closed) or dismiss (its pack becomes wontfix)."""
     from auditor.extraction import decide, decisions_path
@@ -1524,7 +1565,7 @@ def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) ->
         repo_paths=_repo_paths(), public_base_url=public_base_url()), candidate_id, "extraction", decisions_path())
 
 
-@app.delete("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_mutating_auth)])
+@app.delete("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_person_auth)])
 def delete_extraction_decision(candidate_id: str) -> JSONResponse:
     """Withdraw a decision: the candidate is a proposal again and its idle pack is closed as obsolete."""
     from auditor.extraction import decisions_path, withdraw
@@ -1906,8 +1947,8 @@ def _require_admin_auth(
     _auth: None = Depends(_require_mutating_auth),
     x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ) -> None:
-    """Token management, reads included: a person (the shared token, an auth code, an admin JWT) or an ``admin``
-    agent token. A ``work`` or ``read`` token gets 403, no credentials 401. Builds on ``_require_mutating_auth``
+    """The token list: a person (the shared token, an auth code, an admin JWT) or an ``admin`` agent token (issuing,
+    revoking and rotating are a person's only: ``_require_person_auth``). A ``work`` or ``read`` token gets 403, no credentials 401. Builds on ``_require_mutating_auth``
     (which already refuses a non-admin agent token here: no token route is a work route) and checks the scope again."""
     from auditor import agent_tokens
 
@@ -1919,7 +1960,7 @@ def _require_admin_auth(
     if grant is not None and grant.scope != "admin":
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}; "
-                                                    "managing agent tokens needs admin")
+                                                    "the token list needs admin")
 
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -1972,14 +2013,14 @@ def get_agent_tokens_json(model: str = "", scope: str = "", label: str = "", age
     return JSONResponse(report, headers=_NO_STORE)
 
 
-@app.post("/audit/agents/tokens", dependencies=[Depends(_require_admin_auth)])
+@app.post("/audit/agents/tokens", dependencies=[Depends(_require_person_auth)])
 def post_agent_token(body: _TokenIssue) -> JSONResponse:
     """Issue a token: returned once, with the line for that machine's Argus suite file. ``admin`` needs
     ``confirm_admin``; a scope above ``tokens.max_scope_by_model`` is refused. Same as ``ai-audit agent-token add``."""
     from auditor import agent_tokens, trailers
 
     if body.scope == "admin" and not body.confirm_admin:
-        raise HTTPException(status_code=422, detail="an admin token can decide, override and manage tokens: "
+        raise HTTPException(status_code=422, detail="an admin token can decide and override: "
                                                     "send confirm_admin: true to issue one")
     try:
         agent = trailers.agent_id(body.tool, body.model)
@@ -1998,7 +2039,7 @@ def post_agent_token(body: _TokenIssue) -> JSONResponse:
     }, headers=_NO_STORE)
 
 
-@app.post("/audit/agents/tokens/revoke", dependencies=[Depends(_require_admin_auth)])
+@app.post("/audit/agents/tokens/revoke", dependencies=[Depends(_require_person_auth)])
 def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
     """Revoke every live token matching all the filters given: a sha256 prefix (8+), an agent, a label (a
     machine). Refused from the next request on. Same as ``ai-audit agent-token revoke``."""
@@ -2014,7 +2055,7 @@ def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
     return JSONResponse({"revoked": shas, "count": len(shas)})
 
 
-@app.post("/audit/agents/tokens/{sha_prefix}/rotate", dependencies=[Depends(_require_admin_auth)])
+@app.post("/audit/agents/tokens/{sha_prefix}/rotate", dependencies=[Depends(_require_person_auth)])
 def post_agent_token_rotate(sha_prefix: str, body: _TokenRotate | None = None) -> JSONResponse:
     """Issue a replacement (same agent, scope, label, expiry length), returned once with its suite file line; the
     old token keeps working for ``grace_hours`` (default ``tokens.rotate_grace_hours``). Same as
@@ -2040,10 +2081,10 @@ class _CreditReading(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
-@app.post("/audit/usage/credit", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/usage/credit", dependencies=[Depends(_require_person_auth)])
 def post_usage_credit(body: _CreditReading) -> JSONResponse:
     """Record a person's reading of a provider account's prepaid balance (no provider has a balance API we trust).
-    Money, so not a work route: an agent's token needs admin scope. Same as ``ai-audit credit set``. Returns the
+    Money, and a person's reading: no agent token, admin included. Same as ``ai-audit credit set``. Returns the
     provider's account entry: budget left, credit left (the reading minus spend recorded after it), run-out."""
     from auditor import provider_credit
 
@@ -2395,24 +2436,6 @@ def get_harm_candidates_json(all: bool = Query(False)) -> JSONResponse:
     return JSONResponse({"items": items, "labels": [{"id": k, "text": v} for k, v in harm_labels.LABEL_TEXT.items()],
                          "pending": sum(1 for c in items if not c["label"]), "untrusted": ["subject", "diff"],
                          "note": untrusted.NOTE})
-
-
-def _require_person_auth(
-    _auth: None = Depends(_require_mutating_auth),
-    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
-) -> None:
-    """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
-    included: an agent never labels harm, its own or another's (#546). Builds on ``_require_mutating_auth``."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    if grant is not None:
-        action_log.refuse("agent_not_person")
-        raise HTTPException(status_code=403, detail=f"{grant.agent}'s token can't label harm: only a person does")
 
 
 class _HarmLabel(BaseModel):
@@ -4210,10 +4233,10 @@ def get_validate_circuits() -> JSONResponse:
                                                                                        if not r.get("opened_at")]})
 
 
-@app.post("/audit/validate/circuits/clear", dependencies=[Depends(_require_admin_auth)])
+@app.post("/audit/validate/circuits/clear", dependencies=[Depends(_require_person_auth)])
 def post_validate_circuit_clear(body: _CircuitClear) -> JSONResponse:
     """A person closes a repo's timeout circuits (every base commit) after fixing the slow suite or raising
-    ``validate.test_timeout_s``. Admin only: an agent never reopens validation it timed out. Same as
+    ``validate.test_timeout_s``. A person only: no agent token (admin included) reopens validation it timed out. Same as
     ``ai-audit validate-circuit --clear <repo>``."""
     from auditor import validate_circuit
 

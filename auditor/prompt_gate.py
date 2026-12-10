@@ -277,6 +277,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--waive", action="append", default=[], metavar="UNIT::ISSUE=WHY",
                     help="accept losing this issue, with why (at least 20 characters); repeatable")
     args = ap.parse_args(argv)
+    if args.waive:  # accepting a loss is a reviewer's, however the gate is run (cli.PERSON_ONLY)
+        from auditor import agent_tokens
+
+        agent_tokens.refuse_agent_session("prompt-gate --waive")
     d = Path(args.eval_dir)
     try:
         prev = json.loads((d / GATE_NAME).read_text(encoding="utf-8"))

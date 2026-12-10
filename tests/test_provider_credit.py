@@ -141,15 +141,17 @@ def api(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(audit_api.app, raise_server_exceptions=False)
 
 
-def test_the_route_refuses_without_admin_auth(api: TestClient) -> None:
+def test_the_route_refuses_without_a_person(api: TestClient) -> None:
     body = {"provider": "xai", "usd": 12.5, "note": "console"}
     assert api.post("/audit/usage/credit", json=body).status_code == 401
     assert api.post("/audit/usage/credit", json=body, headers={"X-API-Token": "wrong"}).status_code == 401
     work = agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
     assert api.post("/audit/usage/credit", json=body, headers={"X-API-Token": work}).status_code == 403
     assert get_ledger().latest_credit("xai") is None
-    admin = agent_tokens.add("cursor", "admin", note="test")
-    r = api.post("/audit/usage/credit", json=body, headers={"X-API-Token": admin})
+    admin = agent_tokens.add("cursor", "admin", note="test")  # a reading is a person's: no agent token, admin included
+    assert api.post("/audit/usage/credit", json=body, headers={"X-API-Token": admin}).status_code == 403
+    assert get_ledger().latest_credit("xai") is None
+    r = api.post("/audit/usage/credit", json=body, headers={"X-API-Token": SHARED})
     assert r.status_code == 200 and r.json()["credit_left"] == 12.5
     r = api.post("/audit/usage/credit", json={**body, "usd": 20}, headers={"X-API-Token": SHARED})
     assert r.status_code == 200 and r.json()["credit"]["reading"] == 20

@@ -40,7 +40,7 @@
         <label>Balance (USD) <input name="usd" type="number" min="0" step="0.01" required></label>
         <label>Note <input name="note" maxlength="200" placeholder="console, after top-up"></label>
         <button type="submit">Record reading</button>
-        <span class="hint" id="credit-msg">Needs the API token (admin). Same as <code id="credit-cli">ai-audit credit set &lt;provider&gt; &lt;usd&gt;</code>
+        <span class="hint" id="credit-msg">Needs a person's credential (the API token; no agent token). Same as <code id="credit-cli">ai-audit credit set &lt;provider&gt; &lt;usd&gt;</code>
           or <code>POST /audit/usage/credit</code>.</span>
       </form>
     </div>

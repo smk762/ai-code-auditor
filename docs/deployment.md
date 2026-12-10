@@ -79,8 +79,8 @@ docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then e
 - That shared token is for people and the CLI. Coding agents each get their own work-scoped token
   (`ai-audit agent-token add --agent <tool>:<model> --scope work`, kept as `AI_AUDIT_AGENT_TOKEN`); the pack loop
   mints its sessions' tokens itself, 0600 under `~/.config/ai-code-auditor/agent-sessions/` (#270).
-- Agent tokens can also be issued, labelled by machine, rotated and revoked at `/audit/agents/tokens` (admin only;
-  #512). The API writes the token store, so compose mounts `~/.config/ai-code-auditor/agents` read-write; the host
+- Agent tokens can also be issued, labelled by machine, rotated and revoked at `/audit/agents/tokens` (a person only:
+  no agent token, admin scope included; #512). The API writes the token store, so compose mounts `~/.config/ai-code-auditor/agents` read-write; the host
   CLI and the API share its lock. Rebuild the API after pulling that change (`docker compose up -d --build
   audit-api`), or the routes answer with a read-only file system error.
 
