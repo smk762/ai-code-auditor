@@ -331,15 +331,8 @@ def ground(judgement: dict | None, reader: Any) -> dict | None:
         root = f"{getattr(reader, 'root', '')}/"
         cited = [m.group(1).removeprefix(root).removeprefix("./")
                  for e in f.get("evidence") or [] if isinstance(e, str) and (m := _CITATION.match(e))]
-        ok = False
-        for path in cited:
-            try:
-                ok = reader.has_file(path)
-            except Exception:  # noqa: BLE001 - a refused or odd path is no citation
-                ok = False
-            if ok:
-                break
-        if not ok:
+        # has_file answers False for a refused or odd path (it confines as the tools do): no citation
+        if not any(reader.has_file(path) for path in cited):
             f["verdict_raw"], f["verdict"] = f["verdict"], "unclear"
     return judgement
 
