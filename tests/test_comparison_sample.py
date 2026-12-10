@@ -156,10 +156,13 @@ def test_run_works_each_sampled_pack_once_within_tonights_budgets(tmp_path, monk
         o = SimpleNamespace(model=pack_loop.SONNET, cost_usd=1.25)
         return SimpleNamespace(outcomes=[o], ci=[], stopped="no packs left to try")
 
-    got = comparison_sample.run(tmp_path, NAME, budget_usd=20.0, runner=runner, now=NOW)
-    (kw,) = calls
+    got = comparison_sample.run(tmp_path, NAME, budget_usd=20.0, runner=runner, now=NOW,
+                                recover_map={}, ci=lambda *a, **k: [])
+    (kw,) = calls  # both arms are Claude's: one lane, Haiku and Sonnet alternating
     assert sorted(kw["ids"]) == sorted(p for ids in doc["arms"].values() for p in ids if p != worked)
+    assert kw["ids"][:2] == [doc["arms"][HAIKU][1], doc["arms"][SONNET][0]]
     assert kw["budget_usd"] == 10.0  # capped by Anthropic's night budget
+    assert kw["locked"] and kw["provider_budgets"] == {}
     assert kw["per_severity"] == {"anthropic": 20, "xai": 20, "gemini": 20, "openai": 20}
     assert got["arms"][HAIKU]["attempted"] == 1 and got["spent"] == {"anthropic": 1.25}
     # the nightly loop now has that much less tonight; a run from yesterday doesn't count
@@ -180,7 +183,8 @@ def test_run_that_raises_still_records_what_its_sessions_spent(tmp_path, monkeyp
         raise RuntimeError("provider went away")
 
     with pytest.raises(RuntimeError, match="provider went away"):
-        comparison_sample.run(tmp_path, NAME, budget_usd=20.0, runner=runner, now=NOW)
+        comparison_sample.run(tmp_path, NAME, budget_usd=20.0, runner=runner, now=NOW,
+                              recover_map={}, ci=lambda *a, **k: [])
     assert comparison_sample.night_budgets(tmp_path, anthropic=None, now=NOW + timedelta(hours=1))["anthropic"] == 7.5
 
 
