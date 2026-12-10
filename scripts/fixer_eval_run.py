@@ -46,8 +46,9 @@ HARD = ["--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop"
 # the judge and A1's checker run tests through auditor/netns.py, which needs unshare: compose gives the API
 # the same profile. Both arms' fixers get it, so the arms differ only in their prompt and the checker.
 USERNS = ["--security-opt", f"seccomp={SRC / 'docker' / 'seccomp-userns.json'}"]
-CHECK = [*HARD, *USERNS, "--network", "none",
-         "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*"]
+# git may read the mirror mount whoever owns it, and no other tree: the candidate's is never a trusted repository
+GIT_ENV = ["-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=/mirror"]
+CHECK = [*HARD, *USERNS, "--network", "none", *GIT_ENV]
 PILOT = Path.home() / ".local/share/fixer-eval/results.jsonl"
 PROXY_KEY = Path.home() / ".local/share/fixer-eval/proxy.key"
 PILOT_MODEL = "claude-opus-5-5"

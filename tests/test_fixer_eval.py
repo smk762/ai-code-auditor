@@ -369,6 +369,27 @@ def _judge_env(setup):
     return fr, task, cand, args
 
 
+def test_git_trusts_only_the_mirror_mount_in_every_container(setup, monkeypatch):
+    """pack-ai-code-auditor-006711db6e: ``safe.directory=*`` also trusted a tree the candidate wrote."""
+    fr, task, cand, args = _judge_env(setup)
+    import fixer_eval_admit as fa
+
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    fr.judge_in_container(task, cand, args)
+    args.out, args.packs, args.hours = cand.parent / "admit", cand, 1
+    fa.one(task.repo, args)
+    assert len(seen) == 3  # the judge, then admission's warm and control runs
+    for cmd in seen:
+        env = [cmd[i + 1] for i, x in enumerate(cmd) if x == "-e" and cmd[i + 1].startswith("GIT_CONFIG_")]
+        assert env == ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=/mirror"]
+        assert any(x.endswith(":/mirror:ro") for x in cmd)
+
+
 def test_a_candidate_cannot_spoof_the_judge_verdict(setup, monkeypatch):
     # pack-ai-code-auditor-c2c711a3ba: candidate code shares the judge's stdout; only the tagged line counts
     fr, task, cand, args = _judge_env(setup)
