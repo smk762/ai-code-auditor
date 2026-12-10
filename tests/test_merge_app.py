@@ -465,3 +465,30 @@ def test_the_credential_command_in_static_mode_mints_nothing(monkeypatch) -> Non
 def test_the_jwt_lifetime_stays_under_githubs_limit() -> None:
     assert merge_app.JWT_BACKDATE_S + merge_app.JWT_LIFETIME_S < 600
     assert timedelta(seconds=merge_app.REFRESH_MARGIN_S) < timedelta(hours=1)
+
+
+def test_a_reinstalled_app_is_looked_up_again_not_held_to_its_old_installation(app) -> None:
+    """pack-ai-code-auditor-b03b72eb7a: the cached installation id was never dropped, so after a reinstall every mint
+    went to the dead id and failed `not_installed` until the process restarted."""
+    fake, tokens = app["fake"], app["tokens"]
+    tokens.token(SLUG)
+    real_request = fake.request
+
+    def reinstalled(method, path, *, bearer, body=None):
+        if path.startswith("/app/installations/") and int(path.split("/")[3]) not in fake.installed.values():
+            fake.calls.append((method, path, bearer, body))
+            return 404, {"message": "Not Found"}, None
+        return real_request(method, path, bearer=bearer, body=body)
+
+    fake.request = reinstalled
+    fake.installed = {SLUG: 5151}
+    app["clock"].now += 3600  # the first token has expired
+    tok = tokens.token(SLUG)
+    assert tok == fake.minted[-1]
+    assert [c[1] for c in fake.mints()][-2:] == ["/app/installations/4242/access_tokens",
+                                                 "/app/installations/5151/access_tokens"]
+    fake.installed = {}  # really uninstalled: one fresh lookup, then the refusal stands
+    app["clock"].now += 3600
+    with pytest.raises(merge_app.MintError) as err:
+        tokens.token(SLUG)
+    assert err.value.reason == "not_installed"

@@ -499,6 +499,24 @@ def test_a_grant_needs_a_reason_an_expiry_within_30_days_and_named_repos(tmp_pat
             merge_grants.add(**{**ok, **bad})
 
 
+@pytest.mark.parametrize("at_days, expires_days", [
+    (365 * 70, 365 * 5),   # `at` stamped far in the future: exp - at is negative
+    (40, 35),              # `at` after the expiry
+    (2, 31),               # `at` a little ahead, expiry past the cap from now
+])
+def test_a_grant_stamped_in_the_future_never_outlives_the_cap(tmp_path: Path, at_days: int, expires_days: int) -> None:
+    """pack-ai-code-auditor-2f79412469: the 30-day cap read `exp - at` alone, so a future `at` let a grant live years."""
+    now = datetime.now(UTC)
+    g = merge_grants.add(agent=CC, repos=["demo"], reason="merge on green for epic 546", by="owner",
+                         expires=now + timedelta(days=7), output_dir=tmp_path)
+    assert merge_grants.live(tmp_path, now=now) == [g]
+    row = {**g, "id": "mg-forged", "at": (now + timedelta(days=at_days)).isoformat(),
+           "expires": (now + timedelta(days=expires_days)).isoformat()}
+    with (tmp_path / merge_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+    assert [x["id"] for x in merge_grants.live(tmp_path, now=now)] == [g["id"]]
+
+
 def test_the_grant_record_is_append_only(tmp_path: Path) -> None:
     now = datetime.now(UTC)
     g = merge_grants.add(agent="*", repos=["demo"], reason="merge on green for epic 546", by="owner",

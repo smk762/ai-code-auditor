@@ -598,3 +598,13 @@ def test_an_empty_sensitive_entry_is_allowed_and_the_old_name_still_counts() -> 
     assert c.sensitive_classes == frozenset() and c.sensitive_paths == () and len(c.sensitive_titles) == 1
     c = _load({"sensitive": {"paths": ["*a*"]}, "irreversible": {"paths": ["*b*"], "classes": ["deploy"]}})
     assert c.sensitive_paths == ("*a*", "*b*") and c.sensitive_classes == {"deploy"}
+
+
+def test_a_class_keyed_pin_between_the_floor_and_merge_never_raises_the_whole_unit(caplog) -> None:
+    """pack-ai-code-auditor-5ab026abb5: with the unit at report, a class-keyed `pr` pin raised one class; held
+    unit-wide at `pr` it raised every class. It holds at the lowest rank, which only narrows."""
+    with caplog.at_level("WARNING", logger="auditor.autonomy"):
+        c = _load({"default": "report", "floor": "report", "ceiling": "merge",
+                   "overrides": [{"repo": "x", "class": "style", "rank": "pr", "reason": "style fixes may open PRs"}]})
+    assert [(o["repo"], o["rank"]) for o in c.overrides] == [("x", "report")]
+    assert "class 'style'" in caplog.text

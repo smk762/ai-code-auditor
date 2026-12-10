@@ -34,6 +34,7 @@ LOG_NAME = "merge_grants.jsonl"
 ANY = "*"
 MIN_REASON = 20
 MAX_DAYS = 30
+_AT_SKEW = timedelta(minutes=5)  # how far a grant's `at` may sit ahead of this host's clock
 MAX_REPOS = 50
 
 
@@ -173,6 +174,10 @@ def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -
         exp, at = _when(g.get("expires")), _when(g.get("at"))
         repos = g.get("repos")
         if exp is None or at is None or exp <= now or exp - at > timedelta(days=MAX_DAYS):
+            continue
+        # The cap holds against the clock too: an `at` stamped in the future (or after the expiry) made `exp - at`
+        # small or negative, and a grant years long passed. Only a person's grant command writes this log.
+        if at > now + _AT_SKEW or at > exp or exp - now > timedelta(days=MAX_DAYS):
             continue
         if not isinstance(repos, list) or not repos or ANY in repos:
             continue

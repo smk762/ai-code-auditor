@@ -94,3 +94,40 @@ def test_a_repo_file_name_is_never_a_vitest_option(tmp_path: Path, monkeypatch) 
     assert all(not f.startswith("-") and Path(f).is_absolute() for f in files)
     assert all(Path(f).is_relative_to(tmp_path.resolve()) for f in files)
     assert sum(a.startswith("--outputFile=") for a in argv[0]) == 1
+
+
+GOOD_REPORT = {"testResults": [{"name": "src/a.test.ts", "assertionResults": [{"fullName": "a", "status": "passed"}]}]}
+
+
+@pytest.mark.parametrize("swap", ["symlink", "fifo", "huge", "kept"])
+def test_the_vitest_report_is_read_only_if_it_is_the_file_this_process_made(tmp_path: Path, monkeypatch,
+                                                                              swap: str) -> None:
+    """pack-ai-code-auditor-990d1c1585: the sandboxed run controls the tree, so it can put a symlink (a host file,
+    /dev/zero), a FIFO or a huge file where the report was; the unsandboxed read follows none of them."""
+    import json as _json
+    import os as _os
+
+    from auditor import validate_node
+    from auditor.validator import ValidationResult
+
+    secret = tmp_path / "host-secret.json"
+    secret.write_text(_json.dumps(GOOD_REPORT))
+    monkeypatch.setattr(evidence, "VITEST_REPORT_MAX_BYTES", 4096)
+
+    def fake_run(cmd, cwd, timeout_s, tool="", **_k):
+        report = Path(next(a for a in cmd if a.startswith("--outputFile="))[len("--outputFile="):])
+        if swap == "kept":
+            report.write_text(_json.dumps(GOOD_REPORT))
+        else:
+            report.unlink()
+            if swap == "symlink":
+                report.symlink_to(secret)
+            elif swap == "fifo":
+                _os.mkfifo(report)
+            else:
+                report.write_text(" " * 10_000 + _json.dumps(GOOD_REPORT))
+        return ValidationResult(passed=True, tool=tool, duration_ms=0, errors=[], raw_output="")
+
+    monkeypatch.setattr(validate_node, "_run", fake_run)
+    outcomes, _, _ = evidence._vitest(tmp_path, ["src/a.test.ts"], 10)
+    assert outcomes == ({"src/a.test.ts::a": "passed"} if swap == "kept" else {})

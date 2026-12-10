@@ -49,6 +49,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -652,6 +653,30 @@ def parse_vitest_json(data: dict[str, Any], root: Path) -> dict[str, str]:
     return out
 
 
+VITEST_REPORT_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _read_report(path: Path, made: os.stat_result) -> str:
+    """The JSON report the sandboxed run wrote at *path*, or "" when it isn't the file this process made there
+    (*made*: same device and inode) or is too big. The run may write anywhere in the tree, so it can put a symlink
+    (to a host file, or ``/dev/zero``), a FIFO or a huge file in the report's place, and this read is outside the
+    sandbox and past the run's timeout: no link is followed, nothing but a regular file is read, and never more
+    than :data:`VITEST_REPORT_MAX_BYTES`."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if (not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (made.st_dev, made.st_ino)
+                or st.st_size > VITEST_REPORT_MAX_BYTES):
+            return ""
+        data = fh.read(VITEST_REPORT_MAX_BYTES + 1)
+    if len(data) > VITEST_REPORT_MAX_BYTES:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
 def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str, dict[str, str]]:
     """Outcomes, the run's output, and each failing test's message (:func:`parse_vitest_failure_messages`)."""
     from auditor.validate_node import _run
@@ -661,14 +686,17 @@ def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str
     # came back with no results on the patched tree (#398).
     with tempfile.NamedTemporaryFile(suffix=".json", prefix=".ai_audit_vitest.", dir=root, delete=False) as fh:
         report = Path(fh.name)
+        made = os.fstat(fh.fileno())
     try:
         # Absolute paths: a file name from the repo ("--outputFile=...") is never read as an option.
         targets = [str((root / f).resolve()) for f in files]
         res = _run([str(root / "node_modules" / ".bin" / "vitest"), "run", "--reporter=json",
                     f"--outputFile={report}", *targets], root, timeout_s, tool="vitest")
         try:
-            data = json.loads(report.read_text() or "{}")
-        except (OSError, ValueError):
+            data = json.loads(_read_report(report, made) or "{}")
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
             data = {}
         return parse_vitest_json(data, root), res.raw_output, parse_vitest_failure_messages(data, root)
     finally:

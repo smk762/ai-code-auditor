@@ -308,14 +308,25 @@ class AppTokens:
         reused until :data:`REFRESH_MARGIN_S` before it expires."""
         perms = dict(permissions or PERMISSIONS)
         with self._lock:
-            inst = self.installation_for(slug)
-            key = (inst, slug.lower(), json.dumps(perms, sort_keys=True))
-            hit = self._tokens.get(key)
-            if hit and hit[1] - REFRESH_MARGIN_S > self.clock():
-                return hit[0]
-            tok, expires = self._mint(inst, slug, perms)
-            self._tokens[key] = (tok, expires)
-            return tok
+            for attempt in (1, 2):
+                cached = slug.lower() in self._installations
+                inst = self.installation_for(slug)
+                key = (inst, slug.lower(), json.dumps(perms, sort_keys=True))
+                hit = self._tokens.get(key)
+                if hit and hit[1] - REFRESH_MARGIN_S > self.clock():
+                    return hit[0]
+                try:
+                    tok, expires = self._mint(inst, slug, perms)
+                except MintError as exc:
+                    # A looked-up installation that is gone (the App reinstalled, or moved to another installation)
+                    # is looked up again once, not reused until the process restarts.
+                    if exc.reason == "not_installed" and cached and attempt == 1:
+                        self._installations.pop(slug.lower(), None)
+                        continue
+                    raise
+                self._tokens[key] = (tok, expires)
+                return tok
+            raise AssertionError("unreachable")  # pragma: no cover
 
     def invalidate(self, slug: str, stale: str) -> None:
         """Drop *stale* (GitHub answered 401 to it) so the next :meth:`token` mints a new one."""
