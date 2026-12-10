@@ -23,6 +23,9 @@ Local files only: nothing here runs git. Installs are idempotent via marker comm
 
 CLI entry point: ``scripts/install_agent_pack_awareness.py`` (wrapped by the ``.sh`` script). Installed
 copies don't follow changes: re-run it after changing the API base or the flow text.
+``scripts/check_pack_awareness.py`` (CI: ``.github/workflows/pack-awareness.yml``) reads each other
+suite repo's committed ``AGENTS.md`` and ``.cursor/rules/agent-coding-packs.mdc`` from GitHub at that
+repo's ``dev`` and fails when they are not what this module renders now.
 """
 from __future__ import annotations
 
@@ -49,6 +52,12 @@ MARKER_START = "<!-- ai-audit:agent-packs:start -->"
 MARKER_END = "<!-- ai-audit:agent-packs:end -->"
 RULE_RELPATH = Path(".cursor") / "rules" / "agent-coding-packs.mdc"
 AGENTS_RELPATH = Path("AGENTS.md")
+# The two committed files the drift check compares to this module's render (scripts/check_pack_awareness.py).
+AWARENESS_FILES = (AGENTS_RELPATH.as_posix(), RULE_RELPATH.as_posix())
+INSTALLER = "scripts/install_agent_pack_awareness.sh"
+# The drift check skips this repo by name. Its AGENTS.md is the hand-written source of the flow
+# (is_flow_source) and its Cursor rule has no managed marker, so the installer leaves both alone.
+FLOW_SOURCE_REPO = "ai-code-auditor"
 PR_TEMPLATE_RELPATH = Path(".github") / "pull_request_template.md"
 ISSUE_FORM_RELPATH = Path(".github") / "ISSUE_TEMPLATE" / "audit-finding.yml"
 PR_MARKER_START = "<!-- ai-audit:pr-template:start -->"
@@ -231,6 +240,49 @@ def render_rule(repo: str, api_base: str = DEFAULT_API_BASE) -> str:
         f"{_body(repo, api_base)}\n"
         f"{MARKER_END}\n"
     )
+
+
+def _newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def managed_block(text: str) -> str | None:
+    """The marked awareness block, markers included, or None when either marker is missing.
+
+    The same span the installer replaces: the start marker nearest before the first end marker.
+    """
+    start = text.find(MARKER_START)
+    end = text.find(MARKER_END, start + len(MARKER_START)) if start != -1 else -1
+    if start == -1 or end == -1:
+        return None
+    start = text.rfind(MARKER_START, 0, end)
+    return text[start:end + len(MARKER_END)]
+
+
+def installed_drift(repo: str, relpath: str, text: str | None) -> str | None:
+    """None when *text* is what the generator would install for *repo* at *relpath*.
+
+    ``AGENTS.md`` matches when its marked section is ``render_agents_section`` (prose around the
+    section is the repo's own). The Cursor rule is a managed file, so the whole file must equal
+    ``render_rule``. A missing file is drift: the installer would create it. The message names the
+    repo and the file and says to re-run the installer.
+    """
+    rel = relpath.replace("\\", "/")
+    if rel.startswith("./"):
+        rel = rel[2:]
+    if rel == AGENTS_RELPATH.as_posix():
+        expected = _newlines(render_agents_section(repo)).rstrip("\n")
+        got = None if text is None else managed_block(_newlines(text))
+        ok = got is not None and got.rstrip("\n") == expected
+    elif rel == RULE_RELPATH.as_posix():
+        expected = _newlines(render_rule(repo))
+        ok = text is not None and _newlines(text) == expected
+    else:
+        raise ValueError(f"not an agent-pack awareness file: {relpath}")
+    if ok:
+        return None
+    return (f"{repo} {rel}: agent-pack awareness block has drifted from what "
+            f"auditor/pack_awareness.py generates. Re-run {INSTALLER}.")
 
 
 @dataclass

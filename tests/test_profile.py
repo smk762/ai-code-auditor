@@ -340,6 +340,16 @@ def _ingest_ecosystem_script():
     return mod.main
 
 
+def _awareness_check():
+    # Register the module before exec: a dataclass looks itself up in sys.modules.
+    name = "check_pack_awareness"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "check_pack_awareness.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod.main
+
+
 def _suite_only_actions(out: Path):
     from auditor import linchpin, pack_awareness, rag_client, topology_public
     from pipelines import ecosystem_audit
@@ -356,6 +366,7 @@ def _suite_only_actions(out: Path):
         "P0 labels": lambda: linchpin.apply_labels({}),
         "demo tape": lambda: _demo_build()(out, {}),
         "pack-awareness install": lambda: pack_awareness.install_all(),
+        "pack-awareness drift check": lambda: _awareness_check()([]),
         "RAG search": lambda: rag_client.search("where"),
         "suite docs into RAG": lambda: _ingest_ecosystem_script()(),
     }
