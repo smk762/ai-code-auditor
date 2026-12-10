@@ -259,6 +259,23 @@ def test_a_session_by_the_rules_has_no_breach(tmp_path):
     assert pack_loop.session_metrics(p)[1] == []
 
 
+def test_a_command_without_an_id_is_not_timed_against_another(tmp_path):
+    # Missing ids must not collide under the key "None": a result with no tool_use_id must not pair with a
+    # pending command that has no id either, or the minutes of unrelated commands get mixed up.
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    rows = [
+        {"timestamp": t0.isoformat(), "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "pytest tests/test_a.py::t"}}]}},
+        {"timestamp": (t0 + timedelta(minutes=2)).isoformat(), "message": {"content": [
+            {"type": "tool_result", "content": "ok"}]}},
+    ]
+    p = tmp_path / "s.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows))
+    tools, _ = pack_loop.session_metrics(p)
+    assert tools["counts"] == {"test": 1}
+    assert tools["minutes"] == {}
+
+
 def test_prompts_format():
     pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3,
                                   validate_max_time=4200)
