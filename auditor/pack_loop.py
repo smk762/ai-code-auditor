@@ -23,8 +23,9 @@ pack as ``other`` feedback. The pack itself is untouched: only pack GC closes on
 
 **Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
-tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models' 10% shares, then LOW split
-between Haiku and Sonnet, so agents can be compared on like work; what no comparison deals goes to Sonnet. Each
+tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models' shares (10% each of
+MEDIUM; of LOW, Gemini 10% and Grok 50%), then LOW split between Haiku and Sonnet, so agents can be compared on like
+work; what no comparison deals goes to Sonnet. Each
 session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
 model that opened it. ``--model`` overrides.
 
