@@ -126,7 +126,7 @@ def main() -> int:
     me.RUN_NOTE = f"judge_eval {out.name}"
     results: list[dict[str, Any]] = [{}] * len(cases)
     # pinned before any call: each case's repo at the commit its code was cut from
-    readers = [me.mirror_reader(mirrors[k.repo], ref=k.base_sha) for _, k, _ in cases] if args.mirror else []
+    readers = [me.suite_reader(k.repo, mirrors, ref=k.base_sha) for _, k, _ in cases] if args.mirror else []
 
     def run(i: int) -> None:
         s, k, u = cases[i]
