@@ -198,16 +198,19 @@ def test_rotate_keeps_agent_scope_label_and_expiry_and_the_old_token_works_until
 def test_every_change_is_in_the_action_log_with_who_and_the_sha_never_the_token(api: TestClient) -> None:
     admin = agent_tokens.add("person", "admin", note="cli")  # outside a request: its own CLI line
     res = _issue(api, label="box-1")
-    api.post(f"/audit/agents/tokens/{res['sha256']}/rotate", headers=_h(admin), json={})
+    api.post(f"/audit/agents/tokens/{res['sha256']}/rotate", headers=_h(admin), json={})  # a person's only: refused
+    api.post(f"/audit/agents/tokens/{res['sha256']}/rotate", headers=_h(SHARED), json={})
     api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"label": "box-1"})
     api.post("/audit/agents/tokens", headers=_h(SHARED), json={"tool": "x", "scope": "admin"})  # refused: logged
     rows = action_log.read()
-    cli, issue, rotate, revoke, refused = rows
+    cli, issue, agent_rotate, rotate, revoke, refused = rows
     assert cli["method"] == "CLI" and cli["caller"] == "cli" and cli["changes"][0]["action"] == "issue"
     assert issue["caller"] == "token" and issue["changes"] == [
         {"action": "issue", "sha": res["sha256"], "agent": OPUS, "scope": "work", "label": "box-1"}]
-    # an admin agent token's change names that agent and its own token's sha prefix
-    assert rotate["caller"] == "agent:person" and rotate["token_sha"] == agent_tokens.digest(admin)[:12]
+    # an admin agent token's attempt names that agent and its own token's sha prefix, and changes nothing
+    assert agent_rotate["caller"] == "agent:person" and agent_rotate["token_sha"] == agent_tokens.digest(admin)[:12]
+    assert agent_rotate["status"] == 403 and "changes" not in agent_rotate
+    assert rotate["caller"] == "token"
     assert rotate["changes"][0]["action"] == "rotate" and rotate["changes"][0]["from"] == res["sha256"]
     assert {c["action"] for c in revoke["changes"]} == {"revoke"} and len(revoke["changes"]) == 2
     assert refused["status"] == 422 and "changes" not in refused

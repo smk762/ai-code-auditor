@@ -1694,6 +1694,24 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
             print(untrusted.block(c["diff"]))
 
 
+AGENT_SESSION_BY = "cli:agent-session"
+
+
+def _suspended_by() -> str:
+    """Who a CLI suspension is recorded as: ``cli`` for a person, ``cli:agent-session`` for an agent session
+    (``AI_AUDIT_AGENT_TOKEN`` set), with ``:<agent>`` when the token resolves to an agent the store knows."""
+    from auditor import agent_tokens
+
+    token = os.getenv(agent_tokens.ENV_VAR, "").strip()
+    if not token:
+        return "cli"
+    try:
+        grant = agent_tokens.resolve(token)
+    except (agent_tokens.TokenRefused, OSError, ValueError):
+        grant = None
+    return f"{AGENT_SESSION_BY}:{grant.agent}" if grant is not None else AGENT_SESSION_BY
+
+
 def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
     from auditor import suspension, trust_eval
 
@@ -1701,7 +1719,7 @@ def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
         if args.action == "suspend":
             parts = (args.scope.split("/") + ["*", "*", "*"])[:3]
             row = suspension.suspend(reason=args.reason, repo=parts[0], finding_class=parts[1], agent=parts[2],
-                                     output_dir=out)
+                                     by=_suspended_by(), output_dir=out)
             print(f"{row['id']}: suspended {row['repo']}/{row['finding_class']}/{row['agent']}")
             return
         if args.action == "resume":
@@ -1722,7 +1740,7 @@ def _run_agent_token(args: argparse.Namespace) -> None:
     try:
         if args.at_command == "add":
             if args.scope == "admin" and not args.confirm_admin:
-                raise ValueError("an admin token can decide, override and manage tokens: pass --confirm-admin")
+                raise ValueError("an admin token can decide and override: pass --confirm-admin")
             token = agent_tokens.add(args.agent, args.scope, expires_days=args.expires_days, note=args.note,
                                      label=args.label)
             agent = trailers.parse_agent(args.agent)
@@ -1866,30 +1884,52 @@ def _refuse_agent_session(what: str) -> None:
                          "person does, from a shell without it")
 
 
-# Person-only actions: command -> (the args attribute naming the action, the actions only a person takes; None:
-# any non-empty value of that option). main() refuses them in an agent session before the command runs; the rest
-# of each command (list, show, decide) stays open. `autonomy suspend` is left open on purpose: stopping autonomous
-# work is the safe direction, and lifting a suspension (resume) is a person's.
-PERSON_ONLY: dict[str, tuple[str, frozenset[str] | None]] = {
-    "merge-grant": ("mg_command", frozenset({"add", "revoke"})),
-    "tag-grant": ("tg_command", frozenset({"add", "revoke"})),
-    "agent-token": ("at_command", frozenset({"add", "revoke", "rotate"})),
-    "harm-label": ("action", frozenset({"add"})),
-    "autonomy": ("action", frozenset({"resume"})),
-    "validate-circuit": ("clear", None),  # reopening validation a repo's tests timed out is a person's call
-}
+# Person-only actions, each (command, the args attribute naming its action or None, the actions only a person takes
+# or None, a flag that makes it a person's or None). main() refuses them in an agent session before the command runs
+# and, with auth on, asks for an admin login, as the API's person-only routes refuse every agent token
+# (audit_api.PERSON_ROUTES). The rest of each command (list, show, decide) stays open. `autonomy suspend` is left
+# open on purpose: stopping autonomous work is the safe direction, and lifting a suspension (resume) is a person's.
+PERSON_ONLY: tuple[tuple[str, str | None, frozenset[str] | None, str | None], ...] = (
+    ("merge-grant", "mg_command", frozenset({"add", "revoke"}), None),
+    ("tag-grant", "tg_command", frozenset({"add", "revoke"}), None),
+    ("agent-token", "at_command", frozenset({"add", "revoke", "rotate"}), None),
+    ("harm-label", "action", frozenset({"add"}), None),
+    ("autonomy", "action", frozenset({"resume"}), None),
+    ("validate-circuit", None, None, "clear"),  # reopening validation a repo's tests timed out
+    ("credit", "credit_command", frozenset({"set"}), None),  # a person's reading of a provider balance
+    ("approve-extraction", None, None, None),  # approve or dismiss: the Approve button's decision
+    ("prompt-gate", None, None, "waive"),  # accepting a MEDIUM+ loss is a reviewer's
+    ("wiki", "wiki_command", frozenset({"refresh"}), "ignore_pause"),  # spending through a pause
+)
+
+
+def _person_only_names() -> list[str]:
+    """Every person-only action by the name its refusal gives (``"merge-grant add"``, ``"wiki refresh --ignore-pause"``)."""
+    names = []
+    for cmd, attr, values, flag in PERSON_ONLY:
+        suffix = f" --{flag.replace('_', '-')}" if flag else ""
+        names += [f"{cmd} {v}{suffix}" for v in sorted(values or ())] if attr else [cmd + suffix]
+    return names
 
 
 def _person_only_action(args: argparse.Namespace) -> str:
-    """The person-only action *args* asks for (``"merge-grant add"``, ``"validate-circuit --clear"``), or ""."""
-    spec = PERSON_ONLY.get(getattr(args, "command", ""))
-    if spec is None:
-        return ""
-    attr, actions = spec
-    value = getattr(args, attr, None)
-    if actions is None:
-        return f"{args.command} --{attr.replace('_', '-')}" if str(value or "").strip() else ""
-    return f"{args.command} {value}" if value in actions else ""
+    """The person-only action *args* asks for, by its name in ``_person_only_names``, or ""."""
+    for cmd, attr, values, flag in PERSON_ONLY:
+        if getattr(args, "command", "") != cmd:
+            continue
+        name = cmd
+        if attr:
+            value = getattr(args, attr, None)
+            if value not in (values or ()):
+                continue
+            name += f" {value}"
+        if flag:
+            set_ = getattr(args, flag, None)
+            if not (set_.strip() if isinstance(set_, str) else set_):
+                continue
+            name += f" --{flag.replace('_', '-')}"
+        return name
+    return ""
 
 
 def _run_merge_grant(args: argparse.Namespace) -> None:
@@ -2921,6 +2961,20 @@ def _run_profile(args: argparse.Namespace) -> None:
     print(json.dumps(profile.describe(p), indent=2))
 
 
+def _run_approve_extraction(args: argparse.Namespace, cfg) -> None:
+    from auditor import extraction
+    from auditor.repo_resolver import resolve_repo_path
+    from conductor.publish import public_base_url
+
+    out = extraction.decide(cfg.output_dir, args.candidate_id, "dismissed" if args.dismiss else "approved",
+                            target_repo=args.target_repo, target_module=args.target_module, units=args.unit,
+                            note=args.note, repo_paths={r.name: resolve_repo_path(r) for r in cfg.repos},
+                            public_base_url=public_base_url())
+    if out is None:
+        raise SystemExit(f"Candidate id not found: {args.candidate_id}")
+    print(json.dumps(out, indent=2))
+
+
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
@@ -2945,24 +2999,21 @@ def main() -> None:
     provided_auth = getattr(args, "auth_code", "") or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
     token = getattr(args, "auth_token", "") or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
+    # Every person-only action (PERSON_ONLY) needs the admin login, as its API route refuses every agent token.
     # merge-refresh / merge-poll fetch dev, move dev-tip baselines and force re-audits, and
-    # `autonomy --refresh` rewrites the autonomy state and `autonomy suspend|resume` flips the kill switch:
+    # `autonomy --refresh` rewrites the autonomy state and `autonomy suspend` flips the kill switch:
     # the same admin gate as the runs (listing suspensions only reads)
-    if args.command in {"repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
+    if _person_only_action(args) or args.command in {
+            "repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
             args.command == "autonomy" and (getattr(args, "refresh", False)
-                                            or getattr(args, "action", None) in {"suspend", "resume"})) or (
-            args.command == "merge-grant" and getattr(args, "mg_command", None) in {"add", "revoke"}) or (
-            args.command == "tag-grant" and getattr(args, "tg_command", None) in {"add", "revoke"}) or (
+                                            or getattr(args, "action", None) == "suspend")) or (
             args.command == "tag" and getattr(args, "action", None) in {"run", "nightly"}
-            and not getattr(args, "dry_run", False)) or (
-            args.command == "harm-label" and getattr(args, "action", None) == "add"):
+            and not getattr(args, "dry_run", False)):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
         _budget(args)
         return
     if args.command == "credit":
-        if args.credit_command == "set":
-            _enforce_cli_role(cfg, token, "admin", "cli:credit")  # money: the API route needs admin too
         _credit(args)
         return
     if args.command == "repo-run":
@@ -3479,19 +3530,8 @@ def main() -> None:
             auth_code=args.auth_code,
             auth_token=args.auth_token,
         )
-    elif args.command == "approve-extraction":
-        _enforce_cli_role(cfg, token, "admin", "cli:approve-extraction")
-        from auditor.extraction import decide
-        from auditor.repo_resolver import resolve_repo_path
-        from conductor.publish import public_base_url
-
-        out = decide(cfg.output_dir, args.candidate_id, "dismissed" if args.dismiss else "approved",
-                     target_repo=args.target_repo, target_module=args.target_module, units=args.unit,
-                     note=args.note, repo_paths={r.name: resolve_repo_path(r) for r in cfg.repos},
-                     public_base_url=public_base_url())
-        if out is None:
-            raise SystemExit(f"Candidate id not found: {args.candidate_id}")
-        print(json.dumps(out, indent=2))
+    elif args.command == "approve-extraction":  # a person-only action: main() checked the admin login above
+        _run_approve_extraction(args, cfg)
     else:
         parser.print_help()
 

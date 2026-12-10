@@ -69,7 +69,9 @@ SCOPE_PERMITS = {
     "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal, and "
             "asking the server to merge its own PR (merged only where decide or a person's grant allows). Never "
             "force, an override reason, a reland review or a merge grant.",
-    "admin": "Every route: decisions, overrides and token management included.",
+    "admin": "Every route but a person's: decisions, overrides and the token list; never a grant, a harm label, "
+             "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear or an extraction "
+             "decision.",
 }
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")

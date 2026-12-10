@@ -12,7 +12,7 @@
 <main>
   <header class="page">
     <h1>Agent tokens</h1>
-    <div class="sub" id="sub">Admin only: the list loads once you give the API token, an auth code or an admin agent token.</div>
+    <div class="sub" id="sub">The list loads once you give the API token, an auth code or an admin agent token; issuing, revoking and rotating take a person's (no agent token).</div>
   </header>
 
   <section class="grid">
@@ -43,7 +43,7 @@
         <label>Expires in (days) <input type="number" name="expires_days" min="1" max="3650" value="90"></label>
         <label>Machine label <input type="text" name="label" placeholder="host name" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"></label>
         <label>Note <input type="text" name="note" maxlength="200"></label>
-        <label id="confirm-row" hidden><input type="checkbox" name="confirm_admin"> I mean to issue an admin token: it can decide, override and manage tokens</label>
+        <label id="confirm-row" hidden><input type="checkbox" name="confirm_admin"> I mean to issue an admin token: it can decide and override (never manage tokens)</label>
         <datalist id="tools"></datalist><datalist id="models"></datalist>
         <div><button class="primary" type="submit">Issue</button> <span class="hint" id="policy"></span></div>
       </form>
