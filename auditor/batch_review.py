@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import subprocess
+import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -84,9 +85,9 @@ class BatchStats:
     batch_ids: list[str] = field(default_factory=list)
 
 
-def output_tokens(model: str, ledger: Any = None) -> float:
-    """Output tokens to expect per review: measured from this lane's recent calls, else the fallback figure."""
-    measured = (ledger or get_ledger()).mean_output_tokens(LANE, model)
+def output_tokens(model: str, ledger: Any = None, *, lane: str = LANE) -> float:
+    """Output tokens to expect per review: measured from *lane*'s recent calls, else the fallback figure."""
+    measured = (ledger or get_ledger()).mean_output_tokens(lane, model)
     return measured if measured is not None else EST_OUTPUT_TOKENS.get(model, 1000)
 
 
@@ -97,7 +98,7 @@ def estimate_usd(model: str, prompt: str, out_tokens: float | None = None) -> fl
 
 
 def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[str, CodeUnit],
-             model: str, stats: BatchStats, poll_s: int, max_wait_s: int) -> bool:
+             model: str, stats: BatchStats, poll_s: int, max_wait_s: int, *, quiet: bool = False) -> bool:
     """Wait for a batch, write parseable results to the cache. False if it didn't finish in time. Charged to the
     lane the batch was submitted for (the nightly prefetch's, or the merge refresh's ``audit``)."""
     lane = cache.batch_lane(batch_id)
@@ -108,8 +109,9 @@ def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[s
         if batch.processing_status == "ended":
             break
         if time.monotonic() > deadline:
-            logger.warning("batch %s still %s after %ss; will harvest next run",
-                           batch_id, batch.processing_status, max_wait_s)
+            # quiet: a look that never meant to wait (the merge refresh's), where a running batch is normal
+            logger.log(logging.DEBUG if quiet else logging.WARNING, "batch %s still %s after %ss; will harvest next run",
+                       batch_id, batch.processing_status, max_wait_s)
             return False
         logger.info("batch %s: %s (%d processing)", batch_id, batch.processing_status,
                     batch.request_counts.processing)
@@ -146,7 +148,7 @@ def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[s
         cache.mark_result_harvested(batch_id, result.custom_id)
     cache.mark_harvested(batch_id)
     if lane == AUDIT_LANE:  # the reservations made at submit (an unanswered request's lapse on their own too)
-        ledger.release([_hold_key(k) for k in cache.batch_request_keys(batch_id)])
+        ledger.release([_hold_key(batch_id, k) for k in cache.batch_request_keys(batch_id)])
     return True
 
 
@@ -218,6 +220,14 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         for batch_id in cache.pending_batches(lane=LANE):
             logger.info("harvesting batch %s from an earlier run", batch_id)
             _harvest(client, cache, batch_id, {}, model, stats, poll_s, max_wait_s)
+        # The merge refresh's batches (lane audit) are harvested by the next background audit; this nightly
+        # look collects any that ended with none since (batching switched off, a quiet repo), so their spend is
+        # always recorded. It never waits on one still running.
+        for batch_id in cache.pending_batches(lane=AUDIT_LANE):
+            try:
+                _harvest(client, cache, batch_id, {}, model, stats, 0, 0, quiet=True)
+            except Exception as exc:  # noqa: BLE001 - read again by the next refresh or night
+                logger.warning("audit batch %s not harvested now: %s", batch_id, exc)
 
     candidates: list[tuple[bool, float, str, dict[str, Any], CodeUnit]] = []
     out_per_review = output_tokens(model)
@@ -329,7 +339,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     for i in range(0, len(requests), MAX_REQUESTS_PER_BATCH):
         chunk = requests[i : i + MAX_REQUESTS_PER_BATCH]
         batch = client.messages.batches.create(requests=chunk)
-        cache.add_batch(batch.id, model, lane=LANE, keys=[r["custom_id"] for r in chunk])
+        cache.add_batch(batch.id, model, lane=LANE)
         stats.batch_ids.append(batch.id)
         logger.info("submitted batch %s (%d requests)", batch.id, len(chunk))
         write_state({r["custom_id"] for r in requests[: i + len(chunk)]})
@@ -355,8 +365,13 @@ AUDIT_LANE = "audit"
 BATCH_STALE_S = 24 * 3600  # Message Batches expire at 24 h: a batch still unharvested then is treated as tried
 
 
-def _hold_key(custom_id: str) -> str:
-    return f"auditq:{custom_id}"
+class BatchNotSent(RuntimeError):
+    """The API refused to create the batch: nothing was sent."""
+
+
+def _hold_key(batch_id: str, custom_id: str) -> str:
+    """The budget hold for one request of one batch (two batches holding the same review keep two holds)."""
+    return f"auditq:{batch_id}:{custom_id}"
 
 
 def audit_queue(llm: LLMClient) -> BatchQueue:
@@ -367,7 +382,8 @@ def audit_queue(llm: LLMClient) -> BatchQueue:
     stats = BatchStats()
     for batch_id in cache.pending_batches(lane=AUDIT_LANE):
         try:
-            _harvest(llm.anthropic_client(), cache, batch_id, {}, llm.model, stats, poll_s=0, max_wait_s=0)
+            _harvest(llm.anthropic_client(), cache, batch_id, {}, llm.model, stats, poll_s=0, max_wait_s=0,
+                     quiet=True)
         except Exception as exc:  # noqa: BLE001 - a batch that can't be read now is retried by the next refresh
             logger.warning("audit batch %s not harvested now: %s", batch_id, exc)
     if stats.cached_new or stats.errored or stats.parse_failed:
@@ -380,28 +396,49 @@ def audit_queue(llm: LLMClient) -> BatchQueue:
 def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
     """Send *queue*'s misses as one batch in the ``audit`` lane and return its id (None when there were none).
     Its estimate is reserved in the lane first (BudgetExceeded: nothing is sent); each reply is recorded at the
-    batch rate when a later refresh harvests it."""
+    batch rate when a later refresh harvests it. BatchNotSent: the API refused it, nothing was sent."""
     if not queue.items:
         return None
     cache = llm.cache
     assert cache is not None
     ledger = get_ledger()
-    out_tokens = output_tokens(llm.model, ledger)
-    holds = {_hold_key(k): cost_usd(llm.model, int(len(json.dumps(p["messages"])) / CHARS_PER_TOKEN),
-                                    int(out_tokens), batch=True) for k, p in queue.items.items()}
-    ledger.reserve(AUDIT_LANE, holds, model=llm.model, ttl_s=BATCH_STALE_S + 3600)
+    out_tokens = output_tokens(llm.model, ledger, lane=AUDIT_LANE)
+    usd = {k: cost_usd(llm.model, int(len(json.dumps(p["messages"])) / CHARS_PER_TOKEN), int(out_tokens), batch=True)
+           for k, p in queue.items.items()}
+    token = f"send-{uuid.uuid4().hex[:12]}"  # held under this until the batch has its id
+    held = {_hold_key(token, k): v for k, v in usd.items()}
+    ledger.reserve(AUDIT_LANE, held, model=llm.model, ttl_s=BATCH_STALE_S + 3600)
     try:
         batch = llm.anthropic_client().messages.batches.create(
             requests=[{"custom_id": k, "params": p} for k, p in queue.items.items()])
+    except Exception as exc:
+        ledger.release(list(held))
+        raise BatchNotSent(str(exc)) from exc
     except BaseException:
-        ledger.release(list(holds))
+        ledger.release(list(held))
         raise
-    cache.add_batch(batch.id, llm.model, lane=AUDIT_LANE, keys=list(queue.items), notes=dict(queue.notes))
+    bid = str(batch.id)
+    # Sent: from here the batch exists and is paid for, so failing to record it must never read as "not sent".
+    for attempt in range(3):
+        try:
+            cache.add_batch(bid, llm.model, lane=AUDIT_LANE, keys=list(queue.items), notes=dict(queue.notes))
+            break
+        except sqlite3.Error as exc:
+            if attempt == 2:
+                logger.error("audit batch %s was sent but could not be recorded (%s): harvest it by hand "
+                             "(batch_review._harvest) or its spend goes unrecorded", bid, exc)
+            else:
+                time.sleep(1)
+    try:  # the holds move to the batch's own keys, which its harvest releases
+        ledger.release(list(held))
+        ledger.reserve(AUDIT_LANE, {_hold_key(bid, k): v for k, v in usd.items()}, model=llm.model,
+                       ttl_s=BATCH_STALE_S + 3600)
+    except Exception as exc:  # noqa: BLE001 - the batch is sent; its replies are still recorded at harvest
+        logger.warning("audit batch %s: hold not moved to its id: %s", bid, exc)
     for k in queue.items:
-        queue.wait_on(k, batch.id)
-    logger.info("audit batch %s: %d review(s) sent (~$%.4f reserved)", batch.id, len(queue.items),
-                sum(holds.values()))
-    return str(batch.id)
+        queue.wait_on(k, bid)
+    logger.info("audit batch %s: %d review(s) sent (~$%.4f reserved)", bid, len(queue.items), sum(usd.values()))
+    return bid
 
 
 def mark_tried(llm: LLMClient, keys: list[str]) -> None:

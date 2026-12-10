@@ -377,7 +377,8 @@ def _retry_pending(
     limit = merge_retry_max()
     if not after:
         return  # never recorded (merge_state.record_outcome): nothing to name
-    if attempts >= limit:
+    waiting = batch_waiting(pending)
+    if attempts >= limit and not waiting:  # a merge waiting on its batch is collected whatever its count
         logger.warning("merge %s of %s not audited after %d attempt(s); left for the nightly audit",
                        after[:12], name, attempts)
         return
@@ -387,9 +388,9 @@ def _retry_pending(
     send = dispatch or get_scheduler().enqueue
     event = MergeEvent(repo=name, before=before, after=after, ref=f"refs/heads/{branch}",
                        source="poll-retry", force=force_queue)
-    entry: dict[str, Any] = {"repo": name, "before": before, "after": after, "attempt": attempts + 1,
-                             "of": limit}
-    if batch_waiting(pending):
+    entry: dict[str, Any] = {"repo": name, "before": before, "after": after,
+                             "attempt": attempts if waiting else attempts + 1, "of": limit}
+    if waiting:
         # Collecting its batch review: the retry finds the reviews cached once the batch has ended, and a
         # retry that finds it still running waits again without counting an attempt.
         entry["waiting_on_batch"] = list((pending.get("batch") or {}).get("ids") or [])

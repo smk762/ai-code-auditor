@@ -246,7 +246,8 @@ def run_diff_audit(
         static_failures=list(static_failed),
         static_warnings=list(static_warned),
         pending_batches=sorted(queue.waiting) if queue is not None else [],
-        pending_files=sorted(queue.pending_files) if queue is not None else [],
+        # a file a sync call failed on is a failure, even with another of its units in flight
+        pending_files=sorted(queue.pending_files - queue.failed_files) if queue is not None else [],
     )
 
 
@@ -268,7 +269,7 @@ def _batch_queue(llm: LLMClient) -> Any:
 def _submit(llm: LLMClient, queue: Any) -> None:
     """Send *queue*'s misses as one batch. Not sent (the budget is spent, the API refused): its files stay
     unreviewed, so the audit counts as an ordinary failed attempt; refused, its units are marked tried, so the
-    next attempt reviews them with one sync call each."""
+    next attempt reviews them with one sync call each. Sent, the batch is never marked tried, whatever else fails."""
     from auditor import batch_review
     from auditor.spend_ledger import BudgetExceeded
 
@@ -277,10 +278,15 @@ def _submit(llm: LLMClient, queue: Any) -> None:
         batch_review.submit_queue(llm, queue)
     except BudgetExceeded as exc:
         logger.warning("audit batch not sent (%d review(s)): %s", len(queue.items), exc)
-    except Exception as exc:  # noqa: BLE001 - the attempt is counted; the retry goes sync
-        logger.warning("audit batch not sent (%d review(s)), next attempt reviews them sync: %s",
+    except batch_review.BatchNotSent as exc:
+        logger.warning("audit batch refused (%d review(s)), next attempt reviews them sync: %s",
                        len(queue.items), exc)
-        batch_review.mark_tried(llm, list(queue.items))
+        try:
+            batch_review.mark_tried(llm, list(queue.items))
+        except Exception as mark_exc:  # noqa: BLE001 - the attempt still counts; the retry batches again
+            logger.warning("could not mark the refused reviews tried: %s", mark_exc)
+    except Exception as exc:  # noqa: BLE001 - the attempt counts; nothing is marked tried
+        logger.warning("audit batch not sent (%d review(s)): %s", len(queue.items), exc)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

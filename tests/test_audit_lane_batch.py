@@ -324,3 +324,52 @@ def test_audit_diff_answers_pending_only_when_asked_for_background(monkeypatch: 
     assert seen == [False, True] and emitted == [1]
     assert out["status"] == "pending" and out["audited"] is False
     assert out["pending_batches"] == ["msgbatch_9"] and "not audited" not in out["message"]
+
+
+def test_a_batch_sent_but_not_recorded_is_never_marked_tried(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+
+    sdk = _SDK()
+    c = _client(sdk)
+    q = diff_auditor._batch_queue(c)
+    assert q is not None and c.cache is not None
+    c.analyze_code(_unit(), "/m/r")
+    monkeypatch.setattr(br.time, "sleep", lambda _s: None)
+
+    def locked(*_a: Any, **_kw: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(c.cache, "add_batch", locked)
+    diff_auditor._submit(c, q)
+    assert len(sdk.batches_sent) == 1 and q.waiting == {"msgbatch_1"}  # sent: it waits, never marked tried
+    monkeypatch.undo()
+    assert c.cache.batch_keys("audit", stale_after_s=br.BATCH_STALE_S) == ({}, set())
+
+
+def test_a_file_a_sync_call_failed_on_is_a_failure_even_with_a_unit_in_flight(env: Path) -> None:
+    sdk = _SDK()
+    c = _client(sdk)
+    in_flight, tried = _unit(sym="f"), _unit(sym="g")
+    q = c.batch_queue = BatchQueue({c.cache_key(in_flight): "msgbatch_7"}, {c.cache_key(tried)})
+    sdk.messages.create = lambda **kw: (_ for _ in ()).throw(RuntimeError("backend down"))
+    c.analyze_code(in_flight, "/m/r")
+    c.analyze_code(tried, "/m/r")  # its sync call fails
+    assert q.pending_files == {"/m/r/a.py"} and q.failed_files == {"/m/r/a.py"}
+    assert q.pending_files - q.failed_files == set()  # what run_diff_audit reports as waiting
+
+
+def test_the_poll_collects_a_waiting_merge_whatever_its_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import merge_poll
+
+    monkeypatch.setattr(merge_poll, "merge_retry_max", lambda: 1)
+    now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+    sent: list[Any] = []
+    result = merge_poll.PollResult(polled_at=now, branch="dev")
+    entry = {"before": "a" * 40, "after": "b" * 40, "attempts": 1, "batch": {"ids": ["x"], "since": now}}
+    merge_poll._retry_pending("r", entry, "dev", result, dispatch=lambda ev: sent.append(ev) or {"accepted": True},
+                              force_queue=True)
+    assert len(sent) == 1 and result.retried[0]["attempt"] == 1 and result.retried[0]["waiting_on_batch"] == ["x"]
+    del entry["batch"]  # an ordinary failure at the limit is left for the nightly audit
+    merge_poll._retry_pending("r", entry, "dev", result, dispatch=lambda ev: sent.append(ev) or {"accepted": True},
+                              force_queue=True)
+    assert len(sent) == 1

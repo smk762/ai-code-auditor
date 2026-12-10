@@ -171,6 +171,7 @@ class BatchQueue:
         self.files: dict[str, str] = {}  # review key -> the unit's file
         self.waiting: set[str] = set()  # batch ids this audit's units are in
         self.pending_files: set[str] = set()
+        self.failed_files: set[str] = set()  # files a sync call (a unit a batch already tried) failed on
 
     def wait_on(self, key: str, batch_id: str) -> None:
         self.waiting.add(batch_id)
@@ -611,6 +612,8 @@ class LLMClient:
             self.cache.put(key, self.model, response)
         if not parsed_ok:  # over budget, backend down or unparseable: heuristics at most
             self.unreviewed_files.add(unit.file_path)
+            if q is not None:
+                q.failed_files.add(unit.file_path)
         dropped_findings.model_reply(unit, response or "", _extract_json_array(response) if response else None)
         return self.findings_from_response(response, unit)
 
