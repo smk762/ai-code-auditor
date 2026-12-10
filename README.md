@@ -355,7 +355,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit wiki export` | Gated public bundle for dragonhound.dev (public argus repos only; no API spend) |
 | `ai-audit wiki topology` | Gated public topology (JSON) for dragonhound.dev/topology/ (public repos only; no API spend) |
 | `ai-audit wiki publish` | Commit the exported bundle to the private docs repo (bot identity) |
-| `ai-audit wiki refresh` | Rebuild stale pages (weekly at most per repo), then export + publish |
+| `ai-audit wiki refresh` | Rebuild pages with a critical change (at most every wiki.min_interval_days per repo), then export + publish; exits without spending while wiki.refresh_paused |
 | `ai-audit wiki ingest` | Send wiki sections to the audit RAG collection (rag-ingest) |
 | `ai-audit wiki status` | Show built repos, their source SHAs and the wiki lane budget |
 <!-- cli:end -->
