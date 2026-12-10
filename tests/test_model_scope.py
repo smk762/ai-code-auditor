@@ -235,3 +235,16 @@ def test_a_remote_embedder_refuses_code_from_a_repo_that_did_not_opt_in(
     local, sent = idx("http://127.0.0.1:8000/v1/embeddings")
     local.rebuild([_unit(CLOSED)])
     assert len(sent) == 1
+
+
+@pytest.mark.parametrize("endpoint,cls", [
+    ("http://[::ffff:8.8.8.8]:11434/v1", "outside"),          # IPv4-mapped public host
+    ("http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/v1", "outside"),  # Teredo
+    ("http://[2002:808:808::1]/v1", "outside"),               # 6to4
+    ("http://192.0.2.1:8000/v1", "outside"),                  # documentation range, not this network
+    ("http://[::ffff:127.0.0.1]:8000/v1", "local"),           # IPv4-mapped loopback
+    ("http://[fd00::5]:8000/v1", "local"), ("http://[::1]:8000/v1", "local"), ("http://10.1.2.3/v1", "local"),
+])
+def test_only_loopback_private_and_link_local_literals_are_local(endpoint: str, cls: str) -> None:
+    """pack-ai-code-auditor-680349ccde: ``is_private`` also covers addresses that reach public hosts."""
+    assert model_scope.provider_class("openai-compatible", endpoint) == cls

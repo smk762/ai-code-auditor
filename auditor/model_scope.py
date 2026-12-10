@@ -47,7 +47,19 @@ def _local_endpoint(endpoint: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False  # a hostname could resolve anywhere: fail closed
-    return ip.is_loopback or ip.is_private or ip.is_link_local
+    if ip.version == 6 and ip.ipv4_mapped is not None:  # ::ffff:a.b.c.d is a.b.c.d
+        ip = ip.ipv4_mapped
+    # Only the networks named, never ``is_private``: it also covers Teredo, 6to4 and documentation ranges, and
+    # before Python 3.12.4 every IPv4-mapped address, which reach public hosts.
+    return any(ip in net for net in _LOCAL_NETS)
+
+
+_LOCAL_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "::1/128",                                # loopback
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",          # RFC 1918
+    "fc00::/7",                                               # IPv6 unique local
+    "169.254.0.0/16", "fe80::/10",                            # link-local
+))
 
 
 def provider_class(provider_or_model: str, endpoint: str = "") -> str:

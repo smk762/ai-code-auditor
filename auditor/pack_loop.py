@@ -898,8 +898,13 @@ def classify(cmd: str) -> str:
     return "test" if _NAMED_TEST.search(tail) else "full_suite"
 
 
+_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # a Claude Code session id is a UUID
+
+
 def transcript_path(session_id: str, home: Path | None = None) -> Path | None:
-    if not session_id:
+    """The session's transcript under ``~/.claude/projects``, or None. The id goes into a glob, so only an id-shaped
+    one is looked up: ``*``, ``?``, ``[`` or a ``/`` would match another session's transcript or leave the tree."""
+    if not session_id or not _SESSION_ID.fullmatch(session_id):
         return None
     hits = list(((home or Path.home()) / ".claude" / "projects").glob(f"*/{session_id}.jsonl"))
     return hits[0] if hits else None

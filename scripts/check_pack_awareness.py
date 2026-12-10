@@ -54,7 +54,10 @@ class ReadFailure(Exception):
 
 class _GuardRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        host = urllib.parse.urlparse(newurl).hostname or ""
+        parts = urllib.parse.urlparse(newurl)
+        host = parts.hostname or ""
+        if parts.scheme != "https":
+            raise ReadFailure(f"redirect scheme {parts.scheme!r} is not https")
         if host not in _HOSTS:
             raise ReadFailure(f"redirect host {host!r} is not GitHub")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -84,7 +87,10 @@ def repo_url(slug: str) -> str:
 
 
 def _get(url: str, timeout: float = 20) -> tuple[int, bytes]:
-    host = urllib.parse.urlparse(url).hostname or ""
+    parts = urllib.parse.urlparse(url)
+    host = parts.hostname or ""
+    if parts.scheme != "https":  # urllib's default opener also opens file:, ftp: and data:
+        raise ReadFailure(f"refusing scheme {parts.scheme!r}")
     if host not in {_RAW, _API}:
         raise ReadFailure(f"refusing {host!r}")
     req = urllib.request.Request(url, headers={"User-Agent": "ai-code-auditor-pack-awareness-check"})
