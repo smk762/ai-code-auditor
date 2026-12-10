@@ -82,7 +82,7 @@ def structure_delta(before: dict[str, bytes], after: dict[str, bytes], changed: 
     if not any(structure.in_scope(c) for c in changed):
         return {"new_cycles": 0, "new_private_imports": 0}
     base, patched = scan(_python(before)), scan(_python(after))
-    unknown = {"new_cycles": None, "new_private_imports": None}
+    unknown: dict[str, int | None] = {"new_cycles": None, "new_private_imports": None}
     if base.get("error") or patched.get("error"):
         return unknown
     if set(patched.get("unparsed") or ()) - set(base.get("unparsed") or ()):
