@@ -153,6 +153,7 @@ from collections.abc import Callable
 from typing import Any, Literal, get_args
 from urllib.parse import urlsplit
 
+import dataclasses
 from dataclasses import asdict
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
@@ -2614,6 +2615,10 @@ class _DiffAuditRequest(BaseModel):
     repo: str
     diff: str = ""
     compare_branch: str = ""
+    # Nobody waits on the answer: review-cache misses go out as one Message Batch (half price) and the answer is
+    # ``pending`` with the batch ids; the same request, sent again once the batch has ended, reads the reviews
+    # from the cache. Off (the default), every miss is one call now, as before.
+    background: bool = False
 
 
 class _MergeRefreshRequest(BaseModel):
@@ -2726,7 +2731,9 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     """Audit the files touched by a unified diff.
 
     Supply either ``diff`` (raw unified diff text) or ``compare_branch``
-    (generates ``git diff <branch>...HEAD`` from the configured repo path).
+    (generates ``git diff <branch>...HEAD`` from the configured repo path). With ``background``, reviews not
+    cached yet are sent as a Message Batch: the answer is ``status: pending`` with ``pending_batches`` (waiting,
+    not failed), and the same request sent again after the batch ends answers from the cache.
     """
     from auditor.diff_auditor import blind_reason, get_diff_from_branch, run_diff_audit
     from auditor.repo_resolver import resolve_repo_path
@@ -2764,7 +2771,7 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
         })
 
     try:
-        result = run_diff_audit(repo, diff_text)
+        result = run_diff_audit(repo, diff_text, background=request.background)
     except Exception as exc:
         logger.exception("diff-audit failed for repo %r", request.repo)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -2777,9 +2784,13 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     packs = []
     # A diff the model couldn't review is not a clean one (#289): say so, and emit no packs from it, the same
     # rule the merge refresh follows.
-    blind = blind_reason(result, resolve_repo_path(repo))
+    # Files whose reviews wait in a batch are judged apart, as the merge refresh does: waiting, not blind.
+    in_flight = set(result.pending_files)
+    blind = blind_reason(dataclasses.replace(
+        result, unreviewed_files=[f for f in result.unreviewed_files if f not in in_flight]), resolve_repo_path(repo))
+    waiting = list(result.pending_batches) if not blind else []
     try:
-        packs = [] if blind else emit_packs_from_findings(
+        packs = [] if blind or waiting else emit_packs_from_findings(
             result.findings,
             output_dir=_output_dir(),
             repo_path=resolve_repo_path(repo),
@@ -2796,9 +2807,14 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     return JSONResponse({
         "repo": result.repo,
         "run_id": diff_run_id,
-        "audited": not blind,
+        "audited": not blind and not waiting,
+        "status": "not_audited" if blind else "pending" if waiting else "audited",
         "unreviewed_files": sorted(result.unreviewed_files),
         **({"message": f"not audited: {blind}; no packs emitted"} if blind else {}),
+        **({"pending_batches": waiting, "pending_files": sorted(result.pending_files),
+            "message": (f"pending: {len(in_flight)} file(s) wait for reviews in batch {', '.join(waiting)} "
+                        "(at most 24 h); send the same request again once it ends; no packs emitted")}
+           if waiting else {}),
         "files_changed": len(result.impact.directly_changed),
         "files_affected": len(result.impact.transitively_affected),
         "directly_changed": sorted(result.impact.directly_changed),

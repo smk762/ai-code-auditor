@@ -25,6 +25,7 @@ from auditor.github_auth import github_token  # noqa: F401 — callers import it
 from auditor.merge_state import (  # noqa: F401 — callers import the state helpers from here too
     StateUnreadable,
     attempts_of,
+    batch_waiting,
     get_entry,
     load_state,
     merge_poll_state_path,
@@ -388,6 +389,10 @@ def _retry_pending(
                        source="poll-retry", force=force_queue)
     entry: dict[str, Any] = {"repo": name, "before": before, "after": after, "attempt": attempts + 1,
                              "of": limit}
+    if batch_waiting(pending):
+        # Collecting its batch review: the retry finds the reviews cached once the batch has ended, and a
+        # retry that finds it still running waits again without counting an attempt.
+        entry["waiting_on_batch"] = list((pending.get("batch") or {}).get("ids") or [])
     try:
         queued = send(event)
     except Exception as exc:  # noqa: BLE001 — the entry stays pending, so the next poll retries it

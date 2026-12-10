@@ -17,6 +17,7 @@ Debounce
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -62,6 +63,15 @@ def _int_env(name: str, default: int) -> int:
 
 def merge_hook_enabled() -> bool:
     return _bool_env("AI_AUDIT_MERGE_HOOK_ENABLED", True)
+
+
+PENDING_BATCH = "pending batch"  # a merge job's state while its reviews wait in a Message Batch
+
+
+def merge_audit_batch() -> bool:
+    """A merge refresh sends its review-cache misses as one Message Batch (half price) and waits for it as
+    ``pending batch`` (the owner, 2026-12-10: nobody waits on a merge refresh). Off, it calls the model per miss."""
+    return _bool_env("AI_AUDIT_MERGE_AUDIT_BATCH", True)
 
 
 def merge_debounce_s() -> int:
@@ -117,7 +127,7 @@ class MergeEvent:
 @dataclass
 class MergeJobStatus:
     repo: str
-    state: str  # pending | running | done | error | skipped
+    state: str  # pending | running | done | pending batch (waiting on its batch review, not failed) | error | skipped
     before: str = ""
     after: str = ""
     scheduled_for: float | None = None
@@ -517,6 +527,7 @@ def run_merge_refresh(
     static_failed: list[str] = []
     static_warned: list[dict[str, str]] = []
     packs_ids: list[str] = []
+    waiting: list[str] = []  # the batches this merge's reviews are in, when it waits on them
     files_changed = 0
     message = ""
 
@@ -541,15 +552,24 @@ def run_merge_refresh(
                 audit_cfg.path = str(tree)
                 audit_cfg.provider = "local"
                 audit_cfg.subpath = ""
-                result = run_diff_audit(audit_cfg, diff_text, path_root=mirror)
+                result = run_diff_audit(audit_cfg, diff_text, path_root=mirror, background=merge_audit_batch())
                 files_changed = len(result.impact.directly_changed)
                 findings_count = len(result.findings)
                 unreviewed = sorted(result.unreviewed_files)
                 static_failed = list(getattr(result, "static_failures", None) or [])
                 static_warned = list(getattr(result, "static_warnings", None) or [])
-                # A blind audit's other findings wait for a full audit rather than stand in for one.
-                if blind := blind_reason(result, mirror):
+                # A blind audit's other findings wait for a full audit rather than stand in for one. Files waiting
+                # on a batch are judged apart: a merge whose only gap is reviews in flight waits for them (pending,
+                # no attempt counted); one the model failed on besides is an ordinary failed attempt.
+                in_flight = set(result.pending_files)
+                failed = dataclasses.replace(
+                    result, unreviewed_files=[f for f in result.unreviewed_files if f not in in_flight])
+                if blind := blind_reason(failed, mirror):
                     not_audited = f"{blind}; no packs emitted"
+                elif result.pending_batches:
+                    waiting = list(result.pending_batches)
+                    not_audited = (f"pending batch {', '.join(waiting)}: {len(in_flight)} file(s) wait for their "
+                                   f"reviews; no packs emitted")
                 else:
                     added = added_lines(parse_diff(diff_text))
                     origins = [finding_origin(f.file_path, f.line, added, mirror) for f in result.findings]
@@ -585,7 +605,8 @@ def run_merge_refresh(
             if not_audited:
                 findings_count = 0  # none were emitted
                 by_origin, introduced_sev = {}, {}
-                message = "merge not audited; world pack left as the last audited run built it"
+                message = ("merge waiting for its batch review; the next poll audits it from the cache" if waiting
+                           else "merge not audited; world pack left as the last audited run built it")
             else:
                 # The world pack describes the merged code, read before the export goes.
                 world = emit_world_model_packs(
@@ -618,6 +639,9 @@ def run_merge_refresh(
         "after": after,
         "range_start": range_start,
         "pending_covered": covered and not not_audited,
+        # Not audited yet, but waiting (not failing): its reviews are in these Message Batches (merge_state keeps
+        # it pending without counting an attempt).
+        "pending_batch": waiting,
         "fetch": fetch_info,
         "files_changed": files_changed,
         "findings": findings_count,
@@ -685,6 +709,7 @@ def refresh_and_record(
         after=str(result.get("after") or (event.after if not audited else "") or ""),
         covered=pending if result.get("pending_covered") else None,
         error=str(result.get("error") or ""),
+        batch=[str(b) for b in result.get("pending_batch") or []] if not audited else None,
     )
     return result
 
@@ -719,6 +744,8 @@ class MergeHookScheduler:
         self.state_path: Path | None = None
 
     def status(self) -> dict[str, Any]:
+        from auditor import merge_state
+
         unaudited = self._unaudited()  # a file read: not under the scheduler's lock
         with self._lock:
             return {
@@ -743,6 +770,8 @@ class MergeHookScheduler:
                 "ready": list(self._ready),
                 "recent": list(self._history),
                 "unaudited": unaudited,
+                # Of those, the merges waiting on their batch review (under 24 h): waiting, not failing.
+                "waiting_on_batch": sorted(r for r, e in unaudited.items() if merge_state.batch_waiting(e)),
             }
 
     def _unaudited(self) -> dict[str, Any]:
@@ -882,13 +911,16 @@ class MergeHookScheduler:
                 result = refresh_and_record(event, state_path=self.state_path, sync_mirror=event.sync_mirror)
                 with self._lock:
                     ok = result.get("ok", True) is not False
-                    st.state = "done" if ok else "error"
+                    waiting = not ok and bool(result.get("pending_batch"))
+                    st.state = "done" if ok else PENDING_BATCH if waiting else "error"
                     st.finished_at = time.time()
                     st.result = result
                     if not ok:
                         st.error = str(result.get("error") or "merge refresh not ok")[:500]
-                    self._history.appendleft({"repo": repo, **result, "ok": ok})
-                if result.get("ok", True) is False:
+                    self._history.appendleft({"repo": repo, **result, "ok": ok, "state": st.state})
+                if waiting:
+                    logger.info("merge refresh for %s waiting on its batch review: %s", repo, result.get("error"))
+                elif result.get("ok", True) is False:
                     # Not "findings=0": nothing was audited, and the log must not read as a clean merge.
                     logger.warning("merge refresh for %s NOT AUDITED: %s", repo, result.get("error") or "unknown")
                 else:

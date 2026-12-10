@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,7 @@ from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.llm_cache import ReviewCache
-from auditor.llm_client import LLMClient, _parse_findings_json
+from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import PRICES, cost_usd, get_ledger
@@ -358,11 +359,9 @@ def _hold_key(custom_id: str) -> str:
     return f"auditq:{custom_id}"
 
 
-def audit_queue(llm: LLMClient) -> Any:
+def audit_queue(llm: LLMClient) -> BatchQueue:
     """Harvest the ``audit`` lane's ended batches into the cache, then a queue for *llm*'s misses (set it as
     ``llm.batch_queue``). Never raises over a harvest: a batch that can't be read now is read next time."""
-    from auditor.llm_client import BatchQueue
-
     cache = llm.cache
     assert cache is not None
     stats = BatchStats()
@@ -378,7 +377,7 @@ def audit_queue(llm: LLMClient) -> Any:
     return BatchQueue(inflight, tried)
 
 
-def submit_queue(llm: LLMClient, queue: Any) -> str | None:
+def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
     """Send *queue*'s misses as one batch in the ``audit`` lane and return its id (None when there were none).
     Its estimate is reserved in the lane first (BudgetExceeded: nothing is sent); each reply is recorded at the
     batch rate when a later refresh harvests it."""
@@ -390,7 +389,7 @@ def submit_queue(llm: LLMClient, queue: Any) -> str | None:
     out_tokens = output_tokens(llm.model, ledger)
     holds = {_hold_key(k): cost_usd(llm.model, int(len(json.dumps(p["messages"])) / CHARS_PER_TOKEN),
                                     int(out_tokens), batch=True) for k, p in queue.items.items()}
-    ledger.reserve(AUDIT_LANE, holds, ttl_s=BATCH_STALE_S + 3600)
+    ledger.reserve(AUDIT_LANE, holds, model=llm.model, ttl_s=BATCH_STALE_S + 3600)
     try:
         batch = llm.anthropic_client().messages.batches.create(
             requests=[{"custom_id": k, "params": p} for k, p in queue.items.items()])
@@ -403,3 +402,14 @@ def submit_queue(llm: LLMClient, queue: Any) -> str | None:
     logger.info("audit batch %s: %d review(s) sent (~$%.4f reserved)", batch.id, len(queue.items),
                 sum(holds.values()))
     return str(batch.id)
+
+
+def mark_tried(llm: LLMClient, keys: list[str]) -> None:
+    """Record *keys* as tried by a batch that was never sent (the API refused it), so the next attempt reviews
+    them with one sync call each instead of batching them again."""
+    cache = llm.cache
+    if cache is None or not keys:
+        return
+    batch_id = f"unsent-{uuid.uuid4().hex[:12]}"
+    cache.add_batch(batch_id, llm.model, lane=AUDIT_LANE, keys=keys)
+    cache.mark_harvested(batch_id)

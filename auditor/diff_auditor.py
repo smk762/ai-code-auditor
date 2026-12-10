@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import subprocess
+from typing import Any
 from pathlib import Path
 
 from auditor import repo_resolver, vendored
@@ -135,6 +136,7 @@ def run_diff_audit(
     graph=None,
     *,
     path_root: Path | None = None,
+    background: bool = False,
 ) -> DiffAuditResult:
     """Audit only the files touched by a unified diff.
 
@@ -147,6 +149,11 @@ def run_diff_audit(
             of it (the merge refresh reads an export of the merge commit, #285). The model's prompt and
             the review cache key carry the file path, so naming units by the copy's temporary path
             would show the model that path and miss every cached review of the same code.
+        background: nobody waits on the answer (the merge refresh): review-cache misses are sent as one
+            Message Batch at half price instead of one call each (``batch_review.audit_queue``). Their files are
+            unreviewed for now and listed in ``pending_files``, the batch in ``pending_batches``; a later audit
+            of the same code finds the reviews cached once a refresh has harvested them. A unit a batch already
+            tried without leaving a review gets one sync call. Anthropic only; other providers call as before.
     """
     # Looked up at call time, not bound at import: an import made while a test had it patched kept the patch.
     repo_path = repo_resolver.resolve_repo_path(repo)
@@ -205,9 +212,12 @@ def run_diff_audit(
     if path_root is not None:
         relevant_units = [_renamed_unit(u, repo_path, named_root) for u in relevant_units]
 
+    queue = _batch_queue(audit_llm) if background else None
     findings: list[Finding] = []
     for unit in relevant_units:
         findings.extend(audit_llm.analyze_code(unit, repo_path=str(named_root)))
+    if queue is not None:
+        _submit(audit_llm, queue)
 
     # 6. Static analysis on the directly changed files only
     changed_abs = [
@@ -234,7 +244,42 @@ def run_diff_audit(
         unreviewed_files=sorted(getattr(audit_llm, "unreviewed_files", None) or []),
         static_failures=list(static_failed),
         static_warnings=list(static_warned),
+        pending_batches=sorted(queue.waiting) if queue is not None else [],
+        pending_files=sorted(queue.pending_files) if queue is not None else [],
     )
+
+
+def _batch_queue(llm: LLMClient) -> Any:
+    """A background audit's batch queue, set on *llm*; None (calls go out one by one) for a provider without
+    Message Batches, a cache-only or cacheless client, or when the queue can't be built."""
+    if llm.provider != "anthropic" or llm.cache is None or llm.cache_only:
+        return None
+    from auditor import batch_review
+
+    try:
+        llm.batch_queue = batch_review.audit_queue(llm)
+    except Exception as exc:  # noqa: BLE001 - the audit still runs, one call per miss
+        logger.warning("audit batch queue unavailable, reviewing one call at a time: %s", exc)
+        return None
+    return llm.batch_queue
+
+
+def _submit(llm: LLMClient, queue: Any) -> None:
+    """Send *queue*'s misses as one batch. Not sent (the budget is spent, the API refused): its files stay
+    unreviewed, so the audit counts as an ordinary failed attempt; refused, its units are marked tried, so the
+    next attempt reviews them with one sync call each."""
+    from auditor import batch_review
+    from auditor.spend_ledger import BudgetExceeded
+
+    llm.batch_queue = None
+    try:
+        batch_review.submit_queue(llm, queue)
+    except BudgetExceeded as exc:
+        logger.warning("audit batch not sent (%d review(s)): %s", len(queue.items), exc)
+    except Exception as exc:  # noqa: BLE001 - the attempt is counted; the retry goes sync
+        logger.warning("audit batch not sent (%d review(s)), next attempt reviews them sync: %s",
+                       len(queue.items), exc)
+        batch_review.mark_tried(llm, list(queue.items))
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
