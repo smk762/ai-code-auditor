@@ -1,0 +1,45 @@
+name: Pre-merge review
+
+# House rules §2: a feature PR into dev that is sensitive or adds pre_merge_review.min_added_lines+ lines carries a
+# `/code-review high --fix` of its head, recorded by a marker comment. Sets the "pre-merge review" commit status on
+# the head (logic: auditor/pre_merge_review.py, tests/test_pre_merge_review.py). A comment event's run belongs to
+# the default branch, not the PR, so the result goes on as a commit status, not as this job's own check.
+
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  status:
+    name: Set the pre-merge review status
+    if: github.event_name == 'pull_request' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      # dev's checker, never the PR's: a PR that edits auditor/pre_merge_review.py can't pass itself
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          scripts/install_locked.sh --editable dev
+
+      - name: Check the PR and set the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: python -m auditor.pre_merge_review --repo "$REPO" --pr "$PR"

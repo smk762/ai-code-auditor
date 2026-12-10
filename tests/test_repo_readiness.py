@@ -261,6 +261,20 @@ def test_ci_counts_as_a_merge_signal_only_when_it_runs_the_tests_green_on_a_fres
         assert not no and no.reason, checks
 
 
+def test_a_future_dated_readiness_report_is_not_a_merge_signal(tmp_path: Path) -> None:
+    """A generated_at ahead of now beyond clock skew is unreadable: age would stay negative, so the
+    max-age check would never fire and the report would count as a merge signal indefinitely."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    checks = {"ci_tests": PASS, "ci_green": PASS}
+    ahead = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=(now + timedelta(hours=2)).isoformat()), now=now)
+    assert not ahead and "ahead" in ahead.reason
+    # within the skew tolerance a slightly fast clock still counts
+    skew = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=(now + timedelta(minutes=30)).isoformat()), now=now)
+    assert skew and skew.dev_sha == "c" * 40
+
+
 # ── the mirror ───────────────────────────────────────────────────────────────
 
 def _git(cwd: Path, *a: str) -> str:

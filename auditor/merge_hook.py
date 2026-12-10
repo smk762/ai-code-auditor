@@ -28,7 +28,7 @@ import tarfile
 import threading
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -361,7 +361,15 @@ def run_merge_refresh(
         pack_rag_ingest_enabled,
     )
     from auditor.config import load_ecosystem_config
-    from auditor.diff_auditor import blind_reason, get_diff_between_refs, run_diff_audit
+    from auditor.diff_auditor import (
+        added_lines,
+        blind_reason,
+        INTRODUCED,
+        finding_origin,
+        get_diff_between_refs,
+        run_diff_audit,
+    )
+    from auditor.diff_parser import parse_diff
     from auditor.repo_resolver import resolve_repo_path
     from auditor.validate_base import BaseRef, export_tree, resolve_base
     from conductor.publish import public_base_url
@@ -503,6 +511,8 @@ def run_merge_refresh(
             logger.warning("merge diff failed for %s (%s..%s): %s", repo_cfg.name, before, after, exc)
 
     findings_count = 0
+    by_origin: dict[str, int] = {}  # findings on lines the merge added vs older code beside them (#617)
+    introduced_sev: dict[str, int] = {}
     unreviewed: list[str] = []
     static_failed: list[str] = []
     static_warned: list[dict[str, str]] = []
@@ -541,6 +551,11 @@ def run_merge_refresh(
                 if blind := blind_reason(result, mirror):
                     not_audited = f"{blind}; no packs emitted"
                 else:
+                    added = added_lines(parse_diff(diff_text))
+                    origins = [finding_origin(f.file_path, f.line, added, mirror) for f in result.findings]
+                    by_origin = dict(Counter(origins))
+                    introduced_sev = dict(Counter(f.severity for f, o in zip(result.findings, origins, strict=True)
+                                                  if o == INTRODUCED))
                     packs = emit_packs_from_findings(
                         result.findings,
                         output_dir=out,
@@ -552,6 +567,7 @@ def run_merge_refresh(
                         transitively_affected=sorted(result.impact.transitively_affected),
                         public_base_url=public_base_url(),
                         ingest_rag=do_rag,
+                        diff_origins=origins,
                     )
                     packs_ids.extend(p.work_item_id for p in packs)
             else:
@@ -568,6 +584,7 @@ def run_merge_refresh(
                                      f"{len(static_warned)} scanner warning(s) to triage (static_warnings)"))
             if not_audited:
                 findings_count = 0  # none were emitted
+                by_origin, introduced_sev = {}, {}
                 message = "merge not audited; world pack left as the last audited run built it"
             else:
                 # The world pack describes the merged code, read before the export goes.
@@ -587,6 +604,10 @@ def run_merge_refresh(
         if tmp is not None:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    if not not_audited:
+        record_merge_audit(out, {"repo": repo_cfg.name, "run_id": run_id, "before": range_start, "after": after,
+                                 "findings": findings_count, "findings_by_origin": by_origin,
+                                 "introduced_by_severity": introduced_sev})
     return {
         "repo": repo_cfg.name,
         "ok": not not_audited,
@@ -600,6 +621,8 @@ def run_merge_refresh(
         "fetch": fetch_info,
         "files_changed": files_changed,
         "findings": findings_count,
+        "findings_by_origin": by_origin,
+        "introduced_by_severity": introduced_sev,
         "unreviewed_files": unreviewed,
         "static_failures": static_failed,
         # Files a scanner couldn't analyse: listed for triage; they don't make the audit incomplete.
@@ -609,6 +632,21 @@ def run_merge_refresh(
         "message": message,
         "finished_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+MERGE_AUDITS_LOG = "merge_audits.jsonl"
+
+
+def record_merge_audit(output_dir: str | Path, row: dict[str, Any]) -> None:
+    """Append one audited merge refresh to ``<output_dir>/merge_audits.jsonl`` (#617): the denominator of
+    "introduced findings per merge", which packs alone can't give (a clean merge writes none). A refresh
+    may cover several merges the debounce coalesced. A failed write is logged, never raised."""
+    line = json.dumps({"at": datetime.now(timezone.utc).isoformat(), **row}, sort_keys=True)
+    try:
+        with (Path(output_dir) / MERGE_AUDITS_LOG).open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError as exc:
+        logger.warning("could not record the merge audit of %s: %s", row.get("repo"), exc)
 
 
 def refresh_and_record(

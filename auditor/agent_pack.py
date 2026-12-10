@@ -16,6 +16,7 @@ import threading
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeGuard, get_args
 from urllib.parse import quote
@@ -193,6 +194,8 @@ class AgentCodingPack:
             "detected_at": (self.provenance or {}).get("detected_at", ""),
             "status_updated_at": self.status_updated_at or "",
             "draft_pr_url": (self.repair or {}).get("draft_pr_url") or "",
+            # a diff audit's finding: on a line the diff added, or older code beside it (#617)
+            **({"diff_origin": o} if (o := (self.provenance or {}).get("diff_origin")) else {}),
             # an extraction's directories ("repo/dir"), one per copy: the areas it consolidates (#60)
             **({"areas": sorted({f"{c.get('repo')}/{os.path.dirname(str(c.get('path') or ''))}"
                                  for c in ((self.governance or {}).get("extraction") or {}).get("copies") or []
@@ -490,8 +493,10 @@ def build_pack_from_finding(
     missing_evidence: str = "",
     code_root: str | Path = "",
     symbol: str = "",
+    diff_origin: str = "",
 ) -> AgentCodingPack:
-    """*code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
+    """*diff_origin* is a diff audit's ``introduced`` or ``pre_existing`` (``diff_auditor.finding_origin``, #617).
+    *code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
     refresh audits an export of the merge commit, which the mirror may not have checked out yet).
     *symbol* is the function the finding names, if any; without one the callers listed are those of the
     function around the finding's line (:mod:`auditor.callers`)."""
@@ -583,6 +588,7 @@ def build_pack_from_finding(
             "task_id": task_id,
             "detected_at": finding.detected_at or utc_now_iso(),
             "handoff_path": handoff_path,
+            **({"diff_origin": diff_origin} if diff_origin else {}),
         },
     )
 
@@ -979,6 +985,47 @@ class DirectResolveRefused(ValueError):
     """A ``resolved`` status set outside validate_patch without an override reason."""
 
 
+# A wontfix is a judgment about one pack's code (#645). On 2026-12-06/07 one note closed 1,709 packs nobody had looked
+# at one by one, and a later re-detection of each kept that status: real findings were hidden. A note already used on
+# BULK_WONTFIX_MAX other packs in the last BULK_WONTFIX_HOURS is refused, unless a person gives an override reason
+# (written into the note, as for a direct resolve). Pack GC's own closes don't come through here.
+BULK_WONTFIX_MAX = 20
+BULK_WONTFIX_HOURS = 24
+_WONTFIX_NOTES = ".wontfix_notes.jsonl"  # under agent_packs/: {"at", "key", "pack"} per wontfix set here
+BULK_WONTFIX_REFUSAL = (
+    "a wontfix is a judgment about this pack's code: give a note about it (what you checked and why it isn't a "
+    "defect here). The same note on many packs reads as a bulk close; a person can pass an override reason.")
+
+
+class BulkWontfixRefused(ValueError):
+    """A ``wontfix`` whose note was already used on many packs lately, without an override reason."""
+
+
+def _wontfix_key(note: str) -> str:
+    return hashlib.sha256(" ".join(note.lower().split()).encode()).hexdigest()[:16]
+
+
+def _bulk_wontfix_uses(output_dir: str | Path, key: str, pack_id: str, now: datetime) -> tuple[int, list[str]]:
+    """How many other packs got this note within the window, and the log's lines still in it (to rewrite)."""
+    from auditor.textio import read_text_lenient
+
+    since = now - timedelta(hours=BULK_WONTFIX_HOURS)
+    keep: list[str] = []
+    uses = set()
+    for ln in read_text_lenient(Path(output_dir) / "agent_packs" / _WONTFIX_NOTES, default="").splitlines():
+        try:
+            row = json.loads(ln)
+            at = datetime.fromisoformat(str(row["at"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+        if at < since:
+            continue
+        keep.append(ln)
+        if row.get("key") == key and row.get("pack") != pack_id:
+            uses.add(str(row.get("pack")))
+    return len(uses), keep
+
+
 def update_pack_status(
     output_dir: str | Path,
     pack_id: str,
@@ -1011,6 +1058,7 @@ def update_pack_status(
         if len(reason) < MIN_OVERRIDE_CHARS:
             raise DirectResolveRefused(f"not resolved: {DIRECT_RESOLVE_REFUSAL}")
         note = OVERRIDE_PREFIX + reason + (f" ({note.strip()})" if note and note.strip() else "")
+    bulk_log: list[str] | None = None
     # Locked end to end so two writers on one pack can't interleave, and the index is patched in
     # place: a full rebuild per claim took ~12 s of GIL-bound parsing and queued every other agent.
     with pack_lock(output_dir):
@@ -1021,6 +1069,17 @@ def update_pack_status(
         current = pack.status or DEFAULT_PACK_STATUS
         if expect is not None and current not in expect:
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
+        if status == "wontfix" and note and note.strip():
+            now = datetime.now(UTC)
+            key = _wontfix_key(note)
+            uses, bulk_log = _bulk_wontfix_uses(output_dir, key, pack_id, now)
+            if uses >= BULK_WONTFIX_MAX:
+                reason = (override_reason or "").strip()
+                if len(reason) < MIN_OVERRIDE_CHARS:
+                    raise BulkWontfixRefused(f"not wontfix: this note closed {uses} other packs in the last "
+                                             f"{BULK_WONTFIX_HOURS}h; {BULK_WONTFIX_REFUSAL}")
+                note = OVERRIDE_PREFIX + reason + f" ({note.strip()})"
+            bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
         pack.apply_status(status, (note or "")[:2000])
         if repair_updates:
             pack.repair.update(repair_updates)
@@ -1028,6 +1087,8 @@ def update_pack_status(
             pack.verification.update(verification_updates)
         write_pack(pack, output_dir, preserve_status=False)
         _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
+        if bulk_log is not None:
+            atomic_write_text(Path(output_dir) / "agent_packs" / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
     return pack.to_dict()
 
 
@@ -1586,10 +1647,14 @@ def emit_packs_from_findings(
     ingest_rag: bool = False,
     repo_paths: dict[str, str | Path] | None = None,
     code_root: str | Path = "",
+    diff_origins: list[str] | None = None,
 ) -> list[AgentCodingPack]:
+    """*diff_origins*, when given, is one ``diff_auditor.finding_origin`` per finding, in order (#617)."""
+    if diff_origins is not None and len(diff_origins) != len(findings):
+        raise ValueError(f"{len(diff_origins)} diff origins for {len(findings)} findings")
     packs: list[AgentCodingPack] = []
     paths = repo_paths or {}
-    for finding in findings:
+    for i, finding in enumerate(findings):
         root = paths.get(finding.repo, repo_path)
         packs.append(build_pack_from_finding(
             finding,
@@ -1600,6 +1665,7 @@ def emit_packs_from_findings(
             directly_changed=directly_changed,
             transitively_affected=transitively_affected,
             public_base_url=public_base_url,
+            diff_origin=diff_origins[i] if diff_origins is not None else "",
         ))
     # Dedupe, recurrence and write_pack all read existing pack state: decide and write under one
     # lock, or two emits both see "new" and write twin packs, or an agent's claim landing in

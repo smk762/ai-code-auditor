@@ -32,10 +32,16 @@ def _rec(**kw) -> ActionRecord:
 
 def _session(n: int, *, pid: str, after: str, usd: float | None = 0.5, model: str = OPUS, tier: str = "MEDIUM",
              billing: str = "api", minutes: int = 0, **kw) -> ActionRecord:
-    at = (NOW - timedelta(days=1, minutes=-minutes - n)).isoformat(timespec="seconds")
+    at = (NOW - timedelta(days=1, minutes=minutes + n)).isoformat(timespec="seconds")
     return _rec(id=f"session:s{n}", at=at, session_id=f"s{n}", pack_id=pid, repo="r", tier=tier, model=model,
                 outcome=after, success=after == "resolved", usd=usd, cost_basis="ledger" if usd is not None else None,
                 billing=billing, **kw)
+
+
+def test_session_minutes_offset_moves_it_earlier() -> None:
+    base = datetime.fromisoformat(_session(1, pid="p", after="open").at)
+    moved = datetime.fromisoformat(_session(1, pid="p", after="open", minutes=600).at)
+    assert base - moved == timedelta(minutes=600)
 
 
 def _row(n: int, *, pid: str, result: str = "", cost: float = 0.0, pr: str = "", tier: str = "sonnet",
