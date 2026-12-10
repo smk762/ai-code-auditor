@@ -29,7 +29,7 @@
 <script>
 const { esc, int } = UI;
 const $ = (id) => document.getElementById(id);
-const HEALTH = { ok: ["ok", "ok"], running: ["running", "warn"], warn: ["check", "warn"], fail: ["failed", "critical"] };
+const HEALTH = { ok: ["ok", "ok"], running: ["running", "warn"], warn: ["check", "warn"], fail: ["failed", "critical"], paused: ["paused", ""] };
 const open = new Set((UI.params().open || "").split(",").filter(Boolean));
 
 function dur(s) { return s == null ? "—" : UI.duration(s * 1000); }
@@ -71,7 +71,7 @@ function render() {
   const failed = runs.filter((r) => r.result === "failed").length;
   const tile = (label, value, note, cls = "") => `<div class="card span-3 kpi"><div class="label">${label}</div><div class="value ${cls}">${value}</div><div class="note">${note}</div></div>`;
   $("kpis").innerHTML =
-    tile("Jobs", int(units.length), `${int(c("ok"))} ok · ${int(c("running"))} running`) +
+    tile("Jobs", int(units.length), `${int(c("ok"))} ok · ${int(c("running"))} running${c("paused") ? ` · ${int(c("paused"))} paused on purpose` : ""}`) +
     tile("Need a look", int(c("fail") + c("warn")), c("fail") ? `${int(c("fail"))} failed last run` : c("warn") ? "a timer is off" : "nothing failing", c("fail") ? "status critical" : c("warn") ? "status warn" : "status ok") +
     tile(`Runs, ${int(data.run_days)} days`, int(runs.length), `${int(failed)} failed · ${int(runs.filter((r) => r.result === "skipped").length)} skipped`, failed ? "status warn" : "") +
     tile("Next", next ? esc(until(next.next_run)) : "—", next ? esc(next.unit.replace("ai-audit-", "")) : "no timer scheduled");
@@ -83,7 +83,7 @@ function render() {
       const link = safeLink(st.link);
       const cnt = u.counts || {};
       return `<tr class="job" data-unit="${esc(u.unit)}" tabindex="0" aria-expanded="${open.has(u.unit)}">` +
-        `<td><span class="status ${cls}">${esc(label)}</span>${u.enabled ? "" : `<div class="muted">not enabled</div>`}</td>` +
+        `<td><span class="status ${cls}">${esc(label)}</span>${u.paused ? `<div class="muted">${esc(u.paused)}</div>` : u.enabled ? "" : `<div class="muted">not enabled</div>`}</td>` +
         `<td class="title"><b>${esc(u.unit.replace("ai-audit-", ""))}</b><div class="muted">${esc(u.description)}</div></td>` +
         `<td>${sched}${u.median_s != null ? `<div class="muted">usually ${dur(u.median_s)}</div>` : ""}</td>` +
         `<td>${lastRun(u)}</td>` +

@@ -1240,13 +1240,17 @@ def post_wiki_regenerate(repo: str, force: bool = False) -> JSONResponse:
     """Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
 
     Runs in the background through the Batch API; GET /audit/wiki/refresh shows progress.
-    409 while another refresh is running.
+    409 while another refresh is running, or while ``wiki.refresh_paused`` is true.
     """
     from auditor.config import load_ecosystem_config
     from wiki.refresh import is_running, refresh
 
     if repo not in {r.name for r in load_ecosystem_config().repos if r.enabled}:
         raise HTTPException(status_code=404, detail=f"Unknown repo {repo!r}.")
+    from wiki.refresh import paused
+
+    if why := paused():  # a paused refresh spends nothing from here either; the CLI's --ignore-pause is a person's
+        raise HTTPException(status_code=409, detail=f"The wiki refresh is {why}.")
     out = _output_dir()
     # Check and claim in one step: refresh() only takes its file lock once the thread runs, so
     # two requests could otherwise both pass is_running() and both answer 202.
@@ -1356,10 +1360,10 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
 
 @app.get("/audit/wiki/refresh")
 def get_wiki_refresh_status() -> JSONResponse:
-    """Whether a wiki refresh is running, and the record of the last one."""
-    from wiki.refresh import is_running, last_run
+    """Whether a wiki refresh is running or paused on purpose (``wiki.refresh_paused``), and the record of the last one."""
+    from wiki.refresh import is_running, last_run, paused
 
-    return JSONResponse({"running": is_running(_output_dir()), "last": last_run(_output_dir())})
+    return JSONResponse({"running": is_running(_output_dir()), "paused": paused(), "last": last_run(_output_dir())})
 
 
 @app.get("/audit/wiki")

@@ -13,6 +13,9 @@ Per unit:
   an ``ExecCondition``, or still running) and the CPU it used.
 - **stats**: one line from the job's own report (the pack loop's spend, the watchdog's failures, the replay's size...)
   and a link to the page that shows more. A report that is missing or unreadable leaves the line empty.
+- **paused**: why a job is paused on purpose in config (``PAUSES``: the wiki refresh's ``wiki.refresh_paused``), or
+  empty. A paused job reads as ``paused``, not as a timer that is off by mistake, and the spend forecast expects
+  no spend from it.
 
 Units are the ``contrib/systemd/user`` services this checkout ships, plus every instantiated audit-profile timer.
 Nothing here calls a paid model or changes a unit.
@@ -273,14 +276,42 @@ def _stats(unit: str, out: Path) -> dict[str, str]:
         return {}
 
 
-def health(svc: dict[str, str], timer: dict[str, str] | None, recent: list[dict[str, Any]]) -> str:
-    """ok, running, fail (the last run failed) or warn (the timer is off, or never ran in the window)."""
+def _wiki_paused() -> str | None:
+    from wiki.refresh import paused
+
+    return paused()
+
+
+# Jobs that can be paused on purpose in config: unit → why it is paused now, or None. A paused job's timer being
+# off, or it not having run, is the point, not a fault: its health is "paused", not "warn".
+PAUSES: dict[str, Callable[[], str | None]] = {
+    "ai-audit-wiki-refresh": _wiki_paused,
+}
+
+
+def paused(unit: str) -> str | None:
+    fn = PAUSES.get(unit)
+    if not fn:
+        return None
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 — an unreadable setting reads as not paused, so the warning shows
+        logger.info("timers: can't tell whether %s is paused: %s", unit, exc)
+        return None
+
+
+def health(svc: dict[str, str], timer: dict[str, str] | None, recent: list[dict[str, Any]],
+           paused_why: str | None = None) -> str:
+    """ok, running, fail (the last run failed), paused (on purpose, in config) or warn (the timer is off, or never
+    ran in the window)."""
     if svc.get("ActiveState") in ("activating", "active", "deactivating", "reloading"):
         return "running"
     last = next((r for r in recent if r["result"] != "running"), None)
     if (last and last["result"] == "failed") or svc.get("ActiveState") == "failed" \
             or svc.get("Result", "success") not in ("success", ""):
         return "fail"
+    if paused_why:
+        return "paused"
     if timer is not None and (timer.get("UnitFileState") != "enabled" or last is None):
         return "warn"  # off, or on but it never fired in the window (a stale OnCalendar, a stopped timer)
     return "ok"
@@ -297,10 +328,12 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
         recent = runs(name, runner)
         started_by = "" if timer else _started_by(name, unit_dir)
         ended = [r for r in recent if r.get("duration_s") is not None and r["result"] == "success"]
+        why_paused = paused(name)
         units.append({
             "unit": name,
             "description": (svc.get("Description") or "").removeprefix("AI Code Auditor — "),
-            "health": health(svc, timer, recent),
+            "health": health(svc, timer, recent, why_paused),
+            "paused": why_paused or "",
             "state": svc.get("ActiveState") or "", "result": svc.get("Result") or "",
             "exit_status": svc.get("ExecMainStatus") or "",
             "last_start": _ts(svc.get("ExecMainStartTimestamp", "")), "last_exit": _ts(svc.get("ExecMainExitTimestamp", "")),
@@ -314,8 +347,8 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
             "median_s": sorted(r["duration_s"] for r in ended)[len(ended) // 2] if ended else None,
             "stats": _stats(name, out),
         })
-    order = {"fail": 0, "running": 1, "warn": 2, "ok": 3}
-    units.sort(key=lambda u: (order.get(u["health"], 4), u["next_run"] or "9999", u["unit"]))
+    order = {"fail": 0, "running": 1, "warn": 2, "paused": 3, "ok": 4}
+    units.sort(key=lambda u: (order.get(u["health"], 5), u["next_run"] or "9999", u["unit"]))
     return {"generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "run_days": RUN_DAYS, "units": units}
 
 

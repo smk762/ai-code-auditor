@@ -127,8 +127,8 @@ def occurrences(unit: dict[str, Any], units: dict[str, dict[str, Any]], now: flo
         lag = float(starter.get("median_s") or 0)
         return [(t + lag, a) for t, a in occurrences(starter, units, now - lag, horizon_s)
                 if now <= t + lag <= now + horizon_s]
-    if unit.get("enabled") is False:
-        return []
+    if unit.get("enabled") is False or unit.get("paused"):
+        return []  # off, or paused on purpose in config (auditor/timers.py PAUSES): it spends nothing
     first = _epoch(unit.get("next_run") or "")
     if first is None:
         return []
