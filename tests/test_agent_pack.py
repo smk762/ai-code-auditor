@@ -406,6 +406,20 @@ def test_bundle_ranks_specialists_for_repo(tmp_path: Path):
     assert narrow["specialists"][0]["work_item_id"] == "pack-high"
 
 
+def test_bundle_offers_only_packs_a_claim_can_take_by_default(tmp_path: Path):
+    """A held pack in the bundle is a 409 waiting: one agent claimed 28 held packs in a row (2026-12 action log)."""
+    from auditor.agent_pack import CLAIMABLE_STATUSES, build_pack_bundle
+
+    for status in ("open", "unverified", "claimed", "in_progress"):
+        write_pack(_mk_pack(f"pack-{status}", status=status), tmp_path)
+    rebuild_index(tmp_path)
+    ids = {s["work_item_id"] for s in build_pack_bundle(tmp_path, repo="argus-cortex", limit_specialists=10)["specialists"]}
+    assert ids == {"pack-open", "pack-unverified"}
+    assert all(i.removeprefix("pack-") in CLAIMABLE_STATUSES for i in ids)
+    held = build_pack_bundle(tmp_path, repo="argus-cortex", limit_specialists=10, status="claimed,in_progress")
+    assert {s["work_item_id"] for s in held["specialists"]} == {"pack-claimed", "pack-in_progress"}
+
+
 def test_bundle_primary_repo_beats_impacted_at_equal_severity(tmp_path: Path):
     from auditor.agent_pack import build_pack_bundle
 

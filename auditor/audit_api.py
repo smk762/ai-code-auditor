@@ -156,6 +156,8 @@ from dataclasses import asdict
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select, update
@@ -255,6 +257,15 @@ def _route_template(request: Request) -> str:
 # ── action log (#269) ────────────────────────────────────────────────────────
 # One append-only line per write request, refused ones included (auditor/action_log.py). Added after the
 # timer, so it is the outer middleware and sees every status, a crash's 500 too.
+@app.exception_handler(RequestValidationError)
+async def _log_invalid_request(request: Request, exc: RequestValidationError):
+    """A body or query the route's model rejects: logged as ``invalid_request`` with the failing fields, then
+    answered exactly as FastAPI would."""
+    action_log.refuse("invalid_request")
+    action_log.note(invalid=action_log.invalid_fields(exc.errors()))
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.middleware("http")
 async def _log_actions(request: Request, call_next):
     if request.method in action_log.READ_METHODS:
@@ -269,6 +280,7 @@ async def _log_actions(request: Request, call_next):
         return response
     finally:
         cur = action_log.current() or {}
+        action_log.close_refusal(cur, status)
         action_log.end_request(token)
         action_log.append(action_log.entry(
             method=request.method, route=_route_template(request),
@@ -333,6 +345,7 @@ def _refuse_if_suspended(repo: str = "") -> None:
 
     who = action_log.agent()
     if who and (sus := suspension.covering(repo, "", who, output_dir=_output_dir())):
+        action_log.refuse("suspended")
         raise HTTPException(status_code=423, detail=f"autonomy is suspended for {who}"
                                                     f"{' in ' + repo if repo else ''} ({sus['id']}): {sus['reason']}")
 
@@ -361,6 +374,7 @@ def _check_mutating_auth(
         if os.getenv("AI_AUDIT_AUTH_OPEN", "").strip().lower() in ("1", "true", "yes"):
             action_log.set_caller("open")
             return
+        action_log.refuse("no_auth_configured")
         raise HTTPException(status_code=401, detail="Writes need auth, and none is configured: set "
                                                     "AI_AUDIT_API_TOKEN (or AI_AUDIT_AUTH_OPEN=1 for a local dev API).")
 
@@ -369,6 +383,7 @@ def _check_mutating_auth(
         # from every agent token's "agent:<id>".
         action_log.set_caller("token")
         if (method, route) in agent_tokens.WORK_ROUTES and _env_flag(REFUSE_SHARED_ON_WORK_ROUTES):
+            action_log.refuse("shared_token_on_work_route")
             raise HTTPException(status_code=403, detail=f"{method} {route} takes an agent's own token "
                                                         f"(AI_AUDIT_AGENT_TOKEN), not the shared one")
         return
@@ -377,10 +392,12 @@ def _check_mutating_auth(
     try:
         grant = agent_tokens.resolve(x_api_token or "")
     except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     if grant is not None:
         action_log.set_caller(f"agent:{grant.agent}", agent=grant.agent, scope=grant.scope, token_sha=grant.sha)
         if not agent_tokens.allows(grant, method, route):
+            action_log.refuse("scope_denied")
             raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}, "
                                                         f"which doesn't allow {method} {route}")
         _refuse_if_suspended(repo)
@@ -404,8 +421,10 @@ def _check_mutating_auth(
                 action_log.set_caller("jwt")
                 return
             except PermissionError as exc:
+                action_log.refuse("jwt_refused")
                 raise HTTPException(status_code=401, detail="Invalid or unauthorized JWT") from exc
 
+    action_log.refuse("no_credentials")
     raise HTTPException(
         status_code=401,
         detail="Mutating endpoint requires X-API-Token, X-Auth-Code, or Bearer admin JWT",
@@ -1804,6 +1823,7 @@ def _require_admin_auth(
     try:
         grant = agent_tokens.resolve(x_api_token or "")
     except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     if grant is not None and grant.scope != "admin":
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}; "
@@ -2296,6 +2316,7 @@ def _require_person_auth(
     try:
         grant = agent_tokens.resolve(x_api_token or "")
     except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     if grant is not None:
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token can't label harm: only a person does")
@@ -2505,6 +2526,7 @@ def _slots() -> threading.BoundedSemaphore:
 def _validation_slot():
     slots = _slots()
     if not slots.acquire(blocking=False):
+        action_log.refuse("validate_busy")
         raise HTTPException(
             status_code=429,
             detail=(f"{validate_max_concurrent()} validations are already running. Retry in "
@@ -3270,15 +3292,18 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
     stray = sorted(set(request.pack_tests) - set(_request_pack_ids(request)))
     if stray:  # before any work: a typo here would otherwise cost a whole validation run
+        action_log.refuse("pack_tests_stray")
         raise HTTPException(status_code=422, detail=f"pack_tests names packs not in this request: {stray[:5]}")
     caller = action_log.current() or {}
     if request.reland_reviewed and caller.get("agent") and caller.get("scope") != "admin":
         # the server knows this caller is an agent (#270): a revert stands against agents until a person reviews
+        action_log.refuse("reland_reviewed_by_agent")
         raise HTTPException(status_code=403, detail=f"reland_reviewed is a person's review; {caller['agent']}'s "
                                                     f"{caller.get('scope')!r} token can't send it")
     cfg = load_ecosystem_config()
     repo_cfg = next((r for r in cfg.repos if r.name == request.repo), None)
     if repo_cfg is None:
+        action_log.refuse("unknown_repo")
         raise HTTPException(
             status_code=404,
             detail=f"Repo {request.repo!r} not found in ecosystem config.",
@@ -3287,6 +3312,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     try:
         repo_path = resolve_repo_path(repo_cfg)
     except Exception as exc:
+        action_log.refuse("repo_path_unresolved")
         raise HTTPException(status_code=400, detail=f"Cannot resolve repo path: {exc}") from exc
 
     timeout_s = max(10, min(request.timeout_s or test_timeout_s(), test_timeout_s()))
@@ -3316,6 +3342,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 try:
                     base = pin_base(base, request.base_ref.strip(), Path(repo_path))
                 except BaseRefError as exc:
+                    action_log.refuse("bad_base_ref")
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
             base_info = _base_fields(base, request.repo, cfg.output_dir)
             _export_clean_tree(Path(repo_path), repo_copy, base)
@@ -4165,6 +4192,7 @@ def _require_person(
     try:
         grant = agent_tokens.resolve(x_api_token or "")
     except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     if grant is not None or action_log.agent():
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
@@ -4370,8 +4398,8 @@ def get_agent_pack_bundle(
     q: str = Query(default="", description="Boost specialists matching id/title/path/kind"),
     limit_specialists: int = Query(default=5, ge=0, le=50),
     status: str = Query(
-        default="open,claimed,in_progress,unverified",
-        description="Specialist statuses to include (comma-separated)",
+        default="open,unverified",
+        description="Specialist statuses to include (comma-separated); the default is the claimable ones",
     ),
 ) -> JSONResponse:
     """One-call mission bundle: world model + ranked specialist packs + capped briefs."""
@@ -4468,8 +4496,10 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     except (DirectResolveRefused, BulkWontfixRefused) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PackStatusConflict as exc:
+        action_log.refuse("pack_held")
         raise HTTPException(status_code=409, detail={
-            "error": f"pack {pack_id} is already {exc.current}; pick another pack",
+            "error": f"pack {pack_id} is already {exc.current}; pick another pack: packs_bundle lists only "
+                     "packs a claim can take",
             "status": exc.current, "status_note": exc.note, "status_updated_at": exc.at,
         }) from exc
     if updated is None:

@@ -48,6 +48,9 @@ DEFAULT_PACK_STATUS: PackStatus = "open"
 # Statuses a consuming agent should still pick up (resolved/wontfix are closed).
 # unverified: validate_patch passed without the evidence the pack needs (#58); still open work.
 ACTIVE_PACK_STATUSES: tuple[PackStatus, ...] = ("open", "claimed", "in_progress", "unverified")
+# What a bundle offers by default: the packs a claim can take. A held (claimed, in progress) pack offered there
+# is a 409 waiting to happen: one agent walked 28 of them in a row (2026-12, the action log's refusals).
+BUNDLE_STATUSES: tuple[PackStatus, ...] = ("open", "unverified")
 
 
 def is_pack_status(v: object) -> TypeGuard[PackStatus]:
@@ -1297,7 +1300,7 @@ def build_pack_bundle(
     token_budget: int = DEFAULT_BUNDLE_TOKEN_BUDGET,
     q: str = "",
     limit_specialists: int = 5,
-    status: str = ",".join(ACTIVE_PACK_STATUSES),
+    status: str = ",".join(BUNDLE_STATUSES),
     public_base_url: str = "",
 ) -> dict[str, Any]:
     """One-call mission bundle for a consuming agent working in *repo*.

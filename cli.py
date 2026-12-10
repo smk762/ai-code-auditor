@@ -2977,7 +2977,7 @@ def main() -> None:
                 (args.classes or args.classify or args.gc or args.dedupe) and not args.dry_run):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
-            from auditor.agent_pack import build_pack_bundle
+            from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
 
             if not args.repo:
                 raise SystemExit("--bundle requires --repo NAME (exact repo name)")
@@ -2987,7 +2987,7 @@ def main() -> None:
                 token_budget=args.token_budget,
                 q=args.q,
                 limit_specialists=args.limit_specialists,
-                status=args.status or "open,claimed,in_progress,unverified",
+                status=args.status or ",".join(BUNDLE_STATUSES),
                 public_base_url=public_base_url(),
             )
             if args.json:
