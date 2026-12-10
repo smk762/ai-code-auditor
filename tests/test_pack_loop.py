@@ -262,6 +262,14 @@ def test_session_metrics_counts_and_breaches(tmp_path):
     assert len(breaches) == 2 and "whole suite" in breaches[0] and "watched CI" in breaches[1]
 
 
+def test_only_a_post_to_the_route_counts_as_a_validation(tmp_path):
+    """Waits and PR bodies that name validate_patch were counted as calls: 12 of 13 flagged sessions hadn't made 4."""
+    cmds = ["curl -s -X POST $B/audit/validate_patch --data @/tmp/r.json",
+            "gh pr create --body 'validate_patch passed'", "until [ -s /tmp/vp.json ]; do sleep 5; done; echo validate_patch"]
+    tools, _ = pack_loop.session_metrics(_transcript(tmp_path / "s.jsonl", [(c, 1) for c in cmds]))
+    assert tools["counts"] == {"validate": 1}
+
+
 def test_a_session_by_the_rules_has_no_breach(tmp_path):
     p = _transcript(tmp_path / "s.jsonl", [("pytest tests/test_a.py::t", 1), ("pytest tests/test_a.py::t", 1),
                                           ("pytest tests/test_a.py", 1), ("curl $B/audit/validate_patch", 5)])
@@ -668,6 +676,8 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
     shared = "shared-" + "t" * 25
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", shared)
     monkeypatch.setenv("AI_AUDIT_AUTH_CODE", "code-" + "c" * 20)
+    monkeypatch.setenv("AI_AUDIT_AUTH_TOKEN", "jwt-" + "j" * 20)  # a person's admin JWT for the CLI
+    monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", "merge-" + "m" * 20)  # the merge route's own GitHub identity
     seen = []
 
     def run(cmd, **kw):
@@ -683,11 +693,12 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
 
     cmd, env, tok = session(pack_loop.SONNET)
     assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.5", "work")
-    assert "AI_AUDIT_API_TOKEN" not in env and "AI_AUDIT_AUTH_CODE" not in env
+    assert not {"AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN"} & set(env)
     assert shared not in " ".join(cmd) and tok not in " ".join(cmd)  # never on the command line either
     settings = Path(cmd[cmd.index("--settings") + 1])
     assert json.loads(settings.read_text())["env"] == {agent_tokens.ENV_VAR: tok, "AI_AUDIT_API_TOKEN": "",
-                                                       "AI_AUDIT_AUTH_CODE": ""}
+                                                       "AI_AUDIT_AUTH_CODE": "", "AI_AUDIT_AUTH_TOKEN": "",
+                                                       "AI_AUDIT_MERGE_TOKEN": ""}
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
     opus = session(pack_loop.MODEL)[2]
@@ -825,6 +836,20 @@ def test_ci_pass_counts_a_fix_before_running_it_and_survives_a_crash(tmp_path):
     assert sorted(seen) == [("u/1", 1), ("u/2", 1)]  # u/1's crash didn't stop u/2
     assert {r.url: r.error.split(":")[0] for r in res} == {"u/1": "RuntimeError", "u/2": ""}
     assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 1
+
+
+def test_a_session_runs_at_the_loops_effort_whatever_the_host_set(tmp_path, monkeypatch):
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw, cmd=cmd)
+        return pack_loop.subprocess.CompletedProcess(cmd, 0, stdout='{"total_cost_usd": 0.1}', stderr="")
+
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "xhigh")
+    monkeypatch.setattr(pack_loop, "_run_group", run)
+    pack_loop.run_session("claude", "p", tmp_path, budget_usd=1)
+    assert seen["cmd"][seen["cmd"].index("--effort") + 1] == pack_loop.EFFORT
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in seen["env"]
 
 
 def test_a_timed_out_api_session_is_charged_at_its_cap(tmp_path, monkeypatch):

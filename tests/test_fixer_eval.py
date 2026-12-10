@@ -369,6 +369,27 @@ def _judge_env(setup):
     return fr, task, cand, args
 
 
+def test_git_trusts_only_the_mirror_mount_in_every_container(setup, monkeypatch):
+    """pack-ai-code-auditor-006711db6e: ``safe.directory=*`` also trusted a tree the candidate wrote."""
+    fr, task, cand, args = _judge_env(setup)
+    import fixer_eval_admit as fa
+
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    fr.judge_in_container(task, cand, args)
+    args.out, args.packs, args.hours = cand.parent / "admit", cand, 1
+    fa.one(task.repo, args)
+    assert len(seen) == 3  # the judge, then admission's warm and control runs
+    for cmd in seen:
+        env = [cmd[i + 1] for i, x in enumerate(cmd) if x == "-e" and cmd[i + 1].startswith("GIT_CONFIG_")]
+        assert env == ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=/mirror"]
+        assert any(x.endswith(":/mirror:ro") for x in cmd)
+
+
 def test_a_candidate_cannot_spoof_the_judge_verdict(setup, monkeypatch):
     # pack-ai-code-auditor-c2c711a3ba: candidate code shares the judge's stdout; only the tagged line counts
     fr, task, cand, args = _judge_env(setup)
@@ -441,3 +462,16 @@ def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     assert "diff --git a/pkg/café.py b/pkg/café.py" in patch and str(tmp_path) not in patch, patch
     fe.apply_patch(base, patch)
     assert (base / "pkg/café.py").read_text(encoding="utf-8") == "x = 2\n"
+
+
+def test_two_correct_fixes_differ_in_quality_and_quality_never_decides_correct(setup):
+    """#675: the axis the hidden tests can't see. A scoped fix and a sprawling one are both correct; only
+    the quality block tells them apart, and a sprawling fix is not made incorrect by it."""
+    scoped = _candidate(setup, {"calc.py": FIXED})
+    sprawl = FIXED + "\n\n# HACK: keep the old path around until the caller is fixed\ndef add_v2(a, b):\n    return a + b\n"
+    wide = _candidate_again(setup, {"calc.py": sprawl, "requirements.txt": "six\n"})
+    assert scoped["correct"] and wide["correct"]
+    assert scoped["quality"]["vs_reference"] == 1.0 and scoped["quality"]["off_target"] == 0
+    q = wide["quality"]
+    assert q["vs_reference"] > 1 and q["off_target"] == 1 and q["new_workarounds"] == 1
+    assert q["new_cycles"] == 0 and q["new_private_imports"] == 0  # the real structure scan ran

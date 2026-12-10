@@ -18,7 +18,8 @@ agent can hold its own token. The file (``AI_AUDIT_AGENT_TOKENS``, default
 
 Scopes: ``read`` writes nothing; ``work`` is the pack loop (claim and status, feedback, validate_patch, a
 cycle proposal, asking the server to merge its own PR), never ``force`` or an ``override_reason``; ``admin`` is
-everything, decisions and overrides included (a merge grant is a person's alone: no agent token adds one). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
+every route but a person's, decisions and overrides included (``audit_api.PERSON_ROUTES`` refuse every agent token:
+grants, harm labels, issuing, revoking or rotating a token, a credit reading, a circuit clear, an extraction decision). The shared token keeps working as ``admin`` until the agents have moved, then is retired by
 unsetting it. The file is re-read when it changes, so a revocation takes effect on the next request.
 
 Agents use their own tokens, read from ``AI_AUDIT_AGENT_TOKEN``; the shared token is for people and the CLI.
@@ -69,7 +70,9 @@ SCOPE_PERMITS = {
     "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal, and "
             "asking the server to merge its own PR (merged only where decide or a person's grant allows). Never "
             "force, an override reason, a reland review or a merge grant.",
-    "admin": "Every route: decisions, overrides and token management included.",
+    "admin": "Every route but a person's: decisions, overrides and the token list; never a grant, a harm label, "
+             "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear or an extraction "
+             "decision.",
 }
 SHA_SHOWN = 12  # hex characters of a token's sha256 that lists, logs and the action log show
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -77,8 +80,21 @@ _LEGACY_HOST_RE = re.compile(r"(?:^|[\s,;(])host=([A-Za-z0-9][A-Za-z0-9._-]{0,63
 DEFAULT_PATH = "~/.config/ai-code-auditor/agents/tokens.yaml"
 TOKEN_PREFIX = "aat_"
 ENV_VAR = "AI_AUDIT_AGENT_TOKEN"  # where an agent reads its own token; never the shared AI_AUDIT_API_TOKEN
+
+
+def refuse_agent_session(what: str) -> None:
+    """Refuse a person-only action (cli.PERSON_ONLY) in an agent session (``AI_AUDIT_AGENT_TOKEN`` set). A weak check:
+    it reads an env var the session controls (a session that clears it, or never had it, passes)."""
+    if os.getenv(ENV_VAR, "").strip():
+        raise SystemExit(f"ai-audit {what}: an agent session can't do this ({ENV_VAR} is set); only a person does, "
+                         "from a shell without it")
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
+# The audit API's people-and-CLI secrets, which an agent never holds: not in a pack-loop session's env
+# (pack_loop.session_env), nor in a checkout's settings the awareness install rewrites
+# (pack_awareness.without_shared_secrets). The CLI's admin JWT and the merge route's own GitHub token are a person's
+# and the server's: with either, a session could grant itself a merge or merge on GitHub without the route.
+SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN")
 
 # Where an agent finds its own work token: the Argus suite file holds one per model (AUDIT_WORK_OPUS, _SONNET, _HAIKU,
 # _FABLE). An agent says which model it is and reads that model's line, and only that line: sourcing the whole file
@@ -343,19 +359,25 @@ def revoke_matching(*, agent: str = "", sha_prefix: str = "", label: str = "", n
     """Revoke every live token matching all the filters given (an agent, a label, a sha256 prefix of at least 8),
     a rotated one still in its grace period included. Returns the revoked tokens' sha256 prefixes."""
     sha_prefix = sha_prefix.strip().lower()
+    agent = (agent or "").strip()  # a blank agent is no filter: refused below, never "every agent"
     if not (agent or label or sha_prefix):
         raise ValueError("name an agent, a label, or at least 8 characters of a token's sha256 (from `list`)")
     if sha_prefix and len(sha_prefix) < 8:
         raise ValueError("a sha256 prefix needs at least 8 characters (from `list`)")
+    from auditor.trailers import parse_agent
+
     now = now or datetime.now(UTC)
     stamp = now.isoformat(timespec="seconds")
+    # agent ids compare canonically (trailers.parse_agent): claude-opus-5-5 and claude-opus-5.5 are one agent
+    want = (parse_agent(agent) or agent) if agent else ""
     done: list[dict[str, Any]] = []
     with _locked():
         rows = _rows_for_edit()
         for r in rows:
             if not _live(r, now):
                 continue
-            if agent and r.get("agent") != agent:
+            stored = str(r.get("agent") or "")
+            if want and (parse_agent(stored) or stored) != want:
                 continue
             if label and label_of(r) != label:
                 continue
@@ -397,6 +419,11 @@ def rotate(sha_prefix: str, *, grace_hours: float | None = None, now: datetime |
         if len(hits) != 1:
             raise ValueError(f"{len(hits)} live tokens start with {sha_prefix}: name exactly one")
         old = hits[0]
+        # one already rotated is in its grace period: rotating it again would push its cut-off out and leave a
+        # third token live.
+        if old.get("revoke_at"):
+            raise ValueError(f"{sha_prefix} was rotated already (to {old.get('rotated_to') or 'another token'}): "
+                             "rotate that one, or revoke this one now")
         check_scope(str(old.get("agent") or ""), str(old.get("scope") or ""))
         days = None
         created, expires = _when(old.get("created")), _when(old.get("expires"))

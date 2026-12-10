@@ -338,6 +338,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |
+| `ai-audit feedback-patterns` | What agents' pack feedback says again and again: scanner rules they keep calling wrong, and what stops them |
 | `ai-audit pack-loop` | Work the most severe resolvable packs, one headless Claude Code session each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free |
 | `ai-audit watchdog` | Early warning (#364): model checks, quiet spend lanes, stuck merge retries, unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and unpriced models or price changes (#501), here and in the API container; alerts once (no LLM) |
 | `ai-audit timers` | The host's ai-audit timers and jobs: state, recent runs from the journal and a line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly) |
@@ -355,7 +356,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit wiki export` | Gated public bundle for dragonhound.dev (public argus repos only; no API spend) |
 | `ai-audit wiki topology` | Gated public topology (JSON) for dragonhound.dev/topology/ (public repos only; no API spend) |
 | `ai-audit wiki publish` | Commit the exported bundle to the private docs repo (bot identity) |
-| `ai-audit wiki refresh` | Rebuild stale pages (weekly at most per repo), then export + publish |
+| `ai-audit wiki refresh` | Rebuild pages with a critical change (at most every wiki.min_interval_days per repo), then export + publish; exits without spending while wiki.refresh_paused |
 | `ai-audit wiki ingest` | Send wiki sections to the audit RAG collection (rag-ingest) |
 | `ai-audit wiki status` | Show built repos, their source SHAs and the wiki lane budget |
 <!-- cli:end -->

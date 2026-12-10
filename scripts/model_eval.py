@@ -460,11 +460,17 @@ For each finding, work through these questions before you decide:
 1. Claim: which input or state does the finding say leads to which wrong behaviour, at which line?
 2. Code: is that code at this commit, and does it do what the finding says? Read it.
 3. Reach: can that input or state get to that line? Find the callers and the ways in (routes, commands, public \
-functions, jobs), and what is checked or converted on the way.
+functions, jobs), and what is checked or converted on the way. Follow the input back to where it is produced. When \
+another repo of the suite produces it (a service's reply, a shared model, a file another tool writes), read that \
+repo with the tools' repo argument instead of stopping at the boundary. A value a client or peer sends can be \
+anything its wire format carries (another JSON type, a missing key, an empty or huge value): none of those is \
+contrived. Decide by what the code does with it.
 4. Guards: does anything on those ways in, or in the code itself, stop the failure? A guard counts only if it \
 covers the case the finding describes, on every way in you found. A check on one caller does not protect \
 another, and a check of something else (another field, only the type, a different condition) does not protect \
-this one.
+this one. These are not guards: another defect that fails first or the same way (judge each defect as if the others \
+were fixed), and an outcome that "would happen anyway". A caller that catches the failure is a guard only where what \
+it does next is correct.
 5. Intent: does the repository show the behaviour is intended (a spec, a test that asserts it, a documented \
 contract)? Intended behaviour that is itself the defect the finding names is still a defect.
 
@@ -477,8 +483,8 @@ covers every way in that exists today, so the failure cannot happen now. It woul
 to a guard, let the input through.
 - "false_positive": code you read shows the claim is wrong: the described code is not there or does not behave as \
 claimed, or the behaviour is intended and harmless.
-- "unclear": what you can read does not settle it, for example when the deciding code is outside the repository \
-(a dependency, a deployment setting) or you could not trace the ways in.
+- "unclear": what you can read does not settle it, for example when the deciding code is outside what the tools \
+offer (a dependency, a deployment setting, a repo they do not list) or you could not trace the ways in.
 
 The bar is the same in both directions. A guard you did not trace is not a refutation, and a scenario you did \
 not trace is not a confirmation. Keep investigating until you have read the code that decides it, or checked \
@@ -486,8 +492,8 @@ where it would be and found nothing. Do not settle doubt by leaning either way.
 
 For each finding also give:
 - evidence: the code your verdict rests on, each item "path:line[-line]: what it shows", with paths relative to the \
-repository root. A "real", "latent" or "false_positive" verdict needs at least one item; for "latent", cite both the \
-defect and the guard.
+repository root; code in another repo of the suite as "<repo>/path:line[-line]: what it shows". A "real", \
+"latent" or "false_positive" verdict needs at least one item; for "latent", cite both the defect and the guard.
 - reason: one or two sentences that connect the evidence to the verdict.
 - issue_key: a short snake_case key for the underlying issue. Findings that describe the SAME underlying issue MUST \
 share the same issue_key, even if worded differently or given different severities. False positives get the key \
@@ -544,12 +550,22 @@ def ground(judgement: dict | None, reader: Any) -> dict | None:
     return judgement
 
 
-def judge_tools() -> list[dict]:
-    """The hunter's read-only tools (conductor/hunter_tools.py), described for a pinned commit."""
+def judge_tools(repos: list[str] | tuple[str, ...] = ()) -> list[dict]:
+    """The hunter's read-only tools (conductor/hunter_tools.py), described for a pinned commit. With *repos* (the
+    suite's other repos a :class:`SuiteReader` offers) each tool also takes ``repo``, limited to those names."""
     from conductor.hunter_tools import TOOLS
 
-    return [{**t, "description": t["description"].replace("the repo's dev branch", "the repo at the reviewed commit")}
-            for t in TOOLS]
+    out = []
+    for t in TOOLS:
+        tool = {**t, "description": t["description"].replace("the repo's dev branch", "the repo at the reviewed commit")}
+        if repos:
+            schema = tool["input_schema"]
+            tool["input_schema"] = {**schema, "properties": {**schema["properties"], "repo": {
+                "type": "string", "enum": sorted(repos),
+                "description": "Another repo of the suite, read at its dev branch as of the reviewed commit. Leave "
+                               "it out to read the reviewed repo."}}}
+        out.append(tool)
+    return out
 
 
 def call_with_mirror(client: anthropic.Anthropic, arm: Arm, content: str, reader: Any, max_tokens: int,
@@ -561,7 +577,7 @@ def call_with_mirror(client: anthropic.Anthropic, arm: Arm, content: str, reader
     from conductor.hunter_tools import ToolError
 
     ledger = get_ledger()
-    tools = judge_tools()
+    tools = judge_tools(getattr(reader, "sibling_names", ()))
     messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
     total: dict[str, Any] = {"cost": 0.0, "input_tokens": 0, "output_tokens": 0, "turns": 0, "tool_calls": 0,
                              "trajectory": []}  # every tool call and whether it was refused, for reading a verdict back
@@ -613,6 +629,80 @@ def mirror_reader(root: str | Path, ref: str = "HEAD") -> Any:
                          capture_output=True, encoding="utf-8", errors="replace", timeout=30, check=False)
     return RepoReader(top.stdout.strip() if top.returncode == 0 and top.stdout.strip() else root, ref=ref)
 
+
+
+class SuiteReader:
+    """The reviewed repo plus the suite's other repos, so the judge can follow an input to the repo that produces it
+    (a reply's model, a clamp upstream) instead of stopping at the boundary. The reviewed repo is read at the reviewed
+    commit; another repo at its dev as of that commit's time, pinned on first read. A tool reads the reviewed repo
+    unless its ``repo`` argument names another. Citations of another repo are ``<repo>/<path>``."""
+
+    def __init__(self, name: str, home: Any, siblings: dict[str, Path]):
+        import subprocess
+        import threading
+
+        self.name, self.home, self.root, self.sha, self.ref = name, home, home.root, home.sha, home.ref
+        self._paths = dict(siblings)
+        self._readers: dict[str, Any] = {}
+        self._lock = threading.Lock()
+        self._when = subprocess.run(["git", "--no-optional-locks", "-C", str(home.root), "show", "-s", "--format=%cI",
+                                     home.sha], capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                                    check=False).stdout.strip()
+
+    @property
+    def sibling_names(self) -> list[str]:
+        return sorted(self._paths)
+
+    def _reader(self, repo: str) -> Any:
+        from auditor.judge_eval import dev_at
+        from conductor.hunter_tools import RepoReader, ToolError
+
+        with self._lock:
+            if repo not in self._readers:
+                sha = dev_at(self._paths[repo], "dev", self._when) if self._when else None
+                if sha is None:
+                    raise ToolError(f"{repo} has no dev commit at or before the reviewed commit")
+                self._readers[repo] = RepoReader(self._paths[repo], ref=sha)
+            return self._readers[repo]
+
+    def call(self, name: str, args: dict) -> Any:
+        from conductor.hunter_tools import ToolError
+
+        if not isinstance(args, dict):
+            raise ToolError("tool input must be an object")
+        rest = {k: v for k, v in args.items() if k != "repo"}
+        repo = args.get("repo")
+        if repo in (None, "", self.name):
+            return self.home.call(name, rest)
+        if repo not in self._paths:
+            raise ToolError(f"unknown repo {repo!r}; one of {', '.join(self.sibling_names)}")
+        return self._reader(repo).call(name, rest)
+
+    def has_file(self, path: str) -> bool:
+        """A citation's file: in the reviewed repo, or ``<repo>/<path>`` in another repo of the suite."""
+        if self.home.has_file(path):
+            return True
+        repo, _, rest = path.partition("/")
+        if repo not in self._paths or not rest:
+            return False
+        from conductor.hunter_tools import ToolError
+
+        try:
+            return bool(self._reader(repo).has_file(rest))
+        except ToolError:
+            return False
+
+
+def suite_reader(repo: str, mirrors: dict[str, Path], ref: str = "HEAD") -> Any:
+    """The judge's reader for a unit of *repo* at *ref*: a :class:`SuiteReader` when *repo* is a suite repo (the
+    other suite repos with a mirror are offered with it), else the plain reader. A profile's repos read only their
+    own repo: they are not the suite."""
+    from auditor.profile import active, suite_repo_names
+
+    home = mirror_reader(mirrors[repo], ref=ref)
+    suite = suite_repo_names() if active() is None else set()
+    siblings = {n: Path(p) for n, p in mirrors.items() if n != repo and n in suite} if repo in suite else {}
+    return SuiteReader(repo, home, siblings) if siblings else home
 
 def sample_units(n: int, seed: int, risky_share: float) -> list[tuple[CodeUnit, str, str]]:
     """Return (unit, repo_root, repo_briefing) triples, weighted toward security-relevant code."""
@@ -908,10 +998,12 @@ def _main() -> int:
     # syncs during the reviews doesn't change what the judge sees; a root that can't be read fails before any spend
     readers: dict[str, Any] = {}
     by_root: dict[str, Any] = {}
+    suite_mirrors = ({r.name: Path(resolve_repo_path(r)) for r in load_ecosystem_config().repos if r.enabled}
+                     if args.judge_mirror else {})
     for unit, root, briefing in sample:
         if args.judge_mirror:
             if root not in by_root:
-                by_root[root] = mirror_reader(root)
+                by_root[root] = suite_reader(unit.repo, {**suite_mirrors, unit.repo: Path(root)})
             readers[unit.id] = by_root[root]
         llm = LLMClient(
             provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),

@@ -95,3 +95,26 @@ def test_the_pack_page_lists_feedback(tmp_path: Path, monkeypatch) -> None:
     client.post("/audit/packs/pack-one/feedback", json={"category": "blocked_by_env", "message": MSG})
     page = client.get("/ui/packs/pack-one").text
     assert '"feedback": [{"pack_id": "pack-one", "category": "blocked_by_env"' in page
+
+
+def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(tmp_path: Path) -> None:
+    import json
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    packs = [{"id": f"n{i}", "repo": "r", "title": "a.b.noisy-rule", "status": "wontfix", "detected_at": now.isoformat()}
+             for i in range(5)]
+    packs += [{"id": f"g{i}", "repo": "r", "title": "good-rule: a message", "status": "wontfix" if i < 5 else "resolved",
+               "detected_at": now.isoformat()} for i in range(15)]
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": packs}))
+    for p in packs:
+        if p["status"] == "wontfix":
+            pack_feedback.record(tmp_path, p["id"], category="false_positive", message=MSG)
+    pack_feedback.record(tmp_path, "n0", category="harness_problem", message="the tool printed nothing at all")
+    pack_feedback.record(tmp_path, "n1", category="blocked_by_env", message="one report is not a pattern yet")
+    got = pack_feedback.patterns(tmp_path, now=now)
+    assert [(r["rule"], r["false_positive"], r["active"]) for r in got["noisy_rules"]] == [("a.b.noisy-rule", 5, True)]
+    assert [(b["category"], b["packs"]) for b in got["blocked"]] == [("harness_problem", 1)]
+    assert "noisy-rule" in pack_feedback.render_patterns(got)
+    assert pack_feedback.patterns(tmp_path / "none") == {"noisy_rules": [], "blocked": []}

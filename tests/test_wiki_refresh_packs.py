@@ -54,4 +54,4 @@ def test_internal_pages_off_the_site_wait_the_internal_interval(eco, monkeypatch
     manifest = out / "wiki_public" / "manifest.json"
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(json.dumps({"repos": {"svc": {}}}))
-    assert rf.plan(out).skipped["svc/internal"] == "mirror moved, but no cited file changed"  # past the gate
+    assert rf.plan(out).skipped["svc/internal"] == "mirror moved, but no page has a critical change"  # past the gate

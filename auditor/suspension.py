@@ -82,12 +82,22 @@ def _field_covers(field: str, value: str) -> bool:
     return field == ANY or (bool(value) and field == value)
 
 
+def _agent(value: str) -> str:
+    """*value* as the canonical agent id (``trailers.parse_agent``: claude-opus-5-5 and claude-opus-5.5 are one
+    agent), or itself when it can't be one (``*``, "")."""
+    from auditor.trailers import parse_agent
+
+    return value if value == ANY else (parse_agent(value) or value)
+
+
 def covering(repo: str = "", finding_class: str = "", agent: str = "", *,
              output_dir: str | Path | None = None) -> dict[str, Any] | None:
-    """The first active suspension covering this scope. An empty value is unknown and is covered only by ``*``."""
+    """The first active suspension covering this scope. An empty value is unknown and is covered only by ``*``.
+    Agent ids compare canonically, so a suspension typed in a model id's dashed form still covers the agent."""
+    want = _agent(agent)
     for s in active(output_dir):
         if (_field_covers(str(s.get("repo", ANY)), repo) and _field_covers(str(s.get("finding_class", ANY)), finding_class)
-                and _field_covers(str(s.get("agent", ANY)), agent)):
+                and _field_covers(_agent(str(s.get("agent", ANY))), want)):
             return s
     return None
 

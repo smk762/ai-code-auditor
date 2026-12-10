@@ -881,6 +881,16 @@ def test_pack_tests_names_a_packs_evidence_and_refuses_strangers(mono) -> None:
     assert resp.status_code == 422 and "pack-typo" in resp.text
 
 
+def test_a_bare_test_list_names_the_one_pack_and_is_refused_for_several(mono) -> None:
+    other = _bug_pack_in(mono, "svc/app/lease_vetting.py", "lease_vetting lets a metadata address through")
+    named = _post(patch=FIX + NEW_TEST, pack_id=other, pack_tests=["svc/tests/test_calc.py"])
+    assert named["pack"]["status"] == "resolved" and named["pack"]["evidence"] == "repro"
+    for ids in ({"pack_ids": [mono["pack"], other]}, {}):
+        resp = TestClient(app).post("/audit/validate_patch", json={
+            "repo": "mono", "patch": FIX, "pack_tests": ["svc/tests/test_calc.py"], **ids})
+        assert resp.status_code == 422, resp.text
+
+
 def test_pack_tests_name_parametrized_cases_and_class_tests(tmp_path: Path) -> None:
     ids = ["tests/test_x.py::test_y[case1]", "tests/test_x.py::test_y[a::b]", "tests/test_x.py::test_y2",
            "tests/test_x.py::TestC::test_m[1]", "tests/test_x.py::TestC::test_n", "tests/test_z.py::test_y"]

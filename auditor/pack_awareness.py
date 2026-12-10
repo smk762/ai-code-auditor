@@ -115,7 +115,7 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
 6. **PR:** {trailers.PR_STEP}
 
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
-`POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|blocked_on_repo|too_big|unclear|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
+`POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|blocked_on_repo|too_big|unclear|already_fixed|harness_problem|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
 It never changes the pack's status (release your claim separately); the next agent sees it in the brief.
 
 **Guard tasks:** a `pack-class-<class>` pack eliminates a whole class of finding with one guard
@@ -470,7 +470,7 @@ def _ignored(root: Path, rel: str) -> bool | None:
     return ignored
 
 
-SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE")  # people and the CLI only (#270)
+SHARED_SECRET_VARS = agent_tokens.SHARED_SECRET_VARS  # people, the CLI and the server only (#270)
 
 
 def without_shared_secrets(settings: dict) -> tuple[dict, list[str]]:

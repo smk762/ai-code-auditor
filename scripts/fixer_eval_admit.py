@@ -26,7 +26,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(SRC / "scripts"))
-from fixer_eval_run import CHECK, HARD, IMAGE
+from fixer_eval_run import CHECK, GIT_ENV, HARD, IMAGE
 
 from auditor.textio import LENIENT_TEXT
 
@@ -65,8 +65,7 @@ def one(repo: str, args: argparse.Namespace) -> dict:
               "-v", f"{venvs}:/out/venvs", "-v", f"{args.out}:/out/admit", "-w", "/src", "--entrypoint", "python"]
     base = ["-m", "auditor.fixer_eval", "--repo", repo, "--packs", "/packs", "--mirror", "/mirror",
             "--venvs", "/out/venvs"]
-    git_env = ["-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*"]
-    warm = _run(["docker", "run", *HARD, *git_env, *mounts, IMAGE, *base, "--out",
+    warm = _run(["docker", "run", *HARD, *GIT_ENV, *mounts, IMAGE, *base, "--out",
                  f"/out/admit/warm/{repo}.json", "--warm-only"], args.hours * 3600)
     if warm is None:
         return {"repo": repo, "error": f"warm: timed out after {args.hours}h"}

@@ -33,7 +33,7 @@ STALE_DAYS = 14  # a pinned commit's count with no run since is dropped
 TIMEOUT_MARK = "timed out after"  # validator.py's error for a test run (or a whole validation) that ran out of time
 CLEAR_HINT = ("fix what makes the suite slow on dev (the next base commit closes this), or raise "
               "validate.test_timeout_s in config/limits.yaml, then clear it: POST /audit/validate/circuits/clear "
-              "{\"repo\": ...} (admin) or ai-audit validate-circuit --clear <repo>")
+              "{\"repo\": ...} or ai-audit validate-circuit --clear <repo> (a person: no agent token)")
 
 
 def timed_out(errors: Iterable[str]) -> bool:

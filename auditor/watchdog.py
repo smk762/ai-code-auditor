@@ -69,6 +69,7 @@ CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tok
           "merges")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
+CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
 
 # A shell=True call and an eval: semgrep's p/default flags both (subprocess-shell-true, eval-detected), and bandit
 # flags both (B602, B307). Anything that runs a scanner on this and gets nothing back is not scanning.
@@ -565,7 +566,8 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
 def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict[str, Any]] | None = None,
                  now: float | None = None) -> list[Check]:
     """A live agent token expiring within ``tokens.expiry_notice_days``, and one with no write request in the
-    action log (or since it was issued) for ``tokens.unused_days``: a candidate to revoke. Each is a notice, sent
+    action log (or since it was issued) for ``tokens.unused_days``: a candidate to revoke. Also one whose expiry or
+    revocation date can't be read, which the API refuses. Each is a notice, sent
     once per token (and per expiry date). Names the token by its sha256 prefix, agent and label, never the token."""
     from auditor import action_log, agent_tokens
 
@@ -592,9 +594,17 @@ def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict
         due, exp = when(r.get("revoke_at")), when(r.get("expires"))
         if r.get("revoked") or (due and due <= at) or (exp and exp <= at) or r.get("revoke_pending"):
             continue  # gone, or rotated and on its way out
-        live += 1
         sha, who = str(r.get("sha256") or ""), f"{r.get('agent')} ({r.get('scope')}" + (
             f", {r['label']})" if r.get("label") else ")")
+        bad = [k for k in ("expires", "revoke_at") if r.get(k) and when(r[k]) is None]
+        if bad:  # agent_tokens.resolve takes a date it can't read as past
+            out.append(Check(f"tokens:unreadable:{sha}", "warn",
+                             f"agent token {sha} for {who}: its {' and '.join(bad)} can't be read as a date, so the "
+                             "API refuses it",
+                             f"Issue a new one and revoke this (/audit/agents/tokens, or ai-audit agent-token revoke "
+                             f"--sha {sha})", alert_key="unreadable:" + ",".join(bad)))
+            continue
+        live += 1
         if exp and (exp - at).total_seconds() <= notice * DAY:
             days = (exp - at).total_seconds() / DAY
             out.append(Check(f"tokens:expiring:{sha}", "warn",
@@ -627,7 +637,7 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
     if not rep:
         return [Check("merges", "ok", "no merge reconciliation yet (the nightly run writes it)")]
     age = _age_s(str(rep.get("at") or ""), now)
-    if age is None or age > 2 * DAY:
+    if age is None or age < -CLOCK_SKEW_S or age > 2 * DAY:
         return [Check("merges:stale", "warn", f"the merge reconciliation is from {rep.get('at') or 'an unknown time'}",
                       "Run ai-audit merge-enforcement reconcile; the nightly repo audit runs it")]
     out: list[Check] = []

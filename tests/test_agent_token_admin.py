@@ -114,6 +114,7 @@ def test_an_admin_token_needs_confirmation(api: TestClient, tmp_path: Path, monk
     r = api.post("/audit/agents/tokens", headers=_h(SHARED), json={"tool": "person", "scope": "admin"})
     assert r.status_code == 422 and "confirm_admin" in r.json()["detail"] and agent_tokens.listing() == []
     assert _issue(api, tool="person", model="", scope="admin", confirm_admin=True)["scope"] == "admin"
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)  # a person's shell: an agent session is refused first
     cli = subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", "add", "--agent", "person2",
                           "--scope", "admin"], check=False, capture_output=True, text=True, cwd=ROOT)
     assert cli.returncode != 0 and "--confirm-admin" in cli.stderr
@@ -174,6 +175,8 @@ def test_rotate_keeps_agent_scope_label_and_expiry_and_the_old_token_works_until
     assert n["label"] == "box-1" and n["note"] == "opus on box-1" and n["rotated_from"] == o["sha256"]
     assert abs(datetime.fromisoformat(n["expires"]) - (now + timedelta(days=30))) < timedelta(minutes=5)
     assert o["revoke_pending"] and o["rotated_to"] == n["sha256"]
+    # rotating the old one again would push its cut-off out and leave a third token live
+    assert api.post(f"/audit/agents/tokens/{o['sha256']}/rotate", headers=_h(SHARED), json={}).status_code == 422
     # the old token works through the grace period and not after it
     assert agent_tokens.resolve(old, now=now + timedelta(hours=5)).agent == OPUS
     with pytest.raises(agent_tokens.TokenRefused, match="rotated out"):
@@ -195,16 +198,19 @@ def test_rotate_keeps_agent_scope_label_and_expiry_and_the_old_token_works_until
 def test_every_change_is_in_the_action_log_with_who_and_the_sha_never_the_token(api: TestClient) -> None:
     admin = agent_tokens.add("person", "admin", note="cli")  # outside a request: its own CLI line
     res = _issue(api, label="box-1")
-    api.post(f"/audit/agents/tokens/{res['sha256']}/rotate", headers=_h(admin), json={})
+    api.post(f"/audit/agents/tokens/{res['sha256']}/rotate", headers=_h(admin), json={})  # a person's only: refused
+    api.post(f"/audit/agents/tokens/{res['sha256']}/rotate", headers=_h(SHARED), json={})
     api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"label": "box-1"})
     api.post("/audit/agents/tokens", headers=_h(SHARED), json={"tool": "x", "scope": "admin"})  # refused: logged
     rows = action_log.read()
-    cli, issue, rotate, revoke, refused = rows
+    cli, issue, agent_rotate, rotate, revoke, refused = rows
     assert cli["method"] == "CLI" and cli["caller"] == "cli" and cli["changes"][0]["action"] == "issue"
     assert issue["caller"] == "token" and issue["changes"] == [
         {"action": "issue", "sha": res["sha256"], "agent": OPUS, "scope": "work", "label": "box-1"}]
-    # an admin agent token's change names that agent and its own token's sha prefix
-    assert rotate["caller"] == "agent:person" and rotate["token_sha"] == agent_tokens.digest(admin)[:12]
+    # an admin agent token's attempt names that agent and its own token's sha prefix, and changes nothing
+    assert agent_rotate["caller"] == "agent:person" and agent_rotate["token_sha"] == agent_tokens.digest(admin)[:12]
+    assert agent_rotate["status"] == 403 and "changes" not in agent_rotate
+    assert rotate["caller"] == "token"
     assert rotate["changes"][0]["action"] == "rotate" and rotate["changes"][0]["from"] == res["sha256"]
     assert {c["action"] for c in revoke["changes"]} == {"revoke"} and len(revoke["changes"]) == 2
     assert refused["status"] == 422 and "changes" not in refused
@@ -328,6 +334,20 @@ def test_a_request_with_an_agent_token_logs_its_sha_prefix(api: TestClient) -> N
 
 
 # ── watchdog ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("field", ["expires", "revoke_at"])
+def test_the_watchdog_notices_a_token_whose_date_cannot_be_read(field: str) -> None:
+    """pack-ai-code-auditor-01ce4bfc04: the API refuses such a token, and the watchdog counted it as live."""
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    row = {"sha256": "a" * 12, "agent": OPUS, "scope": "work", "created": "2026-12-01T00:00:00+00:00",
+           field: "soon"}
+    [c] = watchdog.check_tokens(rows=[row], actions=[], now=now.timestamp())
+    assert (c.name, c.status) == (f"tokens:unreadable:{'a' * 12}", "warn") and c.alert_key
+    assert field in c.detail and "soon" not in c.detail  # the value is never echoed: it could be a pasted token
+    gone = watchdog.check_tokens(rows=[{**row, "revoked": "2026-12-02T00:00:00+00:00"}], actions=[],
+                                 now=now.timestamp())
+    assert [c.status for c in gone] == ["ok"]
+
 
 def test_the_watchdog_notices_expiring_and_unused_tokens_once(tmp_path: Path, set_limits) -> None:
     set_limits({"tokens.expiry_notice_days": 7, "tokens.unused_days": 20})

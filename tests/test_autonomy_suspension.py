@@ -168,3 +168,14 @@ def test_a_suspension_with_no_readable_time_refuses_resume(sus_at: str | None) -
     sus = {"id": "x"} if sus_at is None else {"id": "x", "at": sus_at}
     with pytest.raises(suspension.ResumeRefused, match="no readable time"):
         suspension._check_fresh(_green(), sus, datetime.now(UTC))
+
+
+def test_a_suspension_covers_the_agent_however_its_model_id_is_spelled(tmp_path: Path) -> None:
+    # `autonomy suspend --scope */*/claude-code:claude-opus-5-5` (the API's model id) must cover the agent the
+    # server resolves from its token, claude-code:claude-opus-5.5, and the other way round.
+    suspension.suspend(reason="a reason of twenty characters", agent="claude-code:claude-opus-5-5",
+                       output_dir=tmp_path)
+    assert suspension.covering("r", "", "claude-code:claude-opus-5.5", output_dir=tmp_path)
+    assert suspension.covering("r", "", "claude-code:claude-opus-5-5", output_dir=tmp_path)
+    assert suspension.covering("r", "", "claude-code:claude-sonnet-5.5", output_dir=tmp_path) is None
+    assert suspension.covering("r", "", "", output_dir=tmp_path) is None  # unknown: only * covers it

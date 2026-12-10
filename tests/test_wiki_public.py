@@ -188,7 +188,8 @@ def test_public_build_scrubs_every_model_input(tmp_path: Path, monkeypatch, memd
     assert rep.repos["argus-private"].skipped == "not a public argus repo"
     assert rep.repos["voluptas"].skipped == "not a public argus repo"
     page_reqs = [r for batch in fake.batches_created for r in batch if r["params"]["model"].startswith("claude-opus")]
-    assert page_reqs and all(pages_mod.PUBLIC_RULES in r["params"]["system"][0]["text"] for r in page_reqs)
+    # the publication rules come last, after the cached context both variants share (wiki/pages.py CACHE_1H)
+    assert page_reqs and all(pages_mod.PUBLIC_RULES in r["params"]["system"][-1]["text"] for r in page_reqs)
     # every request of the public build, whatever its model; only the file notes are exempt, being the same
     # internal notes the internal wiki uses (their text is scrubbed where it enters a page's context)
     public_reqs = [r for batch in fake.batches_created for r in batch if not r["custom_id"].startswith("n-")]
@@ -458,3 +459,53 @@ def test_github_visibility_opens_through_the_http_only_helper(monkeypatch):
     monkeypatch.setattr(http_open, "urlopen", checked_urlopen)
     assert public.github_visibility("some-repo") == "public"
     assert seen == [f"https://api.github.com/repos/{public.OWNER}/some-repo"]
+
+
+def test_both_variants_share_the_cached_repo_context(tmp_path: Path, monkeypatch, memdb) -> None:
+    """The public variant's prefix, up to the last block scrubbing leaves alone, is byte-identical to the internal
+    variant's, cache breakpoints included, so a public page reads the internal build's cached repo context; the
+    publication rules come after it (and the cut-down ecosystem doc, which always differs, after that)."""
+    from tests.test_wiki import APP, FakeClient
+    from wiki import pages as pages_mod
+    from wiki.batch import Runner
+    from wiki.build import build
+
+    good = tmp_path / "m" / "argus-good"
+    good.mkdir(parents=True)
+    (good / "app.py").write_text(APP)
+    (good / "README.md").write_text("# good\nA public package.\n")
+
+    class _Cfg:
+        repos = [RepoConfig("argus-good", str(good)), RepoConfig("voluptas", str(good))]
+        output_dir = str(tmp_path / "reports")
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    eco = tmp_path / "ecosystem.md"
+    eco.write_text(ECO)
+    monkeypatch.setattr(pages_mod, "ECOSYSTEM_DOC", eco)
+    (tmp_path / "deny.txt").write_text("Jarrah\n")
+    out, fake = tmp_path / "reports", FakeClient()
+    runner = Runner(out, client=fake, poll_s=0)
+    build(["argus-good"], out, runner=runner)
+    build(["argus-good"], out, runner=runner, public=True, denylist_path=tmp_path / "deny.txt",
+          visibility={"argus-good": "public", "voluptas": "private"}.get)
+    sent = {r["custom_id"].split("-", 1)[0] + "/" + r["custom_id"].rsplit("-", 2)[-2]: r["params"]
+            for batch in fake.batches_created for r in batch}
+
+    def cached_prefix(system: list[dict]) -> list[dict]:
+        last = max(i for i, b in enumerate(system) if "cache_control" in b)
+        return system[:last + 1]
+
+    for page in pages_mod.PAGES:
+        internal, public_ = sent[f"d/{page}"]["system"], sent[f"pd/{page}"]["system"]
+        # PAGE_SYSTEM, the structure facts and the README + notes: the same bytes, the same breakpoints
+        assert json.dumps(public_[:3], sort_keys=True) == json.dumps(internal[:3], sort_keys=True)
+        assert all(b.get("cache_control") == pages_mod.CACHE_1H for b in internal[1:3])
+        assert internal[3] != public_[3]  # the ecosystem doc: cut down for the public pages
+        assert public_[-1]["text"] == pages_mod.PUBLIC_RULES and "cache_control" not in public_[-1]
+        assert not any(pages_mod.PUBLIC_RULES in b["text"] for b in cached_prefix(public_))
+        assert len(json.dumps(public_[:3])) > 0.8 * len(json.dumps(cached_prefix(public_)))  # most of what is cached
+        # check-and-fix: the instructions and the structure facts, shared; the publication rules after them
+        v_int, v_pub = sent[f"v/{page}"]["system"], sent[f"pv/{page}"]["system"]
+        assert json.dumps(v_pub[:2], sort_keys=True) == json.dumps(v_int[:2], sort_keys=True)
+        assert pages_mod.PUBLIC_RULES in v_pub[-1]["text"] and "cache_control" not in v_pub[-1]

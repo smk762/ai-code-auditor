@@ -53,6 +53,13 @@ def _validator_python_is_this_one(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _not_an_agent_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests run as a person's shell whoever runs them: an agent session's ``AI_AUDIT_AGENT_TOKEN`` would make the
+    CLI refuse every person-only action (cli.PERSON_ONLY). A test about an agent session sets it itself."""
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _a_home_of_their_own(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """``~`` in config never means the real home, and loads where there is none: in validate_patch's
     container ``HOME`` is ``/`` and ``AI_AUDIT_HOST_HOME`` is stripped, so every test that loads the config failed."""

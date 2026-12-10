@@ -150,10 +150,13 @@ def test_a_granted_unit_shows_the_grant_its_expiry_and_what_it_adds(tmp_path: Pa
     assert _cell(trust_status.build(tmp_path, cfg=c, now=NOW), OTHER, "HIGH")["badges"]["grants"]
 
 
-def test_a_suspended_unit_answers_report_and_says_a_person_lifts_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize("typed", [CC, CC.replace("5.5", "5-5")], ids=["canonical", "dashed_model_id"])
+def test_a_suspended_unit_answers_report_and_says_a_person_lifts_it(tmp_path: Path, typed: str) -> None:
+    # a suspension typed with the model id's dashed form holds the agent (suspension.covering), so the page must
+    # name it too, not show a unit held at report with nothing holding it
     c = cfg()
     _refresh(tmp_path, _units([_pr(i, days_ago=40 - i) for i in range(3)]), c)
-    sus = suspension.suspend(reason="a bad night: stop everything this agent does", agent=CC, output_dir=tmp_path)
+    sus = suspension.suspend(reason="a bad night: stop everything this agent does", agent=typed, output_dir=tmp_path)
     got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
     assert got["rank"] == "report" and got["reason"].startswith(f"suspended ({sus['id']})")
     assert got["badges"]["suspended_everywhere"] and got["badges"]["suspended"][0]["id"] == sus["id"]

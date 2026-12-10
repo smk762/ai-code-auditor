@@ -21,6 +21,7 @@ is refused.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import urllib.error
@@ -87,6 +88,11 @@ def _get(url: str, timeout: float = 20) -> tuple[int, bytes]:
     if host not in {_RAW, _API}:
         raise ReadFailure(f"refusing {host!r}")
     req = urllib.request.Request(url, headers={"User-Agent": "ai-code-auditor-pack-awareness-check"})
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token and host == _API:
+        # Unauthenticated, the API allows 60 requests an hour per IP, which shared CI runners use up: the
+        # "is the repo served" lookup then fails with 403. Unredirected: a redirect never carries it.
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         with _OPENER.open(req, timeout=timeout) as resp:
             return resp.status, resp.read()

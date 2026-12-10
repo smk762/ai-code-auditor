@@ -79,8 +79,8 @@ docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then e
 - That shared token is for people and the CLI. Coding agents each get their own work-scoped token
   (`ai-audit agent-token add --agent <tool>:<model> --scope work`, kept as `AI_AUDIT_AGENT_TOKEN`); the pack loop
   mints its sessions' tokens itself, 0600 under `~/.config/ai-code-auditor/agent-sessions/` (#270).
-- Agent tokens can also be issued, labelled by machine, rotated and revoked at `/audit/agents/tokens` (admin only;
-  #512). The API writes the token store, so compose mounts `~/.config/ai-code-auditor/agents` read-write; the host
+- Agent tokens can also be issued, labelled by machine, rotated and revoked at `/audit/agents/tokens` (a person only:
+  no agent token, admin scope included; #512). The API writes the token store, so compose mounts `~/.config/ai-code-auditor/agents` read-write; the host
   CLI and the API share its lock. Rebuild the API after pulling that change (`docker compose up -d --build
   audit-api`), or the routes answer with a read-only file system error.
 
@@ -276,7 +276,8 @@ merge is caught the next morning.
 ## Status reports and webhooks
 
 At wrap-up the rest session writes a status envelope, served at `GET /reports/mithrandir/LATEST.json`, and posts it to
-`AI_AUDIT_MITHRANDIR_WEBHOOK_URL` when set. `AI_AUDIT_STATUS_WEBHOOKS` adds targets as a JSON list of
+`AI_AUDIT_MITHRANDIR_WEBHOOK_URL` when set, with `AI_AUDIT_MITHRANDIR_WEBHOOK_TOKEN` as the bearer token (the same
+value as mithrandir's `MITHRANDIR_EVENTS_TOKEN`). `AI_AUDIT_STATUS_WEBHOOKS` adds targets as a JSON list of
 `{"name", "url", "token_env"}`. `token_env` names the variable with that target's bearer token; when it is empty the
 target is skipped rather than sent without a token.
 

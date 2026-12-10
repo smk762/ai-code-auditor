@@ -18,6 +18,13 @@ square root of the share of tasks where the sides disagree. At 30% disagreement 
 half-width is ~0.20 at 30 tasks, ~0.24 at 20: below 30 an interval can't separate anything smaller than
 a quarter of the tasks, so 30 is the floor.
 
+**Quality** (#675). Each judged run carries a ``quality`` block (``auditor/fixer_quality.py``), reported per
+fixer and arm over its *correct* runs only, since the size of a wrong fix says nothing about upkeep. It is a
+separate axis: it never changes ``correct``, a comparison or a verdict above. Below :data:`MIN_TASKS` tasks with
+a correct run, a side's summary is ``insufficient`` and gives no numbers. The paired quality comparison is
+code lines changed per task (the mean over its correct runs), over tasks both sides got right: ``fewer
+lines`` is the side with the interval below the other.
+
 **Price.** Fixer runs are agentic sessions and can't use the Batch API, so every price is standard rate.
 A run's cost is estimated from the pilot's measured runs (ledger lane ``fixer_eval``), and for another
 model scaled by its list price against the pilot model's (same tokens assumed: a cheaper model that
@@ -143,10 +150,71 @@ def analyze(rows: list[dict[str, Any]], *, min_tasks: int = MIN_TASKS, baseline_
     repo = {r["pack_id"]: r.get("repo") or _repo_of(r["pack_id"]) for r in rows}
     return {"runs": len(rows), "unjudged": sum(r.get("correct") is None for r in rows), "min_tasks": min_tasks,
             "tasks": [{"pack_id": p, "repo": repo.get(p), **t} for p, t in sorted(tasks.items())],
-            "comparisons": comparisons, "noise_floor": noise}
+            "comparisons": comparisons, "noise_floor": noise,
+            "quality": quality(rows, min_tasks=min_tasks, baseline_arm=baseline_arm)}
 
 
 # ── price ────────────────────────────────────────────────────────────────────
+
+def _quality_rows(rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """(fixer, arm) -> the quality blocks of its correct runs, each with its pack id."""
+    out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        if r.get("correct") and isinstance(r.get("quality"), dict):
+            out[(fixer_of(r), r["arm"])].append({**r["quality"], "pack_id": r["pack_id"]})
+    return out
+
+
+def _known(qs: list[dict[str, Any]], key: str) -> list[float]:
+    return [q[key] for q in qs if q.get(key) is not None]
+
+
+def quality_summary(qs: list[dict[str, Any]], *, label: str, min_tasks: int = MIN_TASKS) -> dict[str, Any]:
+    """One side's quality over its correct runs, or ``insufficient`` below *min_tasks* tasks."""
+    tasks = len({q["pack_id"] for q in qs})
+    res: dict[str, Any] = {"side": label, "correct_runs": len(qs), "tasks": tasks, "min_tasks": min_tasks}
+    if tasks < max(min_tasks, 1):
+        return {**res, "verdict": "insufficient"}
+    changed = [q["code_added"] + q["code_removed"] for q in qs]
+    ratio = _known(qs, "vs_reference")
+    return {**res, "verdict": "reported",
+            "median_code_lines": statistics.median(changed),
+            "median_test_lines": statistics.median(q["test_added"] + q["test_removed"] for q in qs),
+            "median_vs_reference": statistics.median(ratio) if ratio else None,
+            "off_target_share": round(sum(q["off_target"] > 0 for q in qs) / len(qs), 3),
+            "new_workarounds": sum(_known(qs, "new_workarounds")),
+            "new_cycles": sum(_known(qs, "new_cycles")),
+            "new_private_imports": sum(_known(qs, "new_private_imports")),
+            "structure_unknown": sum(q.get("new_cycles") is None for q in qs)}
+
+
+def _lines_per_task(qs: list[dict[str, Any]]) -> dict[str, float]:
+    per: dict[str, list[int]] = defaultdict(list)
+    for q in qs:
+        per[q["pack_id"]].append(q["code_added"] + q["code_removed"])
+    return {p: statistics.fmean(v) for p, v in per.items()}
+
+
+def quality(rows: list[dict[str, Any]], *, min_tasks: int = MIN_TASKS, baseline_arm: str = "A0") -> dict[str, Any]:
+    """Per-side summaries and paired code-lines comparisons, over the same pairs as :func:`analyze`'s."""
+    got = _quality_rows(rows)
+    sides = sorted(got)
+    summaries = [quality_summary(got[k], label=f"{k[0]}/{k[1]}", min_tasks=min_tasks) for k in sides]
+    fixers, arms = sorted({f for f, _ in sides}), sorted({a for _, a in sides})
+    pairs = [((f, a), (f, baseline_arm)) for f in fixers for a in arms if a != baseline_arm]
+    pairs += [((g, a), (f, a)) for a in arms for i, f in enumerate(fixers) for g in fixers[i + 1:]]
+    comparisons = []
+    for x, y in pairs:
+        c = paired(_lines_per_task(got.get(x, [])), _lines_per_task(got.get(y, [])),
+                   label_a=f"{x[0]}/{x[1]}", label_b=f"{y[0]}/{y[1]}", min_tasks=min_tasks)
+        c = {k.replace("_rate", "_mean_lines").replace("_better_on", "_more_lines_on"): v for k, v in c.items()}
+        if "interval" in c:
+            lo, hi = c["interval"]
+            c["verdict"] = (f"{c['b']} fewer lines" if lo > 0 else f"{c['a']} fewer lines" if hi < 0
+                            else "no difference shown")
+        comparisons.append(c)
+    return {"metric": "code lines changed, correct runs only", "sides": summaries, "comparisons": comparisons}
+
 
 def pilot_costs(ledger_rows: Iterable[tuple[str, float]], run_ids: set[str]) -> list[float]:
     """USD per fixer run: the ledger's ``fixer_eval`` spend (note = run id) of the runs in results."""

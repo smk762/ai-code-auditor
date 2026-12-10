@@ -85,10 +85,12 @@ def test_the_cli_labels_as_the_person_and_refuses_an_agent_session(api: TestClie
 
     import cli
 
-    args = argparse.Namespace(action="add", id=CAND, label="incomplete", note="", all=False, diff=False, json=False)
+    args = argparse.Namespace(command="harm-label", action="add", id=CAND, label="incomplete", note="", all=False,
+                              diff=False, json=False)
+    assert cli._person_only_action(args) == "harm-label add"  # main() refuses it in an agent session
     monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")
     with pytest.raises(SystemExit, match="agent session"):
-        cli._run_harm_label(args, str(tmp_path))
+        cli._refuse_agent_session(cli._person_only_action(args))
     monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN")
     cli._run_harm_label(args, str(tmp_path))
     assert harm_labels.load(tmp_path)[CAND]["by"].startswith("cli:")

@@ -153,7 +153,7 @@ def classify(comment: str, lines: list[str], line_no: int) -> str:
     return ""
 
 
-def _scanned(rel: str | Path) -> bool:
+def scanned(rel: str | Path) -> bool:
     """Whether a repo-relative file is one the scan reads: a source suffix, not minified or a type
     declaration, and under no skipped or dot directory. Full walks and explicit paths agree."""
     p = Path(rel)
@@ -163,11 +163,11 @@ def _scanned(rel: str | Path) -> bool:
 
 def _files(root: Path, rel_paths: list[str] | None) -> list[Path]:
     if rel_paths is not None:
-        return [root / p for p in rel_paths if _scanned(p)]
+        return [root / p for p in rel_paths if scanned(p)]
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
-        out.extend(Path(dirpath) / f for f in filenames if _scanned(f))
+        out.extend(Path(dirpath) / f for f in filenames if scanned(f))
     return sorted(out)
 
 

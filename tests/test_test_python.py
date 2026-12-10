@@ -29,6 +29,25 @@ def test_test_python_picks_the_interpreter(tmp_path: Path, spec, here, want) -> 
     assert validator.test_python(_proj(tmp_path, spec), here) == (want, "")
 
 
+@pytest.mark.parametrize("value", ['"x"', "1", '["x"]'])
+def test_a_project_that_is_not_a_table_reads_as_undeclared(tmp_path: Path, value: str) -> None:
+    (tmp_path / "pyproject.toml").write_text(f"project = {value}\n")
+    assert validator.requires_python(tmp_path) == ""
+    assert validator.test_python(tmp_path, "3.11") == ("3.11", "")
+    assert validator._declared_deps(tmp_path) == ([], [])
+
+
+@pytest.mark.parametrize("body", [
+    "dependencies = 1\n",
+    'dependencies = "requests"\n',       # not one spec per character
+    'optional-dependencies = "dev"\n',
+    "[project.optional-dependencies]\ndev = 1\n",
+])
+def test_malformed_dependencies_declare_nothing(tmp_path: Path, body: str) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "p"\n' + body)
+    assert validator._declared_deps(tmp_path) == ([], [])
+
+
 def test_no_supported_python_is_an_error(tmp_path: Path) -> None:
     minor, why = validator.test_python(_proj(tmp_path, "==2.7.*"), "3.11")
     assert minor == "" and "==2.7.*" in why

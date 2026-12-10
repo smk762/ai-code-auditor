@@ -8,6 +8,10 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from conductor.hunter_tools import ToolError
+
 ROOT = Path(__file__).resolve().parents[1]
 ANSWER = '{"findings": [{"id": "F1", "verdict": "false_positive", "issue_key": "fp", "true_severity": "NONE"}], ' \
          '"missed_issues": []}'
@@ -203,3 +207,71 @@ def test_a_latent_verdict_is_a_finding_that_counts_against_precision(monkeypatch
     got = me.arm_precision({"real": 2, "false_positive": 1, "latent": 1, "unclear": 3})
     assert got == {"findings": 7, "latent": 1, "precision": 0.5}
     assert me.arm_precision({})["precision"] == 0.0
+
+
+def _producer(tmp_path: Path, when: str) -> Path:
+    """A sibling repo that clamps the value at *when*, and stops clamping in a later commit."""
+    p = tmp_path / "producer"
+    p.mkdir()
+    _git(p, "init", "-q", "-b", "dev")
+    (p / "compare.py").write_text("excess = max(0.0, share - baseline)\n")
+    _git(p, "add", ".")
+    from datetime import datetime, timedelta
+
+    at = datetime.fromisoformat(when)
+    for message, moment in (("clamp", at - timedelta(days=1)), ("unclamped, later", at + timedelta(days=1))):
+        if message != "clamp":
+            (p / "compare.py").write_text("excess = share - baseline\n")
+            _git(p, "add", ".")
+        stamp = moment.isoformat()
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message], cwd=p,
+                       env={**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}, check=True)
+    return p
+
+
+def test_the_judge_follows_an_input_into_the_suite_repo_that_produces_it(tmp_path, monkeypatch) -> None:
+    """Case 1 of the labelled set (argus-proof close_excess) was "unclear" because the clamp lives in argus-puppet:
+    the judge reads the producing repo, at its dev as of the reviewed commit, not stopping at the boundary."""
+    from auditor import profile
+
+    me = _load(monkeypatch)
+    repo, reviewed = _repo(tmp_path)
+    when = _git(repo, "show", "-s", "--format=%cI", reviewed)
+    producer = _producer(tmp_path, when)
+    monkeypatch.setattr(profile, "suite_repo_names", lambda: {"consumer", "producer"})
+    monkeypatch.delenv(profile.PROFILE_ENV, raising=False)
+    reader = me.suite_reader("consumer", {"consumer": repo, "producer": producer, "other": tmp_path}, ref=reviewed)
+
+    assert reader.sibling_names == ["producer"] and reader.sha == reviewed  # "other" is no suite repo
+    assert "max(0.0" in reader.call("read_file", {"path": "compare.py", "repo": "producer"}).text  # as of then
+    assert "raise ValueError" in reader.call("read_file", {"path": "guard.py"}).text  # the reviewed repo by default
+    with pytest.raises(ToolError):
+        reader.call("read_file", {"path": "compare.py", "repo": "other"})
+    tools = me.judge_tools(reader.sibling_names)
+    assert all(t["input_schema"]["properties"]["repo"]["enum"] == ["producer"] for t in tools)
+    assert all("repo" not in t["input_schema"]["properties"] for t in me.judge_tools())
+
+    cited = me.ground(_finding("latent", "guard.py:1: no check", "producer/compare.py:1: clamps to 0"), reader)
+    assert cited["findings"][0]["verdict"] == "latent"
+    upstream_only = me.ground(_finding("false_positive", "producer/compare.py:1: clamps to 0"), reader)
+    assert upstream_only["findings"][0]["verdict"] == "false_positive"
+    for ev in ("producer/missing.py:1: invented", "other/x:1: not offered", "producer/../guard.py:1: escape"):
+        assert me.ground(_finding("real", ev), reader)["findings"][0]["verdict"] == "unclear", ev
+
+
+def test_a_repo_outside_the_suite_reads_only_itself(tmp_path, monkeypatch) -> None:
+    from auditor import profile
+
+    me = _load(monkeypatch)
+    repo, reviewed = _repo(tmp_path)
+    monkeypatch.setattr(profile, "suite_repo_names", lambda: {"producer"})
+    reader = me.suite_reader("consumer", {"consumer": repo, "producer": tmp_path}, ref=reviewed)
+    assert not hasattr(reader, "sibling_names") and reader.sha == reviewed
+
+
+def test_another_defect_that_fails_the_same_way_is_not_a_guard(monkeypatch) -> None:
+    """Case 16 of the labelled set: the judge dismissed a crash because a second bug on the same line crashes too."""
+    text = _load(monkeypatch).MIRROR_INSTRUCTIONS
+    assert "another defect that fails first or the same way" in text and "would happen anyway" in text
+    assert "Follow the input back to where it is produced" in text and "repo argument" in text
+    assert "anything its wire format carries" in text and "none of those is contrived" in text  # case 19

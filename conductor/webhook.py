@@ -1,7 +1,8 @@
 """Optional status webhooks at wrap-up: mithrandir's companion inbox, plus any extra targets.
 
-The primary target is mithrandir (``AI_AUDIT_MITHRANDIR_WEBHOOK_URL``; unset or empty sends nothing). Extra targets, such as an
-argus-scout webhook source, come from ``AI_AUDIT_STATUS_WEBHOOKS``: a JSON list of objects
+The primary target is mithrandir (``AI_AUDIT_MITHRANDIR_WEBHOOK_URL``; unset or empty sends nothing), with
+``AI_AUDIT_MITHRANDIR_WEBHOOK_TOKEN`` as its bearer token when set. Extra targets, such as an argus-scout webhook
+source, come from ``AI_AUDIT_STATUS_WEBHOOKS``: a JSON list of objects
 
     [{"name": "scout", "url": "http://<HOST>:<PORT>/api/events/ai-code-auditor",
       "token_env": "AI_AUDIT_SCOUT_WEBHOOK_TOKEN"}]
@@ -30,6 +31,7 @@ STATUS_WEBHOOKS_ENV = "AI_AUDIT_STATUS_WEBHOOKS"
 
 
 MITHRANDIR_WEBHOOK_ENV = "AI_AUDIT_MITHRANDIR_WEBHOOK_URL"
+MITHRANDIR_TOKEN_ENV = "AI_AUDIT_MITHRANDIR_WEBHOOK_TOKEN"
 
 
 def mithrandir_webhook_url() -> str:
@@ -173,7 +175,9 @@ def notify_mithrandir(
     if not url:
         logger.info("mithrandir webhook not sent: %s is unset", MITHRANDIR_WEBHOOK_ENV)
         return {"sent": False, "skipped": True, "reason": "webhook_unset"}
-    return _post(url, build_payload(status, artifact_url), headers=None, timeout_s=timeout_s)
+    token = os.environ.get(MITHRANDIR_TOKEN_ENV, "").strip()
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    return _post(url, build_payload(status, artifact_url), headers=headers, timeout_s=timeout_s)
 
 
 def notify_extra_targets(

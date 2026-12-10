@@ -667,17 +667,20 @@ def _declared_deps(root: Path) -> tuple[list[Path], list[str]]:
         import tomllib
 
         try:
-            project = (tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project") or {})
+            project = _table(tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project"))
         except (OSError, ValueError):
             project = {}
-        extras = project.get("optional-dependencies") or {}
+        # what isn't a list of requirements is ignored, as a malformed [project] is: one bad file, not a crash
+        extras = {name: [str(s) for s in deps] for name, deps in _table(project.get("optional-dependencies")).items()
+                  if isinstance(deps, list)}
+        deps = project.get("dependencies")
         own = canonicalize_name(str(project.get("name") or ""))
-        specs += _expand_self_refs([str(s) for s in project.get("dependencies") or []], own, extras)
+        specs += _expand_self_refs([str(s) for s in deps] if isinstance(deps, list) else [], own, extras)
         names = [*_PYPROJECT_EXTRAS, *ci_test_extras(root)]
         if ALL_EXTRAS in names:
             names = [*_PYPROJECT_EXTRAS, *extras]
         for name in dict.fromkeys(n for n in names if n != ALL_EXTRAS):
-            specs += _expand_self_refs([str(s) for s in extras.get(name) or []], own, extras, frozenset({name}))
+            specs += _expand_self_refs(extras.get(name, []), own, extras, frozenset({name}))
     return req_files, list(dict.fromkeys(specs))
 
 
@@ -777,7 +780,7 @@ def requires_python(root: Path) -> str:
     import tomllib
 
     try:
-        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project") or {}
+        project = _table(tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project"))
     except (OSError, ValueError):
         return ""
     return str(project.get("requires-python") or "").strip()
@@ -1211,6 +1214,10 @@ def validate_patch_tree(
     # module breaks whatever imports it. Only files that exist are linted.
     py_projects = sorted({f for f in changed if f.endswith(".py")})
     js = validate_node.node_files(tree, changed)
+    if not py_projects and not js and _detect_language(tree) == "node" and (tree / "package.json").is_file():
+        # A config, workflow or docs patch in a Node repo: validate_repo's `npm test` installs nothing, so it failed
+        # on "vitest: not found" whatever the patch changed. Check the root project the way a JS patch is.
+        js = ["package.json"]
     if not py_projects and not js:  # a patch that only deletes .py files still tests their projects
         whole = validate_repo(repo, path_override=tree, timeout_s=timeout_s)
         if whole.skipped_reason == NO_PROJECT and _docs_or_config_only(changed):

@@ -43,7 +43,7 @@ split instead of hiding it.
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
 step stops at the open PR instead of watching CI), with a 1-hour prompt cache (:func:`session_env`), under
-``--max-budget-usd``. A session authenticates as its own agent, with a work-scoped token
+``--max-budget-usd`` and at a fixed effort (:data:`EFFORT`). A session authenticates as its own agent, with a work-scoped token
 (``AI_AUDIT_AGENT_TOKEN``, :func:`session_settings`); the shared ``AI_AUDIT_API_TOKEN`` is the loop's own, for
 the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs (the nightly
 run has no total: each model provider works at most its ``pack_loop.night_packs_per_severity`` packs of each
@@ -126,8 +126,8 @@ BILLING_VAR = "AI_AUDIT_PACK_LOOP_BILLING"
 BILLING_UNTIL_VAR = "AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL"
 BILLING_TRIAL_SALT = "billing-1"
 API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-# The audit API's people-and-CLI secrets: a session never gets them, only its own agent token (#270).
-SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE")
+# A session never gets the people-and-CLI secrets, only its own agent token (#270); one list for every surface.
+SHARED_SECRET_VARS = agent_tokens.SHARED_SECRET_VARS
 # A plan session refused for usage: every later plan session that night would be refused too.
 USAGE_LIMIT = re.compile(r"(?i)usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage")
 ANTHROPIC = "anthropic"  # the provider of every Claude Code session (auditor/providers.py)
@@ -153,6 +153,11 @@ OUTSIDE_MIN_SESSION_USD = 0.25
 # fit, which leaves up to a cap unspent; a fix session takes what is left instead, so the night's red PRs aren't left
 # for the next one. Sessions averaged $0.42 and the dearest resolve $0.79 (2026-12-08/09).
 CLAUDE_MIN_FIX_USD = 1.00
+# Every Claude session's reasoning effort, passed explicitly so a person's own settings (effortLevel in
+# ~/.claude/settings.json) can't change what the model comparisons measure or cost. medium is what every session on
+# record ran at (2026-12-05 to 12-09 transcripts).
+EFFORT = "medium"
+EFFORT_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
@@ -184,13 +189,14 @@ Never run the whole suite or a directory of tests: validate_patch runs the full 
 with nothing changed since its last run. A pack you judge wrong or blocked needs no test unless a test is your evidence.
 
 validate_patch: once for each fix you believe complete (rules 1 and 2 pass), at most {max_validates} times.
-- Name your repro test in "pack_tests" and say "agent" on the first call.
+- Name your repro test in "pack_tests", a map from the pack id to its tests: {{"{pack_id}": ["tests/test_x.py::test_y"]}},
+  and say "agent" on the first call.
 - Save the whole response to a file and read it from there:
   curl -s --max-time {validate_max_time} -o /tmp/vp-{pack_id}.json ... (Bash timeout 600000). Read passed, the pack's
   status, reason and failures. Never send it again to see its output. If the call times out on your side or moves to
   the background, the run is still going: wait for the file, don't resend. If it says the tests timed out, or that
   the timeout circuit refuses the commit, don't validate again: that is the environment, not your fix.
-- 429: wait Retry-After seconds and resend. A fail: read why, fix, and only then validate again.
+- 429: sleep for the seconds its Retry-After header gives (add -D to save the headers), then resend; never sooner. A fail: read why, fix, and only then validate again.
 The loop records every test and validate_patch command you run."""
 
 PREAMBLE = """You are running unattended in the nightly pack loop of the ai-code-auditor. Nobody will answer a question:
@@ -332,6 +338,7 @@ class Outcome:
     model: str = ""
     tier: str = ""
     route_why: str = ""
+    effort: str = ""  # the --effort a Claude session ran at; "" for an outside model, which is sent none
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
@@ -392,6 +399,7 @@ class CiResult:
     action: str = "none"  # none | fix | needs_human
     started_at: str = ""
     model: str = ""
+    effort: str = ""
     billing: str = "api"
     limited: bool = False
     cost_usd: float = 0.0
@@ -479,9 +487,10 @@ def checkouts() -> dict[str, Path]:
 
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
            severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
-           checkout_map: dict[str, Path] | None = None,
+           checkout_map: dict[str, Path] | None = None, interactive: bool = False,
            failed_attempts: Callable[[Path, str], int] = _failed_attempts) -> tuple[list[Pick], list[dict[str, str]]]:
-    """The packs the loop may work, most severe first, and each pack it skipped with why."""
+    """The packs the loop may work, most severe first, and each pack it skipped with why. *interactive*: the selection
+    for an interactive agent (``auditor/clear_packs.py``), which may take a readiness pack the unattended loop leaves."""
     from auditor.agent_pack import load_pack
 
     out = Path(output_dir)
@@ -525,7 +534,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if str(e.get("kind") or "") in PERSON_KINDS:
             skip(e, "a class guard: a new guard across repos needs a harness-change record and a person")
             continue
-        if str(e.get("kind") or "") == "readiness" and not ids and not limits.flag("readiness.pack_loop_eligible"):
+        if str(e.get("kind") or "") == "readiness" and not ids and not interactive and not limits.flag("readiness.pack_loop_eligible"):
             skip(e, "a readiness pack: it edits the repo's CI, so a person or an interactive agent picks it "
                     "(readiness.pack_loop_eligible)")
             continue
@@ -652,7 +661,7 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
-    for var in SHARED_SECRET_VARS:
+    for var in (*SHARED_SECRET_VARS, EFFORT_VAR):  # the effort is --effort's (EFFORT), not the host's
         env.pop(var, None)
     if agent_token:
         env[agent_tokens.ENV_VAR] = agent_token
@@ -749,7 +758,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
                          budget_usd=budget_usd, model=model, note=note, billing=billing)
     # the prefix the action log writes for the session's requests (never the token): the action record joins them
     sha = {"token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]}
-    cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--permission-mode", "auto",
+    cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
            "--max-budget-usd", f"{budget_usd:.2f}", "--settings", str(settings)]
     try:
         proc = _run_group(cmd, cwd=cwd, timeout_s=timeout_s, env=session_env(billing=billing, agent_token=token))
@@ -871,13 +880,14 @@ def pr_for(worktree: Path, branch: str) -> str:
 
 # ── what a session ran: read from its transcript ─────────────────────────────
 
+_VALIDATE_CMD = re.compile(r"\bcurl\b.*?/audit/validate_patch", re.DOTALL)
 _TEST_CMD = re.compile(r"\b(pytest|vitest|jest|npm (?:run )?test|pnpm (?:run )?test|yarn test|go test|cargo test)\b")
 _NAMED_TEST = re.compile(r"(\S+\.(?:py|[cm]?[jt]sx?)\b|::|\s-k\s)")
 
 
 def classify(cmd: str) -> str:
     """What a shell command is, for the test rules: validate, ci_watch, full_suite, test, or other."""
-    if "validate_patch" in cmd:
+    if _VALIDATE_CMD.search(cmd):  # a POST to the route, not a PR body or a wait that only names it
         return "validate"
     if "gh pr checks" in cmd and "--watch" in cmd:
         return "ci_watch"
@@ -950,7 +960,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     r = Route(model, "forced", "--model") if model else route(pick)
     outside = is_outside(r.model)  # an outside model's session is the fix loop's, billed to its provider's key
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model, tier=r.tier,
-                route_why=r.why, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
+                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
     t0 = time.monotonic()
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     try:
@@ -1220,6 +1230,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
                                max_fixes=max_fixes, problem=problem, detail=detail)
         outside = is_outside(model)
+        r.effort = "" if outside else EFFORT
         r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
         if outside:
             from auditor import fix_loop

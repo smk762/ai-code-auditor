@@ -18,11 +18,11 @@ GET  /                               Web UI landing page (also /ui); shared nav 
 GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend)
 GET  /audit/usage                    Model API usage dashboard, every provider (+ /audit/usage.json)
 GET  /audit/usage/forecast.json      Scheduled paid runs in the next 7 days against the caps they draw on
-POST /audit/usage/credit             Record a provider account's prepaid-credit reading (auth, admin scope)
+POST /audit/usage/credit             Record a provider account's prepaid-credit reading (a person only: no agent token)
 GET  /audit/agents/tokens            Agent token page (#512; data: /audit/agents/tokens.json, admin only)
-POST /audit/agents/tokens            Issue an agent token, shown once with its suite file line (admin)
-POST /audit/agents/tokens/revoke     Revoke by sha256 prefix, agent or label (admin)
-POST /audit/agents/tokens/{sha}/rotate  Replace a token; the old one stops after the grace period (admin)
+POST /audit/agents/tokens            Issue an agent token, shown once with its suite file line (a person only)
+POST /audit/agents/tokens/revoke     Revoke by sha256 prefix, agent or label (a person only)
+POST /audit/agents/tokens/{sha}/rotate  Replace a token; the old one stops after the grace period (a person only)
 GET  /ui/runs, /ui/runs/{run_id}      Runs list and run summary pages (live via the SSE stream)
 GET  /ui/findings                     Findings page: trend, severity × repo matrix with +/-, filters, new/fixed
 GET  /audit/dropped-findings.json    Candidates the newest scan dropped, per repo, stage and reason (#166)
@@ -34,6 +34,8 @@ GET  /ui/trust/comparisons            Hash-split comparisons: each arm's packs a
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
+GET  /audit/work/clear-packs          The clear-packs loop for an interactive agent (?severity=&count=&repo=[&format=text]): MCP prompt clear_packs
+GET  /audit/work/next                 The next pack an interactive agent takes in a repo (?repo=&severity=&skip=), its brief and what is left; claims nothing
 GET  /ui/packs, /ui/packs/{id}        Packs board and pack page (data: /audit/packs/board.json)
 GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]])
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
@@ -41,8 +43,8 @@ POST /audit/wiki/{repo}/ask           Answer a question from the repo's wiki + n
 GET  /ui/night                        Night summary (data: /audit/night.json?run=)
 GET  /ui/timers                       Host timers and jobs: health, schedule, recent runs (data: /audit/timers.json)
 GET  /ui/architecture                 Architecture & patterns (data: /audit/architecture.json)
-POST /audit/extraction/{id}/decision  Approve or dismiss an extraction candidate (writes its pack; auth)
-DELETE /audit/extraction/{id}/decision  Withdraw that decision (auth)
+POST /audit/extraction/{id}/decision  Approve or dismiss an extraction candidate (writes its pack; a person only)
+DELETE /audit/extraction/{id}/decision  Withdraw that decision (a person only)
 POST /audit/cycles/{id}/decision      Approve (with a note on what to move) or dismiss a module cycle (auth)
 DELETE /audit/cycles/{id}/decision    Withdraw that decision (auth)
 POST /audit/cycles/{id}/proposal      Store an agent's proposed fix for a cycle; decides nothing (auth)
@@ -123,7 +125,7 @@ POST /audit/autonomy/tag-grants       Record a tag grant (a person only: no agen
 POST /audit/autonomy/tag-grants/{id}/revoke  End a live tag grant (a person only)
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 GET  /audit/validate/circuits.json    The timeout circuit: (repo, base commit)s whose validate_patch runs keep timing out
-POST /audit/validate/circuits/clear   A person (admin) closes a repo's timeout circuits
+POST /audit/validate/circuits/clear   A person (no agent token) closes a repo's timeout circuits
 GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
 
@@ -138,6 +140,7 @@ import html
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -145,6 +148,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
@@ -160,7 +164,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select, update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -356,6 +360,47 @@ def _require_mutating_auth(
     """The write routes' dependency: ``_check_mutating_auth`` for this request's method and route."""
     _check_mutating_auth(authorization, x_auth_code, x_api_token,
                          method=request.method, route=_route_template(request), repo=_path_repo(request))
+
+
+def _require_person_auth(
+    request: Request,
+    _auth: None = Depends(_require_mutating_auth),
+    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
+) -> None:
+    """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
+    included. For a person's own decisions (``PERSON_ROUTES``): a harm label (#546), agent token management, a
+    timeout circuit clear, a credit reading and an extraction decision. Builds on ``_require_mutating_auth``."""
+    from auditor import agent_tokens
+
+    try:
+        grant = agent_tokens.resolve(x_api_token or "")
+    except agent_tokens.TokenRefused as exc:
+        action_log.refuse("token_refused")
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None or action_log.agent():
+        action_log.refuse("agent_not_person")
+        who = grant.agent if grant is not None else action_log.agent()
+        raise HTTPException(status_code=403, detail=f"{who}'s token can't call {request.method} "
+                                                    f"{_route_template(request)}: only a person does (the shared "
+                                                    "token or an admin login)")
+
+
+# Routes only a person calls: every agent token is refused, admin scope included (_require_person_auth; the grant
+# routes do the same through _require_person). test_audit_api_person_routes checks each one refuses an admin token.
+PERSON_ROUTES = frozenset({
+    ("POST", "/audit/trust/harm-labels"),
+    ("POST", "/audit/agents/tokens"),
+    ("POST", "/audit/agents/tokens/revoke"),
+    ("POST", "/audit/agents/tokens/{sha_prefix}/rotate"),
+    ("POST", "/audit/validate/circuits/clear"),
+    ("POST", "/audit/usage/credit"),
+    ("POST", "/audit/extraction/{candidate_id}/decision"),
+    ("DELETE", "/audit/extraction/{candidate_id}/decision"),
+    ("POST", "/audit/autonomy/grants"),
+    ("POST", "/audit/autonomy/grants/{grant_id}/revoke"),
+    ("POST", "/audit/autonomy/tag-grants"),
+    ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
+})
 
 
 def _path_repo(request: Request) -> str:
@@ -1121,6 +1166,55 @@ def get_work_handoff(
     return JSONResponse(res)
 
 
+@app.get("/audit/work/clear-packs")
+def get_work_clear_packs(
+    request: Request,
+    severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
+    count: str = Query(default="", max_length=10, description="packs to take; empty or all: until none is left"),
+    repo: str = Query(default="", max_length=200, description="omit: the agent takes it from its own checkout"),
+    format: Literal["json", "text"] = Query(default="json"),  # noqa: A002 — query-parameter name
+):
+    """The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt
+    ``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes
+    needs the agent's token."""
+    from conductor.publish import public_base_url
+
+    from auditor import clear_packs
+
+    if repo.strip() and repo.strip() not in clear_packs.known_repos(_output_dir()):
+        raise HTTPException(status_code=404, detail=f"the ai-code-auditor has no packs for a repo named {repo.strip()!r}")
+    try:
+        res = clear_packs.instructions(public_base_url() or str(request.base_url).rstrip("/"), repo=repo.strip(),
+                                       severity=severity, count=count)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if format == "text":
+        return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
+
+
+@app.get("/audit/work/next")
+def get_work_next(
+    repo: str = Query(..., min_length=1, max_length=200),
+    severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
+    skip: str = Query(default="", max_length=40000, description="comma-separated pack ids this session passed over"),
+) -> JSONResponse:
+    """The next pack an interactive agent should take in *repo* (``clear_packs.next_pack``): the most severe one the
+    nightly loop would pick, not in a fixed comparison sample still waiting for its arm, with its brief and how many
+    are left per severity, or ``none`` with why. Read-only, no auth: it claims nothing (the claim route's
+    compare-and-set decides who gets a pack)."""
+    from auditor import clear_packs
+
+    ids = [i for i in skip.split(",") if i.strip()][:clear_packs.MAX_SKIP]
+    try:
+        res = clear_packs.next_pack(_output_dir(), repo.strip(), severity=severity, skip=ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if res.get("pack"):
+        res["brief"] = bytes(get_agent_pack_brief(res["pack"]["id"]).body).decode("utf-8")
+    return JSONResponse(res)
+
+
 @app.get("/ui/packs", response_class=HTMLResponse)
 def get_packs_board_page() -> HTMLResponse:
     """Packs board: columns by lifecycle status, filters, status change (auth)."""
@@ -1189,13 +1283,17 @@ def post_wiki_regenerate(repo: str, force: bool = False) -> JSONResponse:
     """Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
 
     Runs in the background through the Batch API; GET /audit/wiki/refresh shows progress.
-    409 while another refresh is running.
+    409 while another refresh is running, or while ``wiki.refresh_paused`` is true.
     """
     from auditor.config import load_ecosystem_config
     from wiki.refresh import is_running, refresh
 
     if repo not in {r.name for r in load_ecosystem_config().repos if r.enabled}:
         raise HTTPException(status_code=404, detail=f"Unknown repo {repo!r}.")
+    from wiki.refresh import paused
+
+    if why := paused():  # a paused refresh spends nothing from here either; the CLI's --ignore-pause is a person's
+        raise HTTPException(status_code=409, detail=f"The wiki refresh is {why}.")
     out = _output_dir()
     # Check and claim in one step: refresh() only takes its file lock once the thread runs, so
     # two requests could otherwise both pass is_running() and both answer 202.
@@ -1305,10 +1403,10 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
 
 @app.get("/audit/wiki/refresh")
 def get_wiki_refresh_status() -> JSONResponse:
-    """Whether a wiki refresh is running, and the record of the last one."""
-    from wiki.refresh import is_running, last_run
+    """Whether a wiki refresh is running or paused on purpose (``wiki.refresh_paused``), and the record of the last one."""
+    from wiki.refresh import is_running, last_run, paused
 
-    return JSONResponse({"running": is_running(_output_dir()), "last": last_run(_output_dir())})
+    return JSONResponse({"running": is_running(_output_dir()), "paused": paused(), "last": last_run(_output_dir())})
 
 
 @app.get("/audit/wiki")
@@ -1455,7 +1553,7 @@ def _repo_paths() -> dict[str, str]:
     return out
 
 
-@app.post("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_person_auth)])
 def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) -> JSONResponse:
     """Approve (writes the candidate's pack, reopening it if closed) or dismiss (its pack becomes wontfix)."""
     from auditor.extraction import decide, decisions_path
@@ -1467,7 +1565,7 @@ def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) ->
         repo_paths=_repo_paths(), public_base_url=public_base_url()), candidate_id, "extraction", decisions_path())
 
 
-@app.delete("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_mutating_auth)])
+@app.delete("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_person_auth)])
 def delete_extraction_decision(candidate_id: str) -> JSONResponse:
     """Withdraw a decision: the candidate is a proposal again and its idle pack is closed as obsolete."""
     from auditor.extraction import decisions_path, withdraw
@@ -1849,8 +1947,8 @@ def _require_admin_auth(
     _auth: None = Depends(_require_mutating_auth),
     x_api_token: str | None = Header(default=None, alias="X-API-Token"),
 ) -> None:
-    """Token management, reads included: a person (the shared token, an auth code, an admin JWT) or an ``admin``
-    agent token. A ``work`` or ``read`` token gets 403, no credentials 401. Builds on ``_require_mutating_auth``
+    """The token list: a person (the shared token, an auth code, an admin JWT) or an ``admin`` agent token (issuing,
+    revoking and rotating are a person's only: ``_require_person_auth``). A ``work`` or ``read`` token gets 403, no credentials 401. Builds on ``_require_mutating_auth``
     (which already refuses a non-admin agent token here: no token route is a work route) and checks the scope again."""
     from auditor import agent_tokens
 
@@ -1862,7 +1960,7 @@ def _require_admin_auth(
     if grant is not None and grant.scope != "admin":
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}; "
-                                                    "managing agent tokens needs admin")
+                                                    "the token list needs admin")
 
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -1915,14 +2013,14 @@ def get_agent_tokens_json(model: str = "", scope: str = "", label: str = "", age
     return JSONResponse(report, headers=_NO_STORE)
 
 
-@app.post("/audit/agents/tokens", dependencies=[Depends(_require_admin_auth)])
+@app.post("/audit/agents/tokens", dependencies=[Depends(_require_person_auth)])
 def post_agent_token(body: _TokenIssue) -> JSONResponse:
     """Issue a token: returned once, with the line for that machine's Argus suite file. ``admin`` needs
     ``confirm_admin``; a scope above ``tokens.max_scope_by_model`` is refused. Same as ``ai-audit agent-token add``."""
     from auditor import agent_tokens, trailers
 
     if body.scope == "admin" and not body.confirm_admin:
-        raise HTTPException(status_code=422, detail="an admin token can decide, override and manage tokens: "
+        raise HTTPException(status_code=422, detail="an admin token can decide and override: "
                                                     "send confirm_admin: true to issue one")
     try:
         agent = trailers.agent_id(body.tool, body.model)
@@ -1941,7 +2039,7 @@ def post_agent_token(body: _TokenIssue) -> JSONResponse:
     }, headers=_NO_STORE)
 
 
-@app.post("/audit/agents/tokens/revoke", dependencies=[Depends(_require_admin_auth)])
+@app.post("/audit/agents/tokens/revoke", dependencies=[Depends(_require_person_auth)])
 def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
     """Revoke every live token matching all the filters given: a sha256 prefix (8+), an agent, a label (a
     machine). Refused from the next request on. Same as ``ai-audit agent-token revoke``."""
@@ -1957,7 +2055,7 @@ def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
     return JSONResponse({"revoked": shas, "count": len(shas)})
 
 
-@app.post("/audit/agents/tokens/{sha_prefix}/rotate", dependencies=[Depends(_require_admin_auth)])
+@app.post("/audit/agents/tokens/{sha_prefix}/rotate", dependencies=[Depends(_require_person_auth)])
 def post_agent_token_rotate(sha_prefix: str, body: _TokenRotate | None = None) -> JSONResponse:
     """Issue a replacement (same agent, scope, label, expiry length), returned once with its suite file line; the
     old token keeps working for ``grace_hours`` (default ``tokens.rotate_grace_hours``). Same as
@@ -1983,10 +2081,10 @@ class _CreditReading(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
-@app.post("/audit/usage/credit", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/usage/credit", dependencies=[Depends(_require_person_auth)])
 def post_usage_credit(body: _CreditReading) -> JSONResponse:
     """Record a person's reading of a provider account's prepaid balance (no provider has a balance API we trust).
-    Money, so not a work route: an agent's token needs admin scope. Same as ``ai-audit credit set``. Returns the
+    Money, and a person's reading: no agent token, admin included. Same as ``ai-audit credit set``. Returns the
     provider's account entry: budget left, credit left (the reading minus spend recorded after it), run-out."""
     from auditor import provider_credit
 
@@ -2340,24 +2438,6 @@ def get_harm_candidates_json(all: bool = Query(False)) -> JSONResponse:
                          "note": untrusted.NOTE})
 
 
-def _require_person_auth(
-    _auth: None = Depends(_require_mutating_auth),
-    x_api_token: str | None = Header(default=None, alias="X-API-Token"),
-) -> None:
-    """A person only: the shared token, an auth code or an admin JWT. Every agent token is refused, an admin one
-    included: an agent never labels harm, its own or another's (#546). Builds on ``_require_mutating_auth``."""
-    from auditor import agent_tokens
-
-    try:
-        grant = agent_tokens.resolve(x_api_token or "")
-    except agent_tokens.TokenRefused as exc:
-        action_log.refuse("token_refused")
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    if grant is not None:
-        action_log.refuse("agent_not_person")
-        raise HTTPException(status_code=403, detail=f"{grant.agent}'s token can't label harm: only a person does")
-
-
 class _HarmLabel(BaseModel):
     id: str = Field(min_length=3, max_length=600)
     label: str = Field(max_length=40)
@@ -2539,7 +2619,12 @@ class _ValidateRequest(BaseModel):
 # a few at once they starve each other and the thread pool every other route shares, and agents
 # that time out and retry stack duplicates behind them. Over the cap the API answers 429 with
 # Retry-After instead of queueing (a queued request still holds a thread).
-VALIDATE_RETRY_AFTER_S = 30
+# The wait grows with the refusals of the last minute and is jittered, so many waiting agents spread out
+# instead of all coming back every 30 s (2026-12-03 to 12-09: 655 of 3,335 requests were refusals).
+VALIDATE_RETRY_AFTER_S = 30      # the least a refusal asks for
+VALIDATE_RETRY_AFTER_MAX_S = 240
+_REFUSALS_PER_STEP = 4           # refusals a minute for each further 30 s
+_validate_refusals: deque[float] = deque(maxlen=500)
 _validate_slots_lock = threading.Lock()
 _validate_slots: threading.BoundedSemaphore | None = None
 
@@ -2559,15 +2644,28 @@ def _slots() -> threading.BoundedSemaphore:
         return _validate_slots
 
 
+def _retry_after_s(now: float) -> int:
+    """Seconds a refused validation should wait: VALIDATE_RETRY_AFTER_S when the validator was quiet, more the more
+    refusals the last minute saw, plus up to a third so clients refused together don't return together."""
+    with _validate_slots_lock:
+        while _validate_refusals and now - _validate_refusals[0] > 60:
+            _validate_refusals.popleft()
+        steps = len(_validate_refusals) // _REFUSALS_PER_STEP
+        _validate_refusals.append(now)
+    wait = min(VALIDATE_RETRY_AFTER_S * (1 + steps), VALIDATE_RETRY_AFTER_MAX_S)
+    return wait + random.randint(0, wait // 3)  # noqa: S311 — spacing, not a secret
+
+
 def _validation_slot():
     slots = _slots()
     if not slots.acquire(blocking=False):
         action_log.refuse("validate_busy")
+        wait = _retry_after_s(time.monotonic())
         raise HTTPException(
             status_code=429,
             detail=(f"{validate_max_concurrent()} validations are already running. Retry in "
-                    f"{VALIDATE_RETRY_AFTER_S}s; the patch was not applied."),
-            headers={"Retry-After": str(VALIDATE_RETRY_AFTER_S)},
+                    f"{wait}s (the Retry-After header), not sooner; the patch was not applied."),
+            headers={"Retry-After": str(wait)},
         )
     try:
         yield
@@ -2920,6 +3018,18 @@ class _ValidatePatchRequest(BaseModel):
     # without its [case] names every parametrized case. With several packs, unnamed packs get the tests
     # whose file names their cited module (#127); a lone unnamed pack is judged on all of them.
     pack_tests: dict[str, list[str]] = Field(default_factory=dict, max_length=MAX_PACKS_PER_VALIDATION)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bare_test_list(cls, data: Any) -> Any:
+        """A bare list of tests means the request's one pack's: agents send it that way, and with one pack it can
+        mean nothing else. With several packs (or none) it is refused, as any wrong shape is."""
+        if isinstance(data, dict) and isinstance(data.get("pack_tests"), list):
+            ids = {str(i) for i in (data.get("pack_id"), *(data.get("pack_ids") or [])) if i}
+            if len(ids) == 1:
+                return {**data, "pack_tests": {ids.pop(): data["pack_tests"]}}
+        return data
+
     # classify changes as equivalent / behaviour change / "trust me" (None: AI_AUDIT_VALIDATE_SEMANTIC)
     semantic_check: bool | None = None
     # why this fix can't carry a failing-then-passing test (≥ 20 chars); recorded on the pack (#58)
@@ -4137,10 +4247,10 @@ def get_validate_circuits() -> JSONResponse:
                                                                                        if not r.get("opened_at")]})
 
 
-@app.post("/audit/validate/circuits/clear", dependencies=[Depends(_require_admin_auth)])
+@app.post("/audit/validate/circuits/clear", dependencies=[Depends(_require_person_auth)])
 def post_validate_circuit_clear(body: _CircuitClear) -> JSONResponse:
     """A person closes a repo's timeout circuits (every base commit) after fixing the slow suite or raising
-    ``validate.test_timeout_s``. Admin only: an agent never reopens validation it timed out. Same as
+    ``validate.test_timeout_s``. A person only: no agent token (admin included) reopens validation it timed out. Same as
     ``ai-audit validate-circuit --clear <repo>``."""
     from auditor import validate_circuit
 
@@ -4616,6 +4726,14 @@ def get_pack_feedback_json(limit: int = Query(default=100, ge=1, le=1000)) -> JS
     from auditor import pack_feedback
 
     return JSONResponse(pack_feedback.summary(_output_dir(), limit=limit))
+
+
+@app.get("/audit/feedback/patterns")
+def get_pack_feedback_patterns() -> JSONResponse:
+    """What agents' feedback says again and again: scanner rules they keep calling wrong, and what stops them."""
+    from auditor import pack_feedback
+
+    return JSONResponse(pack_feedback.patterns(_output_dir()))
 
 
 @app.get("/audit/packs/{pack_id}")

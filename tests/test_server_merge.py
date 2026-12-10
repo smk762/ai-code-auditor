@@ -267,7 +267,9 @@ def test_main_as_the_base_is_refused_whatever_decide_says(world) -> None:
 ], ids=["no_commit", "no_ci", "pending", "expected", "red"])
 def test_ci_that_is_not_green_on_the_head_is_refused(world, ci) -> None:
     world["hub"].ci = ci
-    _refused(world, "ci_not_green")
+    said = json.dumps(_refused(world, "ci_not_green"))
+    # the refusal names the commit it read, the PR's head, never dev's tip
+    assert "the PR head" in said and "dev's commit" not in said and "on dev (" not in said, said
 
 
 def test_ci_that_cant_be_read_is_refused(world, monkeypatch) -> None:
@@ -713,6 +715,17 @@ def test_the_owners_merges_alone_never_alert(world) -> None:
                                       identity="audit-merge-bot", owners={"owner-login"})
     assert rep["counts"]["owner"] == 1 and rep["flagged"] == []
     assert [c.status for c in watchdog.check_merges(report=rep)] == ["ok"]
+
+
+@pytest.mark.parametrize(("age_s", "name"), [
+    (0, "merges"), (-60, "merges"), (47 * 3600, "merges"),     # a minute ahead is clock skew, not a bad stamp
+    (-3600, "merges:stale"), (-400 * 86400, "merges:stale"),   # a future stamp would have read as fresh until then
+    (49 * 3600, "merges:stale"),
+])
+def test_a_reconciliation_dated_in_the_future_is_stale(age_s: int, name: str) -> None:
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    rep = {"at": (now - timedelta(seconds=age_s)).isoformat(), "merged": 1, "days": 14}
+    assert [c.name for c in watchdog.check_merges(report=rep, now=now.timestamp())] == [name]
 
 
 def test_with_no_merge_identity_configured_everything_is_a_persons_or_unattributed_and_nothing_alerts(

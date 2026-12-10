@@ -709,6 +709,10 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true", help="Print the report as JSON")
     st.add_argument("--path", action="append", default=[], help="Check only this checkout (repeatable)")
 
+    fp = sub.add_parser("feedback-patterns", help="What agents' pack feedback says again and again: scanner rules they "
+                                                  "keep calling wrong, and what stops them")
+    fp.add_argument("--json", action="store_true", help="Print as JSON")
+
     pl = sub.add_parser("pack-loop", help="Work the most severe resolvable packs, one headless Claude Code session "
                         "each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free")
     pl.add_argument("--dry-run", action="store_true", help="List the packs it would work, most severe first; spends nothing")
@@ -864,7 +868,8 @@ def _build_parser() -> argparse.ArgumentParser:
     wkp.add_argument("--push", action="store_true", help="Push the commit (without it: commit locally only)")
     wkp.add_argument("--denylist", default="", help="Private deny-list file (as for export)")
     wkp.add_argument("--json", action="store_true", help="Print the result as JSON")
-    wkr = wk_sub.add_parser("refresh", help="Rebuild stale pages (weekly at most per repo), then export + publish")
+    wkr = wk_sub.add_parser("refresh", help="Rebuild pages with a critical change (at most every wiki.min_interval_days "
+                            "per repo), then export + publish; exits without spending while wiki.refresh_paused")
     wkr.add_argument("--repos", default="", help="Comma-separated repo names (default: every enabled repo)")
     wkr.add_argument("--force", action="store_true", help="Rebuild every page now, ignoring staleness and the weekly limit")
     wkr.add_argument("--dry-run", action="store_true", help="Show the plan and its price; no API calls, nothing written")
@@ -872,6 +877,8 @@ def _build_parser() -> argparse.ArgumentParser:
     wkr.add_argument("--no-push", action="store_true", help="Commit to the docs checkout but don't push")
     wkr.add_argument("--all-public", action="store_true",
                      help="Also build a public variant for public repos whose internal pages already pass the gate")
+    wkr.add_argument("--ignore-pause", action="store_true",
+                     help="Run even while wiki.refresh_paused is true in config/limits.yaml (a person's choice to spend)")
     wkr.add_argument("--json", action="store_true", help="Print the run record as JSON")
     wki = wk_sub.add_parser("ingest", help="Send wiki sections to the audit RAG collection (rag-ingest)")
     wki.add_argument("--repos", default="", help="Comma-separated repo names (default: every built repo)")
@@ -935,13 +942,23 @@ def _run_wiki(args) -> None:
         from wiki.refresh import refresh
 
         names = [n.strip() for n in args.repos.split(",") if n.strip()] or None
-        rec = refresh(out, names, force=args.force, dry_run=args.dry_run,
-                      publish=not args.no_publish, push=not args.no_push, all_public=args.all_public)
+        rec = refresh(out, names, force=args.force, dry_run=args.dry_run, publish=not args.no_publish,
+                      push=not args.no_push, all_public=args.all_public, ignore_pause=args.ignore_pause)
         if args.json:
             print(_json.dumps(rec, indent=2))
             return
+        if rec.get("paused"):
+            print(f"wiki refresh {rec['paused']}; nothing spent")
+            return
         for item in rec["plan"]:
             print(f"  rebuild   {item['repo'] + '/' + item['variant']:32} {', '.join(item['pages'])}")
+            for page, why in sorted(item["reasons"].items()):
+                print(f"              {page:13} {why[:110]}")
+        for key, pages in sorted((rec.get("kept") or {}).items()):
+            for page, why in sorted(pages.items()):
+                print(f"  keep      {key:32} {page:13} {why[:90]}")
+        for key, pages in sorted((rec.get("renumbered") or {}).items()):
+            print(f"  renumber  {key:32} {', '.join(pages)} (cited code moved; citations follow it, no model call)")
         for key, why in sorted(rec["skipped"].items()):
             print(f"  skip      {key:32} {why}")
         for item in rec.get("deferred") or []:
@@ -1072,7 +1089,7 @@ def _run_eval_classes(args) -> None:
         try:
             if args.promote:
                 moved = class_gold.promote()
-                print(f"promoted: {moved['test2_to_test']} blind rows are now test, {moved['test_to_dev']} earlier "
+                print(f"promoted: {moved['blind_to_test']} blind rows are now test, {moved['test_to_dev']} earlier "
                       "test rows are now dev (.bak files kept)")
                 return
             q = class_gold.build_queue(_output_dir_default(), n=args.blind_set, force=args.force)
@@ -1616,10 +1633,9 @@ def _run_validate_circuit(args: argparse.Namespace) -> None:
     from auditor import validate_circuit
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
-    if args.clear:
-        cleared = validate_circuit.clear(out, args.clear.strip(), by="cli")
-        print(json.dumps(cleared, indent=2) if args.json else
-              f"cleared {len(cleared)} timeout circuit(s) for {args.clear.strip()}")
+    if repo := args.clear.strip():  # the same test main()'s person-only gate makes (_person_only_action)
+        cleared = validate_circuit.clear(out, repo, by="cli")
+        print(json.dumps(cleared, indent=2) if args.json else f"cleared {len(cleared)} timeout circuit(s) for {repo}")
         return
     rows = validate_circuit.entries(out)
     if args.json:
@@ -1649,15 +1665,12 @@ def _run_revalidate(args: argparse.Namespace) -> None:
 
 def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
     """``ai-audit harm-label``: the CLI side of the harm review (#546; the page is /ui/harm-labels). Only a person
-    labels: an agent session (AI_AUDIT_AGENT_TOKEN set) is refused, and with auth on ``add`` needs an admin JWT."""
+    labels: main() refuses ``add`` in an agent session (``PERSON_ONLY``), and with auth on it needs an admin JWT."""
     import getpass
 
     from auditor import harm_labels, untrusted
 
     if args.action == "add":
-        if os.getenv("AI_AUDIT_AGENT_TOKEN", "").strip():
-            raise SystemExit("ai-audit harm-label add: an agent session can't label harm (AI_AUDIT_AGENT_TOKEN is "
-                             "set); only a person does")
         if not args.id or not args.label:
             raise SystemExit("ai-audit harm-label add <id> <label>: both are needed (ids: ai-audit harm-label list)")
         try:
@@ -1685,6 +1698,24 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
             print(untrusted.block(c["diff"]))
 
 
+AGENT_SESSION_BY = "cli:agent-session"
+
+
+def _suspended_by() -> str:
+    """Who a CLI suspension is recorded as: ``cli`` for a person, ``cli:agent-session`` for an agent session
+    (``AI_AUDIT_AGENT_TOKEN`` set), with ``:<agent>`` when the token resolves to an agent the store knows."""
+    from auditor import agent_tokens
+
+    token = os.getenv(agent_tokens.ENV_VAR, "").strip()
+    if not token:
+        return "cli"
+    try:
+        grant = agent_tokens.resolve(token)
+    except (agent_tokens.TokenRefused, OSError, ValueError):
+        grant = None
+    return f"{AGENT_SESSION_BY}:{grant.agent}" if grant is not None else AGENT_SESSION_BY
+
+
 def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
     from auditor import suspension, trust_eval
 
@@ -1692,7 +1723,7 @@ def _run_autonomy_switch(args: argparse.Namespace, out: str) -> None:
         if args.action == "suspend":
             parts = (args.scope.split("/") + ["*", "*", "*"])[:3]
             row = suspension.suspend(reason=args.reason, repo=parts[0], finding_class=parts[1], agent=parts[2],
-                                     output_dir=out)
+                                     by=_suspended_by(), output_dir=out)
             print(f"{row['id']}: suspended {row['repo']}/{row['finding_class']}/{row['agent']}")
             return
         if args.action == "resume":
@@ -1713,7 +1744,7 @@ def _run_agent_token(args: argparse.Namespace) -> None:
     try:
         if args.at_command == "add":
             if args.scope == "admin" and not args.confirm_admin:
-                raise ValueError("an admin token can decide, override and manage tokens: pass --confirm-admin")
+                raise ValueError("an admin token can decide and override: pass --confirm-admin")
             token = agent_tokens.add(args.agent, args.scope, expires_days=args.expires_days, note=args.note,
                                      label=args.label)
             agent = trailers.parse_agent(args.agent)
@@ -1846,6 +1877,62 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     print(json.dumps(got, indent=2, default=str) if args.json else comparison_sample.render_plan(got))
     if got.get("sessions"):
         print(f"comparisons: {comparison_report.refresh_quietly(out)}", file=sys.stderr)
+
+
+def _refuse_agent_session(what: str) -> None:
+    """A person-only action (``PERSON_ONLY``) in an agent session is refused (``agent_tokens.refuse_agent_session``).
+    With auth off the admin JWT check passes without one, so this is the only check there."""
+    from auditor import agent_tokens
+
+    agent_tokens.refuse_agent_session(what)
+
+
+# Person-only actions, each (command, the args attribute naming its action or None, the actions only a person takes
+# or None, a flag that makes it a person's or None). main() refuses them in an agent session before the command runs
+# and, with auth on, asks for an admin login, as the API's person-only routes refuse every agent token
+# (audit_api.PERSON_ROUTES). The rest of each command (list, show, decide) stays open. `autonomy suspend` is left
+# open on purpose: stopping autonomous work is the safe direction, and lifting a suspension (resume) is a person's.
+PERSON_ONLY: tuple[tuple[str, str | None, frozenset[str] | None, str | None], ...] = (
+    ("merge-grant", "mg_command", frozenset({"add", "revoke"}), None),
+    ("tag-grant", "tg_command", frozenset({"add", "revoke"}), None),
+    ("agent-token", "at_command", frozenset({"add", "revoke", "rotate"}), None),
+    ("harm-label", "action", frozenset({"add"}), None),
+    ("autonomy", "action", frozenset({"resume"}), None),
+    ("validate-circuit", None, None, "clear"),  # reopening validation a repo's tests timed out
+    ("credit", "credit_command", frozenset({"set"}), None),  # a person's reading of a provider balance
+    ("approve-extraction", None, None, None),  # approve or dismiss: the Approve button's decision
+    ("prompt-gate", None, None, "waive"),  # accepting a MEDIUM+ loss is a reviewer's
+    ("wiki", "wiki_command", frozenset({"refresh"}), "ignore_pause"),  # spending through a pause
+)
+
+
+def _person_only_names() -> list[str]:
+    """Every person-only action by the name its refusal gives (``"merge-grant add"``, ``"wiki refresh --ignore-pause"``)."""
+    names = []
+    for cmd, attr, values, flag in PERSON_ONLY:
+        suffix = f" --{flag.replace('_', '-')}" if flag else ""
+        names += [f"{cmd} {v}{suffix}" for v in sorted(values or ())] if attr else [cmd + suffix]
+    return names
+
+
+def _person_only_action(args: argparse.Namespace) -> str:
+    """The person-only action *args* asks for, by its name in ``_person_only_names``, or ""."""
+    for cmd, attr, values, flag in PERSON_ONLY:
+        if getattr(args, "command", "") != cmd:
+            continue
+        name = cmd
+        if attr:
+            value = getattr(args, attr, None)
+            if value not in (values or ()):
+                continue
+            name += f" {value}"
+        if flag:
+            set_ = getattr(args, flag, None)
+            if not (set_.strip() if isinstance(set_, str) else set_):
+                continue
+            name += f" --{flag.replace('_', '-')}"
+        return name
+    return ""
 
 
 def _run_merge_grant(args: argparse.Namespace) -> None:
@@ -2877,9 +2964,25 @@ def _run_profile(args: argparse.Namespace) -> None:
     print(json.dumps(profile.describe(p), indent=2))
 
 
+def _run_approve_extraction(args: argparse.Namespace, cfg) -> None:
+    from auditor import extraction
+    from auditor.repo_resolver import resolve_repo_path
+    from conductor.publish import public_base_url
+
+    out = extraction.decide(cfg.output_dir, args.candidate_id, "dismissed" if args.dismiss else "approved",
+                            target_repo=args.target_repo, target_module=args.target_module, units=args.unit,
+                            note=args.note, repo_paths={r.name: resolve_repo_path(r) for r in cfg.repos},
+                            public_base_url=public_base_url())
+    if out is None:
+        raise SystemExit(f"Candidate id not found: {args.candidate_id}")
+    print(json.dumps(out, indent=2))
+
+
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
+    if action := _person_only_action(args):
+        _refuse_agent_session(action)
     if args.profile:
         from auditor import profile
 
@@ -2899,24 +3002,21 @@ def main() -> None:
     provided_auth = getattr(args, "auth_code", "") or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
     token = getattr(args, "auth_token", "") or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
+    # Every person-only action (PERSON_ONLY) needs the admin login, as its API route refuses every agent token.
     # merge-refresh / merge-poll fetch dev, move dev-tip baselines and force re-audits, and
-    # `autonomy --refresh` rewrites the autonomy state and `autonomy suspend|resume` flips the kill switch:
+    # `autonomy --refresh` rewrites the autonomy state and `autonomy suspend` flips the kill switch:
     # the same admin gate as the runs (listing suspensions only reads)
-    if args.command in {"repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
+    if _person_only_action(args) or args.command in {
+            "repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
             args.command == "autonomy" and (getattr(args, "refresh", False)
-                                            or getattr(args, "action", None) in {"suspend", "resume"})) or (
-            args.command == "merge-grant" and getattr(args, "mg_command", None) in {"add", "revoke"}) or (
-            args.command == "tag-grant" and getattr(args, "tg_command", None) in {"add", "revoke"}) or (
+                                            or getattr(args, "action", None) == "suspend")) or (
             args.command == "tag" and getattr(args, "action", None) in {"run", "nightly"}
-            and not getattr(args, "dry_run", False)) or (
-            args.command == "harm-label" and getattr(args, "action", None) == "add"):
+            and not getattr(args, "dry_run", False)):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
     if args.command == "budget":
         _budget(args)
         return
     if args.command == "credit":
-        if args.credit_command == "set":
-            _enforce_cli_role(cfg, token, "admin", "cli:credit")  # money: the API route needs admin too
         _credit(args)
         return
     if args.command == "repo-run":
@@ -3408,6 +3508,11 @@ def main() -> None:
         _run_readiness(args)
     elif args.command == "pack-loop":
         _run_pack_loop(args, _output_dir_default())
+    elif args.command == "feedback-patterns":
+        from auditor import pack_feedback
+
+        got = pack_feedback.patterns(_output_dir_default())
+        print(json.dumps(got, indent=1) if args.json else pack_feedback.render_patterns(got))
     elif args.command == "stranded":
         _run_stranded(args, _output_dir_default())
     elif args.command == "timers":
@@ -3433,19 +3538,8 @@ def main() -> None:
             auth_code=args.auth_code,
             auth_token=args.auth_token,
         )
-    elif args.command == "approve-extraction":
-        _enforce_cli_role(cfg, token, "admin", "cli:approve-extraction")
-        from auditor.extraction import decide
-        from auditor.repo_resolver import resolve_repo_path
-        from conductor.publish import public_base_url
-
-        out = decide(cfg.output_dir, args.candidate_id, "dismissed" if args.dismiss else "approved",
-                     target_repo=args.target_repo, target_module=args.target_module, units=args.unit,
-                     note=args.note, repo_paths={r.name: resolve_repo_path(r) for r in cfg.repos},
-                     public_base_url=public_base_url())
-        if out is None:
-            raise SystemExit(f"Candidate id not found: {args.candidate_id}")
-        print(json.dumps(out, indent=2))
+    elif args.command == "approve-extraction":  # a person-only action: main() checked the admin login above
+        _run_approve_extraction(args, cfg)
     else:
         parser.print_help()
 

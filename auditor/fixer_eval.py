@@ -20,7 +20,8 @@ A task is admitted when, in trees that differ only as stated:
 
 ``judge`` copies a fixer's non-test files onto the base, puts the hidden tests on top (a fixer can't
 overwrite them) and needs each hidden test to pass, and no base-passing test of the project to fail.
-Mirrors are only read (``git archive``/``show``).
+It also records the patch's ``quality`` block (``auditor/fixer_quality.py``): size, scope, workarounds and
+structure, a separate axis that never decides ``correct``. Mirrors are only read (``git archive``/``show``).
 """
 from __future__ import annotations
 
@@ -40,6 +41,7 @@ from typing import Any, Protocol
 
 import yaml
 
+from auditor import fixer_quality
 from auditor.evidence import _pytest, is_test_file
 from auditor.fsutil import atomic_write_text
 from auditor.safe_paths import contained, extract_tar
@@ -331,8 +333,10 @@ def apply_patch(tree: Path, patch: str) -> None:
 
 
 def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Path, *,
-          timeout_s: int = 600, suite: Callable[[Path], dict[str, str]] | None = None) -> dict[str, Any]:
-    """Did *candidate* (the tree a fixer left) fix the bug without breaking anything the base passes?"""
+          timeout_s: int = 600, suite: Callable[[Path], dict[str, str]] | None = None,
+          scan: fixer_quality.Scan | None = None) -> dict[str, Any]:
+    """Did *candidate* (the tree a fixer left) fix the bug without breaking anything the base passes? Beside
+    that, and apart from it, the patch's ``quality`` block (*scan* stands in for the structure scan in tests)."""
     base, tree = work / "judge-base" / TREE, work / "judge-tree" / TREE
     for d in (base, tree):
         shutil.rmtree(d, ignore_errors=True)
@@ -355,10 +359,13 @@ def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Pat
     for f in test_files(task):
         put(mirror, task.fix_sha, f, tree)
     hidden = _hidden(tree, task, venv_cache, timeout_s)
+    ref = fixer_quality.read_reference(mirror, task.fix_sha, task.path, _git)
+    quality = fixer_quality.measure(before, after, cited=task.path, reference=ref, **({"scan": scan} if scan else {}))
     return {"pack_id": task.pack_id, "fixed": set(hidden.values()) == {"passed"}, "hidden": hidden,
             "broke": broke, "suite_ran": bool(base_out), "changed": changed, "refused": refused,
             "wrote_test": any(is_test_file(c) for c in changed),
-            "correct": set(hidden.values()) == {"passed"} and bool(base_out) and not broke}
+            "correct": set(hidden.values()) == {"passed"} and bool(base_out) and not broke,
+            "quality": quality}  # a separate axis, never read into ``correct`` (auditor/fixer_quality.py)
 
 
 ARMS = ("A0", "A1")
