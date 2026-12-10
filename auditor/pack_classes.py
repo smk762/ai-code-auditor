@@ -113,6 +113,19 @@ def _votes(entry: dict[str, Any] | None, sha: str) -> dict[str, str]:
     return votes
 
 
+def _kept(entry: dict[str, Any] | None, sha: str) -> dict[str, str] | None:
+    """The class an earlier, complete consensus gave this same text, held while a newer prompt is asked again (#650):
+    ``{"class", "v"}``, or None. A pack keeps it until a complete new consensus replaces it, so a version bump or a
+    batch that fails part-way never strips a class it had. Text that changed since keeps nothing."""
+    e = entry or {}
+    if e.get("sha") != sha:
+        return None
+    if e.get("class"):
+        return {"class": str(e["class"]), "v": _version(e)}
+    k = e.get("kept")
+    return {"class": str(k["class"]), "v": str(k.get("v") or "v1")} if isinstance(k, dict) and k.get("class") else None
+
+
 def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", runner_factory: Any = None,
         public_base_url: str = "") -> dict[str, Any]:
     from auditor.agent_pack import AgentCodingPack, load_pack, pack_lock, rebuild_index, write_pack
@@ -153,9 +166,12 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
             for r, v in zip(need[m], preds, strict=True):
                 if not v:
                     continue  # a failed request: ask again next run rather than cache a non-answer
-                votes = _votes(cache.get(r["id"]), r["sha"])
+                prev = cache.get(r["id"])
+                votes = _votes(prev, r["sha"])
                 votes[m] = v
                 cache[r["id"]] = {"sha": r["sha"], "votes": votes, "v": llm.PROMPT_VERSION}
+                if kept := _kept(prev, r["sha"]):
+                    cache[r["id"]]["kept"] = kept
             _save_cache(out, cache)
         for r in todo:
             votes = _votes(cache.get(r["id"]), r["sha"])
@@ -176,8 +192,12 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
             by = f"consensus:cls-{_version(hit)}"  # a kept earlier answer says which prompt gave it
             if static[r["id"]]:
                 cls, by = static[r["id"]], f"static:{(data.get('provenance') or {}).get('source', '')}"
+            elif _votes(hit, r["sha"]) and "class" in hit:  # a complete consensus for the current prompt
+                cls = hit["class"]
+            elif kept := _kept(hit, r["sha"]):  # asked again, not all answers in yet: keep the earlier class
+                cls, by = kept["class"], f"consensus:cls-{kept['v']}"
             else:
-                cls = hit.get("class") if _votes(hit, r["sha"]) else UNCLASSIFIED
+                cls = UNCLASSIFIED
             cur = ((data.get("governance") or {}).get("finding_class") or {})
             want = ({"id": cls, "guard": tax.get(cls).guard, "by": by, "text_sha": r["sha"]}  # type: ignore[union-attr]
                     if cls and tax.get(cls) else None)
