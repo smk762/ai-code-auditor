@@ -238,7 +238,7 @@ def cmd_score(a: argparse.Namespace) -> int:
         total += len(oracle)
         caught += sum(hit)
         confirmed += sum(o.get("status") == "resolved" for o in oracle)
-        caught_confirmed += sum(h and o.get("status") == "resolved" for h, o in zip(hit, oracle))
+        caught_confirmed += sum(h and o.get("status") == "resolved" for h, o in zip(hit, oracle, strict=True))
         for f in r["findings"]:
             hit = next((o["id"] for o in plan[r["number"]]["oracle"] if matches(f, o)), "")
             labels.append({"pr": r["number"], "file": f.get("file"), "line": f.get("line"),
