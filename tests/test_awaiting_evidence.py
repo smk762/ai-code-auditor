@@ -284,6 +284,80 @@ def _files_hub(monkeypatch, n_files: int, *, fail_page: int = 0) -> ae.GitHubHub
     return hub
 
 
+def _search_hub(monkeypatch, n_commits: int, *, has_previous: bool | None):
+    """GraphQL search returns only the last 100 commit messages; REST pages the whole PR, as GitHub does."""
+    hub = ae.GitHubHub(token="t")
+    queried: list[str] = []
+
+    def graphql(query, variables):
+        queried.append(query)
+        commits: dict = {"nodes": [{"commit": {"message": f"recent {i}"}}
+                                    for i in range(max(0, n_commits - 100), n_commits)]}
+        if has_previous is not None:
+            commits["pageInfo"] = {"hasPreviousPage": has_previous}
+        return {"search": {"pageInfo": {"hasNextPage": False}, "nodes": [{
+            "id": "PR_1", "number": 1, "url": "https://github.com/o/r/pull/1", "isDraft": True, "body": "",
+            "headRefOid": HEAD, "baseRefName": "dev",
+            "repository": {"name": "r", "nameWithOwner": "o/r"},
+            "labels": {"nodes": [{"name": ae.LABEL}]},
+            "commits": commits,
+        }]}}
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        assert "/commits" in path, path
+        page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
+        start = (page - 1) * 100
+        return [{"commit": {"message": f"Fix\n\nPack: {PACK}\n" if i == 0 else f"c{i}"}}
+                for i in range(start, min(start + 100, n_commits))]
+
+    monkeypatch.setattr(hub, "_graphql", graphql)
+    monkeypatch.setattr(hub, "_call", call)
+    return hub, queried
+
+
+def test_open_prs_does_not_drop_commit_messages_past_100(monkeypatch) -> None:
+    """A Pack: trailer older than the search query's commits(last: 100) must still be re-validated."""
+    hub, queried = _search_hub(monkeypatch, 180, has_previous=True)
+    prs = hub.open_prs("smk762", ae.LABEL)
+    assert "hasPreviousPage" in queried[0]
+    assert prs[0]["messages"][0].startswith("Fix")
+    assert ae.pack_ids(prs[0]) == [PACK]
+    assert len(prs[0]["messages"]) == 180
+
+
+def test_open_prs_refetches_a_full_page_that_does_not_say_it_is_complete(monkeypatch) -> None:
+    # Without pageInfo, 100 nodes is indistinguishable from a list GitHub cut off. Don't trust it.
+    hub, _queried = _search_hub(monkeypatch, 100, has_previous=None)
+    assert ae.pack_ids(hub.open_prs("smk762", ae.LABEL)[0]) == [PACK]
+
+
+def test_open_prs_keeps_a_short_commit_list_without_another_read(monkeypatch) -> None:
+    hub = ae.GitHubHub(token="t")
+
+    def graphql(query, variables):
+        return {"search": {"pageInfo": {"hasNextPage": False}, "nodes": [{
+            "id": "PR_1", "number": 1, "url": "https://github.com/o/r/pull/1", "isDraft": True, "body": "",
+            "headRefOid": HEAD, "baseRefName": "dev",
+            "repository": {"name": "r", "nameWithOwner": "o/r"},
+            "labels": {"nodes": [{"name": ae.LABEL}]},
+            "commits": {"pageInfo": {"hasPreviousPage": False},
+                        "nodes": [{"commit": {"message": f"Fix\n\nPack: {PACK}\n"}}]},
+        }]}}
+
+    def call(*_a, **_k):
+        raise AssertionError("short page is complete")
+
+    monkeypatch.setattr(hub, "_graphql", graphql)
+    monkeypatch.setattr(hub, "_call", call)
+    assert ae.pack_ids(hub.open_prs("smk762", ae.LABEL)[0]) == [PACK]
+
+
+def test_open_prs_refuses_when_github_cannot_list_every_commit(monkeypatch) -> None:
+    hub, _queried = _search_hub(monkeypatch, ae.PR_COMMITS_CAP, has_previous=True)
+    with pytest.raises(RuntimeError, match="commit messages can't all be read"):
+        hub.open_prs("smk762", ae.LABEL)
+
+
 def test_pull_lists_every_file_with_its_blob_or_none_when_it_cant(monkeypatch) -> None:
     """merge_trust matches a binary file by its blob at the PR's head (#546): a partial list must never stand in."""
     files = _files_hub(monkeypatch, 150).pull("o/r", 1)["files"]

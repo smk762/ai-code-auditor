@@ -683,6 +683,29 @@ def test_the_reconciliation_tells_the_route_the_owner_and_anyone_else_apart(worl
     assert "demo#9" in checks["merges:outside_route"].detail and "demo#8" not in checks["merges:outside_route"].detail
 
 
+def test_the_reconciliation_reads_who_merged_each_merge_once(world) -> None:
+    """#638: merged_by never changes once a PR is merged, so the next night reads only new merges; an unread one
+    is asked again, and a merge that left the window leaves the cache."""
+    now = datetime.now(UTC)
+    old = [{"number": 6, "html_url": "u6", "merged_at": (now - timedelta(days=20)).isoformat(),
+            "merge_commit_sha": "c" * 40, "updated_at": now.isoformat()}]
+    hub = _github(old + _prs(now, (8, "d" * 40), (9, "e" * 40)), {6: "owner-login", 8: "owner-login", 9: None})
+    kw = {"targets": [("demo", "owner/demo")], "identity": "audit-merge-bot", "owners": {"owner-login"}}
+    first = merge_enforcement.reconcile(world["out"], hub=hub, now=now, **kw)
+    assert (first["lookups"], first["cached"]) == (2, 0)
+    hub.paths.clear()
+    hub.answers["/repos/owner/demo/pulls/9"] = (200, {"merged_by": {"login": "someone-else"}})
+    second = merge_enforcement.reconcile(world["out"], hub=hub, now=now, **kw)
+    assert [p for p in hub.paths if "/pulls/" in p] == ["/repos/owner/demo/pulls/9"]  # 8 from the cache
+    assert (second["lookups"], second["cached"]) == (1, 1)
+    assert {r["pr"]: r["category"] for r in second["repos"]["demo"]["outside_route"]} == {8: "owner", 9: "other"}
+    cache = json.loads((Path(world["out"]) / merge_enforcement.CACHE_NAME).read_text())
+    assert set(cache) == {"d" * 40, "e" * 40}
+    later = merge_enforcement.reconcile(world["out"], hub=hub, now=now + timedelta(days=15), **kw)
+    assert later["merged"] == 0
+    assert json.loads((Path(world["out"]) / merge_enforcement.CACHE_NAME).read_text()) == {}
+
+
 def test_the_owners_merges_alone_never_alert(world) -> None:
     now = datetime.now(UTC)
     hub = _github(_prs(now, (8, "d" * 40)), {8: "owner-login"})
@@ -958,3 +981,59 @@ def test_in_app_mode_the_reconciliation_tells_the_routes_merges_by_the_apps_slug
     assert rep["merge_identity"] == "audit-merge[bot]"
     assert {r["pr"]: r["category"] for r in rep["repos"]["demo"]["outside_route"]} == {8: "other"}
     assert rep["by_route"] == 1
+
+
+def test_record_failure_after_merge_is_logged_and_surfaced_without_crashing(world, monkeypatch, caplog) -> None:
+    """If _record fails after GitHub already merged the PR, the exception must not escape: the failure is logged,
+    surfaced on the returned Outcome (with any secret scrubbed), and the merge outcome and sha are preserved."""
+    import logging
+
+    caplog.set_level(logging.ERROR, logger="auditor.server_merge")
+    real_log_path = server_merge.log_path
+
+    def bad_path(output_dir=None):
+        raise ValueError(f"bad output_dir with {MERGE_SECRET}")
+
+    monkeypatch.setattr(server_merge, "log_path", bad_path)
+    status, body = _merge(world)
+    assert status == 200, body
+    assert body["merged"] is True and body["outcome"] == "merged" and body["merge_sha"] == MERGE_SHA
+    assert body["record_error"] and "ValueError" in body["record_error"]
+    assert MERGE_SECRET not in body["record_error"] and "[redacted]" in body["record_error"]
+    assert any("could not append" in r.message for r in caplog.records)
+    rows = [json.loads(x) for x in Path(action_log.log_path()).read_text().splitlines()
+            if '"/audit/autonomy/merge"' in x]
+    assert rows[-1]["detail"]["outcome"] == "merged" and rows[-1]["detail"]["record_error"] is True
+
+    # OSError appending to server_merges.jsonl (path is a directory): logged and surfaced in Outcome.
+    caplog.clear()
+    monkeypatch.setattr(server_merge, "log_path", real_log_path)
+    (world["out"] / server_merge.LOG_NAME).mkdir()
+    o = server_merge.merge("demo", 7, agent=CC, output_dir=world["out"], hub=world["hub"], cfg=world["cfg"])
+    assert o.merged is True and o.merge_sha == MERGE_SHA
+    assert o.record_error and o.as_dict()["record_error"] == o.record_error
+    assert any("could not append" in r.message for r in caplog.records)
+
+    # Unexpected exception from _record itself: guarded in merge() too.
+    caplog.clear()
+
+    def boom(*a, **k):
+        raise RuntimeError(f"record exploded {MERGE_SECRET}")
+
+    monkeypatch.setattr(server_merge, "_record", boom)
+    o2 = server_merge.merge("demo", 7, agent=CC, output_dir=world["out"], hub=world["hub"], cfg=world["cfg"])
+    assert o2.merged is True and o2.merge_sha == MERGE_SHA
+    assert o2.record_error and "RuntimeError" in o2.record_error
+    assert MERGE_SECRET not in o2.record_error and "[redacted]" in o2.record_error
+    assert any("could not record" in r.message for r in caplog.records)
+
+
+def test_record_failure_on_bad_output_dir_does_not_escape_on_refusal(caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.ERROR, logger="auditor.server_merge")
+    o = server_merge.merge("demo", 7, agent="", output_dir="bad\x00dir")
+    assert o.outcome == "refused" and o.codes == ["no_agent_token"]
+    assert o.record_error and o.as_dict()["record_error"] == o.record_error
+    assert any("could not append" in r.message for r in caplog.records)
+

@@ -413,7 +413,8 @@ def test_ci_pass_respects_the_budget(tmp_path):
     out = tmp_path / "out"
     _follow(out, {"u/1": {}})
     red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
-    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda: 1, view=lambda _u: red,
+    # under CLAUDE_MIN_FIX_USD left: no session (above it, the session is capped at what's left: see #637's test)
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda: 0.5, view=lambda _u: red,
                             fixer=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("spent past the cap")))
     assert res[0].error.startswith("budget")
 
@@ -1200,6 +1201,29 @@ def test_an_outside_prs_ci_fix_is_capped_at_what_its_provider_has_left(tmp_path)
     spent = lambda provider="anthropic": {"anthropic": 10.0, "xai": 0.0}[provider]
     res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=spent, view=lambda _u: red, fixer=fixer)
     assert list(caps) == ["u/s"] and {r.url: r.error for r in res}["u/g"] == "budget: no fix session"
+
+
+def test_a_claude_prs_ci_fix_takes_what_the_night_has_left(tmp_path):
+    """#637: new sessions stop when a whole cap won't fit (12-09: $7.18 of $10), so a fix needing the whole cap
+    never ran and the night's red PR waited a day. It takes what is left, down to CLAUDE_MIN_FIX_USD."""
+    out = tmp_path / "out"
+    _follow(out, {"u/s": {"model": pack_loop.SONNET}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    caps = {}
+
+    def fixer(r, p, v, *, budget_usd, model, **_kw):
+        caps[r.url] = budget_usd
+        r.action = "fix"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_p: 2.82,
+                            view=lambda _u: red, fixer=fixer)
+    assert caps == {"u/s": 2.82} and not res[0].error
+    caps.clear()
+    _follow(out, {"u/s": {"model": pack_loop.SONNET}})
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_p: 0.99,
+                            view=lambda _u: red, fixer=fixer)
+    assert caps == {} and res[0].error == "budget: no fix session"
 
 
 def test_one_ci_pass_cant_spend_a_provider_past_what_it_has_left(tmp_path):
