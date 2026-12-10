@@ -715,6 +715,17 @@ def test_the_owners_merges_alone_never_alert(world) -> None:
     assert [c.status for c in watchdog.check_merges(report=rep)] == ["ok"]
 
 
+@pytest.mark.parametrize(("age_s", "name"), [
+    (0, "merges"), (-60, "merges"), (47 * 3600, "merges"),     # a minute ahead is clock skew, not a bad stamp
+    (-3600, "merges:stale"), (-400 * 86400, "merges:stale"),   # a future stamp would have read as fresh until then
+    (49 * 3600, "merges:stale"),
+])
+def test_a_reconciliation_dated_in_the_future_is_stale(age_s: int, name: str) -> None:
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    rep = {"at": (now - timedelta(seconds=age_s)).isoformat(), "merged": 1, "days": 14}
+    assert [c.name for c in watchdog.check_merges(report=rep, now=now.timestamp())] == [name]
+
+
 def test_with_no_merge_identity_configured_everything_is_a_persons_or_unattributed_and_nothing_alerts(
         world, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_MERGE_IDENTITY", raising=False)
