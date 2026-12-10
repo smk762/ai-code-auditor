@@ -595,11 +595,14 @@ def test_decide_route_and_the_act_route(world) -> None:
                headers={"X-API-Token": world["token"]})
     assert r.status_code == 409 and r.json()["detail"]["codes"] == ["no_grant"]
     _grant(world, "nightly")
+    # the route reads the real clock (it takes no `now`), so its tag names today's UTC date, not NOW's
+    before = f"nightly-{datetime.now(UTC).date().isoformat()}"
     r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"},
                headers={"X-API-Token": world["token"]})
-    assert r.status_code == 200 and r.json()["tag"] == "nightly-2026-12-09", r.text
+    after = f"nightly-{datetime.now(UTC).date().isoformat()}"
+    assert r.status_code == 200 and r.json()["tag"] in {before, after}, r.text
     assert r.json()["caller"] == "claude-code:claude-opus-5.5"
-    world["hub"].refs.pop("nightly-2026-12-09")
+    world["hub"].refs.pop(r.json()["tag"])
     r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"}, headers={"X-API-Token": SHARED})
     assert r.status_code == 200, "a person's credential may ask too: the grant scopes it, not the caller"
 
