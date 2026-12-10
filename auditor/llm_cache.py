@@ -276,11 +276,6 @@ class ReviewCache:
                 inflight[key] = bid
         return inflight, tried - set(inflight)
 
-    def batch_created_at(self, batch_id: str) -> float | None:
-        with self._lock:
-            row = self._conn.execute("SELECT created_at FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
-        return float(row[0]) if row else None
-
     def harvested_results(self, batch_id: str) -> set[str]:
         """custom_ids of this batch whose result was already processed (usage recorded), so a
         harvest that died partway through doesn't bill them twice when it is retried."""
