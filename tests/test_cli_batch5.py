@@ -243,6 +243,10 @@ def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
                 assert PERSON_ONLY_WRITES[key] in cli.PERSON_ONLY
                 found.add(key)
     assert found == set(PERSON_ONLY_WRITES)  # the list above names writes the CLI really makes
+    # A write imported by name (`from auditor.merge_grants import add`) would slip past the check above.
+    for node in (n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)):
+        mod = (node.module or "").removeprefix("auditor.")
+        assert not [a.name for a in node.names if (mod, a.name) in PERSON_ONLY_WRITES], ast.unparse(node)
 
 
 @pytest.mark.parametrize("argv, wrote", [

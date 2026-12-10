@@ -1629,10 +1629,9 @@ def _run_validate_circuit(args: argparse.Namespace) -> None:
     from auditor import validate_circuit
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
-    if args.clear:
-        cleared = validate_circuit.clear(out, args.clear.strip(), by="cli")
-        print(json.dumps(cleared, indent=2) if args.json else
-              f"cleared {len(cleared)} timeout circuit(s) for {args.clear.strip()}")
+    if repo := args.clear.strip():  # the same test main()'s person-only gate makes (_person_only_action)
+        cleared = validate_circuit.clear(out, repo, by="cli")
+        print(json.dumps(cleared, indent=2) if args.json else f"cleared {len(cleared)} timeout circuit(s) for {repo}")
         return
     rows = validate_circuit.entries(out)
     if args.json:
