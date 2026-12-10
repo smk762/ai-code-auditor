@@ -18,7 +18,7 @@
   <section class="grid">
     <div class="card span-12">
       <div class="progress" role="progressbar" aria-label="Findings labelled" aria-valuemin="0" id="bar"><i id="bar-fill"></i></div>
-      <p class="hint" id="hint">A fresh blind held-out set for the finding classifier: findings nobody has labelled, in a fixed random order. You see the finding's text only. Pick the class by the <b>root mechanism</b>, not the consequence. <b>undecodable_input</b> only when the decode itself is the failure; when it is one of several ways bad input fails, or which error surfaces depends on the path, it is <b>unhandled_error</b>. <b>logic_error</b> is a plain logic bug that fits no other class; <b>unclear</b> when the text can't tell you. Picking the chosen class again clears it. Keys: <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled, <span class="mono">u</span> unclear. Labels are saved outside git, in the eval dir.</p>
+      <p class="hint" id="hint">A fresh blind held-out set for the finding classifier: findings nobody has labelled, in a fixed random order. You see the finding's text only. Pick the class by the <b>root mechanism</b>, not the consequence. <b>undecodable_input</b> only when the decode itself is the failure; when it is one of several ways bad input fails, or which error surfaces depends on the path, it is <b>unhandled_error</b>. <b>test_quality</b> only for a finding in a test file (the path above the title); a gap in non-test code is classed by its mechanism. A handle or process never released, or left running, is <b>resource_leak</b>; <b>unbounded_resource</b> is input or work with no upper bound. <b>logic_error</b> is a plain logic bug that fits no other class; <b>unclear</b> when the text can't tell you. Picking the chosen class again clears it. Keys: <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled, <span class="mono">u</span> unclear. Labels are saved outside git, in the eval dir.</p>
     </div>
   </section>
 
@@ -26,6 +26,7 @@
     <div class="card span-12 item">
       <div class="meta"><span class="muted" id="pos"></span></div>
       <p class="hint" id="first" hidden></p>
+      <div class="mono" id="path"></div>
       <h2 id="title"></h2>
       <div class="text" id="desc"></div>
     </div>
@@ -65,6 +66,7 @@ function render() {
   // Titles and descriptions quote scanned repos: text only.
   document.getElementById("title").textContent = it.title || it.id;
   document.getElementById("desc").textContent = it.desc || "(no description recorded)";
+  document.getElementById("path").textContent = it.path || "";
   const first = document.getElementById("first");
   first.hidden = !RECHECK;
   if (RECHECK) {

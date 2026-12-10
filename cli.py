@@ -1127,6 +1127,10 @@ def _run_eval_classes(args) -> None:
     rows = review.load_gold()
     if not rows:
         raise SystemExit(f"No gold set under {fc.eval_dir()} (finding_classes_*.jsonl).")
+    if args.llm:
+        from auditor import finding_class_llm as llm
+
+        rows = llm.with_paths(rows, _output_dir_default())  # v4 decides test_quality by location
     reports = {"rules": fc.evaluate(rows)}
     priced = []
     for model in [m.strip() for m in args.llm.split(",") if m.strip()]:

@@ -122,3 +122,18 @@ def test_save_gold_preds_interrupted_write_keeps_every_model(tmp_path, monkeypat
     assert [p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")] == []
     llm.save_gold_preds(tmp_path, rows, "model-2", ["injection", "injection"])
     assert set(json.loads(path.read_text())) == {"model-1", "model-2"}
+
+
+def test_v4_items_carry_their_path_and_the_prompt_decides_test_quality_by_location(tmp_path) -> None:
+    from auditor import finding_class_llm as llm
+    from auditor.finding_class import pack_rel_path, taxonomy
+
+    assert llm._item(0, {"title": "T", "desc": "D", "path": "tests/test_x.py"}) == "0. [tests/test_x.py] T — D"
+    assert llm._item(0, {"title": "T"}) == "0. T"
+    system = llm.build_system(taxonomy(), {})
+    assert "only for a finding in a test file" in system and "resource_leak" in system
+    assert llm.RECONSIDER["v4"] == {"test_quality", "resource_leak", "unbounded_resource"}
+    pk = {"repo": {"name": "r", "path": "/m/r"}, "location": {"file_path": "/m/r/tests/a.py"}}
+    assert pack_rel_path(pk) == "tests/a.py"
+    assert pack_rel_path({"repo": {"name": "r"}, "location": {"file_path": "/tmp/x/r/src/a.py"}}) == "src/a.py"
+    assert llm.with_paths([{"id": "missing", "title": "t"}], tmp_path) == [{"id": "missing", "title": "t"}]

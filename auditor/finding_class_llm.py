@@ -28,13 +28,17 @@ UNCLEAR = "unclear"
 # v2 (#360): undecodable_input carved out of unhandled_error, debug_print out of logic_error. It failed the held-out
 # gates (coverage fell where a decode error was one cause among several) and wrote no pack.
 # v3: undecodable_input only when the decode itself is the failure; mixed or path-dependent causes stay unhandled_error.
-PROMPT_VERSION = "v3"
+# v4 (2026-12-10): test_quality decided by location (the item now carries its file path); resource_leak (acquired,
+# never released) and unbounded_resource (no upper bound) told apart. On the v3 blind set 7 of the 20 family-level
+# misses were gold test_quality on non-test code, and 3 were the resource pair. Judged on the next blind set only.
+PROMPT_VERSION = "v4"
 # Per version, the answers an earlier version gave that this one must ask again: the classes it carved up. An
 # earlier answer outside these can't have become one of the new classes, so a pack none of whose answers is in
 # them keeps them (pack_classes). A version not listed here re-asks every pack.
 RECONSIDER: dict[str, frozenset[str]] = {
     "v2": frozenset({"unhandled_error", "logic_error"}),
     "v3": frozenset({"unhandled_error", "logic_error", "undecodable_input"}),
+    "v4": frozenset({"test_quality", "resource_leak", "unbounded_resource"}),
 }
 LANE = "classes"
 CHUNK = 20
@@ -54,7 +58,11 @@ a crash on an empty list is unhandled_error, but a crash on bytes that aren't va
 when it is one of several ways bad input fails, or which error surfaces depends on the path, it is unhandled_error); \
 a print() left in from debugging is debug_print, not logic_error; a value that is accepted unchecked is missing_validation \
 even if it later crashes.
-- Findings about a test that cannot detect what it claims are test_quality, whatever the test is about.
+- Each finding starts with its file path in brackets. test_quality is only for a finding in a test file whose test \
+cannot detect what it claims; a gap in non-test code is classed by its mechanism, even when it reads as cases the code \
+misses.
+- A handle, file, process or GPU allocation that is never released, or is left running after a stop or an error, is \
+resource_leak; unbounded_resource is input or work with no upper bound the code sets.
 - logic_error is for plain logic bugs (wrong computation, wrong condition, wrong mapping) that fit no other class.
 - If you genuinely cannot tell, answer "unclear". Precision matters more than coverage: a wrong class sends a \
 guard after the wrong thing.
@@ -85,7 +93,27 @@ def few_shot(rows: list[dict[str, Any]], tax: Taxonomy) -> dict[str, str]:
 
 def _item(i: int, row: dict[str, Any]) -> str:
     desc = " ".join(str(row.get("desc") or "").split())[:DESC_CHARS]
-    return f"{i}. {row['title']}" + (f" — {desc}" if desc else "")
+    path = str(row.get("path") or "").strip()
+    return f"{i}. " + (f"[{path}] " if path else "") + row["title"] + (f" — {desc}" if desc else "")
+
+
+def with_paths(rows: list[dict[str, Any]], output_dir: str | Path) -> list[dict[str, Any]]:
+    """*rows* with ``path`` filled from each one's pack where it has none (gold rows from before v4 carry no path).
+    A row whose pack can't be read is left without one."""
+    from auditor.agent_pack import load_pack
+    from auditor.finding_class import pack_rel_path
+
+    out = []
+    for r in rows:
+        if r.get("path"):
+            out.append(r)
+            continue
+        try:
+            pk = load_pack(output_dir, str(r.get("id") or "")) or {}
+        except (OSError, ValueError):
+            pk = {}
+        out.append({**r, "path": pack_rel_path(pk)} if pk else r)
+    return out
 
 
 def build_requests(rows: list[dict[str, Any]], model: str, system: str) -> list[tuple[Any, list[int]]]:

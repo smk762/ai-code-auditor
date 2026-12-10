@@ -46,7 +46,10 @@ def text_sha(title: str, desc: str) -> str:
 def _row(pack: dict[str, Any]) -> dict[str, Any]:
     nar = pack.get("narrative") or {}
     title, desc = str(nar.get("title") or ""), str(nar.get("description") or "")
-    return {"id": pack["work_item_id"], "title": title, "desc": desc, "sha": text_sha(title, desc)}
+    from auditor.finding_class import pack_rel_path
+
+    return {"id": pack["work_item_id"], "title": title, "desc": desc, "path": pack_rel_path(pack),
+            "sha": text_sha(title, desc)}
 
 
 def _load_cache(output_dir: Path) -> dict[str, dict[str, Any]]:
