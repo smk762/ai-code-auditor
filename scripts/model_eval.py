@@ -49,6 +49,7 @@ matched again, and an arm retains an issue matched in either run. Writes ``reten
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import random
@@ -276,8 +277,15 @@ def open_run(runs_dir: Path, prefix: str, resume: str, run_args: dict[str, Any])
                                 f"{run_args}; resume it with the same flags")
         _set_run(saved["tag"], out, resuming=True)
         return out
-    out = runs_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
-    out.mkdir(parents=True, exist_ok=True)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    for n in itertools.count(1):  # created exclusively: a run started in the same second gets its own dir
+        out = runs_dir / (stamp if n == 1 else f"{stamp}-{n}")
+        try:
+            out.mkdir()
+            break
+        except FileExistsError:
+            continue
     tag = f"{prefix}-{out.name}"
     (out / RUN_FILE).write_text(json.dumps({"tag": tag, "args": run_args}, indent=1), encoding="utf-8")
     _set_run(tag, out, resuming=False)
