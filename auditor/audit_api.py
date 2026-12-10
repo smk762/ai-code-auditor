@@ -110,6 +110,7 @@ GET|POST /mcp                         MCP server (streamable HTTP): the agent pa
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
+GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
 POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
 GET  /audit/autonomy/grants.json      Live merge grants: a person's standing permission, with an expiry
@@ -4016,6 +4017,19 @@ def get_house_rules() -> PlainTextResponse:
     """How an agent takes work to a merged PR without being prompted at each step. Read-only, no auth."""
     return PlainTextResponse((Path(__file__).parent / "house_rules.md").read_text(encoding="utf-8"),
                              media_type="text/markdown; charset=utf-8")
+
+
+@app.get("/audit/agent-flow", response_class=PlainTextResponse)
+def get_agent_flow(repo: str = Query(..., min_length=1, max_length=200)) -> PlainTextResponse:
+    """The pack flow for one scanned repo (markdown): what each suite repo's committed stub fetches, so the flow
+    changes here, in one commit, not in a PR per repo. 404 for a repo not enabled in the ecosystem config, so a
+    name never reaches the text unchecked. Read-only, no auth."""
+    from auditor.config import load_ecosystem_config
+    from auditor.pack_awareness import render_flow
+
+    if repo not in {r.name for r in load_ecosystem_config().repos if r.enabled}:
+        raise HTTPException(status_code=404, detail=f"Unknown repo {repo!r}.")
+    return PlainTextResponse(render_flow(repo), media_type="text/markdown; charset=utf-8")
 
 
 @app.get("/audit/watchdog.json")

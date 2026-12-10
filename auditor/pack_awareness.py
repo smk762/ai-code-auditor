@@ -140,8 +140,33 @@ World-model constraints (ownership, boundaries, scan branch `dev`) win over gues
 Full flow: ai-code-auditor `AGENTS.md`."""
 
 
+FLOW_ROUTE = "/audit/agent-flow"
+
+
+def render_flow(repo: str, api_base: str = DEFAULT_API_BASE) -> str:
+    """The whole pack flow for *repo*, as ``GET /audit/agent-flow`` serves it. Suite repos commit only
+    :func:`_stub`, which points here, so a change to the flow is one commit in this repo, not one PR per repo."""
+    return f"# Agent coding packs for {repo} (ai-code-auditor)\n\n{_body(repo, api_base)}\n"
+
+
+def _stub(repo: str, api_base: str) -> str:
+    """What a suite repo commits: enough for an agent to know the loop exists and fetch it. It changes only when
+    the route or the variable does, so the drift check rarely has anything to say."""
+    base = api_base.rstrip("/")
+    return f"""This repo gets audit packs from ai-code-auditor: findings, each with a brief and the evidence that \
+closes it. Don't wait for a pasted brief. Before you change code here, fetch the current flow and follow it:
+
+`curl -s "{base}{FLOW_ROUTE}?repo={repo}"`
+
+The base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment or the Argus suite file, not this repo's
+`.env`. With the `ai-audit` MCP server connected, its instructions carry the same flow. In short: bundle, claim,
+fix, `validate_patch` with a test that fails on `dev` and passes with the fix, then a PR into `dev` taken to a
+result by the house rules (`{base}/audit/house-rules`). Can't reach the API or find the variable? Say so and ask
+the user; don't guess the steps."""
+
+
 def render_agents_section(repo: str, api_base: str = DEFAULT_API_BASE) -> str:
-    return f"{MARKER_START}\n## Agent coding packs (ai-code-auditor)\n\n{_body(repo, api_base)}\n{MARKER_END}\n"
+    return f"{MARKER_START}\n## Agent coding packs (ai-code-auditor)\n\n{_stub(repo, api_base)}\n{MARKER_END}\n"
 
 
 def render_pr_section() -> str:
@@ -237,7 +262,7 @@ def render_rule(repo: str, api_base: str = DEFAULT_API_BASE) -> str:
         "---\n\n"
         f"{MARKER_START}\n"
         "# Agent coding packs\n\n"
-        f"{_body(repo, api_base)}\n"
+        f"{_stub(repo, api_base)}\n"
         f"{MARKER_END}\n"
     )
 

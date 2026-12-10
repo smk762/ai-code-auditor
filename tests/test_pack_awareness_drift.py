@@ -153,3 +153,29 @@ def test_the_workflow_runs_the_checker() -> None:
     text = (ROOT / ".github" / "workflows" / "pack-awareness.yml").read_text(encoding="utf-8")
     assert "scripts/check_pack_awareness.py" in text
     assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in text
+
+
+# ── #667: the one-time move onto the stub ───────────────────────────────────────────────────────
+
+def _migrate():
+    spec = importlib.util.spec_from_file_location("migrate_stub", ROOT / "scripts" / "migrate_pack_awareness_stub.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_migration_writes_the_stub_keeps_the_repos_prose_and_then_has_nothing_to_do() -> None:
+    m = _migrate()
+    old = "# Mine\n\nKeep me.\n\n" + pa.MARKER_START + "\nthe whole old flow\n" + pa.MARKER_END + "\n\n## After\nstay\n"
+    files, why = m.stub_files("argus-x", old, pa.MARKER_START + "\nold rule\n" + pa.MARKER_END)
+    assert why == "" and set(files) == {"AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"}
+    assert files["AGENTS.md"].startswith("# Mine\n\nKeep me.\n") and files["AGENTS.md"].endswith("## After\nstay\n")
+    for rel, text in files.items():
+        assert pa.installed_drift("argus-x", rel, text) is None  # what the drift check then accepts
+    assert m.stub_files("argus-x", files["AGENTS.md"], files[".cursor/rules/agent-coding-packs.mdc"]) == \
+        ({}, "already on the stub")
+
+
+def test_the_migration_leaves_a_hand_written_rule_to_a_person() -> None:
+    files, why = _migrate().stub_files("argus-x", None, "my own rule\n")
+    assert files == {} and "hand-written" in why

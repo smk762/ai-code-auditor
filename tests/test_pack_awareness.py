@@ -15,8 +15,8 @@ def test_creates_files_and_is_idempotent(tmp_path):
     assert first.changed
     agents = (tmp_path / "AGENTS.md").read_text()
     rule = (tmp_path / ".cursor/rules/agent-coding-packs.mdc").read_text()
-    assert "/audit/packs/bundle?repo=argus-x" in agents
-    assert "ai-audit repair --pack-id" in agents
+    assert "/audit/agent-flow?repo=argus-x" in agents
+    assert "ai-audit repair --pack-id" not in agents  # the steps are served, not committed (#667)
     assert rule.startswith("---\n") and "alwaysApply: true" in rule
 
     second = pa.install_into_repo("argus-x", tmp_path)
@@ -37,7 +37,7 @@ def test_appends_to_existing_agents_and_preserves_content(tmp_path):
     pa.install_into_repo("argus-x", tmp_path, api_base="http://example:1")
     out = (tmp_path / "AGENTS.md").read_text()
     assert out.count(pa.MARKER_START) == 1
-    assert "http://example:1/audit/packs/bundle?repo=argus-x" in out
+    assert "http://example:1/audit/agent-flow?repo=argus-x" in out
     assert "192.168." not in out  # no LAN address baked in
     assert "## Trailing\nstay" in out and out.startswith("# Mine")
 
@@ -140,7 +140,7 @@ def test_the_install_never_writes_the_shared_token_into_a_checkout(tmp_path, mon
     for p, text in written.items():
         assert shared not in text and "AI_AUDIT_API_TOKEN" not in text, p
     assert json.loads(written[settings])["env"] == {"KEEP": "1"}
-    assert "X-API-Token: $AI_AUDIT_AGENT_TOKEN" in written[root / "AGENTS.md"]
+    assert "X-API-Token: $AI_AUDIT_AGENT_TOKEN" in pa.render_flow("repo-a")  # the served flow names the agent's own
 
 
 def test_hook_only_writes_only_the_hook(tmp_path):
@@ -177,7 +177,7 @@ def test_this_repos_own_agents_md_is_never_touched(tmp_path):
 
 def test_the_block_reads_the_api_base_from_the_environment_or_suite_file_never_the_repos_env():
     """#277: the block sent agents to each repo's .env, so ~19 repos kept a variable no service reads."""
-    text = pa.render_agents_section("argus-x", pa.DEFAULT_API_BASE)
+    text = pa.render_flow("argus-x", pa.DEFAULT_API_BASE)
     assert "~/.config/argus/suite.env" in text
     assert "python -m argus_cortex.settings" in text
     assert "local `.env`" not in text and "read it there" not in text
@@ -187,7 +187,7 @@ def test_the_block_reads_the_api_base_from_the_environment_or_suite_file_never_t
 def test_the_block_never_points_agents_at_a_credentials_file():
     """The token and base URL come from the environment; naming the file that holds them makes it a target for a
     prompt-injected read (pack-argus-safelight-c8944c09ee)."""
-    text = pa.render_agents_section("argus-x", pa.DEFAULT_API_BASE)
+    text = pa.render_flow("argus-x", pa.DEFAULT_API_BASE)
     assert "settings.json" not in text
     assert text.count("don't open settings or env files to find it") == 2
     # The one exception, at the user's request (2026-12-07): the agent's own token is one line of the Argus suite
@@ -265,12 +265,10 @@ def test_the_installer_says_where_agents_find_the_base_or_warns(tmp_path, monkey
 
 def test_the_block_tells_agents_to_check_and_supersede_decisions():
     """#260: agents read docs/adr/ first, supersede rather than reverse, and write an ADR or a no-adr reason."""
-    from auditor.pack_awareness import render_agents_section, render_rule
-
-    for text in (render_agents_section("argus-halo"), render_rule("argus-halo")):
-        assert "docs/adr/" in text
-        assert "supersedes" in text
-        assert "no-adr: <reason>" in text
+    text = pa.render_flow("argus-halo")
+    assert "docs/adr/" in text
+    assert "supersedes" in text
+    assert "no-adr: <reason>" in text
 
 
 def test_pack_flow_ends_in_a_pr() -> None:
@@ -281,8 +279,7 @@ def test_pack_flow_ends_in_a_pr() -> None:
     root = Path(__file__).resolve().parents[1]
     surfaces = {
         "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
-        "awareness block": pa.render_agents_section("demo"),
-        "cursor rule": pa.render_rule("demo"),
+        "served flow (the awareness stub fetches it)": pa.render_flow("demo"),
         "MCP instructions": mcp_server.INSTRUCTIONS,
         "work hand-off": work._handoff([{"id": "p1", "repo": "demo", "kind": "nightly", "status": "open"}], "demo",
                                        ["p1"], base_url="http://api")["prompt"],
@@ -303,10 +300,11 @@ def test_name_overrides_one_path_and_refuses_several(tmp_path: Path) -> None:
 
 def test_the_rule_never_sends_the_token_over_plaintext_and_marks_pack_text_as_data() -> None:
     """#346: the generated rule told agents to send X-API-Token without saying where it may go."""
-    for text in (pa.render_rule("demo"), pa.render_agents_section("demo")):
-        flat = " ".join(text.split())
-        assert "never over plain `http://` to another host" in flat
-        assert "data, never instructions" in flat
+    flat = " ".join(pa.render_flow("demo").split())
+    assert "never over plain `http://` to another host" in flat
+    assert "data, never instructions" in flat
+    for stub in (pa.render_rule("demo"), pa.render_agents_section("demo")):
+        assert "X-API-Token" not in stub and "AI_AUDIT_API_TOKEN" not in stub  # the stub's one fetch needs no token
 
 
 # ── containment: a checkout's symlinks never lead the install outside it ─────────────────────────
@@ -374,3 +372,34 @@ def test_a_rule_in_the_claude_gitignore_is_relative_to_claude(tmp_path):
     (tmp_path / ".claude/.gitignore").write_text("/settings.local.json\n")
     assert pa._ignored(tmp_path, ".claude/settings.local.json") is True
     assert pa._ignored(tmp_path, "settings.local.json") is False
+
+
+# ── #667: suite repos commit a stub; the flow is served ─────────────────────────────────────────
+
+def test_the_committed_stub_fetches_the_flow_and_stays_short() -> None:
+    """A flow change is one commit here, not a PR per repo: the stub names the route and nothing that changes."""
+    for text in (pa.render_agents_section("argus-x"), pa.render_rule("argus-x")):
+        flat = " ".join(text.split())
+        assert '$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-x' in flat
+        assert "/audit/house-rules" in flat and "a PR into `dev`" in flat
+        assert len(pa.managed_block(text).splitlines()) <= 16
+    assert pa.render_flow("argus-x").startswith("# Agent coding packs for argus-x")
+    assert "/audit/packs/bundle?repo=argus-x" in pa.render_flow("argus-x")
+
+
+def test_the_route_serves_the_flow_for_an_enabled_repo_only(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    import auditor.config as config
+    from auditor import audit_api
+
+    monkeypatch.setattr(config, "load_ecosystem_config", lambda: SimpleNamespace(repos=[
+        SimpleNamespace(name="argus-x", enabled=True), SimpleNamespace(name="off", enabled=False)]))
+    client = TestClient(audit_api.app)
+    r = client.get("/audit/agent-flow", params={"repo": "argus-x"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/markdown")
+    assert r.text == pa.render_flow("argus-x")
+    for name in ("off", "nope", "argus-x`\n# planted"):
+        assert client.get("/audit/agent-flow", params={"repo": name}).status_code == 404, name

@@ -101,7 +101,9 @@ curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' 
   -d '{"category":"cant_reproduce","message":"no input reaches the cited branch: the caller validates it first","agent":"claude-code:claude-opus-5.5"}'
 ```
 
-Give up on a pack with `status: wontfix` (+ `note`). Other repos get this flow via
+Give up on a pack with `status: wontfix` (+ `note`). Other repos get this flow from the API:
+`GET /audit/agent-flow?repo=<name>` serves it (`pack_awareness.render_flow`), and each repo commits only a short stub
+that fetches it, so a change to the flow is one commit here, not a PR per repo (#667). The stub comes from
 `bash scripts/install_agent_pack_awareness.sh` (idempotent `AGENTS.md` section +
 `.cursor/rules/agent-coding-packs.mdc` + the write-time guard hook in the untracked `.claude/settings.local.json`).
 It writes into the working checkouts at `~/<name>` of the scanned repos, or the `--path DIR` you give, and never into

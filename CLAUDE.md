@@ -34,7 +34,9 @@ local `.env`.
   and switching the default stays a person's commit.
 - A new public export or suite-only target (publishing, RAG, webhooks, labels) must call `profile.refuse` at its
   entry point. The profile tests cover the existing ones, not yours.
-- After changing the API base or AGENTS.md's flow text, re-run `scripts/install_agent_pack_awareness.sh`.
+- Suite repos commit only a stub that fetches `GET /audit/agent-flow`; the flow text (`pack_awareness._body`) is
+  served, so changing it needs no PR in any repo. Only a change to the stub itself (`_stub`, the route or its
+  variable) needs `scripts/migrate_pack_awareness_stub.py`, after the API serving it is deployed.
 - Every agent hand-off is a UI form plus an API route: the page copies a line that fetches its instructions from
   the route, so a loop can call it without the page (`auditor/work.py`).
 - UI pages render markdown through `render_markdown()` (raw HTML escaped), never their own renderer.
