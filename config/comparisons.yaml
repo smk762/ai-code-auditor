@@ -46,8 +46,12 @@ comparisons:
       - {agent: "claude-code:claude-sonnet-5.5", model: claude-sonnet-5-5}
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7}
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon}
-  # Outside models (auditor/fix_loop.py), 10% each of the MEDIUM and of the LOW packs. Both use the salt
-  # "outside-1" that pack_loop.outside in config/limits.yaml used before #546 task 6: a pack keeps its model.
+  # Outside models (auditor/fix_loop.py): 10% each of the MEDIUM packs; of the LOW packs, Gemini 10% and Grok 50%
+  # (10% until the owner's call of 2026-12-10, "Grok subscription increased, extend its use in testing"). Both use
+  # the salt "outside-1" that pack_loop.outside in config/limits.yaml used before #546 task 6: a pack keeps its
+  # model. Grok's band is the one after Gemini's, so widening it kept every pack either had; the packs it gained
+  # came out of the LOW trial below. Its night budget, month cap and per-severity cap (config/limits.yaml) still
+  # bind, and the nightly loop works MEDIUM before LOW, so Grok works far fewer LOW packs a night than its share.
   - name: outside-medium
     tier: MEDIUM
     salt: outside-1
@@ -57,10 +61,12 @@ comparisons:
   - name: outside-low
     tier: LOW
     salt: outside-1
+    note: "Grok 10% -> 50% on 2026-12-10 (owner: Grok subscription increased); Gemini stays 10%"
     arms:
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}
-      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}
-  # The LOW trial (2026-12): what the outside share leaves of LOW, half Haiku, half Sonnet.
+      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 50}
+  # The LOW trial (2026-12): what the outside shares leave of LOW (40% since 2026-12-10, 80% before), half Haiku,
+  # half Sonnet.
   - name: low-haiku-vs-sonnet-1
     tier: LOW
     arms:

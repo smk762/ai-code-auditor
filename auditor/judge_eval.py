@@ -46,6 +46,10 @@ MIN_REASON = 40  # a false_positive note shorter than this rarely says why the c
 LLM_SOURCE = "llm"
 REAL, FALSE = "real", "false"
 EXPECTED = {REAL: "real", FALSE: "false_positive"}
+VERDICTS = ("real", "latent", "false_positive", "unclear")  # latent: the repo-reading judge's (#661)
+_LABEL_CASE = re.compile(r"^`(pack-[\w.-]+)`", re.MULTILINE)
+_LABEL_LINE = re.compile(r"^->\s*label:\s*(\S*)", re.MULTILINE)
+_REPRO_LINE = re.compile(r"^->\s*repro tests the finding\?[^:]*:\s*(\S*)", re.MULTILINE)
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -144,14 +148,47 @@ def finding(known: Known) -> dict[str, Any]:
 def verdict(judgement: dict[str, Any] | None) -> str:
     """The judge's verdict on F1, or "" when the call failed, didn't parse or skipped it."""
     for f in (judgement or {}).get("findings") or []:
-        if isinstance(f, dict) and f.get("id") == "F1" and f.get("verdict") in ("real", "false_positive", "unclear"):
+        if isinstance(f, dict) and f.get("id") == "F1" and f.get("verdict") in VERDICTS:
             return str(f["verdict"])
     return ""
 
 
-def score(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+def labels_from_checklist(text: str) -> dict[str, dict[str, str]]:
+    """A person's labels from a filled-in ``LABEL_THESE.md``: ``{pack: {"label", "repro"}}`` for each case whose
+    label is one of ``VERDICTS``; a blank or unknown label is left out (not labelled is not a label)."""
+    out: dict[str, dict[str, str]] = {}
+    for chunk in re.split(r"^## ", text, flags=re.MULTILINE)[1:]:
+        pack, label, repro = _LABEL_CASE.search(chunk), _LABEL_LINE.search(chunk), _REPRO_LINE.search(chunk)
+        lab = (label.group(1) if label else "").strip().strip("*`").lower()
+        if pack and lab in VERDICTS:
+            out[pack.group(1)] = {"label": lab, "repro": (repro.group(1) if repro else "").strip().lower()}
+    return out
+
+
+def by_label(rows: Iterable[dict[str, Any]], labels: dict[str, dict[str, str]]) -> dict[str, Any]:
+    """The judge against a person's labels, on the cases a person labelled: per label, how many the judge
+    matched, and the confusion matrix. A failed call is counted apart, never as a verdict."""
+    per: dict[str, Counter[str]] = {v: Counter() for v in VERDICTS}
+    for r in rows:
+        lab = (labels.get(str(r.get("pack"))) or {}).get("label")
+        if lab:
+            per[lab][str(r.get("verdict") or "")] += 1
+    out: dict[str, dict[str, Any]] = {}
+    for lab, got in per.items():
+        n = sum(v for k, v in got.items() if k)
+        out[lab] = {"n": n, "right": got.get(lab, 0), "failed": got.get("", 0),
+                    "verdicts": {v: got.get(v, 0) for v in VERDICTS}}
+    n_all = sum(o["n"] for o in out.values())
+    right = sum(o["right"] for o in out.values())
+    return {"per_label": out, "n": n_all, "agreement": round(right / n_all, 4) if n_all else None,
+            "ci95": wilson(right, n_all)}
+
+
+def score(rows: Iterable[dict[str, Any]], labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """Per set: judged cases, how many the judge got right, the rate with its interval, and the verdict counts.
-    Each row has ``set`` (``real`` or ``false``) and ``verdict`` ("" for a failed call)."""
+    Each row has ``set`` (``real`` or ``false``) and ``verdict`` ("" for a failed call). ``latent`` and
+    ``unclear`` count as wrong on both sets, so neither can be a free answer. With a person's *labels*, the
+    labelled cases are also scored against those (``person``)."""
     rows = list(rows)
     sets: dict[str, Any] = {}
     for s in (REAL, FALSE):
@@ -160,11 +197,14 @@ def score(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         k = verdicts.get(EXPECTED[s], 0)
         enough = n >= MIN_PER_SET
         sets[s] = {"n": n, "right": k, "failed": verdicts.get("", 0),
-                   "verdicts": {v: verdicts.get(v, 0) for v in ("real", "false_positive", "unclear")},
+                   "verdicts": {v: verdicts.get(v, 0) for v in VERDICTS},
                    "rate": round(k / n, 4) if enough else None, "ci95": wilson(k, n) if enough else None,
                    "status": "measured" if enough else "insufficient"}
-    return {"min_per_set": MIN_PER_SET, "known_real": sets[REAL], "known_false": sets[FALSE],
-            "known_false_labels": "agent pack feedback (false_positive), not a person's labels"}
+    out = {"min_per_set": MIN_PER_SET, "known_real": sets[REAL], "known_false": sets[FALSE],
+           "known_false_labels": "agent pack feedback (false_positive), not a person's labels"}
+    if labels:
+        out["person"] = by_label(rows, labels)
+    return out
 
 
 def markdown(result: dict[str, Any], model: str) -> str:
@@ -180,10 +220,24 @@ def markdown(result: dict[str, Any], model: str) -> str:
         "| Set | Judged | Right | 95% interval | Failed calls |", "|---|---|---|---|---|",
         line("Known real (repro-proven MEDIUM+)", "called real", r),
         line("Known false (agent said false_positive)", "called false_positive", f), "",
-        (f"Verdicts on known real: {r['verdicts']}. On known false: {f['verdicts']}. `unclear` counts as wrong "
-         "on both sets."), "",
+        (f"Verdicts on known real: {r['verdicts']}. On known false: {f['verdicts']}. `latent` and `unclear` "
+         "count as wrong on both sets."), "",
         (f"Known-false labels are {result['known_false_labels']}: spot-check `sample.json` before reading the "
-         "second row as the judge's error."), ""])
+         "second row as the judge's error."), "", *_person_lines(result.get("person"))])
+
+
+def _person_lines(person: dict[str, Any] | None) -> list[str]:
+    if not person or not person["n"]:
+        return []
+    lo, hi = person["ci95"]
+    lines = [f"## Against a person's labels ({person['n']} cases)", "",
+             f"Agreement {person['agreement']:.0%} ({lo:.0%}–{hi:.0%}).", "",
+             "| Person said | Cases | Judge agreed | Judge said |", "|---|---|---|---|"]
+    for lab, o in person["per_label"].items():
+        if o["n"] or o["failed"]:
+            said = ", ".join(f"{k} {v}" for k, v in o["verdicts"].items() if v)
+            lines.append(f"| {lab} | {o['n']} | {o['right']} | {said} |")
+    return [*lines, ""]
 
 
 def sample_rows(picked: list[tuple[Known, Any]], s: str) -> list[dict[str, Any]]:

@@ -41,7 +41,8 @@ def test_the_page_is_blind_and_a_label_is_a_gold_row_of_its_own_set(tmp_path: Pa
     q = cg.build_queue(out, n=2, directory=ed)
     a, b = (it["id"] for it in q["items"])
     page = cg.page_queue(ed)
-    assert {k for it in page["items"] for k in it} == {"id", "title", "desc", "label"}  # no class, repo or model
+    # no class, repo or model; the repo-relative path is shown so test_quality is decided by location (v4)
+    assert {k for it in page["items"] for k in it} == {"id", "title", "desc", "path", "label"}
     assert cg.save_label(a, "race_condition", directory=ed)["labelled"] == 1
     with pytest.raises(KeyError):
         cg.save_label("p0", "ssrf", directory=ed)

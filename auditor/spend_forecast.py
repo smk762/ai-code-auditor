@@ -405,7 +405,9 @@ def _usd(v: float) -> str:
 
 
 def _top_lanes(f: dict[str, Any]) -> str:
-    return ", ".join(f"{ln} {_usd(s)}" for ln, s in list((f.get("month_by_lane") or {}).items())[:3] if s > 0)
+    top = sorted(((ln, s) for ln, s in (f.get("month_by_lane") or {}).items() if s and s > 0),
+                 key=lambda kv: kv[1], reverse=True)[:3]
+    return ", ".join(f"{ln} {_usd(s)}" for ln, s in top)
 
 
 def _check(name: str, status: str, detail: str, next_step: str = "", alert_key: str = "") -> dict[str, str]:

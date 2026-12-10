@@ -1578,7 +1578,7 @@ def get_class_relabel_page() -> HTMLResponse:
 
 @app.get("/audit/class-relabel.json")
 def get_class_relabel_json() -> JSONResponse:
-    """Gold rows the current class prompt's new classes may take, with their first label and any saved relabel."""
+    """Gold rows the current class prompt's new classes may take, with their current label and any saved relabel."""
     from auditor import finding_class_llm as llm
     from auditor import finding_class_review as review
     from auditor.finding_class import taxonomy
@@ -1593,7 +1593,7 @@ def get_class_relabel_json() -> JSONResponse:
                for c in sorted(tax.classes, key=lambda c: c.id not in new)]
     choices += [{"id": x, "description": d, "guard": "none", "new": False}
                 for x, d in (("logic_error", "plain logic bug, no other class"), (review.UNCLEAR, "can't tell"))]
-    items = [{k: r.get(k) for k in ("id", "set", "title", "desc", "label", "relabel")}
+    items = [{k: r.get(k) for k in ("id", "set", "title", "desc", "label", "label_first", "relabel")}
              for r in review.relabel_queue(rows, review.load_reviews(), llm.PROMPT_VERSION, tax)]
     return JSONResponse({"version": llm.PROMPT_VERSION, "new_classes": new, "choices": choices, "items": items})
 

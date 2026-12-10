@@ -718,6 +718,8 @@ def render(rep: dict[str, Any]) -> str:
     for c in rep["comparisons"]:
         lines += ["", f"{c['name']} · {c['tier']} · {c['rule']}" + (f" · from {c['start']}" if c["start"] else "")
                   + ("" if c["started"] else " · not started")]
+        if c.get("note"):
+            lines.append(f"  {c['note']}")
         lines.append(f"  {'agent':32} {'assigned':>8} {'open':>5} {'held':>5} {'tried':>5} {'resolved':>8} "
                      f"{'rate':>14} {'wontfix':>7} {'errors':>6} {'budget skip':>11} {'$/resolved':>11} "
                      f"{'tok/resolved':>12}")

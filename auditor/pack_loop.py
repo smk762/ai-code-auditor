@@ -23,8 +23,9 @@ pack as ``other`` feedback. The pack itself is untouched: only pack GC closes on
 
 **Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
-tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models' 10% shares, then LOW split
-between Haiku and Sonnet, so agents can be compared on like work; what no comparison deals goes to Sonnet. Each
+tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models' shares (10% each of
+MEDIUM; of LOW, Gemini 10% and Grok 50%), then LOW split between Haiku and Sonnet, so agents can be compared on like
+work; what no comparison deals goes to Sonnet. Each
 session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
 model that opened it. ``--model`` overrides.
 
@@ -80,12 +81,14 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1249,11 +1252,16 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
 
 # ── the loop ─────────────────────────────────────────────────────────────────
 
+# The run logs' appends: a compare run's lanes (auditor/comparison_sample.py) write them from several threads at once.
+_LOG_LOCK = threading.Lock()
+
+
 def _append(output_dir: Path, o: Outcome) -> None:
     d = output_dir / REPORT_DIR
     d.mkdir(parents=True, exist_ok=True)
-    with (d / f"{o.started_at[:10]}.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({**asdict(o), "hit": o.hit}) + "\n")
+    line = json.dumps({**asdict(o), "hit": o.hit}) + "\n"
+    with _LOG_LOCK, (d / f"{o.started_at[:10]}.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(line)
 
 
 def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
@@ -1266,7 +1274,7 @@ def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
     d.mkdir(parents=True, exist_ok=True)
     for r in ran:
         day = (r.started_at or datetime.now(UTC).isoformat())[:10]
-        with (d / f"ci-{day}.jsonl").open("a", encoding="utf-8") as fh:
+        with _LOG_LOCK, (d / f"ci-{day}.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(asdict(r)) + "\n")
 
 
@@ -1283,7 +1291,7 @@ def _append_skips(output_dir: Path, run_started: str, skips: list[dict[str, Any]
         return
     d = output_dir / REPORT_DIR
     d.mkdir(parents=True, exist_ok=True)
-    with (d / f"{SKIPS_PREFIX}{run_started[:10]}.jsonl").open("a", encoding="utf-8") as fh:
+    with _LOG_LOCK, (d / f"{SKIPS_PREFIX}{run_started[:10]}.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"run_started_at": run_started, "skips": skips}) + "\n")
 
 
@@ -1300,6 +1308,35 @@ def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
         logger.warning("pack-loop: couldn't record pre-flight feedback on %s: %s", pick.id, exc)
 
 
+class NotStarted(Exception):
+    """Raised by a *worker* of :func:`run` before anything is spent: its provider runs no more sessions in this run,
+    for *why* (*code* as in the skips log, e.g. ``month_budget``). The pick is passed over, not worked."""
+
+    def __init__(self, code: str, why: str):
+        super().__init__(why)
+        self.code, self.why = code, why
+
+
+@contextmanager
+def run_lock(output_dir: str | Path) -> Iterator[bool]:
+    """The pack loop's one-run-at-a-time lock (``pack_loop/.lock``), held for the block. Yields True when this
+    process got it, False when another run holds it."""
+    lock_path = Path(output_dir) / REPORT_DIR / ".lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+@contextmanager
+def _already_locked() -> Iterator[bool]:
+    yield True
+
+
 def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, budget_usd: float, per_pack_usd: float,
         per_severity: dict[str, int] | None = None, provider_budgets: dict[str, float | None] | None = None,
         deadline: datetime | None = None, stale_days: int = STALE_DAYS, severities: list[str] | None = None,
@@ -1307,7 +1344,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
         month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None,
-        report: Report | None = None) -> Report:
+        report: Report | None = None, locked: bool = False,
+        order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -1322,7 +1360,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     *holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
     :class:`pack_preflight.Preflight` on the configured mirrors unless given.
 
-    *report*: the caller's own :class:`Report` to fill, so what was spent before a raise is still in its hands."""
+    *report*: the caller's own :class:`Report` to fill, so what was spent before a raise is still in its hands.
+
+    A compare run's **lane** (``auditor/comparison_sample.py``) is one of several runs at once in one process:
+    *locked* says the caller holds :func:`run_lock` and has recovered (this run does neither), *order* hands the
+    picks out (it is asked for the next only once the last is done, and may hold one back while another lane works
+    its repo), and *latest* False leaves ``LATEST.json`` to the caller. A *worker* may raise :class:`NotStarted`."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -1332,15 +1375,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     if dry_run:
         rep.stopped = "dry run"
         return rep
-    lock_path = out / REPORT_DIR / ".lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with run_lock(out) if not locked else _already_locked() as got:
+        if not got:
             rep.stopped = "another pack loop is running"
             return rep
-        rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
+        if not locked:
+            rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
 
         # each provider's own budget for the night: Anthropic's is budget_usd, an outside one's comes from
         # provider_budgets (None or 0: it runs no session)
@@ -1384,73 +1424,85 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 g["packs"].append(pick.id)
 
         picks = [] if ci_only else rep.picks
-        for i, pick in enumerate(picks):
-            r = None if model else route(pick)
-            if limit is not None and len(rep.outcomes) >= limit:
-                rep.stopped = f"limit of {limit} packs"
-                break
-            if all(p in ended for p in budgets):
-                break  # every provider with a budget is done: no pick left could run
-            slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
-            provider = slot[0]
-            if provider in ended or provider not in budgets:
-                # its provider is done for tonight (or has no budget): the pack waits for it
-                passed_over(pick, r, ended_code.get(provider, "no_budget"),
-                            ended.get(provider, f"no night budget for {provider}"))
-                continue
-            cap = (per_severity or {}).get(provider)
-            if cap is not None and worked[slot] >= cap:
-                capped.add(f"{provider} {pick.severity or 'unknown'}")
-                passed_over(pick, r, "severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
-                continue  # this provider has had its share of this severity tonight: on to the next
-            session_usd, spent = session_cap(provider), spent_by(provider)
-            if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
-                ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
-                                   f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
-                ended_code[provider] = "night_budget"
-                passed_over(pick, r, "night_budget", ended[provider])
-                continue
-            if spent + session_usd > budgets[provider]:
-                ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
-                                   f"${budgets[provider]:.2f}")
-                ended_code[provider] = "night_budget"
-                passed_over(pick, r, "night_budget", ended[provider])
-                continue
-            if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
-                ended[provider] = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
-                                   f"under the next session's ${per_pack_usd:.2f} cap")
-                ended_code[provider] = "month_budget"
-                passed_over(pick, r, "month_budget", ended[provider])
-                continue
-            if deadline and datetime.now(UTC) >= deadline:
-                rep.stopped = "deadline"
-                break
-            if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
-                passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
-                continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
-            if why := check(pick.id, pick.status):
-                skip_preflight(out, rep, pick, why)
-                continue  # nothing spent: not a session, not a miss
-            logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
-            o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=session_usd,
-                       stale_days=stale_days, model=model)
-            o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
-            rep.outcomes.append(o)
-            worked[slot] += 1
-            _append(out, o)
-            if o.limited:
-                plan_limited = True
-                continue  # a usage refusal says nothing about the pack: not counted as a miss
-            # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
-            # every other's
-            misses[provider] = 0 if o.decided else misses[provider] + 1
-            if misses[provider] >= max_misses:
-                ended[provider] = f"{misses[provider]} sessions in a row ended without a decision"
-                ended_code[provider] = "provider_failing"
-        else:
-            i = len(picks)
+        dealt = iter(order(picks) if order else picks)
+        reached: set[str] = set()  # picks the loop has had in hand, worked or passed over
+        try:
+            for pick in dealt:
+                r = None if model else route(pick)
+                if limit is not None and len(rep.outcomes) >= limit:
+                    rep.stopped = f"limit of {limit} packs"
+                    break
+                if all(p in ended for p in budgets):
+                    break  # every provider with a budget is done: no pick left could run
+                reached.add(pick.id)
+                slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
+                provider = slot[0]
+                if provider in ended or provider not in budgets:
+                    # its provider is done for tonight (or has no budget): the pack waits for it
+                    passed_over(pick, r, ended_code.get(provider, "no_budget"),
+                                ended.get(provider, f"no night budget for {provider}"))
+                    continue
+                cap = (per_severity or {}).get(provider)
+                if cap is not None and worked[slot] >= cap:
+                    capped.add(f"{provider} {pick.severity or 'unknown'}")
+                    passed_over(pick, r, "severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
+                    continue  # this provider has had its share of this severity tonight: on to the next
+                session_usd, spent = session_cap(provider), spent_by(provider)
+                if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
+                    ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
+                                       f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
+                    ended_code[provider] = "night_budget"
+                    passed_over(pick, r, "night_budget", ended[provider])
+                    continue
+                if spent + session_usd > budgets[provider]:
+                    ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
+                                       f"${budgets[provider]:.2f}")
+                    ended_code[provider] = "night_budget"
+                    passed_over(pick, r, "night_budget", ended[provider])
+                    continue
+                if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
+                    ended[provider] = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
+                                       f"under the next session's ${per_pack_usd:.2f} cap")
+                    ended_code[provider] = "month_budget"
+                    passed_over(pick, r, "month_budget", ended[provider])
+                    continue
+                if deadline and datetime.now(UTC) >= deadline:
+                    rep.stopped = "deadline"
+                    reached.discard(pick.id)
+                    break
+                if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
+                    passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
+                    continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
+                if why := check(pick.id, pick.status):
+                    skip_preflight(out, rep, pick, why)
+                    continue  # nothing spent: not a session, not a miss
+                logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
+                try:
+                    o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=session_usd,
+                               stale_days=stale_days, model=model)
+                except NotStarted as no:  # refused before anything was spent: the provider's night ends, the pick waits
+                    ended[provider], ended_code[provider] = no.why, no.code
+                    passed_over(pick, r, no.code, no.why)
+                    continue
+                o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
+                rep.outcomes.append(o)
+                worked[slot] += 1
+                _append(out, o)
+                if o.limited:
+                    plan_limited = True
+                    continue  # a usage refusal says nothing about the pack: not counted as a miss
+                # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
+                # every other's
+                misses[provider] = 0 if o.decided else misses[provider] + 1
+                if misses[provider] >= max_misses:
+                    ended[provider] = f"{misses[provider]} sessions in a row ended without a decision"
+                    ended_code[provider] = "provider_failing"
+        finally:
+            close = getattr(dealt, "close", None)
+            if close is not None:
+                close()  # an order holding a pick (a lane's repo) lets it go, also when a session raises
         stop = rep.stopped or "every provider with a budget is done"
-        for pick in picks[i:]:
+        for pick in (p for p in picks if p.id not in reached):
             if not model:
                 passed_over(pick, route(pick), "not_reached", f"the run stopped first: {stop}")
         _append_skips(out, rep.started_at, list(skips.values()))
@@ -1464,9 +1516,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s)
             rep.ci += late
             _append_ci(out, late)
-    atomic_write_text(out / REPORT_DIR / "LATEST.json",
-                      json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str))
+    if latest:
+        write_latest(out, rep)
     return rep
+
+
+def write_latest(output_dir: Path, rep: Report) -> None:
+    atomic_write_text(output_dir / REPORT_DIR / "LATEST.json",
+                      json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str))
 
 
 def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = None) -> dict[str, Any]:

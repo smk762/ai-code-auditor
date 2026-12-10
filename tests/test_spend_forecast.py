@@ -139,6 +139,23 @@ def test_a_near_limit_provider_total_warns_naming_the_key_and_the_burning_lanes(
     assert "forecast:ai-audit-batch-review:spend.lanes.audit_batch_usd" not in c  # its own lane has room
 
 
+def test_top_lanes_filters_non_positive_and_sorts_by_spend_before_slicing() -> None:
+    f = {
+        "month_by_lane": {
+            "zero": 0.0,
+            "neg": -5.0,
+            "small": 1.5,
+            "big": 42.0,
+            "mid": 12.25,
+            "largest": 99.0,
+            "none": None,
+        }
+    }
+    assert spend_forecast._top_lanes(f) == "largest $99.00, big $42.00, mid $12.25"
+    assert spend_forecast._top_lanes({"month_by_lane": {"a": 0.0, "b": -1.0}}) == ""
+    assert spend_forecast._top_lanes({}) == ""
+
+
 def test_recorded_credit_short_of_a_run_warns(tmp_path: Path, lim) -> None:
     db = _ledger(tmp_path, [(_t(5, 18), "audit_batch", "claude-opus-5-5", 8.0)])
     SpendLedger(db).record_credit("anthropic", 3.0, ts=_t(7))
