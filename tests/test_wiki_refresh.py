@@ -73,7 +73,7 @@ def test_plan_and_incremental_rebuild(eco) -> None:
 
     _age_index(out, 8)
     p = rf.plan(out)
-    assert [(i.pages, i.reasons) for i in p.items] == [(["interfaces"], {"interfaces": "cited code changed in substance: other.py L1-L2"})]
+    assert [(i.pages, i.reasons) for i in p.items] == [(["interfaces"], {"interfaces": "cited code changed in substance: 1 of 1 cited ranges (100%, over 0%): other.py L1-L2"})]
     calls = len(fake.batches_created)
     rec = rf.refresh(out, runner=Runner(out, client=fake, poll_s=0), publish=False)
     assert rec["builds"]["internal"]["repos"]["svc"]["pages_written"] == ["interfaces"]
@@ -201,7 +201,7 @@ def test_old_entries_get_ranges_from_git_history(eco) -> None:
     assert rf.plan(out).skipped["svc/internal"] == "mirror moved, but no page has a critical change"
     (repo / "other.py").write_text(OTHER.replace("return 2", "return 20"))
     _commit(repo, "edit")
-    assert rf.plan(out).items[0].reasons == {"interfaces": "cited code changed in substance: other.py L1-L2"}
+    assert rf.plan(out).items[0].reasons == {"interfaces": "cited code changed in substance: 1 of 1 cited ranges (100%, over 0%): other.py L1-L2"}
 
 
 def test_old_entries_fall_back_to_file_hashes(eco) -> None:
@@ -279,7 +279,7 @@ def test_failed_page_retry_also_rebuilds_stale_pages(eco) -> None:
     # built today, so the weekly gate would hold back the stale page on its own
     item, = rf.plan(out).items
     assert item.pages == ["interfaces", "overview"]
-    assert item.reasons == {"overview": "last build failed", "interfaces": "cited code changed in substance: other.py L1-L2"}
+    assert item.reasons == {"overview": "last build failed", "interfaces": "cited code changed in substance: 1 of 1 cited ranges (100%, over 0%): other.py L1-L2"}
     rf.refresh(out, runner=Runner(out, client=fake, poll_s=0), publish=False)
     assert rf.plan(out).skipped["svc/internal"] == "up to date with the mirror"
 
@@ -358,7 +358,25 @@ def test_formatting_comments_and_moves_in_cited_lines_are_not_critical_but_subst
     _commit(repo, "substance")
     _age_index(out, 60)
     item, = rf.plan(out).items
-    assert item.reasons["overview"] == "cited code changed in substance: app.py L9-L12"
+    assert item.reasons["overview"] == "cited code changed in substance: 1 of 2 cited ranges (50%, over 0%): app.py L9-L12"
+
+
+def test_a_page_with_few_of_its_cited_ranges_changed_is_kept_until_enough_have(eco, set_limits) -> None:
+    out, repo = eco
+    rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    set_limits({"wiki.critical_share": 0.5})
+    app = (repo / "app.py").read_text()
+    (repo / "app.py").write_text(app.replace("return app", "return None"))  # 1 of the 2 ranges the page cites
+    _commit(repo, "one range")
+    _age_index(out, 60)
+    p = rf.plan(out)
+    assert not p.items and p.kept["svc/internal"]["overview"].startswith(
+        "no critical change (cited code changed in substance: 1 of 2 cited ranges (50%, at most 50% keeps the page)")
+    assert "svc/internal" not in p.moves  # never re-baselined while changed code is pending
+    (repo / "app.py").write_text((repo / "app.py").read_text().replace('"{}"', '"[]"'))  # the second range
+    _commit(repo, "two ranges")
+    item, = rf.plan(out).items  # the changes add up against the text the page was built from
+    assert item.reasons["overview"].startswith("cited code changed in substance: 2 of 2 cited ranges (100%, over 50%)")
 
 
 def test_import_order_and_comment_only_changes_are_classified_cosmetic() -> None:

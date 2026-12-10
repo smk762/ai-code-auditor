@@ -105,6 +105,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "wiki.min_interval_days": (DAYS0, 7.0),
     "wiki.internal_min_interval_days": (Kind(False, 0.0, nullable=True), None),
     "wiki.max_page_age_days": (Kind(False, 0.0, nullable=True), None),
+    "wiki.critical_share": (FRACTION, 0.0),
     "wiki.refresh_paused": (FLAG, False),
     "watchdog.quiet_max_days": (DAYS, 30.0),
     "watchdog.provider_quiet_hours": (Kind(False, 0.0, lo_open=True), 24.0),

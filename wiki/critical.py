@@ -3,10 +3,12 @@
 A page is a set of claims, each citing ``[path:Lstart-Lend]``, plus, for some page types, a list of the
 repo's public surface. It is rebuilt (a paid model call) only when one of those can now be wrong:
 
-- **cited code changed in substance**: the text at a range the page cites differs from the text it was built
-  from, once whitespace, blank lines, comments and the order of import lines are left out, and the old text
-  can't be found anywhere else in the file either (code that only moved is tracked to its new lines, and the
-  page's citations are renumbered for free: :func:`reanchor`);
+- **cited code changed in substance**, in more than ``wiki.critical_share`` of the ranges the page cites: the
+  text at a cited range differs from the text it was built from, once whitespace, blank lines, comments and the
+  order of import lines are left out, and the old text can't be found anywhere else in the file either (code
+  that only moved is tracked to its new lines, and the page's citations are renumbered for free:
+  :func:`reanchor`). A page cites some 30-60 ranges; one edited function among them doesn't make it wrong
+  enough to pay for, and changes add up against the text the page was built from until they do;
 - **a cited file is gone** (deleted or renamed), or a cited range no longer exists in it;
 - **the public surface the page documents changed** (``PAGE_SURFACE``): an HTTP route, CLI command or option,
   or environment variable added or removed for the interfaces page; a declared dependency for the integration
@@ -136,7 +138,7 @@ def classify_range(old_lines: list[str], new_lines: list[str], a: int, b: int, l
         if sorted(t for _, t in old_n) == sorted(t for _, t in new_n) and all(
                 _IMPORT.match(o[0]) and _IMPORT.match(n[0]) for o, n in zip(old_n, new_n, strict=True) if o[1] != n[1]):
             return RangeVerdict((a, b), "imports", (a, b))
-    return RangeVerdict((a, b), "changed")
+    return RangeVerdict((a, b), "gone" if b > len(new_lines) else "changed")  # past the end: the cited lines are gone
 
 
 def classify_file(path: str, old_text: str, new_text: str | None, ranges: list[list[int]]) -> list[RangeVerdict]:

@@ -164,12 +164,28 @@ def _page_age(e: dict[str, Any], now: datetime) -> timedelta | None:
         return None
 
 
+def critical_share() -> float:
+    """``wiki.critical_share``: the share of a page's cited ranges that must have changed in substance before the
+    page is rebuilt for it (0 = any one)."""
+    return float(limits.get("wiki.critical_share") or 0.0)
+
+
 def _check_ranges(repo, e: dict[str, Any], ranges: dict[str, dict[str, Any]], root: Path,
                   moves: dict[str, dict[tuple[int, int], tuple[int, int]]]) -> tuple[str | None, list[str]]:
-    """(why the page must be rebuilt, or None; what changed that isn't critical) from its cited ranges."""
+    """(why the page must be rebuilt, or None; what changed that isn't critical) from its cited ranges.
+
+    A cited file or range that is gone is critical on its own (the claim citing it can't stand). Ranges whose code
+    changed in substance are counted: the page is rebuilt once more than ``critical_share()`` of its cited ranges
+    have, and kept (with the count) below that, so one edited function out of fifty cited doesn't buy a page.
+    Changes accumulate against the text the page was built from, so a page kept now is rebuilt once enough has
+    changed. Moves are renumbered (``moves``) only on a page none of whose cited code changed in substance:
+    renumbering re-baselines the page on the code as it is now."""
     from wiki import critical
 
     notes: list[str] = []
+    total = sum(len(info["ranges"]) for info in ranges.values())
+    changed: list[str] = []
+    page_moves: dict[str, dict[tuple[int, int], tuple[int, int]]] = {}
     for path, info in ranges.items():
         text, missing = _read_cited(root, path)
         if text is None:
@@ -180,13 +196,25 @@ def _check_ranges(repo, e: dict[str, Any], ranges: dict[str, dict[str, Any]], ro
         old = _text_at(repo, sha, path) if sha else None
         if old is None or range_hash(old.splitlines(), info["ranges"]) != info["hash"]:
             # the text the page was built from can't be read back: only an exact match vouches for it
-            return f"cited lines changed: {path}", notes
+            changed += [f"{path} (built text unreadable)"] * len(info["ranges"])
+            continue
         verdicts = critical.classify_file(path, old, text, info["ranges"])
-        if any(v.critical for v in verdicts):
-            return critical.describe(path, verdicts), notes
-        notes.append(critical.describe(path, verdicts))
+        if gone := [v for v in verdicts if v.kind == "gone"]:
+            return f"cited lines gone: {path} L{gone[0].old[0]}-L{gone[0].old[1]}", notes
+        changed += [f"{path} L{v.old[0]}-L{v.old[1]}" for v in verdicts if v.kind == "changed"]
+        if not any(v.critical for v in verdicts):
+            notes.append(critical.describe(path, verdicts))
         if moved := {v.old: v.new for v in verdicts if v.kind == "moved" and v.new}:
-            moves[path] = moved
+            page_moves[path] = moved
+    if changed:
+        share, limit = len(changed) / max(total, 1), critical_share()
+        summary = f"cited code changed in substance: {len(changed)} of {total} cited ranges ({share:.0%}"
+        first = ", ".join(changed[:3]) + (" …" if len(changed) > 3 else "")
+        if share > limit:
+            return f"{summary}, over {limit:.0%}): {first}", notes
+        notes.insert(0, f"{summary}, at most {limit:.0%} keeps the page): {first}")
+    else:
+        moves.update(page_moves)
     return None, notes
 
 
