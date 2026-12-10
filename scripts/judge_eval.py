@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,25 @@ def _model_eval():
     spec.loader.exec_module(mod)
     return mod
 
+
+
+def replay(sample: Path, mirrors: dict[str, Path]) -> tuple[list, list]:
+    """The (Known, unit) cases of an earlier run's sample.json, real and false, each unit cut again from its mirror
+    at the recorded commit. A case whose unit can't be cut, or comes out with another id, stops the run: a replay
+    that silently judged other code would not be the same check."""
+    from dataclasses import fields
+
+    names = {f.name for f in fields(prompt_retention.Known)}
+    out: dict[str, list] = {judge_eval.REAL: [], judge_eval.FALSE: []}
+    for row in json.loads(sample.read_text(encoding="utf-8")):
+        k = prompt_retention.Known(**{n: row[n] for n in names if n in row})
+        if k.repo not in mirrors:
+            raise SystemExit(f"replay: no mirror for {k.repo} ({k.pack})")
+        unit, why = prompt_retention.cut_unit(k, mirrors[k.repo])
+        if unit is None or unit.id != row.get("unit"):
+            raise SystemExit(f"replay: {k.pack} no longer cuts to {row.get('unit')} ({why or unit and unit.id})")
+        out[row["set"]].append((k, unit))
+    return out[judge_eval.REAL], out[judge_eval.FALSE]
 
 def main() -> int:
     try:
@@ -70,6 +90,10 @@ def _main() -> int:
                     help="let the judge read the repo at each case's commit (model_eval --judge-mirror)")
     ap.add_argument("--exclude", action="append", default=[], metavar="SAMPLE_JSON",
                     help="leave out every pack in an earlier run's sample.json (a held-out set); repeatable")
+    ap.add_argument("--replay", default="", metavar="SAMPLE_JSON",
+                    help="judge exactly the cases of an earlier run's sample.json (each unit cut again at its commit "
+                         "and checked against the recorded id), not a new sample: the packs change, a seed's draw "
+                         "with them")
     ap.add_argument("--labels", default="", metavar="LABEL_THESE.md",
                     help="a person's filled-in checklist: score the labelled cases against it too")
     ap.add_argument("--rescore", default="", metavar="RUN_DIR",
@@ -100,11 +124,16 @@ def _main() -> int:
 
     held_out = {str(r.get("pack")) for path in args.exclude
                 for r in json.loads(Path(path).read_text(encoding="utf-8"))}
-    real_pool = [k for k in prompt_retention.eligible(packs_dir, fidelity=load_labels()) if k.pack not in held_out]
-    real, real_skipped = prompt_retention.sample(real_pool, args.n_real, args.seed, mirrors)
-    false_pool, pool_skipped = judge_eval.known_false(packs_dir, mirrors)
-    false_pool = [k for k in false_pool if k.pack not in held_out]
-    false, false_skipped = prompt_retention.sample(false_pool, args.n_false, args.seed, mirrors)
+    if args.replay:
+        real, false = replay(Path(args.replay), mirrors)
+        real_skipped, false_pool, pool_skipped, false_skipped = Counter(), false, Counter(), Counter()
+    else:
+        real_pool = [k for k in prompt_retention.eligible(packs_dir, fidelity=load_labels())
+                     if k.pack not in held_out]
+        real, real_skipped = prompt_retention.sample(real_pool, args.n_real, args.seed, mirrors)
+        false_pool, pool_skipped = judge_eval.known_false(packs_dir, mirrors)
+        false_pool = [k for k in false_pool if k.pack not in held_out]
+        false, false_skipped = prompt_retention.sample(false_pool, args.n_false, args.seed, mirrors)
     print(f"known real: {len(real)} sampled" + (f"; skipped {dict(real_skipped)}" if real_skipped else ""))
     print(f"known false: {len(false_pool)} eligible, {len(false)} sampled"
           + (f"; skipped {dict(pool_skipped + false_skipped)}" if pool_skipped or false_skipped else ""))
