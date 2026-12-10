@@ -227,3 +227,20 @@ def test_a_vitest_file_that_loads_nothing_on_dev_is_noted(tmp_path, monkeypatch)
     assert res.repro == ["web/src/old.test.ts::t"]
     assert any("src/new.test.ts gave no results on dev" in n for n in res.notes), res.notes
     assert not any("old.test.ts gave no results" in n for n in res.notes)
+
+
+def test_a_config_patch_in_a_node_repo_is_checked_with_its_dependencies_installed(tmp_path, monkeypatch):
+    """35 argus-sightline validations in one day failed on "vitest: not found": nothing had been installed."""
+    from auditor import validate_node, validator
+
+    (tmp_path / "package.json").write_text('{"name": "x", "scripts": {"test": "vitest run"}}')
+    seen: list[list[str]] = []
+
+    def checked(tree, files, **kw):
+        seen.append(files)
+        return validate_node.NodeOutcome(ran=[], notes=[], unvalidated=["package.json: install failed"])
+
+    monkeypatch.setattr(validate_node, "validate_node_projects", checked)
+    monkeypatch.setattr(validator, "validate_repo", lambda *a, **k: pytest.fail("npm test with nothing installed"))
+    res = validator.validate_patch_tree(None, tmp_path, [".github/workflows/ci.yml"], cache_dir=tmp_path / "c")
+    assert seen == [["package.json"]] and res.skipped_reason  # an install that failed is a skip, never a pass

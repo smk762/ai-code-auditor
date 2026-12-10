@@ -89,7 +89,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `pack_feedback(pack_id, category, message, agent)`
 
-**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo: name it; later hand-offs leave the pack out), it needs more than one PR (too_big), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
+**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo: name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
 
 ### `pack_set_status(pack_id, status, note, force)`
 

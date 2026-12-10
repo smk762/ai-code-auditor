@@ -189,13 +189,14 @@ Never run the whole suite or a directory of tests: validate_patch runs the full 
 with nothing changed since its last run. A pack you judge wrong or blocked needs no test unless a test is your evidence.
 
 validate_patch: once for each fix you believe complete (rules 1 and 2 pass), at most {max_validates} times.
-- Name your repro test in "pack_tests" and say "agent" on the first call.
+- Name your repro test in "pack_tests", a map from the pack id to its tests: {{"{pack_id}": ["tests/test_x.py::test_y"]}},
+  and say "agent" on the first call.
 - Save the whole response to a file and read it from there:
   curl -s --max-time {validate_max_time} -o /tmp/vp-{pack_id}.json ... (Bash timeout 600000). Read passed, the pack's
   status, reason and failures. Never send it again to see its output. If the call times out on your side or moves to
   the background, the run is still going: wait for the file, don't resend. If it says the tests timed out, or that
   the timeout circuit refuses the commit, don't validate again: that is the environment, not your fix.
-- 429: wait Retry-After seconds and resend. A fail: read why, fix, and only then validate again.
+- 429: sleep for the seconds its Retry-After header gives (add -D to save the headers), then resend; never sooner. A fail: read why, fix, and only then validate again.
 The loop records every test and validate_patch command you run."""
 
 PREAMBLE = """You are running unattended in the nightly pack loop of the ai-code-auditor. Nobody will answer a question:
@@ -879,13 +880,14 @@ def pr_for(worktree: Path, branch: str) -> str:
 
 # ── what a session ran: read from its transcript ─────────────────────────────
 
+_VALIDATE_CMD = re.compile(r"\bcurl\b.*?/audit/validate_patch", re.DOTALL)
 _TEST_CMD = re.compile(r"\b(pytest|vitest|jest|npm (?:run )?test|pnpm (?:run )?test|yarn test|go test|cargo test)\b")
 _NAMED_TEST = re.compile(r"(\S+\.(?:py|[cm]?[jt]sx?)\b|::|\s-k\s)")
 
 
 def classify(cmd: str) -> str:
     """What a shell command is, for the test rules: validate, ci_watch, full_suite, test, or other."""
-    if "validate_patch" in cmd:
+    if _VALIDATE_CMD.search(cmd):  # a POST to the route, not a PR body or a wait that only names it
         return "validate"
     if "gh pr checks" in cmd and "--watch" in cmd:
         return "ci_watch"
