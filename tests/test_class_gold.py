@@ -49,7 +49,7 @@ def test_the_page_is_blind_and_a_label_is_a_gold_row_of_its_own_set(tmp_path: Pa
     with pytest.raises(ValueError):
         cg.save_label(b, "bogus", directory=ed)
     gold = {r["id"]: r for r in review.load_gold(ed)}
-    assert (gold[a]["label"], gold[a]["set"]) == ("race_condition", cg.SET)
+    assert (gold[a]["label"], gold[a]["set"]) == ("race_condition", "test2")
     cg.save_label(a, "", directory=ed)
     assert a not in {r["id"] for r in review.load_gold(ed)}
 
@@ -62,11 +62,32 @@ def test_promote_needs_the_whole_set_and_keeps_a_backup(tmp_path: Path) -> None:
         cg.promote(ed)
     cg.save_label(q["items"][1]["id"], "unclear", directory=ed)
     before = (ed / "finding_classes_test.jsonl").read_text()
-    assert cg.promote(ed) == {"test_to_dev": 1, "test2_to_test": 2}
+    assert cg.promote(ed) == {"test_to_dev": 1, "blind_to_test": 2}
     sets = {r["id"]: r["set"] for r in review.load_gold(ed, reviewed=False)}
     assert sets["p0"] == "dev" and sets["old-dev"] == "dev"
     assert {sets[it["id"]] for it in q["items"]} == {"test"}
     assert (ed / "finding_classes_test.jsonl.bak").read_text() == before
+
+
+def test_the_next_set_after_a_promotion_is_its_own_and_pushes_the_last_one_to_dev(tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    first = cg.build_queue(out, n=2, directory=ed)
+    for it in first["items"]:
+        cg.save_label(it["id"], "ssrf", directory=ed)
+    cg.promote(ed)
+    second = cg.build_queue(out, n=2, directory=ed)  # promoted labels don't block a new set
+    assert (first["set"], second["set"]) == ("test2", "test3")
+    assert not {it["id"] for it in first["items"]} & {it["id"] for it in second["items"]}  # labelled rows are gold
+    assert cg.page_queue(ed)["items"][0]["label"] == "" and cg.recheck_queue(ed) == []
+    cg.save_label(second["items"][0]["id"], "data_integrity", directory=ed)
+    assert (ed / "finding_classes_test3.jsonl").exists() and len(cg.load_labels(ed)) == 1
+    with pytest.raises(FileExistsError):
+        cg.build_queue(out, n=2, directory=ed)  # unpromoted labels do
+    cg.save_label(second["items"][1]["id"], "ssrf", directory=ed)
+    assert cg.promote(ed) == {"test_to_dev": 2, "blind_to_test": 2}
+    sets = {r["id"]: r["set"] for r in review.load_gold(ed, reviewed=False)}
+    assert {sets[it["id"]] for it in first["items"]} == {"dev"}
+    assert {sets[it["id"]] for it in second["items"]} == {"test"}
 
 
 def test_a_recheck_picks_rows_by_label_alone_and_outranks_the_first_label(tmp_path: Path) -> None:
