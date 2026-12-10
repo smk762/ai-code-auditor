@@ -1850,7 +1850,8 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
 
 def _refuse_agent_session(what: str) -> None:
     """A grant is a person's: an agent session (``AI_AUDIT_AGENT_TOKEN`` set) is refused, as the API refuses
-    every agent token. With auth off the admin JWT check passes without one, so this is the only gate there."""
+    every agent token. With auth off the admin JWT check passes without one, so this is the only check there, and a
+    weak one: it reads an env var the session controls (a session that clears it, or never had it, passes)."""
     if os.getenv("AI_AUDIT_AGENT_TOKEN", "").strip():
         raise SystemExit(f"ai-audit {what}: an agent session can't add or revoke a grant (AI_AUDIT_AGENT_TOKEN is "
                          "set); only a person does")

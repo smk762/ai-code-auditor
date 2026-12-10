@@ -225,3 +225,14 @@ def test_revoking_by_agent_matches_the_model_ids_dashed_form() -> None:
     assert agent_tokens.revoke(agent="claude-code:claude-opus-5-5") == 1
     with pytest.raises(agent_tokens.TokenRefused):
         agent_tokens.resolve(tok)
+
+
+@pytest.mark.parametrize("blank", [" ", "\t", "  \n"])
+def test_a_blank_agent_is_refused_never_every_agent(blank: str) -> None:
+    # `agent-token revoke --agent "$AGENT"` with AGENT a stray space must not read as "no agent filter" and cut off
+    # every machine's token at once
+    toks = [agent_tokens.add("claude-code:claude-opus-5.5", "work"), agent_tokens.add("codex", "work")]
+    with pytest.raises(ValueError, match="name an agent"):
+        agent_tokens.revoke(agent=blank)
+    for t in toks:
+        agent_tokens.resolve(t)  # still live
