@@ -24,7 +24,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 from mcp.server.fastmcp import Context, FastMCP
@@ -32,10 +32,11 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from pydantic import Field
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from auditor import agent_tokens, trailers, untrusted
+from auditor import agent_tokens, clear_packs, trailers, untrusted
 from auditor.validate_client import request_timeout_s
 from auditor.pack_feedback import Category as FeedbackCategory
 
@@ -61,6 +62,8 @@ patch, pack_id) → commit with the trailers from pr_summary → push and open t
 with evidence: for a bug or security pack, a test in the patch that fails on dev and passes with the fix.
 If a pack is wrong or you are blocked, call pack_feedback before moving on, then release the claim
 (pack_set_status(id, "open")). Search the wiki and packs with search before crawling code.
+To work packs one after another, packs_next(repo, severity) gives the next one to claim, and the clear_packs prompt
+is the whole loop with its stop conditions.
 
 """ + trailers.PR_STEP + "\n\n" + trailers.TAG_RULE + "\n\n" + untrusted.NOTE + """
 
@@ -140,7 +143,10 @@ def _explain(resp: httpx.Response) -> str:
 
 
 async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] | None = None,
-                body: dict[str, Any] | None = None, timeout_s: float = CALL_TIMEOUT_S) -> httpx.Response:
+                body: dict[str, Any] | None = None, timeout_s: float = CALL_TIMEOUT_S,
+                base_url: str = "http://audit-api") -> httpx.Response:
+    """Call the route in-process. *base_url* is the base the route sees as its own: a route that writes a URL into
+    its answer (the clear-packs text) is called on the base the client reached this server on."""
     if _State.app is None:
         raise RuntimeError("mcp_server.mount() was never called")
     headers: dict[str, str] = {}
@@ -152,7 +158,7 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     transport = httpx.ASGITransport(app=_State.app)
     # ASGITransport calls the app in-process and enforces none of httpx's timeouts, so the deadline is ours
-    async with httpx.AsyncClient(transport=transport, base_url="http://audit-api") as client:
+    async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
         try:
             resp = await asyncio.wait_for(client.request(method, path, params=params, json=body, headers=headers),
                                           timeout=timeout_s)
@@ -194,6 +200,17 @@ async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]
     other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs
     handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap)."""
     return (await _call(ctx, "GET", "/audit/work/handoff", params={"repo": repo, "ids": ids})).json()
+
+
+@_tool("read")
+async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical", "high", "medium", "low"] = "all",
+                     skip: list[str] | None = None) -> dict[str, Any]:
+    """The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop
+    would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back
+    (a fixed comparison sample's packs, stale claims, your skip list). none says why there is nothing to take. It
+    claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip."""
+    return (await _call(ctx, "GET", "/audit/work/next", params={
+        "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()
 
 
 @_tool("read")
@@ -310,6 +327,33 @@ async def tag_repo(ctx: Context, repo: str, level: str) -> dict[str, Any]:
     return (await _call(ctx, "POST", "/audit/autonomy/tag", body={"repo": repo, "level": level})).json()
 
 
+# ── prompts ──────────────────────────────────────────────────────────────────
+
+@mcp.prompt(name=clear_packs.PROMPT_NAME, title="Clear audit packs",
+            description="Work a repo's audit packs one at a time until a count, nothing left, or a stop condition: "
+                        "next pack, claim, fix, validate_patch, PR, CI, merge only through merge_pr. Arguments: "
+                        "severity (critical, high, medium, low, all), count (a number, or all), repo (default: "
+                        "your checkout's).")
+async def clear_packs_prompt(
+    ctx: Context,
+    severity: Annotated[str, Field(description="critical, high, medium, low or all (default)")] = "all",
+    count: Annotated[str, Field(description="packs to take; all or empty: until none is left")] = "",
+    repo: Annotated[str, Field(description="the repo; empty: the one your checkout is of")] = "",
+) -> str:
+    """The text of GET /audit/work/clear-packs, fetched on the base this client reached the server on."""
+    request = ctx.request_context.request
+    base = str(request.base_url).rstrip("/") if request is not None else "http://audit-api"
+    try:
+        return (await _call(ctx, "GET", "/audit/work/clear-packs", base_url=base, params={
+            "severity": severity, "count": count, "repo": repo, "format": "text"})).text
+    except ModelFacingError:
+        raise
+    except Exception:  # noqa: BLE001 — a prompt boundary: logged whole here, never shown to the model
+        logger.exception("MCP prompt clear_packs failed")
+        raise ModelFacingError("ai-code-auditor hit an internal error building clear_packs; the audit-api log has "
+                               "the details.") from None
+
+
 # ── mounting ─────────────────────────────────────────────────────────────────
 
 async def _endpoint(scope: Any, receive: Any, send: Any) -> None:
@@ -362,4 +406,12 @@ def tool_reference() -> str:
         lines += [f"### `{tool.name}({sig})`", "",
                   f"**{'Read-only' if TOOLS[tool.name] == 'read' else 'Changes state (needs the token)'}.** "
                   + " ".join(inspect.cleandoc(tool.description or "").split()), ""]
+    lines += ["## Prompts", "",
+              "A prompt is a ready-made instruction the client fills in and sends as your message. Claude Code lists "
+              "each as a slash command, `/mcp__ai-audit__<name>`, its arguments given in order after it.", ""]
+    for prompt in sorted(mcp._prompt_manager.list_prompts(), key=lambda p: p.name):
+        args = " ".join(f"[{a.name}]" if not a.required else a.name for a in prompt.arguments or [])
+        lines += [f"### `/mcp__ai-audit__{prompt.name} {args}`", "",
+                  " ".join(inspect.cleandoc(prompt.description or "").split()), ""]
+        lines += [f"- `{a.name}`: {a.description or ''}" for a in prompt.arguments or []] + [""]
     return "\n".join(lines).rstrip() + "\n"

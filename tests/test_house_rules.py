@@ -33,6 +33,15 @@ def _flat(text: str) -> str:
     return " ".join(str(text).split())
 
 
+def _clear_packs_text() -> str:
+    """The clear-packs loop (auditor/clear_packs.py) in every variant: the MCP prompt, its route and the work page's
+    form serve this one text (test_clear_packs::test_the_route_the_prompt_and_the_page_serve_one_text)."""
+    from auditor import clear_packs
+
+    return "\n".join(clear_packs.instructions("http://api", repo=r, severity=s, count=c)["prompt"]
+                     for r in ("", "demo") for s in clear_packs.SEVERITY_CHOICES for c in ("", "3"))
+
+
 def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path) -> None:
     """#546: the merge route is the only way an agent merges, and `dev` refuses everything else but an admin bypass.
     `gh pr merge` is named once, in the prohibition the house rules state (trailers.NO_OTHER_MERGE); any other
@@ -59,6 +68,7 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
         "MCP instructions": mcp_server.INSTRUCTIONS,
         "work hand-off": work._handoff(entry, "demo", ["p1"], base_url="http://api")["prompt"],
         "loop hand-off": work._handoff(entry, "demo", ["p1"], base_url="http://api", loop=True)["prompt"],
+        "clear-packs loop": _clear_packs_text(),
         "pack-loop prompts": pack_loop.PREAMBLE + pack_loop.CI_FIX,
         "fix-loop prompts": fix_loop.SYSTEM + fix_loop.CI_SYSTEM,
         "pack briefs": brief.to_brief_md() + cycle.to_brief_md(),
@@ -99,6 +109,7 @@ def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> N
         "MCP instructions": mcp_server.INSTRUCTIONS, **{f"MCP {k}": v for k, v in tools.items()},
         "work hand-off": work._handoff(entry, "demo", ["p1"], base_url="http://api")["prompt"],
         "loop hand-off": work._handoff(entry, "demo", ["p1"], base_url="http://api", loop=True)["prompt"],
+        "clear-packs loop": _clear_packs_text(),
         "pack-loop prompts": pack_loop.PREAMBLE + pack_loop.CI_FIX,
         "fix-loop prompts": fix_loop.SYSTEM + fix_loop.CI_SYSTEM,
         "pack brief": brief.to_brief_md(),

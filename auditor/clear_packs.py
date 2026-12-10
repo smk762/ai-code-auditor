@@ -1,0 +1,212 @@
+"""Clear packs from an interactive session: one loop an IDE agent runs over a repo's packs, and the next pack it takes.
+
+Interactive sessions (Claude Code, Cursor) run on a person's subscription, not API dollars, so every pack one clears is
+one the paid nightly loop doesn't have to work. Two parts, both read-only:
+
+* :func:`instructions` is the loop's text: get the next pack, claim it, fix, validate, commit, PR, follow CI, merge
+  only through the server, then the next, until a stop condition holds. Its per-pack steps are the work hand-off's
+  own (:func:`auditor.work.pack_steps`, which ends in :data:`auditor.trailers.PR_STEP`), so the rules are stated once.
+  It is served three ways, the same text each time: the MCP prompt ``clear_packs`` (Claude Code's
+  ``/mcp__ai-audit__clear_packs <severity> <count> [repo]``), ``GET /audit/work/clear-packs`` (``format=text`` for
+  an agent without MCP), and the work page's form, which copies a line fetching it from that route.
+* :func:`next_pack` (``GET /audit/work/next``, MCP ``packs_next``) answers the single next pack of a repo, in the order
+  the nightly loop would pick it (:func:`auditor.pack_loop.select`, with the repo's mirror standing in for a checkout,
+  so "validate_patch can test it" is judged the same way), with its brief and how many are left per severity. It
+  claims nothing: the claim route is compare-and-set under the pack lock (``agent_pack.update_pack_status`` with
+  ``CLAIMABLE_STATUSES``), so two sessions told the same pack can't both hold it; the loser gets a 409 and asks
+  again with the pack in ``skip``. The nightly loop skips every live claim, so a pack an interactive session claimed
+  is never worked twice.
+
+What it holds back, and why:
+
+* a pack in a **fixed comparison sample** (``config/comparisons.yaml``'s ``sample:``, e.g. ``low-cheap-4way-1``)
+  that its arm hasn't worked yet: each must be worked once by the arm the hash dealt it, and one resolved elsewhere
+  is lost to that arm's n for good (``comparison_sample.plan`` counts it under ``never``). Once its arm has had
+  its session, the pack is ordinary work again.
+* a **stale claim** the nightly loop would release: a work token can't take a held pack over (no ``force``), so
+  offering one would only earn a 409.
+
+A pack the open-ended hash splits deal (the outside models' shares, the Haiku/Sonnet LOW trial) is handed out: those
+comparisons deal every pack of their tier for as long as they run and count only sessions the pack loop ran, so an
+interactive session taking packs in severity order, whatever their arm, thins every arm alike and biases none.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+from typing import Any, Literal, get_args
+from urllib.parse import quote
+
+from auditor import untrusted, work
+
+Severity = Literal["all", "critical", "high", "medium", "low"]
+SEVERITY_CHOICES: tuple[str, ...] = get_args(Severity)
+PROMPT_NAME = "clear_packs"
+MCP_SERVER_NAME = "ai-audit"  # the name docs/mcp.md's `claude mcp add` gives the server
+SLASH = f"/mcp__{MCP_SERVER_NAME}__{PROMPT_NAME}"
+MAX_SKIP = 200
+
+
+def severities(severity: str) -> list[str] | None:
+    """The pack severities *severity* covers (None: all). high, medium and low are the risk tiers the nightly loop
+    routes by (``risk.SEVERITIES``: high takes CRITICAL too, low takes INFO); critical is CRITICAL alone."""
+    from auditor import risk
+
+    s = (severity or "all").strip().lower()
+    if s not in SEVERITY_CHOICES:
+        raise ValueError(f"severity must be one of {', '.join(SEVERITY_CHOICES)}")
+    if s == "all":
+        return None
+    return ["CRITICAL"] if s == "critical" else list(risk.SEVERITIES[s.upper()])  # type: ignore[index]
+
+
+def parse_count(count: Any) -> int | None:
+    """*count* as a number of packs, or None for "until none is left" ("", "all")."""
+    c = str(count if count is not None else "").strip().lower()
+    if c in ("", "all"):
+        return None
+    try:
+        n = int(c)
+    except ValueError:
+        raise ValueError("count must be a whole number of packs, or all") from None
+    if n < 1:
+        raise ValueError("count must be at least 1, or all")
+    return n
+
+
+def known_repos(output_dir: str | Path) -> set[str]:
+    return {str(e.get("repo")) for e in work._index_entries(Path(output_dir)) if e.get("repo")}
+
+
+# ── the next pack ────────────────────────────────────────────────────────────
+
+def _sampled(output_dir: Path) -> dict[str, str]:
+    """``{pack id: comparison}`` of the packs a fixed sample still waits to have its arm work."""
+    from auditor import comparison_sample, comparisons
+
+    out: dict[str, str] = {}
+    for c in comparisons.load():
+        if not c.sample:
+            continue
+        done = comparison_sample.attempted(output_dir, c.name)
+        out.update({pid: c.name for pid, _ in c.sample_ids if pid not in done})
+    return out
+
+
+def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip: list[str] | None = None,
+              mirrors: dict[str, Path] | None = None) -> dict[str, Any]:
+    """The next pack an interactive agent should take in *repo*, or ``none`` with why; never claims it.
+
+    ``pack`` is the most severe eligible pack, ``remaining`` how many eligible packs are left per severity (this one
+    included, *skip* left out), ``held_back`` what was left out on purpose and why, and ``not_eligible`` how many of
+    the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...).
+    Raises ValueError for a bad severity."""
+    from auditor import comparisons, pack_loop
+    from auditor.repo_paths import mirror_paths
+
+    out = Path(output_dir)
+    sevs = severities(severity)
+    skip_ids = {s.strip() for s in (skip or []) if s and s.strip()}
+    res: dict[str, Any] = {"repo": repo, "severity": (severity or "all").lower(), "pack": None, "brief": "",
+                           "remaining": {"total": 0, "by_severity": {}}, "held_back": {}, "not_eligible": 0}
+    if repo not in known_repos(out):
+        return {**res, "known": False,
+                "none": f"the ai-code-auditor has no packs for a repo named {repo!r}: stop, and check the name"}
+    mirror = (mirrors if mirrors is not None else mirror_paths()).get(repo)
+    if mirror is None:
+        return {**res, "known": True,
+                "none": f"the server has no mirror of {repo}, so validate_patch can't test a fix there: stop"}
+    try:
+        sampled = _sampled(out)
+    except comparisons.ComparisonsError as exc:
+        return {**res, "known": True, "none": f"config/comparisons.yaml can't be read ({exc}): stop and tell a person"}
+    picks, skipped = pack_loop.select(out, repos=[repo], severities=sevs, checkout_map={repo: mirror},
+                                      interactive=True)
+    held: Counter[str] = Counter()
+    eligible = []
+    for p in picks:
+        if p.id in skip_ids:
+            held["skipped by you"] += 1
+        elif p.stale_claim:
+            held["a stale claim: the nightly loop releases it first"] += 1
+        elif p.id in sampled:
+            held[f"in the fixed comparison sample {sampled[p.id]}: its arm works it once"] += 1
+        else:
+            eligible.append(p)
+    by_sev = Counter(p.severity or "UNKNOWN" for p in eligible)
+    res.update({"known": True, "held_back": dict(held), "not_eligible": len(skipped),
+                "remaining": {"total": len(eligible), "by_severity": dict(by_sev)}})
+    if not eligible:
+        return {**res, "none": f"no eligible {res['severity']} pack is left in {repo}"}
+    p = eligible[0]
+    res["pack"] = {"id": p.id, "severity": p.severity, "title": untrusted.block(p.title) if p.title else "",
+                   "status": p.status, "path": work._rel(repo, p.file_path) if p.file_path else "",
+                   "finding_class": p.finding_class}
+    return res
+
+
+# ── the loop's text ──────────────────────────────────────────────────────────
+
+def instructions(base_url: str, *, repo: str = "", severity: str = "all", count: Any = "") -> dict[str, Any]:
+    """The clear-packs loop for an interactive agent: ``prompt`` is the text (the MCP prompt and ``format=text``
+    serve exactly this), ``instruction`` the one line the work page copies, ``slash`` the MCP slash command.
+    Raises ValueError for a bad severity or count."""
+    n = parse_count(count)
+    sev = (severity or "all").strip().lower()
+    base = base_url.rstrip("/")
+    name = repo or "<repo>"
+    from auditor.pack_loop import MAX_CONSECUTIVE_MISSES as misses  # the unattended loop's patience
+
+    steps = work.pack_steps(base, name)
+    next_q = f"repo={quote(name, safe='<>')}&severity={sev}&skip=<ids you passed over, comma-separated>"
+    covered = severities(sev)
+    which = (f"its {sev} packs ({', '.join(covered)}), most severe first" if covered
+             else "every pack, most severe first")
+    how_many = f"{n} pack{'s' if n != 1 else ''}" if n else "until none is left"
+    lines = [
+        f"Clear audit packs from the ai-code-auditor in {name}, one at a time: {which}, {how_many}. Each pack has a "
+        "brief with the code, what to change and what proves it done.",
+        "",
+        (f"Repo: {repo}." if repo else
+         "Repo: the one your checkout is of: the last part of `git remote get-url origin` without .git, else the "
+         "directory's name. If packs_next answers that the ai-code-auditor has no such repo, stop and say so."),
+        "",
+        work.api_note(base) + " packs_next is the MCP tool for the next pack; without MCP, curl the route given.",
+        "",
+        "Work one pack at a time: carry it to a result (below) before you take the next, and never hold more than one "
+        "claim. Each pack gets its own worktree cut from origin/dev, never a shared checkout (house rules §1): "
+        f"`git fetch origin && git worktree add ../{name}-<id> -b fix/<id> origin/dev`.",
+        "",
+        "For each pack:",
+        f"1. Get the next one: MCP packs_next(repo, severity=\"{sev}\", skip=[...]) or curl -s "
+        f"'{base}/audit/work/next?{next_q}'. It answers the most severe open pack the nightly loop would pick, "
+        "with its brief, and how many are left per severity (`remaining`). It claims nothing. It never hands out a "
+        "pack a fixed comparison sample is waiting to work. An answer with `none` means stop.",
+        *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
+        f"{len(steps) + 2}. Then the next pack, from step 1. A pack you claimed in step 2 and "
+        "skipped (409), released or gave up goes into skip, so packs_next doesn't offer it again.",
+        "",
+        "Stop when any of these holds, and say which:",
+        (f"- You have taken {n} pack{'s' if n != 1 else ''} (each claim counts, whatever its result)." if n else
+         "- No count was given: go on until packs_next answers none."),
+        "- packs_next answers `none`.",
+        f"- {misses} packs in a row ended without a decision. A decision is: resolved, a PR open, or feedback given "
+        "and the pack released or set wontfix. A crash, a timeout or giving up without feedback is not.",
+        "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "
+        "so nothing you validate counts toward merge trust. Stop and say so; don't work on under the shared token.",
+        "- A 401, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
+        "commit): open what you have as the draft labelled awaiting-evidence that step 5 says, set the pack back to "
+        "open with blocked_by_env feedback, and stop. Don't retry.",
+        "",
+        "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), released with "
+        "feedback (ids), what packs_next said is left per severity, and why you stopped.",
+        "",
+        untrusted.NOTE,
+    ]
+    query = f"severity={sev}" + (f"&count={n}" if n else "") + (f"&repo={quote(repo, safe='')}" if repo else "")
+    url = f"{base}/audit/work/clear-packs?{query}"
+    slash = " ".join([SLASH, sev, str(n) if n else "all", *([repo] if repo else [])])
+    return {"repo": repo, "severity": sev, "count": n, "prompt": "\n".join(lines), "url": url, "slash": slash,
+            "instruction": f"Fetch your instructions from the ai-code-auditor and follow them: "
+                           f"curl -s '{url}&format=text'"}
+

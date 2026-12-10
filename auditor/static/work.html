@@ -30,6 +30,28 @@
   </section>
 
   <section class="grid">
+    <div class="card span-12" data-panel="clear-packs">
+      <h2>Clear packs from an IDE</h2>
+      <p class="hint">An interactive agent (Claude Code, Cursor) works the repo's packs one at a time, in the nightly loop's order, until the count or nothing is left: each pack it clears is one the paid nightly loop doesn't work. The text comes from the audit API: <a id="cp-link" class="mono" href="/audit/work/clear-packs?format=text">/audit/work/clear-packs</a>.</p>
+      <div class="toolbar" role="group" aria-label="Clear packs">
+        <label>Severity <select id="cp-severity"><option value="all">all</option><option value="critical">critical</option>
+          <option value="high">high (critical and high)</option><option value="medium">medium</option><option value="low">low (low and info)</option></select></label>
+        <label>Count <input type="text" id="cp-count" inputmode="numeric" placeholder="all" size="5" aria-label="Packs to take, or all"></label>
+        <label><input type="checkbox" id="cp-repo" checked> name the repo above (else the agent takes its checkout's)</label>
+        <button class="primary" id="cp-show">Show the lines</button>
+        <span class="flash" id="cp-flash" role="status"></span>
+      </div>
+      <div id="cp-box" hidden>
+        <p class="hint">With the ai-audit MCP server connected (Claude Code), type this slash command in the repo's checkout:</p>
+        <textarea id="cp-slash" readonly rows="1" aria-label="Slash command"></textarea>
+        <p class="hint">Without MCP, or in any agent, paste this line:</p>
+        <textarea id="cp-instruction" readonly rows="2" aria-label="Agent instruction"></textarea>
+        <details><summary>Full instructions the agent will fetch</summary><textarea id="cp-prompt" readonly aria-label="Full clear-packs instructions"></textarea></details>
+      </div>
+    </div>
+  </section>
+
+  <section class="grid">
     <div class="card span-12" data-panel="pack-loop" id="loop-card" hidden>
       <h2>Nightly pack loop</h2>
       <p class="hint" id="loop-sub"></p>
@@ -382,6 +404,24 @@ $("groups").addEventListener("change", (e) => {
 $("sel-open").addEventListener("click", () => { for (const i of visible()) if (SELECTABLE.has(i.status)) selected.add(i.id); renderGroups(); });
 $("sel-none").addEventListener("click", () => { selected.clear(); renderGroups(); });
 $("copy").addEventListener("click", copyHandoff);
+// The clear-packs loop: the slash command and the curl line both come from GET /audit/work/clear-packs.
+async function showClearPacks() {
+  const qs = new URLSearchParams({ severity: $("cp-severity").value });
+  const count = $("cp-count").value.trim();
+  if (count) qs.set("count", count);
+  if ($("cp-repo").checked && state.repo) qs.set("repo", state.repo);
+  let res;
+  try { res = await UI.getJSON(`/audit/work/clear-packs?${qs}`); }
+  catch (e) { $("cp-flash").innerHTML = `<span class="status warn">${esc(String(e.message || e))}</span>`; return; }
+  $("cp-flash").textContent = "";
+  $("cp-box").hidden = false;
+  $("cp-slash").value = res.slash;
+  $("cp-instruction").value = res.instruction;
+  $("cp-prompt").value = res.prompt;
+  $("cp-link").textContent = res.url; $("cp-link").href = `${res.url}&format=text`;
+}
+$("cp-show").addEventListener("click", showClearPacks);
+
 let rz;
 addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (data?.items) { closedChart(); backlogChart(); } }, 150); });
 renderShow();
