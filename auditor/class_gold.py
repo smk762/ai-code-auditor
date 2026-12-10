@@ -7,9 +7,10 @@ description, so a later edit to a pack can't change what was labelled.
 
 A person labels them on ``/ui/class-gold``, seeing the finding's text and its file path (repo-relative, so
 ``test_quality`` can be decided by location, v4): no class, no model answer, no repo. Each
-label is written as a gold row (``set: test2``) to ``finding_classes_test2.jsonl`` in the eval dir, so the gold loader
-and ``ai-audit eval classes`` score it as its own set while labelling goes on. When it is complete, the earlier
-``test`` rows become ``dev`` and these become ``test`` (``promote``).
+label is written as a gold row of the queue's own set (``test2``, then ``test3``, ...) to ``finding_classes_<set>.jsonl``
+in the eval dir, so the gold loader and ``ai-audit eval classes`` score it as its own set while labelling goes on. When
+it is complete, every earlier ``test`` row becomes ``dev`` and these become ``test`` (``promote``). Each new queue takes
+the next unused name, so a promoted set's rows are never in the file the next set writes.
 """
 from __future__ import annotations
 
@@ -21,9 +22,8 @@ from typing import Any
 
 from auditor.finding_class import eval_dir
 
-SET = "test2"
+SET = "test2"  # the first blind set's name; a queue written before set names rotated has no other
 QUEUE_NAME = "class_blind_queue.json"
-LABELS_NAME = f"finding_classes_{SET}.jsonl"
 SIZE = 100
 
 
@@ -31,8 +31,29 @@ def queue_path(directory: Path | None = None) -> Path:
     return (directory or eval_dir()) / QUEUE_NAME
 
 
-def labels_path(directory: Path | None = None) -> Path:
-    return (directory or eval_dir()) / LABELS_NAME
+def current_set(directory: Path | None = None) -> str:
+    """The set the current queue labels into."""
+    return (load_queue(directory) or {}).get("set") or SET
+
+
+def labels_path(directory: Path | None = None, name: str | None = None) -> Path:
+    return (directory or eval_dir()) / f"finding_classes_{name or current_set(directory)}.jsonl"
+
+
+def _next_set(directory: Path) -> str:
+    """``test<k>`` for the first k >= 2 that no gold file and no queue has used."""
+    used = {p.name.removeprefix("finding_classes_").split(".")[0] for p in directory.glob("finding_classes_*.jsonl*")}
+    used.add(current_set(directory) if queue_path(directory).exists() else "")
+    k = 2
+    while f"test{k}" in used:
+        k += 1
+    return f"test{k}"
+
+
+def _unpromoted(directory: Path | None = None) -> bool:
+    """Whether the current queue has labels still in its own set (not yet promoted to ``test``)."""
+    name = current_set(directory)
+    return any(r.get("set") == name for r in load_labels(directory).values())
 
 
 def _order(seed: str, pid: str) -> str:
@@ -40,14 +61,15 @@ def _order(seed: str, pid: str) -> str:
 
 
 def build_queue(output_dir: str | Path, *, n: int = SIZE, directory: Path | None = None, force: bool = False,
-                seed: str = SET) -> dict[str, Any]:
+                seed: str = "") -> dict[str, Any]:
     """Sample *n* finding packs no gold file holds. Refuses to replace a queue that already has labels."""
     from auditor import finding_class_review as review
     from auditor import pack_classes
 
     path = queue_path(directory)
-    if path.exists() and load_labels(directory) and not force:
-        raise FileExistsError(f"{path} already has labels; pass force to start a new set")
+    if path.exists() and _unpromoted(directory) and not force:
+        raise FileExistsError(f"{path} has labels not yet promoted; pass force to start a new set")
+    name = current_set(directory) if path.exists() and not load_labels(directory) else _next_set(directory or eval_dir())
     gold = {r["id"] for r in review.load_gold(directory, reviewed=False)}
     cands = []
     for p in pack_classes.finding_packs(Path(output_dir)):
@@ -55,8 +77,9 @@ def build_queue(output_dir: str | Path, *, n: int = SIZE, directory: Path | None
         if row["id"] in gold or not row["title"].strip() or pack_classes.static_class(p):
             continue
         cands.append({"id": row["id"], "title": row["title"], "desc": row["desc"], "path": row["path"]})
+    seed = seed or name
     cands.sort(key=lambda r: _order(seed, r["id"]))
-    q = {"set": SET, "seed": seed, "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    q = {"set": name, "seed": seed, "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
          "candidates": len(cands), "items": cands[:n]}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(q, indent=1), encoding="utf-8")
@@ -106,7 +129,7 @@ def save_label(pid: str, label: str, *, directory: Path | None = None) -> dict[s
     labels = load_labels(directory)
     if label:
         labels[pid] = {"id": pid, "title": item["title"], "desc": item["desc"], "path": item.get("path", ""),
-                       "label": label, "set": SET,
+                       "label": label, "set": current_set(directory),
                        "at": datetime.now(UTC).isoformat(timespec="seconds")}
     else:
         labels.pop(pid, None)
@@ -125,15 +148,17 @@ def promote(directory: Path | None = None) -> dict[str, int]:
     labels = load_labels(directory)
     if not q or len(labels) < len(q["items"]):
         raise ValueError(f"the blind set isn't complete ({len(labels)} of {len((q or {}).get('items', []))})")
-    moved = {"test_to_dev": 0, "test2_to_test": 0}
+    name = (q or {}).get("set") or SET
+    mine = labels_path(directory, name).name
+    moved = {"test_to_dev": 0, "blind_to_test": 0}
     for p in sorted(directory.glob("finding_classes_*.jsonl")):
         rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
         changed = False
         for r in rows:
-            if p.name == LABELS_NAME and r.get("set") == SET:
+            if p.name == mine and r.get("set") == name:
                 r["set"], changed = "test", True
-                moved["test2_to_test"] += 1
-            elif p.name != LABELS_NAME and r.get("set") == "test":
+                moved["blind_to_test"] += 1
+            elif r.get("set") == "test":
                 r["set"], changed = "dev", True
                 moved["test_to_dev"] += 1
         if changed:
@@ -148,7 +173,10 @@ def promote(directory: Path | None = None) -> dict[str, int]:
 # their first label but no model answer. The rows are picked by the labels alone. Each answer is a ``relabel`` entry in
 # ``review_classes.jsonl``, which outranks the first label when the gold set loads (``finding_class_review``).
 RECHECK = ("data_integrity", "silent_failure")
-ROUND = f"recheck-{SET}"
+
+
+def _round(directory: Path | None = None) -> str:
+    return f"recheck-{current_set(directory)}"
 
 
 def recheck_queue(directory: Path | None = None) -> list[dict[str, Any]]:
@@ -157,7 +185,7 @@ def recheck_queue(directory: Path | None = None) -> list[dict[str, Any]]:
 
     reviews = review.load_reviews(directory)
     rows = sorted((r for r in load_labels(directory).values() if r["label"] in RECHECK),
-                  key=lambda r: _order(ROUND, r["id"]))
+                  key=lambda r: _order(_round(directory), r["id"]))
     return [{"id": r["id"], "title": r["title"], "desc": r["desc"], "first": r["label"],
              "label": (reviews.get(r["id"]) or {}).get("relabel", "")} for r in rows]
 
@@ -171,6 +199,6 @@ def save_recheck(pid: str, label: str, *, directory: Path | None = None) -> dict
         raise KeyError(pid)
     if label and label not in review._choices(taxonomy()):
         raise ValueError(f"not a class: {label!r}")
-    review._append(directory, {"id": pid, "relabel": label, "round": ROUND})
+    review._append(directory, {"id": pid, "relabel": label, "round": _round(directory)})
     q = recheck_queue(directory)
     return {"id": pid, "label": label, "labelled": sum(1 for it in q if it["label"]), "total": len(q)}

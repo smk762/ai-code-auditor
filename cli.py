@@ -1072,7 +1072,7 @@ def _run_eval_classes(args) -> None:
         try:
             if args.promote:
                 moved = class_gold.promote()
-                print(f"promoted: {moved['test2_to_test']} blind rows are now test, {moved['test_to_dev']} earlier "
+                print(f"promoted: {moved['blind_to_test']} blind rows are now test, {moved['test_to_dev']} earlier "
                       "test rows are now dev (.bak files kept)")
                 return
             q = class_gold.build_queue(_output_dir_default(), n=args.blind_set, force=args.force)
