@@ -2,6 +2,7 @@
 """Check model_eval's Opus judge against known answers (#634, ``auditor/judge_eval.py``).
 
     python scripts/judge_eval.py --dry-run          # sample + price, no model calls
+    python scripts/judge_eval.py --mirror --dry-run # the judge may read the repo at each case's commit
     python scripts/judge_eval.py --yes              # run (spends API credit, in the ledger's eval lane)
 
 Puts each known-real (repro-proven MEDIUM+) and known-false (agent said false_positive) finding to the judge
@@ -49,6 +50,8 @@ def main() -> int:
     ap.add_argument("--concurrency", type=int, default=6)
     ap.add_argument("--packs-dir", default="", metavar="DIR",
                     help="output dir holding agent_packs/ and pack_feedback/ (default: AI_AUDIT_OUTPUT_DIR or reports)")
+    ap.add_argument("--mirror", action="store_true",
+                    help="let the judge read the repo at each case's commit (model_eval --judge-mirror)")
     ap.add_argument("--dry-run", action="store_true", help="sample and price; call no model")
     ap.add_argument("--yes", action="store_true", help="spend: without it the run stops after the price")
     args = ap.parse_args()
@@ -80,14 +83,17 @@ def main() -> int:
         llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
                         repo_briefing=briefings[k.repo])
         context = llm.build_prompt(u, repo_path=str(mirrors[k.repo]), instructions="")
-        prompts.append(me.judge_prompt(context, [judge_eval.finding(k)]))
+        prompts.append(me.judge_prompt(context, [judge_eval.finding(k)], mirror=args.mirror))
     (out / "sample.json").write_text(json.dumps(
         judge_eval.sample_rows(real, judge_eval.REAL) + judge_eval.sample_rows(false, judge_eval.FALSE),
         indent=1, default=str), encoding="utf-8")
 
     rate_in, rate_out = me.PRICES[me.JUDGE.model]
-    est = sum(len(p) / 3.5 * rate_in + JUDGE_OUT_TOKENS * rate_out for p in prompts) / 1e6
-    print(f"{len(cases)} judge calls on {me.JUDGE.model} @ {me.JUDGE.effort}, "
+    turns = me.MIRROR_TURNS_EST if args.mirror else 1  # each extra turn re-reads the prompt (cached) and ~3k tokens
+    est = sum((len(p) / 3.5 * (1 + 0.1 * (turns - 1)) + 3000 * (turns - 1) * turns / 2) * rate_in
+              + (JUDGE_OUT_TOKENS + 1000 * (turns - 1)) * rate_out for p in prompts) / 1e6
+    print(f"{len(cases)} judge {f'tool loops (~{turns} turns)' if args.mirror else 'calls'} on "
+          f"{me.JUDGE.model} @ {me.JUDGE.effort}, "
           f"~{sum(len(p) for p in prompts) / 3.5 / len(prompts):.0f} input tokens each; rough cost ${est:.2f}")
     print(f"sample written to {out}")
     if args.dry_run or not args.yes:
@@ -100,26 +106,33 @@ def main() -> int:
     client = anthropic.Anthropic()
     me.RUN_NOTE = f"judge_eval {out.name}"
     results: list[dict[str, Any]] = [{}] * len(cases)
+    # pinned before any call: each case's repo at the commit its code was cut from
+    readers = [me.mirror_reader(mirrors[k.repo], ref=k.base_sha) for _, k, _ in cases] if args.mirror else []
 
     def run(i: int) -> None:
         s, k, u = cases[i]
-        r = me.call(client, me.JUDGE, prompts[i], max_tokens=16000, schema=me.JUDGE_SCHEMA)
+        if args.mirror:
+            r = me.call_with_mirror(client, me.JUDGE, prompts[i], readers[i], max_tokens=16000,
+                                    schema=me.JUDGE_SCHEMA)
+        else:
+            r = me.call(client, me.JUDGE, prompts[i], max_tokens=16000, schema=me.JUDGE_SCHEMA)
         try:
             j = json.loads(r.get("text", "")) if "text" in r else None
         except json.JSONDecodeError:
             j = None
         results[i] = {"set": s, "pack": k.pack, "repo": k.repo, "unit": u.id, "verdict": judge_eval.verdict(j),
-                      "judgement": j, **{x: r.get(x) for x in ("error", "cost", "input_tokens", "output_tokens")}}
+                      "judgement": j, **{x: r.get(x) for x in ("error", "cost", "input_tokens", "output_tokens", "turns",
+                                                                "tool_calls")}}
 
     with ThreadPoolExecutor(args.concurrency) as pool:
         list(pool.map(run, range(len(cases))))
     with (out / "judgements.jsonl").open("w", encoding="utf-8") as fh:
         for r in results:
             fh.write(json.dumps(r) + "\n")
-    result = {**judge_eval.score(results), "model": me.JUDGE.model, "effort": me.JUDGE.effort,
+    result = {**judge_eval.score(results), "model": me.JUDGE.model, "effort": me.JUDGE.effort, "mirror": args.mirror,
               "cost": round(sum(r.get("cost") or 0.0 for r in results), 4)}
     (out / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
-    md = judge_eval.markdown(result, f"{me.JUDGE.model} @ {me.JUDGE.effort}") + f"\nSpend: ${result['cost']:.2f}\n"
+    md = judge_eval.markdown(result, f"{me.JUDGE.model} @ {me.JUDGE.effort}" + (", reading the repo" if args.mirror else "")) + f"\nSpend: ${result['cost']:.2f}\n"
     (out / "summary.md").write_text(md, encoding="utf-8")
     print(md)
     return 0
