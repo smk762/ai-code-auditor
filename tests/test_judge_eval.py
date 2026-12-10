@@ -156,6 +156,30 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch,
         assert "rough cost $" in capsys.readouterr().out
 
 
+def test_exclude_leaves_out_an_earlier_samples_packs(tmp_path: Path, monkeypatch, capsys) -> None:
+    """A held-out run draws from neither pool's earlier cases."""
+    mod = _script(monkeypatch)
+    seen: dict[str, list[str]] = {}
+    a = judge_eval.Known(pack="p-seen", repo="r", severity="MEDIUM", title="t", description="d", rel_path="a.py",
+                         line=1, symbol="f", base_sha="0" * 40)
+    b = dataclasses.replace(a, pack="p-new")
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "load_ecosystem_config", lambda: type("E", (), {"repos": []})())
+    monkeypatch.setattr(mod.prompt_retention, "eligible", lambda *a_, **k: [a, b])
+    monkeypatch.setattr(mod.judge_eval, "known_false", lambda *a_, **k: ([a, b], {}))
+
+    def sample(c, *a_, **k):
+        seen.setdefault("calls", []).append([x.pack for x in c])
+        return [], {}
+
+    monkeypatch.setattr(mod.prompt_retention, "sample", sample)
+    prior = tmp_path / "sample.json"
+    prior.write_text(json.dumps([{"set": "real", "pack": "p-seen"}]))
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--dry-run", "--exclude", str(prior)])
+    assert mod.main() == 1  # nothing sampled by the fake; what matters is what it was offered
+    assert seen["calls"] == [["p-new"], ["p-new"]]
+
+
 def test_nothing_that_resolves_closes_or_measures_packs_reads_it() -> None:
     root = ROOT / "auditor"
     for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",

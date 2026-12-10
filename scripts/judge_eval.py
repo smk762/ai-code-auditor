@@ -52,6 +52,8 @@ def main() -> int:
                     help="output dir holding agent_packs/ and pack_feedback/ (default: AI_AUDIT_OUTPUT_DIR or reports)")
     ap.add_argument("--mirror", action="store_true",
                     help="let the judge read the repo at each case's commit (model_eval --judge-mirror)")
+    ap.add_argument("--exclude", action="append", default=[], metavar="SAMPLE_JSON",
+                    help="leave out every pack in an earlier run's sample.json (a held-out set); repeatable")
     ap.add_argument("--dry-run", action="store_true", help="sample and price; call no model")
     ap.add_argument("--yes", action="store_true", help="spend: without it the run stops after the price")
     args = ap.parse_args()
@@ -61,9 +63,12 @@ def main() -> int:
     mirrors = {r.name: resolve_repo_path(r) for r in load_ecosystem_config().repos if r.enabled}
     from auditor.repro_fidelity import load_labels
 
-    real, real_skipped = prompt_retention.sample(prompt_retention.eligible(packs_dir, fidelity=load_labels()),
-                                                 args.n_real, args.seed, mirrors)
+    held_out = {str(r.get("pack")) for path in args.exclude
+                for r in json.loads(Path(path).read_text(encoding="utf-8"))}
+    real_pool = [k for k in prompt_retention.eligible(packs_dir, fidelity=load_labels()) if k.pack not in held_out]
+    real, real_skipped = prompt_retention.sample(real_pool, args.n_real, args.seed, mirrors)
     false_pool, pool_skipped = judge_eval.known_false(packs_dir, mirrors)
+    false_pool = [k for k in false_pool if k.pack not in held_out]
     false, false_skipped = prompt_retention.sample(false_pool, args.n_false, args.seed, mirrors)
     print(f"known real: {len(real)} sampled" + (f"; skipped {dict(real_skipped)}" if real_skipped else ""))
     print(f"known false: {len(false_pool)} eligible, {len(false)} sampled"
@@ -113,16 +118,18 @@ def main() -> int:
         s, k, u = cases[i]
         if args.mirror:
             r = me.call_with_mirror(client, me.JUDGE, prompts[i], readers[i], max_tokens=16000,
-                                    schema=me.JUDGE_SCHEMA)
+                                    schema=me.JUDGE_MIRROR_SCHEMA)
         else:
             r = me.call(client, me.JUDGE, prompts[i], max_tokens=16000, schema=me.JUDGE_SCHEMA)
         try:
             j = json.loads(r.get("text", "")) if "text" in r else None
         except json.JSONDecodeError:
             j = None
+        if args.mirror:
+            j = me.ground(j, readers[i])
         results[i] = {"set": s, "pack": k.pack, "repo": k.repo, "unit": u.id, "verdict": judge_eval.verdict(j),
                       "judgement": j, **{x: r.get(x) for x in ("error", "cost", "input_tokens", "output_tokens", "turns",
-                                                                "tool_calls")}}
+                                                                "tool_calls", "trajectory")}}
 
     with ThreadPoolExecutor(args.concurrency) as pool:
         list(pool.map(run, range(len(cases))))

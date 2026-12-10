@@ -79,6 +79,7 @@ def test_the_judge_reads_the_reviewed_commit_and_every_turn_is_in_the_eval_lane(
     r = me.call_with_mirror(client, me.JUDGE, "judge this", me.mirror_reader(repo, ref=reviewed), 16000,
                             me.JUDGE_SCHEMA)
     assert r["text"] == ANSWER and (r["turns"], r["tool_calls"]) == (2, 2)
+    assert [t["tool"] for t in r["trajectory"]] == ["read_file", "read_file"] and "error" in r["trajectory"][1]
     results = calls[1]["messages"][-1]["content"]
     assert "raise ValueError" in results[0]["content"]  # the reviewed commit, not the mirror's later one
     assert results[1].get("is_error") is True  # a path outside the repo is refused, not read
@@ -108,6 +109,47 @@ def test_the_default_judge_prompt_is_unchanged_and_tools_name_no_branch(monkeypa
     """Without the flag the judge is the one past gates were decided with."""
     me = _load(monkeypatch)
     plain = me.judge_prompt("CODE", [])
-    assert me.MIRROR_NOTE not in plain and plain.startswith(me.JUDGE_INSTRUCTIONS + "\n")
-    assert me.MIRROR_NOTE in me.judge_prompt("CODE", [], mirror=True)
+    assert plain.startswith(me.JUDGE_INSTRUCTIONS + "\n") and "read_file" not in plain
+    mirror = me.judge_prompt("CODE", [], mirror=True)
+    assert mirror.startswith(me.MIRROR_INSTRUCTIONS + "\n") and "evidence" in mirror
     assert all("dev branch" not in t["description"] for t in me.judge_tools())
+    item = me.JUDGE_MIRROR_SCHEMA["properties"]["findings"]["items"]
+    assert {"evidence", "reason"} <= set(item["required"]) and "evidence" not in str(me.JUDGE_SCHEMA)
+
+
+def test_the_mirror_prompt_states_the_bar_for_both_verdicts_alike(monkeypatch) -> None:
+    """A tool-using judge follows cues in its prompt (arXiv:2611.05662): the first mirror note listed only ways a
+    finding could be refuted, and 14 of 40 proven bugs were dismissed. Each verdict's bar is stated, and named
+    together with its opposite."""
+    me = _load(monkeypatch)
+    text = me.MIRROR_INSTRUCTIONS
+    for verdict in ('"real"', '"false_positive"', '"unclear"'):
+        assert f"- {verdict}:" in text
+    assert "A guard you did not trace is not a refutation, and a scenario you did" in text
+    assert "not trace is not a confirmation" in text
+
+
+def _finding(verdict: str, *evidence: str) -> dict:
+    return {"findings": [{"id": "F1", "verdict": verdict, "evidence": list(evidence), "reason": "r",
+                          "issue_key": "k", "true_severity": "LOW"}], "missed_issues": []}
+
+
+def test_a_verdict_needs_a_citation_of_a_file_at_the_commit(tmp_path) -> None:
+    """The rule is enforced in code: an uncited, or wrongly cited, real or false_positive becomes unclear."""
+    import importlib.util as iu
+
+    spec = iu.spec_from_file_location("model_eval_g", ROOT / "scripts" / "model_eval.py")
+    me = iu.module_from_spec(spec)
+    sys.modules[spec.name] = me
+    spec.loader.exec_module(me)
+    repo, reviewed = _repo(tmp_path)
+    reader = me.mirror_reader(repo, ref=reviewed)
+    kept = me.ground(_finding("false_positive", "guard.py:2-3: raises on None"), reader)["findings"][0]
+    assert kept["verdict"] == "false_positive" and "verdict_raw" not in kept
+    absolute = me.ground(_finding("real", f"{repo}/guard.py:1: no check"), reader)["findings"][0]
+    assert absolute["verdict"] == "real"  # an absolute path inside the repo is the same file
+    for ev in ([], ["no path here"], ["missing.py:3: invented"], ["../etc/passwd:1: outside"]):
+        f = me.ground(_finding("real", *ev), reader)["findings"][0]
+        assert (f["verdict"], f["verdict_raw"]) == ("unclear", "real"), ev
+    assert me.ground(_finding("unclear"), reader)["findings"][0]["verdict"] == "unclear"
+    assert me.ground(None, reader) is None

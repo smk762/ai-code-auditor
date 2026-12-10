@@ -216,6 +216,14 @@ class RepoReader:
         note = f"{len(names)} entries" + (f", first {MAX_DIR_ENTRIES} shown" if len(names) > len(shown) else "")
         return self._wrap("\n".join(shown), note)
 
+    def has_file(self, path: str) -> bool:
+        """Whether *path* (repo-relative, confined as the tools confine it) is a regular file in the pinned tree."""
+        try:
+            entry = self._entry(confine(path))
+        except ToolError:
+            return False
+        return entry is not None and entry[1] == "blob" and entry[0] not in ("120000", "160000")
+
     def call(self, name: str, args: dict) -> ToolOutput:
         """Run tool *name* with the model's *args*; ToolError for anything refused."""
         if not isinstance(args, dict):
