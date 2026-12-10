@@ -129,6 +129,21 @@ def static_rule_id(finding_id: str, source: str) -> str:
     return parts[1] if len(parts) > 2 and parts[0].lower() == (source or "").lower() else ""
 
 
+def pack_rel_path(pack: dict[str, Any]) -> str:
+    """A pack's file path relative to its repo: its ``repo.path`` prefix stripped, else everything up to the repo's
+    name (merge audits read an export), else the path as given. The classifier and the gold labeller see it, so
+    ``test_quality`` can be decided by location (v4)."""
+    loc, repo = pack.get("location") or {}, pack.get("repo") or {}
+    fp = str(loc.get("file_path") or "")
+    root = str(repo.get("path") or "").rstrip("/")
+    if root and fp.startswith(root + "/"):
+        return fp[len(root) + 1:]
+    name = str(repo.get("name") or "")
+    if name and (i := fp.find(f"/{name}/")) >= 0:
+        return fp[i + len(name) + 2:]
+    return fp
+
+
 # ── gold-set evaluation ──────────────────────────────────────────────────────
 
 def eval_dir() -> Path:
