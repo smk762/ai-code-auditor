@@ -25,7 +25,7 @@ spend:
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
     pack_loop_usd: 60       # the nightly pack loop's headless sessions (#412), API-billed ones only
-    audit_usd: 15           # merge/sync audits
+    audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
     audit_batch_usd: 200    # the nightly Opus batch review. Default 100
     conductor_usd: 80       # the night conductor's tasks
     wiki_usd: 150           # the generated repo wiki. Default 30
