@@ -120,6 +120,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "readiness.merge_signal_max_age_hours": (Kind(False, 0.0, lo_open=True), 36.0),
     "readiness.pack_checks_held": (WORDS, ("type_checker", "ci_type_check", "coverage_threshold")),
     "readiness.pack_loop_eligible": (FLAG, False),
+    "pre_merge_review.min_added_lines": (COUNT, 400),
     "dedupe.ast_min": (FRACTION, 0.72),
     "dedupe.embed_min": (FRACTION, 0.78),
     "dedupe.sig_min": (FRACTION, 0.60),

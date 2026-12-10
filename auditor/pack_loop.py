@@ -146,6 +146,10 @@ TIER_MODEL = {"MEDIUM": SONNET, "LOW": SONNET}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
 # case is a full reply), so what a provider has left below it is left unspent tonight.
 OUTSIDE_MIN_SESSION_USD = 0.25
+# The least a Claude CI fix session's cap may be (#637). New pack sessions stop once the next one's whole cap won't
+# fit, which leaves up to a cap unspent; a fix session takes what is left instead, so the night's red PRs aren't left
+# for the next one. Sessions averaged $0.42 and the dearest resolve $0.79 (2026-12-08/09).
+CLAUDE_MIN_FIX_USD = 1.00
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
@@ -153,7 +157,11 @@ BLOCKING_FEEDBACK = frozenset({"blocked_on_repo", "blocked_by_env", "too_big", "
 CLAIMED = ("claimed", "in_progress")
 # Changes that need a person and `ai-audit harness-change add` (CLAUDE.md), whatever repo they are in.
 HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/autonomy.yaml", "*auditor/llm_client.py",
-                 "*auditor/evidence.py", "*auditor/eval_seeded.py", "*auditor/guard_seeded.py", "*auditor/prompt_gate.py")
+                 "*auditor/evidence.py", "*auditor/eval_seeded.py", "*auditor/guard_seeded.py", "*auditor/prompt_gate.py",
+                 # The loop's own controls: which model runs, the billing lane, spend caps, the risk tiers.
+                 "*auditor/pack_loop.py", "*auditor/fix_loop.py", "*auditor/providers.py", "*auditor/provider_spend.py",
+                 "*auditor/provider_credit.py", "*auditor/spend_ledger.py", "*auditor/limits.py", "*auditor/risk.py",
+                 "*config/limits.yaml", "*config/comparisons.yaml")
 # Kinds whose change is a guard across repos: CLAUDE.md wants a person and a harness-change record.
 PERSON_KINDS = frozenset({"class_guard"})
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
@@ -522,7 +530,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
         if _harness_path(e):
-            skip(e, "a harness file (prompt, guard, seed, evidence, autonomy): needs a person and a harness-change")
+            skip(e, "a harness file (prompt, guard, seed, evidence, autonomy, loop control): needs a person and a harness-change")
             continue
         blocking = [f for f in pack_feedback.for_pack(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
         if blocking:
@@ -906,8 +914,10 @@ def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
             if c.get("type") == "tool_use" and c.get("name") == "Bash":
                 kind = classify(str((c.get("input") or {}).get("command") or ""))
                 counts[kind] = counts.get(kind, 0) + 1
-                started[str(c.get("id"))] = (ts, kind)
-            elif c.get("type") == "tool_result" and str(c.get("tool_use_id")) in started:
+                if c.get("id"):  # a command with no id can't be paired with its result: count it, don't time it
+                    started[str(c["id"])] = (ts, kind)
+            elif (c.get("type") == "tool_result" and c.get("tool_use_id")
+                  and str(c["tool_use_id"]) in started):
                 t0, kind = started.pop(str(c.get("tool_use_id")))
                 minutes[kind] = round(minutes.get(kind, 0.0) + (ts - t0).total_seconds() / 60, 1)
     counts.pop("other", None)
@@ -1182,13 +1192,14 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
 
 
 def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float]) -> float | None:
-    """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one. A Claude
-    session needs the whole session cap; an outside model's is capped at what its provider has left tonight, and
-    needs :data:`OUTSIDE_MIN_SESSION_USD` of it."""
+    """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one: what its provider
+    has left tonight, at most *per_pack_usd*, and at least :data:`CLAUDE_MIN_FIX_USD` for a Claude model or
+    :data:`OUTSIDE_MIN_SESSION_USD` for an outside one."""
     if not is_outside(model):
-        return per_pack_usd if budget_left() >= per_pack_usd else None
-    left = min(per_pack_usd, budget_left(provider_of(model)))
-    return left if left >= OUTSIDE_MIN_SESSION_USD else None
+        left, floor = min(per_pack_usd, budget_left()), CLAUDE_MIN_FIX_USD
+    else:
+        left, floor = min(per_pack_usd, budget_left(provider_of(model))), OUTSIDE_MIN_SESSION_USD
+    return left if left >= floor else None
 
 
 def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
@@ -1295,7 +1306,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str | None = None,
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
-        month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None) -> Report:
+        month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None,
+        report: Report | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -1308,9 +1320,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     *max_misses* sessions in a row end without a decision, runs no more sessions in this run; the others go on.
 
     *holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
-    :class:`pack_preflight.Preflight` on the configured mirrors unless given."""
+    :class:`pack_preflight.Preflight` on the configured mirrors unless given.
+
+    *report*: the caller's own :class:`Report` to fill, so what was spent before a raise is still in its hands."""
     out = Path(output_dir)
-    rep = Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
+    rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
         raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")

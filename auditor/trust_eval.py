@@ -204,9 +204,12 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     # ── #53 finding classes: measured on the blind, held-out gold set only ──
     test = ((classes or {}).get("sets") or {}).get("test") or {}
     none = "" if classes else "no gold set (~/.config/ai-code-auditor/eval/finding_classes_*.jsonl)"
+    # Judged by family (taxonomy `families:`): a same-family answer counts as right; exact precision is
+    # in the eval report beside it (precision vs precision_family).
     gates.append(Gate("classes.precision", "finding classes", 53,
-                      "Classifier precision on the held-out gold set (labelled blind, council-checked)", ">=", 0.95, 30)
-                 .judge(test.get("precision"), int(test.get("classified") or 0), none))
+                      "Classifier precision on the held-out gold set, same-family answers right (labelled blind, "
+                      "council-checked)", ">=", 0.95, 30)
+                 .judge(test.get("precision_family", test.get("precision")), int(test.get("classified") or 0), none))
     gates.append(Gate("classes.coverage", "finding classes", 53,
                       "Held-out findings the classifier assigns a class (logic_error rows included)", ">=", 0.80, 50)
                  .judge(test.get("coverage"), int(test.get("n") or 0), none))

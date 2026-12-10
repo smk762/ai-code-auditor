@@ -68,6 +68,15 @@ def test_skips_what_an_agent_cant_resolve(tmp_path):
     assert "blocked_by_env" in why["blocked"] and "2 failed" in why["tried"]
 
 
+def test_pack_loop_controls_are_harness_paths():
+    """The loop's own model, billing, lane, spend and risk controls need a person, like the prompts and guards."""
+    for f in ("auditor/pack_loop.py", "auditor/fix_loop.py", "auditor/providers.py", "auditor/provider_spend.py",
+              "auditor/provider_credit.py", "auditor/spend_ledger.py", "auditor/limits.py", "auditor/risk.py",
+              "config/limits.yaml", "config/comparisons.yaml"):
+        assert pack_loop._harness_path({"file_path": "/host/r/" + f}), f
+    assert not pack_loop._harness_path({"file_path": "/host/r/auditor/work.py"})
+
+
 def test_project_marker_in_a_subproject(tmp_path):
     out = tmp_path / "out"
     co = tmp_path / "mono"
@@ -259,6 +268,23 @@ def test_a_session_by_the_rules_has_no_breach(tmp_path):
     assert pack_loop.session_metrics(p)[1] == []
 
 
+def test_a_command_without_an_id_is_not_timed_against_another(tmp_path):
+    # Missing ids must not collide under the key "None": a result with no tool_use_id must not pair with a
+    # pending command that has no id either, or the minutes of unrelated commands get mixed up.
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    rows = [
+        {"timestamp": t0.isoformat(), "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "pytest tests/test_a.py::t"}}]}},
+        {"timestamp": (t0 + timedelta(minutes=2)).isoformat(), "message": {"content": [
+            {"type": "tool_result", "content": "ok"}]}},
+    ]
+    p = tmp_path / "s.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows))
+    tools, _ = pack_loop.session_metrics(p)
+    assert tools["counts"] == {"test": 1}
+    assert tools["minutes"] == {}
+
+
 def test_prompts_format():
     pre = pack_loop.PREAMBLE.format(repo="r", branch="b", pack_id="p", agent="a", max_validates=3,
                                   validate_max_time=4200)
@@ -387,7 +413,8 @@ def test_ci_pass_respects_the_budget(tmp_path):
     out = tmp_path / "out"
     _follow(out, {"u/1": {}})
     red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
-    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda: 1, view=lambda _u: red,
+    # under CLAUDE_MIN_FIX_USD left: no session (above it, the session is capped at what's left: see #637's test)
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda: 0.5, view=lambda _u: red,
                             fixer=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("spent past the cap")))
     assert res[0].error.startswith("budget")
 
@@ -1174,6 +1201,29 @@ def test_an_outside_prs_ci_fix_is_capped_at_what_its_provider_has_left(tmp_path)
     spent = lambda provider="anthropic": {"anthropic": 10.0, "xai": 0.0}[provider]
     res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=spent, view=lambda _u: red, fixer=fixer)
     assert list(caps) == ["u/s"] and {r.url: r.error for r in res}["u/g"] == "budget: no fix session"
+
+
+def test_a_claude_prs_ci_fix_takes_what_the_night_has_left(tmp_path):
+    """#637: new sessions stop when a whole cap won't fit (12-09: $7.18 of $10), so a fix needing the whole cap
+    never ran and the night's red PR waited a day. It takes what is left, down to CLAUDE_MIN_FIX_USD."""
+    out = tmp_path / "out"
+    _follow(out, {"u/s": {"model": pack_loop.SONNET}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    caps = {}
+
+    def fixer(r, p, v, *, budget_usd, model, **_kw):
+        caps[r.url] = budget_usd
+        r.action = "fix"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_p: 2.82,
+                            view=lambda _u: red, fixer=fixer)
+    assert caps == {"u/s": 2.82} and not res[0].error
+    caps.clear()
+    _follow(out, {"u/s": {"model": pack_loop.SONNET}})
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_p: 0.99,
+                            view=lambda _u: red, fixer=fixer)
+    assert caps == {} and res[0].error == "budget: no fix session"
 
 
 def test_one_ci_pass_cant_spend_a_provider_past_what_it_has_left(tmp_path):

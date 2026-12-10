@@ -569,6 +569,19 @@ CATEGORY_MEANING = {
 }
 ALERTS = (IDENTITY_UNLOGGED, OTHER, UNREAD)
 MAX_LOOKUPS = 150  # single-PR reads per repo per run, for merged_by
+# Who merged each merge commit, as read before (#638). A merged PR's merged_by never changes, so a night reads only
+# the merges it hasn't seen: re-reading 14 days of them (1,355 on 2026-12-10) took 70 minutes and held up the pack
+# loop. An unread one isn't kept, so the next night tries it again. Entries older than the window are dropped.
+# The categories aren't cached: the route's log and the identity are read fresh each run.
+CACHE_NAME = "merge_reconciliation_merged_by.json"
+
+
+def _load_merged_by(output_dir: str | Path | None) -> dict[str, dict[str, str]]:
+    try:
+        data = json.loads((_out(output_dir) / CACHE_NAME).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, dict) and v.get("by")} if isinstance(data, dict) else {}
 
 
 def _merged_by(slug: str, number: Any, hub: ReadHub) -> str | None:
@@ -606,6 +619,10 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     ident = github_auth.merge_identity() if identity is None else identity
     own = {o.lower() for o in (github_auth.merge_owners() if owners is None else owners)}
     logged = set(server_merge.merged_shas(output_dir))
+    known = _load_merged_by(output_dir)
+    # kept while in the window, whether or not this run reads its repo (a --repo run mustn't drop the others)
+    seen = {k: v for k, v in known.items() if (t := _when(v.get("merged_at"))) is not None and t >= since}
+    lookups = hits = 0
     per: dict[str, Any] = {}
     counts = {c: 0 for c in CATEGORY_MEANING}
     flagged: list[dict[str, Any]] = []
@@ -613,8 +630,18 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     for name, slug in (targets if targets is not None else _targets(repos)):
         merges, err = merged_into_dev(slug, hub, since)
         rows = []
-        for i, m in enumerate(merges):
-            by = _merged_by(slug, m["pr"], hub) if i < MAX_LOOKUPS else None
+        read_here = 0
+        for m in merges:
+            if (hit := known.get(m["merge_sha"])) is not None:
+                by: str | None = hit["by"]
+                hits += 1
+            elif read_here < MAX_LOOKUPS:
+                by = _merged_by(slug, m["pr"], hub)
+                read_here += 1
+            else:
+                by = None
+            if by:
+                seen[m["merge_sha"]] = {"by": by, "merged_at": str(m["merged_at"])}
             cat = categorize(m["merge_sha"], by, logged, ident, own)
             rows.append({**m, "repo": name, "merged_by": by, "category": cat})
         by_cat: dict[str, int] = {}
@@ -625,13 +652,17 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
                      "outside_route": [r for r in rows if r["category"] != ROUTE]}
         flagged += [r for r in rows if r["category"] in ALERTS]
         total += len(rows)
+        lookups += read_here
     by_route = counts[ROUTE]
     rep = {"at": now.isoformat(timespec="seconds"), "since": since.isoformat(timespec="seconds"), "days": days,
            "branch": BRANCH, "merge_identity": ident or None, "owners": sorted(own),
            "merged": total, "by_route": by_route, "share_by_route": round(by_route / total, 4) if total else None,
            "counts": counts, "meaning": CATEGORY_MEANING, "flagged": flagged, "unaccounted": total - by_route,
-           "errors": sorted(n for n, r in per.items() if r["error"]), "repos": per}
+           "errors": sorted(n for n, r in per.items() if r["error"]), "repos": per,
+           "lookups": lookups, "cached": hits}
     atomic_write_text(_out(output_dir) / REPORT_NAME, json.dumps(rep, indent=1))
+    # a merge that left the window drops out
+    atomic_write_text(_out(output_dir) / CACHE_NAME, json.dumps(seen, indent=0, sort_keys=True))
     return rep
 
 
@@ -643,7 +674,7 @@ def reconcile_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[s
         logger.warning("merge reconciliation failed: %s", exc)
         return {"error": str(exc)[:300]}
     return {"merged": rep["merged"], "by_route": rep["by_route"], "flagged": len(rep["flagged"]),
-            "errors": rep["errors"]}
+            "errors": rep["errors"], "lookups": rep["lookups"]}
 
 
 def load_reconciliation(output_dir: str | Path | None = None) -> dict[str, Any] | None:

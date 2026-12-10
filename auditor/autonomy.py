@@ -67,6 +67,7 @@ import fnmatch
 import json
 import logging
 import os
+import posixpath
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -871,7 +872,8 @@ POLICY_PATHS: tuple[str, ...] = (
 def policy_reason(paths: Sequence[str]) -> str:
     """Why a change touches the merge policy itself (``POLICY_PATHS``), or ""."""
     for p in paths:
-        p = p.strip().removeprefix("./")
+        # normalise "./", doubled slashes and "..": fnmatch sees the path as written, so "auditor//reland.py" missed
+        p = posixpath.normpath(p.strip())
         hit = next((g for g in POLICY_PATHS if fnmatch.fnmatch(p.lower(), g)), None)
         if hit:
             return f"{p} matches {hit}"

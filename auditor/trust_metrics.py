@@ -34,6 +34,10 @@ by_unit                Each merged agent PR's facts per trust unit, (agent, risk
                        (``by_repo``, ``by_class``), never gated on. ``by_scope`` keeps
                        the older (repo, class, agent) breakdown for display. The agent
                        is the server's record, never a trailer: see "Who made a PR".
+introduced             Per audited merge refresh in the last ``INTRODUCED_DAYS`` days
+                       (``merge_audits.jsonl``, #617): findings on lines the merge added,
+                       by severity, against those on older code beside the change. The
+                       measure of "bad code can't enter dev"; the open pack count isn't.
 flow                   Per ISO week and finding type: findings new to a repo's scan and
                        findings gone since its previous scan (rewordings paired). Class
                        ids from #53 will replace the type.
@@ -1473,6 +1477,57 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
             for k, u in sorted(units.items())}
 
 
+INTRODUCED_DAYS = 7
+_MEDIUM_PLUS = ("CRITICAL", "HIGH", "MEDIUM")
+
+
+def load_merge_audits(output_dir: str | Path) -> list[dict[str, Any]]:
+    """The merge hook's ``merge_audits.jsonl`` rows; a missing file is none, a bad line is skipped."""
+    from auditor.textio import read_text_lenient
+
+    rows: list[dict[str, Any]] = []
+    for ln in read_text_lenient(Path(output_dir) / "merge_audits.jsonl", default="").splitlines():
+        try:
+            row = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def introduced_metric(rows: list[dict[str, Any]], *, now: datetime,
+                      days: int = INTRODUCED_DAYS) -> dict[str, Any]:
+    """Findings each audited merge brought in (#617): ``introduced`` on added lines vs ``pre_existing``.
+
+    ``medium_plus_per_merge`` is the number that should fall. A refresh can cover several merges the debounce
+    coalesced, so per refresh is an upper bound on per merge."""
+    since = now - timedelta(days=days)
+    window = [r for r in rows if (t := _parse_ts(r.get("at"))) is not None and t >= since]
+    by_sev: Counter[str] = Counter()
+    origin: Counter[str] = Counter()
+    by_repo: Counter[str] = Counter()
+    for r in window:
+        for k, v in (r.get("findings_by_origin") or {}).items():
+            origin[str(k)] += int(v or 0)
+        for k, v in (r.get("introduced_by_severity") or {}).items():
+            by_sev[str(k).upper()] += int(v or 0)
+            if str(k).upper() in _MEDIUM_PLUS:
+                by_repo[str(r.get("repo") or "")] += int(v or 0)
+    medium_plus = sum(by_sev[s] for s in _MEDIUM_PLUS)
+    merges = len(window)
+    return {
+        "days": days,
+        "merges": merges,
+        "introduced": origin.get("introduced", 0),
+        "pre_existing": origin.get("pre_existing", 0),
+        "introduced_by_severity": dict(by_sev),
+        "introduced_medium_plus": medium_plus,
+        "medium_plus_per_merge": round(medium_plus / merges, 3) if merges else None,
+        "medium_plus_by_repo": dict(by_repo.most_common()),
+    }
+
+
 def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] | None,
             git_log: GitLog | None, *, now: datetime | None = None,
             pack_commits: dict[str, Any] | None = None,
@@ -1480,8 +1535,10 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             outcome_labels: dict[str, str] | None = None,
             outcome_items: list[dict[str, Any]] | None = None,
             fidelity_labels: dict[str, str] | None = None,
-            attribution: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The report. *attribution* is :func:`attribute`'s by PR url; without it every PR is ``unknown``."""
+            attribution: dict[str, dict[str, Any]] | None = None,
+            merge_audits: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The report. *attribution* is :func:`attribute`'s by PR url; without it every PR is ``unknown``.
+    *merge_audits* is :func:`load_merge_audits`'s rows; without them ``introduced`` counts no merges."""
     from auditor import outcome_causes, repro_fidelity, runtime_unchecked
 
     now = now or datetime.now(UTC)
@@ -1507,6 +1564,7 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "by_scope_attribution": BY_SCOPE_ATTRIBUTION,
         "by_unit": unit_metric(packs, events, came_back, pr_rows),
         "flow": flow_metric(scans),
+        "introduced": introduced_metric(merge_audits or [], now=now),
         # why packs end unverified or waived (#165): a report, outside the headline and every gate
         "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),
         # whether repro tests exercise the bug their pack describes (#251): hand labels, outside every gate
@@ -1551,6 +1609,7 @@ def headline(report: dict[str, Any]) -> dict[str, Any]:
         "pack_revert_rate": (report.get("pack_commits") or {}).get("rate"),
         "trailer_packs": (report.get("pack_commits") or {}).get("packs"),
         "open_finding_packs": report["inputs"].get("open_finding_packs"),
+        "introduced_medium_plus_per_merge": (report.get("introduced") or {}).get("medium_plus_per_merge"),
     }
 
 
@@ -1643,7 +1702,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     from auditor.outcome_causes import load_labels
 
     return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels(),
-                   outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels(), attribution=attribution)
+                   outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels(), attribution=attribution,
+                   merge_audits=load_merge_audits(out))
 
 
 class LostInputs(RuntimeError):
