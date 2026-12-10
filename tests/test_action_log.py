@@ -50,6 +50,8 @@ def test_every_non_get_route_writes_one_line_refused_ones_included(api: TestClie
         assert row["id"] and r.headers.get("X-Request-Id") == row["id"]
         if path != "/mcp":  # the MCP endpoint and the GitHub hook authenticate their own way
             assert r.status_code in (401, 422) and row["caller"] == "none", (method, path, r.status_code)
+        if 400 <= r.status_code < 500:
+            assert action_log.label(row["detail"]["refusal"]), (method, path)
 
 
 def test_reads_are_not_logged(api: TestClient) -> None:
@@ -103,7 +105,7 @@ def test_validate_patch_says_what_it_was_asked_without_the_patch(api: TestClient
     first, second = action_log.read()[-2:]
     assert first["detail"] == {"repo": "no-such-repo", "packs": ["pack-a", "pack-b"], "patch_bytes": len(patch),
                                "patch_sha": action_log.patch_sha(patch), "pinned": False, "revalidate": False,
-                               "waiver": False}
+                               "waiver": False, "refusal": "unknown_repo"}
     assert second["detail"]["patch_sha"] == first["detail"]["patch_sha"]  # a resend reads as one
     assert "SECRET_PATCH_BODY" not in action_log.log_path().read_text()
 
@@ -253,3 +255,83 @@ def test_a_non_numeric_status_skips_the_row_not_the_summary(tmp_path: Path) -> N
     s = action_log.summary(tmp_path, now=datetime(2026, 12, 3, 12, tzinfo=UTC))
     assert s["requests"] == 2
     assert s["refused"] == [{"day": "2026-12-03", "route": "POST /x", "count": 1}]
+
+
+def test_a_refusal_says_why_by_label_never_its_text(api: TestClient) -> None:
+    """A claim on a held pack names the reason in the line and the way on in the answer, and the text stays out."""
+    assert api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN},
+                    json={"status": "claimed"}).status_code == 200
+    r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN}, json={"status": "claimed"})
+    assert r.status_code == 409 and "packs_bundle lists only packs a claim can take" in r.json()["detail"]["error"]
+    row = action_log.read()[-1]
+    assert row["detail"]["refusal"] == "pack_held"
+    assert "already" not in action_log.log_path().read_text()
+
+
+def test_a_rejected_body_names_its_fields_and_never_their_values(api: TestClient) -> None:
+    r = api.post("/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN},
+                 json={"category": "VALUE_SECRET", "message": "MSG_SECRT"})
+    assert r.status_code == 422 and r.json()["detail"]  # FastAPI's own answer, unchanged
+    detail = action_log.read()[-1]["detail"]
+    assert detail["refusal"] == "invalid_request"
+    assert "body.message:string_too_short" in detail["invalid"]
+    assert any(f.startswith("body.category:") for f in detail["invalid"])
+    raw = action_log.log_path().read_text()
+    assert "VALUE_SECRET" not in raw and "MSG_SECRT" not in raw
+
+
+def test_a_rejected_dict_field_never_logs_the_callers_keys(api: TestClient) -> None:
+    """A dict field's keys are the caller's words: a failing entry under one names its place as ``@key``."""
+    r = api.post("/audit/validate_patch", headers={"X-API-Token": TOKEN},
+                 json={"repo": "x", "patch": "p", "pack_tests": {"ghp_SECRETKEY123": [1]}})
+    assert r.status_code == 422
+    detail = action_log.read()[-1]["detail"]
+    assert detail["refusal"] == "invalid_request"
+    assert "body.pack_tests.@key.0:string_type" in detail["invalid"]
+    assert "SECRETKEY" not in action_log.log_path().read_text()
+
+
+def test_a_missing_pack_is_labelled(api: TestClient) -> None:
+    r = api.post("/audit/packs/no-such-pack/status", headers={"X-API-Token": TOKEN}, json={"status": "claimed"})
+    assert r.status_code == 404
+    assert action_log.read()[-1]["detail"]["refusal"] == "pack_not_found"
+
+
+def test_mcp_gives_the_pick_another_pack_advice_once() -> None:
+    import httpx
+
+    from auditor import mcp_server
+
+    held = httpx.Response(409, json={"detail": {"error": "pack p is already claimed; pick another pack: "
+                                                         "packs_bundle lists only packs a claim can take"}})
+    assert mcp_server._explain(held).lower().count("pick another pack") == 1
+    other = httpx.Response(409, json={"detail": "conflict"})
+    assert mcp_server._explain(other).endswith("Pick another pack from packs_bundle.")
+
+
+def test_a_busy_validator_is_logged_as_busy(api: TestClient, monkeypatch) -> None:
+    import threading
+
+    monkeypatch.setattr(audit_api, "_validate_slots", threading.BoundedSemaphore(1))
+    audit_api._validate_slots.acquire()
+    r = api.post("/audit/validate_patch", headers={"X-API-Token": TOKEN},
+                 json={"repo": "r", "patch": "x", "pack_id": "pack-a"})
+    assert r.status_code == 429
+    assert action_log.read()[-1]["detail"]["refusal"] == "validate_busy"
+
+
+def test_the_first_reason_stands_and_an_unnamed_refusal_reads_unlabelled() -> None:
+    _, token = action_log.new_request()
+    try:
+        action_log.refuse("pack_held")
+        action_log.refuse("invalid_request")
+        action_log.refuse("two words")
+        cur = action_log.current()
+        action_log.close_refusal(cur, 409)
+        assert cur["detail"] == {"refusal": "pack_held"}
+    finally:
+        action_log.end_request(token)
+    for status, want in ((404, {"refusal": action_log.UNLABELLED}), (200, {}), (500, {})):
+        cur = {"id": "x"}
+        action_log.close_refusal(cur, status)
+        assert cur.get("detail", {}) == want

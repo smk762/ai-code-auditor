@@ -32,6 +32,13 @@ test counts and the time each phase took (:func:`phase`). Values are numbers, bo
 lists of them (``_fact``); anything else is dropped. A sha256 prefix says two requests carried the same patch
 without saying what was in it.
 
+**Refusals.** Every 4xx line carries ``detail.refusal``, a short reason label (``pack_held``, ``validate_busy``,
+``invalid_request``) so refusals can be counted by why, not only by status. A handler sets it with :func:`refuse`
+where it refuses; a request body the route's model rejects reads ``invalid_request`` with ``detail.invalid``, the
+failing fields and error types (``body.patch:missing``; a dict field's keys read ``@key``); any other 4xx reads
+``unlabelled``, so a refusal site still without a reason shows up in the counts instead of hiding. Never the
+refusal's text: it can quote the request.
+
 Never written: the token, any header but the three labels above, the request body (a patch, an issued token), the
 query string. The file is only ever opened for append.
 """
@@ -145,6 +152,41 @@ def note(**facts: object) -> None:
         kept = _fact(value)
         if kept is not None and label(key) and (key in detail or len(detail) < DETAIL_KEYS_MAX):
             detail[key] = kept
+
+
+UNLABELLED = "unlabelled"
+
+
+def refuse(reason: str) -> None:
+    """Name why the request being served is refused (a short label). The first reason set stands: the most
+    specific site sets it, and an outer handler's or the fallback's never overwrites it."""
+    cur = _request.get()
+    if cur is not None and label(reason) and "refusal" not in cur.get("detail", {}):
+        note(refusal=reason)
+
+
+LOC_SOURCES = frozenset({"body", "query", "path", "header", "cookie"})
+
+
+def invalid_fields(errors: object, fields: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """``<loc>:<type>`` for each of a validation error's entries (``body.patch:missing``): field names and error
+    types only, never the input or the message. A ``loc`` part is kept only when it is a request source, a list
+    index or one of ``fields`` (the route's declared field names); any other part is a key the caller chose
+    (a dict field's keys) and reads ``@key``."""
+    out = []
+    for e in errors if isinstance(errors, list | tuple) else ():
+        if isinstance(e, dict):
+            parts = [str(p) if isinstance(p, int) or p in LOC_SOURCES or p in fields else "@key"
+                     for p in e.get("loc", ())]
+            if lab := label(f"{'.'.join(parts)}:{e.get('type', '')}"):
+                out.append(lab)
+    return out
+
+
+def close_refusal(cur: dict[str, Any], status: int) -> None:
+    """Called once per line: a 4xx that no handler named reads ``unlabelled``."""
+    if 400 <= status < 500 and "refusal" not in cur.get("detail", {}):
+        cur.setdefault("detail", {})["refusal"] = UNLABELLED
 
 
 @contextlib.contextmanager

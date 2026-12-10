@@ -19,7 +19,8 @@ curl -s "$AI_AUDIT_PUBLIC_BASE_URL/audit/packs/bundle?repo=argus-cortex&token_bu
 Returns `world_model` (ecosystem + architecture memory + `pack-world-<repo>`), ranked
 `specialists`, `briefs_markdown` capped at ~`token_budget` tokens (~4 chars/token), `truncated`,
 and `discovery`. Lowest-ranked specialists are dropped first; the ecosystem pack is never dropped.
-Optional: `q=<keyword>` boosts matches, `status=open,claimed,in_progress` (default) hides closed packs.
+Optional: `q=<keyword>` boosts matches. `status=open,unverified` (default) lists only packs a claim can take;
+add `claimed,in_progress` to see held ones too.
 
 **Untrusted text (#272).** Briefs, the bundle and the work hand-off put everything taken from the scanned repo
 (titles, paths, finding text, evidence, code, earlier attempts' failures) inside fenced `untrusted-repo-data`
