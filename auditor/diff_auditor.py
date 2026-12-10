@@ -454,6 +454,11 @@ def finding_origin(file_path: str, line: int, added: dict[str, tuple[frozenset[i
     return INTRODUCED if line in lines else PRE_EXISTING
 
 
+def added_path(file_path: str, added: dict[str, tuple[frozenset[int], bool]], repo_root: Path | None = None) -> str | None:
+    """The diff path (as :func:`added_lines` keys it) *file_path* is, by :func:`finding_origin`'s matching."""
+    return _match_path(file_path, set(added), repo_root)
+
+
 def _match_path(unit_path: str, candidates: set[str], repo_root: Path | None = None) -> str | None:
     """Match an (absolute or relative) unit path against a set of repo-relative paths.
 

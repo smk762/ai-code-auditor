@@ -38,6 +38,11 @@ introduced             Per audited merge refresh in the last ``INTRODUCED_DAYS``
                        (``merge_audits.jsonl``, #617): findings on lines the merge added,
                        by severity, against those on older code beside the change. The
                        measure of "bad code can't enter dev"; the open pack count isn't.
+                       ``by_agent`` splits it by the PR that wrote each flagged line
+                       (``auditor/merge_credit.py``, #675), joined to the agent PR rows'
+                       credited agent: introduced findings per merged PR, a quality axis
+                       beside reverts (correctness). PRs no agent row names count as
+                       ``not_agent``.
 flow                   Per ISO week and finding type: findings new to a repo's scan and
                        findings gone since its previous scan (rewordings paired). Class
                        ids from #53 will replace the type.
@@ -1528,6 +1533,48 @@ def introduced_metric(rows: list[dict[str, Any]], *, now: datetime,
     }
 
 
+NOT_AGENT = "not_agent"
+MIN_PRS_PER_AGENT = 10  # below it a side's per-PR rate is noise: counts only, no rate
+
+
+def introduced_by_agent(rows: list[dict[str, Any]], pr_rows: list[dict[str, Any]], *, now: datetime,
+                        days: int = INTRODUCED_DAYS) -> dict[str, Any]:
+    """Introduced findings per merged PR, by credited agent (#675), from refreshes that recorded ``prs``.
+
+    A PR counts once even when two refreshes covered it. The agent is the PR row's (``verified`` names one,
+    anything else is ``unknown``); a PR with no agent row is :data:`NOT_AGENT`. Findings whose line no PR in the
+    range wrote are ``unattributed``, never spread over the PRs. Below :data:`MIN_PRS_PER_AGENT` PRs an
+    agent's ``medium_plus_per_pr`` is None."""
+    since = now - timedelta(days=days)
+    window = [r for r in rows if (t := _parse_ts(r.get("at"))) is not None and t >= since]
+    split = [r for r in window if isinstance(r.get("prs"), list)]
+    agent_of = {(str(r.get("repo") or ""), int(r["number"])): str(r.get("agent") or UNKNOWN_AGENT)
+                for r in pr_rows if str(r.get("number") or "").isdigit()}
+    seen: set[tuple[str, int]] = set()
+    per: dict[str, dict[str, Any]] = defaultdict(lambda: {"prs": 0, "by_severity": Counter()})
+    unattributed = 0
+    for r in split:
+        repo = str(r.get("repo") or "")
+        unattributed += int(r.get("introduced_unattributed") or 0)
+        found = r.get("introduced_by_pr") or {}
+        for n in r["prs"]:
+            if not str(n).isdigit() or (repo, int(n)) in seen:
+                continue
+            seen.add((repo, int(n)))
+            side = per[agent_of.get((repo, int(n)), NOT_AGENT)]
+            side["prs"] += 1
+            for sev, c in (found.get(str(n)) or {}).items():
+                side["by_severity"][str(sev).upper()] += int(c or 0)
+    agents = {}
+    for name, side in sorted(per.items()):
+        mp = sum(side["by_severity"][s] for s in _MEDIUM_PLUS)
+        agents[name] = {"prs": side["prs"], "introduced_by_severity": dict(side["by_severity"]),
+                        "introduced_medium_plus": mp,
+                        "medium_plus_per_pr": round(mp / side["prs"], 3) if side["prs"] >= MIN_PRS_PER_AGENT else None}
+    return {"refreshes_split": len(split), "refreshes_unsplit": len(window) - len(split),
+            "unattributed": unattributed, "min_prs": MIN_PRS_PER_AGENT, "agents": agents}
+
+
 def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] | None,
             git_log: GitLog | None, *, now: datetime | None = None,
             pack_commits: dict[str, Any] | None = None,
@@ -1564,7 +1611,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "by_scope_attribution": BY_SCOPE_ATTRIBUTION,
         "by_unit": unit_metric(packs, events, came_back, pr_rows),
         "flow": flow_metric(scans),
-        "introduced": introduced_metric(merge_audits or [], now=now),
+        "introduced": {**introduced_metric(merge_audits or [], now=now),
+                       "by_agent": introduced_by_agent(merge_audits or [], pr_rows, now=now)},
         # why packs end unverified or waived (#165): a report, outside the headline and every gate
         "outcome_causes": outcome_causes.report(packs, labels=outcome_labels, items_out=outcome_items),
         # whether repro tests exercise the bug their pack describes (#251): hand labels, outside every gate

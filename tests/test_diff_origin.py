@@ -148,6 +148,8 @@ def test_merge_refresh_labels_its_packs_and_logs_the_merge(tmp_path: Path, monke
     assert got == {"added line bug": INTRODUCED, "old line bug": PRE_EXISTING}
     (row,) = trust_metrics.load_merge_audits(out_dir)
     assert (row["repo"], row["after"], row["introduced_by_severity"]) == ("r", after, {"HIGH": 1})
+    # #675: c1 was pushed straight to the branch, so no PR wrote the flagged line
+    assert (row["prs"], row["introduced_by_pr"], row["introduced_unattributed"]) == ([], {}, 1)
 
 
 # --- the trust report ------------------------------------------------------------------------------------------------
