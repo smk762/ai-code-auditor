@@ -255,7 +255,7 @@ def test_a_session_that_raises_lets_its_repo_go_so_the_other_lanes_finish(four_w
     def go():
         try:
             _run(tmp_path, worker)
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001 — the thread hands whatever the run raised to the test
             raised.append(exc)
 
     t = threading.Thread(target=go, daemon=True)
