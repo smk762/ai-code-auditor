@@ -256,3 +256,35 @@ def test_push_refuses_when_the_remote_pack_differs_from_the_gated_one(monkeypatc
     cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="p1",
                     audit_api_base="http://other.test", apply=True, push=True, rag_chat_api_key="k")
     assert seen["payload"]["audit_api_base"] == "http://other.test"
+
+
+def test_push_with_a_remote_pack_keeps_the_git_remote(monkeypatch, tmp_path) -> None:
+    """pack-ai-code-auditor-146b71dd8f: the fetched pack must not replace the git ``--remote`` name."""
+    from types import SimpleNamespace
+
+    import requests
+
+    from auditor import agent_pack, autonomy
+
+    seen = _capture(monkeypatch)
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", output_dir=str(tmp_path)))
+    local = {"repo": {"name": "r"}, "governance": {"finding_class": {"id": "docs"}},
+             "priority": {"severity": "LOW"}, "location": {"file_path": "README.md"},
+             "narrative": {"title": "typo"}}
+    monkeypatch.setattr(agent_pack, "load_pack", lambda out, pid: dict(local))
+    monkeypatch.setattr(autonomy, "decide", lambda repo, cls="", **kw:
+                        autonomy.Decision("auto_merge", "earned", f"{repo}/{cls}/x"))
+
+    class _Get:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return dict(local)
+
+    monkeypatch.setattr(requests, "get", lambda url, timeout=None: _Get())
+    cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="p1", remote="upstream",
+                    audit_api_base="http://other.test", apply=True, push=True, rag_chat_api_key="k")
+    assert seen["payload"]["git_ops"]["remote"] == "upstream"
