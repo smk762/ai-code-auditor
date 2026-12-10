@@ -35,14 +35,16 @@ def _write(tmp_path: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) -> None:
     v = limits.load()
-    assert v["spend.total_usd"] == 305 and v["spend.reset_day"] == 1
+    assert v["spend.total_usd"] == 400 and v["spend.reset_day"] == 1
     assert v["spend.lanes.audit_batch_usd"] == 200 and v["spend.lanes.wiki_usd"] == 150
     assert v["spend.lanes.prose_rules_usd"] == 15
-    assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 5.0, "xai": 5.0, "openai": None}
+    assert v["spend.lanes.pack_loop_usd"] == 150
+    assert v["spend.lanes.classes_usd"] == 25 and v["spend.lanes.hunter_loop_usd"] == 25
+    assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 5.0, "xai": 25.0, "openai": None}
     assert v["validate.max_concurrent"] == 8
     assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
     assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
-    assert limits.provider_caps() == {"gemini": 30.0, "xai": 30.0, "openai": 10.0}
+    assert limits.provider_caps() == {"gemini": 30.0, "xai": 110.0, "openai": 10.0}
 
 
 def test_the_checked_in_file_names_every_key_with_a_comment() -> None:
