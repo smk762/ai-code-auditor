@@ -262,6 +262,14 @@ def test_session_metrics_counts_and_breaches(tmp_path):
     assert len(breaches) == 2 and "whole suite" in breaches[0] and "watched CI" in breaches[1]
 
 
+def test_only_a_post_to_the_route_counts_as_a_validation(tmp_path):
+    """Waits and PR bodies that name validate_patch were counted as calls: 12 of 13 flagged sessions hadn't made 4."""
+    cmds = ["curl -s -X POST $B/audit/validate_patch --data @/tmp/r.json",
+            "gh pr create --body 'validate_patch passed'", "until [ -s /tmp/vp.json ]; do sleep 5; done; echo validate_patch"]
+    tools, _ = pack_loop.session_metrics(_transcript(tmp_path / "s.jsonl", [(c, 1) for c in cmds]))
+    assert tools["counts"] == {"validate": 1}
+
+
 def test_a_session_by_the_rules_has_no_breach(tmp_path):
     p = _transcript(tmp_path / "s.jsonl", [("pytest tests/test_a.py::t", 1), ("pytest tests/test_a.py::t", 1),
                                           ("pytest tests/test_a.py", 1), ("curl $B/audit/validate_patch", 5)])

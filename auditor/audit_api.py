@@ -140,6 +140,7 @@ import html
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -147,6 +148,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
@@ -162,7 +164,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select, update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -2594,7 +2596,12 @@ class _ValidateRequest(BaseModel):
 # a few at once they starve each other and the thread pool every other route shares, and agents
 # that time out and retry stack duplicates behind them. Over the cap the API answers 429 with
 # Retry-After instead of queueing (a queued request still holds a thread).
-VALIDATE_RETRY_AFTER_S = 30
+# The wait grows with the refusals of the last minute and is jittered, so many waiting agents spread out
+# instead of all coming back every 30 s (2026-12-03 to 12-09: 655 of 3,335 requests were refusals).
+VALIDATE_RETRY_AFTER_S = 30      # the least a refusal asks for
+VALIDATE_RETRY_AFTER_MAX_S = 240
+_REFUSALS_PER_STEP = 4           # refusals a minute for each further 30 s
+_validate_refusals: deque[float] = deque(maxlen=500)
 _validate_slots_lock = threading.Lock()
 _validate_slots: threading.BoundedSemaphore | None = None
 
@@ -2614,15 +2621,28 @@ def _slots() -> threading.BoundedSemaphore:
         return _validate_slots
 
 
+def _retry_after_s(now: float) -> int:
+    """Seconds a refused validation should wait: VALIDATE_RETRY_AFTER_S when the validator was quiet, more the more
+    refusals the last minute saw, plus up to a third so clients refused together don't return together."""
+    with _validate_slots_lock:
+        while _validate_refusals and now - _validate_refusals[0] > 60:
+            _validate_refusals.popleft()
+        steps = len(_validate_refusals) // _REFUSALS_PER_STEP
+        _validate_refusals.append(now)
+    wait = min(VALIDATE_RETRY_AFTER_S * (1 + steps), VALIDATE_RETRY_AFTER_MAX_S)
+    return wait + random.randint(0, wait // 3)  # noqa: S311 — spacing, not a secret
+
+
 def _validation_slot():
     slots = _slots()
     if not slots.acquire(blocking=False):
         action_log.refuse("validate_busy")
+        wait = _retry_after_s(time.monotonic())
         raise HTTPException(
             status_code=429,
             detail=(f"{validate_max_concurrent()} validations are already running. Retry in "
-                    f"{VALIDATE_RETRY_AFTER_S}s; the patch was not applied."),
-            headers={"Retry-After": str(VALIDATE_RETRY_AFTER_S)},
+                    f"{wait}s (the Retry-After header), not sooner; the patch was not applied."),
+            headers={"Retry-After": str(wait)},
         )
     try:
         yield
@@ -2961,6 +2981,18 @@ class _ValidatePatchRequest(BaseModel):
     # without its [case] names every parametrized case. With several packs, unnamed packs get the tests
     # whose file names their cited module (#127); a lone unnamed pack is judged on all of them.
     pack_tests: dict[str, list[str]] = Field(default_factory=dict, max_length=MAX_PACKS_PER_VALIDATION)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bare_test_list(cls, data: Any) -> Any:
+        """A bare list of tests means the request's one pack's: agents send it that way, and with one pack it can
+        mean nothing else. With several packs (or none) it is refused, as any wrong shape is."""
+        if isinstance(data, dict) and isinstance(data.get("pack_tests"), list):
+            ids = {str(i) for i in (data.get("pack_id"), *(data.get("pack_ids") or [])) if i}
+            if len(ids) == 1:
+                return {**data, "pack_tests": {ids.pop(): data["pack_tests"]}}
+        return data
+
     # classify changes as equivalent / behaviour change / "trust me" (None: AI_AUDIT_VALIDATE_SEMANTIC)
     semantic_check: bool | None = None
     # why this fix can't carry a failing-then-passing test (≥ 20 chars); recorded on the pack (#58)
@@ -4657,6 +4689,14 @@ def get_pack_feedback_json(limit: int = Query(default=100, ge=1, le=1000)) -> JS
     from auditor import pack_feedback
 
     return JSONResponse(pack_feedback.summary(_output_dir(), limit=limit))
+
+
+@app.get("/audit/feedback/patterns")
+def get_pack_feedback_patterns() -> JSONResponse:
+    """What agents' feedback says again and again: scanner rules they keep calling wrong, and what stops them."""
+    from auditor import pack_feedback
+
+    return JSONResponse(pack_feedback.patterns(_output_dir()))
 
 
 @app.get("/audit/packs/{pack_id}")

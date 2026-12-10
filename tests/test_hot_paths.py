@@ -153,12 +153,23 @@ def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch, set_limits) -
     first.start()
     assert started.wait(5)
     busy = client.post("/audit/validate_patch", json=body)
-    assert busy.status_code == 429 and busy.headers["Retry-After"] == "30"
+    assert busy.status_code == 429 and 30 <= int(busy.headers["Retry-After"]) <= 40
     release.set()
     first.join(10)
     started.clear()
     release.set()
     assert client.post("/audit/validate_patch", json=body).status_code == 200  # the slot came back
+
+
+def test_a_busy_validator_spreads_its_refused_clients_out(monkeypatch) -> None:
+    from collections import deque
+
+    monkeypatch.setattr(audit_api, "_validate_refusals", deque(maxlen=500))
+    waits = [audit_api._retry_after_s(1000.0) for _ in range(100)]
+    top = audit_api.VALIDATE_RETRY_AFTER_MAX_S
+    assert 30 <= waits[0] <= 40 and min(waits[-20:]) >= top and max(waits) <= top + top // 3
+    assert len(set(waits[-20:])) > 1  # refused together, they don't return together
+    assert audit_api._retry_after_s(1061.0) <= 40  # a quiet minute resets it
 
 
 def _decision_reads(tmp_path: Path, monkeypatch, n_other: int) -> list[int]:

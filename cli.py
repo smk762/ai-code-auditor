@@ -709,6 +709,10 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true", help="Print the report as JSON")
     st.add_argument("--path", action="append", default=[], help="Check only this checkout (repeatable)")
 
+    fp = sub.add_parser("feedback-patterns", help="What agents' pack feedback says again and again: scanner rules they "
+                                                  "keep calling wrong, and what stops them")
+    fp.add_argument("--json", action="store_true", help="Print as JSON")
+
     pl = sub.add_parser("pack-loop", help="Work the most severe resolvable packs, one headless Claude Code session "
                         "each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free")
     pl.add_argument("--dry-run", action="store_true", help="List the packs it would work, most severe first; spends nothing")
@@ -3454,6 +3458,11 @@ def main() -> None:
         _run_readiness(args)
     elif args.command == "pack-loop":
         _run_pack_loop(args, _output_dir_default())
+    elif args.command == "feedback-patterns":
+        from auditor import pack_feedback
+
+        got = pack_feedback.patterns(_output_dir_default())
+        print(json.dumps(got, indent=1) if args.json else pack_feedback.render_patterns(got))
     elif args.command == "stranded":
         _run_stranded(args, _output_dir_default())
     elif args.command == "timers":

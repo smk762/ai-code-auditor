@@ -1214,6 +1214,10 @@ def validate_patch_tree(
     # module breaks whatever imports it. Only files that exist are linted.
     py_projects = sorted({f for f in changed if f.endswith(".py")})
     js = validate_node.node_files(tree, changed)
+    if not py_projects and not js and _detect_language(tree) == "node" and (tree / "package.json").is_file():
+        # A config, workflow or docs patch in a Node repo: validate_repo's `npm test` installs nothing, so it failed
+        # on "vitest: not found" whatever the patch changed. Check the root project the way a JS patch is.
+        js = ["package.json"]
     if not py_projects and not js:  # a patch that only deletes .py files still tests their projects
         whole = validate_repo(repo, path_override=tree, timeout_s=timeout_s)
         if whole.skipped_reason == NO_PROJECT and _docs_or_config_only(changed):

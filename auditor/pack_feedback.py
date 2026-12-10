@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -22,7 +22,7 @@ from auditor import untrusted
 from auditor.agent_pack import pack_file_path
 
 Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
-                   "other"]
+                   "already_fixed", "harness_problem", "other"]
 CATEGORIES: tuple[str, ...] = get_args(Category)
 CATEGORY_HINTS = {
     "false_positive": "the finding is wrong: the code is fine as it is",
@@ -31,6 +31,9 @@ CATEGORY_HINTS = {
     "blocked_on_repo": "the fix lives in another repo (name it): later hand-offs leave the pack out",
     "too_big": "the fix needs more than one PR or a design decision",
     "unclear": "the brief doesn't say enough to act on",
+    "already_fixed": "dev already has the fix, and validate_patch can't prove it from the fixing commit",
+    "harness_problem": "our tools or instructions got in the way: a tool that failed without an error, a missing file or "
+                       "credential, instructions that contradict each other (say which)",
     "other": "anything else",
 }
 DIR_NAME = "pack_feedback"
@@ -125,6 +128,79 @@ def summary(output_dir: str | Path, *, limit: int = 100) -> dict[str, Any]:
     rows.sort(key=lambda r: str(r.get("at", "")), reverse=True)
     return {"count": len(rows), "by_category": by_category, "by_pack": by_pack,
             "categories": CATEGORY_HINTS, "latest": rows[:limit]}
+
+
+PATTERN_MIN = 5          # feedback entries, on as many packs, before a pattern is worth a look
+NOISY_SHARE = 0.7        # false positives among a rule's judged packs (false positive or resolved)
+RECENT_DAYS = 14
+RULE_ACTIVE_DAYS = 3     # scans run nightly: a rule with no new pack this long is quiet
+STOPPED = ("blocked_by_env", "blocked_on_repo", "too_big", "unclear", "harness_problem")
+# A scanner pack's title is its rule id, alone (semgrep, bandit) or before a colon (suite rules).
+_RULE_TITLE = re.compile(r"([A-Za-z][\w-]*(?:[._-][\w-]+)+)(?=$|:\s)")
+
+
+def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """What the feedback says again and again, for a person to act on (#242: it still moves nothing by itself).
+
+    ``noisy_rules``: scanner rules agents keep calling wrong, with how their packs ended and whether it is
+    ``active``: not on the scans' exclusion lists, with a pack new in the last :data:`RULE_ACTIVE_DAYS` days. ``blocked``: per
+    category and repo, recent reports from agents that were stopped, with the latest message of each."""
+    from auditor.agent_pack import index_path
+    from auditor.static_tools import dropped_rules
+
+    now = now or datetime.now(timezone.utc)
+    dropped = dropped_rules()
+    fresh = (now - timedelta(days=RULE_ACTIVE_DAYS)).isoformat()
+    since = (now - timedelta(days=RECENT_DAYS)).isoformat()
+    try:
+        packs = json.loads(index_path(output_dir).read_text(encoding="utf-8")).get("packs") or []
+    except (OSError, ValueError, AttributeError):
+        packs = []
+    root = Path(output_dir) / DIR_NAME
+    rows = [r for p in (sorted(root.glob("*.jsonl")) if root.is_dir() else []) for r in _read(p)]
+    wrong = {r.get("pack_id") for r in rows if r.get("category") == "false_positive"}
+    rules: dict[str, dict[str, Any]] = {}
+    repo_of: dict[str, str] = {}
+    for p in packs:
+        repo_of[str(p.get("id") or "")] = str(p.get("repo") or "")
+        m = _RULE_TITLE.match(str(p.get("title") or ""))
+        if not m:
+            continue
+        r = rules.setdefault(m[1], {"rule": m[1], "false_positive": 0, "resolved": 0, "open": 0, "last_detected": ""})
+        if p.get("id") in wrong:
+            r["false_positive"] += 1
+        elif p.get("status") in ("resolved", "open"):
+            r[p["status"]] += 1
+        r["last_detected"] = max(r["last_detected"], str(p.get("detected_at") or ""))
+    noisy = []
+    for r in rules.values():
+        judged = r["false_positive"] + r["resolved"]
+        r["share"] = round(r["false_positive"] / judged, 2) if judged else 0.0
+        r["active"] = r["rule"] not in dropped and r["last_detected"] >= fresh
+        if r["false_positive"] >= PATTERN_MIN and r["share"] >= NOISY_SHARE:
+            noisy.append(r)
+    blocked: dict[tuple[str, str], dict[str, Any]] = {}
+    for e in sorted(rows, key=lambda e: str(e.get("at", ""))):
+        if str(e.get("at", "")) < since or e.get("category") not in STOPPED:
+            continue
+        repo = repo_of.get(str(e.get("pack_id") or ""), "")
+        b = blocked.setdefault((e["category"], repo), {"category": e["category"], "repo": repo, "packs": set()})
+        b["packs"].add(e.get("pack_id"))
+        b["latest"], b["at"] = str(e.get("message") or "")[:300], e.get("at")
+    stuck = [{**b, "packs": len(b["packs"])} for b in blocked.values()
+             if len(b["packs"]) >= PATTERN_MIN or b["category"] == "harness_problem"]
+    return {"noisy_rules": sorted(noisy, key=lambda r: (-r["active"], -r["false_positive"])),
+            "blocked": sorted(stuck, key=lambda b: -b["packs"])}
+
+
+def render_patterns(p: dict[str, Any]) -> str:
+    lines = ["Scanner rules agents keep calling wrong (* = still on and reporting):"]
+    lines += [f"{'*' if r['active'] else ' '} {r['false_positive']:>4} wrong, {r['resolved']} fixed, {r['open']} open  "
+              f"{r['rule']}" for r in p["noisy_rules"]] or ["  none"]
+    lines += ["", f"Agents stopped, last {RECENT_DAYS} days:"]
+    lines += [f"  {b['packs']:>4} packs  {b['category']}  {b['repo'] or '?'}: {' '.join(b['latest'].split())[:140]}"
+              for b in p["blocked"]] or ["  none"]
+    return "\n".join(lines)
 
 
 def blocked_on_repo(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:

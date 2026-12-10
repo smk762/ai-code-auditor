@@ -255,9 +255,10 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "the API refuses it, because a pack resolves only with evidence.",
         "Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all.",
         f"Validate: POST {base}/audit/validate_patch "
-        "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. A pass with evidence "
-        "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: wait Retry-After "
-        "seconds and resend. If it times out or can't run the tests, don't retry: open the PR as a draft labelled "
+        "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
+        "file isn't named for the cited module. A pass with evidence "
+        "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
+        "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft labelled "
         "awaiting-evidence (house rules §2) and a nightly pass re-validates it.",
         f"Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
         "(the evidence kind validate_patch reported).",
