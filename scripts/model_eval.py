@@ -462,7 +462,9 @@ For each finding, work through these questions before you decide:
 3. Reach: can that input or state get to that line? Find the callers and the ways in (routes, commands, public \
 functions, jobs), and what is checked or converted on the way. Follow the input back to where it is produced. When \
 another repo of the suite produces it (a service's reply, a shared model, a file another tool writes), read that \
-repo with the tools' repo argument instead of stopping at the boundary.
+repo with the tools' repo argument instead of stopping at the boundary. A value a client or peer sends can be \
+anything its wire format carries (another JSON type, a missing key, an empty or huge value): none of those is \
+contrived. Decide by what the code does with it.
 4. Guards: does anything on those ways in, or in the code itself, stop the failure? A guard counts only if it \
 covers the case the finding describes, on every way in you found. A check on one caller does not protect \
 another, and a check of something else (another field, only the type, a different condition) does not protect \
