@@ -153,7 +153,11 @@ BLOCKING_FEEDBACK = frozenset({"blocked_on_repo", "blocked_by_env", "too_big", "
 CLAIMED = ("claimed", "in_progress")
 # Changes that need a person and `ai-audit harness-change add` (CLAUDE.md), whatever repo they are in.
 HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/autonomy.yaml", "*auditor/llm_client.py",
-                 "*auditor/evidence.py", "*auditor/eval_seeded.py", "*auditor/guard_seeded.py", "*auditor/prompt_gate.py")
+                 "*auditor/evidence.py", "*auditor/eval_seeded.py", "*auditor/guard_seeded.py", "*auditor/prompt_gate.py",
+                 # The loop's own controls: which model runs, the billing lane, spend caps, the risk tiers.
+                 "*auditor/pack_loop.py", "*auditor/fix_loop.py", "*auditor/providers.py", "*auditor/provider_spend.py",
+                 "*auditor/provider_credit.py", "*auditor/spend_ledger.py", "*auditor/limits.py", "*auditor/risk.py",
+                 "*config/limits.yaml", "*config/comparisons.yaml")
 # Kinds whose change is a guard across repos: CLAUDE.md wants a person and a harness-change record.
 PERSON_KINDS = frozenset({"class_guard"})
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
@@ -522,7 +526,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
         if _harness_path(e):
-            skip(e, "a harness file (prompt, guard, seed, evidence, autonomy): needs a person and a harness-change")
+            skip(e, "a harness file (prompt, guard, seed, evidence, autonomy, loop control): needs a person and a harness-change")
             continue
         blocking = [f for f in pack_feedback.for_pack(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
         if blocking:

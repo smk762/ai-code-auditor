@@ -68,6 +68,15 @@ def test_skips_what_an_agent_cant_resolve(tmp_path):
     assert "blocked_by_env" in why["blocked"] and "2 failed" in why["tried"]
 
 
+def test_pack_loop_controls_are_harness_paths():
+    """The loop's own model, billing, lane, spend and risk controls need a person, like the prompts and guards."""
+    for f in ("auditor/pack_loop.py", "auditor/fix_loop.py", "auditor/providers.py", "auditor/provider_spend.py",
+              "auditor/provider_credit.py", "auditor/spend_ledger.py", "auditor/limits.py", "auditor/risk.py",
+              "config/limits.yaml", "config/comparisons.yaml"):
+        assert pack_loop._harness_path({"file_path": "/host/r/" + f}), f
+    assert not pack_loop._harness_path({"file_path": "/host/r/auditor/work.py"})
+
+
 def test_project_marker_in_a_subproject(tmp_path):
     out = tmp_path / "out"
     co = tmp_path / "mono"
