@@ -121,6 +121,7 @@ def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> 
     ran: list = []
     monkeypatch.setattr(sys, "argv", ["ai-audit", *argv])
     monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)  # a person without a JWT, not an agent session
     monkeypatch.setattr(cli, "load_ecosystem_config",
                         lambda: SimpleNamespace(auth_mode=True, auth_code_env="X", repos=[], output_dir="/x"))
     monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
@@ -144,26 +145,122 @@ def test_merge_commands_need_an_admin_jwt_when_auth_is_on(monkeypatch, argv) -> 
     assert ran == []
 
 
-@pytest.mark.parametrize("run, ns", [
-    ("_run_merge_grant", {"mg_command": "add", "agent": "*", "repo": ["r"], "reason": "a reason of twenty chars",
-                          "by": "me", "expires_days": 1, "tier_ceiling": ""}),
-    ("_run_merge_grant", {"mg_command": "revoke", "id": "mg-1", "reason": "a reason of twenty chars", "by": "me"}),
-    ("_run_tag_grant", {"tg_command": "add", "repo": "r", "level": "nightly", "reason": "a reason of twenty chars",
-                        "by": "me", "expires_days": 1}),
-    ("_run_tag_grant", {"tg_command": "revoke", "id": "tg-1", "reason": "a reason of twenty chars", "by": "me"}),
-], ids=["merge_grant_add", "merge_grant_revoke", "tag_grant_add", "tag_grant_revoke"])
-def test_an_agent_session_can_not_change_a_grant_even_with_auth_off(monkeypatch, tmp_path: Path, run, ns) -> None:
-    # With auth off the admin-JWT gate passes without a JWT, so an agent session on the host could grant itself a
-    # merge; the API refuses every agent token, and the CLI must as well.
-    import auditor.merge_grants
-    import auditor.tag_grants
+# Every person-only action (cli.PERSON_ONLY), as a person would type it: each must be refused in an agent session.
+PERSON_ONLY_ARGV = {
+    "merge-grant add": ["merge-grant", "add", "--agent", "*", "--repo", "r", "--reason",
+                        "a reason of twenty characters", "--by", "me", "--expires-days", "1"],
+    "merge-grant revoke": ["merge-grant", "revoke", "--id", "mg-1", "--reason", "a reason of twenty chars", "--by", "me"],
+    "tag-grant add": ["tag-grant", "add", "--repo", "r", "--level", "nightly", "--reason",
+                      "a reason of twenty characters", "--by", "me", "--expires-days", "1"],
+    "tag-grant revoke": ["tag-grant", "revoke", "--id", "tg-1", "--reason", "a reason of twenty chars", "--by", "me"],
+    "agent-token add": ["agent-token", "add", "--agent", "claude-code:claude-opus-5.5", "--scope", "admin",
+                        "--confirm-admin"],
+    "agent-token revoke": ["agent-token", "revoke", "--agent", "claude-code:claude-opus-5.5"],
+    "agent-token rotate": ["agent-token", "rotate", "--sha", "abcdef12"],
+    "harm-label add": ["harm-label", "add", "https://github.com/o/r/pull/1@abc", "harmful"],
+    "autonomy resume": ["autonomy", "resume", "--id", "sus-1", "--reason", "a reason of twenty characters"],
+    "validate-circuit --clear": ["validate-circuit", "--clear", "r"],
+}
+# The rest of each person-only command group: reads, plus `autonomy suspend` (stopping is the safe direction).
+OPEN_ACTIONS = {"merge-grant": {"list"}, "tag-grant": {"list"}, "agent-token": {"list"}, "harm-label": {"list"},
+                "autonomy": {"suspend", "suspensions"}}
+# What a person-only action writes: a call to any of these from cli.py must sit in a gated command's handler.
+PERSON_ONLY_WRITES = {("merge_grants", "add"): "merge-grant", ("merge_grants", "revoke"): "merge-grant",
+                      ("tag_grants", "add"): "tag-grant", ("tag_grants", "revoke"): "tag-grant",
+                      ("agent_tokens", "add"): "agent-token", ("agent_tokens", "revoke_matching"): "agent-token",
+                      ("agent_tokens", "rotate"): "agent-token", ("harm_labels", "add"): "harm-label",
+                      ("suspension", "resume"): "autonomy", ("validate_circuit", "clear"): "validate-circuit"}
+
+
+def _writes_recorded(monkeypatch) -> list:
+    import importlib
 
     ran: list = []
-    for mod in (auditor.merge_grants, auditor.tag_grants):
-        monkeypatch.setattr(mod, "add", lambda *a, **k: ran.append("add") or {})
-        monkeypatch.setattr(mod, "revoke", lambda *a, **k: ran.append("revoke") or {})
+    for (mod, fn) in PERSON_ONLY_WRITES:
+        monkeypatch.setattr(importlib.import_module(f"auditor.{mod}"), fn,
+                            lambda *a, _n=f"{mod}.{fn}", **k: ran.append(_n) or {})
+    return ran
+
+
+def _auth_off(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
+
+
+@pytest.mark.parametrize("action", sorted(PERSON_ONLY_ARGV))
+def test_an_agent_session_can_not_take_a_person_only_action_even_with_auth_off(monkeypatch, tmp_path: Path,
+                                                                               action) -> None:
+    # With auth off the admin-JWT gate passes without a JWT, so an agent session on the host could grant itself a
+    # merge, mint itself a token, lift a suspension or reopen a timed-out circuit; the CLI refuses it first.
+    ran = _writes_recorded(monkeypatch)
+    _auth_off(monkeypatch, tmp_path)
     monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")
-    with pytest.raises(SystemExit, match="agent session"):
-        getattr(cli, run)(SimpleNamespace(**ns, json=False))
+    monkeypatch.setattr(sys, "argv", ["ai-audit", *PERSON_ONLY_ARGV[action]])
+    with pytest.raises(SystemExit, match=f"ai-audit {action}: an agent session"):
+        cli.main()
     assert ran == []
+
+
+def test_every_person_only_action_has_a_refusal_case() -> None:
+    listed = {f"{c} --{a.replace('_', '-')}" if acts is None else f"{c} {x}"
+              for c, (a, acts) in cli.PERSON_ONLY.items() for x in (acts or [None])}
+    assert listed == set(PERSON_ONLY_ARGV)
+
+
+def _choices(command: str, dest: str) -> set[str]:
+    sub = next(a for a in cli._build_parser()._actions if getattr(a, "dest", "") == "command")
+    parser = sub.choices[command]
+    return set(next(a for a in parser._actions if a.dest == dest).choices or ())
+
+
+def test_every_action_of_a_person_only_command_is_gated_or_named_open() -> None:
+    # A new action in one of these groups (say `agent-token extend`) fails here until it is put in cli.PERSON_ONLY
+    # or, if it only reads, in OPEN_ACTIONS.
+    for command, (dest, actions) in cli.PERSON_ONLY.items():
+        if actions is None:
+            continue
+        assert _choices(command, dest) == set(actions) | OPEN_ACTIONS.get(command, set()), command
+
+
+def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
+    import ast
+
+    tree = ast.parse((Path(cli.__file__)).read_text(encoding="utf-8"))
+    handlers = {"_run_merge_grant": "merge-grant", "_run_tag_grant": "tag-grant", "_run_agent_token": "agent-token",
+                "_run_harm_label": "harm-label", "_run_autonomy_switch": "autonomy",
+                "_run_validate_circuit": "validate-circuit"}
+    found = set()
+    for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
+        for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
+            f = call.func
+            key = (f.value.id, f.attr) if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else None
+            if key in PERSON_ONLY_WRITES:
+                assert handlers.get(fn.name) == PERSON_ONLY_WRITES[key], (
+                    f"{fn.name} calls {key[0]}.{key[1]}, a person-only write: gate it in cli.PERSON_ONLY")
+                assert PERSON_ONLY_WRITES[key] in cli.PERSON_ONLY
+                found.add(key)
+    assert found == set(PERSON_ONLY_WRITES)  # the list above names writes the CLI really makes
+
+
+@pytest.mark.parametrize("argv, wrote", [
+    (["autonomy", "suspend", "--scope", "r/*/*", "--reason", "a reason of twenty characters"], "suspension.suspend"),
+    (["agent-token", "list"], "agent_tokens.listing"),
+    (["merge-grant", "list"], "merge_grants.live"),
+    (["validate-circuit"], "validate_circuit.entries"),
+], ids=["autonomy_suspend", "agent_token_list", "merge_grant_list", "validate_circuit_list"])
+def test_an_agent_session_can_still_suspend_and_read(monkeypatch, tmp_path: Path, capsys, argv, wrote) -> None:
+    import importlib
+
+    _auth_off(monkeypatch, tmp_path)
+    ran: list = []
+    mod, fn = wrote.split(".")
+    monkeypatch.setattr(importlib.import_module(f"auditor.{mod}"), fn,
+                        lambda *a, **k: ran.append(wrote) or ({"id": "sus-1", "repo": "r", "finding_class": "*",
+                                                               "agent": "*"} if fn == "suspend" else []))
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")
+    monkeypatch.setattr(sys, "argv", ["ai-audit", *argv])
+    cli.main()
+    assert ran == [wrote]

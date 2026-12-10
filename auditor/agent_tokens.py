@@ -79,6 +79,11 @@ TOKEN_PREFIX = "aat_"
 ENV_VAR = "AI_AUDIT_AGENT_TOKEN"  # where an agent reads its own token; never the shared AI_AUDIT_API_TOKEN
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
+# The audit API's people-and-CLI secrets, which an agent never holds: not in a pack-loop session's env
+# (pack_loop.session_env), nor in a checkout's settings the awareness install rewrites
+# (pack_awareness.without_shared_secrets). The CLI's admin JWT and the merge route's own GitHub token are a person's
+# and the server's: with either, a session could grant itself a merge or merge on GitHub without the route.
+SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN")
 
 # Where an agent finds its own work token: the Argus suite file holds one per model (AUDIT_WORK_OPUS, _SONNET, _HAIKU,
 # _FABLE). An agent says which model it is and reads that model's line, and only that line: sourcing the whole file
