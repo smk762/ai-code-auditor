@@ -408,6 +408,16 @@ def test_what_only_the_route_checks_on_github_is_listed_not_judged(world) -> Non
     _refused(world, "ci_not_green")  # the route itself still checks it
 
 
+@pytest.mark.parametrize("bad_pr, exc_name", [("not-a-number", "ValueError"), (None, "TypeError")])
+def test_preview_never_raises_on_non_numeric_pr(tmp_path: Path, bad_pr: object, exc_name: str) -> None:
+    route = server_merge.preview("demo", bad_pr, output_dir=tmp_path)  # type: ignore[arg-type]
+    assert route["would_merge"] is False
+    assert route["codes"] == ["internal_error"]
+    assert exc_name in route["reasons"][0]
+    assert route["not_checked"] == server_merge.NOT_PREVIEWED
+    assert server_merge.read_log(tmp_path) == []
+
+
 def test_a_grant_merges_with_the_checked_in_ceiling_at_pr(world, monkeypatch) -> None:
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: autonomy.Config(
         **{**world["cfg"].__dict__, "ceiling": "pr"}))
