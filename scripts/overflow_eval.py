@@ -243,6 +243,21 @@ def step_outside(args: argparse.Namespace) -> int:
     return 0
 
 
+def _usable_judgement(value: Any) -> dict | None:
+    """Keep a judge reply only when it is an object with list-valued findings and missed_issues.
+
+    Any other JSON is a failed judgement (None). Aggregation skips it, and the cache does not reuse
+    it, so the unit is retried instead of crashing this run and every rerun.
+    """
+    if (
+        isinstance(value, dict)
+        and isinstance(value.get("findings"), list)
+        and isinstance(value.get("missed_issues"), list)
+    ):
+        return value
+    return None
+
+
 def step_judge(args: argparse.Namespace) -> int:
     import anthropic
 
@@ -288,7 +303,7 @@ def step_judge(args: argparse.Namespace) -> int:
     done: dict[str, dict] = {}
     if (out / "judgements.jsonl").exists():
         for line in (out / "judgements.jsonl").read_text().splitlines():
-            if line.strip() and (d := json.loads(line)).get("judgement"):
+            if line.strip() and _usable_judgement((d := json.loads(line)).get("judgement")):
                 done[d.pop("unit")] = d
 
     def judge(uid: str) -> None:
@@ -317,9 +332,12 @@ def step_judge(args: argparse.Namespace) -> int:
         r = me.call(client, me.JUDGE, me.judge_prompt(prompts[uid]["prompt"], labelled), max_tokens=16000,
                     schema=me.JUDGE_SCHEMA)
         try:
-            r["judgement"] = json.loads(r.pop("text", ""))
+            parsed = json.loads(r.pop("text", ""))
         except json.JSONDecodeError:
-            r["judgement"] = None
+            parsed = None
+        # a parsed value that is not the schema's object must not be cached: aggregation indexes
+        # findings and missed_issues, and a truthy bad object is reloaded and crashes every rerun
+        r["judgement"] = _usable_judgement(parsed)
         return r
 
     try:

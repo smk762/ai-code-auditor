@@ -153,6 +153,67 @@ def test_a_call_that_fails_early_does_not_report_the_previous_calls_metadata(tmp
     assert "budget" in second["error"] and "cost" not in second and "input_tokens" not in second
 
 
+def test_malformed_judge_json_is_a_failed_judgement_and_is_retried(tmp_path: Path, monkeypatch) -> None:
+    # a reply that parses but is not an object with list-valued findings and missed_issues used to be
+    # written, then crash aggregation, and be reloaded and crash again on every rerun
+    oe = _load(monkeypatch)
+    payloads = (
+        {"findings": []},  # missing missed_issues: KeyError
+        {"findings": "x", "missed_issues": []},  # findings not a list: TypeError
+        ["not", "an", "object"],  # not an object: TypeError
+    )
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: None))
+    for i, payload in enumerate(payloads):
+        sub = tmp_path / f"p{i}"
+        sub.mkdir()
+        out = _judge_dir(sub)
+        calls: list[str] = []
+
+        def call(client, arm, content, max_tokens, schema=None, payload=payload, calls=calls):
+            if schema is not None:
+                calls.append(content)
+                return {"text": json.dumps(payload), "cost": 0.01}
+            return {"text": "[]", "cost": 0.01}
+
+        monkeypatch.setattr(oe.me, "call", call)
+        assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+        judged = {j["unit"]: j for j in map(json.loads, (out / "judgements.jsonl").read_text().splitlines())}
+        assert judged["u1"]["judgement"] is None and judged["u2"]["judgement"] is None
+        assert ", 0 judged by" in (out / "judged.md").read_text()
+        n = len(calls)
+        assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+        assert len(calls) == n + 2  # None is not a reusable judgement: both units are retried
+
+
+def test_a_cached_malformed_judgement_is_retried_not_reused(tmp_path: Path, monkeypatch) -> None:
+    # a judgements.jsonl already holding a truthy bad object must not be reloaded into aggregation
+    oe = _load(monkeypatch)
+    out = _judge_dir(tmp_path)
+    seen: list[str] = []
+
+    def call(client, arm, content, max_tokens, schema=None):
+        if schema is not None:
+            seen.append(content)
+        return {"text": JUDGED if schema else "[]", "cost": 0.01}
+
+    monkeypatch.setattr(oe.me, "call", call)
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: None))
+    assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+    lines = []
+    for line in (out / "judgements.jsonl").read_text().splitlines():
+        d = json.loads(line)
+        if d["unit"] == "u1":
+            d["judgement"] = {"findings": {"id": "F1"}, "missed_issues": []}
+        lines.append(json.dumps(d))
+    (out / "judgements.jsonl").write_text("\n".join(lines) + "\n")
+    seen.clear()
+    assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+    assert [c for c in seen if "review u1" in c] and not [c for c in seen if "review u2" in c]
+    judged = {j["unit"]: j for j in map(json.loads, (out / "judgements.jsonl").read_text().splitlines())}
+    assert judged["u1"]["judgement"] == {"findings": [], "missed_issues": []}
+    assert judged["u2"]["judgement"] == {"findings": [], "missed_issues": []}
+
+
 def test_a_judgement_is_not_reused_for_other_findings_under_the_same_labels(tmp_path: Path, monkeypatch) -> None:
     # pack-ai-code-auditor-491dd05662: the labels (F1 -> arm) depend only on the unit and each arm's finding
     # count, so an arm re-run to a different finding kept them and the old verdicts were credited to it
