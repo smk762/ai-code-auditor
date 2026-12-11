@@ -51,6 +51,12 @@ PROMPT_NAME = "clear_packs"
 MCP_SERVER_NAME = "ai-audit"  # the name docs/mcp.md's `claude mcp add` gives the server
 SLASH = f"/mcp__{MCP_SERVER_NAME}__{PROMPT_NAME}"
 MAX_SKIP = 200
+HELP_WORDS = frozenset({"help", "?", "-h", "--help"})
+USAGE = (f"Usage: {SLASH} [severity] [count] [repo]\n"
+         f"  severity  {', '.join(SEVERITY_CHOICES)} (default all)\n"
+         "  count     packs to take, or all (default: until none is left)\n"
+         "  repo      the repo's name (default: the one your checkout is of)\n"
+         f"Example: {SLASH} high 3")
 
 
 def severities(severity: str) -> list[str] | None:
@@ -156,10 +162,17 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
 def instructions(base_url: str, *, repo: str = "", severity: str = "all", count: Any = "") -> dict[str, Any]:
     """The clear-packs loop for an interactive agent: ``prompt`` is the text (the MCP prompt and ``format=text``
     serve exactly this), ``instruction`` the one line the work page copies, ``slash`` the MCP slash command.
-    Raises ValueError for a bad severity or count."""
-    n = parse_count(count)
-    if repo and (repo in {".", ".."} or _REPO_NAME.fullmatch(repo) is None):
-        raise ValueError(f"not a repo name: {repo!r}")
+    Raises ValueError for a bad severity, count or repo, its message ending in :data:`USAGE` (the whole message when
+    an argument asks for help), so a slash command typed wrong answers how to type it."""
+    if any(str(a or "").strip().lower() in HELP_WORDS for a in (severity, count, repo)):
+        raise ValueError(USAGE)
+    try:
+        n = parse_count(count)
+        if repo and (repo in {".", ".."} or _REPO_NAME.fullmatch(repo) is None):
+            raise ValueError(f"not a repo name: {repo!r}")
+        severities(severity)
+    except ValueError as exc:
+        raise ValueError(f"{exc}\n\n{USAGE}") from None
     sev = (severity or "all").strip().lower()
     base = base_url.rstrip("/")
     name = repo or "<repo>"

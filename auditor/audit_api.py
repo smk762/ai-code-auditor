@@ -1182,13 +1182,13 @@ def get_work_clear_packs(
 
     from auditor import clear_packs
 
-    if repo.strip() and repo.strip() not in clear_packs.known_repos(_output_dir()):
-        raise HTTPException(status_code=404, detail=f"the ai-code-auditor has no packs for a repo named {repo.strip()!r}")
-    try:
+    try:  # arguments first, so `help` (or a typo) answers the usage, not "no such repo"
         res = clear_packs.instructions(public_base_url() or str(request.base_url).rstrip("/"), repo=repo.strip(),
                                        severity=severity, count=count)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if repo.strip() and repo.strip() not in clear_packs.known_repos(_output_dir()):
+        raise HTTPException(status_code=404, detail=f"the ai-code-auditor has no packs for a repo named {repo.strip()!r}")
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)

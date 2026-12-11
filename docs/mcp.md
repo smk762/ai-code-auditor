@@ -109,7 +109,7 @@ A prompt is a ready-made instruction the client fills in and sends as your messa
 
 ### `/mcp__ai-audit__clear_packs [severity] [count] [repo]`
 
-Work a repo's audit packs one at a time until a count, nothing left, or a stop condition: next pack, claim, fix, validate_patch, PR, CI, merge only through merge_pr. Arguments: severity (critical, high, medium, low, all), count (a number, or all), repo (default: your checkout's).
+Work a repo's audit packs one at a time until a count, nothing left, or a stop condition: next pack, claim, fix, validate_patch, PR, CI, merge only through merge_pr. Arguments: severity (critical, high, medium, low, all), count (a number, or all), repo (default: your checkout's). Pass help, or a bad argument, for the usage.
 
 - `severity`: critical, high, medium, low or all (default)
 - `count`: packs to take; all or empty: until none is left

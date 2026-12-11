@@ -341,7 +341,7 @@ async def tag_repo(ctx: Context, repo: str, level: str) -> dict[str, Any]:
             description="Work a repo's audit packs one at a time until a count, nothing left, or a stop condition: "
                         "next pack, claim, fix, validate_patch, PR, CI, merge only through merge_pr. Arguments: "
                         "severity (critical, high, medium, low, all), count (a number, or all), repo (default: "
-                        "your checkout's).")
+                        "your checkout's). Pass help, or a bad argument, for the usage.")
 async def clear_packs_prompt(
     ctx: Context,
     severity: Annotated[str, Field(description="critical, high, medium, low or all (default)")] = "all",
