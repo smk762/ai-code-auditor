@@ -145,7 +145,8 @@ def add(candidate: str, label: str, *, by: str, note: str = "", output_dir: str 
     """Append one label. *by* is the person (the API's caller or the CLI's user), never an agent."""
     if label not in LABELS:
         raise LabelError(f"label must be one of {LABELS}, got {label!r}")
-    if not by or by.startswith("agent:"):
+    by = str(by or "").strip()
+    if not by or by.casefold().startswith("agent:"):
         raise LabelError("only a person labels harm: no agent token")
     known = {c["id"] for c in candidates(output_dir, report=report, labels={})}
     if candidate not in known:
