@@ -46,6 +46,18 @@ def test_pack_bot_and_release_prs_are_exempt(pr):
     assert pmr.check(pr, ["auditor/x.py"], [], min_lines=400).ok
 
 
+@pytest.mark.parametrize("paths,why", [
+    (["alembic/versions/0042_x.py"], "sensitive"),
+    (["auditor/agent_tokens.py"], "merge policy"),
+    ([".github/workflows/tests.yml"], "CI workflow"),
+])
+@pytest.mark.parametrize("body", ["Fix\n\nPack: pack-ai-code-auditor-abc", "## Audit packs\n- x"])
+def test_a_pack_marker_in_the_body_doesnt_waive_the_sensitive_gates(paths, why, body):
+    # The PR body is the author's free text: it may waive only the size floor, never these.
+    r = pmr.check(_pr(additions=10, body=body), paths, [], min_lines=400)
+    assert not r.ok and why in r.description
+
+
 def test_a_marker_for_an_older_head_or_from_an_outsider_doesnt_count():
     pr = _pr(additions=900)
     assert not pmr.check(pr, ["a.py"], [_marker(sha="b" * 40)], min_lines=400).ok  # pushed since the review
