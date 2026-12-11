@@ -334,3 +334,20 @@ def test_spent_tonight_keeps_good_rows_past_a_damaged_byte_and_fails_closed_when
     log.mkdir()
     with pytest.raises(OSError):
         comparison_sample.spent_tonight(tmp_path, now=NOW)
+
+
+def test_premint_never_logs_the_session_store_it_could_not_parse(tmp_path: Path, monkeypatch, caplog) -> None:
+    """pack-ai-code-auditor-9489069d39: a YAML error quotes the line it choked on, and the session store holds raw
+    tokens: the log names the error's class, never its text."""
+    import logging
+
+    from auditor import agent_tokens
+
+    store = tmp_path / "sessions.yaml"
+    store.write_text("sessions:\n  claude-code:claude-opus-5.5: aat_SECRETSECRET: x\n", encoding="utf-8")
+    monkeypatch.setenv("AI_AUDIT_AGENT_SESSION_TOKENS", str(store))
+    monkeypatch.setattr(agent_tokens, "host_path", lambda p: p, raising=False)
+    with caplog.at_level(logging.WARNING):
+        comparison_sample._premint(["claude-code:claude-opus-5.5"])
+    assert "no session token" in caplog.text
+    assert "SECRETSECRET" not in caplog.text

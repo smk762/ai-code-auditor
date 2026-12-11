@@ -90,3 +90,24 @@ def test_an_alert_state_that_cant_be_written_still_returns_the_reason(tmp_path: 
     (tmp_path / merge_hook.LLM_ALERT_NAME).write_text("[]")  # a state that is JSON but not an object
     assert REAL_MODEL_UNHEALTHY(tmp_path, notify=sent.append) == "404 page not found"
     assert len(sent) == 2
+
+
+def test_an_alert_that_was_not_delivered_is_not_recorded_as_sent(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-d880651fa7: a webhook that is down (raises, or reports no target sent) leaves no alert
+    record, so the next refresh alerts again instead of keeping quiet for a day."""
+    monkeypatch.setattr(llm_client.LLMClient, "health_check", lambda self: (False, "404 page not found"))
+    monkeypatch.setattr(llm_client.LLMClient, "__init__", lambda self, *a, **k: None)
+    calls: list[dict] = []
+
+    def down(status):
+        calls.append(status)
+        raise OSError("webhook unreachable")
+
+    REAL_MODEL_UNHEALTHY(tmp_path, notify=down)
+    assert not (tmp_path / merge_hook.LLM_ALERT_NAME).exists()
+    REAL_MODEL_UNHEALTHY(tmp_path, notify=lambda st: (calls.append(st), [{"name": "ops", "sent": False}])[1])
+    assert not (tmp_path / merge_hook.LLM_ALERT_NAME).exists()
+    REAL_MODEL_UNHEALTHY(tmp_path, notify=lambda st: (calls.append(st), [{"name": "ops", "sent": True}])[1])
+    assert len(calls) == 3 and (tmp_path / merge_hook.LLM_ALERT_NAME).exists()
+    REAL_MODEL_UNHEALTHY(tmp_path, notify=lambda st: calls.append(st))
+    assert len(calls) == 3  # delivered: held for a day

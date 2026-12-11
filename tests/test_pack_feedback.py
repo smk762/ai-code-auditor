@@ -118,3 +118,29 @@ def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(t
     assert [(b["category"], b["packs"]) for b in got["blocked"]] == [("harness_problem", 1)]
     assert "noisy-rule" in pack_feedback.render_patterns(got)
     assert pack_feedback.patterns(tmp_path / "none") == {"noisy_rules": [], "blocked": []}
+
+
+def test_patterns_read_a_long_snake_case_title_in_linear_time(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-9b772a4be8: "a_b_c_… and prose" made the rule-id pattern backtrack exponentially
+    (about 2^n tries for n separators); a title that isn't a rule id is now read in one pass."""
+    import json
+    import time
+    from datetime import UTC, datetime
+
+    title = "unvalidated" + "_x" * 24 + " leads to a crash"
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": [
+        {"id": "p1", "repo": "r", "title": title, "status": "wontfix"},
+        {"id": "p2", "repo": "r", "title": "python.lang.x_y-z: a message", "status": "open"}]}))
+    start = time.monotonic()
+    got = pack_feedback.patterns(tmp_path, now=datetime.now(UTC))
+    assert time.monotonic() - start < 1.0
+    assert got["noisy_rules"] == []
+
+
+@pytest.mark.parametrize("title,rule", [
+    ("a.b.noisy-rule", "a.b.noisy-rule"), ("good-rule: a message", "good-rule"), ("x_y", "x_y"),
+    ("a.b.", None), ("a..b", None), ("abc", None), ("a-", None), ("rule-id and prose", None), ("1a.b", None),
+])
+def test_rule_of_reads_rule_ids_as_the_old_pattern_did(title: str, rule: str | None) -> None:
+    assert pack_feedback._rule_of(title) == rule

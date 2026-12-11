@@ -273,3 +273,21 @@ def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monk
     monkeypatch.delenv("GITHUB_TOKEN")
     check._get(check.repo_url("o/r"))
     assert seen[-1][1] is None
+
+
+@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd",
+                                 "http://raw.githubusercontent.com/o/r/dev/AGENTS.md"])
+def test_get_opens_only_https(check, monkeypatch, url) -> None:
+    """pack-ai-code-auditor-ba6a332deb: urllib's default opener also speaks file:, ftp: and data:; only https goes."""
+    opened: list = []
+    monkeypatch.setattr(check._OPENER, "open", lambda req, timeout=0: opened.append(req))
+    with pytest.raises(check.ReadFailure, match="scheme"):
+        check._get(url)
+    assert opened == []
+
+
+def test_a_redirect_to_another_scheme_is_refused(check) -> None:
+    import urllib.request
+    req = urllib.request.Request(check.repo_url("o/r"))
+    with pytest.raises(check.ReadFailure, match="scheme"):
+        check._GuardRedirects().redirect_request(req, None, 302, "Found", {}, "ftp://api.github.com/x")

@@ -70,3 +70,11 @@ def test_the_workflow_runs_devs_checker_and_the_house_rules_say_how_to_pass():
     rules = (ROOT / "auditor/house_rules.md").read_text()
     assert "/code-review high --fix" in rules and "pre-merge-review head=" in rules
     assert pmr.MARKER_RE.search(pmr.MARKER.format(sha=HEAD, level="high"))
+
+
+@pytest.mark.parametrize("body", ["Fix ordering in Audit packs export", "Reworks the Audit packs page.",
+                                  "See ## Audit packs below", "Not a trailer: Pack: x"])
+def test_a_pr_that_only_mentions_audit_packs_is_not_exempt(body):
+    """pack-ai-code-auditor-442e4c6b45: "Audit packs" anywhere in the body exempted a big feature PR."""
+    assert not pmr.check(_pr(additions=5000, body=body), ["auditor/x.py"], [], min_lines=400).ok
+    assert pmr.is_pack_pr("Fix\r\n\r\n### Audit packs\r\n\r\n| Pack |")

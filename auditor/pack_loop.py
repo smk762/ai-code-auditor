@@ -11,7 +11,9 @@ can't resolve before any money is spent:
 * :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs,
 * no working checkout ``~/<repo>`` (never a mirror), or a checkout with nothing ``validate_patch`` can isolate
   (no Python or TS/JS project: a CLAUDE.md known gap),
-* a file whose change needs a person and a ``harness-change`` record (:data:`HARNESS_PATHS`).
+* a file whose change needs a person and a ``harness-change`` record (:data:`HARNESS_PATHS`),
+* a pack tonight's revalidate has reserved (``revalidate.reserved``): the loop starts beside the pipeline's tail
+  (:mod:`auditor.night_start`), and revalidate re-checks that pack's merged fix through validate_patch.
 
 What is left is ordered by severity, then score: the order the work hand-off uses (:mod:`auditor.work`).
 
@@ -499,6 +501,9 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
     sevs = {s.upper() for s in severities} if severities else None
     cos = checkout_map if checkout_map is not None else checkouts()
     outside_sessions = _outside_sessions(out)
+    from auditor.revalidate import reserved
+
+    revalidating = reserved(out, now=now)  # tonight's revalidate batch (auditor/night_start.py): left to it
     picks: list[Pick] = []
     skipped: list[dict[str, str]] = []
 
@@ -526,6 +531,9 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
                 continue  # a live claim: another agent holds it
             stale = True
         elif status not in ("open", "unverified"):
+            continue
+        if pid in revalidating:
+            skip(e, "revalidate re-checks its merged fix tonight: a session beside it would validate the same pack")
             continue
         checkout = cos.get(repo)
         if checkout is None:
@@ -898,8 +906,13 @@ def classify(cmd: str) -> str:
     return "test" if _NAMED_TEST.search(tail) else "full_suite"
 
 
+_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # a Claude Code session id is a UUID
+
+
 def transcript_path(session_id: str, home: Path | None = None) -> Path | None:
-    if not session_id:
+    """The session's transcript under ``~/.claude/projects``, or None. The id goes into a glob, so only an id-shaped
+    one is looked up: ``*``, ``?``, ``[`` or a ``/`` would match another session's transcript or leave the tree."""
+    if not session_id or not _SESSION_ID.fullmatch(session_id):
         return None
     hits = list(((home or Path.home()) / ".claude" / "projects").glob(f"*/{session_id}.jsonl"))
     return hits[0] if hits else None

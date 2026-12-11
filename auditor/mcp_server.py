@@ -25,6 +25,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 import httpx
 from mcp.server.fastmcp import Context, FastMCP
@@ -142,6 +143,12 @@ def _explain(resp: httpx.Response) -> str:
     return f"{code}: {detail}"
 
 
+def _seg(value: str) -> str:
+    """*value* as one path segment: a client's ``/``, ``..``, ``?`` or ``#`` would move the call to another route."""
+    seg = quote(str(value), safe="")
+    return seg.replace(".", "%2E") if seg in (".", "..") else seg  # quote leaves a dot segment as it is
+
+
 async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] | None = None,
                 body: dict[str, Any] | None = None, timeout_s: float = CALL_TIMEOUT_S,
                 base_url: str = "http://audit-api") -> httpx.Response:
@@ -217,7 +224,7 @@ async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical
 async def pack_brief(ctx: Context, pack_id: str) -> str:
     """One pack's brief in markdown: what's wrong, where, what to change, what proves it ("Done means"),
     earlier validate_patch attempts and agent feedback."""
-    return (await _call(ctx, "GET", f"/audit/packs/{pack_id}/brief")).text
+    return (await _call(ctx, "GET", f"/audit/packs/{_seg(pack_id)}/brief")).text
 
 
 @_tool("write")
@@ -227,7 +234,7 @@ async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed",
     as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
     force takes a claim over; use it only for your own earlier claim. A pack resolves only through
     validate_patch, never here."""
-    return (await _call(ctx, "POST", f"/audit/packs/{pack_id}/status",
+    return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/status",
                         body={"status": status, "note": note, "force": force})).json()
 
 
@@ -279,7 +286,7 @@ async def pack_feedback(ctx: Context, pack_id: str,
     name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the
     fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
     brief. It never changes the pack's status, so release your claim separately."""
-    return (await _call(ctx, "POST", f"/audit/packs/{pack_id}/feedback",
+    return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
                         body={"category": category, "message": message, "agent": agent})).json()
 
 

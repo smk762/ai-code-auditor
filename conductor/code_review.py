@@ -97,15 +97,17 @@ def review_draft_pr(
     task = WorkerTask(
         id=f"review-{draft.repo}-0",
         mission="pr_review",
-        title=f"Review {draft.title}",
+        title=f"Review draft PR {draft.url}",  # not the PR title: the worker prints this outside any fence
         repo=draft.repo,
         repo_path=repo_path,
         intensity=intensity,
         prompt=(
             f"Review draft PR {draft.url} for repo {draft.repo}.\n"
-            f"Title: {draft.title}\nIntensity: {intensity}\n"
+            f"Intensity: {intensity}\n"
             "You are not the author. Be skeptical.\n"
-            f"The PR's diff. {UNTRUSTED_NOTE}\n{diff_for_review(diff)}\n"
+            # The PR author writes the title as well as the diff: both are data, inside the fence.
+            f"{UNTRUSTED_NOTE}\nThe PR's title.\n{block(draft.title)}\n"
+            f"The PR's diff.\n{diff_for_review(diff)}\n"
         ),
     )
     result = run_worker(task, dry_run=dry_run)

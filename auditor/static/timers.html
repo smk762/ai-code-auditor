@@ -78,7 +78,7 @@ function render() {
   $("jobs").innerHTML = `<thead><tr><th>Health</th><th>Job</th><th>Schedule</th><th>Last run</th><th>Next</th><th>Runs</th><th>Results</th></tr></thead><tbody>` +
     units.map((u) => {
       const [label, cls] = HEALTH[u.health] || [u.health, ""];
-      const sched = u.schedule ? `<span class="mono">${esc(u.schedule)}</span>` : u.started_by ? `after <span class="mono">${esc(u.started_by.replace("ai-audit-", ""))}</span>` : `<span class="muted">manual</span>`;
+      const sched = u.schedule ? `<span class="mono">${esc(u.schedule)}</span>` : u.started_by ? `by <span class="mono">${esc(u.started_by.replace("ai-audit-", ""))}</span>${u.started_when ? `<div class="muted">${esc(u.started_when)}</div>` : ""}` : `<span class="muted">manual</span>`;
       const st = u.stats || {};
       const link = safeLink(st.link);
       const cnt = u.counts || {};

@@ -16,7 +16,9 @@ sample file beside the config (``config/samples/<name>.json``, ``sample:`` on th
   from the loop's env, the comparison not started). It names those that can **never** run in this test (closed
   meanwhile, out of tries, or reclassified or re-tiered since the draw so that the tiers rule sends them to Opus or
   another tier) and takes them off the arm's n (``n_at_most``), so an arm's n is said honestly.
-* :func:`run` (``ai-audit compare run <name>``) works what :func:`plan` says can run, through ``pack_loop.run``: the
+* :func:`run` (``ai-audit compare run <name>``) works what :func:`plan` says can run, through ``pack_loop.run``,
+  starting no session past :func:`window_deadline` (nightly: ``pack_loop.compare_window_minutes`` from its own start,
+  cut by the night's hard stop, so a late night shortens the nightly loop's share, not the test's): the
   same per-session cap, per-severity cap, month lane and "three in a row without a decision ends that provider's
   night" as the nightly loop. Its night budgets are what the providers have left tonight
   (:func:`spent_tonight`), and the nightly loop counts this run's spend against its own night
@@ -276,6 +278,13 @@ def _dollars(usd: Any) -> float | None:
     return value
 
 
+def window_deadline(start: datetime, *, minutes: int | None, until: datetime | None) -> datetime | None:
+    """When a run that starts at *start* stops starting sessions: *minutes* after *start* (the test's window, so a
+    late start still gives the test its share), but never past *until* (the night's hard stop). None: neither set."""
+    ends = [t for t in (start + timedelta(minutes=minutes) if minutes is not None else None, until) if t is not None]
+    return min(ends) if ends else None
+
+
 def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, float]:
     """USD per provider that `compare run` spent in runs that ended in the last :data:`TONIGHT_HOURS` hours: the
     nightly loop takes it off its own night budgets, so the two share one."""
@@ -477,7 +486,8 @@ def _premint(agents: list[str]) -> None:
         try:
             agent_tokens.session_token(agent)
         except Exception as exc:  # noqa: BLE001 — the session says so itself when it can't get one
-            logger.warning("compare run: no session token for %s yet: %s", agent, exc)
+            # the class only: a YAML error from the session store quotes the line it choked on, a raw token
+            logger.warning("compare run: no session token for %s yet: %s", agent, type(exc).__name__)
 
 
 def _lane_summary(agents: list[str], rep: Any) -> dict[str, Any]:

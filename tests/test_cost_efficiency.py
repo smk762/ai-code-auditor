@@ -420,3 +420,29 @@ def test_a_model_priced_at_zero_is_the_cheapest_not_the_dearest(monkeypatch) -> 
             for i, m in enumerate(["local-free", SONNET])]
     pairs = {(c["cheaper"], c["dearer"]) for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"}
     assert ("local-free", SONNET) in pairs and not any(d == "local-free" for _c, d in pairs), pairs
+
+
+def test_comparables_counts_a_bucketless_or_tierless_session_once_per_key() -> None:
+    """pack-ai-code-auditor-468df4000e: (model, tier, None) and (model, None, None) collapse into one key when the
+    session has no bucket or tier; its cost goes in once, not two or three times."""
+    def w(tier, bucket):
+        return Work(kind="session", id="w", at=NOW, agent="a", model=OPUS, tier=tier, repo="r", pack_id="p",
+                    bucket=bucket, cause=None, billing="api", usd=1.0, cost_basis="ledger")
+    comp = cost_efficiency.comparables([w("MEDIUM", None), w(None, None)])
+    assert comp[(OPUS, "MEDIUM", None)] == [1.0]
+    assert comp[(OPUS, None, None)] == [1.0, 1.0]
+
+
+def test_session_feedback_window_closes_at_the_next_session_on_the_pack() -> None:
+    """pack-ai-code-auditor-a51a533cf7: feedback given after a later session isn't credited to an earlier one, and
+    timestamps compare as times, not strings."""
+    early, late = _session(1, pid="p", after="open", minutes=120), _session(2, pid="p", after="open")
+    recs = [early, late]
+    loop = [_row(1, pid="p", result="RESULT: blocked"), _row(2, pid="p", result="RESULT: blocked")]
+    t_early = datetime.fromisoformat(early.at) + timedelta(minutes=5)
+    t_late = datetime.fromisoformat(late.at) + timedelta(minutes=5)
+    fb = {"p": [{"category": "blocked_on_repo", "at": t_early.isoformat().replace("+00:00", "Z")},
+                {"category": "blocked_by_env", "at": t_late.isoformat()}]}
+    by = {x.id: x for x in _work(recs, loop, _index(p="open"), fb)}
+    assert by["session:s1"].cause == "blocked: blocked_on_repo"
+    assert by["session:s2"].cause == "blocked: blocked_by_env"
