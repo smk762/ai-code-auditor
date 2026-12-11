@@ -185,3 +185,42 @@ def test_a_rule_the_wrapper_cannot_set_never_runs_the_command(tmp_path, confines
     finally:
         unreadable.chmod(0o700)
     assert r.returncode == netns.EXIT_SETUP_FAILED and netns.setup_failed(r.returncode, r.stderr), r.stderr
+
+
+# ── the repo-wide run: a patch that changes no Python or JS file ─────────────
+
+def _root_project(tmp_path: Path, files: dict[str, str]) -> Path:
+    tree = tmp_path / "run" / "tree"
+    for rel, text in {"pyproject.toml": "[project]\nname = 'x'\n", "notes.txt": "x\n", **files}.items():
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / rel).write_text(text)
+    return tree
+
+
+def test_a_runner_inside_the_patched_tree_is_never_used(tmp_path):
+    ran = tmp_path / "ran"
+    tree = _root_project(tmp_path, {".venv/bin/pytest": f"#!/bin/sh\ntouch {ran}\n"})
+    (tree / ".venv/bin/pytest").chmod(0o755)
+    validate_patch_tree(_Repo(), tree, ["notes.txt"])
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("files", [{}, {"package.json": "{}", "pyproject.toml": ""}])
+def test_the_repo_wide_run_is_skipped_where_it_cannot_be_confined(tmp_path, monkeypatch, files):
+    ran = tmp_path / "ran"
+    tree = _root_project(tmp_path, {**files, "tests/test_x.py":
+                                    f"from pathlib import Path\n\n\ndef test_x():\n    Path({str(ran)!r}).touch()\n"})
+    monkeypatch.setattr(netns, "plan_for", lambda root: netns.Plan(isolate=True, skip="cannot confine here"))
+    res = validate_patch_tree(_Repo(), tree, ["notes.txt"])
+    assert not ran.exists()
+    assert not res.passed and res.skipped_reason == "cannot confine here"
+
+
+def test_the_repo_wide_run_cannot_read_outside_its_tree(tmp_path, confines):
+    secret = tmp_path / "outside" / "dotenv"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("GITHUB_TOKEN=not-for-tests\n")
+    tree = _root_project(tmp_path, {"tests/test_fs.py": _confined_test(secret)})
+    with tripwire.armed(tmp_path / "run" / "home"):
+        res = validate_patch_tree(_Repo(), tree, ["notes.txt"])
+    assert res.passed, res.raw_output

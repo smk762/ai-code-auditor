@@ -47,7 +47,7 @@ local `.env`.
 No check catches these. Rely on review here, and close a gap with a check rather than more prose.
 
 - `validate_patch` dependency installs have the network (pip's are file-confined, so build code can't read the
-  tree; it can still reach out). `go test`/`cargo test` run only with isolation switched off, unisolated.
+  tree; it can still reach out). `go test`/`cargo test` run only with network isolation switched off.
 - `pr-summary` titles and search results aren't wrapped as untrusted data.
 - A profile's name or repo in a commit message or PR text.
 - dragonhound-site (another repo): no deploy hooks and no docs committed there. Docs go live only by a
