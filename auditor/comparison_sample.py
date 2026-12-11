@@ -16,7 +16,9 @@ sample file beside the config (``config/samples/<name>.json``, ``sample:`` on th
   from the loop's env, the comparison not started). It names those that can **never** run in this test (closed
   meanwhile, out of tries, or reclassified or re-tiered since the draw so that the tiers rule sends them to Opus or
   another tier) and takes them off the arm's n (``n_at_most``), so an arm's n is said honestly.
-* :func:`run` (``ai-audit compare run <name>``) works what :func:`plan` says can run, through ``pack_loop.run``: the
+* :func:`run` (``ai-audit compare run <name>``) works what :func:`plan` says can run, through ``pack_loop.run``,
+  starting no session past :func:`window_deadline` (nightly: ``pack_loop.compare_window_minutes`` from its own start,
+  cut by the night's hard stop, so a late night shortens the nightly loop's share, not the test's): the
   same per-session cap, per-severity cap, month lane and "three in a row without a decision ends that provider's
   night" as the nightly loop. Its night budgets are what the providers have left tonight
   (:func:`spent_tonight`), and the nightly loop counts this run's spend against its own night
@@ -253,6 +255,13 @@ def _not_picked(entry: dict[str, Any] | None, skip_why: str, claimed: tuple[str,
     if status in claimed:
         return "claimed by an agent (it comes back if the claim is released or goes stale)", False
     return f"the loop wouldn't pick it now (status {status})", status not in ("open", "unverified")
+
+
+def window_deadline(start: datetime, *, minutes: int | None, until: datetime | None) -> datetime | None:
+    """When a run that starts at *start* stops starting sessions: *minutes* after *start* (the test's window, so a
+    late start still gives the test its share), but never past *until* (the night's hard stop). None: neither set."""
+    ends = [t for t in (start + timedelta(minutes=minutes) if minutes else None, until) if t is not None]
+    return min(ends) if ends else None
 
 
 def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, float]:

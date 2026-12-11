@@ -270,21 +270,105 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
     return Outcome(c.pack_id, c.repo, "no_patch", f"none of {len(prs)} PR(s) changed {c.path}")
 
 
+def _attempts(out: Path) -> dict[str, str]:
+    try:
+        return dict(json.loads((out / REPORT_NAME).read_text()).get("attempts") or {})
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def batch(output_dir: str | Path, *, repo: str = "", limit: int = 0, retry_days: float = 0,
+          ids: list[str] | None = None) -> tuple[list[Candidate], int]:
+    """The candidates a run re-checks, and how many it skips as sent too recently (*retry_days*). *ids*: only
+    these packs (the batch :func:`reserve` set aside)."""
+    out = Path(output_dir)
+    cands = candidates(out, repo=repo)
+    if ids is not None:
+        cands = [c for c in cands if c.pack_id in set(ids)]
+    skipped = 0
+    if retry_days:
+        attempts = _attempts(out)
+        cutoff = (datetime.now(UTC) - timedelta(days=retry_days)).isoformat()
+        keep = [c for c in cands if attempts.get(c.pack_id, "") < cutoff]
+        skipped, cands = len(cands) - len(keep), keep
+    if limit:
+        cands = cands[:limit]
+    return cands, skipped
+
+
+# Tonight's batch, set aside before the pack loop starts (auditor/night_start.py): the loop leaves these packs to
+# revalidate, so the two never run validate_patch on one pack. A run clears it; one older than PENDING_HOURS (a
+# pipeline that died between the two) is ignored.
+PENDING_NAME = "revalidate_pending.json"
+PENDING_HOURS = 12
+
+
+def reserve(output_dir: str | Path, *, limit: int, retry_days: float) -> list[str]:
+    """Write tonight's batch (the packs :func:`run` will re-check) to :data:`PENDING_NAME`; its pack ids."""
+    cands, _ = batch(output_dir, limit=limit, retry_days=retry_days)
+    ids = [c.pack_id for c in cands]
+    atomic_write_text(Path(output_dir) / PENDING_NAME,
+                      json.dumps({"at": datetime.now(UTC).isoformat(timespec="seconds"), "ids": ids}))
+    return ids
+
+
+def _pending(output_dir: str | Path, now: datetime | None = None) -> list[str] | None:
+    """The reserved batch (possibly empty), or None when nothing is reserved or the reservation is stale."""
+    try:
+        doc = json.loads((Path(output_dir) / PENDING_NAME).read_text(encoding="utf-8"))
+        at = datetime.fromisoformat(str(doc["at"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if at.tzinfo is None or (now or datetime.now(UTC)) - at > timedelta(hours=PENDING_HOURS):
+        return None
+    return [str(i) for i in doc.get("ids") or []]
+
+
+def reserved(output_dir: str | Path, *, now: datetime | None = None) -> set[str]:
+    """The pack ids tonight's revalidate has set aside and not yet re-checked: empty when none, or stale."""
+    return set(_pending(output_dir, now) or ())
+
+
+def _nightly_kw() -> dict[str, Any]:
+    return {"limit": limits.count("nightly.revalidate_packs"),
+            "retry_days": float(os.getenv("AI_AUDIT_REVALIDATE_RETRY_DAYS", "7"))}
+
+
+def reserve_quietly(output_dir: str | Path) -> dict[str, Any]:
+    """Pipeline: :func:`reserve` with the nightly settings, before the pack loop starts. Never raises."""
+    if not enabled():
+        return {"skipped": "AI_AUDIT_REVALIDATE=0"}
+    try:
+        return {"packs": len(reserve(output_dir, **_nightly_kw()))}
+    except Exception as exc:  # noqa: BLE001 — the loop then works without the reservation; revalidate still runs
+        logger.warning("revalidate: batch not reserved: %s", exc)
+        return {"error": str(exc)[:300]}
+
+
 def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool = False,
         refresh_prs: bool = False, post: Poster | None = None, timeout_s: int | None = None,
         mirrors_path: str | Path | None = None,
-        git_dirs: dict[str, Path | None] | None = None, retry_days: float = 0) -> dict[str, Any]:
-    """Re-check every candidate (or *limit*). With *retry_days*, skip packs whose PR was sent less
-    than that many days ago and nothing came of it: re-running the same tests on the same code
-    only changes once the repo's test env does."""
+        git_dirs: dict[str, Path | None] | None = None, retry_days: float = 0,
+        ids: list[str] | None = None) -> dict[str, Any]:
+    """Re-check every candidate (or *limit*; *ids*: only those). With *retry_days*, skip packs whose PR was sent
+    less than that many days ago and nothing came of it: re-running the same tests on the same code only changes
+    once the repo's test env does. A run that isn't a dry run lets go of tonight's reservation when it ends."""
+    try:
+        return _run(output_dir, repo=repo, limit=limit, dry_run=dry_run, refresh_prs=refresh_prs, post=post,
+                    timeout_s=timeout_s, mirrors_path=mirrors_path, git_dirs=git_dirs, retry_days=retry_days,
+                    ids=ids)
+    finally:
+        if not dry_run:
+            (Path(output_dir) / PENDING_NAME).unlink(missing_ok=True)
+
+
+def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refresh_prs: bool, post: Poster | None,
+         timeout_s: int | None, mirrors_path: str | Path | None, git_dirs: dict[str, Path | None] | None,
+         retry_days: float, ids: list[str] | None) -> dict[str, Any]:
     from auditor import trust_metrics as tm
 
     out = Path(output_dir)
-    attempts: dict[str, str] = {}
-    try:
-        attempts = dict(json.loads((out / REPORT_NAME).read_text()).get("attempts") or {})
-    except (OSError, ValueError):
-        pass
+    attempts = _attempts(out)
     prs = tm.load_prs_cache(out) or []
     if refresh_prs:
         try:
@@ -292,14 +376,7 @@ def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool
         except Exception as exc:  # noqa: BLE001 — fall back to the cache, say why
             logger.warning("agent PR refresh failed, using cache: %s", exc)
     by_pack = prs_by_pack(prs)
-    cands = candidates(out, repo=repo)
-    skipped = 0
-    if retry_days:
-        cutoff = (datetime.now(UTC) - timedelta(days=retry_days)).isoformat()
-        keep = [c for c in cands if attempts.get(c.pack_id, "") < cutoff]
-        skipped, cands = len(cands) - len(keep), keep
-    if limit:
-        cands = cands[:limit]
+    cands, skipped = batch(out, repo=repo, limit=limit, retry_days=retry_days, ids=ids)
     post = post or api_poster(timeout_s=request_timeout_s(timeout_s))
     dirs = git_dirs if git_dirs is not None else {}
     if git_dirs is None:
@@ -341,9 +418,9 @@ def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     if not enabled():
         return {"skipped": "AI_AUDIT_REVALIDATE=0"}
     try:
-        r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", refresh_prs=True,
-                limit=limits.count("nightly.revalidate_packs"),
-                retry_days=float(os.getenv("AI_AUDIT_REVALIDATE_RETRY_DAYS", "7")))
+        out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+        # tonight's reserved batch when there is one, so the packs re-checked are the ones the loop left alone
+        r = run(out, refresh_prs=True, ids=_pending(out), **_nightly_kw())
         return {k: r[k] for k in ("candidates", "skipped_recent", "counts")}
     except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
         logger.warning("revalidate failed: %s", exc)

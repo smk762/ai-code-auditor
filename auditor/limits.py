@@ -93,6 +93,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "spend.warn_hours_before": (Kind(False, 0.0, lo_open=True), 36.0),
     "spend.warn_margin_pct": (Kind(False, 0.0, 1000.0), 25.0),
     **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in PROVIDERS},
+    "pack_loop.night_start_hour": (Kind(True, 0, 23), 1),
+    "pack_loop.compare_window_minutes": (COUNT, 150),
     "validate.max_concurrent": (COUNT, 3),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),

@@ -223,6 +223,12 @@ def run() -> None:
             logger.info("cycle packs: %s", sync_cycle_packs(cfg.output_dir))
         except Exception as exc:  # noqa: BLE001 — reported, not fatal
             logger.warning("cycle packs not synced: %s", exc)
+    # The night's packs exist: start the pack loop now, beside the tail below (auditor/night_start.py). Nothing
+    # after this line feeds the loop's choice of packs or models; revalidate's batch is reserved first, so the loop
+    # leaves those packs to it.
+    from auditor.night_start import packs_ready
+
+    logger.info("packs ready: %s", packs_ready(cfg.output_dir))
     # Re-check merged fixes that were waived or left unverified, now the test envs may run them (#58).
     # Bounded per night; it only ever records stronger evidence. Before the metrics, which read it.
     from auditor.revalidate import run_quietly as revalidate
