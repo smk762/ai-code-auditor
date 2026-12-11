@@ -44,7 +44,7 @@ STAGE_OF_UNMARKED: dict[str, str] = {
     "cull": "data", "lightbox": "data", "puppet": "data",
     "safelight": "apps", "sightline": "apps", "assay": "apps", "realms": "apps", "echo": "apps",
     "ci": "foundation", "halo": "foundation", "pkg-template": "foundation", "handbook": "foundation",
-    "iris": "foundation", "retina": "foundation",
+    "iris": "foundation", "retina": "foundation", "squire": "foundation",
 }
 
 
