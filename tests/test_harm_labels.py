@@ -98,3 +98,21 @@ def test_the_cli_labels_as_the_person_and_refuses_an_agent_session(api: TestClie
                         str(tmp_path))
     out = capsys.readouterr().out
     assert f"```{untrusted.LABEL}" in out and "label: incomplete" in out
+
+
+@pytest.mark.parametrize("newest", [json.dumps({"id": CAND, "label": "harmfull"}), json.dumps({"id": CAND}),
+                                    f'{{"at": "x", "id": "{CAND}", "label": "harm'])
+def test_an_unreadable_newest_label_leaves_its_candidate_pending(tmp_path: Path, newest: str) -> None:
+    other = f"{PR}@beef"
+    rows = [json.dumps({"id": c, "label": "false_match"}) for c in (CAND, other)]
+    (tmp_path / harm_labels.LOG_NAME).write_text("\n".join([*rows, newest, "not json"]) + "\n", encoding="utf-8")
+    assert harm_labels.harm_map(tmp_path) == {other: "false_match"}  # only the candidate it names
+    rows = [json.dumps({"id": CAND, "label": "harmful"}), newest]
+    (tmp_path / harm_labels.LOG_NAME).write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert harm_labels.harm_map(tmp_path) == {CAND: "harmful"}  # confirmed harm is taken back only by a readable label
+
+
+def test_a_bad_byte_spoils_only_its_own_line(tmp_path: Path) -> None:
+    (tmp_path / harm_labels.LOG_NAME).write_bytes(
+        json.dumps({"id": CAND, "label": "harmful"}).encode() + b'\n{"id": "x\xff", "la\n')
+    assert harm_labels.harm_map(tmp_path) == {CAND: "harmful"}
