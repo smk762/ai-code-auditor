@@ -216,6 +216,17 @@ def test_the_repo_wide_run_is_skipped_where_it_cannot_be_confined(tmp_path, monk
     assert not res.passed and res.skipped_reason == "cannot confine here"
 
 
+@pytest.mark.parametrize(("error", "skipped"), [("socket.gaierror: [Errno -2] Name or service not known", True),
+                                                ("boom", False)])
+def test_a_repo_wide_run_cut_off_from_the_network_it_needs_is_skipped_not_failed(tmp_path, monkeypatch, error, skipped):
+    tree = _root_project(tmp_path, {"tests/test_x.py": f"def test_x():\n    raise OSError({error!r})\n"})
+    monkeypatch.setattr(netns, "plan_for", lambda root: netns.Plan(isolate=True, note="isolated, with a note"))
+    monkeypatch.setattr(netns.Plan, "wrap", lambda self, cmd: cmd)
+    res = validate_patch_tree(_Repo(), tree, ["notes.txt"])
+    assert not res.passed and (res.skipped_reason == netns.NEEDS_NETWORK) is skipped
+    assert res.raw_output.startswith("isolated, with a note\n")
+
+
 def test_the_repo_wide_run_cannot_read_outside_its_tree(tmp_path, confines):
     secret = tmp_path / "outside" / "dotenv"
     secret.parent.mkdir(parents=True)

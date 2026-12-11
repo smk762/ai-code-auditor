@@ -174,7 +174,12 @@ def _exec_confined(cmd: list[str], cwd: Path, tool: str, timeout_s: int) -> Vali
     net = netns.plan_for(cwd)
     if net.skip:
         return _skipped(net.skip)
-    return _exec(cmd, cwd=cwd, tool=tool, timeout_s=timeout_s, net=net)
+    res = _exec(cmd, cwd=cwd, tool=tool, timeout_s=timeout_s, net=net)
+    if net.isolate and not res.passed and not res.skipped_reason and netns.NETWORK_FAILURE_RE.search(res.raw_output):
+        res.skipped_reason = netns.NEEDS_NETWORK  # the network it doesn't have here, not the patch (#274)
+    if net.note:
+        res.raw_output = f"{net.note}\n{res.raw_output}"
+    return res
 
 
 def _exec(
