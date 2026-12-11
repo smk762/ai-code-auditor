@@ -259,6 +259,27 @@ def test_resume_needs_the_first_runs_file_flags_and_sample(tmp_path: Path, monke
         me.open_run(runs, "me", str(tmp_path / "typo"), {"n": 50, "seed": 42})
 
 
+def test_runs_started_in_the_same_second_get_their_own_dir(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from datetime import datetime
+
+    me = _load(monkeypatch)
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 11, 3, 4, 5)
+
+    monkeypatch.setattr(me, "datetime", _Frozen)
+    runs = tmp_path / "runs"
+    first = me.open_run(runs, "me", "", {"n": 50})
+    first_tag = me.RUN_TAG
+    second = me.open_run(runs, "me", "", {"n": 40})
+    assert second != first and me.RUN_TAG != first_tag
+    assert json.loads((first / me.RUN_FILE).read_text(encoding="utf-8")) == {"tag": first_tag, "args": {"n": 50}}
+    assert json.loads((second / me.RUN_FILE).read_text(encoding="utf-8"))["args"] == {"n": 40}
+
+
 def test_a_long_run_tag_still_keeps_phases_apart(tmp_path: Path, monkeypatch) -> None:
     from tests.test_wiki import FakeClient
 
