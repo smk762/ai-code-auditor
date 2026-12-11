@@ -46,13 +46,15 @@ def load_reviews(directory: Path | None = None) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     if not p.exists():
         return out
-    for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
+    # Bytes, not read_text: one torn multibyte sequence must not raise before the per-line guard.
+    for n, raw in enumerate(p.read_bytes().splitlines(), 1):
         # One torn or hand-mangled line must not make every other review unreadable.
         try:
+            line = raw.decode("utf-8")
+            if not line.strip():
+                continue
             e = json.loads(line)
-        except ValueError:
+        except ValueError:  # UnicodeDecodeError is a ValueError; so is json.JSONDecodeError
             logger.warning("%s:%d: skipping unparseable review line", p, n)
             continue
         if not isinstance(e, dict) or not isinstance(e.get("id"), str):
