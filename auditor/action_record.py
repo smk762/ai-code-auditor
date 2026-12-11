@@ -115,6 +115,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/class-relabel": "label",
     "POST /audit/class-gold": "label",
     "POST /audit/class-gold/recheck": "label",
+    "POST /audit/class-gold/settle": "label",
     "POST /audit/outcome-labels": "label",
     "POST /audit/repro-labels": "label",
     "POST /audit/recurrence-labels": "label",

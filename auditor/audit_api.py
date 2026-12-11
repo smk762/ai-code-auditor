@@ -92,6 +92,7 @@ GET  /audit/class-relabel.json        Its queue; POST /audit/class-relabel (auth
 GET  /ui/class-gold                   Blind labelling of a fresh held-out set for the finding classifier
 GET  /audit/class-gold.json           Its queue (text only); POST /audit/class-gold (auth) saves one label
 GET  /ui/class-gold?recheck=1         Re-checking its data_integrity / silent_failure labels against the definitions; POST /audit/class-gold/recheck (auth)
+GET  /ui/class-gold?settle=1          Re-picking a scored set's misses, mixed with as many it got right; POST /audit/class-gold/settle (auth)
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -1778,9 +1779,10 @@ def get_class_gold_page() -> HTMLResponse:
 
 
 @app.get("/audit/class-gold.json")
-def get_class_gold_json(recheck: bool = False) -> JSONResponse:
+def get_class_gold_json(recheck: bool = False, settle: bool = False) -> JSONResponse:
     """The blind set (title and description only) with saved labels, and the classes to choose from. With *recheck*,
-    the rows to re-check against the definitions, each with its first label (``class_gold.RECHECK``)."""
+    the rows to re-check against the definitions, each with its first label (``class_gold.RECHECK``). With *settle*, the
+    rows to re-pick once the set is scored, with nothing but their text (``class_gold.build_settle``)."""
     from auditor import class_gold
     from auditor import finding_class_review as review
     from auditor.finding_class import taxonomy
@@ -1791,6 +1793,8 @@ def get_class_gold_json(recheck: bool = False) -> JSONResponse:
     if recheck:
         q = {"set": q["set"], "generated_at": q["generated_at"], "recheck": list(class_gold.RECHECK),
              "items": class_gold.recheck_queue()}
+    elif settle:
+        q = {"set": q["set"], "generated_at": q["generated_at"], "items": class_gold.settle_queue()}
     tax = taxonomy()
     q["choices"] = [{"id": c.id, "description": c.description} for c in tax.classes] + [
         {"id": "logic_error", "description": "A plain logic bug (wrong computation, condition or mapping) that fits "
@@ -1817,6 +1821,21 @@ def post_class_gold(body: _GoldLabel) -> JSONResponse:
         raise HTTPException(status_code=404, detail=f"{body.id} is not in the blind set") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the gold file: {exc}") from exc
+
+
+@app.post("/audit/class-gold/settle", dependencies=[Depends(_require_mutating_auth)])
+def post_class_gold_settle(body: _GoldLabel) -> JSONResponse:
+    """Save one re-pick of a scored set's label to ``review_classes.jsonl`` in the eval dir (outside git)."""
+    from auditor import class_gold
+
+    try:
+        return JSONResponse(class_gold.save_settle(body.id, body.label))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"{body.id} is not in the settle queue") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
 
 
 @app.post("/audit/class-gold/recheck", dependencies=[Depends(_require_mutating_auth)])

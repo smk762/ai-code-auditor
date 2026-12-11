@@ -70,13 +70,16 @@ guard after the wrong thing.
 Answer with JSON only, no prose: {"labels": [{"i": <number>, "class": "<class id>"}, ...]} with one entry per finding."""
 
 
+EXAMPLES_HEAD = "\n\nExamples (title → class):"
+
+
 def build_system(tax: Taxonomy, examples: dict[str, str]) -> str:
     lines = [_INSTRUCTIONS, "", "Classes:"]
     for c in tax.classes:
         lines.append(f"- {c.id}: {c.description}")
     lines.append(f"- {UNCLEAR}: none of the above can be told from the text")
     if examples:
-        lines += ["", "Examples (title → class):"]
+        lines[-1] += EXAMPLES_HEAD
         lines += [f"- {title} → {cid}" for cid, title in examples.items()]
     return "\n".join(lines)
 
@@ -216,10 +219,18 @@ def frozen_system(output_dir: str | Path, gold: list[dict[str, Any]] | None = No
     first time the gold set is at hand. Without either, there's no prompt: a different one would
     be an unmeasured classifier.
 
+    A frozen prompt whose instructions and classes are still the current ones is kept, examples and
+    all: promoting a blind set changes which rows are dev, and new examples would be a new,
+    unmeasured classifier under the same ``PROMPT_VERSION``.
+
     ``freeze=False`` builds the prompt from *gold* without writing it: a dry run that only prices
     the eval measures nothing, so it must not replace the prompt the pack classifier uses."""
     path = classes_dir(output_dir) / SYSTEM_FILE
     if gold:
+        if path.exists():
+            frozen = path.read_text(encoding="utf-8")
+            if frozen.split(EXAMPLES_HEAD)[0] == build_system(taxonomy(), {}):
+                return frozen
         system = build_system(taxonomy(), few_shot(gold, taxonomy()))
         if not freeze:
             return system
@@ -241,7 +252,8 @@ def save_gold_preds(output_dir: str | Path, rows: list[dict[str, Any]], model: s
     with open(path.with_name(path.name + ".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        data[model] = {r["id"]: p for r, p in zip(rows, preds, strict=True)}
+        # Merged: scoring one set keeps the answers for the others. The file is one prompt version's.
+        data[model] = {**data.get(model, {}), **{r["id"]: p for r, p in zip(rows, preds, strict=True)}}
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         try:
             tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")

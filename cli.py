@@ -827,6 +827,10 @@ def _build_parser() -> argparse.ArgumentParser:
     evc.add_argument("--force", action="store_true", help="With --blind-set: replace a set that already has labels")
     evc.add_argument("--promote", action="store_true",
                      help="Make the complete blind set the held-out set (earlier test rows become dev; .bak kept)")
+    evc.add_argument("--set", default="", metavar="NAME", help="With --llm: score only this gold set (e.g. test3)")
+    evc.add_argument("--settle", action="store_true",
+                     help="Once the blind set is scored: queue its misses, mixed with as many it got right, to be "
+                          "re-picked blind on /ui/class-gold?settle=1")
 
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
@@ -1094,10 +1098,14 @@ def _run_eval_classes(args) -> None:
     from auditor import finding_class as fc
     from auditor import finding_class_review as review
 
-    if args.blind_set or args.promote:
+    if args.blind_set or args.promote or args.settle:
         from auditor import class_gold
 
         try:
+            if args.settle:
+                q = class_gold.build_settle(_output_dir_default())
+                print(f"{len(q['ids'])} findings of {q['set']} to re-pick on /ui/class-gold?settle=1")
+                return
             if args.promote:
                 moved = class_gold.promote()
                 print(f"promoted: {moved['blind_to_test']} blind rows are now test, {moved['test_to_dev']} earlier "
@@ -1155,6 +1163,10 @@ def _run_eval_classes(args) -> None:
     rows = review.load_gold()
     if not rows:
         raise SystemExit(f"No gold set under {fc.eval_dir()} (finding_classes_*.jsonl).")
+    if args.set:
+        rows = [r for r in rows if r.get("set", "dev") == args.set]
+        if not rows:
+            raise SystemExit(f"No gold rows in set {args.set!r}.")
     if args.llm:
         from auditor import finding_class_llm as llm
 

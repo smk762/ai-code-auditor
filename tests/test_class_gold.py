@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from auditor import class_gold as cg
+from auditor import finding_class_llm as llm
 from auditor import finding_class_review as review
 from tests.test_pack_classes import write
 
@@ -133,3 +134,35 @@ def test_the_routes(client, monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret-token-value")
     assert client.post("/audit/class-gold", json={"id": pid, "label": ""}).status_code == 401
     assert client.post("/audit/class-gold/recheck", json={"id": pid, "label": ""}).status_code == 401
+
+
+def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypatch, tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
+    q = cg.build_queue(out, n=5)
+    ids = [it["id"] for it in q["items"]]
+    cg.save_label(ids[0], "ssrf")
+    with pytest.raises(ValueError, match="complete"):
+        cg.build_settle(out)
+    for pid in ids[1:]:
+        cg.save_label(pid, "ssrf")
+    with pytest.raises(ValueError, match="score it first"):
+        cg.build_settle(out)
+    rows = [{"id": pid} for pid in ids]
+    for m in llm.MODELS:  # one miss, three agreed, one the classifier left unclassed
+        llm.save_gold_preds(out, rows, m, ["injection", "ssrf", "ssrf", "ssrf", ""])
+    got = cg.build_settle(out)["ids"]
+    assert len(got) == 2 and ids[0] in got and ids[4] not in got
+    assert cg.build_settle(out)["ids"] == got  # one round: a later score can't pick different rows
+
+    items = client.get("/audit/class-gold.json?settle=1").json()["items"]
+    assert [it["id"] for it in items] == got
+    assert all(set(it) == {"id", "title", "desc", "path", "label"} and it["label"] == "" for it in items)
+    agreed = next(p for p in got if p != ids[0])
+    assert client.post("/audit/class-gold/settle", json={"id": ids[4], "label": "ssrf"}).status_code == 404
+    assert client.post("/audit/class-gold/settle", json={"id": agreed, "label": ""}).status_code == 422
+    assert client.post("/audit/class-gold/settle", json={"id": ids[0], "label": "injection"}).json()["labelled"] == 1
+    client.post("/audit/class-gold/settle", json={"id": agreed, "label": "info_leak"})  # counts against it, too
+    gold = {r["id"]: r["label"] for r in review.load_gold(ed)}
+    assert (gold[ids[0]], gold[agreed]) == ("injection", "info_leak")
+    assert client.get("/ui/class-gold?settle=1").status_code == 200

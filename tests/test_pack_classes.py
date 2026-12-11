@@ -32,8 +32,9 @@ def test_frozen_prompt_is_written_from_gold_and_read_without_it(tmp_path: Path) 
     assert "Dev ssrf example" in s and llm.frozen_system(tmp_path) == s
 
 
-def test_a_dry_run_does_not_replace_the_frozen_prompt(tmp_path: Path) -> None:
+def test_a_dry_run_does_not_replace_the_frozen_prompt(tmp_path: Path, monkeypatch) -> None:
     measured = llm.frozen_system(tmp_path, [{"id": "d", "title": "Dev ssrf example", "label": "ssrf", "set": "dev"}])
+    monkeypatch.setattr(llm, "_INSTRUCTIONS", llm._INSTRUCTIONS + " Changed.")  # unchanged, the frozen one is kept
     other = [{"id": "e", "title": "Another injection example", "label": "injection", "set": "dev"}]
     priced = llm.frozen_system(tmp_path, other, freeze=False)  # what `eval classes --llm --dry-run` prices
     assert "Another injection example" in priced
@@ -193,3 +194,21 @@ def test_changed_text_keeps_no_earlier_class(tmp_path: Path) -> None:
     assert pack_classes._kept({"sha": "a", "class": "ssrf"}, "b") is None
     assert pack_classes._kept({"sha": "a", "class": "ssrf"}, "a") == {"class": "ssrf", "v": "v1"}
     assert pack_classes._kept({"sha": "a", "kept": {"class": "ssrf", "v": "v3"}}, "a") == {"class": "ssrf", "v": "v3"}
+
+
+def test_new_dev_rows_do_not_change_a_frozen_prompt(tmp_path: Path, monkeypatch) -> None:
+    """Promoting a blind set makes the last one dev, where the examples come from (#724)."""
+    old = [{"id": "d", "title": "Dev ssrf example", "label": "ssrf", "set": "dev"}]
+    measured = llm.frozen_system(tmp_path, old)
+    promoted = [*old, {"id": "e", "title": "Short", "label": "ssrf", "set": "dev"}]
+    assert llm.frozen_system(tmp_path, promoted) == measured == llm.frozen_system(tmp_path)
+    monkeypatch.setattr(llm, "_INSTRUCTIONS", llm._INSTRUCTIONS + " Changed.")  # a real prompt change still refreezes
+    assert "Short" in llm.frozen_system(tmp_path, promoted)
+
+
+def test_scoring_one_set_keeps_the_other_sets_answers(tmp_path: Path) -> None:
+    for m in llm.MODELS:
+        llm.save_gold_preds(tmp_path, [{"id": "a"}], m, ["ssrf"])
+        llm.save_gold_preds(tmp_path, [{"id": "b"}], m, ["injection"])
+    predict = llm.consensus_predictor(tmp_path)
+    assert (predict({"id": "a"}), predict({"id": "b"})) == ("ssrf", "injection")
