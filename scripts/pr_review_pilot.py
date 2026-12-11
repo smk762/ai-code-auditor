@@ -11,6 +11,9 @@ and flags non-bugs, so findings the review makes that the oracle lacks go to a C
 
     select   pick PRs: half with oracle hits (recall), half without (extra-finding rate); writes plan.json
     run      one headless Opus session per PR: `/code-review <level> <pr>`, read-only, in a scratch clone
+             checked out at the PR head. The clone is made from the mirror, so a recorded head it lacks is
+             fetched from origin's ``refs/pull/<n>/head``. A PR that still has nothing to check out is
+             skipped, and the skip is written to the results file.
     score    recall against the oracle, findings per PR, cost per PR; writes labels.csv for a person
 
 `run --dry-run` prints the worst-case cost (PRs x session cap) and spends nothing. Sessions bill the login's
@@ -22,6 +25,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import random
 import re
 import statistics
@@ -151,21 +155,71 @@ def matches(finding: dict[str, Any], oracle_pack: dict[str, Any], tol: int = LIN
     return path == oracle_pack["file"] and abs(line - oracle_pack["line"]) <= tol
 
 
-def _sh(*cmd: str, cwd: Path | None = None) -> str:
-    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
+def _sh(*cmd: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout
 
 
-def review_commit(pr: dict[str, Any], clone: Path) -> str | None:
-    """The PR's own tip to review: its recorded head, else the merge's second parent (true merges only).
-    A squash or rebase merge has one parent, so with no head in the clone there is nothing to check out."""
-    for ref in (pr.get("head"), f"{pr['merge']}^2"):
-        if not ref:
-            continue
+def _commit(ref: str, clone: Path) -> str | None:
+    """The commit *ref* names in *clone*, or None when that clone does not have it."""
+    if not ref:
+        return None
+    try:
+        sha = _sh("git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", cwd=clone).strip()
+    except subprocess.CalledProcessError:
+        return None
+    return sha or None
+
+
+def _clone_origin_url() -> str:
+    """Where the scratch clone fetches a PR head the mirror does not hold. The mirror itself is never written."""
+    return f"https://github.com/{SLUG}.git"
+
+
+def review_commit(pr: dict[str, Any], clone: Path) -> tuple[str | None, str]:
+    """The commit to review, and a skip reason when there is none.
+
+    Prefer the recorded head. The scratch clone is made from the mirror and only has the refs the mirror
+    holds, so a squash- or rebase-merged PR's head is often missing from it. Fetch origin's
+    ``refs/pull/<number>/head`` and use that commit when it is the recorded head. Otherwise use the
+    merge's second parent, which exists only for a true merge. The reason names the clone: that is
+    where the check runs.
+    """
+    head = str(pr.get("head") or "")
+    found = _commit(head, clone)
+    if found:
+        return found, ""
+    fetch_note = ""
+    number = pr.get("number")
+    if head and number is not None:
         try:
-            return _sh("git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", cwd=clone).strip()
-        except subprocess.CalledProcessError:
-            continue
-    return None
+            n = int(number)
+        except (TypeError, ValueError):
+            fetch_note = "recorded head is not in the clone"
+        else:
+            env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            try:
+                _sh("git", "fetch", "-q", "--no-tags", "origin", f"refs/pull/{n}/head", cwd=clone, env=env)
+            except subprocess.CalledProcessError:
+                fetch_note = f"recorded head is not in the clone and refs/pull/{n}/head could not be fetched"
+            else:
+                fetched = _commit("FETCH_HEAD", clone)
+                # A full oid matches exactly. A recorded prefix of at least 7 hex digits matches that tip.
+                fetched_l = fetched.lower() if fetched else ""
+                head_l = head.lower()
+                if fetched_l and (fetched_l == head_l or (len(head_l) >= 7 and fetched_l.startswith(head_l))):
+                    return fetched, ""
+                found = _commit(head, clone)
+                if found:
+                    return found, ""
+                fetch_note = f"recorded head is not in the clone and fetched refs/pull/{n}/head does not match it"
+    parent = _commit(f"{pr['merge']}^2", clone)
+    if parent:
+        return parent, ""
+    if fetch_note:
+        return None, fetch_note
+    if head:
+        return None, "recorded head is not in the clone"
+    return None, "no recorded head and the merge has no second parent in the clone"
 
 
 def cmd_select(a: argparse.Namespace) -> int:
@@ -217,11 +271,17 @@ def cmd_run(a: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="pr-review-pilot-") as tmp:
         clone = Path(tmp) / REPO
         _sh("git", "clone", "-q", "--no-checkout", str(Path(a.mirror).expanduser()), str(clone))
-        _sh("git", "remote", "set-url", "origin", f"https://github.com/{SLUG}.git", cwd=clone)
+        _sh("git", "remote", "set-url", "origin", _clone_origin_url(), cwd=clone)
         for pr in todo:
-            commit = review_commit(pr, clone)
+            commit, reason = review_commit(pr, clone)
             if commit is None:
-                print(f"#{pr['number']}: skipped, PR head not in the mirror (squash or rebase merge)")
+                # Same results file as a finished review, so a resume and `score` both see the skip.
+                print(f"#{pr['number']}: skipped, {reason}")
+                skipped = {"number": pr["number"], "level": a.level, "model": a.model, "billing": a.billing,
+                           "skipped": True, "reason": reason, "is_error": False, "cost_usd": None,
+                           "num_turns": None, "tokens": None, "findings": None}
+                with results_path.open("a") as fh:
+                    fh.write(json.dumps(skipped) + "\n")
                 continue
             _sh("git", "checkout", "-q", "--detach", "--force", commit, cwd=clone)
             res = pack_loop.run_session(a.binary, PROMPT.format(level=a.level, pr=pr["number"]), clone,
@@ -243,6 +303,8 @@ def cmd_score(a: argparse.Namespace) -> int:
     out = Path(a.out)
     plan = {p["number"]: p for p in json.loads((out / "plan.json").read_text())["prs"]}
     rows = [json.loads(x) for x in (out / f"results-{a.level}.jsonl").read_text().splitlines()]
+    skipped = [r for r in rows if r.get("skipped")]
+    rows = [r for r in rows if not r.get("skipped")]
     ok = [r for r in rows if not r["is_error"] and r["findings"] is not None]
     min_sev = SEVERITIES.index(a.min_severity)
     caught = total = caught_confirmed = confirmed = 0
@@ -269,6 +331,7 @@ def cmd_score(a: argparse.Namespace) -> int:
     seeded = [r for r in ok if plan[r["number"]]["oracle"]]
     summary = {
         "level": a.level, "reviewed": len(ok), "errors": len(rows) - len(ok),
+        "skipped": len(skipped), "skipped_prs": [r.get("number") for r in skipped],
         f"oracle_{a.min_severity}+": total, "caught": caught, "recall": round(caught / total, 2) if total else None,
         "resolved_oracle": confirmed, "caught_resolved": caught_confirmed,
         "findings_per_pr": round(len(labels) / len(ok), 2) if ok else None,

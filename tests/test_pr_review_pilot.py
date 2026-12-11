@@ -86,7 +86,7 @@ def _git(cwd: Path, *args: str) -> str:
                           capture_output=True, text=True).stdout.strip()
 
 
-def test_run_reviews_squash_merged_prs_and_skips_those_without_a_head(tmp_path, monkeypatch):
+def test_run_reviews_squash_merged_prs_and_skips_those_without_a_head(tmp_path, monkeypatch, capsys):
     import argparse
     import json
 
@@ -120,3 +120,92 @@ def test_run_reviews_squash_merged_prs_and_skips_those_without_a_head(tmp_path, 
     # A squash merge has one parent: PR 1 (no head recorded) is skipped, not fatal; PR 2 reviews its head.
     assert pilot.cmd_run(args) == 0
     assert reviewed == [head]
+    text = capsys.readouterr().out
+    assert "not in the mirror" not in text
+    assert "in the clone" in text
+    rows = [json.loads(line) for line in (out / "results-high.jsonl").read_text().splitlines()]
+    skipped = [row for row in rows if row["number"] == 1]
+    assert len(skipped) == 1 and skipped[0]["skipped"] is True
+    assert "mirror" not in skipped[0]["reason"] and "clone" in skipped[0]["reason"]
+
+
+def test_run_fetches_a_recorded_head_the_clone_lacks_and_records_skips(tmp_path, monkeypatch, capsys):
+    """A squash-merged head is not in the mirror clone. Fetch ``refs/pull/<n>/head`` when it is that head;
+    a pull ref that is missing or points elsewhere is a recorded skip, not a review of the wrong commit."""
+    import argparse
+    import json
+    import subprocess
+
+    from auditor import pack_loop
+
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "dev")
+    (work / "a").write_text("1\n")
+    _git(work, "add", "a")
+    _git(work, "commit", "-q", "-m", "base")
+    base = _git(work, "rev-parse", "HEAD")
+    _git(work, "checkout", "-q", "-b", "feat")
+    (work / "a").write_text("2\n")
+    _git(work, "commit", "-q", "-am", "feat")
+    head = _git(work, "rev-parse", "HEAD")
+    remote = tmp_path / "remote.git"
+    _git(work, "clone", "-q", "--bare", str(work), str(remote))
+    _git(remote, "update-ref", "refs/pull/2/head", head)
+    _git(remote, "update-ref", "refs/pull/3/head", base)
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q", "-b", "dev")
+    (mirror / "a").write_text("1\n")
+    _git(mirror, "add", "a")
+    _git(mirror, "commit", "-q", "-m", "base")
+    (mirror / "a").write_text("2\n")
+    _git(mirror, "commit", "-q", "-am", "squash")
+    squash = _git(mirror, "rev-parse", "HEAD")
+    assert subprocess.run(["git", "cat-file", "-e", head], cwd=mirror, capture_output=True).returncode != 0
+    out = tmp_path / "out"
+    out.mkdir()
+    pr = {"title": "t", "mergedAt": "2026-12-01T00:00:00Z", "merge": squash, "additions": 1, "oracle": []}
+    missing = "a" * 40
+    other = "b" * 40
+    plan = [{**pr, "number": 1, "head": missing}, {**pr, "number": 2, "head": head},
+            {**pr, "number": 3, "head": other}]
+    (out / "plan.json").write_text(json.dumps({"prs": plan}))
+    reviewed = []
+    monkeypatch.setattr(pilot, "_clone_origin_url", lambda: str(remote))
+    monkeypatch.setattr(pack_loop, "run_session",
+                        lambda binary, prompt, cwd, **kw: reviewed.append(_git(cwd, "rev-parse", "HEAD")) or {})
+    monkeypatch.setattr(pack_loop, "session_tokens", lambda res: 0)
+    args = argparse.Namespace(out=str(out), level="high", limit=0, model="m", billing="plan", cap=1.0,
+                              dry_run=False, mirror=str(mirror), binary="claude", timeout_s=1)
+    assert pilot.cmd_run(args) == 0
+    assert reviewed == [head]
+    text = capsys.readouterr().out
+    assert "not in the mirror" not in text
+    rows = {row["number"]: row for row in
+            (json.loads(line) for line in (out / "results-high.jsonl").read_text().splitlines())}
+    assert rows[1]["skipped"] is True and "could not be fetched" in rows[1]["reason"]
+    assert "clone" in rows[1]["reason"] and "mirror" not in rows[1]["reason"]
+    assert rows[2].get("skipped") is not True and rows[2]["findings"] is None
+    assert rows[3]["skipped"] is True and "does not match" in rows[3]["reason"]
+    assert "mirror" not in rows[3]["reason"] and base not in reviewed
+
+
+def test_score_counts_a_recorded_skip_apart_from_errors(tmp_path, capsys):
+    import argparse
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "plan.json").write_text(json.dumps({"prs": [{"number": 1, "oracle": []}, {"number": 2, "oracle": []}]}))
+    rows = [
+        {"number": 1, "skipped": True, "reason": "recorded head is not in the clone", "is_error": False,
+         "findings": None, "cost_usd": None},
+        {"number": 2, "is_error": False, "findings": [], "cost_usd": 0.1},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    args = argparse.Namespace(out=str(out), level="high", min_severity="MEDIUM")
+    assert pilot.cmd_score(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["skipped"] == 1 and summary["skipped_prs"] == [1]
+    assert summary["reviewed"] == 1 and summary["errors"] == 0
