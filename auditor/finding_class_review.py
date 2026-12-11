@@ -77,13 +77,15 @@ def load_reviews(directory: Path | None = None) -> dict[str, dict[str, Any]]:
 
 def apply_reviews(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """Rows with the settled label in ``label`` (the original kept as ``label_first``): a taxonomy relabel, else the
-    adjudicated label. A finding settled as unclear has no usable label and is dropped."""
+    adjudicated label. A finding whose label is unclear, settled or not, has no usable label and is dropped: no class
+    could be right for it, so scoring it would count every answer as wrong."""
     out = []
     for r in rows:
         rv = reviews.get(r["id"]) or {}
         final = rv.get("relabel") or rv.get("final")
         if final is None:
-            out.append(r)
+            if r["label"] != UNCLEAR:
+                out.append(r)
         elif final != UNCLEAR:
             out.append({**r, "label": final, "label_first": r["label"]})
     return out
