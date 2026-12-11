@@ -168,7 +168,7 @@ class Mirror:
     def files(self) -> set[str] | None:
         """The paths on the ref; None when listing them failed (unknown, never "every file gone")."""
         if not self.ok:  # never run git in the process CWD or against the index
-            return set()
+            return None  # unknown, not the empty listing of a repo with no files
         if self._files is None and not self._files_failed:
             # -z: without it, paths with non-ASCII bytes, quotes or newlines come back C-quoted
             r = self._git("ls-tree", "-r", "-z", "--name-only", self.ref)
