@@ -62,6 +62,11 @@ INFORMATIONAL: dict[str, str] = {
     # the misses are explained (packs born outside the replayed runs, emission changes mid-window). The 95% is
     # provisional until more replays show how far it moves.
     "replay.identity": "informational: provisional threshold, one replay measured (#63)",
+    # Class coverage (#724): the classifier abstains when its three models disagree ("leave a finding unclassified
+    # rather than guess"), so coverage and precision pull against each other. The owner chose 2026-12-12 to keep
+    # precision at 95% and show coverage without requiring it: on the test set, 68% coverage at 97% precision,
+    # and no voting rule or longer description tried reached both bars. An abstention only costs a shared fix.
+    "classes.coverage": "informational: precision is the bar; an abstention costs a shared fix, not a wrong one (#724)",
 }
 
 

@@ -108,7 +108,7 @@ def test_evaluate_marks_informational_gates_and_keeps_them_out_of_the_counts(tmp
     r = trust_eval.evaluate(tmp_path, record=False)
     g = {x["id"]: x for x in r["gates"]}["class_packs.lifecycle"]
     assert g["informational"] is True and "seeded recall" in g["note"] and g["status"] == "insufficient"
-    assert r["summary"]["informational"] == len(trust_eval.INFORMATIONAL) == 6
+    assert r["summary"]["informational"] == len(trust_eval.INFORMATIONAL) == 7
     assert r["summary"]["insufficient"] == sum(1 for x in r["gates"]
                                                if x["status"] == "insufficient" and not x["informational"])
 
