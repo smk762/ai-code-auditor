@@ -2708,6 +2708,11 @@ def _run_repair(
                                  "Pass --override-autonomy REASON to push anyway.")
             print(f"autonomy override for {pack_id or repo_name} ({gate.scope}, {gate.reason}): "
                   f"{override_autonomy.strip()}", file=sys.stderr)
+        if pack_id and not audit_api_base:
+            # Without it rag-chat runs its own audit API's copy of the pack, which nothing here compared to the
+            # one just judged.
+            raise SystemExit(f"--push with --pack-id needs --audit-api-base: without it rag-chat would run its own "
+                             f"copy of {pack_id}, not one checked against the copy the autonomy gate judged.")
 
     # Acquire diff text
     if repair_compare_branch:

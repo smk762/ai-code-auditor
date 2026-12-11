@@ -288,3 +288,31 @@ def test_push_with_a_remote_pack_keeps_the_git_remote(monkeypatch, tmp_path) -> 
     cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="p1", remote="upstream",
                     audit_api_base="http://other.test", apply=True, push=True, rag_chat_api_key="k")
     assert seen["payload"]["git_ops"]["remote"] == "upstream"
+
+
+@pytest.mark.parametrize("base", ["", "http://audit.test:8765"])
+def test_a_pushed_pack_run_names_the_audit_api_its_pack_was_checked_against(monkeypatch, tmp_path, base) -> None:
+    from types import SimpleNamespace
+
+    from auditor import agent_pack, autonomy
+
+    seen = _capture(monkeypatch)
+    pack = {"id": "ext-1", "repo": {"name": "r"}, "location": {"file_path": "a.py"}, "narrative": {"title": "t"}}
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", output_dir=str(tmp_path)))
+    monkeypatch.setattr(agent_pack, "load_pack", lambda out, pid: pack)
+    monkeypatch.setattr(cli, "_fetch_remote_pack", lambda b, pid: pack)
+    monkeypatch.setattr(autonomy, "decide", lambda repo, cls="", **kw: autonomy.Decision("ready_pr", "ok", f"{repo}/x"))
+
+    def push() -> None:
+        cli._run_repair(repo_name="r", repair_api_url="http://rag.test", pack_id="ext-1", audit_api_base=base,
+                        apply=True, push=True, rag_chat_api_key="k", override_autonomy="a person checked this one")
+
+    if base:
+        push()
+        assert seen["payload"]["audit_api_base"] == base
+        return
+    with pytest.raises(SystemExit, match="--audit-api-base"):
+        push()
+    assert "payload" not in seen

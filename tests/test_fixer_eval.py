@@ -490,3 +490,22 @@ def test_two_correct_fixes_differ_in_quality_and_quality_never_decides_correct(s
     q = wide["quality"]
     assert q["vs_reference"] > 1 and q["off_target"] == 1 and q["new_workarounds"] == 1
     assert q["new_cycles"] == 0 and q["new_private_imports"] == 0  # the real structure scan ran
+
+
+@pytest.mark.parametrize("link", ["conf", "conf/settings"])
+def test_a_symlink_the_fixer_leaves_is_a_deletion_never_the_file_it_points_at(tmp_path, link):
+    outside = tmp_path / "outside"
+    base, tree = tmp_path / "base", tmp_path / "tree"
+    for d, text in ((base / "conf", "old\n"), (tree / "conf", "old\n"), (outside, "SECRET=1\n")):
+        d.mkdir(parents=True)
+        (d / "settings").write_text(text)
+    (tree / "conf/settings").unlink()
+    if link == "conf":
+        (tree / "conf").rmdir()
+        (tree / "conf").symlink_to(outside)
+    else:
+        (tree / link).symlink_to(outside / "settings")
+    patch = fe.diff_trees(base, tree)
+    assert "SECRET" not in patch and str(outside) not in patch
+    fe.apply_patch(base, patch)
+    assert not (base / "conf/settings").exists()

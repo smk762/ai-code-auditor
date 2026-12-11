@@ -268,8 +268,8 @@ def _batch_queue(llm: LLMClient) -> Any:
 
 def _submit(llm: LLMClient, queue: Any) -> None:
     """Send *queue*'s misses as one batch. Not sent (the budget is spent, the API refused): its files stay
-    unreviewed, so the audit counts as an ordinary failed attempt; refused, its units are marked tried, so the
-    next attempt reviews them with one sync call each. Sent, the batch is never marked tried, whatever else fails."""
+    unreviewed, so the audit counts as an ordinary failed attempt; refused or unanswered, its units are marked
+    tried, so the next attempt reviews them with one sync call each, never a second batch. Sent, the batch is never marked tried, whatever else fails."""
     from auditor import batch_review
     from auditor.spend_ledger import BudgetExceeded
 
@@ -278,8 +278,9 @@ def _submit(llm: LLMClient, queue: Any) -> None:
         batch_review.submit_queue(llm, queue)
     except BudgetExceeded as exc:
         logger.warning("audit batch not sent (%d review(s)): %s", len(queue.items), exc)
-    except batch_review.BatchNotSent as exc:
-        logger.warning("audit batch refused (%d review(s)), next attempt reviews them sync: %s",
+    except (batch_review.BatchNotSent, batch_review.BatchMaybeSent) as exc:
+        logger.warning("audit batch %s (%d review(s)), next attempt reviews them sync: %s",
+                       "refused" if isinstance(exc, batch_review.BatchNotSent) else "got no answer",
                        len(queue.items), exc)
         try:
             batch_review.mark_tried(llm, list(queue.items))

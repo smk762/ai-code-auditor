@@ -186,8 +186,11 @@ def _main() -> int:
         got: dict[str, dict] = {}
 
         def one(i: int) -> None:
-            got[str(i)] = me.call_with_mirror(client, me.JUDGE, prompts[i], readers[i], max_tokens=16000,
-                                              schema=me.JUDGE_MIRROR_SCHEMA)
+            try:
+                got[str(i)] = me.call_with_mirror(client, me.JUDGE, prompts[i], readers[i], max_tokens=16000,
+                                                  schema=me.JUDGE_MIRROR_SCHEMA)
+            except Exception as exc:  # noqa: BLE001 - one case's failure must not discard the others' paid replies
+                got[str(i)] = {"error": f"{type(exc).__name__}: {exc}"}
 
         with ThreadPoolExecutor(args.concurrency) as pool:
             list(pool.map(one, range(len(cases))))
@@ -202,7 +205,10 @@ def _main() -> int:
         except json.JSONDecodeError:
             j = None
         if args.mirror:
-            j = me.ground(j, readers[i])
+            try:
+                j = me.ground(j, readers[i])
+            except Exception as exc:  # noqa: BLE001 - as above: a verdict that can't be checked is a failed case
+                j, r = None, {**r, "error": f"{type(exc).__name__}: {exc}"}
         results[i] = {"set": s, "pack": k.pack, "repo": k.repo, "unit": u.id, "verdict": judge_eval.verdict(j),
                       "judgement": j, **{x: r.get(x) for x in ("error", "cost", "input_tokens", "output_tokens", "turns",
                                                                 "tool_calls", "trajectory")}}
