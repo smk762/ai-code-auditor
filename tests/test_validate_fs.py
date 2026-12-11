@@ -197,6 +197,12 @@ def _root_project(tmp_path: Path, files: dict[str, str]) -> Path:
     return tree
 
 
+@pytest.fixture
+def repo_wide_pytest(monkeypatch):
+    """A pytest for the repo-wide run even where none is on PATH, as in validate_patch's own test run."""
+    monkeypatch.setattr(validator, "_find_python_runner", lambda _repo: [sys.executable, "-m", "pytest"])
+
+
 def test_a_runner_inside_the_patched_tree_is_never_used(tmp_path):
     ran = tmp_path / "ran"
     tree = _root_project(tmp_path, {".venv/bin/pytest": f"#!/bin/sh\ntouch {ran}\n"})
@@ -206,7 +212,7 @@ def test_a_runner_inside_the_patched_tree_is_never_used(tmp_path):
 
 
 @pytest.mark.parametrize("files", [{}, {"package.json": "{}", "pyproject.toml": ""}])
-def test_the_repo_wide_run_is_skipped_where_it_cannot_be_confined(tmp_path, monkeypatch, files):
+def test_the_repo_wide_run_is_skipped_where_it_cannot_be_confined(tmp_path, monkeypatch, repo_wide_pytest, files):
     ran = tmp_path / "ran"
     tree = _root_project(tmp_path, {**files, "tests/test_x.py":
                                     f"from pathlib import Path\n\n\ndef test_x():\n    Path({str(ran)!r}).touch()\n"})
@@ -217,8 +223,9 @@ def test_the_repo_wide_run_is_skipped_where_it_cannot_be_confined(tmp_path, monk
 
 
 @pytest.mark.parametrize(("error", "skipped"), [("socket.gaierror: [Errno -2] Name or service not known", True),
-                                                ("boom", False)])
-def test_a_repo_wide_run_cut_off_from_the_network_it_needs_is_skipped_not_failed(tmp_path, monkeypatch, error, skipped):
+                                                ("boom", False)], ids=["network", "other"])
+def test_a_repo_wide_run_cut_off_from_the_network_it_needs_is_skipped_not_failed(tmp_path, monkeypatch,
+                                                                                 repo_wide_pytest, error, skipped):
     tree = _root_project(tmp_path, {"tests/test_x.py": f"def test_x():\n    raise OSError({error!r})\n"})
     monkeypatch.setattr(netns, "plan_for", lambda root: netns.Plan(isolate=True, note="isolated, with a note"))
     monkeypatch.setattr(netns.Plan, "wrap", lambda self, cmd: cmd)
@@ -227,7 +234,7 @@ def test_a_repo_wide_run_cut_off_from_the_network_it_needs_is_skipped_not_failed
     assert res.raw_output.startswith("isolated, with a note\n")
 
 
-def test_the_repo_wide_run_cannot_read_outside_its_tree(tmp_path, confines):
+def test_the_repo_wide_run_cannot_read_outside_its_tree(tmp_path, confines, repo_wide_pytest):
     secret = tmp_path / "outside" / "dotenv"
     secret.parent.mkdir(parents=True)
     secret.write_text("GITHUB_TOKEN=not-for-tests\n")
