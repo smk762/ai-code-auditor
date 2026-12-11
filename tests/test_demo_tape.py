@@ -143,3 +143,11 @@ def test_the_site_builds_every_pack_page_with_no_inline_script_or_style(tmp_path
     for f in [tmp_path / "out" / "index.html", *pages]:
         html = f.read_text()
         assert not re.search(r"<style\b|<[a-z][^>]*\sstyle=", html), f.name
+
+
+@pytest.mark.parametrize("sha", ["def5678", 42798])
+def test_a_fix_sha_with_no_recorded_commit_is_refused_not_dropped(sha):
+    """pack-ai-code-auditor-8caa0a6b76: a missing commit (or a sha YAML read as a number) never records 'no fix'."""
+    with pytest.raises(demo_tape.TapeError, match="p1"):
+        _tape(_run(p1=sha), [_pack("p1", status="wontfix", kind=None)],
+              commits={"abc1234": _commit(), "42798": _commit()})
