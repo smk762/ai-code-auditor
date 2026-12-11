@@ -1283,7 +1283,7 @@ def _run_pack_loop(args, out: str) -> None:
     from auditor import pack_loop
     from conductor.publish import public_base_url
 
-    if args.claim_night:
+    if getattr(args, "claim_night", False):
         _claim_night(out)
         return
     if args.nightly:
@@ -1842,7 +1842,7 @@ def _compare_deadline(args: argparse.Namespace, now=None):
     if args.until:
         hh, mm = (int(x) for x in args.until.split(":"))
         until = datetime.combine(now.date(), dtime(hh, mm)).astimezone()
-    minutes = args.window_minutes
+    minutes = getattr(args, "window_minutes", None)
     if minutes is None and args.nightly:
         from auditor import limits
 
