@@ -658,20 +658,21 @@ VITEST_REPORT_MAX_BYTES = 16 * 1024 * 1024
 
 def _read_report(path: Path, made: os.stat_result) -> str:
     """The JSON report the sandboxed run wrote at *path*, or "" when it isn't the file this process made there
-    (*made*: same device and inode) or is too big. The run may write anywhere in the tree, so it can put a symlink
-    (to a host file, or ``/dev/zero``), a FIFO or a huge file in the report's place, and this read is outside the
-    sandbox and past the run's timeout: no link is followed, nothing but a regular file is read, and never more
-    than :data:`VITEST_REPORT_MAX_BYTES`."""
+    (*made*: same device and inode), is too big, or opening, stating or reading it raises ``OSError``. The run may
+    write anywhere in the tree, so it can put a symlink (to a host file, or ``/dev/zero``), a FIFO or a huge file
+    in the report's place, and this read is outside the sandbox and past the run's timeout: no link is followed,
+    nothing but a regular file is read, and never more than :data:`VITEST_REPORT_MAX_BYTES`. An I/O error is no
+    report, as ``read_text`` failing was before this check."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if (not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (made.st_dev, made.st_ino)
+                    or st.st_size > VITEST_REPORT_MAX_BYTES):
+                return ""
+            data = fh.read(VITEST_REPORT_MAX_BYTES + 1)
     except OSError:
         return ""
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
-        if (not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (made.st_dev, made.st_ino)
-                or st.st_size > VITEST_REPORT_MAX_BYTES):
-            return ""
-        data = fh.read(VITEST_REPORT_MAX_BYTES + 1)
     if len(data) > VITEST_REPORT_MAX_BYTES:
         return ""
     return data.decode("utf-8", "replace")
