@@ -238,6 +238,10 @@ def test_a_remote_embedder_refuses_code_from_a_repo_that_did_not_opt_in(
 
 
 @pytest.mark.parametrize("endpoint,cls", [
+    ("http://0.0.0.0:11434", "local"),                       # unspecified bind address (counted as local before)
+    ("http://[::]:11434/v1", "local"),                       # IPv6 unspecified, the same bind address
+    ("http://[::ffff:0.0.0.0]:11434/v1", "local"),           # IPv4-mapped unspecified
+    ("http://0.1.2.3:11434/v1", "outside"),                  # rest of 0.0.0.0/8, not the bind address
     ("http://[::ffff:8.8.8.8]:11434/v1", "outside"),          # IPv4-mapped public host
     ("http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/v1", "outside"),  # Teredo
     ("http://[2002:808:808::1]/v1", "outside"),               # 6to4
