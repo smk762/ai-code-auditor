@@ -156,3 +156,19 @@ def test_slash_form_violation_path_splits_the_line(entities: list[str]) -> None:
 def test_a_path_outside_the_repo_is_never_the_file_path(vp: str, entities: list[str], evidence: str) -> None:
     f = finding_from_violation(RuleViolation(rule_name="r", violating_path=vp, entities=entities, evidence=evidence))
     assert (f.file_path, f.line) == ("", 0), f.file_path
+
+
+# --- f4ea40af06: an explicit re-emit status keeps the stored history and governance markers -------
+
+def test_explicit_status_reemit_keeps_history_and_markers(tmp_path: Path) -> None:
+    first = _pack(governance={"duplicate_of": "pack-x-0", "gc": {"rule": "stale"}})
+    first.apply_status("claimed", "agent")
+    first.apply_status("obsolete", "gc (stale)")
+    write_pack(first, tmp_path)
+    again = _pack()
+    again.apply_status("in_progress", "conductor")
+    write_pack(again, tmp_path)
+    assert again.status == "in_progress"
+    assert [h["status"] for h in again.status_history] == ["claimed", "obsolete", "in_progress"]
+    assert again.governance.get("duplicate_of") == "pack-x-0"
+    assert again.governance.get("gc") == {"rule": "stale"}

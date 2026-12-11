@@ -121,25 +121,34 @@ def _ts(value: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
+_QUERY_ONLY = "history_replay.query_only"  # pool record info key: this connection was set query_only
+
+
+def _query_only_off(dbapi_conn, record) -> None:
+    """Pool ``checkin`` hook: switch ``query_only`` back off on a connection :func:`_read_only` set it on, while
+    the connection is still being handed back, before the pool can give it to anyone else or close it."""
+    if record is not None and record.info.pop(_QUERY_ONLY, False) and dbapi_conn is not None:
+        dbapi_conn.execute("PRAGMA query_only = OFF")
+
+
 def _read_only(session) -> None:
     """Make the session's transaction refuse writes, where the database can.
 
     SQLite's ``query_only`` is per connection, not per transaction, and the connection goes back to the
-    pool: it is switched off again on that same connection when the session's transaction ends."""
+    pool: the pool's ``checkin`` event switches it off again on that connection as it is returned, before the
+    pool hands it to another session or (NullPool) closes it. Never from ``after_transaction_end``: by then
+    the session has already let the connection go."""
     from sqlalchemy import event, text
 
     dialect = session.get_bind().dialect.name
     if dialect == "postgresql":
         session.execute(text("SET TRANSACTION READ ONLY"))
     elif dialect == "sqlite":
-        dbapi_conn = session.connection().connection.dbapi_connection
-        outer = session.get_transaction()
-
-        def _reset(_session, transaction) -> None:
-            if transaction is outer:  # matches once: a later transaction is a new object
-                dbapi_conn.execute("PRAGMA query_only = OFF")
-
-        event.listen(session, "after_transaction_end", _reset)
+        fairy = session.connection().connection
+        pool = session.get_bind().engine.pool
+        if not event.contains(pool, "checkin", _query_only_off):
+            event.listen(pool, "checkin", _query_only_off)
+        fairy.info[_QUERY_ONLY] = True
         session.execute(text("PRAGMA query_only = ON"))
 
 
