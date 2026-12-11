@@ -193,3 +193,16 @@ def test_keep_on_an_adjudicated_row_keeps_the_adjudicated_label(tmp_path) -> Non
     assert (item["label"], item["label_first"]) == ("missing_validation", "unhandled_error")
     rv.save_relabel("u2", item["label"], "v2", directory=tmp_path)  # what Keep sends
     assert {r["id"]: r for r in rv.load_gold(tmp_path)}["u2"]["label"] == "missing_validation"
+
+
+def test_a_finding_first_labelled_unclear_is_not_scored(tmp_path: Path) -> None:
+    """No class can be right for it, so counting it would make every answer wrong. A settled class brings it back."""
+    rows = [{"id": i, "title": "t", "label": lab, "set": "test"}
+            for i, lab in (("a", "ssrf"), ("b", rv.UNCLEAR), ("c", rv.UNCLEAR))]
+    (tmp_path / "finding_classes_x.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+    rv._append(tmp_path, {"id": "c", "final": "ssrf"})
+    gold = rv.load_gold(tmp_path)
+    assert {r["id"]: r["label"] for r in gold} == {"a": "ssrf", "c": "ssrf"}
+    got = fc.evaluate(gold, predict=lambda r: "ssrf")["sets"]["test"]
+    assert (got["n"], got["precision"]) == (2, 1.0)
+    assert len(rv.load_gold(tmp_path, reviewed=False)) == 3  # still in the file, so a new blind set won't resample it
