@@ -483,3 +483,12 @@ def test_a_text_only_diff_has_no_binary_fingerprint_and_old_records_still_match(
         for files in (None, FILES):  # a text-only PR never needs GitHub's file list
             d = merge_trust.derive("demo", 9, tmp_path, fetch=_github(diff, files))
             assert (d.agent, d.packs) == (CC, [pack])
+
+
+@pytest.mark.parametrize("tail", ["", "@@ -1 +1 @@\n-old\n+new\n"])
+def test_a_hunk_shorter_than_its_header_names_no_files(tail: str) -> None:
+    """Its count would read the next file's headers as content, and the paths checked would leave that file out."""
+    diff = ("diff --git a/app/x.py b/app/x.py\n--- a/app/x.py\n+++ b/app/x.py\n@@ -1,3 +1,3 @@\n-a\n+b\n"
+            "--- a/auditor/y.py\n+++ b/auditor/y.py\n" + tail)
+    with pytest.raises(merge_trust.DiffError, match="shorter"):
+        merge_trust.diff_paths(diff)

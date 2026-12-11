@@ -149,6 +149,8 @@ def _paths(header: str, lines: list[str]) -> list[str]:
     old = new = 0  # hunk lines still to come on each side: body lines are content, never headers
     for ln in lines:
         if old > 0 or new > 0:
+            if _HUNK_RE.match(ln):  # a body line starts with " ", "-", "+" or "\\": this hunk is cut short
+                raise DiffError(f"a hunk in {header or lines[0]!r} is shorter than its header says"[:200])
             tag = ln[:1]
             old -= tag in (" ", "-", "")
             new -= tag in (" ", "+", "")
@@ -163,6 +165,8 @@ def _paths(header: str, lines: list[str]) -> list[str]:
             # unquoted before the tab split, so a quoted name followed by a tab and a timestamp loses no quote
             p = _path_field(ln[4:])
             found.append(p[2:] if p[:2] in ("a/", "b/") else p)
+    if old > 0 or new > 0:  # what it swallowed could name another file
+        raise DiffError(f"a hunk in {header or lines[0]!r} is shorter than its header says"[:200])
     if not found and header:
         found += _header_paths(header)
     found = [p for p in dict.fromkeys(found) if p and p != "/dev/null"]

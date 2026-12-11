@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +49,7 @@ TRUST_REPORT_NAME = "trust.json"
 DIFF_LIMIT = 6000
 DIFF_ITEMS = 50  # the API reads at most this many diffs from the mirrors per request
 NOTE_LIMIT = 500
+_ID_RE = re.compile(r'"id"\s*:\s*"([^"\\]*)"')  # the candidate a broken line names
 
 
 class LabelError(ValueError):
@@ -64,7 +66,7 @@ def candidate_id(pr_url: str, sha: str) -> str:
 
 def load(output_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
     """``{candidate id: its latest label line}``. A line that can't be read is skipped (and logged), never fatal:
-    the candidate it named stays pending, which blocks promotion and demotes nothing."""
+    the candidate it names stays pending, whatever an earlier line said, which blocks promotion and demotes nothing."""
     path = _out(output_dir) / LOG_NAME
     out: dict[str, dict[str, Any]] = {}
     try:
@@ -79,9 +81,16 @@ def load(output_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
             e = json.loads(line)
         except ValueError:
             logger.warning("%s line %d is not JSON: skipped", path, i)
+            for cid in _ID_RE.findall(line):  # a newer label it can't read: the older one no longer stands
+                out.pop(cid, None)
             continue
-        if isinstance(e, dict) and e.get("label") in LABELS and e.get("id"):
+        if not isinstance(e, dict) or not e.get("id"):
+            continue
+        if e.get("label") in LABELS:
             out[str(e["id"])] = e
+        else:
+            logger.warning("%s line %d has no known label: %s stays pending", path, i, e["id"])
+            out.pop(str(e["id"]), None)
     return out
 
 
