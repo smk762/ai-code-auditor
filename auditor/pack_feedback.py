@@ -136,7 +136,22 @@ RECENT_DAYS = 14
 RULE_ACTIVE_DAYS = 3     # scans run nightly: a rule with no new pack this long is quiet
 STOPPED = ("blocked_by_env", "blocked_on_repo", "too_big", "unclear", "harness_problem")
 # A scanner pack's title is its rule id, alone (semgrep, bandit) or before a colon (suite rules).
-_RULE_TITLE = re.compile(r"([A-Za-z][\w-]*(?:[._-][\w-]+)+)(?=$|:\s)")
+# One run of rule-id characters, then a linear check (:func:`_rule_of`): the single pattern
+# ``[A-Za-z][\w-]*(?:[._-][\w-]+)+`` could split each "_" or "-" two ways, and backtracked exponentially on a title
+# like "a_long_snake_case_name and prose".
+_RULE_TOKEN = re.compile(r"([A-Za-z][\w.-]*)(?=$|:\s)")
+
+
+def _rule_of(title: str) -> str | None:
+    """The rule id a scanner pack's title is, or None: a letter, then word characters and ``-``, with at least one
+    ``.``, ``_`` or ``-`` separator that has a character on each side; no empty dot segment."""
+    m = _RULE_TOKEN.match(title)
+    if not m:
+        return None
+    tok = m[1]
+    if ".." in tok or tok.endswith("."):
+        return None
+    return tok if "." in tok or re.search(r"[_-]", tok[1:-1]) else None
 
 
 def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, Any]:
@@ -163,10 +178,10 @@ def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str
     repo_of: dict[str, str] = {}
     for p in packs:
         repo_of[str(p.get("id") or "")] = str(p.get("repo") or "")
-        m = _RULE_TITLE.match(str(p.get("title") or ""))
-        if not m:
+        rule = _rule_of(str(p.get("title") or ""))
+        if not rule:
             continue
-        r = rules.setdefault(m[1], {"rule": m[1], "false_positive": 0, "resolved": 0, "open": 0, "last_detected": ""})
+        r = rules.setdefault(rule, {"rule": rule, "false_positive": 0, "resolved": 0, "open": 0, "last_detected": ""})
         if p.get("id") in wrong:
             r["false_positive"] += 1
         elif p.get("status") in ("resolved", "open"):

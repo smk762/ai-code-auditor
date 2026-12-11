@@ -58,5 +58,5 @@ def test_mirror_without_a_usable_ref_never_reads_the_cwd_or_index(tmp_path: Path
     for m in (Mirror(None), Mirror(repo)):
         assert not m.ok
         assert m.lines("a.py") is None
-        assert m.files() == set()
+        assert m.files() is None  # unknown, not an empty listing
         assert m.last_change("a.py") is None

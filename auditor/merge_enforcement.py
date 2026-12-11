@@ -572,6 +572,7 @@ MAX_LOOKUPS = 150  # single-PR reads per repo per run, for merged_by
 # Who merged each merge commit, as read before (#638). A merged PR's merged_by never changes, so a night reads only
 # the merges it hasn't seen: re-reading 14 days of them (1,355 on 2026-12-10) took 70 minutes and held up the pack
 # loop. An unread one isn't kept, so the next night tries it again. Entries older than the window are dropped.
+# The reads run WORKERS at once (2026-12-11: 1,274 one after another, with timeouts, took 80 minutes).
 # The categories aren't cached: the route's log and the identity are read fresh each run.
 CACHE_NAME = "merge_reconciliation_merged_by.json"
 
@@ -611,6 +612,8 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
               days: int = DAYS, now: datetime | None = None, targets: list[tuple[str, str]] | None = None,
               identity: str | None = None, owners: set[str] | None = None) -> dict[str, Any]:
     """Every merge into dev in the window, by who GitHub says merged it, against the route's log."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from auditor import github_auth, server_merge
 
     now = now or datetime.now(UTC)
@@ -627,16 +630,24 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     counts = {c: 0 for c in CATEGORY_MEANING}
     flagged: list[dict[str, Any]] = []
     total = 0
-    for name, slug in (targets if targets is not None else _targets(repos)):
-        merges, err = merged_into_dev(slug, hub, since)
+    want = targets if targets is not None else _targets(repos)
+    # Every repo's merges, then every merger not cached yet (MAX_LOOKUPS a repo), each read :data:`WORKERS` at once:
+    # one slow or failing read (30 s to time out) doesn't hold up the rest.
+    with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="merge-reconcile") as ex:
+        listed = list(ex.map(lambda t: merged_into_dev(t[1], hub, since), want))
+        asks = [(slug, m) for (_name, slug), (merges, _err) in zip(want, listed, strict=True)
+                for m in [m for m in merges if m["merge_sha"] not in known][:MAX_LOOKUPS]]
+        read = dict(zip([m["merge_sha"] for _slug, m in asks],
+                        ex.map(lambda a: _merged_by(a[0], a[1]["pr"], hub), asks), strict=True))
+    for (name, _slug), (merges, err) in zip(want, listed, strict=True):
         rows = []
         read_here = 0
         for m in merges:
             if (hit := known.get(m["merge_sha"])) is not None:
                 by: str | None = hit["by"]
                 hits += 1
-            elif read_here < MAX_LOOKUPS:
-                by = _merged_by(slug, m["pr"], hub)
+            elif m["merge_sha"] in read:
+                by = read[m["merge_sha"]]
                 read_here += 1
             else:
                 by = None

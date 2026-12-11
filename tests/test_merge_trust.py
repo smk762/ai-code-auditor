@@ -114,6 +114,39 @@ def test_diff_paths_name_the_files_of_every_diff_shape(diff: str, paths: list[st
     assert merge_trust.fingerprint(diff)
 
 
+# pack-ai-code-auditor-7046fceeb5: git C-quotes a path with special bytes and `git apply` decodes it; read raw, the
+# escapes hid the file git writes (auditor/\155erge_trust.py is auditor/merge_trust.py, a merge-policy path).
+@pytest.mark.parametrize("diff, paths", [
+    ('diff --git "a/auditor/\\155erge_trust.py" "b/auditor/\\155erge_trust.py"\n'
+     '--- "a/auditor/\\155erge_trust.py"\n+++ "b/auditor/\\155erge_trust.py"\n@@ -1 +1 @@\n-a\n+b\n',
+     ["auditor/merge_trust.py"]),
+    # a quoted name, then a tab and a timestamp: the closing quote isn't part of the name
+    ('--- "a/x\\ty.py"\t2026-12-01 10:00:00\n+++ "b/x\\ty.py"\t2026-12-02 10:00:00\n@@ -1 +1 @@\n-a\n+b\n',
+     ["x\ty.py"]),
+    # octal bytes are UTF-8
+    ('diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n'
+     '@@ -1 +1 @@\n-a\n+b\n', ["café.py"]),
+    ('diff --git "a/\\141.py" "b/\\142 \\"q\\".py"\nsimilarity index 90%\nrename from "\\141.py"\n'
+     'rename to "\\142 \\"q\\".py"\n', ["a.py", 'b "q".py']),
+    # only the header names the file
+    ('diff --git "a/auditor/\\155erge_trust.py" "b/auditor/\\155erge_trust.py"\nold mode 100644\nnew mode 100755\n',
+     ["auditor/merge_trust.py"]),
+    ('diff --git a/plain.py "b/n\\145w.py"\nsimilarity index 100%\n', ["plain.py", "new.py"]),
+])
+def test_diff_paths_decode_c_quoted_paths_as_git_does(diff: str, paths: list[str]) -> None:
+    assert merge_trust.diff_paths(diff) == paths
+
+
+@pytest.mark.parametrize("diff", [
+    '--- "a/x\\q.py"\n+++ "b/x\\q.py"\n@@ -1 +1 @@\n-a\n+b\n',            # an escape git never writes
+    '--- "a/x\\377.py"\n+++ "b/x\\377.py"\n@@ -1 +1 @@\n-a\n+b\n',        # a byte that isn't UTF-8
+    '--- "a/x.py\n+++ "b/x.py\n@@ -1 +1 @@\n-a\n+b\n',                   # no closing quote
+])
+def test_a_quoted_path_git_wouldnt_read_the_same_way_is_refused(diff: str) -> None:
+    with pytest.raises(merge_trust.DiffError):
+        merge_trust.diff_paths(diff)
+
+
 def test_a_mode_change_on_another_file_is_another_change() -> None:
     mode = "diff --git a/{0} b/{0}\nold mode 100644\nnew mode 100755\n"
     assert merge_trust.fingerprint(mode.format("run.sh")) != merge_trust.fingerprint(mode.format("deploy.sh"))

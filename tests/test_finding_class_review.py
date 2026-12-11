@@ -107,6 +107,20 @@ def test_load_reviews_skips_corrupt_lines_and_append_heals_a_torn_tail(tmp_path:
     assert reviews == {"a": {"final": "injection"}, "c": {"second": "data_integrity"}}
 
 
+def test_load_reviews_skips_an_undecodable_line(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A torn multibyte byte in one line must not make the rest of the review history unreadable."""
+    rv._append(tmp_path, {"id": "a", "final": "injection"})
+    p = rv.review_path(tmp_path)
+    with p.open("ab") as f:
+        # invalid UTF-8 inside a JSON string: errors="replace" would keep a corrupted label
+        f.write(b'{"id": "b", "final": "inje\xffction"}\n')
+    rv._append(tmp_path, {"id": "c", "second": "data_integrity"})
+    with caplog.at_level("WARNING", logger="auditor.finding_class_review"):
+        reviews = rv.load_reviews(tmp_path)
+    assert reviews == {"a": {"final": "injection"}, "c": {"second": "data_integrity"}}
+    assert any("skipping unparseable review line" in r.message for r in caplog.records)
+
+
 RELABEL_GOLD = [
     {"id": "u1", "title": "Non-UTF-8 config file crashes the loader", "label": "unhandled_error", "set": "test"},
     {"id": "u2", "title": "Loader fails on odd bytes", "desc": "read_text raises UnicodeDecodeError",

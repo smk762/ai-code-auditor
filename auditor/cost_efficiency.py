@@ -291,6 +291,28 @@ def _at(rec: ActionRecord) -> datetime:
     return datetime.fromisoformat(rec.at)
 
 
+def _when(raw: Any) -> datetime | None:
+    """An ISO timestamp as an aware datetime (naive ones are UTC), or None when it doesn't parse."""
+    try:
+        at = datetime.fromisoformat(str(raw or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _session_feedback(feedback: list[dict[str, Any]], start: datetime | None,
+                      next_start: datetime | None) -> list[dict[str, Any]]:
+    """The feedback given during one session: from its start up to the start of the pack's next session."""
+    if start is None:
+        return []
+    win = []
+    for f in feedback:
+        at = _when(f.get("at"))
+        if at is not None and start <= at and (next_start is None or at < next_start):
+            win.append(f)
+    return win
+
+
 def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: dict[str, dict[str, Any]],
             feedback: dict[str, list[dict[str, Any]]], packs: Iterable[dict[str, Any]] = ()
             ) -> tuple[list[Work], list[dict[str, Any]]]:
@@ -311,6 +333,14 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
             reqs_of[r.session_id].append(r)
     loop_sids = {r.session_id for r in recs if r.action_type in SESSION_TYPES and r.session_id}
 
+    # each session's feedback window closes where the next session on the same pack starts
+    starts: dict[str, list[datetime]] = defaultdict(list)
+    for r in recs:
+        if r.action_type == "session" and (at := _when(r.at)) is not None:
+            starts[r.pack_id or ""].append(at)
+    for xs in starts.values():
+        xs.sort()
+
     out: list[Work] = []
     corrections: list[dict[str, Any]] = []
     for r in recs:
@@ -319,7 +349,9 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
         now_status = str((index.get(r.pack_id or "") or {}).get("status") or "")
         row = by_sid.get(r.session_id or "") or by_start.get((r.pack_id or "", r.at[:19])) or {}
         if r.action_type == "session":
-            win = [f for f in feedback.get(r.pack_id or "", []) if str(f.get("at") or "") >= r.at]
+            start = _when(r.at)
+            next_start = next((t for t in starts.get(r.pack_id or "", []) if start is not None and t > start), None)
+            win = _session_feedback(feedback.get(r.pack_id or "", []), start, next_start)
             bucket, cause = classify_session(r, row, now_status, reqs_of.get(r.session_id or "", []), win)
         else:
             bucket, cause = classify_ci(r)
@@ -392,7 +424,8 @@ def comparables(work: list[Work]) -> dict[tuple[str | None, str | None, str | No
     for w in work:
         if w.kind != "session" or w.usd is None or w.cost_basis == "cap" or w.billing != "api":
             continue
-        for key in ((w.model, w.tier, w.bucket), (w.model, w.tier, None), (w.model, None, None)):
+        # a session with no bucket (or no tier) would land on one key two or three times: once each
+        for key in dict.fromkeys(((w.model, w.tier, w.bucket), (w.model, w.tier, None), (w.model, None, None))):
             out[key].append(w.usd)
     return out
 

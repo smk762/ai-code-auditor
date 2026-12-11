@@ -59,3 +59,19 @@ def test_a_profile_still_loads_with_a_readable_suite_list(tmp_path: Path, monkey
     (p.dir / "autonomy.yaml").write_text("default: pr\nceiling: pr\n")
     cfg = au.load_config(p.dir / "autonomy.yaml")
     assert cfg.sensitive_classes == {"secret_exposure"} and cfg.sensitive_paths == ("*auth*",)
+
+
+def test_a_profile_with_no_autonomy_file_keeps_the_suite_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-202d3a2f10: leaving the profile's file out returned PROFILE_BASE before the suite's list
+    was merged in, an easier way to drop it than the `{}` this module guards against."""
+    suite_path = tmp_path / "suite.yaml"
+    suite_path.write_text("sensitive:\n  classes: [secret_exposure]\n  paths: ['*auth*']\n")
+    monkeypatch.setattr(au, "CONFIG_PATH", str(suite_path))
+    p = activate(monkeypatch, make_profile(tmp_path))
+    (p.dir / "autonomy.yaml").unlink(missing_ok=True)
+    cfg = au.load_config(p.dir / "autonomy.yaml")
+    assert cfg.sensitive_classes == {"secret_exposure"} and cfg.sensitive_paths == ("*auth*",)
+    assert (cfg.default, cfg.ceiling) == ("report", "report")
+    suite_path.unlink()
+    with pytest.raises(ValueError, match="sensitive|irreversible"):
+        au.load_config(p.dir / "autonomy.yaml")

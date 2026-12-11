@@ -3,13 +3,19 @@ Description=AI Code Auditor — nightly Opus batch review of changed code units
 Documentation=file://%h/ai-code-auditor/CLAUDE.md
 After=network-online.target
 Wants=network-online.target
-# The pack loop works the packs this run refreshed; it skips itself while config/limits.yaml gives it no night budget.
+# The pipeline starts the pack loop itself once the night's packs are ready (AI_AUDIT_PACKS_READY_UNIT below), and
+# runs its tail beside it. Started again when this ends, either way: a backstop for that start, and the fallback
+# when this fails before its packs are ready (the loop then works the packs it has). Only the night's first start
+# runs (the loop unit's ExecCondition, auditor/night_start.py); the loop skips itself while config/limits.yaml gives
+# it no night budget.
 OnSuccess=ai-audit-pack-loop.service
+OnFailure=ai-audit-pack-loop.service
 
 [Service]
 Type=oneshot
 WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
+Environment=AI_AUDIT_PACKS_READY_UNIT=ai-audit-pack-loop.service
 # Only units whose code changed since their last review are sent (content-hash cache);
 # requests are trimmed to the audit_batch budget lane (see `ai-audit budget`).
 ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit repo-run --batch --model claude-opus-5-5 --effort medium

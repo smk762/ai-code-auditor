@@ -32,12 +32,18 @@ interactive session taking packs in severity order, whatever their arm, thins ev
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote
 
 from auditor import untrusted, work
+
+# A GitHub repo name pasted into a shell command and into prose an agent follows. Letters, digits,
+# `.`, `_` and `-`, at most 100 characters; a leading `.` or `_` is a real name (`.github`).
+# `.` and `..` are path traversal, and a leading `-` is a shell flag. Nothing else gets through.
+_REPO_NAME = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,99}")
 
 Severity = Literal["all", "critical", "high", "medium", "low"]
 SEVERITY_CHOICES: tuple[str, ...] = get_args(Severity)
@@ -152,6 +158,8 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
     serve exactly this), ``instruction`` the one line the work page copies, ``slash`` the MCP slash command.
     Raises ValueError for a bad severity or count."""
     n = parse_count(count)
+    if repo and (repo in {".", ".."} or _REPO_NAME.fullmatch(repo) is None):
+        raise ValueError(f"not a repo name: {repo!r}")
     sev = (severity or "all").strip().lower()
     base = base_url.rstrip("/")
     name = repo or "<repo>"

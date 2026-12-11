@@ -33,6 +33,8 @@ MARKER = "<!-- pre-merge-review head={sha} level={level} -->"
 MARKER_RE = re.compile(r"<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->")
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 WORKFLOW_GLOB = ".github/workflows/*"
+# a ``Pack:`` trailer line, or the pr-summary's "Audit packs" heading (``trailers.pr_markdown``)
+_PACK_PR_RE = re.compile(r"^(?:Pack:|#{1,6}[ \t]+Audit packs[ \t]*\r?$)", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -49,7 +51,8 @@ def is_pack_pr(body: str | None) -> bool:
     """A PR an audit pack produced: it carries validate_patch evidence, so the size floor is waived.
 
     The body is the author's free text: it never waives the sensitive, merge-policy or workflow gates."""
-    return bool(re.search(r"^Pack:|Audit packs", body or "", re.MULTILINE))
+    # Both markers anchored to a line of their own: a PR that merely mentions audit packs isn't one (#442e4c6b45)
+    return bool(_PACK_PR_RE.search(body or ""))
 
 
 def min_added_lines() -> int:

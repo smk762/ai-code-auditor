@@ -39,7 +39,8 @@ class OutsideModelRefused(PermissionError):
 
 
 def _local_endpoint(endpoint: str) -> bool:
-    """Whether *endpoint* is on this host or a private network: loopback, RFC 1918, link-local."""
+    """Whether *endpoint* is on this host or a private network: the unspecified bind address, loopback,
+    RFC 1918, link-local."""
     host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
     if host == "localhost":
         return True
@@ -47,7 +48,22 @@ def _local_endpoint(endpoint: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False  # a hostname could resolve anywhere: fail closed
-    return ip.is_loopback or ip.is_private or ip.is_link_local
+    if ip.version == 6 and ip.ipv4_mapped is not None:  # ::ffff:a.b.c.d is a.b.c.d
+        ip = ip.ipv4_mapped
+    # 0.0.0.0 and :: are this host's bind address (``is_private`` counted them). Never use ``is_private``
+    # itself: it also covers Teredo, 6to4 and documentation ranges, and before Python 3.12.4 every
+    # IPv4-mapped address, which reach public hosts. The rest of 0.0.0.0/8 is not this bind address.
+    if ip.is_unspecified:
+        return True
+    return any(ip in net for net in _LOCAL_NETS)
+
+
+_LOCAL_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "::1/128",                                # loopback
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",          # RFC 1918
+    "fc00::/7",                                               # IPv6 unique local
+    "169.254.0.0/16", "fe80::/10",                            # link-local
+))
 
 
 def provider_class(provider_or_model: str, endpoint: str = "") -> str:

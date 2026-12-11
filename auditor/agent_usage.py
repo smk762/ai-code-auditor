@@ -148,7 +148,8 @@ def token_labels() -> dict[str, str]:
     try:
         return {str(r["sha256"]): str(r.get("label") or "") for r in agent_tokens.listing() if r.get("sha256")}
     except Exception as exc:  # noqa: BLE001 — the report without the machine split is still a report
-        logger.info("agent usage: token store unreadable: %s", exc)
+        # the class only: a YAML error quotes the line it choked on, and the store is token material
+        logger.info("agent usage: token store unreadable: %s", type(exc).__name__)
         return {}
 
 
@@ -159,7 +160,8 @@ def known_agents() -> list[str]:
     try:
         return sorted({str(r["agent"]) for r in agent_tokens.listing() if r.get("agent")})
     except Exception as exc:  # noqa: BLE001 — a report without the idle agents is still a report
-        logger.info("agent usage: token store unreadable: %s", exc)
+        # the class only: a YAML error quotes the line it choked on, and the store is token material
+        logger.info("agent usage: token store unreadable: %s", type(exc).__name__)
         return []
 
 

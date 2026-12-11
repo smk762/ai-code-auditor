@@ -1,6 +1,6 @@
 [Unit]
 Description=AI Code Auditor — nightly pack loop: one headless Claude Code session per resolvable pack, under a dollar cap
-Documentation=file://%h/ai-code-auditor/auditor/pack_loop.py
+Documentation=file://%h/ai-code-auditor/auditor/night_start.py
 After=network-online.target
 Wants=network-online.target
 
@@ -10,13 +10,19 @@ WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
 # claude lives in ~/.local/bin, which the user manager's PATH leaves out.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# Started by ai-audit-batch-review.service (OnSuccess=), on fresh packs. --nightly takes the night's budget, the
-# session cap and the pack count from config/limits.yaml; while spend.pack_loop_night_usd.anthropic is null the run is
-# skipped (exit 0), not failed. --until stops starting new sessions.
+# Started by ai-audit-batch-review.service: by its pipeline as soon as the night's packs are ready (its tail runs
+# beside this), and again when it ends, OnSuccess= or OnFailure= (the backstop, and the fallback when the batch review
+# fails before its packs are ready). Only the night's first start runs: this check records it and skips every later
+# start until pack_loop.night_start_hour (auditor/night_start.py), since a second run would get a fresh night budget.
+ExecCondition=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --claim-night
+# --nightly takes the night's budget, the session cap and the pack count from config/limits.yaml; while
+# spend.pack_loop_night_usd.anthropic is null the run is skipped (exit 0), not failed. --until stops starting new
+# sessions.
 # First, a comparison's fixed sample (the LOW cheap-model test, config/comparisons.yaml): each pack once, Claude
 # sessions within spend.compare_night_usd, outside ones within their night budgets; the nightly loop below gets what
-# it leaves of each, and from 04:30 (no new sample session) the rest of the night. Once the sample is done it says
-# so and spends nothing. "-": its failure never stops the nightly.
-ExecStartPre=-%h/ai-code-auditor/.venv/bin/ai-audit compare run low-cheap-4way-1 --nightly --until 04:30
+# it leaves of each. It starts no session pack_loop.compare_window_minutes after its own start, nor after 08:00: a
+# late night shortens the nightly loop's share, not the test's. Once the sample is done it says so and spends
+# nothing. "-": its failure never stops the nightly.
+ExecStartPre=-%h/ai-code-auditor/.venv/bin/ai-audit compare run low-cheap-4way-1 --nightly --until 08:00
 ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --nightly --until 08:00
 TimeoutStartSec=8h
