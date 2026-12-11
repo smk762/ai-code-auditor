@@ -150,7 +150,8 @@ def _note_reply(text: str) -> dict:
     return {"text": text, "latency_s": 1.0, "cost": 0.25, "input_tokens": 10, "output_tokens": 5}
 
 
-def test_one_malformed_note_file_does_not_abort_the_load(we, repo, tmp_path: Path, monkeypatch) -> None:
+def test_one_malformed_note_file_does_not_abort_the_load(we, repo, tmp_path: Path, monkeypatch,
+                                                         capsys) -> None:
     """A truncated or unreadable note is skipped; notes already collected are kept."""
     root = Path(repo.path)
     (root / "b.py").write_text("def g():\n    return 2\n")
@@ -171,6 +172,65 @@ def test_one_malformed_note_file_does_not_abort_the_load(we, repo, tmp_path: Pat
     cache("c.py").write_text(json.dumps(good))
 
     assert we.load_notes(repo) == [good]
+    skipped = capsys.readouterr().out
+    assert skipped.count("malformed note") == 2
+    assert "skip app.py" in skipped and "skip b.py" in skipped and "skip c.py" not in skipped
+
+
+def _full_note(path: str) -> dict:
+    return {"path": path, "lines": 2, "summary": "ok", "role": "helper",
+            "key_symbols": [{"name": "g", "kind": "function", "start_line": 1, "end_line": 2,
+                             "purpose": "returns"}],
+            "interfaces": ["cli g"], "dependencies": ["argus-cortex"]}
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param("null", id="null"),
+    pytest.param("[]", id="array"),
+    pytest.param("{}", id="empty-object"),
+    pytest.param("1", id="number"),
+    pytest.param('"plain"', id="string"),
+    pytest.param(json.dumps({"summary": "s", "role": "r", "interfaces": [], "dependencies": [],
+                             "path": "app.py", "lines": 1}), id="missing-keys"),
+    pytest.param(json.dumps({"summary": "s", "role": "r", "key_symbols": None, "interfaces": [],
+                             "dependencies": [], "path": "app.py", "lines": 1}), id="null-fields"),
+    pytest.param(json.dumps({"summary": "s", "role": "r", "key_symbols": [{"name": "f"}],
+                             "interfaces": [], "dependencies": [], "path": "app.py", "lines": 1}),
+                 id="symbol-missing-keys"),
+    pytest.param(json.dumps({"summary": "s", "role": "r", "key_symbols": [], "interfaces": [1],
+                             "dependencies": [], "path": "app.py", "lines": 1}),
+                 id="interfaces-not-strings"),
+    pytest.param(b"\xff", id="not-utf8"),
+])
+def test_json_that_is_not_a_full_note_is_skipped(we, repo, tmp_path: Path, monkeypatch, capsys,
+                                                 payload) -> None:
+    """Valid JSON that is not a note is skipped with the same warning, and the load continues."""
+    root = Path(repo.path)
+    (root / "b.py").write_text("def g():\n    return 2\n", encoding="utf-8")
+    monkeypatch.setattr(we, "NOTES_DIR", tmp_path / "notes")
+    monkeypatch.setattr(we, "source_files", lambda repo: sorted(root.glob("*.py")))
+
+    def cache(name: str) -> Path:
+        text = (root / name).read_text(encoding="utf-8")
+        path = we.note_path(repo.name, name, text)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    bad = cache("app.py")
+    if isinstance(payload, bytes):
+        bad.write_bytes(payload)
+    else:
+        bad.write_text(payload, encoding="utf-8")
+    good = _full_note("b.py")
+    cache("b.py").write_text(json.dumps(good), encoding="utf-8")
+
+    notes = we.load_notes(repo)
+    assert notes == [good]
+    rendered = we.repo_context(repo, notes)
+    assert "function `g`" in rendered and "cli g" in rendered and "argus-cortex" in rendered
+    skipped = capsys.readouterr().out
+    assert skipped.count("malformed note") == 1
+    assert "skip app.py" in skipped and "skip b.py" not in skipped
 
 
 def test_one_bad_note_is_counted_not_fatal(we, repo, tmp_path: Path, monkeypatch) -> None:

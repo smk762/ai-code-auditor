@@ -417,6 +417,21 @@ def stage_notes(repo_names: list[str], concurrency: int) -> dict:
     return stats
 
 
+def _complete_note(note: object) -> bool:
+    """A cached note ``repo_context`` can index. JSON null, a list, or a partial object is not one."""
+    required = (*NOTE_SCHEMA["required"], "path", "lines")
+    if not isinstance(note, dict) or any(key not in note for key in required):
+        return False
+    symbols, interfaces, dependencies = note["key_symbols"], note["interfaces"], note["dependencies"]
+    if (not isinstance(symbols, list) or not isinstance(interfaces, list)
+            or not isinstance(dependencies, list)):
+        return False
+    if any(not isinstance(item, str) for item in (*interfaces, *dependencies)):
+        return False
+    symbol_keys = NOTE_SCHEMA["properties"]["key_symbols"]["items"]["required"]
+    return all(isinstance(symbol, dict) and all(key in symbol for key in symbol_keys) for symbol in symbols)
+
+
 def load_notes(repo) -> list[dict]:
     root = resolve_scan_root(repo)
     notes = []
@@ -428,10 +443,17 @@ def load_notes(repo) -> list[dict]:
         p = note_path(repo.name, rel(f, root), text)
         if p.exists():
             try:
-                notes.append(json.loads(p.read_text()))
+                # Notes are UTF-8 JSON. A locale encoding would misread a cache file; a bad byte
+                # raises UnicodeDecodeError (a ValueError) and is skipped with the other malformed notes.
+                note = json.loads(p.read_text(encoding="utf-8"))
             except (OSError, ValueError):
-                # A truncated or unreadable cache file must not discard notes already loaded.
+                note = None
+            if not _complete_note(note):
+                # Truncated, unreadable, or incomplete (null, a list, {}, missing fields): one
+                # cache file must not abort the load. Same warning for every such file.
+                print(f"  ! skip {rel(f, root)}: malformed note", flush=True)
                 continue
+            notes.append(note)
     return notes
 
 
