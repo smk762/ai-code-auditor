@@ -184,16 +184,18 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
                         logger.warning("upstream %s: %s", r.status_code, got[:300])
             except httpx.ConnectError as exc:
                 sent = False
-                if not answered:
-                    with contextlib.suppress(OSError):
-                        self._fail(502, f"fixer proxy: upstream unreachable: {exc}")
+                reply = f"fixer proxy: upstream unreachable: {exc}"
             except (httpx.HTTPError, OSError) as exc:
                 logger.warning("stream ended early: %s", exc)
-                if not answered:
-                    with contextlib.suppress(OSError):
-                        self._fail(502, f"fixer proxy: upstream failed: {type(exc).__name__}")
+                reply = f"fixer proxy: upstream failed: {type(exc).__name__}"
+            else:
+                reply = ""
             finally:
+                # settled before the 502 goes out, so a fixer retrying on it finds its reservation released
                 meter.settle(token, model, read_usage(got), sent=sent)
+            if reply and not answered:
+                with contextlib.suppress(OSError):
+                    self._fail(502, reply)
 
     return Handler
 
