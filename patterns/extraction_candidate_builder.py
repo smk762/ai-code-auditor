@@ -167,19 +167,22 @@ def _minhash_signature(shingles: set[str], num_hashes: int = 64) -> list[int]:
     return sig
 
 
-def _lsh_buckets(signatures: dict[str, list[int]], bands: int = 8, rows: int = 8) -> dict[str, list[str]]:
-    buckets: dict[str, list[str]] = defaultdict(list)
+def _lsh_buckets(
+    signatures: dict[str, list[int]], bands: int = 8, rows: int = 8
+) -> dict[tuple[int, tuple[int, ...]], list[str]]:
+    buckets: dict[tuple[int, tuple[int, ...]], list[str]] = defaultdict(list)
     for unit_id, sig in signatures.items():
         for band in range(bands):
             start = band * rows
             end = start + rows
             chunk = tuple(sig[start:end])
-            key = f"{band}:{hash(chunk)}"
-            buckets[key].append(unit_id)
+            buckets[(band, chunk)].append(unit_id)
     return buckets
 
 
-def _candidate_pairs_from_buckets(buckets: dict[str, list[str]]) -> set[tuple[str, str]]:
+def _candidate_pairs_from_buckets(
+    buckets: dict[tuple[int, tuple[int, ...]], list[str]],
+) -> set[tuple[str, str]]:
     pairs: set[tuple[str, str]] = set()
     for unit_ids in buckets.values():
         if len(unit_ids) < 2:
