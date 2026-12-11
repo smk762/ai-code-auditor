@@ -96,9 +96,10 @@ A pack resolves only when none of its members is in any cycle, so a partial fix 
 ## Quick start
 
 This scans one small repo with no model, no API key and no services: results go to SQLite and files. It needs git and
-Python 3.12 or newer. Installing uses PyPI; the scan makes no network calls other than one attempt to reach Redis on
-localhost. Two things on your machine would change that: semgrep on
-your `PATH` (the scan runs it), and a `GITHUB_TOKEN` or `GH_TOKEN` (the scan lists pull requests with it).
+Python 3.12 or newer. The package is installed from the cloned source (`pip install -e .`), while its dependencies and
+`bandit` come from PyPI. The scan itself makes no network calls except: one attempt to reach Redis on localhost, GitHub
+API calls to list pull requests when `GITHUB_TOKEN` or `GH_TOKEN` is set, and `semgrep` fetching rules from semgrep.dev
+if it is on your `PATH`.
 
 ```bash
 git clone https://github.com/smk762/ai-code-auditor.git
