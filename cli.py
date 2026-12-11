@@ -737,6 +737,11 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--until", default="", help="Start no session after this local time (HH:MM)")
     pl.add_argument("--claude", default="", help="Claude Code binary (default $AI_AUDIT_PACK_LOOP_CLAUDE or claude)")
     pl.add_argument("--ci-only", action="store_true", help="Only the CI pass: the loop's open PRs, a fix session for each red one")
+    pl.add_argument("--claude-only", action="store_true",
+                    help="Give the outside models (Grok, Gemini) no budget in this run: a pack a comparison deals them "
+                         "is passed over and waits for the nightly loop, so the run spends only --budget-usd "
+                         "(ai-audit-pack-loop-day.service). Without it, a run outside --nightly gives each outside "
+                         "provider its whole spend.pack_loop_night_usd")
     pl.add_argument("--model", default="", help="Run every session on this model instead of routing by severity "
                     "(Opus for HIGH+ and security packs, Sonnet for MEDIUM, Haiku or Sonnet for LOW)")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
@@ -1304,6 +1309,8 @@ def _run_pack_loop(args, out: str) -> None:
         per_severity = None
         provider_budgets = None
         args.limit = 3 if args.limit is None else args.limit
+    if getattr(args, "claude_only", False):
+        provider_budgets = {}  # the outside providers' picks wait for the night (pack_loop.run: no budget, no session)
     args.per_pack_usd = 5.0 if args.per_pack_usd is None else args.per_pack_usd
     args.budget_usd = args.budget_usd or 0.0
     if not args.dry_run and args.budget_usd <= 0 and not args.nightly:  # nightly: 0 left tonight runs no Claude session

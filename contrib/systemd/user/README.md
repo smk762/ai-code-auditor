@@ -61,6 +61,7 @@ systemctl --user list-timers | grep ai-audit
 | `ai-audit-rest.timer` | 00:30 | Night conductor `rest-run` (host venv) |
 | `ai-audit-docker-ecosystem.timer` | 02:00 | Full ecosystem audit via `docker compose run --build auditor` (rebuilt each night, since the image carries `config/`) |
 | `ai-audit-tag-nightly.timer` | 09:30 (01:30 UTC on a UTC+8 host) | `ai-audit tag nightly`: for each repo with a person's live tag grant, asks the tag route for nightly, then rc, then release, up to the grant's level (#608). After the pack loop's 08:00 cutoff and dev's CI; a refusal is an answer, not a failure; no grant, no GitHub call |
+| `ai-audit-pack-loop-day.timer` | 15:00, opt-in | The pack loop by day on Claude alone, under its own $5 (`--claude-only`: outside models' packs wait for the night). Spends every day, so only `install_overnight_timers.sh --day-pack-loop` installs it |
 | `ai-audit-merge-poll.timer` | hourly | GitHub API `dev` tip poll → pack/RAG refresh |
 | `ai-audit-profile@NAME.timer` | per profile (default 06:30) | `repo-run --sync-mirrors --batch` for the audit profile NAME; installed only by `install_overnight_timers.sh --profile NAME --at HH:MM`, which checks the time against the others |
 

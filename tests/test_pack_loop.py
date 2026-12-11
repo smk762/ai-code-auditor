@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import pack_feedback, pack_loop
+from auditor import limits, pack_feedback, pack_loop
 
 NOW = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
 
@@ -480,6 +480,57 @@ def test_the_nightly_unit_follows_the_batch_review_and_spends_nothing_unbudgeted
     assert not (units / "ai-audit-pack-loop.timer").exists()  # started by the batch review, not on its own clock
     installer = (root / "scripts/install_overnight_timers.sh").read_text()
     assert 'contrib/systemd/user/ai-audit-pack-loop.service"' in installer
+
+
+def test_the_daytime_unit_spends_only_its_own_claude_budget():
+    """The daytime loop runs on its own clock, on Claude alone, under the cap in its unit: it never claims or uses a
+    night, and never runs the comparison sample (that is the night's)."""
+    root = Path(__file__).resolve().parents[1]
+    units = root / "contrib/systemd/user"
+    svc = (units / "ai-audit-pack-loop-day.service").read_text()
+    start = [ln for ln in svc.splitlines() if ln.startswith("ExecStart=")]
+    assert len(start) == 1 and " pack-loop " in start[0]
+    for flag in ("--budget-usd 5 ", "--claude-only", "--until "):
+        assert flag in start[0], flag
+    assert "--nightly" not in svc and "--claim-night" not in svc and "ExecStartPre" not in svc and "OnSuccess" not in svc
+    assert "OnCalendar=*-*-* 15:00:00" in (units / "ai-audit-pack-loop-day.timer").read_text()
+
+
+def _cli_pack_loop(monkeypatch, tmp_path, *argv: str) -> dict:
+    import sys as _sys
+
+    import cli
+    from conductor import publish
+
+    got: dict = {}
+    monkeypatch.setattr(publish, "public_base_url", lambda: "https://audit.example.invalid")
+    monkeypatch.setattr(pack_loop, "preflight", lambda binary: "fake")
+    monkeypatch.setattr(pack_loop, "run", lambda out, **kw: got.update(kw) or pack_loop.Report(started_at="x"))
+    monkeypatch.setattr(pack_loop, "render", lambda rep: "")
+    monkeypatch.setattr(_sys, "argv", ["ai-audit", "pack-loop", *argv])
+    cli._run_pack_loop(cli._build_parser().parse_args(["pack-loop", *argv]), str(tmp_path))
+    return got
+
+
+def test_claude_only_gives_the_outside_providers_no_budget(monkeypatch, tmp_path):
+    got = _cli_pack_loop(monkeypatch, tmp_path, "--budget-usd", "5", "--claude-only")
+    assert got["provider_budgets"] == {} and got["budget_usd"] == 5
+    # without it, a run by hand still gives each outside provider its night budget, as before
+    got = _cli_pack_loop(monkeypatch, tmp_path, "--budget-usd", "5")
+    assert got["provider_budgets"] == limits.pack_loop_night_usd()
+
+
+def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(4)])
+    grok = {"m1", "m3"}
+    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+        "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", "", "low-cheap" if p.id in grok else ""))
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
+                        per_pack_usd=5, provider_budgets={}, ci=lambda *_a, **_k: [],
+                        worker=_worker({}, {f"m{i}" for i in range(4)}))
+    assert [o.pick.id for o in rep.outcomes] == ["m0", "m2"]
 
 
 # ── model tiers: which model works a pack ────────────────────────────────────

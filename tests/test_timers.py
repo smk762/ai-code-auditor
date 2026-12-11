@@ -147,6 +147,26 @@ def test_a_job_paused_on_purpose_reads_paused_not_a_broken_timer(tmp_path: Path,
     assert 'paused: ["paused"' in page and "u.paused" in page
 
 
+def test_an_opt_in_job_left_off_reads_paused_and_once_enabled_is_checked_like_any(tmp_path: Path) -> None:
+    d = tmp_path / "units"
+    d.mkdir()
+    (d / "ai-audit-pack-loop-day.service").write_text("[Unit]\n")
+    (d / "ai-audit-pack-loop-day.timer").write_text("")
+    svc = {"ActiveState": "inactive", "Result": "success"}
+
+    def unit(timer: dict[str, str]) -> dict:
+        run = _runner({"ai-audit-pack-loop-day.service": svc, "ai-audit-pack-loop-day.timer": timer}, {})
+        u, = timers.collect(tmp_path, runner=lambda c: "" if c[:3] == ["systemctl", "--user", "list-units"] else run(c),
+                            unit_dir=d)["units"]
+        return u
+
+    for off in ({}, {"UnitFileState": "disabled"}):  # never installed (systemd knows no such unit), or turned off
+        u = unit(off)
+        assert u["health"] == "paused" and "--day-pack-loop" in u["paused"]
+    assert unit({"UnitFileState": "enabled"})["health"] == "warn"  # enabled but never ran: a look, as for any timer
+    assert timers.opted_out("ai-audit-rest", {"UnitFileState": "disabled"}) is None  # not opt-in: off is a fault
+
+
 def test_the_spend_forecast_expects_nothing_from_a_paused_job() -> None:
     from auditor import spend_forecast
 

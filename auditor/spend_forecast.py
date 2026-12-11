@@ -59,6 +59,8 @@ JOBS: tuple[Job, ...] = (
     Job("ai-audit-batch-review", "nightly batch review",
         (("audit_batch", "the Opus review"), ("classes", "pack classification"))),
     Job("ai-audit-pack-loop", "nightly pack loop", (("pack_loop", "pack-loop sessions"),)),
+    # opt-in (install_overnight_timers.sh --day-pack-loop): a host without its timer has no unit in the snapshot
+    Job("ai-audit-pack-loop-day", "daytime pack loop", (("pack_loop", "pack-loop sessions"),)),
     Job("ai-audit-rest", "night conductor", (("conductor", "conductor tasks"), ("hunter_loop", "tool-loop hunters"))),
     Job("ai-audit-wiki-refresh", "weekly wiki refresh", (("wiki", "wiki pages"),)),
     Job("ai-audit-hunt-weekly", "weekly Opus bughunt", (("hunter_weekly", "the bughunt"),)),

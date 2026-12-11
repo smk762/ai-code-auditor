@@ -14,7 +14,7 @@ Per unit:
 - **stats**: one line from the job's own report (the pack loop's spend, the watchdog's failures, the replay's size...)
   and a link to the page that shows more. A report that is missing or unreadable leaves the line empty.
 - **paused**: why a job is paused on purpose in config (``PAUSES``: the wiki refresh's ``wiki.refresh_paused``), or
-  empty. A paused job reads as ``paused``, not as a timer that is off by mistake, and the spend forecast expects
+  an opt-in job (``OPT_IN``: the daytime pack loop) whose timer this host hasn't enabled, or empty. A paused job reads as ``paused``, not as a timer that is off by mistake, and the spend forecast expects
   no spend from it.
 
 Units are the ``contrib/systemd/user`` services this checkout ships, plus every instantiated audit-profile timer.
@@ -268,6 +268,7 @@ def _stat_tag_nightly(out: Path) -> dict[str, str]:
 
 STATS: dict[str, Callable[[Path], dict[str, str]]] = {
     "ai-audit-pack-loop": _stat_pack_loop,
+    "ai-audit-pack-loop-day": _stat_pack_loop,
     "ai-audit-watchdog": _stat_watchdog,
     "ai-audit-stranded": _stat_stranded,
     "ai-audit-replay": _stat_replay,
@@ -302,6 +303,21 @@ def _wiki_paused() -> str | None:
 PAUSES: dict[str, Callable[[], str | None]] = {
     "ai-audit-wiki-refresh": _wiki_paused,
 }
+
+
+# Jobs a host opts in to (install_overnight_timers.sh flag → why the default install leaves them out). Until the host
+# enables its timer, the job reads as paused: off is the default, not a fault.
+OPT_IN: dict[str, str] = {
+    "ai-audit-pack-loop-day": "opt-in, not enabled here: it spends its own budget every day "
+                              "(scripts/install_overnight_timers.sh --day-pack-loop)",
+}
+
+
+def opted_out(unit: str, timer: dict[str, str] | None) -> str | None:
+    """Why an opt-in job's timer is off on purpose, or None: its timer is enabled, or the job isn't opt-in."""
+    if unit in OPT_IN and timer is not None and timer.get("UnitFileState") != "enabled":
+        return OPT_IN[unit]
+    return None
 
 
 def paused(unit: str) -> str | None:
@@ -343,7 +359,7 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
         recent = runs(name, runner)
         started_by, started_when = ("", "") if timer else _started_by(name, unit_dir)
         ended = [r for r in recent if r.get("duration_s") is not None and r["result"] == "success"]
-        why_paused = paused(name)
+        why_paused = paused(name) or opted_out(name, timer)
         units.append({
             "unit": name,
             "description": (svc.get("Description") or "").removeprefix("AI Code Auditor — "),

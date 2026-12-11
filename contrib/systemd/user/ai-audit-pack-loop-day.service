@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Code Auditor — daytime pack loop: a few packs by day on Claude alone, under its own dollar cap
+Documentation=file://%h/ai-code-auditor/contrib/systemd/user/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# claude lives in ~/.local/bin, which the user manager's PATH leaves out.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# $5 a day on Claude sessions, each capped at spend.pack_loop_session_usd's $3, so the run starts no session once it
+# has spent more than $2; outside models get nothing by day (--claude-only), their packs wait for the night. The run
+# takes no night budget and holds no night (auditor/night_start.py); pack_loop.run_lock keeps it off a running night
+# loop, and the month's pack_loop lane caps both. Change the budget with a drop-in (systemctl --user edit).
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --budget-usd 5 --per-pack-usd 3 --limit 10 --claude-only --until 16:00
+TimeoutStartSec=4h
