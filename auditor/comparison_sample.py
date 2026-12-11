@@ -256,6 +256,26 @@ def _not_picked(entry: dict[str, Any] | None, skip_why: str, claimed: tuple[str,
     return f"the loop wouldn't pick it now (status {status})", status not in ("open", "unverified")
 
 
+def _dollars(usd: Any) -> float | None:
+    """A finite dollar amount of at least 0, or None when *usd* can't be one.
+
+    ``None`` and ``""`` are 0, as ``float(usd or 0)`` was. A list, a dict or a non-numeric string is None
+    (``float`` would raise), and so are NaN, Infinity and a negative.
+    """
+    if usd is None or usd == "":
+        return 0.0
+    # bool is an int subclass; float(True) is 1, which the old ``float(usd or 0)`` also produced.
+    if not isinstance(usd, (int, float, str)):
+        return None
+    try:
+        value = float(usd)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return value
+
+
 def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, float]:
     """USD per provider that `compare run` spent in runs that ended in the last :data:`TONIGHT_HOURS` hours: the
     nightly loop takes it off its own night budgets, so the two share one."""
@@ -263,10 +283,13 @@ def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dic
 
     now = now or datetime.now(UTC)
     got: dict[str, float] = defaultdict(float)
-    # Fails closed: no log is "nothing spent", but a log that exists and can't be read raises rather than reading as
-    # zero, and a damaged byte spoils only its own line (decoded with errors="replace", then skipped as bad JSON).
-    # json.loads and float() both take NaN and Infinity, and one of those (or a negative) in the sum would leave the
-    # night's budget zero or unlimited, so an amount that can't be dollars spent is skipped with a warning.
+    # An unreadable log fails closed: no log is "nothing spent", but a log that exists and can't be read raises
+    # rather than reading as zero. Anything short of that is one bad piece, not a closed night. A damaged byte
+    # spoils only its line (decoded with errors="replace", then skipped as bad JSON). An amount that isn't finite
+    # non-negative dollars — NaN, Infinity, a negative, or a value float() can't read — is skipped with a warning
+    # and counts as nothing spent, and a `spent` value that isn't an object is skipped the same way. The other
+    # amounts, and every other line, still count, so one bad value can't zero the night, raise it, or abort the
+    # calculation. Counting that value as nothing spent is the permissive side; only the unreadable file fails closed.
     try:
         raw = (Path(output_dir) / REPORT_DIR / RUNS_NAME).read_bytes()
     except FileNotFoundError:
@@ -278,9 +301,14 @@ def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dic
         except (ValueError, KeyError, TypeError):
             continue
         if now - ended <= timedelta(hours=TONIGHT_HOURS):
-            for prov, usd in (row.get("spent") or {}).items():
-                value = float(usd or 0)
-                if not math.isfinite(value) or value < 0:
+            spent = row.get("spent")
+            if not isinstance(spent, dict):
+                if spent is not None:
+                    logger.warning("%s: skipped a spend map that isn't an object: %r", RUNS_NAME, spent)
+                continue
+            for prov, usd in spent.items():
+                value = _dollars(usd)
+                if value is None:
                     logger.warning("%s: skipped a bad spend for %s: %r", RUNS_NAME, prov, usd)
                     continue
                 got[str(prov)] += value
