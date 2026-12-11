@@ -96,9 +96,14 @@ A pack resolves only when none of its members is in any cycle, so a partial fix 
 ## Quick start
 
 This scans one small repo with no model, no API key and no services: results go to SQLite and files. It needs git and
-Python 3.12 or newer. Installing uses PyPI; the scan makes no network calls other than one attempt to reach Redis on
-localhost. Two things on your machine would change that: semgrep on
-your `PATH` (the scan runs it), and a `GITHUB_TOKEN` or `GH_TOKEN` (the scan lists pull requests with it).
+Python 3.12 or newer. Installing uses PyPI. The scan tries Redis once, on localhost, and does not call a model or a
+search service when the exports below are set. Two things already on the machine still call out unless those exports
+turn them off. Semgrep on your `PATH` runs with `--config=p/default`, which fetches that ruleset from the semgrep
+registry, and a host semgrep also reports metrics to semgrep.dev and checks there for a new version:
+`SEMGREP_SEND_METRICS=off` and `SEMGREP_ENABLE_VERSION_CHECK=0` disable the metrics and the version check, and a local
+rules file in `AI_AUDIT_SEMGREP_CONFIG` stops the rule fetch (`--config=auto` is not used: it needs metrics). And
+`ai-audit repo-run` still lists pull requests when `GITHUB_TOKEN`, `GH_TOKEN` or `AI_AUDIT_GITHUB_TOKEN` is set,
+including one a `.env` or the suite file loads after the shell unsets it.
 
 ```bash
 git clone https://github.com/smk762/ai-code-auditor.git
@@ -129,6 +134,19 @@ export AI_AUDIT_LLM_CACHE_ONLY=1     # never call a model
 export AI_AUDIT_PACK_RAG_INGEST=0    # don't send packs to a search service
 export AI_AUDIT_TEST_ENV_CHECK=0     # skip checks for patch validation, which needs the API
 export AI_AUDIT_LOG_LEVEL=ERROR
+export SEMGREP_SEND_METRICS=off      # no metrics to semgrep.dev
+export SEMGREP_ENABLE_VERSION_CHECK=0  # no version check against semgrep.dev
+# Local rules: `--config=p/default` would fetch the ruleset from the semgrep registry.
+cat > config/semgrep-local.yaml <<'YAML'
+rules:
+  - id: quickstart-noop
+    languages: [python]
+    severity: INFO
+    message: unused
+    pattern: __ai_audit_quickstart_matches_nothing__
+YAML
+export AI_AUDIT_SEMGREP_CONFIG="$PWD/config/semgrep-local.yaml"
+unset GITHUB_TOKEN GH_TOKEN AI_AUDIT_GITHUB_TOKEN  # repo-run lists pull requests if one is set
 ai-audit repo-run
 ai-audit packs
 ai-audit packs --repo sample --bundle
@@ -181,7 +199,7 @@ conductor's models and fallbacks are in `config/generator.yaml`.
 | Finding classifier | Finding text, to Anthropic, only once a classifier prompt has been measured and frozen |
 | "Ask" questions | The question and retrieved context (the wiki's pages and notes), to the scan provider |
 | Draft PRs, PR intel, merge polling | Branches, PR text and API queries, to GitHub |
-| Semgrep, if installed | Runs with `--config=auto`, which fetches rules from and reports metrics to semgrep.dev |
+| Semgrep, if installed | Runs with `--config=p/default` (or `AI_AUDIT_SEMGREP_CONFIG`), which fetches a registry ruleset (`p/…`, `r/…`) from semgrep.dev. A host install also reports metrics and checks for a new version unless `SEMGREP_SEND_METRICS=off` and `SEMGREP_ENABLE_VERSION_CHECK=0` (the image wrapper sets both). `--config=auto` is not used: it needs metrics. A local rules file as `AI_AUDIT_SEMGREP_CONFIG` skips the registry fetch |
 | Patch validation | Runs the patch's Python and npm tests and checks with no network route out and with file access confined to system directories, the tools it runs and the tree under test (a network namespace plus Landlock); where the host can't isolate, those tests don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` / `AI_AUDIT_VALIDATE_FS=allow` opts out. Installing the patch's declared dependencies happens before that, with network access: `pip install` (which can run a package's build code) runs confined by Landlock to its venv and caches, unable to read the tree, HOME or the auditor's checkout (where the host can't confine it, nothing is installed and the tests don't run; only `AI_AUDIT_VALIDATE_FS=allow` runs it unconfined, and each result says so), but its build code can still reach the network, and `npm ci --ignore-scripts` from allow-listed registries. `go test` and `cargo test` don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` or `config/validate_network.yaml` names the project: they have no sandbox yet. API keys and service URLs are removed from every step's environment |
 | RAG ingest, webhooks | Packs, wiki text and status reports, to the URLs you configure. Pack ingest is on unless `AI_AUDIT_PACK_RAG_INGEST=0` |
 
