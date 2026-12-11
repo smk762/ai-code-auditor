@@ -50,6 +50,22 @@ def test_readme_names_no_scanned_repo_or_internal_host() -> None:
     assert not found
 
 
+def test_quick_start_names_semgrep_metrics_and_rule_fetch_and_disables_them() -> None:
+    """The quick start must not claim the scan makes no network calls while leaving semgrep's metrics and
+    registry rule fetch enabled, or while a token still makes repo-run list pull requests."""
+    start = README.split("## Quick start", 1)[1].split("\n## ", 1)[0]
+    assert "makes no network calls other than" not in start
+    assert "SEMGREP_SEND_METRICS=off" in start
+    assert "SEMGREP_ENABLE_VERSION_CHECK=0" in start
+    assert 'AI_AUDIT_SEMGREP_CONFIG="$PWD/config/semgrep-local.yaml"' in start
+    assert "metrics" in start and "rule fetch" in start
+    assert "lists pull requests" in start
+    assert "unset GITHUB_TOKEN GH_TOKEN AI_AUDIT_GITHUB_TOKEN" in start
+    table = README.split("## What data leaves the machine", 1)[1].split("\n## ", 1)[0]
+    assert "--config=auto`, which fetches rules from and reports metrics" not in table
+    assert "p/default" in table
+
+
 def test_local_links_and_images_exist() -> None:
     for text, base in ((README, ROOT), (DEPLOYMENT, ROOT / "docs")):
         for target in re.findall(r"\]\(([^)#\s]+)", text):
