@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from auditor.contracts import CodeUnit
@@ -131,3 +133,24 @@ def test_a_one_line_wrapper_is_never_an_extraction_candidate() -> None:
     two = _unit("t", "r2", "def norm(x):\n    x = x.strip()\n    return x.lower()\n")
     assert not ecb._is_trivial_wrapper(long_one, 2) and not ecb._is_trivial_wrapper(two, 2)
     assert not ecb._is_trivial_wrapper(_unit("k", "r3", "class A:\n    pass\n"), 2)
+
+
+def test_lsh_buckets_keyed_by_band_and_chunk_do_not_collide_on_hash() -> None:
+    m = sys.hash_info.modulus
+    chunk_a = (1, 2)
+    chunk_b = (1 + m, 2)
+    assert chunk_a != chunk_b
+    assert hash(chunk_a) == hash(chunk_b)
+
+    signatures = {
+        "u1": [1, 2, 3, 4],
+        "u2": [1 + m, 2, 5, 6],
+        "u3": [1, 2, 7, 8],
+        "u4": [9, 10, 1, 2],
+    }
+    buckets = ecb._lsh_buckets(signatures, bands=2, rows=2)
+
+    assert buckets[(0, chunk_a)] == ["u1", "u3"]
+    assert buckets[(0, chunk_b)] == ["u2"]
+    assert buckets[(1, chunk_a)] == ["u4"]
+    assert ecb._candidate_pairs_from_buckets(buckets) == {("u1", "u3")}

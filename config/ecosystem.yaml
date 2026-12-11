@@ -211,6 +211,14 @@ repos:
     provider: local
     subpath: ""
 
+  - name: argus-squire
+    path: ~/mirrors/argus-squire
+    branch: dev
+    enabled: true
+    allow_outside_models: false  # private on GitHub (checked 2026-12-12)
+    provider: local
+    subpath: ""
+
   - name: argus-sightline
     path: ~/mirrors/argus-sightline
     branch: dev

@@ -90,6 +90,9 @@ mirrors:
   - name: argus-sightline
     url: https://github.com/smk762/argus-sightline.git
     path: ~/mirrors/argus-sightline
+  - name: argus-squire
+    url: https://github.com/smk762/argus-squire.git
+    path: ~/mirrors/argus-squire
   - name: argus-studio
     url: https://github.com/smk762/argus-studio.git
     path: ~/mirrors/argus-studio

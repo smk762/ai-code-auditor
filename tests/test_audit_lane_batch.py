@@ -426,6 +426,30 @@ def test_an_unanswered_send_the_api_lists_is_taken_as_sent(env: Path) -> None:
     assert get_ledger().reserved("audit") > 0
 
 
+def test_an_unanswered_send_past_the_first_page_is_taken_as_sent(env: Path) -> None:
+    sent = _listed(1, age_s=5)
+    sent.id = "msgbatch_sent"
+    others = [SimpleNamespace(**{**vars(_listed(9)), "id": f"msgbatch_other_{i}"}) for i in range(20)]
+    pages = {None: SimpleNamespace(data=others, has_more=True, last_id="msgbatch_other_19"),
+             "msgbatch_other_19": SimpleNamespace(data=[sent, _listed(1, age_s=3600)], has_more=True,
+                                                  last_id="msgbatch_old")}
+    asked: list[Any] = []
+
+    def _list(**kw: Any) -> Any:
+        asked.append(kw.get("after_id"))
+        return pages[kw.get("after_id")]
+
+    sdk = _SDK()
+    sdk.create_error = _api_error("timeout")
+    sdk.list = _list
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    assert br.submit_queue(c, q) == "msgbatch_sent"
+    assert asked == [None, "msgbatch_other_19"]  # stops once the listing is older than the send
+    assert get_ledger().reserved("audit") > 0
+
+
 @pytest.mark.parametrize("kind", ["timeout", "never connected", "400", "529"])
 def test_a_send_that_made_no_batch_frees_its_hold(env: Path, kind: str) -> None:
     sdk = _SDK()
