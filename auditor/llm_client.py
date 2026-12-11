@@ -122,11 +122,48 @@ AUDIT_INSTRUCTIONS_V3 = AUDIT_INSTRUCTIONS_V2.replace(
 PROMPTS = {"v1": AUDIT_INSTRUCTIONS, "v2": AUDIT_INSTRUCTIONS_V2, "v3": AUDIT_INSTRUCTIONS_V3}
 
 
-def _safe_line(value: Any, default: int) -> int:
-    try:
-        return max(int(value), 0)
-    except (TypeError, ValueError, OverflowError):  # OverflowError: inf from "1e999"
-        return default
+# "12", "L12", "lines 12-14", "21-22, 12-13": the first number. Code holding a digit is not a line number.
+_LINE_NUMBER_RE = re.compile(r"(?:L|lines?)?\s*(\d{1,9})(?:\s*[-\u2013,]\s*L?\d+)*", re.IGNORECASE)
+_MIN_QUOTE = 8  # shorter quoted code ("return", "pass") names no line
+
+
+def finding_line(value: Any, unit: CodeUnit) -> int:
+    """The file line a model's ``line`` means.
+
+    The prompt shows the unit's code without its place in the file, so a number counts from the top of that
+    code. Some replies quote the code instead; a quote found on one line only gives that line. A number outside
+    the unit, or a quote not found or found twice, gives the unit's first line. Counting from the unit also
+    keeps a cached reply right after the unit moves in its file.
+    """
+    lines = (unit.raw_text or "").split("\n")
+    number: int | None = None
+    if isinstance(value, str):
+        m = _LINE_NUMBER_RE.fullmatch(value.strip())
+        if m is None:
+            at = _quoted_line(value, lines)
+            return unit.start_line if at is None else source_line(unit, at)
+        number = int(m.group(1))
+    elif value is not None:
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):  # OverflowError: inf from "1e999"
+            pass
+    if number is None or not 1 <= number <= len(lines):
+        return unit.start_line
+    return source_line(unit, number - 1)
+
+
+def _quoted_line(quote: str, lines: list[str]) -> int | None:
+    """The 0-based index of the one line of *lines* holding *quote*'s first line, whitespace aside."""
+    wanted = " ".join(next((q for q in quote.splitlines() if q.strip()), "").strip().strip("`").split())
+    for part in (wanted, wanted.split("...")[0], wanted.split("; ")[0]):  # abridged, or several lines joined
+        part = part.strip()
+        if len(part) < _MIN_QUOTE:
+            continue
+        at = [i for i, line in enumerate(lines) if part in " ".join(line.split())]
+        if at:
+            return at[0] if len(at) == 1 else None
+    return None
 
 
 def prompt_blocks(segments: list[tuple[str, bool]], *, ttl: str | None = None) -> list[dict[str, Any]]:
@@ -697,7 +734,7 @@ def _parse_findings_json(raw: str, unit: CodeUnit) -> list[Finding] | None:
                 severity=severity if severity in {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"} else "LOW",
                 repo=unit.repo,
                 file_path=unit.file_path,
-                line=_safe_line(item.get("line"), unit.start_line),
+                line=finding_line(item.get("line"), unit),
                 title=str(item.get("title", "LLM finding")),
                 description=str(item.get("description", "")),
                 evidence=unit.symbol,
