@@ -81,6 +81,9 @@ service_roles:
     role: worker
   - name: argus-scout
     role: worker
+  # the acting agent: acts only through its own broker (planning; nothing acts yet)
+  - name: argus-squire
+    role: worker
   # the maintainers' release broadcaster (its own loopback UI), not a UI over a worker
   - name: argus-herald
     role: tooling
