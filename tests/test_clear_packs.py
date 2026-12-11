@@ -167,6 +167,40 @@ def test_the_route_the_prompt_and_the_page_serve_one_text(tmp_path, mirrored, mo
         assert not err and json.loads(text)["pack"]["id"] == "pack-crit"
 
 
+@pytest.mark.parametrize("args", [{"severity": "help"}, {"severity": "?"}, {"count": "--help"}, {"repo": "-h"}])
+def test_help_in_any_argument_answers_the_usage_alone(args) -> None:
+    with pytest.raises(ValueError) as exc:
+        clear_packs.instructions("https://api.example", **args)
+    assert str(exc.value) == clear_packs.USAGE
+
+
+@pytest.mark.parametrize("args", [{"severity": "hgih"}, {"count": "x"}, {"count": "0"}, {"repo": "a/b"}])
+def test_a_bad_argument_names_what_is_wrong_and_ends_in_the_usage(args) -> None:
+    with pytest.raises(ValueError) as exc:
+        clear_packs.instructions("https://api.example", **args)
+    first, _, rest = str(exc.value).partition("\n\n")
+    assert first and rest == clear_packs.USAGE
+
+
+def test_the_usage_names_every_argument_and_choice() -> None:
+    assert clear_packs.USAGE.startswith(f"Usage: {clear_packs.SLASH} [severity] [count] [repo]")
+    assert all(s in clear_packs.USAGE for s in clear_packs.SEVERITY_CHOICES)
+    assert f"Example: {clear_packs.SLASH} high 3" in clear_packs.USAGE
+
+
+def test_the_slash_command_and_the_route_answer_help_with_the_usage(tmp_path, mirrored, monkeypatch) -> None:
+    _client(tmp_path, monkeypatch)
+    with TestClient(audit_api.app) as c:
+        for params in ({"severity": "help"}, {"repo": "help"}, {"severity": "hgih", "repo": "nope"}):
+            r = c.get("/audit/work/clear-packs", params=params)
+            assert r.status_code == 422 and r.json()["detail"].endswith(clear_packs.USAGE), params
+        listed = {p["name"]: p for p in _rpc(c, "prompts/list")["prompts"]}
+        assert "help" in listed["clear_packs"]["description"]
+        bad = c.post("/mcp", headers=HEADERS, json={"jsonrpc": "2.0", "id": 1, "method": "prompts/get",
+                                                     "params": {"name": "clear_packs", "arguments": {"severity": "help"}}})
+        assert clear_packs.USAGE in bad.json()["error"]["message"]
+
+
 def test_the_work_page_takes_the_lines_from_the_route() -> None:
     from auditor import ui
 
