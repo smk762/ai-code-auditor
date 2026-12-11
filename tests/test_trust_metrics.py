@@ -664,3 +664,13 @@ def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
     m = tm.recurrence_metric(packs, [later], outcomes=outcomes)
     assert outcomes == {"linked": "disputed", "by-title": "disputed", "open": "regressed"}
     assert (m["observed"], m["regressed"], m["disputed"], m["disputed_rereports"]) == (3, 1, 2, 2)
+
+
+def test_came_back_names_the_later_pack_that_matched() -> None:
+    a = pack("a", title="Client-controlled base URL enables SSRF", status="resolved", history=[("resolved", 5, PYTEST)])
+    b = pack("b", title="Pickle loaded unsafely", status="resolved", history=[("resolved", 5, PYTEST)])
+    new = pack("n", title="Client-controlled base URL enables SSRF", detected=8, run="r9")
+    linked = pack("m", title="Totally reworded", detected=8, run="r9", recurrence_of="b")
+    back: dict = {}
+    tm.recurrence_metric([a, b, new, linked], [scan("s2", 8, [])], came_back=back)
+    assert {k: (v["source"], v["later"]) for k, v in back.items()} == {"a": ("pack", "n"), "b": ("link", "m")}

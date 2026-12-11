@@ -69,7 +69,13 @@ LABELS_NAME = "recurrence_labels.json"
 
 
 # A recheck round (#336) re-labels a subset blind, against the judge's written definition, into its own file.
-ROUNDS = ("", "recheck")
+# The matched round (#724 follow-up) checks the matcher itself: pairs trust.regressed counts as a fix that didn't
+# hold, mixed with same-file pairs it doesn't link, labelled against the recheck's definition. Its queue is its own.
+ROUNDS = ("", "recheck", "matched")
+MATCHED_NAME = "recurrence_matched.json"  # under the output dir: it quotes findings, so it stays out of git
+MATCHED_SAMPLE = 50
+MATCHED_CONTROLS = 10
+MATCHED_SEED = 724
 RECHECK_CHOICE_TEXT = {
     "same_issue": "Same issue: fixing one would have fixed the other",
     "same_area_other_issue": "Same area or pattern, a distinct defect (each needs its own fix)",
@@ -100,7 +106,7 @@ def load_recheck(output_dir: str | Path) -> dict[str, Any] | None:
 
 def _round_pairs(output_dir: str | Path, round_: str) -> list[str] | None:
     """The round's pair ids in page order, or None for round 1 (the whole queue)."""
-    if not round_:
+    if round_ != "recheck":
         return None
     rc = load_recheck(output_dir)
     return list(rc["pairs"]) if rc else []
@@ -195,9 +201,11 @@ def build_queue(output_dir: str | Path, *, engine: Any = None, embedder: Any = N
     return queue
 
 
-def load_queue(output_dir: str | Path) -> dict[str, Any] | None:
+def load_queue(output_dir: str | Path, round_: str = "") -> dict[str, Any] | None:
+    """The pair queue: round 1's (the recheck reorders a subset of it), or the matched round's own."""
     try:
-        data = json.loads((Path(output_dir) / QUEUE_NAME).read_text(encoding="utf-8"))
+        name = MATCHED_NAME if round_ == "matched" else QUEUE_NAME
+        data = json.loads((Path(output_dir) / name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
@@ -220,7 +228,7 @@ def page_queue(output_dir: str | Path, labels: dict[str, dict[str, str]] | None 
     """What the labelling page shows: the queue without distances (labelling is blind to them). A recheck round
     shows only its pairs, in its shuffled order, with its own labels: never round 1's label, the models'
     verdicts, or which pairs are disputed."""
-    q = load_queue(output_dir)
+    q = load_queue(output_dir, round_)
     if q is None:
         return None
     labels = load_labels(labels_path(round_)) if labels is None else labels
@@ -229,7 +237,7 @@ def page_queue(output_dir: str | Path, labels: dict[str, dict[str, str]] | None 
     if order is not None:
         by_id = {it["pair_id"]: it for it in raw}
         raw = [by_id[p] for p in order if p in by_id]
-    items = [{k: v for k, v in it.items() if k != "distance"}
+    items = [{k: v for k, v in it.items() if k not in ("distance", "matched")}
              | {"label": (labels.get(it["pair_id"]) or {}).get("label", "")} for it in raw]
     text = RECHECK_CHOICE_TEXT if round_ else CHOICE_TEXT
     return {"generated_at": q.get("generated_at"), "items": items, "round": round_,
@@ -249,7 +257,7 @@ def save_label(pair_id: str, label: str, *, output_dir: str | Path, path: Path |
 
     if label and label not in LABEL_CHOICES:
         raise ValueError(f"unknown label {label!r}")
-    q = load_queue(output_dir)
+    q = load_queue(output_dir, round_)
     if q is None or pair_id not in {it.get("pair_id") for it in q["items"]}:
         raise KeyError(pair_id)
     order = _round_pairs(output_dir, round_)
@@ -350,6 +358,91 @@ def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = No
             "missed": {"other_file": sum(1 for h in hits if not h["same_file"]),
                        "same_file_reworded": sum(1 for h in hits if h["same_file"])},
             "precision_curve": curve, "threshold_at_target": best, "target_precision": TARGET_PRECISION}
+
+
+# --- the matched round: does the matcher's "came back" mean the same defect? ----------------------------------
+
+def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, controls: int = MATCHED_CONTROLS,
+                  seed: int = MATCHED_SEED, write: bool = True, report_: dict[str, Any] | None = None,
+                  came_back: dict[str, dict[str, Any]] | None = None,
+                  packs: list[Any] | None = None) -> dict[str, Any]:
+    """Sample the pairs ``trust.regressed`` counts (a resolved pack and the later pack that matched it) and mix in
+    same-file pairs the matcher doesn't link, so a pair's presence doesn't give its answer away. Built from the
+    trust report's own inputs (``trust_metrics.build``), unless *report_*, *came_back* and *packs* are given.
+
+    Scan-finding evidence has no later pack to show and is left out (2 of 373 on 2026-12-12)."""
+    from auditor import trust_metrics as tm
+    from auditor.agent_pack import _index_entries, load_pack
+    from auditor.finding_match import came_back_score
+
+    if report_ is None or came_back is None or packs is None:
+        came_back, packs = {}, []
+        report_ = tm.build(output_dir, came_back_out=came_back, packs_out=packs)
+    rec = report_.get("recurrence") or {}
+    entries = {e["id"]: e for e in _index_entries(output_dir)}
+    rng = random.Random(seed)
+    matched = sorted((pid, c["later"]) for pid, c in came_back.items()
+                     if c.get("kind") == "regressed" and c.get("later") and pid in entries and c["later"] in entries)
+    picked = rng.sample(matched, min(sample, len(matched)))
+    by_file: dict[tuple[str, str], list[Any]] = {}
+    for q in packs:
+        if q.is_finding and not q.duplicate_of and q.detected_at:
+            by_file.setdefault((q.repo, q.path), []).append(q)
+    pool = []
+    for p in packs:
+        t = p.last_resolved_at() if p.is_finding and p.status == "resolved" and p.path else None
+        if t is None or p.id in came_back or p.id not in entries:
+            continue
+        later = [q for q in by_file.get((p.repo, p.path), []) if q.id != p.id and q.run_id != p.run_id
+                 and q.detected_at > t and q.id in entries and came_back_score(p.title, q.title, p.line, q.line) == 0]
+        if later:
+            pool.append((p.id, min(later, key=lambda q: q.detected_at).id))
+    pool.sort()
+    picked_controls = rng.sample(pool, min(controls, len(pool)))
+    items = []
+    for (rid, nid), is_match in [(x, True) for x in picked] + [(x, False) for x in picked_controls]:
+        old, new = entries[rid], entries[nid]
+        items.append({"pair_id": f"{rid}>{nid}", "repo": old.get("repo") or "", "matched": is_match,
+                      "same_file": (old.get("file_path") or "") == (new.get("file_path") or ""),
+                      "resolved": _side(old, load_pack(output_dir, rid) or {}),
+                      "later": _side(new, load_pack(output_dir, nid) or {})})
+    rng.shuffle(items)
+    queue = {"generated_at": datetime.now(UTC).isoformat(), "seed": seed, "sampled": [i["pair_id"] for i in items],
+             "observed": rec.get("observed"), "regressed": rec.get("regressed"), "rate": rec.get("rate"),
+             "matched_pool": len(matched), "control_pool": len(pool), "items": items}
+    if write:
+        from auditor.fsutil import atomic_write_text
+
+        atomic_write_text(Path(output_dir) / MATCHED_NAME, json.dumps(queue, indent=1))
+    return queue
+
+
+def matched_report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
+    """How often the matcher's "came back" is the same defect (precision), and ``trust.regressed`` corrected by it,
+    under both readings: same defect only, or same defect or same area. Controls: same-file pairs it didn't link
+    that were labelled the same defect (misses, or labelling noise)."""
+    q = load_queue(output_dir, "matched")
+    if q is None:
+        return {"status": "no_queue"}
+    labels = load_labels(labels_path("matched")) if labels is None else labels
+    got = {it["pair_id"]: (it["matched"], (labels.get(it["pair_id"]) or {}).get("label", "")) for it in q["items"]}
+    m = [lab for is_m, lab in got.values() if is_m and lab in LABELS]
+    c = [lab for is_m, lab in got.values() if not is_m and lab in LABELS]
+    rate = q.get("rate")
+    out: dict[str, Any] = {"informational": True, "rate": rate, "regressed": q.get("regressed"),
+                           "observed": q.get("observed"), "matched_labelled": len(m), "controls_labelled": len(c),
+                           "labels": dict(Counter(m)), "control_labels": dict(Counter(c)),
+                           "labelling_minutes": round(labelling_seconds(
+                               {p: v for p, v in labels.items() if p in got}) / 60, 1)}
+    if not m:
+        return {**out, "status": "insufficient"}
+    for name, ok in (("same_issue", {"same_issue"}), ("same_area", {"same_issue", "same_area_other_issue"})):
+        k = sum(1 for lab in m if lab in ok)
+        ci = wilson(k, len(m))
+        out[name] = {"precision": round(k / len(m), 4), "precision_ci95": ci,
+                     "corrected_rate": round(rate * k / len(m), 4) if rate is not None else None,
+                     "corrected_rate_ci95": [round(rate * b, 4) for b in ci] if rate is not None and ci else None}
+    return {**out, "status": "measured" if len(m) >= MIN_AT_THRESHOLD else "insufficient"}
 
 
 # --- in the gate's terms ----------------------------------------------------------------------------------------

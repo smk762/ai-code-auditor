@@ -477,6 +477,13 @@ def _build_parser() -> argparse.ArgumentParser:
     erc.add_argument("--controls", type=int, default=10, help="Agreed pairs mixed in (default 10)")
     erc.add_argument("--rebuild", action="store_true", help="Pick the round again (its saved labels stay)")
     erc.add_argument("--report", action="store_true", help="Score the round against round 1 and the models")
+    emt = emb_sub.add_parser("matched", help="Does trust.regressed's \"came back\" mean the same defect? A blind round "
+                                             "of pairs it counts mixed with same-file pairs it doesn't link, labelled "
+                                             "at /ui/recurrence-labels?round=matched into its own file")
+    emt.add_argument("--sample", type=int, default=50, help="Counted pairs (default 50)")
+    emt.add_argument("--controls", type=int, default=10, help="Unlinked same-file pairs mixed in (default 10)")
+    emt.add_argument("--rebuild", action="store_true", help="Pick the round again (its saved labels stay)")
+    emt.add_argument("--report", action="store_true", help="The matcher's precision and the corrected rate")
     ecr = emb_sub.add_parser("class-review", help="#360: what active packs' neighbourhoods say about the class "
                                                   "taxonomy: suggestions, new-class, split and boundary candidates "
                                                   "(class-free vectors; evidence only; /ui/class-review)")
@@ -2287,6 +2294,20 @@ def _run_embeddings(args: argparse.Namespace) -> None:
         for p in res["pairs"]:
             print(f"  {p['distance']:.3f}  {p['repo']}  {p['file_path']}\n    now:    {p['pack_id']}  {p['title']}"
                   f"\n    before: {p['resolved_pack_id']}  {p['resolved_title']}")
+        return
+    if args.emb_command == "matched":
+        from auditor import recurrence_labels as rl
+
+        out_dir = _output_dir_default()
+        if args.report:
+            print(json.dumps(rl.matched_report(out_dir), indent=2))
+            return
+        if rl.load_queue(out_dir, "matched") and not args.rebuild:
+            sys.exit("a matched round exists: --report to score it, --rebuild to pick again (its labels stay)")
+        mq = rl.build_matched(out_dir, sample=args.sample, controls=args.controls)
+        n = sum(1 for it in mq["items"] if it["matched"])
+        print(f"{len(mq['items'])} pairs ({n} counted of {mq['matched_pool']}, {len(mq['items']) - n} unlinked, "
+              "shuffled): label them at /ui/recurrence-labels?round=matched")
         return
     if args.emb_command == "recheck":
         from auditor import recurrence_judge as rj
