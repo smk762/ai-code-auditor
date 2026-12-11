@@ -96,7 +96,8 @@ A pack resolves only when none of its members is in any cycle, so a partial fix 
 ## Quick start
 
 This scans one small repo with no model, no API key and no services: results go to SQLite and files. It needs git and
-Python 3.12 or newer. Installing uses PyPI. The scan tries Redis once, on localhost, and does not call a model or a
+Python 3.12 or newer. The package installs from the cloned source (`pip install -e .`); its dependencies and
+`bandit` come from PyPI. The scan tries Redis once, on localhost, and does not call a model or a
 search service when the exports below are set. Two things already on the machine still call out unless those exports
 turn them off. Semgrep on your `PATH` runs with `--config=p/default`, which fetches that ruleset from the semgrep
 registry, and a host semgrep also reports metrics to semgrep.dev and checks there for a new version:
