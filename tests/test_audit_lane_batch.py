@@ -372,3 +372,69 @@ def test_the_poll_collects_a_waiting_merge_whatever_its_count(monkeypatch: pytes
     merge_poll._retry_pending("r", entry, "dev", result, dispatch=lambda ev: sent.append(ev) or {"accepted": True},
                               force_queue=True)
     assert len(sent) == 1
+
+
+# ── a send that got no answer ────────────────────────────────────────────────────────────────────────────────────
+
+def _api_error(kind: str) -> Exception:
+    import anthropic
+    import httpx
+
+    req = httpx.Request("POST", "https://api.test/v1/messages/batches")
+    if kind == "timeout":
+        return anthropic.APITimeoutError(request=req)
+    if kind == "never connected":
+        err = anthropic.APIConnectionError(request=req)
+        err.__cause__ = httpx.ConnectError("refused")
+        return err
+    return anthropic.APIStatusError(kind, response=httpx.Response(int(kind), request=req), body=None)
+
+
+def _listed(n: int, age_s: float = 0) -> Any:
+    from datetime import UTC, datetime
+
+    return SimpleNamespace(id="msgbatch_1", created_at=datetime.fromtimestamp(time.time() - age_s, UTC),
+                           request_counts=SimpleNamespace(processing=n, succeeded=0, errored=0, canceled=0, expired=0))
+
+
+@pytest.mark.parametrize("kind", ["timeout", "500"])
+def test_an_unanswered_send_keeps_its_hold_and_is_never_batched_again(env: Path, kind: str) -> None:
+    sdk = _SDK()  # no list(): the API can't say either
+    sdk.create_error = _api_error(kind)
+    c = _client(sdk)
+    q = diff_auditor._batch_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    diff_auditor._submit(c, q)
+    assert get_ledger().reserved("audit") > 0  # the batch may exist: its money stays held
+
+    sdk.create_error = None
+    retry = _client(sdk)
+    retry.batch_queue = br.audit_queue(retry)
+    retry.analyze_code(_unit(), "/m/r")
+    assert len(sdk.sent) == 1 and not retry.batch_queue.items
+
+
+def test_an_unanswered_send_the_api_lists_is_taken_as_sent(env: Path) -> None:
+    sdk = _SDK()
+    sdk.create_error = _api_error("timeout")
+    sdk.list = lambda **kw: SimpleNamespace(data=[_listed(1), _listed(7), _listed(1, age_s=3600)])
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    assert br.submit_queue(c, q) == "msgbatch_1"
+    assert c.cache is not None and c.cache.pending_batches(lane="audit") == ["msgbatch_1"]
+    assert get_ledger().reserved("audit") > 0
+
+
+@pytest.mark.parametrize("kind", ["timeout", "never connected", "400", "529"])
+def test_a_send_that_made_no_batch_frees_its_hold(env: Path, kind: str) -> None:
+    sdk = _SDK()
+    sdk.create_error = _api_error(kind)
+    if kind == "timeout":
+        sdk.list = lambda **kw: SimpleNamespace(data=[])
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    with pytest.raises(br.BatchNotSent):
+        br.submit_queue(c, q)
+    assert get_ledger().reserved("audit") == 0

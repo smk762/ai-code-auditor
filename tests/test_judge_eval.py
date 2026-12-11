@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from auditor import judge_eval
 from auditor.agent_pack import write_pack
 from tests.test_agent_pack import _mk_pack
@@ -323,3 +325,53 @@ def test_a_replay_judges_the_same_cases_and_stops_when_one_no_longer_cuts_the_sa
         script.replay(sample, {"r": tmp_path})
     with pytest.raises(SystemExit, match="no mirror"):
         script.replay(sample, {})
+
+
+@pytest.mark.parametrize("stage", ["call", "ground"])
+def test_one_failed_mirror_case_keeps_the_paid_replies_of_the_others(tmp_path: Path, monkeypatch, stage: str) -> None:
+    import anthropic
+
+    from auditor.contracts import CodeUnit
+
+    mod = _script(monkeypatch)
+    unit = CodeUnit(id="u1", repo="r", file_path=str(tmp_path / "a.py"), language="python", symbol="f", kind="function",
+                    start_line=1, end_line=2, raw_text="def f():\n    return 1\n", ast_features={})
+    known = judge_eval.Known(pack="p1", repo="r", severity="MEDIUM", title="t", description="d", rel_path="a.py",
+                             line=1, symbol="f", base_sha="0" * 40)
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod.prompt_retention, "eligible", lambda *a, **k: [known])
+    monkeypatch.setattr(mod.prompt_retention, "sample", lambda c, *a, **k: ([(x, unit) for x in c], {}))
+    monkeypatch.setattr(mod.judge_eval, "known_false", lambda *a, **k: ([known], {}))
+    monkeypatch.setattr(mod, "build_repo_briefing", lambda *a, **k: "")
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda r: tmp_path)
+    monkeypatch.setattr(mod, "load_ecosystem_config",
+                        lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
+    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: None)
+    me = mod._model_eval()
+    monkeypatch.setattr(mod, "_model_eval", lambda: me)
+    monkeypatch.setattr(me, "suite_reader", lambda *a, **k: None)
+    calls: list[int] = []
+
+    def reply(*a, **k):
+        calls.append(1)
+        if stage == "call" and len(calls) == 1:
+            raise OSError("git timed out")
+        return {"text": json.dumps({"findings": [{"id": "F1", "verdict": "real"}]}), "cost": 0.5}
+
+    grounded: list[int] = []
+
+    def ground(j, reader):
+        grounded.append(1)
+        if stage == "ground" and len(grounded) == 1:
+            raise OSError("git timed out")
+        return j
+
+    monkeypatch.setattr(me, "call_with_mirror", reply)
+    monkeypatch.setattr(me, "ground", ground)
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--yes", "--mirror", "--concurrency", "1"])
+    assert mod.main() == 0
+    [run] = list((tmp_path / "reports" / "judge_eval").iterdir())
+    rows = [json.loads(ln) for ln in (run / "judgements.jsonl").read_text().splitlines()]
+    assert [r["verdict"] for r in rows] == ["", "real"]
+    assert "git timed out" in rows[0]["error"] and rows[1]["cost"] == 0.5
+    assert rows[0]["cost"] == (0.5 if stage == "ground" else None)  # what was paid is still counted

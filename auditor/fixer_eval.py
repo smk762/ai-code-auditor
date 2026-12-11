@@ -287,21 +287,27 @@ def drop_stubs(before: dict[str, bytes], after: dict[str, bytes]) -> dict[str, b
             or not (v == stub or any(part.endswith(".dist-info") for part in Path(k).parts))}
 
 
-def changed_files(base: Path, tree: Path) -> list[str]:
-    before = _snapshot(base)
-    after = drop_stubs(before, _snapshot(tree))
+def _changed(before: dict[str, bytes], after: dict[str, bytes]) -> list[str]:
     return sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
 
 
+def changed_files(base: Path, tree: Path) -> list[str]:
+    before = _snapshot(base)
+    return _changed(before, drop_stubs(before, _snapshot(tree)))
+
+
 def diff_trees(base: Path, tree: Path) -> str:
-    """The fixer's change as one patch: what differs, ignoring caches, envs and checker stubs."""
+    """The fixer's change as one patch: what differs, ignoring caches, envs and checker stubs. A file either tree
+    reaches only through a symlink (the file, or a directory above it) is absent from that tree, never read."""
     out = []
-    for rel in changed_files(base, tree):
+    before = _snapshot(base)
+    after = drop_stubs(before, _snapshot(tree))
+    for rel in _changed(before, after):
         a, b = base / rel, tree / rel
         # core.quotePath off: a non-ASCII path stays as it is in the header, not C-quoted ("caf\303\251.py"),
         # so the rewrite below finds it
         r = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--no-index", "--binary", "--no-color", "--",
-                            str(a) if a.exists() else "/dev/null", str(b) if b.exists() else "/dev/null"],
+                            str(a) if rel in before else "/dev/null", str(b) if rel in after else "/dev/null"],
                            capture_output=True, timeout=60, check=False)
         if r.returncode > 1:
             raise RuntimeError(f"git diff failed on {rel}: {r.stderr[:200]!r}")

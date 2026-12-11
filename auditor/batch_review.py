@@ -369,6 +369,37 @@ class BatchNotSent(RuntimeError):
     """The API refused to create the batch: nothing was sent."""
 
 
+class BatchMaybeSent(RuntimeError):
+    """The send failed without an answer, and the API's batch list doesn't settle it: the batch may exist."""
+
+
+def _unanswered(exc: Exception) -> bool:
+    """Whether *exc* leaves open that the API took the batch: no answer after connecting, or a server error.
+    A refusal (4xx), an overloaded answer (529) or a connection never made sent nothing."""
+    import anthropic
+    import httpx
+
+    if isinstance(exc, anthropic.APIConnectionError):  # APITimeoutError included
+        return not isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+    return isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500 and exc.status_code != 529
+
+
+def _find_sent(llm: LLMClient, cache: ReviewCache, n: int, since: float) -> Any:
+    """The batch a send with no answer made: the one of *n* requests the API created from *since* on that the cache
+    doesn't hold. None when the API lists none; BatchMaybeSent when it can't be listed or there are several."""
+    try:
+        listed = list(llm.anthropic_client().messages.batches.list(limit=20).data)
+        seen = set(cache.pending_batches())
+        counts = ("processing", "succeeded", "errored", "canceled", "expired")
+        found = [b for b in listed if str(b.id) not in seen and b.created_at.timestamp() >= since - 60
+                 and sum(int(getattr(b.request_counts, c, 0) or 0) for c in counts) == n]
+    except Exception as exc:
+        raise BatchMaybeSent(f"the API's batches can't be listed: {exc}") from exc
+    if len(found) > 1:
+        raise BatchMaybeSent(f"several batches could be it: {', '.join(str(b.id) for b in found)}")
+    return found[0] if found else None
+
+
 def _hold_key(batch_id: str, custom_id: str) -> str:
     """The budget hold for one request of one batch (two batches holding the same review keep two holds)."""
     return f"auditq:{batch_id}:{custom_id}"
@@ -396,7 +427,8 @@ def audit_queue(llm: LLMClient) -> BatchQueue:
 def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
     """Send *queue*'s misses as one batch in the ``audit`` lane and return its id (None when there were none).
     Its estimate is reserved in the lane first (BudgetExceeded: nothing is sent); each reply is recorded at the
-    batch rate when a later refresh harvests it. BatchNotSent: the API refused it, nothing was sent."""
+    batch rate when a later refresh harvests it. BatchNotSent: the API refused it, nothing was sent.
+    BatchMaybeSent: no answer, so the hold stays until it expires."""
     if not queue.items:
         return None
     cache = llm.cache
@@ -408,12 +440,16 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
     token = f"send-{uuid.uuid4().hex[:12]}"  # held under this until the batch has its id
     held = {_hold_key(token, k): v for k, v in usd.items()}
     ledger.reserve(AUDIT_LANE, held, model=llm.model, ttl_s=BATCH_STALE_S + 3600)
+    started = time.time()
     try:
         batch = llm.anthropic_client().messages.batches.create(
             requests=[{"custom_id": k, "params": p} for k, p in queue.items.items()])
     except Exception as exc:
-        ledger.release(list(held))
-        raise BatchNotSent(str(exc)) from exc
+        batch = _find_sent(llm, cache, len(queue.items), started) if _unanswered(exc) else None
+        if batch is None:
+            ledger.release(list(held))
+            raise BatchNotSent(str(exc)) from exc
+        logger.warning("audit batch %s was sent, though its send failed: %s", batch.id, exc)
     except BaseException:
         ledger.release(list(held))
         raise
