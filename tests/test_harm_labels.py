@@ -116,3 +116,10 @@ def test_a_bad_byte_spoils_only_its_own_line(tmp_path: Path) -> None:
     (tmp_path / harm_labels.LOG_NAME).write_bytes(
         json.dumps({"id": CAND, "label": "harmful"}).encode() + b'\n{"id": "x\xff", "la\n')
     assert harm_labels.harm_map(tmp_path) == {CAND: "harmful"}
+
+
+@pytest.mark.parametrize("by", ["Agent:bot", "AGENT:bot", " agent:bot", "\tagent:bot\n", "  "])
+def test_the_agent_guard_ignores_case_and_whitespace(api: TestClient, tmp_path: Path, by: str) -> None:
+    with pytest.raises(harm_labels.LabelError):
+        harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
+    assert not (tmp_path / harm_labels.LOG_NAME).exists()
