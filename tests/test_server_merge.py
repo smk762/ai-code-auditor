@@ -517,6 +517,23 @@ def test_a_grant_stamped_in_the_future_never_outlives_the_cap(tmp_path: Path, at
     assert [x["id"] for x in merge_grants.live(tmp_path, now=now)] == [g["id"]]
 
 
+def test_a_grant_just_past_clock_skew_is_refused_on_that_clause_alone(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-2f79412469: `at` more than five minutes ahead is the skew clause by itself.
+    ``(2, 31)`` also fails ``exp - now > MAX_DAYS``, so that case still passes if the skew check is removed.
+    Five minutes ahead, with the expiry inside the cap from both ``now`` and ``at``, stays live."""
+    now = datetime.now(UTC)
+    g = merge_grants.add(agent=CC, repos=["demo"], reason="merge on green for epic 546", by="owner",
+                         expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    within = {**g, "id": "mg-within-skew", "at": (now + merge_grants._AT_SKEW).isoformat(),
+              "expires": (now + timedelta(days=7)).isoformat()}
+    past = {**g, "id": "mg-past-skew", "at": (now + merge_grants._AT_SKEW + timedelta(seconds=1)).isoformat(),
+            "expires": (now + timedelta(days=7)).isoformat()}
+    with (tmp_path / merge_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(within) + "\n")
+        fh.write(json.dumps(past) + "\n")
+    assert [x["id"] for x in merge_grants.live(tmp_path, now=now)] == [g["id"], "mg-within-skew"]
+
+
 def test_the_grant_record_is_append_only(tmp_path: Path) -> None:
     now = datetime.now(UTC)
     g = merge_grants.add(agent="*", repos=["demo"], reason="merge on green for epic 546", by="owner",
