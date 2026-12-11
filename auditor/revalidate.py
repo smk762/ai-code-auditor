@@ -352,14 +352,9 @@ def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool
         ids: list[str] | None = None) -> dict[str, Any]:
     """Re-check every candidate (or *limit*; *ids*: only those). With *retry_days*, skip packs whose PR was sent
     less than that many days ago and nothing came of it: re-running the same tests on the same code only changes
-    once the repo's test env does. A run that isn't a dry run lets go of tonight's reservation when it ends."""
-    try:
-        return _run(output_dir, repo=repo, limit=limit, dry_run=dry_run, refresh_prs=refresh_prs, post=post,
-                    timeout_s=timeout_s, mirrors_path=mirrors_path, git_dirs=git_dirs, retry_days=retry_days,
-                    ids=ids)
-    finally:
-        if not dry_run:
-            (Path(output_dir) / PENDING_NAME).unlink(missing_ok=True)
+    once the repo's test env does."""
+    return _run(output_dir, repo=repo, limit=limit, dry_run=dry_run, refresh_prs=refresh_prs, post=post,
+                timeout_s=timeout_s, mirrors_path=mirrors_path, git_dirs=git_dirs, retry_days=retry_days, ids=ids)
 
 
 def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refresh_prs: bool, post: Poster | None,
@@ -419,8 +414,12 @@ def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
         return {"skipped": "AI_AUDIT_REVALIDATE=0"}
     try:
         out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
-        # tonight's reserved batch when there is one, so the packs re-checked are the ones the loop left alone
-        r = run(out, refresh_prs=True, ids=_pending(out), **_nightly_kw())
+        # tonight's reserved batch when there is one, so the packs re-checked are the ones the loop left alone; only
+        # this run lets go of it (a run by hand meanwhile mustn't hand those packs to the loop)
+        try:
+            r = run(out, refresh_prs=True, ids=_pending(out), **_nightly_kw())
+        finally:
+            (Path(out) / PENDING_NAME).unlink(missing_ok=True)
         return {k: r[k] for k in ("candidates", "skipped_recent", "counts")}
     except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
         logger.warning("revalidate failed: %s", exc)

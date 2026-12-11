@@ -226,9 +226,12 @@ def run() -> None:
     # The night's packs exist: start the pack loop now, beside the tail below (auditor/night_start.py). Nothing
     # after this line feeds the loop's choice of packs or models; revalidate's batch is reserved first, so the loop
     # leaves those packs to it.
-    from auditor.night_start import packs_ready
+    try:
+        from auditor.night_start import packs_ready
 
-    logger.info("packs ready: %s", packs_ready(cfg.output_dir))
+        logger.info("packs ready: %s", packs_ready(cfg.output_dir))
+    except Exception as exc:  # noqa: BLE001 — reported, not fatal: the batch review's end starts the loop
+        logger.warning("packs ready not signalled: %s", exc)
     # Re-check merged fixes that were waived or left unverified, now the test envs may run them (#58).
     # Bounded per night; it only ever records stronger evidence. Before the metrics, which read it.
     from auditor.revalidate import run_quietly as revalidate

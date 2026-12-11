@@ -687,7 +687,7 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="Before the nightly loop (ai-audit-pack-loop.service): the Claude budget is "
                            "spend.compare_night_usd in config/limits.yaml (null: no Claude session)")
     crun.add_argument("--until", default="", help="Start no session after this local time (HH:MM): the hard stop")
-    crun.add_argument("--window-minutes", type=int, default=None,
+    crun.add_argument("--window-minutes", type=_positive_int, default=None,
                       help="Start no session more than this many minutes after the run starts (--nightly: "
                            "pack_loop.compare_window_minutes in config/limits.yaml); --until still stops it first")
     crun.add_argument("--dry-run", action="store_true", help="Say what would run and price it; spends nothing")
@@ -1324,6 +1324,10 @@ def _run_pack_loop(args, out: str) -> None:
             raise SystemExit(str(exc)) from exc
     from auditor import limits as _limits
 
+    if args.nightly and not args.dry_run:
+        from auditor import night_start
+
+        night_start.mark_worked(out)  # past its checks: tonight's start holds the night (auditor/night_start.py)
     rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
                         # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
                         provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
@@ -1340,12 +1344,19 @@ def _run_pack_loop(args, out: str) -> None:
 
         print(f"comparisons: {refresh_comparisons(out)}", file=sys.stderr)
 
+def _positive_int(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
 def _claim_night(out: str) -> None:
     """ExecCondition: 0 runs the unit, 1-254 skips it (not a failure), 255 fails it. An error here fails the unit
     rather than skipping it, so a broken check shows on /ui/timers and in the watchdog instead of a quiet night."""
-    from auditor import night_start
-
     try:
+        from auditor import night_start
+
         first, row = night_start.claim(out)
     except Exception as exc:  # noqa: BLE001 — reported, and the unit fails (255) rather than skipping
         print(f"pack-loop --claim-night: can't tell whether the loop started tonight: {exc}", file=sys.stderr)

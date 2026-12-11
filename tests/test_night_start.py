@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import threading
 from argparse import Namespace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -102,45 +101,52 @@ def test_packs_ready_reserves_revalidates_batch_then_starts_the_unit(tmp_path, m
     monkeypatch.setenv(night_start.UNIT_VAR, "ai-audit-pack-loop.service")
     failing = lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, "", "Unit not found")  # noqa: E731
     assert night_start.start_loop(runner=failing).startswith("not started: systemctl exited 1")
+    # no reservation, no early start: the loop waits for the batch review's end, as before
+    monkeypatch.setattr(revalidate, "reserve", lambda *a, **k: (_ for _ in ()).throw(OSError("index rewritten")))
+    got = night_start.packs_ready(tmp_path, runner=runner)
+    assert len(calls) == 1 and got["loop"].startswith("not started early")
 
 
 # ── once a night ─────────────────────────────────────────────────────────────
 
+def _start(out, when) -> bool:
+    """One start of the unit: its ExecCondition, then (when it runs) `pack-loop --nightly` reaching its work."""
+    first, _row = night_start.claim(out, now=when, hour=1)
+    if first:
+        night_start.mark_worked(out, now=when)
+    return first
+
+
 def test_only_the_nights_first_start_runs(tmp_path) -> None:
-    first, row = night_start.claim(tmp_path, now=_at(11, 2, 22), hour=1)
-    assert first and row["at"].startswith("2026-12-11T02:22")
+    assert _start(tmp_path, _at(11, 2, 22))  # packs ready
     # the batch review ending (OnSuccess/OnFailure) after the early start: skipped, whether the loop still runs or not
     again, had = night_start.claim(tmp_path, now=_at(11, 4, 57), hour=1)
-    assert not again and had["at"] == row["at"]
-    assert night_start.claim(tmp_path, now=_at(12, 0, 59), hour=1)[0] is False  # still the night of the 11th
-    assert night_start.claim(tmp_path, now=_at(12, 2, 10), hour=1)[0] is True   # the next night
+    assert not again and had["at"].startswith("2026-12-11T02:22")
+    assert _start(tmp_path, _at(12, 0, 59)) is False  # still the night of the 11th
+    assert _start(tmp_path, _at(12, 2, 10)) is True   # the next night
     # a start by day (a person starting the unit) doesn't take the next night from it
-    assert night_start.claim(tmp_path, now=_at(12, 13, 0), hour=1)[0] is False
-    assert night_start.claim(tmp_path, now=_at(13, 1, 45), hour=1)[0] is True
+    assert _start(tmp_path, _at(12, 13, 0)) is False
+    assert _start(tmp_path, _at(13, 1, 45)) is True
     assert [r["at"][:16] for r in night_start.starts(tmp_path)] == ["2026-12-11T02:22", "2026-12-12T02:10",
                                                                     "2026-12-13T01:45"]
 
 
-def test_two_starts_at_once_give_the_night_to_one(tmp_path) -> None:
-    got: list[bool] = []
-    gate = threading.Barrier(8)
-
-    def go() -> None:
-        gate.wait()
-        got.append(night_start.claim(tmp_path, now=_at(11, 2, 22), hour=1)[0])
-
-    threads = [threading.Thread(target=go) for _ in range(8)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert sorted(got) == [False] * 7 + [True]
+def test_a_start_that_failed_before_its_work_leaves_the_night_to_the_next(tmp_path) -> None:
+    # the early start's ExecStart failed (claude missing, a broken env) before pack-loop got to its work
+    assert night_start.claim(tmp_path, now=_at(11, 2, 22), hour=1)[0] is True
+    # so the batch review's end starts it again, and that run holds the night
+    assert _start(tmp_path, _at(11, 4, 57)) is True
+    assert _start(tmp_path, _at(11, 5, 30)) is False
+    rows = night_start.starts(tmp_path)
+    assert [bool(r.get("worked")) for r in rows] == [False, True]
+    assert night_start.started_tonight(tmp_path, now=_at(11, 6), hour=1)["at"].startswith("2026-12-11T04:57")
 
 
 def test_the_units_condition_runs_skips_or_fails_loudly(tmp_path, monkeypatch, capsys) -> None:
     import cli
 
     cli._claim_night(str(tmp_path))  # the night's first: returns, the unit runs
+    night_start.mark_worked(tmp_path)  # and pack-loop --nightly got to its work
     with pytest.raises(SystemExit) as skip:
         cli._claim_night(str(tmp_path))
     assert skip.value.code == 1 and "already started tonight" in capsys.readouterr().out  # 1-254: skipped
@@ -183,6 +189,9 @@ def test_revalidate_rechecks_the_reserved_batch_and_lets_it_go(tmp_path, monkeyp
     monkeypatch.setattr(revalidate, "_run", lambda out, **kw: seen.append(kw["ids"]) or {"candidates": 1,
                                                                                          "skipped_recent": 0,
                                                                                          "counts": {}})
+    revalidate.run(tmp_path, repo="r")  # a run by hand meanwhile leaves tonight's reservation alone
+    assert revalidate.reserved(tmp_path) == {"pack-a"}
+    seen.clear()
     revalidate.run_quietly(tmp_path)
     assert seen == [["pack-a"]] and revalidate.reserved(tmp_path) == set()
     assert not (tmp_path / revalidate.PENDING_NAME).exists()
@@ -255,10 +264,13 @@ def test_a_night_looks_up_only_the_merges_it_has_not_read(tmp_path) -> None:
 
 # ── /ui/timers and the watchdog ──────────────────────────────────────────────
 
-def test_the_timers_page_says_what_starts_the_loop_and_when() -> None:
+def test_the_timers_page_says_what_starts_the_loop_and_when(tmp_path) -> None:
     assert timers._started_by("ai-audit-pack-loop", UNITS) == (
         "ai-audit-batch-review", "when its packs are ready, when it succeeds, when it fails")
     assert timers._started_by("ai-audit-watchdog", UNITS) == ("", "")
+    # systemd allows quotes and several assignments on one line
+    (tmp_path / "ai-audit-a.service").write_text(f'Environment="X=1" "{night_start.UNIT_VAR}=ai-audit-b.service"\n')
+    assert timers._started_by("ai-audit-b", tmp_path) == ("ai-audit-a", "when its packs are ready")
     page = (ROOT / "auditor/static/timers.html").read_text()
     assert "u.started_when" in page
 
@@ -268,6 +280,9 @@ def test_the_watchdog_warns_when_a_night_had_no_loop(tmp_path) -> None:
     [none] = watchdog.check_night(output_dir=tmp_path, now=now, budgeted=True)
     assert none.status == "warn" and "no recorded start" in none.detail
     night_start.claim(tmp_path, now=now - timedelta(hours=20), hour=1)
+    [claimed_only] = watchdog.check_night(output_dir=tmp_path, now=now, budgeted=True)
+    assert claimed_only.status == "warn"  # started, but never got to its work: no night's loop
+    night_start.mark_worked(tmp_path, now=now - timedelta(hours=20))
     [fresh] = watchdog.check_night(output_dir=tmp_path, now=now, budgeted=True)
     assert fresh.status == "ok"
     [stale] = watchdog.check_night(output_dir=tmp_path, now=now + timedelta(hours=11), budgeted=True)

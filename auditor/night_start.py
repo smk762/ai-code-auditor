@@ -15,9 +15,11 @@ start failed, and the fallback when the batch review fails before its packs are 
 say). The loop then works the packs it has, on every provider whose night budget allows.
 
 Whichever start comes first has the night: the loop unit's ``ExecCondition`` (``ai-audit pack-loop
---claim-night``, :func:`claim`) records the night's first start and skips every later one until the next night
-begins (``pack_loop.night_start_hour``, local time). That keeps one nightly run a night: a second run would get a
-fresh night budget. ``pack_loop.run_lock`` still keeps two runs from overlapping.
+--claim-night``, :func:`claim`) records the night's start, and once that run gets past its checks to its work
+(:func:`mark_worked`, from ``pack-loop --nightly``) every later start is skipped until the next night begins
+(``pack_loop.night_start_hour``, local time). That keeps one nightly run a night: a second run would get a fresh
+night budget. A start that failed before its work (claude missing, a broken env) doesn't hold the night, so the
+batch review's end starts the loop again. ``pack_loop.run_lock`` still keeps two runs from overlapping.
 """
 from __future__ import annotations
 
@@ -77,19 +79,21 @@ def starts(output_dir: str | Path) -> list[dict[str, Any]]:
 
 def started_tonight(output_dir: str | Path, *, now: datetime | None = None,
                     hour: int | None = None) -> dict[str, Any] | None:
-    """This night's recorded start of the nightly loop, or None."""
+    """This night's recorded start of the nightly loop that reached its work (:func:`mark_worked`), else its last
+    recorded start, or None."""
     from auditor import limits
 
     now = now or datetime.now().astimezone()
     began = night_began(now, limits.count("pack_loop.night_start_hour") if hour is None else hour)
-    for row in reversed(_rows(_path(output_dir))):
+    tonight = []
+    for row in _rows(_path(output_dir)):
         try:
             at = datetime.fromisoformat(str(row["at"]))
         except ValueError:
             continue
         if at.tzinfo is not None and at >= began:
-            return row
-    return None
+            tonight.append(row)
+    return next((r for r in tonight if r.get("worked")), tonight[-1] if tonight else None)
 
 
 def claim(output_dir: str | Path, *, now: datetime | None = None,
@@ -102,14 +106,38 @@ def claim(output_dir: str | Path, *, now: datetime | None = None,
     with open(path.with_name(path.name + ".lock"), "a+", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
-            if (had := started_tonight(output_dir, now=now, hour=hour)) is not None:
+            if (had := started_tonight(output_dir, now=now, hour=hour)) is not None and had.get("worked"):
                 return False, had
+            # a start tonight that never reached its work (claude missing, the env broken) doesn't hold the night:
+            # the batch review's end starts the loop again
             row = {"at": now.isoformat(timespec="seconds"), "pid": os.getpid()}
             keep = [json.dumps(r) for r in _rows(path)][-(KEEP - 1):] + [json.dumps(row)]
             from auditor.fsutil import atomic_write_text
 
             atomic_write_text(path, "\n".join(keep) + "\n")
             return True, row
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def mark_worked(output_dir: str | Path, *, now: datetime | None = None) -> None:
+    """The nightly loop got past its checks and is about to work (and may spend): tonight's start now holds the
+    night. Before this, a start that fails (its ExecStart can't run) leaves the night to the next start."""
+    now = now if now is not None and now.tzinfo is not None else (now or datetime.now()).astimezone()
+    path = _path(output_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            rows = _rows(path)
+            if rows and not rows[-1].get("worked"):
+                rows[-1]["worked"] = now.isoformat(timespec="seconds")
+            else:  # run by hand, outside the unit: a start of its own
+                rows.append({"at": now.isoformat(timespec="seconds"), "pid": os.getpid(),
+                             "worked": now.isoformat(timespec="seconds")})
+            from auditor.fsutil import atomic_write_text
+
+            atomic_write_text(path, "\n".join(json.dumps(r) for r in rows[-KEEP:]) + "\n")
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
@@ -140,6 +168,12 @@ def packs_ready(output_dir: str | Path, *, runner: Runner = subprocess.run) -> d
     from auditor import revalidate
 
     got: dict[str, Any] = {"revalidate_reserved": revalidate.reserve_quietly(output_dir)}
+    if "error" in got["revalidate_reserved"]:
+        # without the reservation the loop and revalidate could validate one pack: the loop waits for the
+        # batch review to end (OnSuccess=), as before
+        got["loop"] = "not started early: revalidate's batch couldn't be reserved"
+        logger.warning("packs ready, but the pack loop %s", got["loop"])
+        return got
     got["loop"] = start_loop(runner=runner)
     if not got["loop"].startswith("started"):
         logger.warning("packs ready, but the pack loop %s", got["loop"])

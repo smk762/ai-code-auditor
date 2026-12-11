@@ -34,7 +34,7 @@ each only logged a warning. So these checks look for a signal that should be the
   anyone but the identity and the owner, or whose merger couldn't be read, a notice once per set of merge shas. The
   owner's merges, and everything before a merge identity is configured, never alert. A reconciliation over two days
   old, or one that couldn't read a repo, is a warning.
-- ``night``: the nightly pack loop's last start (``auditor/night_start.py``). None in the last 30 hours while
+- ``night``: the nightly pack loop's last start that reached its work (``auditor/night_start.py``). None in 30 hours while
   Anthropic has a night budget is a warning, once per last start: a night with no loop is otherwise silent.
 
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
@@ -846,14 +846,14 @@ NIGHT_STALE_H = 30.0  # a night's start older than this: last night's never came
 
 def check_night(*, output_dir: str | Path | None = None, now: datetime | None = None,
                 budgeted: bool | None = None) -> list[Check]:
-    """When the nightly pack loop last started (``auditor/night_start.py``): none in :data:`NIGHT_STALE_H` hours
+    """When the nightly pack loop last began its work (``auditor/night_start.py``): none in :data:`NIGHT_STALE_H` hours
     while Anthropic has a night budget is a warning, since a night with no loop is otherwise silent."""
     from auditor import night_start
 
     out_dir = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     now = now or datetime.now(timezone.utc)
-    rows = night_start.starts(out_dir)
-    last = rows[-1]["at"] if rows else ""
+    # a start that never got past its checks to its work (claude missing, a broken env) is no night's loop
+    last = next((str(r["worked"]) for r in reversed(night_start.starts(out_dir)) if r.get("worked")), "")
     if budgeted is None:
         budgeted = limits.pack_loop_night_usd().get("anthropic") is not None
     if not budgeted:

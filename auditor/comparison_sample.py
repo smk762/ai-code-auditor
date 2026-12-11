@@ -260,7 +260,7 @@ def _not_picked(entry: dict[str, Any] | None, skip_why: str, claimed: tuple[str,
 def window_deadline(start: datetime, *, minutes: int | None, until: datetime | None) -> datetime | None:
     """When a run that starts at *start* stops starting sessions: *minutes* after *start* (the test's window, so a
     late start still gives the test its share), but never past *until* (the night's hard stop). None: neither set."""
-    ends = [t for t in (start + timedelta(minutes=minutes) if minutes else None, until) if t is not None]
+    ends = [t for t in (start + timedelta(minutes=minutes) if minutes is not None else None, until) if t is not None]
     return min(ends) if ends else None
 
 

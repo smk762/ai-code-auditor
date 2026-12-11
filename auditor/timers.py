@@ -168,8 +168,9 @@ def _started_by(unit: str, unit_dir: Path) -> tuple[str, str]:
         when: list[str] = []
         for line in read_text_lenient(p, default="").splitlines():
             key, _, value = line.partition("=")
-            if key == "Environment":
-                value = value.removeprefix(f"{UNIT_VAR}=") if value.startswith(f"{UNIT_VAR}=") else ""
+            if key == "Environment":  # systemd allows quotes and several assignments on one line
+                value = " ".join(w.strip("\"'").removeprefix(f"{UNIT_VAR}=") for w in value.split()
+                                 if w.strip("\"'").startswith(f"{UNIT_VAR}="))
             if key in _STARTS and f"{unit}.service" in value.split() and _STARTS[key] not in when:
                 when.append(_STARTS[key])
         if when:
