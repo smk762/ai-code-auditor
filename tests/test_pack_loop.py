@@ -1295,3 +1295,15 @@ def test_a_fix_loop_session_that_failed_sends_the_pack_to_claude_with_its_tries_
     pack = {"verification": {"attempts": tries}}
     assert pack_loop._attempts_failed(pack, outside=True) == 3
     assert pack_loop._attempts_failed(pack, outside=False) == 2  # under MAX_FAILED_ATTEMPTS only by Claude's count
+
+
+@pytest.mark.parametrize("sid", ["*", "?" * 36, "[0-9a-f]*", "../../x", "**/other"])
+def test_transcript_path_never_globs_a_session_id(tmp_path: Path, sid: str) -> None:
+    """pack-ai-code-auditor-0e11a839cd: the id goes into a glob; a wildcard or a path in it found another transcript."""
+    sid_real = "0b6c1f4e-2d3a-4c5b-9e8f-7a6b5c4d3e2f"
+    proj = tmp_path / ".claude" / "projects" / "-home-x-repo"
+    proj.mkdir(parents=True)
+    (proj / f"{sid_real}.jsonl").write_text("{}\n")
+    (tmp_path / ".claude" / "x.jsonl").write_text("{}\n")
+    assert pack_loop.transcript_path(sid_real, home=tmp_path) == proj / f"{sid_real}.jsonl"
+    assert pack_loop.transcript_path(sid, home=tmp_path) is None

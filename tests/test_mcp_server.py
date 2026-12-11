@@ -194,3 +194,13 @@ def test_the_image_carries_the_doc_the_ui_page_renders() -> None:
     assert ui_mcp.DOC.is_file() and "\n## Tools\n" in ui_mcp.DOC.read_text(encoding="utf-8")
     dockerfile = (ui_mcp.DOC.parents[1] / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY docs/mcp.md /app/docs/mcp.md" in dockerfile
+
+
+@pytest.mark.parametrize("pack_id", ["pack-one/../pack-two", "../packs/pack-two", ".."])
+def test_a_pack_id_never_moves_the_call_to_another_route(mcp, pack_id) -> None:
+    """pack-ai-code-auditor-67d69796b8: the id is one path segment, so `/`, `..` and `#` can't retarget the POST."""
+    err, _ = _call(mcp, "pack_feedback", pack_id=pack_id, category="cant_reproduce",
+                   message="No input reaches the cited branch; the caller validates it.", agent="claude-code")
+    assert err
+    _, text = _call(mcp, "pack_brief", pack_id="pack-two")
+    assert "cant_reproduce" not in text

@@ -278,3 +278,18 @@ def test_the_cli_prints_both_windows(tmp_path, monkeypatch, capsys) -> None:
 
 def test_the_action_log_is_read_past_the_pages_default_tail() -> None:
     assert agent_usage.ACTION_LOG_TAIL_BYTES > action_log.READ_TAIL_BYTES
+
+
+def test_an_unreadable_token_store_is_logged_by_class_only(monkeypatch, caplog) -> None:
+    """pack-ai-code-auditor-ce7b0a572f: the store's own text (a YAML error quotes the line) never reaches the log."""
+    import logging
+
+    def boom(**_kw):
+        raise ValueError("line 3: aat_SECRETSECRET")
+
+    monkeypatch.setattr(agent_tokens, "listing", boom)
+    with caplog.at_level(logging.INFO):
+        assert agent_usage.token_labels() == {}
+        assert agent_usage.known_agents() == []
+    assert "token store unreadable: ValueError" in caplog.text
+    assert "SECRETSECRET" not in caplog.text
