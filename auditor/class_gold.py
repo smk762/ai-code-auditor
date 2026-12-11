@@ -202,3 +202,69 @@ def save_recheck(pid: str, label: str, *, directory: Path | None = None) -> dict
     review._append(directory, {"id": pid, "relabel": label, "round": _round(directory)})
     q = recheck_queue(directory)
     return {"id": pid, "label": label, "labelled": sum(1 for it in q if it["label"]), "total": len(q)}
+
+
+# ── settling a scored set ───────────────────────────────────────────────────
+# Once a complete set is scored, a miss is either the classifier's or the label's. A person re-picks every finding the
+# consensus missed (by family), mixed in a fixed order with as many it got right, and is told neither which is which nor
+# what they or any model said first. Re-checking the misses alone could only raise the score: the others show how often
+# a label moves anyway. Each answer is a ``final`` entry in ``review_classes.jsonl``, which replaces the label.
+SETTLE_NAME = "class_settle_queue.json"
+
+
+def build_settle(output_dir: str | Path, *, directory: Path | None = None) -> dict[str, Any]:
+    """Pick the rows to settle in the current, complete, scored set. One round per set: the same one if built before."""
+    from auditor import finding_class_llm as llm
+    from auditor.finding_class import taxonomy
+
+    directory = directory or eval_dir()
+    if (q := load_settle(directory)) is not None:
+        return q
+    queue, labels, name = load_queue(directory), load_labels(directory), current_set(directory)
+    if not queue or len(labels) < len(queue["items"]):
+        raise ValueError(f"the blind set isn't complete ({len(labels)} of {len((queue or {}).get('items', []))})")
+    predict, tax = llm.consensus_predictor(output_dir), taxonomy()
+    got = {pid: predict(r) for pid, r in labels.items() if r["label"] != "unclear"} if predict else {}
+    got = {pid: p for pid, p in got.items() if p}
+    if not got:
+        raise ValueError(f"{name} has no stored answers: score it first (ai-audit eval classes --llm ... --set {name})")
+    order = sorted(got, key=lambda pid: _order(f"settle-{name}", pid))
+    missed = [pid for pid in order if tax.family(got[pid]) != tax.family(labels[pid]["label"])]
+    agreed = [pid for pid in order if pid not in set(missed)][:len(missed)]
+    ids = sorted(missed + agreed, key=lambda pid: _order(f"settle-show-{name}", pid))
+    q = {"set": name, "generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "ids": ids}
+    (directory / SETTLE_NAME).write_text(json.dumps(q, indent=1), encoding="utf-8")
+    return q
+
+
+def load_settle(directory: Path | None = None) -> dict[str, Any] | None:
+    """The settle round of the current set, or None."""
+    try:
+        q = json.loads(((directory or eval_dir()) / SETTLE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return q if q.get("set") == current_set(directory) else None
+
+
+def settle_queue(directory: Path | None = None) -> list[dict[str, Any]]:
+    """The round's findings as the labeller may see them: text, path, and their re-pick ("" until made)."""
+    from auditor import finding_class_review as review
+
+    q = load_settle(directory) or {"ids": []}
+    rows, reviews = load_labels(directory), review.load_reviews(directory)
+    return [{**{k: rows[pid].get(k, "") for k in ("id", "title", "desc", "path")},
+             "label": (reviews.get(pid) or {}).get("final", "")} for pid in q["ids"] if pid in rows]
+
+
+def save_settle(pid: str, label: str, *, directory: Path | None = None) -> dict[str, Any]:
+    """Record one re-pick. Only a queued row, only a valid label; picking again replaces it."""
+    from auditor import finding_class_review as review
+    from auditor.finding_class import taxonomy
+
+    if pid not in {it["id"] for it in settle_queue(directory)}:
+        raise KeyError(pid)
+    if label not in review._choices(taxonomy()):
+        raise ValueError(f"not a class: {label!r}")
+    review._append(directory, {"id": pid, "final": label, "round": f"settle-{current_set(directory)}"})
+    q = settle_queue(directory)
+    return {"id": pid, "label": label, "labelled": sum(1 for it in q if it["label"]), "total": len(q)}

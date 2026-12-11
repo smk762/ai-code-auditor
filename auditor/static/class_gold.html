@@ -48,7 +48,9 @@ const { esc, int } = UI;
 let q = null, i = 0;
 // ?recheck=1: re-check the labels of some classes against the definitions; the first label is shown, no model answer.
 const RECHECK = new URLSearchParams(location.search).has("recheck");
-const POST_URL = RECHECK ? "/audit/class-gold/recheck" : "/audit/class-gold";
+// ?settle=1: re-pick some findings of a scored set. Neither the first label nor any model answer is sent or shown.
+const SETTLE = !RECHECK && new URLSearchParams(location.search).has("settle");
+const POST_URL = `/audit/class-gold${RECHECK ? "/recheck" : SETTLE ? "/settle" : ""}`;
 
 function renderProgress() {
   const n = q.items.filter((it) => it.label).length;
@@ -57,7 +59,7 @@ function renderProgress() {
   bar.setAttribute("aria-valuenow", String(n));
   document.getElementById("bar-fill").className = n >= q.items.length ? "done" : "";
   document.getElementById("bar-fill").style.width = `${q.items.length ? (100 * n) / q.items.length : 100}%`;
-  document.getElementById("sub").textContent = `${int(n)} of ${int(q.items.length)} ${RECHECK ? "re-checked" : "labelled"} (set ${q.set}, sampled ${UI.ago(q.generated_at)}).`;
+  document.getElementById("sub").textContent = `${int(n)} of ${int(q.items.length)} ${RECHECK ? "re-checked" : SETTLE ? "re-picked" : "labelled"} (set ${q.set}, sampled ${UI.ago(q.generated_at)}).`;
 }
 function render() {
   const it = q.items[i];
@@ -89,7 +91,7 @@ function nextTodo() {
 }
 async function pick(id) {
   const it = q.items[i];
-  const label = it.label === id ? "" : id;
+  const label = it.label === id && !SETTLE ? "" : id;
   const status = document.getElementById("status");
   status.textContent = "Saving…";
   try {
@@ -122,7 +124,7 @@ document.addEventListener("keydown", (e) => {
 async function load() {
   const sub = document.getElementById("sub");
   try {
-    const r = await fetch(RECHECK ? "/audit/class-gold.json?recheck=1" : "/audit/class-gold.json");
+    const r = await fetch(`/audit/class-gold.json${RECHECK ? "?recheck=1" : SETTLE ? "?settle=1" : ""}`);
     if (r.status === 404) { sub.innerHTML = "No blind set yet. Run <code>ai-audit eval classes --blind-set 100</code>."; return; }
     if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
     q = await r.json();
@@ -132,7 +134,11 @@ async function load() {
       document.querySelector("h1").textContent = "Does the label meet its definition?";
       document.getElementById("hint").innerHTML = `Re-checking every finding in the set you labelled <b>${q.recheck.map(esc).join("</b> or <b>")}</b>, against the written definitions. Pick by the <b>root mechanism</b>: a wrong value or a wrong branch with nothing stored or swallowed is <b>logic_error</b>. Keep your first label by picking it (dashed); <b>unclear</b> drops the finding from the gold set. No model answer is shown. Keys as before.`;
     }
-    if (!q.items.length) { sub.textContent = RECHECK ? "Nothing to re-check." : "The blind set is empty."; return; }
+    if (SETTLE) {
+      document.querySelector("h1").textContent = "Pick the class again";
+      document.getElementById("hint").innerHTML = `Some of these findings the classifier got right and some it missed; you aren't told which, or what you picked before. Pick each afresh by the <b>root mechanism</b>, against the definitions below. <b>unclear</b> drops the finding from the set. Keys: <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unpicked, <span class="mono">u</span> unclear.`;
+    }
+    if (!q.items.length) { sub.textContent = SETTLE ? "Nothing to re-pick." : RECHECK ? "Nothing to re-check." : "The blind set is empty."; return; }
     i = Math.max(0, q.items.findIndex((it) => !it.label));
     render();
   } catch (e) {
