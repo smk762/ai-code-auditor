@@ -59,9 +59,24 @@ def test_a_task_whose_fix_is_in_the_cited_file_is_admitted(setup):
 
 def test_a_fix_outside_the_cited_file_is_not_admitted(setup):
     repo, task, tmp = setup
-    _commit(repo, {"other.py": "x = 1\n"})
-    task.path = "requirements.txt"
-    assert "reference control" in fe.admit(task, repo, tmp / "w", tmp / "v").verdict
+    base = _commit(repo, {
+        "calc.py": "from other import add\n\n\ndef neg(a):\n    return a\n",
+        "other.py": "def add(a, b):\n    return a - b\n",
+        "tests/test_calc.py": OLD_TEST,
+    })
+    fix = _commit(repo, {
+        "other.py": "def add(a, b):\n    return a + b\n",
+        "tests/test_calc.py": NEW_TEST,
+    })
+    _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    task.base_sha = base
+    task.fix_sha = ""
+    got = fe.admit(task, repo, tmp / "w", tmp / "v")
+    assert got.fix_sha == fix
+    assert got.verdict == "reference control: the cited file's fix alone doesn't pass"
+    assert got.notes == ["tests/test_calc.py::test_add: failed"]
+    cited_other = fe.Task("pack-r-2", "r", base, "other.py", "LOW", task.tests)
+    assert fe.admit(cited_other, repo, tmp / "w", tmp / "v").verdict == "admitted"
 
 
 def test_a_hidden_test_that_passes_on_the_base_is_not_admitted(setup):
