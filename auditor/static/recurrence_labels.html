@@ -19,6 +19,7 @@
     <div class="card span-12">
       <div class="progress" role="progressbar" aria-label="Labels toward the minimum sample" aria-valuemin="0" id="bar"><i id="bar-fill"></i></div>
       <p class="hint" id="recheck-hint" hidden>A blind recheck (#336). The left finding was resolved; the right one was reported after that. <b>Same issue</b>: the same defect is present again. It may have moved, been split or merged, or be worded differently, but <i>fixing one would have fixed the other</i>; you'd link them in a tracker as "this came back". <b>Same area, distinct defect</b>: the same code area, component or pattern, but both could be true at once and each needs its own fix. A shared bug class (two different missing timeouts, two different unvalidated inputs) goes here. <b>Unrelated</b>: different defects in different areas. Some pairs are disputed and some aren't; the page doesn't say which. Your round-1 labels are kept as they were. Keys: <span class="mono">1</span>–<span class="mono">4</span> to choose, <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled.</p>
+      <p class="hint" id="matched-hint" hidden>Is the right finding the left one's defect again? The left finding was resolved; the right one was reported later in the same repo. <b>Same issue</b>: the same defect is present again, perhaps moved, split, merged or reworded, but <i>fixing one would have fixed the other</i>. <b>Same area, distinct defect</b>: the same code area, component or pattern, but both could be true at once and each needs its own fix; a shared bug class goes here. <b>Unrelated</b>: different defects in different areas. Some pairs are ones the recurrence metric counts as a fix that didn't hold and some aren't; the page doesn't say which. Keys: <span class="mono">1</span>–<span class="mono">4</span> to choose, <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled.</p>
       <p class="hint" id="round1-hint">On the left is a finding that was resolved. On the right is a later finding in the same repo, close in meaning, that today's same-file matcher doesn't link. <b>Same issue</b>: the resolved defect is back, perhaps in moved or split code, or reworded. <b>Same area, different defect</b>: the same code or pattern, but another bug. <b>Unrelated</b>: nothing to do with each other. These labels measure what the matcher misses (#334). They never move a pack. Keys: <span class="mono">1</span>–<span class="mono">4</span> to choose, <span class="mono">←</span>/<span class="mono">→</span> to move, <span class="mono">n</span> for the next unlabelled.</p>
     </div>
   </section>
@@ -62,13 +63,13 @@
 
 <script>
 const { esc, int } = UI;
-const ROUND = new URLSearchParams(location.search).get("round") === "recheck" ? "recheck" : "";
+const ROUND = (r => ["recheck", "matched"].includes(r) ? r : "")(new URLSearchParams(location.search).get("round"));
 let q = null, i = 0;
 if (ROUND) {
-  document.getElementById("recheck-hint").hidden = false;
+  document.getElementById(`${ROUND}-hint`).hidden = false;
   document.getElementById("round1-hint").hidden = true;
-  document.querySelector("h1").textContent = "Recheck: the same defect, or not?";
-  // a pack page shows its links and status history; the recheck stays blind to everything but the two findings
+  document.querySelector("h1").textContent = ROUND === "matched" ? "Did the defect come back?" : "Recheck: the same defect, or not?";
+  // a pack page shows its links and status history; these rounds stay blind to everything but the two findings
   for (const id of ["old-link", "new-link", "new-status"]) document.getElementById(id).hidden = true;
 }
 const KEYS = ["1", "2", "3", "4"];
@@ -83,7 +84,7 @@ function renderProgress() {
   document.getElementById("bar-fill").className = n >= min ? "done" : "";
   document.getElementById("bar-fill").style.width = `${Math.min(100, (100 * n) / min)}%`;
   document.getElementById("sub").innerHTML = ROUND
-    ? `${int(n)} of ${int(q.items.length)} rechecked. The report is <code>ai-audit embeddings recheck --report</code>. Labels are saved outside git, in the eval dir.`
+    ? `${int(n)} of ${int(q.items.length)} labelled. The report is <code>ai-audit embeddings ${ROUND === "matched" ? "matched" : "recheck"} --report</code>. Labels are saved outside git, in the eval dir.`
     : `${int(n)} labelled of ${int(min)} needed, ${int(q.items.length)} pairs in all (from ${int(q.sampled)} sampled resolved packs, built ${UI.ago(q.generated_at)}).` +
       " The report is <code>ai-audit embeddings labels</code>. Labels are saved outside git, in the eval dir.";
 }
@@ -163,7 +164,8 @@ async function load() {
   try {
     const r = await fetch(`/audit/recurrence-labels.json${ROUND ? `?round=${ROUND}` : ""}`);
     if (r.status === 404) {
-      sub.innerHTML = ROUND ? "No recheck round yet. Run <code>ai-audit embeddings recheck</code> after a judge run."
+      sub.innerHTML = ROUND === "matched" ? "No matched round yet. Run <code>ai-audit embeddings matched</code>."
+        : ROUND ? "No recheck round yet. Run <code>ai-audit embeddings recheck</code> after a judge run."
         : "No pair queue yet. Run <code>ai-audit embeddings pairs</code> on a DB with finding embeddings.";
       return;
     }

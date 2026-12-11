@@ -2406,14 +2406,16 @@ def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
 @app.get("/audit/recurrence-labels.json")
 def get_recurrence_labels_json(round: str = Query("", max_length=20)) -> JSONResponse:
     """The #334 labelling queue (pairs of a resolved pack and a later one, distances withheld) plus saved labels.
-    ``?round=recheck`` is the #336 blind recheck: its pairs only, its own labels."""
+    ``?round=recheck`` is the #336 blind recheck: its pairs only, its own labels. ``?round=matched`` checks the
+    recurrence matcher: pairs it counts as regressions mixed with pairs it doesn't link, its own queue and labels."""
     from auditor import recurrence_labels
 
     if round not in recurrence_labels.ROUNDS:
         raise HTTPException(status_code=422, detail=f"unknown round {round!r}")
     q = recurrence_labels.page_queue(_output_dir(), round_=round)
     if q is None:
-        raise HTTPException(status_code=404, detail="No pair queue yet: run `ai-audit embeddings pairs`.")
+        raise HTTPException(status_code=404, detail="No matched round yet: run `ai-audit embeddings matched`."
+                            if round == "matched" else "No pair queue yet: run `ai-audit embeddings pairs`.")
     if round and not q["items"]:
         raise HTTPException(status_code=404, detail="No recheck round yet: run `ai-audit embeddings recheck`.")
     return JSONResponse(q)
@@ -2422,7 +2424,7 @@ def get_recurrence_labels_json(round: str = Query("", max_length=20)) -> JSONRes
 class _PairLabel(BaseModel):
     pair_id: str = Field(min_length=3, max_length=400)
     label: str = Field(default="", max_length=40)  # "" removes the label
-    round: str = Field(default="", max_length=20)  # "" is round 1; "recheck" the #336 recheck
+    round: str = Field(default="", max_length=20)  # "" is round 1; "recheck" the #336 recheck; "matched" the matcher
 
 
 @app.post("/audit/recurrence-labels", dependencies=[Depends(_require_mutating_auth)])

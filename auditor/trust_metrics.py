@@ -601,8 +601,9 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     *outcomes*, when given, is filled with each observed pack's ``held``, ``regressed`` or
     ``disputed`` (for ``scope_metric``). *came_back*, when given, gets each pack that came back: its ``kind``
     (``regressed`` or ``disputed``), the evidence's ``source`` (``link``: a later pack's ``recurrence_of``;
-    ``pack``: a later pack in the same file with a matching title; ``scan``: a later scan's finding) and ``at``,
-    when the code that showed it was committed (for the trust ranks, ``unit_metric``)."""
+    ``pack``: a later pack in the same file with a matching title; ``scan``: a later scan's finding), ``at``,
+    when the code that showed it was committed (for the trust ranks, ``unit_metric``), and ``later``, the later
+    pack's id (empty for a scan finding), so a person can check the match by hand."""
     linked: dict[str, list[PackView]] = defaultdict(list)
     by_file: dict[tuple[str, str], list[PackView]] = defaultdict(list)
     for p in packs:
@@ -627,7 +628,7 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     unlanded: list[tuple[PackView, datetime]] = []
     # A later pack and the scan finding it was emitted from are one piece of evidence: a pack
     # candidate carries its source finding's scan key too, so using either uses both.
-    cands: list[tuple[float, int, tuple[tuple, ...], str, str, datetime]] = []
+    cands: list[tuple[float, int, tuple[tuple, ...], str, str, datetime, str]] = []
 
     def pack_keys(q: PackView) -> tuple[tuple, ...]:
         return ("pack", q.id), ("scan", q.repo, q.path, q.title)
@@ -651,25 +652,25 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         resolved.append((p, t))
         for q in linked.get(p.id, []):
             if (seen := pack_seen(q)) and seen > t and _link_holds(p, q):
-                cands.append((2.0, i, pack_keys(q), f"pack {q.id} (recurrence_of)", "link", seen))
+                cands.append((2.0, i, pack_keys(q), f"pack {q.id} (recurrence_of)", "link", seen, q.id))
         for q in by_file.get((p.repo, p.path), []):
             if (q.id != p.id and (seen := pack_seen(q)) and seen > t and q.run_id != p.run_id
                     and (sc := _match_score(p.title, p.line, q.title, q.line)) > 0):
-                cands.append((sc, i, pack_keys(q), f"pack {q.id}: {q.title[:80]}", "pack", seen))
+                cands.append((sc, i, pack_keys(q), f"pack {q.id}: {q.title[:80]}", "pack", seen, q.id))
         for s, f in found_in.get((p.repo, p.path), []):
             if s.code_time > t and (sc := _match_score(p.title, p.line, f["title"], f["line"])) > 0:
                 # the same finding in several later scans is one piece of evidence
                 cands.append((sc, i, (("scan", p.repo, f["path"], f["title"]),),
-                              f"scan {s.run_id}: {f['title'][:80]}", "scan", s.code_time))
+                              f"scan {s.run_id}: {f['title'][:80]}", "scan", s.code_time, ""))
     assigned: dict[int, str] = {}
-    source: dict[int, tuple[str, datetime]] = {}
+    source: dict[int, tuple[str, datetime, str]] = {}
     rereport_dismissed: set[int] = set()
     used: set[tuple] = set()
-    for _sc, i, keys, text, src, seen_at in sorted(cands, key=lambda c: -c[0]):
+    for _sc, i, keys, text, src, seen_at, later in sorted(cands, key=lambda c: -c[0]):
         if i in assigned or used.intersection(keys):
             continue
         assigned[i] = text
-        source[i] = (src, seen_at)
+        source[i] = (src, seen_at, later)
         used.update(keys)
         if dismissed.intersection(keys):
             rereport_dismissed.add(i)
@@ -694,7 +695,8 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         disputed_rereports += kind == "disputed" and not own
         outcomes[p.id] = kind
         if came_back is not None:
-            came_back[p.id] = {"kind": kind, "source": source[i][0], "at": source[i][1].isoformat()}
+            came_back[p.id] = {"kind": kind, "source": source[i][0], "at": source[i][1].isoformat(),
+                               "later": source[i][2]}
         if kind == "disputed":
             disputed += 1
         else:
@@ -1583,15 +1585,17 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             outcome_items: list[dict[str, Any]] | None = None,
             fidelity_labels: dict[str, str] | None = None,
             attribution: dict[str, dict[str, Any]] | None = None,
-            merge_audits: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            merge_audits: list[dict[str, Any]] | None = None,
+            came_back_out: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The report. *attribution* is :func:`attribute`'s by PR url; without it every PR is ``unknown``.
-    *merge_audits* is :func:`load_merge_audits`'s rows; without them ``introduced`` counts no merges."""
+    *merge_audits* is :func:`load_merge_audits`'s rows; without them ``introduced`` counts no merges.
+    *came_back_out* gets :func:`recurrence_metric`'s *came_back*."""
     from auditor import outcome_causes, repro_fidelity, runtime_unchecked
 
     now = now or datetime.now(UTC)
     events = resolution_events(packs)
     outcomes: dict[str, str] = {}
-    came_back: dict[str, dict[str, Any]] = {}
+    came_back: dict[str, dict[str, Any]] = came_back_out if came_back_out is not None else {}
     recurrence = recurrence_metric(packs, scans, landed, outcomes=outcomes, came_back=came_back)
     pr_rows: list[dict[str, Any]] = []
     prs_metric = (agent_pr_metric([p for p in prs if p.get("trailers")
@@ -1690,10 +1694,11 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
           fidelity_items: list[dict[str, Any]] | None = None,
           packs_out: list[PackView] | None = None,
           packs_hook: Callable[[list[PackView]], list[PackView]] | None = None,
-          attribution_out: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+          attribution_out: dict[str, dict[str, Any]] | None = None,
+          came_back_out: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The trust report. *packs_hook* rewrites the loaded packs first: a what-if (``recurrence_labels.what_if``,
     #334) builds the report as if some links existed, and never writes it. *attribution_out* gets each PR's
-    attribution (:func:`attribute_prs`), for the caller to keep."""
+    attribution (:func:`attribute_prs`), for the caller to keep; *came_back_out*, each pack that came back (:func:`compute`)."""
     out = Path(output_dir)
     packs = load_packs(out)
     if packs_hook is not None:
@@ -1751,7 +1756,7 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
 
     return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels(),
                    outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels(), attribution=attribution,
-                   merge_audits=load_merge_audits(out))
+                   merge_audits=load_merge_audits(out), came_back_out=came_back_out)
 
 
 class LostInputs(RuntimeError):

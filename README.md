@@ -322,6 +322,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit embeddings labels` | #334 report from the hand labels: the missed-recurrence share with its interval, precision by distance, the kill-line verdict |
 | `ai-audit embeddings judge` | #336: a model judges each hand-labelled pair (same defect or not) and is scored against the labels. Paid: run --dry-run first |
 | `ai-audit embeddings recheck` | #336: a blind recheck round of the pairs where the judges and the hand label disagree, mixed with agreed controls, labelled at /ui/recurrence-labels?round=recheck into its own file |
+| `ai-audit embeddings matched` | Does trust.regressed's "came back" mean the same defect? A blind round of pairs it counts mixed with same-file pairs it doesn't link, labelled at /ui/recurrence-labels?round=matched into its own file |
 | `ai-audit embeddings class-review` | #360: what active packs' neighbourhoods say about the class taxonomy: suggestions, new-class, split and boundary candidates (class-free vectors; evidence only; /ui/class-review) |
 | `ai-audit embeddings area` | #336: active packs in a file where a close finding was resolved before (same file + distance, no model), and the rule's gate on the hand labels. Evidence only |
 | `ai-audit harness-change` | Harness change log (#223): what changed, the metric that judges it, and what it did |

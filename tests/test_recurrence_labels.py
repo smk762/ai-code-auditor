@@ -213,3 +213,61 @@ def test_labelling_minutes_count_only_this_queues_labels(tmp_path: Path) -> None
               "a1>b1": {"label": "unrelated", "at": (t0 + timedelta(minutes=2)).isoformat()},
               "old>x": {"label": "unrelated", "at": (t0 + timedelta(minutes=4)).isoformat()}}
     assert rl.report(tmp_path, labels)["labelling_minutes"] == 2.0
+
+
+# --- the matched round: the matcher's own pairs -------------------------------------------------------------------
+
+def _pv(pid: str, *, title: str, path: str = "a.py", resolved: int | None = None, detected: int = 1,
+        run: str = "r1"):
+    from auditor.trust_metrics import PackView
+
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    hist = [{"status": "resolved", "at": (t0 + timedelta(days=resolved)).isoformat()}] if resolved else []
+    return PackView(id=pid, kind="bug", repo="r1", path=path, line=10, title=title,
+                    status="resolved" if resolved else "open", detected_at=t0 + timedelta(days=detected), run_id=run,
+                    history=hist)
+
+
+def _matched_round(tmp_path: Path, monkeypatch) -> dict[str, Any]:
+    from auditor import agent_pack
+
+    packs = [_pv("old1", title="Token leaks in logs", resolved=2), _pv("new1", title="Token leaks in logs", detected=5,
+                                                                        run="r2"),
+             _pv("old2", title="Cache never expires", resolved=2),
+             _pv("new2", title="Upload size is unbounded", detected=4, run="r2"),
+             _pv("old3", title="Scan only", resolved=2)]
+    entries = [{"id": p.id, "repo": p.repo, "file_path": p.path, "title": p.title, "status": p.status} for p in packs]
+    monkeypatch.setattr(agent_pack, "_index_entries", lambda _out: entries)
+    monkeypatch.setattr(agent_pack, "load_pack", lambda _out, _pid: {})
+    came_back = {"old1": {"kind": "regressed", "source": "pack", "later": "new1"},
+                 "old3": {"kind": "regressed", "source": "scan", "later": ""}}
+    report = {"recurrence": {"observed": 100, "regressed": 6, "rate": 0.06}}
+    return rl.build_matched(tmp_path, report_=report, came_back=came_back, packs=packs)
+
+
+def test_the_matched_round_mixes_counted_pairs_with_unlinked_ones_and_hides_which(tmp_path: Path, monkeypatch) -> None:
+    q = _matched_round(tmp_path, monkeypatch)
+    # old3's evidence is a scan finding: no later pack to show. old2 -> new2 is the same file, unlinked: a control
+    assert {it["pair_id"]: it["matched"] for it in q["items"]} == {"old1>new1": True, "old2>new2": False}
+    page = rl.page_queue(tmp_path, round_="matched")
+    assert page and all("matched" not in it for it in page["items"])
+    assert rl.page_queue(tmp_path) is None  # round 1's queue is its own file
+    rl.save_label("old1>new1", "same_area_other_issue", output_dir=tmp_path, round_="matched")
+    rl.save_label("old2>new2", "same_issue", output_dir=tmp_path, round_="matched")
+    assert rl.load_labels() == {}  # round 1's labels are untouched
+    with pytest.raises(KeyError):
+        rl.save_label("a>b", "unrelated", output_dir=tmp_path, round_="matched")
+    r = rl.matched_report(tmp_path)
+    assert r["matched_labelled"] == 1 and r["control_labels"] == {"same_issue": 1}
+    assert r["same_issue"]["corrected_rate"] == 0.0 and r["same_area"]["corrected_rate"] == 0.06
+    assert r["status"] == "insufficient"
+
+
+def test_matched_round_endpoints(client, tmp_path: Path, monkeypatch) -> None:
+    assert client.get("/audit/recurrence-labels.json?round=matched").status_code == 404
+    _matched_round(tmp_path, monkeypatch)
+    q = client.get("/audit/recurrence-labels.json?round=matched").json()
+    assert q["round"] == "matched" and len(q["items"]) == 2 and all("matched" not in it for it in q["items"])
+    r = client.post("/audit/recurrence-labels", json={"pair_id": "old1>new1", "label": "same_issue", "round": "matched"})
+    assert r.status_code == 200
+    assert rl.load_labels(rl.labels_path("matched"))["old1>new1"]["label"] == "same_issue"
