@@ -174,12 +174,7 @@ def _exec_confined(cmd: list[str], cwd: Path, tool: str, timeout_s: int) -> Vali
     net = netns.plan_for(cwd)
     if net.skip:
         return _skipped(net.skip)
-    res = _exec(cmd, cwd=cwd, tool=tool, timeout_s=timeout_s, net=net)
-    if net.isolate and not res.passed and not res.skipped_reason and netns.NETWORK_FAILURE_RE.search(res.raw_output):
-        res.skipped_reason = netns.NEEDS_NETWORK  # the network it doesn't have here, not the patch (#274)
-    if net.note:
-        res.raw_output = f"{net.note}\n{res.raw_output}"
-    return res
+    return _exec(cmd, cwd=cwd, tool=tool, timeout_s=timeout_s, net=net)
 
 
 def _exec(
@@ -213,12 +208,15 @@ def _exec(
             tail = proc.stderr.strip()[-1000:] or proc.stdout.strip()[-1000:]
             if tail:
                 errors.append(tail)
+        # the network it doesn't have here, not the patch (#274)
+        cut_off = bool(net and net.isolate and not passed and netns.NETWORK_FAILURE_RE.search(combined))
         return ValidationResult(
             passed=passed,
             tool=tool,
             duration_ms=elapsed,
             errors=errors,
-            raw_output=combined,
+            raw_output=f"{net.note}\n{combined}" if net and net.note else combined,
+            skipped_reason=netns.NEEDS_NETWORK if cut_off else "",
         )
     except subprocess.TimeoutExpired:
         elapsed = int((time.monotonic() - t0) * 1000)
