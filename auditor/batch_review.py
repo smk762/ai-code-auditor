@@ -363,6 +363,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
 
 AUDIT_LANE = "audit"
 BATCH_STALE_S = 24 * 3600  # Message Batches expire at 24 h: a batch still unharvested then is treated as tried
+_FIND_SENT_MAX_PAGES = 20  # pages of 100 read to find an unanswered send before calling it unknown
 
 
 class BatchNotSent(RuntimeError):
@@ -386,9 +387,20 @@ def _unanswered(exc: Exception) -> bool:
 
 def _find_sent(llm: LLMClient, cache: ReviewCache, n: int, since: float) -> Any:
     """The batch a send with no answer made: the one of *n* requests the API created from *since* on that the cache
-    doesn't hold. None when the API lists none; BatchMaybeSent when it can't be listed or there are several."""
+    doesn't hold. None when the API lists none; BatchMaybeSent when it can't be listed or there are several.
+    The listing (newest first) is read page by page until it passes *since*, so a busy account can't hide it."""
     try:
-        listed = list(llm.anthropic_client().messages.batches.list(limit=20).data)
+        batches = llm.anthropic_client().messages.batches
+        listed: list[Any] = []
+        page = batches.list(limit=100)
+        for _ in range(_FIND_SENT_MAX_PAGES):
+            data = list(page.data)
+            listed += data
+            if not getattr(page, "has_more", False) or not data or data[-1].created_at.timestamp() < since - 60:
+                break
+            page = batches.list(limit=100, after_id=str(getattr(page, "last_id", None) or data[-1].id))
+        else:
+            raise BatchMaybeSent(f"more than {_FIND_SENT_MAX_PAGES} pages of batches since the send")
         seen = set(cache.pending_batches())
         counts = ("processing", "succeeded", "errored", "canceled", "expired")
         found = [b for b in listed if str(b.id) not in seen and b.created_at.timestamp() >= since - 60
