@@ -62,14 +62,36 @@ def test_ruff_is_one_version_everywhere() -> None:
 _UNLOCKED = re.compile(r"pip install\b(?![^\n]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
 
 
+def _ci_install_files(root: Path) -> list[Path]:
+    """The image and every workflow. Actions runs ``.yaml`` as well as ``.yml``; one glob would miss the other."""
+    wf = root / ".github" / "workflows"
+    return [root / "Dockerfile", *sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")])]
+
+
+def _unlocked_installs(files: list[Path], root: Path) -> list[str]:
+    return [f"{f.relative_to(root)}:{n}: {line.strip()}" for f in files
+            for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
+            if _UNLOCKED.search(line) and not line.lstrip().startswith("#")]
+
+
 def test_ci_and_the_image_install_only_from_the_lock() -> None:
     """A bare `pip install -e .[dev]` resolves afresh: whatever was released last night runs."""
-    files = [ROOT / "Dockerfile", *sorted((ROOT / ".github/workflows").glob("*.yml"))]
-    bad = [f"{f.relative_to(ROOT)}:{n}: {line.strip()}" for f in files
-           for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
-           if _UNLOCKED.search(line) and not line.lstrip().startswith("#")]
+    bad = _unlocked_installs(_ci_install_files(ROOT), ROOT)
     assert not bad, "install through scripts/install_locked.sh:\n" + "\n".join(bad)
     assert "scripts/install_locked.sh --editable image" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_the_lock_check_sees_yaml_workflows(tmp_path: Path) -> None:
+    """A workflow added as ``.yaml`` is still a workflow: an unlocked install there must not pass unseen."""
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (tmp_path / "Dockerfile").write_text("RUN scripts/install_locked.sh --editable image\n", encoding="utf-8")
+    (wf / "ok.yml").write_text("run: scripts/install_locked.sh\n", encoding="utf-8")
+    (wf / "loose.yaml").write_text("run: pip install -e .[dev]\n", encoding="utf-8")
+    (wf / "notes.txt").write_text("pip install -e .[dev]\n", encoding="utf-8")
+    bad = _unlocked_installs(_ci_install_files(tmp_path), tmp_path)
+    assert any(line.startswith(".github/workflows/loose.yaml:") for line in bad), bad
+    assert not any("ok.yml" in line or line.startswith("Dockerfile:") or "notes.txt" in line for line in bad), bad
 
 
 def test_the_installer_and_the_image_pin_one_uv() -> None:
