@@ -81,6 +81,68 @@ def _sections(diff: str) -> list[tuple[str, list[str]]]:
     return out
 
 
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+_OCTAL_RE = re.compile(r"[0-3][0-7]{2}")
+
+
+def _c_unquote(text: str) -> tuple[str, str]:
+    """The C-quoted path git writes at the start of *text* (``"a/\\303\\251.py"``), decoded the way ``git apply``
+    decodes it, and the text after its closing quote. Raises DiffError on a bad escape, no closing quote or bytes
+    that aren't UTF-8: a path read one way here and another way by git would check the wrong file."""
+    out = bytearray()
+    i = 1
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            try:
+                return out.decode("utf-8"), text[i + 1:]
+            except UnicodeDecodeError:
+                raise DiffError(f"quoted path isn't UTF-8: {text!r}"[:200]) from None
+        if c == "\\":
+            nxt = text[i + 1:i + 2]
+            if nxt in _C_ESCAPES:
+                out.append(_C_ESCAPES[nxt])
+                i += 2
+            elif _OCTAL_RE.fullmatch(text[i + 1:i + 4]):
+                out.append(int(text[i + 1:i + 4], 8))
+                i += 4
+            else:
+                raise DiffError(f"bad escape in quoted path {text!r}"[:200])
+            continue
+        out += c.encode("utf-8", "surrogateescape")
+        i += 1
+    raise DiffError(f"quoted path has no closing quote: {text!r}"[:200])
+
+
+def _path_field(text: str) -> str:
+    """The path in a ``---``/``+++``/``rename``/``copy`` line's value: C-quoted or plain, before any tab."""
+    if text.startswith('"'):
+        return _c_unquote(text)[0]
+    return text.strip().split("\t", 1)[0]
+
+
+def _header_paths(header: str) -> list[str]:
+    """Both paths of a ``diff --git`` header, each side C-quoted or plain; [] when it can't be split."""
+    rest = header[len("diff --git "):]
+    if rest.startswith('"'):
+        a, tail = _c_unquote(rest)
+        if not tail.startswith(" "):
+            raise DiffError(f"can't split {header!r}"[:200])
+        tail = tail[1:]
+        b = _c_unquote(tail)[0] if tail.startswith('"') else tail
+    elif rest.endswith('"') and (m := re.match(r'^(.*?) ("(?:[^"\\]|\\.)*")$', rest)):
+        a, b = m.group(1), _c_unquote(m.group(2))[0]
+    elif '"' in rest:  # git quotes any path with a quote in it: a stray one is a header we can't read
+        raise DiffError(f"can't split {header!r}"[:200])
+    elif m := _HEADER_RE.match(header):
+        return [m.group(1), m.group(2)]
+    else:
+        return []
+    if not (a.startswith("a/") and b.startswith("b/")):
+        return []
+    return [a[2:], b[2:]]
+
+
 def _paths(header: str, lines: list[str]) -> list[str]:
     """Every repo path one file section changes (both sides of a rename). Raises DiffError when none."""
     found: list[str] = []
@@ -96,16 +158,13 @@ def _paths(header: str, lines: list[str]) -> list[str]:
             continue
         for prefix in ("rename from ", "rename to ", "copy from ", "copy to "):
             if ln.startswith(prefix):
-                found.append(ln[len(prefix):].strip().strip('"'))
+                found.append(_path_field(ln[len(prefix):]))
         if ln.startswith(("--- ", "+++ ")) and not ln.endswith("/dev/null"):
-            p = ln[4:].strip().strip('"').split("\t", 1)[0]
+            # unquoted before the tab split, so a quoted name followed by a tab and a timestamp loses no quote
+            p = _path_field(ln[4:])
             found.append(p[2:] if p[:2] in ("a/", "b/") else p)
     if not found and header:
-        m = _HEADER_RE.match(header)
-        if m and m.group(1) == m.group(2):
-            found.append(m.group(1))
-        elif m:
-            found += [m.group(1), m.group(2)]
+        found += _header_paths(header)
     found = [p for p in dict.fromkeys(found) if p and p != "/dev/null"]
     if not found:
         raise DiffError(f"can't name the file in {header or (lines[0] if lines else '')!r}"[:200])
@@ -138,9 +197,9 @@ def _binary_files(diff: str) -> list[tuple[str, bool, list[str]]]:
     for header, lines in _sections(diff):
         if not any(ln.startswith(_BINARY) for ln in lines):
             continue
-        renamed = next((ln[len("rename to "):].strip().strip('"') for ln in lines if ln.startswith("rename to ")), "")
-        m = _HEADER_RE.match(header)
-        out.append((renamed or (m.group(2) if m else ""), any(ln.startswith("deleted file mode") for ln in lines),
+        renamed = next((_path_field(ln[len("rename to "):]) for ln in lines if ln.startswith("rename to ")), "")
+        sides = _header_paths(header) if header else []
+        out.append((renamed or (sides[1] if sides else ""), any(ln.startswith("deleted file mode") for ln in lines),
                     lines))
     return out
 

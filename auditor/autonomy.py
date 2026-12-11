@@ -181,7 +181,9 @@ def load_config(path: str | Path | None = None) -> Config:
     try:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
-        return base
+        if not in_profile:
+            return base
+        raw = {}  # a profile with no autonomy.yaml still keeps the suite's sensitive lists, below
     except (yaml.YAMLError, OSError) as exc:  # broken YAML, a directory, unreadable: a bad config
         raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(raw, dict):
@@ -415,13 +417,20 @@ def _overrides(raw: Any, ceiling: Rank, errors: list[str], path: str | Path = CO
             errors.append(f"overrides[{i}]: give rank, not level")
             continue
         if "class" in o and (cls := str(o.get("class") or ANY)) != ANY:
-            # Class no longer keys an override. A pin below merge still holds, over the whole unit (narrower than
-            # it was); one that raised a class to merge is dropped (dropping a raise never widens anything).
+            # Class no longer keys an override. One that raised a class to merge is dropped (dropping a raise never
+            # widens anything). Any other holds over the whole unit, at the lowest rank: a rank between the floor
+            # and merge may have been a raise for its class (the floor can sit below it), and applied unit-wide it
+            # would raise every class in the unit; at the lowest rank it only ever narrows.
             if rk == "merge":
                 _retired(path, f"overrides[{i}]: a raise keyed by class {cls!r} is ignored (#546)")
                 continue
-            _retired(path, f"overrides[{i}]: class {cls!r} no longer keys an override; its {rk!r} pin holds for "
-                           "the whole unit (#546)")
+            if rk != RANKS[0]:
+                _retired(path, f"overrides[{i}]: class {cls!r} no longer keys an override; its {rk!r} pin is read "
+                               f"as {RANKS[0]!r} for the whole unit, which never raises a class it didn't name (#546)")
+                rk = RANKS[0]
+            else:
+                _retired(path, f"overrides[{i}]: class {cls!r} no longer keys an override; its {rk!r} pin holds for "
+                               "the whole unit (#546)")
         if _rank(rk) > _rank(ceiling):  # below the floor is allowed: that is how a unit gets `report`
             if not old:
                 errors.append(f"overrides[{i}]: rank {rk!r} is above the ceiling {ceiling!r}")
