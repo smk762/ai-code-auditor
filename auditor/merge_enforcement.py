@@ -465,7 +465,8 @@ def check(repos: list[str] | None = None, *, hub: ReadHub | None = None, output_
     try:
         atomic_write_text(_out(output_dir) / CHECK_NAME, json.dumps(rep, indent=1))
     except OSError as exc:
-        logger.info("merge enforcement: report not written: %s", exc)
+        logger.warning("merge enforcement: report not written: %s", exc)
+        rep["write_error"] = str(exc) or type(exc).__name__
     return rep
 
 

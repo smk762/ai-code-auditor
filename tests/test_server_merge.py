@@ -691,6 +691,33 @@ def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path:
     assert all(not p.startswith(("PUT", "POST")) for p in restricted.paths)  # reads only
 
 
+def test_the_enforcement_check_surfaces_report_write_failures(tmp_path: Path, monkeypatch, caplog) -> None:
+    restricted = ReadHub({"/repos/o/a/branches/dev/protection": (403, {}),
+                          "/repos/o/a/branches/dev": (200, {"protected": True}),
+                          "/repos/o/a/rules/branches/dev": (200, [{"type": "update", "ruleset_id": 9}]),
+                          "/repos/o/a/rulesets/9": (200, {"bypass_actors": []})})
+    ok = merge_enforcement.check(hub=restricted, output_dir=tmp_path, targets=[("a", "o/a")])
+    assert "write_error" not in ok
+
+    def fail_write(*_args, **_kwargs) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(merge_enforcement, "atomic_write_text", fail_write)
+    with caplog.at_level("WARNING", logger="auditor.merge_enforcement"):
+        rep = merge_enforcement.check(hub=restricted, output_dir=tmp_path, targets=[("a", "o/a")])
+
+    assert rep["counts"] == {"restricted": 1}
+    assert rep["write_error"] == "disk full"
+    assert any(r.levelname == "WARNING" and "disk full" in r.message for r in caplog.records)
+
+    def fail_write_empty(*_args, **_kwargs) -> None:
+        raise OSError()
+
+    monkeypatch.setattr(merge_enforcement, "atomic_write_text", fail_write_empty)
+    rep_empty = merge_enforcement.check(hub=restricted, output_dir=tmp_path, targets=[("a", "o/a")])
+    assert rep_empty["write_error"] == "OSError"
+
+
 def _prs(now: datetime, *rows: tuple[int, str]) -> list[dict]:
     return [{"number": n, "html_url": f"u{n}", "merged_at": now.isoformat(), "merge_commit_sha": sha,
              "updated_at": now.isoformat()} for n, sha in rows]
