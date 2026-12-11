@@ -140,14 +140,22 @@ def save_label(pid: str, label: str, *, directory: Path | None = None) -> dict[s
     return {"id": pid, "label": label, "labelled": len(labels), "total": len(q["items"])}
 
 
+def _require_complete(q: dict[str, Any] | None, labels: dict[str, dict[str, Any]]) -> None:
+    """Every queued item has a label. A count can't tell: a stale label would stand in for a missing one."""
+    ids = [it["id"] for it in (q or {}).get("items", [])]
+    missing = [pid for pid in ids if pid not in labels]
+    if not q or missing:
+        raise ValueError(f"the blind set isn't complete ({len(ids) - len(missing)} of {len(ids)} labelled; "
+                         f"missing: {', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''})")
+
+
 def promote(directory: Path | None = None) -> dict[str, int]:
     """Make the blind set the held-out set: every other gold file's ``test`` rows become ``dev``, these become
     ``test``. Each rewritten file is kept beside it as ``.bak`` first."""
     directory = directory or eval_dir()
     q = load_queue(directory)
     labels = load_labels(directory)
-    if not q or len(labels) < len(q["items"]):
-        raise ValueError(f"the blind set isn't complete ({len(labels)} of {len((q or {}).get('items', []))})")
+    _require_complete(q, labels)
     name = (q or {}).get("set") or SET
     mine = labels_path(directory, name).name
     moved = {"test_to_dev": 0, "blind_to_test": 0}
@@ -221,8 +229,7 @@ def build_settle(output_dir: str | Path, *, directory: Path | None = None) -> di
     if (q := load_settle(directory)) is not None:
         return q
     queue, labels, name = load_queue(directory), load_labels(directory), current_set(directory)
-    if not queue or len(labels) < len(queue["items"]):
-        raise ValueError(f"the blind set isn't complete ({len(labels)} of {len((queue or {}).get('items', []))})")
+    _require_complete(queue, labels)
     predict, tax = llm.consensus_predictor(output_dir), taxonomy()
     got = {pid: predict(r) for pid, r in labels.items() if r["label"] != "unclear"} if predict else {}
     got = {pid: p for pid, p in got.items() if p}

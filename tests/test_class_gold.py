@@ -166,3 +166,15 @@ def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypa
     gold = {r["id"]: r["label"] for r in review.load_gold(ed)}
     assert (gold[ids[0]], gold[agreed]) == ("injection", "info_leak")
     assert client.get("/ui/class-gold?settle=1").status_code == 200
+
+
+def test_a_stray_label_cannot_stand_in_for_an_unlabelled_queued_item(tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    ids = [it["id"] for it in cg.build_queue(out, n=3, directory=ed)["items"]]
+    for pid in ids[:2]:
+        cg.save_label(pid, "ssrf", directory=ed)
+    with cg.labels_path(ed).open("a", encoding="utf-8") as f:  # a stale row: as many labels as items, one unlabelled
+        f.write(json.dumps({"id": "gone", "label": "ssrf", "set": cg.current_set(ed)}) + "\n")
+    for build in (lambda: cg.build_settle(out, directory=ed), lambda: cg.promote(ed)):
+        with pytest.raises(ValueError, match=f"complete.*{ids[2]}"):
+            build()
