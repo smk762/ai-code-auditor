@@ -92,7 +92,7 @@ def _run_python(repo_path: Path, timeout_s: int) -> ValidationResult:
         # Fall back to flake8/ruff lint only
         return _run_lint_only_python(repo_path, timeout_s)
     cmd = pytest_bin + ["-x", "--tb=short", "-q"]
-    return _exec(cmd, cwd=repo_path, tool="pytest", timeout_s=timeout_s)
+    return _exec_confined(cmd, cwd=repo_path, tool="pytest", timeout_s=timeout_s)
 
 
 def _run_node(repo_path: Path, timeout_s: int) -> ValidationResult:
@@ -104,7 +104,7 @@ def _run_node(repo_path: Path, timeout_s: int) -> ValidationResult:
     # forward it when the test script clearly uses a supporting runner.
     if _node_runner_supports_pass_with_no_tests(repo_path):
         cmd.append("--passWithNoTests")
-    return _exec(cmd, cwd=repo_path, tool="npm_test", timeout_s=timeout_s)
+    return _exec_confined(cmd, cwd=repo_path, tool="npm_test", timeout_s=timeout_s)
 
 
 _PASS_WITH_NO_TESTS_RUNNERS = ("jest", "vitest", "playwright", "bun")
@@ -144,7 +144,7 @@ def _run_go(repo_path: Path, timeout_s: int) -> ValidationResult:
     if not _unisolated_ok(repo_path):
         return _skipped(UNISOLATED_TOOLCHAIN.format(tool="go test"))
     cmd = ["go", "test", "./..."]
-    return _exec(cmd, cwd=repo_path, tool="go_test", timeout_s=timeout_s)
+    return _exec_confined(cmd, cwd=repo_path, tool="go_test", timeout_s=timeout_s)
 
 
 def _run_rust(repo_path: Path, timeout_s: int) -> ValidationResult:
@@ -153,7 +153,7 @@ def _run_rust(repo_path: Path, timeout_s: int) -> ValidationResult:
     if not _unisolated_ok(repo_path):
         return _skipped(UNISOLATED_TOOLCHAIN.format(tool="cargo test"))
     cmd = ["cargo", "test"]
-    return _exec(cmd, cwd=repo_path, tool="cargo_test", timeout_s=timeout_s)
+    return _exec_confined(cmd, cwd=repo_path, tool="cargo_test", timeout_s=timeout_s)
 
 
 def _run_lint_only_python(repo_path: Path, timeout_s: int) -> ValidationResult:
@@ -162,22 +162,32 @@ def _run_lint_only_python(repo_path: Path, timeout_s: int) -> ValidationResult:
         if shutil.which(linter) is None:
             continue
         cmd = [linter, str(repo_path)] if linter == "flake8" else [linter, "check", str(repo_path)]
-        return _exec(cmd, cwd=repo_path, tool="lint_only", timeout_s=timeout_s)
+        return _exec_confined(cmd, cwd=repo_path, tool="lint_only", timeout_s=timeout_s)
     return _skipped("no Python test runner (pytest/unittest) or linter (ruff/flake8) found")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _exec_confined(cmd: list[str], cwd: Path, tool: str, timeout_s: int) -> ValidationResult:
+    """:func:`_exec` for a command that runs the tree's own code or config, which a patch wrote: confined as
+    every other patch run is (:mod:`auditor.netns`), and skipped where it can't be."""
+    net = netns.plan_for(cwd)
+    if net.skip:
+        return _skipped(net.skip)
+    return _exec(cmd, cwd=cwd, tool=tool, timeout_s=timeout_s, net=net)
+
 
 def _exec(
     cmd: list[str],
     cwd: Path,
     tool: str,
     timeout_s: int,
+    net: netns.Plan | None = None,
 ) -> ValidationResult:
     t0 = time.monotonic()
     try:
         proc = proc_run(
-            cmd,
+            net.wrap(cmd) if net else cmd,
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -187,6 +197,8 @@ def _exec(
             env=child_env(),
         )
         elapsed = int((time.monotonic() - t0) * 1000)
+        if net and (why := netns.setup_failed(proc.returncode, proc.stderr)):
+            return _skipped(f"isolation failed, so nothing ran: {why}")
         combined = (proc.stdout + proc.stderr)[-_OUTPUT_LIMIT:]
         passed = proc.returncode == 0
         errors: list[str] = []
@@ -196,12 +208,15 @@ def _exec(
             tail = proc.stderr.strip()[-1000:] or proc.stdout.strip()[-1000:]
             if tail:
                 errors.append(tail)
+        # the network it doesn't have here, not the patch (#274)
+        cut_off = bool(net and net.isolate and not passed and netns.NETWORK_FAILURE_RE.search(combined))
         return ValidationResult(
             passed=passed,
             tool=tool,
             duration_ms=elapsed,
             errors=errors,
-            raw_output=combined,
+            raw_output=f"{net.note}\n{combined}" if net and net.note else combined,
+            skipped_reason=netns.NEEDS_NETWORK if cut_off else "",
         )
     except subprocess.TimeoutExpired:
         elapsed = int((time.monotonic() - t0) * 1000)
@@ -276,12 +291,8 @@ def suggest_test_commands(repo_path: Path, file_path: str = "") -> tuple[str, li
 
 
 def _find_python_runner(repo_path: Path) -> list[str] | None:
-    """Return the pytest invocation to use, or None if no runner is found."""
-    # Prefer the venv's pytest
-    for venv_dir in (".venv", "venv", ".env", "env"):
-        venv_pytest = repo_path / venv_dir / "bin" / "pytest"
-        if venv_pytest.is_file():
-            return [str(venv_pytest)]
+    """The pytest invocation to use, or None if no runner is found. Never one inside *repo_path*: that tree is a
+    patch's, and a runner the patch supplies would decide its own result."""
     # System pytest
     if shutil.which("pytest"):
         return ["pytest"]
