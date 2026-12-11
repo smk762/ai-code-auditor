@@ -141,6 +141,25 @@ def _finding(file_path: str, line: int) -> Finding:
                    title="empty name crashes", description="d", evidence="e", recommendation="r", source="test")
 
 
+def test_code_root_reaches_pack_callers_as_a_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-b0d205e4a9: the code_root branch passed the raw argument (a str) while the
+    repo_path branch, and the snippet and test-command calls beside it, pass a Path."""
+    tree = tmp_path / "export"
+    (tree / "pkg").mkdir(parents=True)
+    (tree / "pkg" / "m.py").write_text("def save_item():\n    return 1\n", encoding="utf-8")
+    seen: list[object] = []
+
+    def spy(root, file_path, line, symbol=""):
+        seen.append(root)
+        return {}
+
+    monkeypatch.setattr("auditor.agent_pack.pack_callers", spy)
+    build_pack_from_finding(
+        _finding("pkg/m.py", 1), repo_path=tmp_path / "mirror", code_root=str(tree),
+    )
+    assert len(seen) == 1 and isinstance(seen[0], Path) and seen[0] == tree
+
+
 def test_pack_brief_has_callers_section_in_an_untrusted_block(repo: Path) -> None:
     pack = build_pack_from_finding(_finding("lib.py", 12), repo_path=repo)
     assert pack.impact["callers"]["symbol"] == "resolve_target"

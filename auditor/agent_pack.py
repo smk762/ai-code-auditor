@@ -531,7 +531,7 @@ def build_pack_from_finding(
             # scripts are read from the exported tree too.
             tool, cmds = suggest_test_commands(Path(code_root), code_file)
             snippet = read_code_snippet(Path(code_root), code_file, finding.line)
-            callers = pack_callers(code_root, code_file, finding.line, symbol)
+            callers = pack_callers(Path(code_root), code_file, finding.line, symbol)
         else:
             snippet, callers = "", {}
     else:
