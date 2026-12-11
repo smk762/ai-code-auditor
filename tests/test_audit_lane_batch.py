@@ -450,12 +450,22 @@ def test_an_unanswered_send_past_the_first_page_is_taken_as_sent(env: Path) -> N
     assert get_ledger().reserved("audit") > 0
 
 
-@pytest.mark.parametrize("kind", ["timeout", "never connected", "400", "529"])
+def test_an_unanswered_send_the_api_does_not_list_yet_keeps_its_hold(env: Path) -> None:
+    sdk = _SDK()  # the create may still land after the listing is read: an empty list settles nothing
+    sdk.create_error = _api_error("timeout")
+    sdk.list = lambda **kw: SimpleNamespace(data=[])
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    with pytest.raises(br.BatchMaybeSent):
+        br.submit_queue(c, q)
+    assert get_ledger().reserved("audit") > 0
+
+
+@pytest.mark.parametrize("kind", ["never connected", "400", "529"])
 def test_a_send_that_made_no_batch_frees_its_hold(env: Path, kind: str) -> None:
     sdk = _SDK()
     sdk.create_error = _api_error(kind)
-    if kind == "timeout":
-        sdk.list = lambda **kw: SimpleNamespace(data=[])
     c = _client(sdk)
     q = c.batch_queue = br.audit_queue(c)
     c.analyze_code(_unit(), "/m/r")

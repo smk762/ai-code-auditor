@@ -387,7 +387,8 @@ def _unanswered(exc: Exception) -> bool:
 
 def _find_sent(llm: LLMClient, cache: ReviewCache, n: int, since: float) -> Any:
     """The batch a send with no answer made: the one of *n* requests the API created from *since* on that the cache
-    doesn't hold. None when the API lists none; BatchMaybeSent when it can't be listed or there are several.
+    doesn't hold. None when the API lists none (which doesn't prove none was made); BatchMaybeSent when it can't be
+    listed or there are several.
     The listing (newest first) is read page by page until it passes *since*, so a busy account can't hide it."""
     try:
         batches = llm.anthropic_client().messages.batches
@@ -457,10 +458,12 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
         batch = llm.anthropic_client().messages.batches.create(
             requests=[{"custom_id": k, "params": p} for k, p in queue.items.items()])
     except Exception as exc:
-        batch = _find_sent(llm, cache, len(queue.items), started) if _unanswered(exc) else None
-        if batch is None:
+        if not _unanswered(exc):
             ledger.release(list(held))
             raise BatchNotSent(str(exc)) from exc
+        batch = _find_sent(llm, cache, len(queue.items), started)
+        if batch is None:  # the create may still land after the listing: unsettled, so the hold stays
+            raise BatchMaybeSent(f"no answer and no batch listed yet: {exc}") from exc
         logger.warning("audit batch %s was sent, though its send failed: %s", batch.id, exc)
     except BaseException:
         ledger.release(list(held))
