@@ -686,7 +686,10 @@ def _build_parser() -> argparse.ArgumentParser:
     crun.add_argument("--nightly", action="store_true",
                       help="Before the nightly loop (ai-audit-pack-loop.service): the Claude budget is "
                            "spend.compare_night_usd in config/limits.yaml (null: no Claude session)")
-    crun.add_argument("--until", default="", help="Start no session after this local time (HH:MM)")
+    crun.add_argument("--until", default="", help="Start no session after this local time (HH:MM): the hard stop")
+    crun.add_argument("--window-minutes", type=_positive_int, default=None,
+                      help="Start no session more than this many minutes after the run starts (--nightly: "
+                           "pack_loop.compare_window_minutes in config/limits.yaml); --until still stops it first")
     crun.add_argument("--dry-run", action="store_true", help="Say what would run and price it; spends nothing")
     crun.add_argument("--json", action="store_true", help="Print it as JSON")
 
@@ -737,6 +740,9 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--model", default="", help="Run every session on this model instead of routing by severity "
                     "(Opus for HIGH+ and security packs, Sonnet for MEDIUM, Haiku or Sonnet for LOW)")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
+    pl.add_argument("--claim-night", action="store_true",
+                    help="The nightly unit's ExecCondition (auditor/night_start.py): exit 0 and record the start if "
+                         "the nightly loop hasn't started yet tonight, else exit 1 so systemd skips the unit")
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
                         "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
@@ -1277,6 +1283,9 @@ def _run_pack_loop(args, out: str) -> None:
     from auditor import pack_loop
     from conductor.publish import public_base_url
 
+    if getattr(args, "claim_night", False):
+        _claim_night(out)
+        return
     if args.nightly:
         from auditor import comparison_sample, limits
 
@@ -1315,6 +1324,10 @@ def _run_pack_loop(args, out: str) -> None:
             raise SystemExit(str(exc)) from exc
     from auditor import limits as _limits
 
+    if args.nightly and not args.dry_run:
+        from auditor import night_start
+
+        night_start.mark_worked(out)  # past its checks: tonight's start holds the night (auditor/night_start.py)
     rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
                         # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
                         provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
@@ -1330,6 +1343,31 @@ def _run_pack_loop(args, out: str) -> None:
         from auditor.comparison_report import refresh_quietly as refresh_comparisons
 
         print(f"comparisons: {refresh_comparisons(out)}", file=sys.stderr)
+
+def _positive_int(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
+def _claim_night(out: str) -> None:
+    """ExecCondition: 0 runs the unit, 1-254 skips it (not a failure), 255 fails it. An error here fails the unit
+    rather than skipping it, so a broken check shows on /ui/timers and in the watchdog instead of a quiet night."""
+    try:
+        from auditor import night_start
+
+        first, row = night_start.claim(out)
+    except Exception as exc:  # noqa: BLE001 — reported, and the unit fails (255) rather than skipping
+        print(f"pack-loop --claim-night: can't tell whether the loop started tonight: {exc}", file=sys.stderr)
+        sys.exit(255)
+    if first:
+        print(f"pack-loop: the night's first start ({row['at']})")
+        return
+    print(f"pack-loop: skipped: the nightly loop already started tonight at {row['at']} "
+          f"(one run a night: auditor/night_start.py)")
+    sys.exit(1)
+
 
 def _run_watchdog(args, out: str) -> None:
     from dataclasses import asdict
@@ -1802,11 +1840,29 @@ def _run_compare(args: argparse.Namespace) -> None:
         sys.exit(f"ai-audit compare: {exc}")
 
 
-def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
-    """``ai-audit compare draw|run``: a comparison's fixed sample (auditor/comparison_sample.py)."""
+def _compare_deadline(args: argparse.Namespace, now=None):
+    """``compare run``'s deadline: the run's window from now (``--window-minutes``, or with ``--nightly``
+    ``pack_loop.compare_window_minutes``), cut by ``--until``, the night's hard stop. None: no deadline."""
     from datetime import datetime
     from datetime import time as dtime
 
+    from auditor import comparison_sample
+
+    now = now or datetime.now().astimezone()
+    until = None
+    if args.until:
+        hh, mm = (int(x) for x in args.until.split(":"))
+        until = datetime.combine(now.date(), dtime(hh, mm)).astimezone()
+    minutes = getattr(args, "window_minutes", None)
+    if minutes is None and args.nightly:
+        from auditor import limits
+
+        minutes = limits.count("pack_loop.compare_window_minutes")
+    return comparison_sample.window_deadline(now, minutes=minutes, until=until)
+
+
+def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
+    """``ai-audit compare draw|run``: a comparison's fixed sample (auditor/comparison_sample.py)."""
     from auditor import comparison_report, comparison_sample, comparisons
 
     c = comparisons.by_name(args.comparison)
@@ -1842,11 +1898,13 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
             left = night.get("anthropic")
             night["anthropic"] = min(claude, left) if left is not None else 0.0
         by_lane = {k: v for k, v in comparison_sample.lanes(c, pl).items() if v["ids"]}
-        print(json.dumps({"plan": pl, "price": price, "night_budgets_left": night, "lanes": by_lane}, indent=2,
-                         default=str)
+        stop = _compare_deadline(args)
+        print(json.dumps({"plan": pl, "price": price, "night_budgets_left": night, "lanes": by_lane,
+                          "deadline": stop.isoformat(timespec="minutes") if stop else None}, indent=2, default=str)
               if args.json else "\n".join([comparison_sample.render_plan(pl), comparison_report.render_sample(price),
                                            f"night budgets left for this run: {night}",
-                                           comparison_sample.render_lanes(by_lane, night, deadline=args.until)]))
+                                           comparison_sample.render_lanes(
+                                               by_lane, night, deadline=stop.strftime("%H:%M") if stop else "")]))
         return
     if pl["complete"]:
         print(comparison_sample.render_plan({**pl, "stopped": "the sample is done: nothing to run"}))
@@ -1857,10 +1915,9 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
         args.budget_usd = limits.usd("spend.compare_night_usd") or 0.0  # 0: outside arms only
     elif args.budget_usd is None or args.budget_usd <= 0:
         sys.exit("ai-audit compare run: --budget-usd is required (run --dry-run first to see the plan and price)")
-    deadline = None
-    if args.until:
-        hh, mm = (int(x) for x in args.until.split(":"))
-        deadline = datetime.combine(datetime.now().date(), dtime(hh, mm)).astimezone()
+    deadline = _compare_deadline(args)
+    if deadline is not None:
+        print(f"compare run: no new session after {deadline.isoformat(timespec='minutes')}")
     from auditor import pack_loop
     from conductor.publish import public_base_url
 

@@ -73,6 +73,14 @@ pack_loop:
     openai: 20      # OpenAI
   # Which model works which pack (the LOW Haiku/Sonnet trial, the outside models' shares) is not a limit: it is
   # the hash-split comparisons in config/comparisons.yaml (#546 task 6). The budgets above still bind every arm.
+  # The hour (0-23, the host's local time) a night begins, for "one nightly loop a night": the loop's unit is
+  # started as soon as the batch review's packs are ready and again when the batch review ends, and only the
+  # night's first start runs (auditor/night_start.py). At or before the batch review's timer (01:30). Default 1.
+  night_start_hour: 1
+  # Minutes from its start a comparison's fixed sample (`ai-audit compare run --nightly`, before the nightly loop)
+  # may start sessions in; its --until (08:00) is still the hard stop. A late start shortens the nightly loop's
+  # share, not the test's. Default 150.
+  compare_window_minutes: 150
 
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.

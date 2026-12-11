@@ -8,7 +8,7 @@ Per unit:
 
 - **state** from ``systemctl --user show``: the service's last result and exit status, the timer's schedule, last
   trigger, next run and whether it is enabled. A service with no timer of its own (the pack loop) names the unit that
-  starts it (``OnSuccess=``).
+  starts it and when (``OnSuccess=``, ``OnFailure=``, or once that unit's packs are ready: ``auditor/night_start.py``).
 - **runs** from the journal, the last ``RUN_DAYS`` days: each run's start, end, result (success, failed, skipped by
   an ``ExecCondition``, or still running) and the CPU it used.
 - **stats**: one line from the job's own report (the pack loop's spend, the watchdog's failures, the replay's size...)
@@ -155,12 +155,27 @@ def runs(unit: str, runner: Runner = _run, *, days: int = RUN_DAYS) -> list[dict
     return done[::-1][:MAX_RUNS]
 
 
-def _started_by(unit: str, unit_dir: Path) -> str:
+# how one unit starts another, in the order shown; Environment=AI_AUDIT_PACKS_READY_UNIT=<unit> is night_start's
+_STARTS = {"Environment": "when its packs are ready", "OnSuccess": "when it succeeds", "OnFailure": "when it fails"}
+
+
+def _started_by(unit: str, unit_dir: Path) -> tuple[str, str]:
+    """The unit that starts *unit* (``OnSuccess=``, ``OnFailure=``, or its pipeline once its packs are ready:
+    ``auditor/night_start.py``), and when, in words: ``("", "")`` for none."""
+    from auditor.night_start import UNIT_VAR
+
     for p in sorted(unit_dir.glob("ai-audit-*.service")):
+        when: list[str] = []
         for line in read_text_lenient(p, default="").splitlines():
-            if line.startswith("OnSuccess=") and f"{unit}.service" in line.split("=", 1)[1].split():
-                return p.stem
-    return ""
+            key, _, value = line.partition("=")
+            if key == "Environment":  # systemd allows quotes and several assignments on one line
+                value = " ".join(w.strip("\"'").removeprefix(f"{UNIT_VAR}=") for w in value.split()
+                                 if w.strip("\"'").startswith(f"{UNIT_VAR}="))
+            if key in _STARTS and f"{unit}.service" in value.split() and _STARTS[key] not in when:
+                when.append(_STARTS[key])
+        if when:
+            return p.stem, ", ".join(w for w in _STARTS.values() if w in when)
+    return "", ""
 
 
 # ── one line of results per job, from its own report ─────────────────────────
@@ -326,7 +341,7 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
         has_timer = (unit_dir / f"{name}.timer").is_file() or name.startswith("ai-audit-profile@")
         timer = _show(f"{name}.timer", TIMER_PROPS, runner) if has_timer else None
         recent = runs(name, runner)
-        started_by = "" if timer else _started_by(name, unit_dir)
+        started_by, started_when = ("", "") if timer else _started_by(name, unit_dir)
         ended = [r for r in recent if r.get("duration_s") is not None and r["result"] == "success"]
         why_paused = paused(name)
         units.append({
@@ -339,6 +354,7 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
             "last_start": _ts(svc.get("ExecMainStartTimestamp", "")), "last_exit": _ts(svc.get("ExecMainExitTimestamp", "")),
             "schedule": _schedule(timer.get("TimersCalendar", ""), timer.get("TimersMonotonic", "")) if timer else "",
             "started_by": started_by,
+            "started_when": started_when,
             "enabled": timer.get("UnitFileState") == "enabled" if timer else bool(started_by),
             "last_trigger": times.get(name, ("", ""))[0] if timer else "",
             "next_run": times.get(name, ("", ""))[1] if timer else "",
@@ -361,7 +377,7 @@ def write(output_dir: str | Path, **kw: Any) -> dict[str, Any]:
 def render(snap: dict[str, Any]) -> str:
     lines = []
     for u in snap["units"]:
-        when = u["schedule"] or (f"after {u['started_by']}" if u["started_by"] else "—")
+        when = u["schedule"] or (f"by {u['started_by'].removeprefix('ai-audit-')}" if u["started_by"] else "—")
         c = u["counts"]
         lines.append(f"{u['health']:8} {u['unit']:32} {when[:22]:22} next {u['next_run'][:16] or '—':16} "
                      f"{c.get('success', 0)} ok/{c.get('failed', 0)} failed/{c.get('skipped', 0)} skipped  "
