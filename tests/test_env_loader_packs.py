@@ -101,6 +101,8 @@ def test_the_suite_file_is_looked_up_in_cortex_order(tmp_path: Path):
     assert suite_file_candidates({}, home) == [home / ".config/argus/suite.env", ETC_SUITE_FILE]
     assert suite_file_candidates({"XDG_CONFIG_HOME": str(tmp_path / "x")}, home)[0] == tmp_path / "x/argus/suite.env"
     assert suite_file_candidates({"ARGUS_ENV_FILE": "none"}, home) == []
+    # cortex >= 0.20 ignores a relative XDG_CONFIG_HOME (the XDG spec): it would name a file under the cwd
+    assert suite_file_candidates({"XDG_CONFIG_HOME": "rel"}, home) == [home / ".config/argus/suite.env", ETC_SUITE_FILE]
     (home / ".config/argus").mkdir(parents=True)
     (home / ".config/argus/suite.env").write_text("A=1\n", encoding="utf-8")
     assert suite_file({}, home) == home / ".config/argus/suite.env"  # the first that exists, and only that one

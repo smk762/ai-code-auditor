@@ -19,7 +19,8 @@ Off by default. ``ARGUS_GPU_COORDINATOR=broker`` turns it on, with argus-cortex'
 defaults to ``none`` here, not cortex's ``lease``.
 
 * **Fails open.** An unreachable broker (or a 5xx) is cortex's fallback: no gating, the
-  configured endpoint. A 4xx (a bad token, an incompatible version), a bad config or any
+  configured endpoint. A plain-``http://`` broker URL whose host is neither loopback nor in
+  ``ARGUS_PLAIN_HTTP_KEY_HOSTS`` counts as unreachable (cortex >= 0.20 never sends it the token). A 4xx (a bad token, an incompatible version), a bad config or any
   other error taking the lease is logged and the work goes to the configured endpoint too.
   Either way the grant's ``state`` says so, and the nightly run records it in ``extra``.
 * **Refusals are not backend failures.** A refused or timed-out lease, or a grant whose

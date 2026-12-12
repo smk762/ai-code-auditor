@@ -29,8 +29,9 @@ dependencies = [
   "bandit>=1.9.4,<1.10",
   # argus-iris GPU leases around local-Ollama work (auditor/gpu_lease.py, #51): cortex's broker client.
   # 0.13 speaks lease_version 1.1 (progress) and re-registers gpu-tenant.yaml after a broker restart.
-  # 0.14: argus_cortex.hashing.sha256_hex (wiki/public.py).
-  "argus-cortex[remote]>=0.14,<0.18",
+  # 0.14: argus_cortex.hashing.sha256_hex (wiki/public.py). 0.20: the floor this is tested against; its broker
+  # client sends no token to a plain-http broker host unless ARGUS_PLAIN_HTTP_KEY_HOSTS names it (#771).
+  "argus-cortex[remote]>=0.20,<0.21",
   # Its token patterns screen scanned-repo text for committed credentials before any model request
   # (auditor/secret_screen.py, #759), in-process per chunk. Pinned: a new release can change what is replaced.
   "detect-secrets==1.5.0",
