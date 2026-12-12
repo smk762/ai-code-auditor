@@ -60,7 +60,7 @@ semantic = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.13.2" },
     { name = "anthropic", specifier = ">=2.8.0" },
-    { name = "argus-cortex", extras = ["remote"], specifier = ">=0.14,<0.18" },
+    { name = "argus-cortex", extras = ["remote"], specifier = ">=0.20,<0.21" },
     { name = "bandit", specifier = ">=1.9.4,<1.10" },
     { name = "boto3", specifier = ">=1.34.0" },
     { name = "faiss-cpu", marker = "extra == 'semantic'", specifier = ">=1.8.0" },
@@ -320,14 +320,14 @@ wheels = [
 
 [[package]]
 name = "argus-cortex"
-version = "0.17.0"
+version = "0.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/43/b0/0144520b7675fd05b92e6e58fc7fc3e2696ea484fb04853bc6ef1a970f1a/argus_cortex-0.17.0.tar.gz", hash = "sha256:7cf9a782b1175e64dd89b5e0efc3299e2f8a3f94cdc5830de2437ad28a7c8773", size = 426626, upload-time = "2026-11-29T10:13:55.55Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/36/fb/e5aa899ab1245373d2e8d47590774126f7ec67b3f4555a74de4958b590c9/argus_cortex-0.20.0.tar.gz", hash = "sha256:6168e13946567f39f87894ddf0c5b9ba23fdf125a9d0539b29150bb645cb0a08", size = 556723, upload-time = "2026-12-09T09:19:55.256Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b8/22/f595c943dc731ad4d9b9a50aff57182fa6b8b388cf47f4cc82cab73a181b/argus_cortex-0.17.0-py3-none-any.whl", hash = "sha256:bee3eec88e585d92c6aa6e30568c3d9b916ce89d5fa5f5d179a7133279c08125", size = 169459, upload-time = "2026-11-29T10:13:54.07Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/0a/a80ed8d0e45b8f5766c1dcd613d86e5cc78c5e898fea819e0cc9eef8d748/argus_cortex-0.20.0-py3-none-any.whl", hash = "sha256:525a9e134ee6cc57b0317ccdbf93327ed333c8bc1e22ee56f96cb7d5d428fe09", size = 220805, upload-time = "2026-12-09T09:19:53.789Z" },
 ]
 
 [package.optional-dependencies]

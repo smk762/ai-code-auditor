@@ -255,9 +255,41 @@ def test_a_scope_takes_one_lease_at_its_first_model_call(monkeypatch) -> None:
 
 # --- fails open ---------------------------------------------------------------------------------------------------
 
-def _broker(handler) -> BrokerCoordinator:
-    return BrokerCoordinator("http://broker.test:8120", tenant="ai-code-auditor", token="t",
+def _broker(handler, url: str = "https://broker.test:8120") -> BrokerCoordinator:
+    return BrokerCoordinator(url, tenant="ai-code-auditor", token="t",
                              fallback=NullCoordinator(), transport=httpx.MockTransport(handler))
+
+
+def _granting_broker(seen: list[httpx.Request]):
+    def broker(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/leases":
+            return httpx.Response(200, json={"lease_version": "1.1", "lease_id": "abc", "state": "granted",
+                                             "node": "jarrah", "base_url": "http://jarrah:11434", "ttl_s": 60})
+        return httpx.Response(200, json={"lease_version": "1.1", "lease_id": "abc", "state": "released"})
+
+    return broker
+
+
+def test_a_plain_http_broker_gets_no_token_and_fails_open(monkeypatch) -> None:
+    """cortex >= 0.20 (#771): over plain http to a host that is neither loopback nor in ARGUS_PLAIN_HTTP_KEY_HOSTS
+    the broker token is never sent; the broker counts as unreachable and the work runs ungated on the configured
+    endpoint. Configure the broker as https, or list its host:port in ARGUS_PLAIN_HTTP_KEY_HOSTS."""
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    seen: list[httpx.Request] = []
+    _use(monkeypatch, _broker(_granting_broker(seen), url="http://broker.test:8120"))
+    with _lease() as grant:
+        assert (grant.state, grant.endpoint) == ("fallback", LOCAL)
+    assert not any("authorization" in r.headers for r in seen)
+
+
+def test_a_plain_http_broker_listed_in_plain_http_key_hosts_gets_its_token(monkeypatch) -> None:
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "broker.test:8120")
+    seen: list[httpx.Request] = []
+    _use(monkeypatch, _broker(_granting_broker(seen), url="http://broker.test:8120"))
+    with _lease() as grant:
+        assert (grant.state, grant.endpoint) == ("granted", "http://jarrah:11434/api/generate")
+    assert seen and all(r.headers.get("authorization") == "Bearer t" for r in seen)
 
 
 def test_unreachable_broker_fails_open_to_the_configured_endpoint(monkeypatch) -> None:
