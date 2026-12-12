@@ -196,6 +196,9 @@ class AgentCodingPack:
             "url": url,
             "detected_at": (self.provenance or {}).get("detected_at", ""),
             "status_updated_at": self.status_updated_at or "",
+            # which note closed a wontfix pack, to tell a bulk close (#645) without reading every pack
+            **({"note_key": _wontfix_key(self.status_note) if (self.status_note or "").strip() else ""}
+               if self.status == "wontfix" else {}),
             "draft_pr_url": (self.repair or {}).get("draft_pr_url") or "",
             # a diff audit's finding: on a line the diff added, or older code beside it (#617)
             **({"diff_origin": o} if (o := (self.provenance or {}).get("diff_origin")) else {}),
@@ -670,8 +673,12 @@ def _read_pack_yaml(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> None:
-    """Re-emitting a pack must not reset an agent-set status back to ``open``."""
+def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
+                          wontfix_closes: WontfixCloses | None = None) -> None:
+    """Re-emitting a pack must not reset an agent-set status back to ``open``.
+
+    With *wontfix_closes* (a scan's re-detection, :func:`wontfix_closes`) a wontfix pack is reported again:
+    see :func:`_reported_again_wontfix`."""
     prev = AgentCodingPack.from_dict(existing, fallback_id=pack.work_item_id)
     if prev.governance.get("recurrence_of") and not pack.governance.get("recurrence_of"):
         pack.governance["recurrence_of"] = prev.governance["recurrence_of"]
@@ -710,6 +717,80 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> No
         closed_by_gc = re.match(r"gc \((\w+)\)", str(prev.status_note or ""))
         pack.apply_status("open", f"reported again after pack GC closed it ({closed_by_gc.group(1)})" if closed_by_gc
                           else "reported again after it was closed as obsolete (not by pack GC)")
+    elif pack.status == "wontfix" and wontfix_closes is not None:
+        _reported_again_wontfix(pack, wontfix_closes)
+
+
+# A wontfix's note → when each wontfix pack with that note was closed, from the index (``note_key``).
+WontfixCloses = dict[str, list[datetime]]
+# A bulk-closed pack reported again reopens at these severities (#645's metric: open HIGH/MEDIUM findings hidden
+# by an unchecked bulk wontfix). Below them it stays closed, as the issue's triage left LOW: no backlog of LOWs.
+BULK_REOPEN_SEVERITIES = frozenset({"CRITICAL", "HIGH", "MEDIUM"})
+_REPORTED_AGAIN = "reported again ("
+
+
+def _parse_at(raw: Any) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def wontfix_closes(output_dir: str | Path, entries: list[dict[str, Any]] | None = None) -> WontfixCloses:
+    """When each wontfix pack was closed, by its note's key: what tells a bulk close (#645).
+
+    Read from the index; an entry written before the index carried ``note_key`` is read from its pack (until the
+    index is next rebuilt)."""
+    out: WontfixCloses = defaultdict(list)
+    for e in _index_entries(output_dir) if entries is None else entries:
+        if e.get("status") != "wontfix":
+            continue
+        key, at = e.get("note_key"), e.get("status_updated_at")
+        if key is None:
+            data = load_pack(output_dir, str(e.get("id") or "")) or {}
+            note = str(data.get("status_note") or "")
+            key, at = (_wontfix_key(note) if note.strip() else ""), data.get("status_updated_at")
+        if key and (t := _parse_at(at)):
+            out[str(key)].append(t)
+    return out
+
+
+def bulk_wontfix_others(note: str, closed_at: str, closes: WontfixCloses) -> int:
+    """How many other packs *note* closed within ``BULK_WONTFIX_HOURS`` of this one, the bar
+    ``update_pack_status`` refuses a new bulk close at. 0 for a person's override, a decision of its own."""
+    at = _parse_at(closed_at)
+    if not (note or "").strip() or note.startswith(OVERRIDE_PREFIX) or at is None:
+        return 0
+    span = timedelta(hours=BULK_WONTFIX_HOURS).total_seconds()
+    return max(0, sum(abs((t - at).total_seconds()) <= span for t in closes.get(_wontfix_key(note), ())) - 1)
+
+
+def _reported_again_wontfix(pack: AgentCodingPack, closes: WontfixCloses) -> None:
+    """A scan reported a wontfix pack's finding again (#645).
+
+    A bulk wontfix (its note closed :data:`BULK_WONTFIX_MAX` other packs at once, so nobody checked this one)
+    reopens at :data:`BULK_REOPEN_SEVERITIES`: it is no judgment about this code. Any other wontfix was decided
+    for this pack and keeps absorbing re-detections, or every dismissed finding would come back nightly. What
+    stays wontfix gets one status-less "reported again" line, updated on each re-detection, so neither the
+    decision's date and note nor the metrics that count wontfix decisions move, and the bounded history isn't
+    flooded."""
+    run = str((pack.provenance or {}).get("run_id") or "") or "a scan"
+    others = 0 if (pack.governance or {}).get("duplicate_of") else bulk_wontfix_others(
+        pack.status_note, pack.status_updated_at, closes)
+    bulk = others >= BULK_WONTFIX_MAX
+    severity = str((pack.priority or {}).get("severity") or "").upper()
+    if bulk and severity in BULK_REOPEN_SEVERITIES:
+        pack.apply_status("open", f"reported again after a bulk wontfix: its note closed {others} other packs "
+                                  f"within {BULK_WONTFIX_HOURS}h, so nobody checked this one ({run}, #645)")
+        return
+    last = pack.status_history[-1] if pack.status_history else {}
+    times = int(last.get("times") or 1) + 1 if "status" not in last and str(last.get("note") or "").startswith(
+        _REPORTED_AGAIN) else 1
+    why = f"a bulk close of {others + 1} packs, left closed at {severity or 'no severity'}" if bulk else (
+        "as decided for this pack")
+    entry = {"note": f"{_REPORTED_AGAIN}{run}); still wontfix, {why}", "at": utc_now_iso(), "times": times}
+    pack.status_history = [*pack.status_history[:-1 if times > 1 else None], entry][-_STATUS_HISTORY_MAX:]
 
 
 def write_pack(
@@ -717,14 +798,19 @@ def write_pack(
     output_dir: str | Path,
     *,
     preserve_status: bool = True,
+    wontfix_closes: WontfixCloses | None = None,
 ) -> Path:
+    """Write *pack*, carrying the stored lifecycle over unless *preserve_status* is false.
+
+    A scan's re-detection passes *wontfix_closes* (:func:`wontfix_closes`): a wontfix pack it repeats is
+    then reported again (:func:`_reported_again_wontfix`)."""
     root = packs_dir(output_dir)
     root.mkdir(parents=True, exist_ok=True)
     path = pack_file_path(output_dir, pack.work_item_id)
     if preserve_status and path.exists():
         existing = _read_pack_yaml(path)
         if existing:
-            _carry_over_lifecycle(pack, existing)
+            _carry_over_lifecycle(pack, existing, wontfix_closes)
     if not pack.repair.get("intent_markdown"):
         pack.repair["intent_markdown"] = pack.to_brief_md()
     # Atomic: a concurrent load_pack must never read half a YAML (it would 404 a real pack).
@@ -1438,6 +1524,7 @@ def emit_packs_from_worker_results(
     packs: list[AgentCodingPack] = []
     draft_pr_by_repo = draft_pr_by_repo or {}
     draft_pr_by_pack = draft_pr_by_pack or {}
+    closes = wontfix_closes(output_dir)
     for task in tasks:
         result = results_by_id.get(task.id)
         if result is None:
@@ -1463,7 +1550,7 @@ def emit_packs_from_worker_results(
             if pr_url:
                 pack.repair["draft_pr_url"] = pr_url
                 pack.apply_status("in_progress", f"Draft PR opened: {pr_url}")
-            write_pack(pack, output_dir)
+            write_pack(pack, output_dir, wontfix_closes=closes)
             packs.append(pack)
 
     rebuild_index(output_dir, public_base_url=public_base_url)
@@ -1682,8 +1769,9 @@ def emit_packs_from_findings(
         recurred = link_recurrences([p for p in packs if p.work_item_id not in merged.values()], output_dir)
         if recurred:
             logger.info("%d %s packs repeat a resolved pack (recurrence_of)", len(recurred), kind)
+        closes = wontfix_closes(output_dir)
         for pack in packs:
-            write_pack(pack, output_dir)
+            write_pack(pack, output_dir, wontfix_closes=closes)
         upsert_index_entries(output_dir, packs, public_base_url=public_base_url)
     if ingest_rag and packs:
         ingest_packs_to_rag(packs, output_dir=output_dir)

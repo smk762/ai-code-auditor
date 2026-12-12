@@ -40,9 +40,11 @@ repos:
     # The suite rules' test samples: each positive must trigger its rule, so no scan pass reads them as product
     # code. The nightly rules.fixtures gate runs check.py on them from the catalogue, not through the scan.
     # adr/fixtures are the ADR linter's test fixtures, not product code.
+    # scripts/fixtures are the workflow checkers' before/after samples (seeded bad config, #655).
     exclude:
       - suite-rules/fixtures/**
       - adr/fixtures/**
+      - scripts/fixtures/**
 
   - name: argus-cortex
     path: ~/mirrors/argus-cortex
@@ -311,6 +313,9 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Guard fixtures: the class guards' seeded bad code (#655), not product code.
+    exclude:
+      - scripts/tests/fixtures/**
 
   - name: voluptas
     path: ~/mirrors/voluptas
@@ -335,6 +340,9 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Guard fixtures: the class guards' seeded bad code (#655), not product code.
+    exclude:
+      - tests/fixtures/*_guard/**
 
 output_dir: reports
 graph_db_path: graph/ecosystem_graph.db

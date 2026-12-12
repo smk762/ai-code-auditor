@@ -143,3 +143,64 @@ def test_dedupe_existing_packs(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     [again] = _emit(tmp_path, [_f("Provider API keys stored as plain base64 text", file="/m/x/keys.py")], "run-9")
     assert again == claimed
+
+
+def test_a_redetected_wontfix_keeps_its_decision_and_says_it_was_reported_again(tmp_path: Path) -> None:
+    """#645: a re-detection merged into a wontfix pack used to leave no trace. A wontfix decided for its own
+    pack still absorbs it (or every dismissed finding comes back nightly), with one "reported again" line."""
+    [declined] = _emit(tmp_path, [_f("Debug logging on by default", file="/m/x/cfg.py")], "run-1")
+    update_pack_status(tmp_path, declined, "wontfix", "intended: cfg.py only enables it under DEBUG=1")
+    before = load_pack(tmp_path, declined)
+
+    for run in ("diff-2", "diff-3"):
+        [again] = _emit(tmp_path, [_f("Debug logging enabled by default", file="/m/x/cfg.py")], run,
+                        kind="diff_audit")
+        assert again == declined
+    pack = load_pack(tmp_path, declined)
+    assert (pack["status"], pack["status_note"], pack["status_updated_at"]) == (
+        "wontfix", before["status_note"], before["status_updated_at"])
+    hist = pack["status_history"]
+    assert hist[:-1] == before["status_history"]  # one line, kept up to date, not one per night
+    assert hist[-1]["note"].startswith("reported again (diff-3)") and hist[-1]["times"] == 2
+    assert "status" not in hist[-1]  # not a new wontfix decision for the metrics that count those
+
+
+def test_a_bulk_wontfix_reopens_when_its_finding_is_reported_again(tmp_path: Path, monkeypatch) -> None:
+    """#645: one note closed 1,709 packs nobody had checked one by one, and re-detections merged into them
+    silently. A wontfix whose note closed BULK_WONTFIX_MAX other packs within BULK_WONTFIX_HOURS (the bar
+    update_pack_status refuses a new bulk close at) reopens at MEDIUM and above when a scan reports its finding
+    again. A LOW stays closed, as the issue's triage left the LOWs, but no longer silently."""
+    from datetime import UTC, datetime, timedelta
+
+    from auditor.agent_pack import AgentCodingPack, rebuild_index, write_pack
+    from auditor.history_replay import is_system_change
+
+    monkeypatch.setattr(agent_pack, "BULK_WONTFIX_MAX", 2)
+    files = ("a", "b", "c", "d", "e")
+    ids = [_emit(tmp_path, [_f(f"Unchecked return value of save() in {f}", file=f"/m/x/{f}.py")], "run-1")[0]
+           for f in files]
+    bulk = "Closed: importer-only diff_audit finding, the nightly reviews these files"
+    old = (datetime.now(UTC) - timedelta(hours=agent_pack.BULK_WONTFIX_HOURS + 2)).isoformat()
+    for pid, note, at in ((ids[0], bulk, None), (ids[1], bulk, None), (ids[2], bulk, None), (ids[3], bulk, old),
+                          (ids[4], bulk, None)):
+        pack = AgentCodingPack.from_dict(load_pack(tmp_path, pid))
+        pack.apply_status("wontfix", note)  # closed before update_pack_status refused bulk notes
+        if at:
+            pack.status_updated_at = at
+        write_pack(pack, tmp_path, preserve_status=False)
+    rebuild_index(tmp_path)
+
+    got = _emit(tmp_path, [_f(f"save() return value is not checked in {f}", file=f"/m/x/{f}.py", n=i,
+                              sev="LOW" if f == "e" else "MEDIUM") for i, f in enumerate(files)], "diff-2",
+                kind="diff_audit")
+    assert got == ids  # merged, not twins
+    reopened = load_pack(tmp_path, ids[0])
+    assert reopened["status"] == "open"
+    assert reopened["status_note"].startswith("reported again after a bulk wontfix")
+    assert is_system_change(reopened["status_note"])  # a system change, not an agent's or a person's
+    assert [load_pack(tmp_path, i)["status"] for i in ids] == ["open", "open", "open", "wontfix", "wontfix"]
+    assert load_pack(tmp_path, ids[4])["status_history"][-1]["note"] == (
+        "reported again (diff-2); still wontfix, a bulk close of 4 packs, left closed at LOW")
+    # the same note a day apart is two decisions, not one bulk close: it keeps absorbing, with the line
+    assert load_pack(tmp_path, ids[3])["status_history"][-1]["note"].startswith("reported again (diff-2)")
+    assert {e["id"]: e["status"] for e in list_packs(tmp_path, layer="specialist", limit=100)}[ids[0]] == "open"

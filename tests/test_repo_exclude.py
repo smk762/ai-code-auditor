@@ -34,6 +34,45 @@ def test_argus_ci_excludes_its_suite_rules_fixtures_and_nothing_else() -> None:
         assert not excluded(rel, patterns), rel
 
 
+# Guard and checker fixtures: seeded bad code that must trigger its guard or checker (#655). The tests beside them,
+# and fixtures that aren't a guard's, are scanned.
+_FIXTURES = {
+    "ai-code-auditor": (
+        ("tests/fixtures/undecodable_input_guard/unguarded.py", True),
+        ("tests/fixtures/path_traversal_guard/guarded.py", True),
+        ("tests/fixtures/blind_except_guard/a/b.py", True),
+        ("tests/fixtures/semgrep/canary.py", False),
+        ("tests/fixtures/review_keys/corpus.py", False),
+        ("tests/test_blind_except_guard.py", False),
+        ("tests/fixtures_guard.py", False),
+        ("auditor/guard.py", False),
+    ),
+    "agent-composer": (
+        ("scripts/tests/fixtures/fail_open_flag_guard/unguarded.py", True),
+        ("scripts/tests/fixtures/blocking_io_async_guard/guarded.py", True),
+        ("scripts/tests/test_debug_print_guard.py", False),
+        ("scripts/tests/_guard_scan.py", False),
+        ("scripts/fixtures/x.py", False),
+        ("tests/fixtures/x.py", False),
+    ),
+    "argus-ci": (
+        ("scripts/fixtures/dockerfile-user/argus-cull-157-before.Dockerfile", True),
+        ("scripts/fixtures/unpinned/argus-pkg-template-33-before.yml", True),
+        ("scripts/fixtures/image-latest/argus-pkg-template-release.yml.jinja", True),
+        ("scripts/check_dockerfile_user.py", False),
+        ("scripts/test_check_dockerfile_user.py", False),
+        ("scripts/fixtures-old/x.yml", False),
+    ),
+}
+
+
+def test_guard_and_checker_fixtures_are_excluded_and_the_tests_beside_them_are_not() -> None:
+    by_name = {r.name: r for r in load_ecosystem_config().repos}
+    for name, cases in _FIXTURES.items():
+        for rel, want in cases:
+            assert excluded(rel, by_name[name].exclude) is want, (name, rel)
+
+
 # Generated or synced copies. Each is scanned in the repo that owns it.
 _COPIED = {
     "argus-assay": (
