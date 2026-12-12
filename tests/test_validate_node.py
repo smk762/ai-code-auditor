@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from auditor import validate_node, validator
-from auditor.validate_node import error_ids, node_files, project_checks
 from auditor.contracts import ValidationResult
+from auditor.validate_node import error_ids, node_files, project_checks
 from auditor.validator import extract_failure_summary, validate_patch_tree
 
 needs_npm = pytest.mark.skipif(shutil.which("npm") is None or shutil.which("node") is None,
