@@ -154,8 +154,11 @@ def test_an_estimate_is_never_backed_money_and_never_in_a_verdict() -> None:
     assert rows[("interactive", SONNET)]["usd"] is None and rows[("interactive", SONNET)]["usd_estimate"] > 0
     weeks = cost_efficiency.estimates_by_agent_week(work, recs)
     assert sum(g["usd"] for g in weeks) == pytest.approx(sum(w.usd or 0 for w in work))
-    assert all(c["cheaper_side"]["n"] == 0 for c in cost_efficiency.cheaper_model_cells(work)
-               if c["cheaper"] == SONNET), "an interactive unit is never compared"
+    # An empty filter makes all() True, so a dropped or relabelled Sonnet cell would pass without
+    # checking the interactive unit. The cell has to be there, and then empty on the cheaper side.
+    cells = [c for c in cost_efficiency.cheaper_model_cells(work) if c["cheaper"] == SONNET]
+    assert cells, "expected a Sonnet cheaper-model cell so the interactive unit is actually checked"
+    assert all(c["cheaper_side"]["n"] == 0 for c in cells), "an interactive unit is never compared"
 
 
 # ── cheaper-model cells ──────────────────────────────────────────────────────
