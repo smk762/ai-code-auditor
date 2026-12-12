@@ -33,8 +33,13 @@ def test_every_loader_expands_the_checked_in_config(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("AI_AUDIT_HOST_HOME", "/home/host")
     repos = {r.name: r.path for r in load_ecosystem_config(ROOT / "config/ecosystem.yaml").repos}
     cfg = load_mirrors_config(ROOT / "config/repo_mirrors.yaml")
-    assert repos == {m["name"]: m["path"] for m in cfg["mirrors"]}
-    assert all(p.startswith("/home/host/") for p in [*repos.values(), cfg["mirror_root"]])
+    mirrors = {m["name"]: m["path"] for m in cfg["mirrors"]}
+    # The scan loader drops enabled: false. Those repos stay in the mirror set, and their paths still expand.
+    raw = yaml.safe_load((ROOT / "config/ecosystem.yaml").read_text(encoding="utf-8"))
+    disabled = {r["name"] for r in raw["repos"] if r.get("enabled") is False}
+    assert repos == {n: p for n, p in mirrors.items() if n not in disabled}
+    assert set(mirrors) - set(repos) == disabled
+    assert all(p.startswith("/home/host/") for p in [*mirrors.values(), cfg["mirror_root"]])
     assert Path(repos["ai-code-auditor"]) in git_ops.scan_source_paths()
 
 

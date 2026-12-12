@@ -49,6 +49,15 @@ def test_generated_docs_bundle_is_not_scanned() -> None:
     assert "argus-docs" not in _names("config/ecosystem.yaml", "repos")
 
 
+def test_a_disabled_repo_stays_listed_and_out_of_the_scan() -> None:
+    """enabled: false keeps the YAML lists in step. The conductor loads only the enabled set."""
+    from auditor.config import load_ecosystem_config
+
+    assert "argus-squire" in _names("config/ecosystem.yaml", "repos")
+    assert "argus-squire" in _names("config/repo_mirrors.yaml", "mirrors")
+    assert "argus-squire" not in {r.name for r in load_ecosystem_config().repos}
+
+
 # Scanned repos that are not argus packages: shared deps, the public site and this repo. They have no brand stage by design.
 NOT_ARGUS = {"agent-composer", "voluptas", "dragonhound-site", "ai-code-auditor"}
 

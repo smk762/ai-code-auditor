@@ -14,6 +14,13 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared is scanned at dragonhound-site. fixture/frames and the mint wire schema are
+    # copies synced from argus-mint, not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
+      - fixture/frames/**
+      - web/schema/mint-wire.schema.json
 
   - name: argus-atlas
     path: ~/mirrors/argus-atlas
@@ -32,8 +39,10 @@ repos:
     subpath: ""
     # The suite rules' test samples: each positive must trigger its rule, so no scan pass reads them as product
     # code. The nightly rules.fixtures gate runs check.py on them from the catalogue, not through the scan.
+    # adr/fixtures are the ADR linter's test fixtures, not product code.
     exclude:
       - suite-rules/fixtures/**
+      - adr/fixtures/**
 
   - name: argus-cortex
     path: ~/mirrors/argus-cortex
@@ -50,6 +59,11 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared is scanned at dragonhound-site. web/content/curator is synced from argus-curator.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
+      - web/content/curator/**
 
   - name: argus-curator
     path: ~/mirrors/argus-curator
@@ -90,6 +104,10 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared (dragonhound-site). Scanned at its source, so this copy is not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
 
   - name: argus-handbook
     path: ~/mirrors/argus-handbook
@@ -98,6 +116,12 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared is scanned at dragonhound-site. The package docs are imported copies, not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
+      - web/src/content/packages/**
+      - web/public/package-docs/**
 
   - name: argus-herald
     path: ~/mirrors/argus-herald
@@ -130,6 +154,10 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared (dragonhound-site). Scanned at its source, so this copy is not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
 
   - name: argus-mask
     path: ~/mirrors/argus-mask
@@ -138,6 +166,10 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared (dragonhound-site). Scanned at its source, so this copy is not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
 
   - name: argus-mint
     path: ~/mirrors/argus-mint
@@ -162,6 +194,10 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared (dragonhound-site). Scanned at its source, so this copy is not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
 
   - name: argus-puppet
     path: ~/mirrors/argus-puppet
@@ -178,6 +214,10 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared (dragonhound-site). Scanned at its source, so this copy is not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
 
   - name: argus-realms
     path: ~/mirrors/argus-realms
@@ -186,6 +226,10 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared (dragonhound-site). Scanned at its source, so this copy is not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
 
   - name: argus-retina
     path: ~/mirrors/argus-retina
@@ -202,6 +246,10 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared (dragonhound-site). Scanned at its source, so this copy is not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
 
   - name: argus-scout
     path: ~/mirrors/argus-scout
@@ -214,7 +262,9 @@ repos:
   - name: argus-squire
     path: ~/mirrors/argus-squire
     branch: dev
-    enabled: true
+    # Planning stub. The entry stays so config/repo_mirrors.yaml stays in sync: tests/test_repo_sets.py
+    # compares the YAML lists, not the enabled set. The conductor loads only enabled repos.
+    enabled: false
     allow_outside_models: false  # private on GitHub (checked 2026-12-12)
     provider: local
     subpath: ""
@@ -226,6 +276,10 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared (dragonhound-site). Scanned at its source, so this copy is not product code.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
 
   - name: argus-studio
     path: ~/mirrors/argus-studio
@@ -234,6 +288,12 @@ repos:
     allow_outside_models: true  # public on GitHub (checked 2026-12-07)
     provider: local
     subpath: ""
+    # Vendored dh-shared is scanned at dragonhound-site. The forge schemas are synced from argus-forge.
+    exclude:
+      - web/vendor/dh/**
+      - web/public/dh-theme.js
+      - schema/forge-parity.json
+      - schema/forge-wire.schema.json
 
   - name: argus-survey
     path: ~/mirrors/argus-survey
