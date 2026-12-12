@@ -6,8 +6,9 @@
     python scripts/repo_readiness.py --repos argus-cortex,argus-lens --llm
 
 --repos is a comma list; each name is stripped. A requested name that is not an
-enabled configured repo (typo, or disabled) is recorded in the summary and the
-run exits 1, rather than a partial audit that looks complete.
+enabled configured repo (typo, or disabled), or a list that names no repo, stops the
+run with exit 1 before any snapshot or model call, so a typo never pays for a
+partial audit that looks complete.
 
 Never touches working trees: each repo is `git fetch`ed (remote refs only) and origin/<branch>
 is exported with `git archive` into --snapshot-dir. Writes reports/repo_readiness/<run>/:
@@ -400,13 +401,15 @@ def _select_repos(spec: str, configured) -> tuple[list, list[tuple[str, str]]]:
 
     ``all`` (after strip) is every enabled repo. A comma list is stripped, so
     ``"a, b"`` is ``a`` and ``b`` rather than ``" b"``, which matches nothing and
-    used to be dropped. A typo or a disabled repo is ``(name, "unknown"|"disabled")``
-    so the run records it and exits non-zero instead of a silent partial audit.
+    used to be dropped. A typo or a disabled repo is ``(name, "unknown"|"disabled")``;
+    a list naming nothing at all is ``("", "empty")``. main() refuses either before any work.
     """
     enabled = [r for r in configured if r.enabled]
     if spec.strip() == "all":
         return enabled, []
     wanted = list(dict.fromkeys(part.strip() for part in spec.split(",") if part.strip()))
+    if not wanted:
+        return [], [("", "empty")]
     by_name = {r.name: r for r in configured}
     enabled_names = {r.name for r in enabled}
     repos = [r for r in enabled if r.name in set(wanted)]
@@ -434,9 +437,12 @@ def main() -> int:
     MODEL, EFFORT = args.model, args.effort
 
     repos, missing = _select_repos(args.repos, load_ecosystem_config().repos)
-    for name, why in missing:
-        label = "disabled" if why == "disabled" else "not a configured repo"
-        print(f"  ! {name}: {label}", flush=True)
+    if missing:  # before any snapshot or paid call: a rerun with the right name would pay for the rest again
+        for name, why in missing:
+            label = {"disabled": "disabled", "empty": "--repos names no repo"}.get(why, "not a configured repo")
+            print(f"  ! {name}: {label}" if name else f"  ! {label}", file=sys.stderr, flush=True)
+        print("  nothing audited: fix --repos and rerun", file=sys.stderr, flush=True)
+        return 1
     vis = json.loads(Path(args.visibility).read_text()) if args.visibility else {}
     run = _new_run_dir(ROOT / "reports" / "repo_readiness")
     snapdir = Path(args.snapshot_dir)
@@ -485,20 +491,13 @@ def main() -> int:
     for name in sorted(failed):
         err = " ".join(failed[name].split()).replace("|", "\\|")
         L.append(f"| {name} | ERROR: {err} |" + " |" * 9)
-    for name, why in missing:
-        safe = " ".join(name.split()).replace("|", "\\|")
-        detail = "disabled" if why == "disabled" else "unknown name"
-        L.append(f"| {safe} | ERROR: {detail} |" + " |" * 9)
     L.append(f"\nLLM review: {MODEL} @ {EFFORT}, full source at origin/dev. Cost ${total:.2f}.")
     if failed:
         L.append(f"\n**{len(failed)} repo(s) failed and were not audited:** {', '.join(sorted(failed))}.")
-    if missing:
-        bits = ", ".join(f"{name} ({why})" for name, why in missing)
-        L.append(f"\n**{len(missing)} requested repo(s) did not match an enabled repo and were not audited:** {bits}.")
     (run / "summary.md").write_text("\n".join(L) + "\n")
     print("\n".join(L))
     print(f"\nrun dir: {run}")
-    return 1 if failed or missing else 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
