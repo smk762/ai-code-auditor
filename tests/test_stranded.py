@@ -84,6 +84,36 @@ def test_an_uncommitted_change_this_session_made_blocks_the_stop_once(repo: Path
     assert st.hook({**payload, "stop_hook_active": True}, pr_lookup=no_pr) is None
 
 
+def test_a_stale_edit_on_a_branch_dev_contains_is_left_out(repo: Path, tmp_path: Path) -> None:
+    """An older copy of a file dev has replaced, on a branch dev already contains, is not a PR."""
+    _commit(repo, "README.md", "mid\n")
+    _git(repo, "push", "-q", "origin", "dev")
+    mid = _git(repo, "rev-parse", "HEAD").strip()
+    _commit(repo, "README.md", "later\n")
+    _git(repo, "push", "-q", "origin", "dev")
+    old = repo.parent / "old"
+    _git(repo, "worktree", "add", "-q", "-b", "fix/old", str(old), mid)
+    (old / "README.md").write_text("x\n")  # the first commit, which dev has since replaced
+    assert st.hook(_stop(tmp_path, old, {"file_path": str(old / "README.md")}), pr_lookup=no_pr) is None
+    rep = st.sweep([("proj", repo)], pr_lookup=no_pr, open_prs=lambda p: [])
+    assert not any(i.kind == "uncommitted" for i in rep.items)
+    (old / "README.md").write_text("later\n")  # already what dev has: committing it adds nothing
+    assert st.hook(_stop(tmp_path, old, {"file_path": str(old / "README.md")}), pr_lookup=no_pr) is None
+    (repo / "README.md").write_text("x\n")  # the same leftover in the shared checkout
+    assert st.hook(_stop(tmp_path, repo, {"file_path": str(repo / "README.md")}), pr_lookup=no_pr) is None
+    (old / "README.md").write_text("x\n")
+    (old / "extra.md").write_text("todo\n")  # new content is still work; the stale file is not listed
+    answer = st.hook(_stop(tmp_path, old, {"file_path": str(old / "README.md")}), pr_lookup=no_pr)
+    assert answer and answer["decision"] == "block"
+    assert "extra.md" in answer["reason"] and "README.md" not in answer["reason"]
+    assert "do not commit it or open a PR" in answer["reason"]
+    ahead = _wt(repo, "ahead")
+    _commit(ahead, "fix.py")  # a branch dev does not contain: restoring an old file is a real change
+    (ahead / "README.md").write_text("x\n")
+    answer = st.hook(_stop(tmp_path, ahead, {"file_path": str(ahead / "README.md")}), pr_lookup=no_pr)
+    assert answer and "README.md" in answer["reason"]
+
+
 def test_another_sessions_edits_in_the_shared_checkout_are_not_this_sessions(repo: Path, tmp_path: Path) -> None:
     (repo / "README.md").write_text("someone else's\n")
     _commit(repo, "theirs.py")  # and a commit on dev that this session didn't make

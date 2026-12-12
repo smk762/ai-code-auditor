@@ -18,11 +18,11 @@ commits), and never branch from `main`.
 
 ## 2. Finish with a PR, without asking
 
-If you changed anything, commit it (`TZ=UTC`, with the pack trailers from `pr-summary`), push, and
-open a PR into `dev`. Don't ask first: the PR is the review gate. Open it ready for review. Open it as
-a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area,
-or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body
-what it waits for.
+If you changed anything `dev` does not already contain, commit it (`TZ=UTC`, with the pack trailers from
+`pr-summary`), push, and open a PR into `dev`. Don't ask first: the PR is the review gate. Open it ready
+for review. Open it as a draft only when the change touches auth, secrets, migrations, data deletion or
+another sensitive area, or when it waits on something (a test that can't run yet, evidence still
+unverified), and say in its body what it waits for.
 
 **Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it
 touches a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no
@@ -39,10 +39,17 @@ Pre-merge review: <n> findings; fixed <which>; left for the nightly scan: <n> LO
 
 A later push needs a new marker. Agent PRs from packs are exempt: they carry `validate_patch` evidence.
 
-A session never ends with uncommitted changes, or with commits that aren't in a PR. If you stop before
-the work is done, push anyway and open a draft PR whose body says where you stopped and why. A Claude
-Code Stop hook (`auditor.stranded`) holds the first stop of a session that would leave work like that,
-and `ai-audit stranded` sweeps every checkout daily for what got through.
+A session never ends with uncommitted changes that `dev` does not already contain, or with commits that
+aren't in a PR. If you stop before the work is done, push anyway and open a draft PR whose body says
+where you stopped and why. A Claude Code Stop hook (`auditor.stranded`) holds the first stop of a session
+that would leave work like that, and `ai-audit stranded` sweeps every checkout daily for what got through.
+
+**Stale or obsolete.** Do not commit it and do not open a PR when the edit is an older copy of a file
+`dev` has already replaced, on a branch `dev` already contains (HEAD is an ancestor of `origin/dev`).
+That is a leftover on a merged branch, including one that puts back text a later commit on `dev` removed.
+Leave the checkout as it is, say in one line that you left it because it is stale, and stop. The stop
+hook and the sweep do not count that edit. A change `dev` does not already contain is still work: make
+it from a fresh worktree off `origin/dev` (§1), not as a commit on the merged branch.
 
 **No evidence yet.** When `validate_patch` can't finish (its test run times out, or its environment can't
 run the tests) and nothing else is wrong, don't retry it by hand or wait on it. Open the PR as a draft
