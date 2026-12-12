@@ -41,6 +41,20 @@ def test_gate_allows(text: str) -> None:
     assert public.gate(text, DENY, ["voluptas"]) is None
 
 
+def test_blank_denylist_or_private_name_does_not_block_text() -> None:
+    # an empty pattern matches between non-alphanumerics, so a blank config entry must not
+    # refuse ordinary pages (and a whitespace-only entry must not either)
+    text = "Built by `make`. See the docs.\n\nFine."
+    assert public.gate(text, [""], []) is None
+    assert public.gate(text, [], [""]) is None
+    assert public.gate(text, [" ", "\t", "\n"], []) is None
+    assert public.gate(text, [], [" ", "\t", "\n"]) is None
+    assert public.gate("runs on JARRAH overnight", ["", " ", "Jarrah"], ["", "\n"]) == (
+        "deny-listed term", "Jarrah")
+    assert public.gate("the argus-voluptas bridge", ["", " "], ["", "voluptas"]) == (
+        "private repo named", "voluptas")
+
+
 def test_denylist_is_required(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
     with pytest.raises(FileNotFoundError):

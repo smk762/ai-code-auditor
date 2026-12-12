@@ -121,10 +121,16 @@ def gate(text: str, denylist: list[str], private_names: list[str]) -> tuple[str,
             return "email address", m.group(0)
     if m := _LAN_HOST.search(text):
         return "LAN hostname", m.group(0)
+    # a blank entry escapes to a zero-width pattern that matches at every non-alphanumeric
+    # boundary, so it would refuse nearly all text and report an empty match
     for name in private_names:
+        if not name.strip():
+            continue
         if re.search(rf"(?i)(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text):
             return "private repo named", name
     for term in denylist:
+        if not term.strip():
+            continue
         if re.search(rf"(?i)(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", text):
             return "deny-listed term", term
     return None
