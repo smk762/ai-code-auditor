@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from auditor import secret_screen
 from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,12 @@ def _without_cache_ttl(value: Any) -> Any:
 def estimate_usd(params: dict[str, Any], output_tokens: int, *, batch: bool = True) -> float:
     chars = len(json.dumps(params.get("system", ""), default=str)) + len(json.dumps(params["messages"], default=str))
     return cost_usd(params["model"], int(chars / CHARS_PER_TOKEN), output_tokens, batch=batch)
+
+
+def _screened(req: Request) -> dict[str, Any]:
+    """*req*'s params as sent: committed credentials replaced (``auditor/secret_screen.py``). Its custom_id stays the
+    hash of the params as built, so a result stored before the screen is still found."""
+    return secret_screen.screen_request(req.params, where=req.note)
 
 
 def _gone(exc: BaseException) -> bool:
@@ -478,7 +485,7 @@ class Runner:
             self._update_state(lambda batches, key=key, entry=entry: batches.__setitem__(key, entry))
             try:
                 batch = self.client.messages.batches.create(
-                    requests=[{"custom_id": r.custom_id, "params": r.params} for r in chunk])
+                    requests=[{"custom_id": r.custom_id, "params": _screened(r)} for r in chunk])
             except Exception as exc:
                 if 400 <= (getattr(exc, "status_code", None) or 0) < 500:  # refused: nothing was submitted
                     try:
@@ -515,7 +522,7 @@ class Runner:
     def _run_sync(self, stage: str, todo: list[Request], stats: StageStats) -> None:
         def one(req: Request) -> Result:
             try:
-                with self.client.messages.stream(**req.params) as stream:
+                with self.client.messages.stream(**_screened(req)) as stream:
                     msg = stream.get_final_message()
             except Exception as exc:  # noqa: BLE001 — recorded per request, the stage goes on
                 if _usage_limited(exc):  # every later request would be refused too

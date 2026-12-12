@@ -1,0 +1,422 @@
+"""Committed credentials never reach a model request (#759 task 1, auditor/secret_screen.py).
+
+A fixture file carries obviously fake decoys (documentation examples, built by concatenation so no scanner flags this
+file); every entry point that sends scanned-repo text is driven through a fake client, and no decoy may appear in
+anything the fake records. Line counts hold, and ordinary code goes through byte for byte. No network, no model."""
+from __future__ import annotations
+
+import json
+import logging
+import sys
+import tomllib
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+
+from auditor import secret_screen
+from auditor.config import ModelProviderConfig, RepoConfig
+from auditor.contracts import CodeUnit
+from auditor.llm_client import BatchQueue, LLMClient
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Decoys: well-known documentation examples or plainly fake values. Split so this file holds none whole.
+AWS_ID = "AKIA" + "IOSFODNN7EXAMPLE"
+AWS_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY"
+GITHUB = "ghp_" + "EXAMPLEexample0123456789EXAMPLEexam"[:36].ljust(36, "x")
+SLACK = "xoxb-" + "123456789012-1234567890123-" + "examplefakeexample"
+STRIPE = "sk_" + "live_" + "EXAMPLEfakeEXAMPLEfake00"
+URL_PASSWORD = "Ex4mpleFakePassw0rd"
+JWT = ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + "."
+       + "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ" + "."
+       + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c")
+KEY_LINES = ["MIIEowIBAAKCAQEA" + "EXAMPLEfakeKEYbody" * 3, "Zm9vYmFyEXAMPLEfakeKEYbodyZm9vYmFy" * 2,
+             "EXAMPLEfakeKEYbodyEXAMPLEfakeKEYbody=="]
+PEM = ("-----BEGIN " + "RSA PRIVATE KEY-----\n" + "\n".join(KEY_LINES) + "\n-----END " + "RSA PRIVATE KEY-----")
+# What must never be sent: the values themselves (a placeholder keeps the code around them).
+DECOYS = [AWS_ID, AWS_SECRET, GITHUB, SLACK, STRIPE, URL_PASSWORD, JWT, *KEY_LINES]
+
+SECRETS_FILE = f'''"""Settings for the demo service."""
+import os
+
+AWS_ACCESS_KEY_ID = "{AWS_ID}"
+aws_secret_access_key = "{AWS_SECRET}"
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "{GITHUB}")
+SLACK = "{SLACK}"
+stripe_key = "{STRIPE}"
+DB_URL = "postgres://app:{URL_PASSWORD}@db.internal/app"
+SESSION = "{JWT}"
+SIGNING_KEY = """
+{PEM}
+"""
+
+
+def connect(url=DB_URL):
+    return url.split("@", 1)[-1]
+'''
+
+# Code that looks near a credential and is none: it must come back byte for byte.
+ORDINARY = '''import hashlib
+import uuid
+
+HEADER = "-----BEGIN RSA PRIVATE KEY-----"
+FOOTER = "-----END RSA PRIVATE KEY-----"
+TEMPLATE = "postgres://{user}:{password}@{host}/{db}"
+ENV_TEMPLATE = "redis://:${REDIS_PASSWORD}@cache:6379"
+DOC = "Drop the userinfo: https://user:password@host -> https://***@host; also https://u:p@h and docker://alpine:3@sha"
+SHA = "3f786850e387550fdab836ed7e6dc881de23001b"
+DIGEST = hashlib.sha256(b"x").hexdigest()
+ID = uuid.UUID("12345678-1234-5678-1234-567812345678")
+BLOB = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+password = os.environ["PASSWORD"]
+
+
+def is_private_key(text):
+    return text.strip().startswith(HEADER) and FOOTER in text
+'''
+
+
+def _unit(text: str = SECRETS_FILE, repo: str = "demo") -> CodeUnit:
+    return CodeUnit(id=f"{repo}:settings.py:module", repo=repo, file_path=f"/m/{repo}/settings.py", symbol="module",
+                    kind="module", language="python", start_line=1, end_line=text.count("\n") + 1, raw_text=text)
+
+
+def _leaks(recorded: Any) -> list[str]:
+    blob = json.dumps(recorded, default=repr)
+    return [d for d in DECOYS if d in blob or json.dumps(d)[1:-1] in blob]
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
+    monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "0")
+    monkeypatch.delenv("AI_AUDIT_SPEND_LANE", raising=False)
+    secret_screen._screen.cache_clear()
+
+
+# ── the screen itself ────────────────────────────────────────────────────────
+
+def test_every_decoy_is_replaced_by_its_typed_placeholder_and_every_line_keeps_its_number() -> None:
+    out = secret_screen.screen_text(SECRETS_FILE)
+    assert _leaks(out.text) == []
+    assert out.text.count("\n") == SECRETS_FILE.count("\n")
+    kinds = {h.kind for h in out.hits}
+    assert kinds == {"aws-key", "github-token", "slack-token", "stripe-key", "url-password", "jwt", "private-key"}
+    for before, after in zip(SECRETS_FILE.splitlines(), out.text.splitlines(), strict=True):
+        if not any(d in before for d in DECOYS) and "PRIVATE KEY" not in before:
+            assert after == before  # only the lines holding a value change
+    assert 'AWS_ACCESS_KEY_ID = "<secret:aws-key>"' in out.text
+    assert "postgres://app:<secret:url-password>@db.internal/app" in out.text
+    # each hit names the line its value was on, and never the value
+    lines = SECRETS_FILE.splitlines()
+    for h in out.hits:
+        assert h.kind and not any(d in repr(h) for d in DECOYS)
+        assert any(d in lines[h.line - 1] for d in DECOYS) or "BEGIN" in lines[h.line - 1]
+    assert secret_screen.screen_text(out.text).text == out.text  # screening twice changes nothing
+
+
+def test_ordinary_code_is_unchanged_byte_for_byte() -> None:
+    out = secret_screen.screen_text(ORDINARY)
+    assert out.text == ORDINARY and out.hits == ()
+    assert secret_screen.screen_request({"messages": [{"role": "user", "content": ORDINARY}]}) == \
+        {"messages": [{"role": "user", "content": ORDINARY}]}
+
+
+def test_a_key_cut_off_inside_its_block_is_still_replaced_to_the_end_of_its_lines() -> None:
+    cut = "x = 1\n" + PEM.split("-----END")[0] + "y = 2\n"
+    out = secret_screen.screen_text(cut)
+    assert _leaks(out.text) == [] and out.text.count("\n") == cut.count("\n")
+    assert out.text.endswith("y = 2\n") and out.text.startswith("x = 1\n<secret:private-key>")
+
+
+def test_a_key_in_a_one_line_string_literal_is_replaced() -> None:
+    literal = 'KEY = "' + PEM.replace("\n", "\\n") + '"\nok = True\n'
+    out = secret_screen.screen_text(literal)
+    assert _leaks(out.text) == [] and out.text == 'KEY = "<secret:private-key>"\nok = True\n'
+
+
+def test_a_request_payload_is_copied_not_changed_and_protocol_fields_are_kept() -> None:
+    params = {"model": "m", "max_tokens": 10, "messages": [
+        {"role": "user", "content": [{"type": "text", "text": SECRETS_FILE, "cache_control": {"type": "ephemeral"}}]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "tu1", "name": "read_file", "input": {}}]}]}
+    before = json.dumps(params)
+    out = secret_screen.screen_request(params)
+    assert json.dumps(params) == before  # the caller's object is untouched
+    assert _leaks(out) == [] and out["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert out["messages"][1] == params["messages"][1] and out["model"] == "m"
+
+
+def test_the_log_names_kinds_and_counts_never_a_value(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG):
+        secret_screen.screen_request([{"role": "user", "content": SECRETS_FILE}], where="demo")
+    assert "aws-key x2" in caplog.text and "(demo)" in caplog.text
+    assert _leaks(caplog.text) == []
+
+
+def test_the_same_text_is_screened_the_same_way_so_cached_prefixes_stay_identical() -> None:
+    c = _anthropic_client(lambda **kw: None, briefing=f"## Repo Context\nadmin url postgres://a:{URL_PASSWORD}@h/x")
+    first = c.request_params(c.build_prompt_blocks(_unit(), "/m/demo"))["messages"][0]["content"]
+    other = c.request_params(c.build_prompt_blocks(_unit(ORDINARY), "/m/demo"))["messages"][0]["content"]
+    assert _leaks(first) == [] and _leaks(other) == []
+    assert [b for b in first if "cache_control" in b] == [b for b in other if "cache_control" in b]
+    assert "<secret:url-password>" in other[1]["text"]
+
+
+# ── fail closed ──────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def no_detector(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(sys.modules, "detect_secrets.core.plugins.util", None)
+    secret_screen._patterns.cache_clear()
+    yield
+    secret_screen._patterns.cache_clear()
+
+
+def test_without_the_detector_the_screen_refuses_and_says_why(no_detector: None) -> None:
+    assert not secret_screen.available()
+    with pytest.raises(secret_screen.ScreenUnavailable, match="detect-secrets is not installed"):
+        secret_screen.screen_text(ORDINARY)
+
+
+def test_without_the_detector_no_request_is_sent(no_detector: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[Any] = []
+    c = _anthropic_client(lambda **kw: sent.append(kw))
+    assert c.analyze_code(_unit(), "/m/demo") is not None and sent == []  # refused: heuristics only
+    from conductor import llm as cl
+
+    _fake_litellm(monkeypatch, sent)
+    with pytest.raises(secret_screen.ScreenUnavailable):
+        cl.completion([{"role": "user", "content": SECRETS_FILE}], model="anthropic/claude-opus-5-5")
+    assert sent == []
+
+
+def test_the_detector_is_pinned_and_the_installed_one_is_the_pin() -> None:
+    from detect_secrets.__version__ import VERSION
+
+    deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
+    (pin,) = [d for d in deps if d.startswith("detect-secrets")]
+    assert pin.startswith("detect-secrets==")
+    locked = {p["name"]: p["version"] for p in tomllib.loads((ROOT / "uv.lock").read_text())["package"]}
+    assert pin.split("==")[1] == locked["detect-secrets"] == VERSION
+    assert secret_screen.available()
+
+
+# ── every entry point: nothing a fake client records holds a decoy ───────────
+
+def _anthropic_client(create, briefing: str = "## Repo Context\n**demo**") -> LLMClient:
+    c = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="claude-haiku-5-5", endpoint=""),
+                  repo_briefing=briefing)
+
+    def recorded(**kw: Any) -> Any:
+        create(**kw)
+        return SimpleNamespace(usage=SimpleNamespace(input_tokens=1, output_tokens=1), stop_reason="end_turn",
+                               model=kw["model"], content=[SimpleNamespace(type="text", text="[]")])
+
+    c._anthropic = SimpleNamespace(messages=SimpleNamespace(create=recorded))
+    return c
+
+
+def test_scan_sync_anthropic() -> None:
+    sent: list[dict[str, Any]] = []
+    c = _anthropic_client(lambda **kw: sent.append(kw))
+    c.analyze_code(_unit(), "/m/demo")
+    assert len(sent) == 1 and _leaks(sent) == []
+    text = "".join(b["text"] for b in sent[0]["messages"][0]["content"])
+    assert text.count("\n") == c.build_prompt(_unit(), "/m/demo").count("\n")
+
+
+@pytest.mark.parametrize("provider", ["openai-compatible", "ollama"])
+def test_scan_sync_other_providers(provider: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import auditor.llm_client as lc
+
+    sent: list[dict[str, Any]] = []
+
+    def post(url: str, json: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
+        sent.append(json)
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"response": "[]"})
+
+    monkeypatch.setattr(lc.requests, "post", post)
+    c = LLMClient(provider_config=ModelProviderConfig(provider=provider, model="m",
+                                                      endpoint="http://127.0.0.1:9/v1/chat/completions"))
+    c._local_ollama = False  # no GPU lease in a test
+    c.analyze_code(_unit(), "/m/demo")
+    assert len(sent) == 1 and _leaks(sent) == []
+
+
+def test_scan_audit_lane_batch() -> None:
+    import auditor.batch_review as br
+
+    batches: list[Any] = []
+    c = _anthropic_client(lambda **kw: pytest.fail("a queued review calls nothing now"))
+    c._anthropic.messages.batches = SimpleNamespace(create=lambda requests: batches.append(requests)
+                                                    or SimpleNamespace(id="msgbatch_1"))
+    c.cache = SimpleNamespace(add_batch=lambda *a, **k: None, get=lambda *a: None)
+    c.batch_queue = BatchQueue()
+    c.analyze_code(_unit(), "/m/demo")
+    assert br.submit_queue(c, c.batch_queue) == "msgbatch_1"
+    assert len(batches) == 1 and _leaks(batches) == []
+
+
+def test_scan_nightly_batch_prefetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import anthropic
+
+    import auditor.batch_review as br
+
+    monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "1")
+    monkeypatch.setenv("AI_AUDIT_LLM_CACHE_PATH", str(tmp_path / "cache.db"))
+    monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("AI_AUDIT_LLM_MODEL", "claude-haiku-5-5")
+    monkeypatch.setattr(br, "resolve_scan_root", lambda repo: tmp_path / repo.name)
+    monkeypatch.setattr(br, "scan_repo", lambda repo: [repo.name])
+    monkeypatch.setattr(br, "extract_code_units", lambda name, f: [_unit(repo=name)])
+    monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: f"## Repo Context\n**{name}**")
+    submitted: list[Any] = []
+    batches = SimpleNamespace(create=lambda requests: submitted.extend(requests) or SimpleNamespace(id="b1"),
+                              retrieve=lambda bid: SimpleNamespace(processing_status="ended"),
+                              results=lambda bid: [])
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=batches)))
+    br.prefetch_reviews([RepoConfig(name="demo", path=str(tmp_path / "demo"))])
+    assert len(submitted) == 1 and _leaks(submitted) == []
+
+
+def _fake_litellm(monkeypatch: pytest.MonkeyPatch, sent: list[Any]) -> None:
+    def completion(**kw: Any) -> Any:
+        sent.append(kw)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))],
+                               usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
+
+    mod = ModuleType("litellm")
+    mod.completion = completion  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "litellm", mod)
+
+
+def test_conductor_and_workers_through_litellm(monkeypatch: pytest.MonkeyPatch) -> None:
+    from conductor import llm as cl
+
+    sent: list[Any] = []
+    _fake_litellm(monkeypatch, sent)
+    msgs = [{"role": "system", "content": "review"}, {"role": "user", "content": SECRETS_FILE}]
+    cl.completion(msgs, model="anthropic/claude-opus-5-5", repo="demo")
+    assert len(sent) == 1 and _leaks(sent) == [] and _leaks(msgs) != []  # the caller's messages are kept
+
+
+def test_conductor_without_litellm(monkeypatch: pytest.MonkeyPatch) -> None:
+    import requests
+
+    from conductor import llm as cl
+
+    sent: list[Any] = []
+    monkeypatch.setitem(sys.modules, "litellm", None)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    def post(url: str, headers: dict[str, str], json: dict[str, Any], timeout: float) -> Any:
+        sent.append(json)
+        return SimpleNamespace(ok=True, json=lambda: {"content": [{"type": "text", "text": "{}"}], "usage": {}})
+
+    monkeypatch.setattr(requests, "post", post)
+    cl.completion([{"role": "system", "content": SECRETS_FILE}, {"role": "user", "content": SECRETS_FILE}],
+                  model="anthropic/claude-opus-5-5")
+    assert len(sent) == 1 and _leaks(sent) == []
+
+
+def test_hunter_tool_loop_turns() -> None:
+    from conductor.llm import tool_turn
+
+    sent: list[Any] = []
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: sent.append(kw) or SimpleNamespace(
+        content=[], stop_reason="end_turn", usage={"input_tokens": 1, "output_tokens": 1})))
+    messages = [{"role": "user", "content": "hunt"},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": SECRETS_FILE}]}]
+    tool_turn(client, model="anthropic/claude-sonnet-5-5", system=f"Repo notes:\n{SECRETS_FILE}", messages=messages,
+              tools=[], lane="hunter_loop")
+    assert len(sent) == 1 and _leaks(sent) == []
+    assert sent[0]["messages"][1]["content"][0]["tool_use_id"] == "tu1"
+
+
+@pytest.mark.parametrize("mode", ["batch", "sync"])
+def test_wiki_runner(mode: str, tmp_path: Path) -> None:
+    from tests.test_wiki import FakeClient
+    from wiki.batch import Request, Runner, request_id
+
+    fake = FakeClient(reply=lambda p: "answer")
+    streamed: list[Any] = []
+    stream = fake.messages.stream
+    fake.messages.stream = lambda **p: streamed.append(p) or stream(**p)
+    params = {"model": "claude-haiku-5-5", "max_tokens": 100,
+              "system": [{"type": "text", "text": "notes", "cache_control": {"type": "ephemeral"}}],
+              "messages": [{"role": "user", "content": f"Summarise:\n{SECRETS_FILE}"}]}
+    req = Request(request_id("t", params), params, 0.01, "wiki:demo")
+    results, _ = Runner(tmp_path, mode=mode, client=fake, poll_s=0).run("t", [req])
+    assert results[req.custom_id].ok
+    recorded = fake.batches_created if mode == "batch" else streamed
+    assert len(recorded) == 1 and _leaks(recorded) == []
+    assert results[req.custom_id].custom_id == request_id("t", params)  # stored under the id of the params built
+
+
+def test_outside_model_judge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import outside_models as om
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    sent: list[Any] = []
+
+    def post(url: str, json: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
+        sent.append(json)
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {
+            "choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete(f"Judge:\n{SECRETS_FILE}", SECRETS_FILE) == "ok"
+    assert len(sent) == 1 and _leaks(sent) == []
+
+
+def test_prose_rules_model_pass(tmp_path: Path) -> None:
+    from auditor import prose_rules as pr
+    from tests.test_prose_rules import TESTS, _Client, _Ledger, _mirror
+
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": f"- Never commit a key like {AWS_ID} or {GITHUB}.\n", **TESTS})
+    client = _Client(json.dumps({"answers": []}))
+    pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=client, ledger=_Ledger())
+    assert len(client.calls) == 1 and _leaks(client.calls) == []
+
+
+def test_fix_loop_turns_and_a_write_never_puts_a_placeholder_in_a_file(tmp_path: Path,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from auditor import fix_loop
+    from conductor.hunter_tools import ToolError
+
+    monkeypatch.setenv("XAI_API_KEY", "xk-" + "s" * 30)
+    sent: list[Any] = []
+
+    def post(url: str, *, json: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
+        sent.append(json)
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {
+            "choices": [{"message": {"role": "assistant", "content": "done"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+
+    chat = fix_loop.Chat(model="xai/grok-4.7", agent="fix-loop:grok-4.7", session="s1", budget_usd=1.0,
+                         lane="pack_loop", note="demo", post=post,
+                         messages=[{"role": "user", "content": "fix it"},
+                                   {"role": "tool", "tool_call_id": "c1", "content": SECRETS_FILE}])
+    chat.turn([])
+    assert len(sent) == 1 and _leaks(sent) == []
+
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(repo)], check=True)
+    (repo / "settings.py").write_text(SECRETS_FILE)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm",
+                    "base"], check=True)
+    wt = fix_loop.Worktree(repo)
+    shown = secret_screen.screen_text(SECRETS_FILE).text
+    with pytest.raises(ToolError, match="placeholder"):
+        wt.write_file("settings.py", shown.replace("connect(", "open_db("))
+    with pytest.raises(ToolError, match="placeholder"):
+        wt.replace_in_file("settings.py", "def connect(", 'TOKEN = "<secret:aws-key>"\ndef connect(')
+    assert (repo / "settings.py").read_text() == SECRETS_FILE
+    wt.replace_in_file("settings.py", "def connect(", "def open_db(")  # an edit around the values is fine
+    assert (repo / "settings.py").read_text() == SECRETS_FILE.replace("def connect(", "def open_db(")

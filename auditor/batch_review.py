@@ -283,13 +283,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                 # 5-minute entry can expire before the rest of the repo reaches it.
                 blocks = llm.build_prompt_blocks(unit, repo_path=str(root), ttl="1h")
                 prompt = "".join(b["text"] for b in blocks)
-                params: dict[str, Any] = {
-                    "model": model,
-                    "max_tokens": 8192,
-                    "messages": [{"role": "user", "content": blocks}],
-                }
-                if llm.effort:
-                    params["output_config"] = {"effort": llm.effort}
+                params = llm.request_params(blocks)  # the sync call's request, credentials screened
                 candidates.append((bool(RISKY.search(unit.raw_text)), estimate_usd(model, prompt, out_per_review),
                                    key, params, unit))
     stats.candidates = len(candidates)

@@ -31,6 +31,9 @@ dependencies = [
   # 0.13 speaks lease_version 1.1 (progress) and re-registers gpu-tenant.yaml after a broker restart.
   # 0.14: argus_cortex.hashing.sha256_hex (wiki/public.py).
   "argus-cortex[remote]>=0.14,<0.18",
+  # Its token patterns screen scanned-repo text for committed credentials before any model request
+  # (auditor/secret_screen.py, #759), in-process per chunk. Pinned: a new release can change what is replaced.
+  "detect-secrets==1.5.0",
 ]
 
 [project.optional-dependencies]

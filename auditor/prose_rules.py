@@ -65,6 +65,7 @@ from typing import Any
 
 import yaml
 
+from auditor import secret_screen
 from auditor.fsutil import atomic_write_text
 from auditor.repo_readiness import (
     TEST_CMD_RE,
@@ -951,7 +952,8 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
                 client = anthropic.Anthropic()
             try:
                 msg = client.messages.create(model=model, max_tokens=MAX_TOKENS,
-                                             messages=[{"role": "user", "content": req["prompt"]}],
+                                             messages=[{"role": "user", "content": secret_screen.screen_request(
+                                                 req["prompt"], where=f"prose-rules {req['repo']}")}],
                                              output_config={"effort": "medium",
                                                             "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}})
             except anthropic.APIError as exc:  # overload, rate limit, network: this repo only, the pass goes on

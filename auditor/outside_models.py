@@ -35,7 +35,7 @@ from typing import Any
 
 import requests
 
-from auditor import model_scope
+from auditor import model_scope, secret_screen
 from auditor.fsutil import atomic_write_text
 from auditor.providers import BY_ID, api_key, billed_tokens, free_tier, provider_of
 from auditor.retry import with_retries
@@ -188,8 +188,9 @@ class OutsideClient:
         if self._last and wait > 0:
             time.sleep(wait)
         body = {"model": self.name, "max_tokens": max_tokens, "temperature": 0,
-                "messages": ([{"role": "system", "content": system}] if system else [])
-                + [{"role": "user", "content": user}]}
+                "messages": secret_screen.screen_request(
+                    ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}],
+                    where=note)}
 
         attempts = 0
 

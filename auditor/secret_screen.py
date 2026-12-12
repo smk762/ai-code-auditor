@@ -1,0 +1,279 @@
+"""Committed credentials in a scanned repo's text never reach a model: each is replaced in the request, and only there.
+
+Every place that sends scanned-repo text to a provider calls :func:`screen_request` (or :func:`screen_text`) on what
+it is about to send, at the last step before the send (#759 task 1):
+
+- ``LLMClient.request_params`` and the non-Anthropic branch of ``LLMClient._generate`` (the scan, the diff audit and
+  merge refresh, the audit-lane batch queue, the nightly batch prefetch, ``wiki/ask``, ``equivalence``);
+- ``conductor.llm.completion`` (conductor and workers, code review) and ``conductor.llm.tool_turn`` (the hunter loop);
+- ``wiki.batch.BatchRunner`` (wiki notes, drafts and verification, batch and sync);
+- ``outside_models.OutsideClient.complete``, ``prose_rules`` and the fix loop's ``Chat.turn``.
+
+A hit is replaced by a typed placeholder, ``<secret:aws-key>``, followed by as many newlines as the value held, so
+every line keeps its number (findings cite lines). Files, mirrors and caches are never changed. The screen is
+deterministic: the same text always comes out the same, so a prompt-cache prefix stays a prefix.
+
+**Detector.** The token patterns of detect-secrets (pinned in ``pyproject.toml`` and ``uv.lock``, which the image
+installs from), run in-process on the text: no subprocess per chunk. Only its pattern plugins for issued tokens and
+keyed values are used (:data:`PLUGINS`): the entropy and keyword plugins flag ordinary code (hashes, test passwords),
+and the private-key plugin matches only the header line, so a private key is found here by its whole PEM block
+(:func:`_key_end`), header to footer. A match is replaced by its position, never by searching for its value again.
+
+**Fail closed.** If detect-secrets can't be imported, :class:`ScreenUnavailable` is raised and the request is not
+sent. There is no weaker built-in fallback: a broken install would otherwise go unnoticed while sending less-screened
+text. ``LLMClient`` turns that into a failed review (heuristics only, logged), the other callers raise.
+
+**Never the value.** A :class:`Hit` holds the kind and the line, never the text. Logs say how many of which kind.
+
+Seams for #759's next tasks: :func:`find` gives the hits (kind and line) a ``secret_exposure`` finding needs (task 2),
+and :func:`screen_text` is the screen stored text goes through (task 3).
+"""
+from __future__ import annotations
+
+import functools
+import logging
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+PLACEHOLDER = "<secret:{kind}>"
+PLACEHOLDER_RE = re.compile(r"<secret:[a-z0-9-]+>")
+
+# detect-secrets plugin class → placeholder kind. Only these run: a new plugin in a later release is not added by an
+# upgrade, it is a choice made here.
+PLUGINS: dict[str, str] = {
+    "AWSKeyDetector": "aws-key",
+    "AzureStorageKeyDetector": "azure-storage-key",
+    "BasicAuthDetector": "url-password",
+    "CloudantDetector": "cloudant-key",
+    "DiscordBotTokenDetector": "discord-token",
+    "GitHubTokenDetector": "github-token",
+    "GitLabTokenDetector": "gitlab-token",
+    "IbmCloudIamDetector": "ibm-cloud-key",
+    "IbmCosHmacDetector": "ibm-cos-key",
+    "JwtTokenDetector": "jwt",
+    "MailchimpDetector": "mailchimp-key",
+    "NpmDetector": "npm-token",
+    "OpenAIDetector": "openai-key",
+    "PypiTokenDetector": "pypi-token",
+    "SendGridDetector": "sendgrid-key",
+    "SlackDetector": "slack-token",
+    "SoftlayerDetector": "softlayer-key",
+    "SquareOAuthDetector": "square-key",
+    "StripeDetector": "stripe-key",
+    "TelegramBotTokenDetector": "telegram-token",
+    "TwilioKeyDetector": "twilio-key",
+}
+# Left out, with why: entropy (Base64/HexHighEntropyString) and KeywordDetector flag ordinary code; IPPublicDetector
+# is no credential; ArtifactoryDetector's ``AP[0-9A-F]…`` matches all-caps identifiers and eats the space around them;
+# PrivateKeyDetector matches the header line only (the PEM block rule below replaces the whole key).
+
+# A private key: its PEM (or PGP / SSH2) block from header to footer, or, when the text stops inside it, the base64
+# lines after the header. The body may be a string literal with escaped newlines. A header with no key body after it
+# (a parser's constant) is not a hit.
+_KEY_NAME = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?"
+_KEY_HEAD = re.compile(rf"-{{4,5}} ?BEGIN {_KEY_NAME}(?: ?-{{4,5}})?")
+_KEY_FOOT = re.compile(rf"-{{4,5}} ?END {_KEY_NAME}(?: ?-{{4,5}})?")
+_KEY_FIELD = re.compile(r"(?m)^[ \t\"']*[A-Za-z-]+: [^\n\\]*")  # Proc-Type:, DEK-Info:, Comment: ...
+_KEY_SEPARATORS = re.compile(r"\\[nr]|[\s\"'+,]")  # newlines (real or escaped), quotes and concatenation
+_KEY_MAX = 16_384  # a footer further than this from its header belongs to something else
+_PEM_MIN_BODY = 40  # base64 characters: a key body, not a mention of the header
+_BASE64 = re.compile(r"[A-Za-z0-9+/=]+")
+_JWT_TAIL = re.compile(r"[A-Za-z0-9_\-.+/=]*")
+_TEMPLATE = re.compile(r"[{}$%<>]")  # a URL password that is a template slot (``{pw}``, ``${PW}``, ``%s``), not a value
+# A URL "password" that is a word standing for one (docs: ``user:password@host``), a digit run (``alpine:3@sha256``)
+# or too short to be a credential is left as it is.
+_URL_PLACEHOLDERS = frozenset({"password", "passwd", "pass", "token", "secret", "pat", "apikey", "api_key", "key"})
+_URL_MIN = 4
+
+
+class ScreenUnavailable(RuntimeError):
+    """The detector can't run, so the request is refused rather than sent unscreened."""
+
+
+@dataclass(frozen=True, slots=True)
+class Hit:
+    """One credential the screen replaced: its kind and 1-based line in the screened text. Never its value."""
+
+    kind: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class Screened:
+    text: str
+    hits: tuple[Hit, ...]
+
+
+@functools.cache
+def _patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    """(kind, compiled pattern) for every chosen plugin, in a fixed order. ScreenUnavailable without detect-secrets."""
+    try:
+        from detect_secrets.core.plugins.util import get_mapping_from_secret_type_to_class
+    except ImportError as exc:
+        raise ScreenUnavailable(
+            "detect-secrets is not installed, so no model request is sent (install the project from uv.lock)") from exc
+    by_name: dict[str, Any] = {cls.__name__: cls for cls in get_mapping_from_secret_type_to_class().values()}
+    missing = sorted(set(PLUGINS) - set(by_name))
+    if missing:
+        raise ScreenUnavailable(f"detect-secrets lacks the plugins {missing}: the installed version is not the pin")
+    return tuple((PLUGINS[name], rx) for name in sorted(PLUGINS) for rx in by_name[name].denylist)
+
+
+def available() -> bool:
+    try:
+        _patterns()
+    except ScreenUnavailable:
+        return False
+    return True
+
+
+def _jwt_valid(token: str) -> bool:
+    from detect_secrets.plugins.jwt import JwtTokenDetector
+
+    return bool(JwtTokenDetector.is_formally_valid(token))
+
+
+def _key_body(between: str) -> int:
+    """How many base64 characters *between* holds when it is nothing but a key body; 0 when it is anything else."""
+    bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", between))
+    return len(bare) if _BASE64.fullmatch(bare) else 0
+
+
+def _key_end(text: str, head_end: int) -> int | None:
+    """Where the private key whose header ends at *head_end* ends, or None when no key body follows the header."""
+    foot = _KEY_FOOT.search(text, head_end, head_end + _KEY_MAX)
+    if foot and _key_body(text[head_end:foot.start()]) >= _PEM_MIN_BODY:
+        return foot.end()
+    # No footer in the text (it was cut inside the key): the header line's rest and the base64 lines after it.
+    end, body, pos = head_end, 0, head_end
+    first = True
+    while pos <= len(text):
+        nl = text.find("\n", pos)
+        stop = len(text) if nl < 0 else nl
+        seg = text[pos:stop]
+        n = _key_body(seg)
+        if n >= 16 or (n == 0 and _KEY_FIELD.fullmatch(seg.strip(" \t\"'"))) or (first and not seg.strip()):
+            body += n
+            end = stop
+        else:
+            break
+        first = False
+        if nl < 0:
+            break
+        pos = nl + 1
+    return end if body >= _PEM_MIN_BODY else None
+
+
+def _url_slot(value: str) -> bool:
+    """A URL password that names or marks a slot rather than holding a value."""
+    bare = value.strip(".*x")
+    return (len(value) < _URL_MIN or not bare or value.isdigit() or value.lower() in _URL_PLACEHOLDERS
+            or bool(_TEMPLATE.search(value)))
+
+
+def _spans(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, kind) of every hit, overlaps merged (the earlier start wins), in text order."""
+    found: list[tuple[int, int, str]] = []
+    for m in _KEY_HEAD.finditer(text):
+        end = _key_end(text, m.end())
+        if end is not None:
+            found.append((m.start(), end, "private-key"))
+    for kind, rx in _patterns():
+        for m in rx.finditer(text):
+            start, end = m.span()
+            # A pattern's first group is the value when it sits inside the match (``aws…key = "<value>"``); one at
+            # the match's start (``(ghp|gho)_…``) or a short one inside a token is part of the token, not the value.
+            if rx.groups and m.group(1) is not None and m.start(1) > start \
+                    and (m.end(1) - m.start(1) >= 8 or kind == "url-password"):
+                start, end = m.span(1)
+            if end <= start:
+                continue
+            if kind == "jwt":
+                end += _JWT_TAIL.match(text, end).end() - end  # type: ignore[union-attr]  # always matches
+                if not _jwt_valid(text[start:end]):
+                    continue
+            elif kind == "url-password" and _url_slot(text[start:end]):
+                continue
+            found.append((start, end, kind))
+    found.sort(key=lambda s: (s[0], -s[1]))
+    merged: list[tuple[int, int, str]] = []
+    for start, end, kind in found:
+        if merged and start < merged[-1][1]:
+            s0, e0, k0 = merged[-1]
+            merged[-1] = (s0, max(e0, end), k0)
+        else:
+            merged.append((start, end, kind))
+    return merged
+
+
+@functools.lru_cache(maxsize=64)
+def _screen(text: str) -> Screened:
+    spans = _spans(text)
+    if not spans:
+        return Screened(text, ())
+    out: list[str] = []
+    hits: list[Hit] = []
+    pos, line = 0, 1
+    for start, end, kind in spans:
+        line += text.count("\n", pos, start)
+        hits.append(Hit(kind, line))
+        out.append(text[pos:start])
+        newlines = text.count("\n", start, end)
+        out.append(PLACEHOLDER.format(kind=kind) + "\n" * newlines)
+        line += newlines
+        pos = end
+    out.append(text[pos:])
+    return Screened("".join(out), tuple(hits))
+
+
+def screen_text(text: str) -> Screened:
+    """*text* with every credential replaced by its placeholder, and the hits. Same line count; text with no hit
+    comes back as it was. ScreenUnavailable when the detector can't run."""
+    if not text:
+        return Screened(text, ())
+    # The repo briefing and ecosystem overview repeat in every unit's request: screened once, not per unit.
+    return _screen(text)
+
+
+def find(text: str) -> tuple[Hit, ...]:
+    """The credentials in *text* (kind and line, no value)."""
+    return screen_text(text).hits
+
+
+# Keys whose values are protocol fields, not text from a repo: never rewritten.
+_FIELDS = frozenset({"type", "id", "tool_use_id", "role", "model", "name", "cache_control", "custom_id"})
+
+
+def _walk(value: Any, hits: list[Hit]) -> Any:
+    if isinstance(value, str):
+        s = screen_text(value)
+        hits.extend(s.hits)
+        return s.text
+    if isinstance(value, list):
+        return [_walk(v, hits) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_walk(v, hits) for v in value)
+    if isinstance(value, dict):
+        return {k: (v if k in _FIELDS else _walk(v, hits)) for k, v in value.items()}
+    return value  # an SDK object (a model's own earlier reply) is sent as it is
+
+
+def screen_request(value: Any, *, where: str = "") -> Any:
+    """A copy of a request payload (a prompt string, text blocks, messages, a params dict) with every string screened.
+    The caller's object is not changed. Logs how many credentials of which kind were replaced, never a value."""
+    hits: list[Hit] = []
+    out = _walk(value, hits)
+    if hits:
+        kinds = ", ".join(f"{k} x{n}" for k, n in sorted(Counter(h.kind for h in hits).items()))
+        logger.info("secret screen: replaced %d credential(s) in a model request%s: %s",
+                    len(hits), f" ({where})" if where else "", kinds)
+    return out
+
+
+def placeholders(text: str) -> int:
+    """How many screen placeholders *text* holds (the fix loop refuses a write that would add one to a file)."""
+    return len(PLACEHOLDER_RE.findall(text))
