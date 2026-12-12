@@ -319,6 +319,7 @@ static_rules:
     request-path-to-fs: path_traversal
     request-url-outbound: ssrf
     token-compare: secret_exposure
+    admin-fail-open: fail_open
     agpl-import: licence_violation
   # auditor/workaround.py (#60): workaround:<kind>:<path>:<line>
   workaround:
