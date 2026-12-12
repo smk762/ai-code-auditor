@@ -182,3 +182,19 @@ def test_export_content_matches_the_tree_it_is_cached_under(tmp_path: Path, monk
     d = suite_rules.export_catalogue(m, tmp_path / "cache")
     assert d is not None and d.parent.name == v1_tree[:16]
     assert (d / "check.py").read_text() == "print('v1')\n"
+
+
+def test_this_repo_runs_the_suite_rules_in_ci_pinned_with_a_baseline() -> None:
+    """#771: this repo runs argus-ci's suite-rules workflow like the argus-* repos. It is called at a commit sha on
+    every push and PR (the workflow reads its catalogue at that same commit), and the committed baseline records
+    the rules it was written with, so a hit outside it fails and the PR ratchet can only shrink it."""
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    wf = (root / ".github" / "workflows" / "suite-rules.yml").read_text()
+    calls = re.findall(r"uses:\s*smk762/argus-ci/\.github/workflows/suite-rules\.yml@(\S+)", wf)
+    assert calls and all(re.fullmatch(r"[0-9a-f]{40}", c) for c in calls), calls
+    assert re.search(r"^\s+pull_request:", wf, re.M) and re.search(r"^\s+push:", wf, re.M)
+    assert "rules-ref" not in wf and "paths:" not in wf  # the whole repo, against the catalogue at the pin
+    base = json.loads((root / ".suite-rules-baseline.json").read_text())
+    assert base["rules"] and {"rule", "path", "text", "count"} >= set().union(*map(set, base["entries"]))
