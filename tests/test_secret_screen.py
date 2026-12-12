@@ -190,6 +190,20 @@ def test_a_jwt_followed_by_a_path_or_a_full_stop_is_replaced() -> None:
         assert _leaks(out.text) == [] and [h.kind for h in out.hits] == ["jwt"]
 
 
+def test_a_provider_key_after_an_escape_or_a_percent_encoded_character_is_replaced() -> None:
+    for key in (GITHUB_PAT, ANTHROPIC, GOOGLE, XAI, OPENAI_PROJECT):
+        for text in (json.dumps(f"A=1\n{key}\n"), json.dumps(json.dumps(f"A=1\n\t{key}")), f"q=%3D{key}&x=1"):
+            out = secret_screen.screen_text(text)
+            assert _leaks(out.text) == [] and len(out.hits) == 1, text[:20]
+
+
+def test_a_long_run_of_letters_is_screened_in_linear_time() -> None:
+    import time
+    start = time.perf_counter()
+    assert secret_screen.screen_text("a" * 200_000 + "\n").hits == ()
+    assert time.perf_counter() - start < 5  # an unbounded URL scheme took ~25 s here
+
+
 def test_a_request_payload_is_copied_not_changed_and_protocol_fields_are_kept() -> None:
     params = {"model": "m", "max_tokens": 10, "messages": [
         {"role": "user", "content": [{"type": "text", "text": SECRETS_FILE, "cache_control": {"type": "ephemeral"}}]},

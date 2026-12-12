@@ -110,8 +110,11 @@ _URL_MIN = 4
 # know (its GitHubTokenDetector has the classic ghp_/gho_/ghu_/ghs_/ghr_ tokens, its OpenAIDetector the keys holding
 # ``T3BlbkFJ``), and a URL password after an empty user name, which BasicAuthDetector needs a user for. Each is the
 # vendor's prefix plus a minimum body, never inside a longer token, so ``xai_client`` or ``AIzaTest`` stay as they are.
-# Not exhaustive: the providers this project calls.
-_TOKEN_EDGE = r"(?<![A-Za-z0-9_-])"
+# Not exhaustive: the providers this project calls. The URL scheme's length is bounded: unbounded, a long run of
+# letters (a hex blob) makes the scan quadratic, and it runs on every request.
+# A key may follow an escape (``\n``, ``\t`` in a string, escaped once or more) or a percent-encoded character
+# (``%3D``): those end in a letter or digit but are not part of the token.
+_TOKEN_EDGE = r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
 _TOKEN_END = r"(?![A-Za-z0-9_-])"
 BUILTIN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("github-pat", re.compile(rf"{_TOKEN_EDGE}github_pat_[A-Za-z0-9_]{{70,255}}{_TOKEN_END}")),
@@ -119,7 +122,7 @@ BUILTIN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google-api-key", re.compile(rf"{_TOKEN_EDGE}AIza[0-9A-Za-z_-]{{35}}{_TOKEN_END}")),
     ("xai-key", re.compile(rf"{_TOKEN_EDGE}xai-[A-Za-z0-9]{{48,}}{_TOKEN_END}")),
     ("openai-key", re.compile(rf"{_TOKEN_EDGE}sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{{40,}}")),
-    ("url-password", re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://:([^\s:/?#\[\]@!$&'()*+,;=\"]+)@")),
+    ("url-password", re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://:([^\s:/?#\[\]@!$&'()*+,;=\"]+)@")),
 )
 
 
