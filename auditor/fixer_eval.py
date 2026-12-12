@@ -41,10 +41,12 @@ from typing import Any, Protocol
 
 import yaml
 
+from argus_cortex.fs import safe_join
+
 from auditor import fixer_quality
 from auditor.evidence import _pytest, is_test_file
 from auditor.fsutil import atomic_write_text
-from auditor.safe_paths import contained, extract_tar
+from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +186,7 @@ def put(mirror: Path, sha: str, rel: str, tree: Path) -> None:
     path that is absolute or leads out of *tree*, through ``..`` or a symlink, raises ``ValueError``
     before anything is created. ``cat-file blob`` reads a file only: a directory at *rel* fails instead of
     being written out as its tree listing, and it takes no diff options such as ``--output``."""
-    target = contained(tree, rel)
+    target = safe_join(tree, rel, label="pack path")
     data = _git(mirror, "cat-file", "blob", f"{sha}:{rel}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
@@ -352,13 +354,14 @@ def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Pat
     changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
     refused = [c for c in changed if Path(c).name in _STEERING]
     applied = [c for c in changed if c not in refused and not is_test_file(c)]
-    for c in applied:
-        target = tree / c
+    for c in applied:  # a fixer's file names, and the links a repo commits, never lead a write out of the tree
         if c in after:
+            target = safe_join(tree, c, label="fixer path")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(after[c])
         else:
-            target.unlink(missing_ok=True)
+            parent = safe_join(tree, Path(c).parent, allow_root=True, label="fixer path")
+            (parent / Path(c).name).unlink(missing_ok=True)
     run_suite = suite or (lambda t: _pytest(*python_for(t, task.path, venv_cache), [], timeout_s)[0])
     base_out, tree_out = run_suite(base), run_suite(tree)  # before the hidden tests go in: their bundle fails on base
     broke = sorted(k for k, v in base_out.items() if v == "passed" and tree_out.get(k) != "passed")

@@ -100,6 +100,8 @@ from typing import Any
 
 import yaml
 
+from argus_cortex.fs import safe_name
+
 from auditor import (
     action_log,
     agent_tokens,
@@ -641,7 +643,7 @@ def _git(cwd: str | Path, *args: str) -> str:
 def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
     """A fresh worktree beside *checkout*, on a new branch from ``origin/dev`` (house rules §1)."""
     checkout = Path(checkout)
-    slug = pack_id.removeprefix("pack-")[:60]
+    slug = safe_name(pack_id.removeprefix("pack-")[:60], label="pack id")  # a path segment and a branch name
     branch = f"{BRANCH_PREFIX}{slug}"
     path = checkout.parent / f"{checkout.name}-pl-{slug}"
     _git(checkout, "fetch", "-q", "origin")

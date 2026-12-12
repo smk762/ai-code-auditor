@@ -34,6 +34,8 @@ from typing import Any
 
 import yaml
 
+from argus_cortex.fs import PathRefused, safe_name
+
 from auditor import finding_class_review as review
 from auditor.finding_class import Taxonomy, eval_dir, taxonomy
 from auditor.finding_class_llm import EXTRA_LABELS, LANE
@@ -74,7 +76,10 @@ def build_system(tax: Taxonomy) -> str:
 
 
 def pack_context(pack_id: str, packs_dir: Path) -> dict[str, str]:
-    p = packs_dir / f"{pack_id}.yaml"
+    try:  # the id comes from a labels or queue file: one path segment only
+        p = packs_dir / f"{safe_name(pack_id, label='pack id')}.yaml"
+    except PathRefused:
+        return {}
     if not p.exists():
         return {}
     d = yaml.load(p.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}

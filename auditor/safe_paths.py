@@ -7,8 +7,13 @@ relative path is resolved under a root.
   whole extraction; every other refusal still raises ``tarfile.FilterError``.
 * :func:`normalize_rel` collapses ``.`` and ``..`` in a relative POSIX path and raises
   ``ValueError`` for an absolute path or one that climbs above its root.
-* :func:`contained` joins a relative path to a root on disk, resolving links, and raises
-  ``ValueError`` when the result is not inside the root.
+* :func:`tree_file` is a file named by data (a patch, a pack) under a tree, or None: ``argus_cortex.fs.safe_join``
+  (links followed, nothing absolute, empty, NUL or backslash, never the root itself) plus "is a file".
+
+Joining a path from outside under a root goes through ``argus_cortex.fs`` (``safe_join``, ``safe_name``,
+``is_within``), the suite's paved road (#771); ``tests/test_cortex_fs_oracle.py`` shows it refuses everything the
+local helpers it replaced refused. :func:`extract_tar` has no cortex equivalent yet and is the one to move there.
+:func:`normalize_rel` is for paths in a git tree, not on disk, so cortex (which resolves on disk) can't stand in.
 
 ``tests/test_path_traversal_guard.py`` keeps every other ``extractall`` and ``unpack_archive`` call
 out of the repo (a reasoned ``# noqa: S202 <why>`` waives one), and CI runs ruff ``S202`` (an
@@ -20,6 +25,8 @@ import logging
 import os
 import tarfile
 from pathlib import Path, PurePosixPath
+
+from argus_cortex import fs
 
 logger = logging.getLogger(__name__)
 
@@ -105,13 +112,11 @@ def normalize_rel(path: str | PurePosixPath) -> str:
     return str(PurePosixPath(*parts)) if parts else ""
 
 
-def contained(root: str | Path, rel: str | Path) -> Path:
-    """``root / rel`` resolved (links followed). Raises ``ValueError`` when *rel* is absolute or the
-    resolved path is not *root* or inside it."""
-    if Path(rel).is_absolute():
-        raise ValueError(f"{rel}: an absolute path")
-    base = Path(root).resolve()
-    target = (base / rel).resolve()
-    if not target.is_relative_to(base):
-        raise ValueError(f"{rel}: outside {base}")
-    return target
+def tree_file(tree: str | Path, rel: str | Path) -> Path | None:
+    """*rel* as a file under *tree*, links followed, or None. A patch's and a pack's paths are data: one that is
+    absolute or leads out (``..``, a link the patch adds) is never read, linted or run."""
+    try:
+        path = fs.safe_join(tree, rel, label="path")
+    except fs.PathRefused:
+        return None
+    return path if path.is_file() else None

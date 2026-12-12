@@ -16,13 +16,14 @@ from pathlib import Path
 
 import pytest
 from hypothesis import HealthCheck, assume, example, given, settings
+from argus_cortex.fs import safe_join
 from hypothesis import strategies as st
 
 from auditor import evidence, trailers
 from auditor.contracts import CodeUnit
 from auditor.diff_parser import parse_diff
 from auditor.llm_client import _parse_findings_json
-from auditor.safe_paths import contained, extract_tar, normalize_rel
+from auditor.safe_paths import extract_tar, normalize_rel
 from conductor.missions import extract_json_object
 
 SEGMENTS = st.sampled_from(["a", "b", "c.py", ".", "..", "", "...", ".hidden"])
@@ -63,14 +64,14 @@ def test_normalize_rel_refuses_every_absolute_path(path: str) -> None:
 
 @tmp_ok
 @given(rel=st.lists(st.sampled_from(["a", "out", "link", "..", ".", "x"]), max_size=5).map("/".join))
-def test_contained_never_returns_a_path_outside_its_root(tmp_path: Path, rel: str) -> None:
+def test_safe_join_never_returns_a_path_outside_its_root(tmp_path: Path, rel: str) -> None:
     root = tmp_path / "root"
     (root / "a").mkdir(parents=True, exist_ok=True)
     (tmp_path / "outside").mkdir(exist_ok=True)
     if not (root / "link").is_symlink():
         (root / "link").symlink_to(tmp_path / "outside")  # a link out of the tree, as a patch could add
     try:
-        got = contained(root, rel)
+        got = safe_join(root, rel)
     except ValueError:
         return
     assert got.is_relative_to(root.resolve())

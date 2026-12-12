@@ -22,6 +22,7 @@ from typing import Any, Literal, TypeGuard, get_args
 from urllib.parse import quote
 
 import yaml
+from argus_cortex.fs import PathRefused, safe_join
 
 try:  # libyaml's C loader parses packs several times faster than the pure-Python one
     from yaml import CSafeLoader as _YamlLoader
@@ -968,9 +969,12 @@ def load_pack(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
         except (OSError, ValueError):
             return None
         rel = next((e.get("path") for e in entries if e.get("id") == pack_id), None)
-        if not rel:
+        if not isinstance(rel, str) or not rel:
             return None
-        path = Path(output_dir) / rel
+        try:  # INDEX.json is data: its path must lead to a file under output_dir
+            path = safe_join(output_dir, rel, label="INDEX.json path")
+        except PathRefused:
+            return None
     try:
         data = _load_yaml(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):

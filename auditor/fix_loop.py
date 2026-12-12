@@ -50,6 +50,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_name
+
 from auditor import action_log, agent_tokens, http_open, model_scope, pack_feedback, untrusted
 from auditor.fsutil import atomic_write_text
 from auditor.outside_models import ENDPOINTS
@@ -576,12 +578,12 @@ def _write_trace(output_dir: str | Path | None, session: str, chat: Chat, **fact
     if output_dir is None:
         return
     try:
-        path = Path(output_dir) / "pack_loop" / TRACE_DIR / f"{session}.json"
+        path = Path(output_dir) / "pack_loop" / TRACE_DIR / f"{safe_name(session, label='session')}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(path, json.dumps({**facts, "model": chat.model, "agent": chat.agent, "turns": chat.turns,
                                             "usd": round(chat.spent, 6), "trace": chat.trace}, indent=1))
-    except OSError:
-        logger.exception("could not write the fix-loop trace for %s", session)
+    except (OSError, PathRefused):
+        logger.exception("could not write the fix-loop trace for %r", session)
 
 
 def _start(model: str, repo: str, agent: str) -> tuple[str, str]:

@@ -20,6 +20,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 logger = logging.getLogger(__name__)
 
 CALLERS_SHOWN = 12
@@ -49,16 +51,6 @@ _TS_DEFS = (
 _TS_NOT_NAMES = frozenset({"if", "for", "while", "switch", "catch", "return", "function", "with", "else", "do"})
 
 
-def _rel(root: Path, file_path: str) -> str:
-    p = Path(file_path)
-    if not p.is_absolute():
-        return file_path
-    for base, path in ((root, p), (root.resolve(), p.resolve())):
-        if path.is_relative_to(base):
-            return str(path.relative_to(base))
-    return ""
-
-
 def is_test_path(path: str) -> bool:
     parts = Path(path).parts
     name = Path(path).name
@@ -69,11 +61,12 @@ def is_test_path(path: str) -> bool:
 
 def enclosing_symbol(root: str | Path, file_path: str, line: int) -> str:
     """The innermost function or class whose body holds *line*, or "" (module level, unreadable, other language)."""
-    root = Path(root)
-    rel = _rel(root, file_path)
-    if not rel or line <= 0:
+    if line <= 0:
         return ""
-    path = root / rel
+    try:  # a finding's path is model output: read it only where it resolves inside the checkout
+        path = safe_join(root, file_path, allow_absolute=True, label="file_path")
+    except PathRefused:
+        return ""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:

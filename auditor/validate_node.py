@@ -37,7 +37,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from argus_cortex import fs
+
 from auditor.contracts import ValidationResult
+from auditor.safe_paths import tree_file
 from auditor import netns, tripwire, validate_cache
 
 logger = logging.getLogger(__name__)
@@ -80,7 +83,10 @@ class NodeOutcome:
 def node_root(tree: Path, rel_path: str) -> Path | None:
     """Nearest directory with a ``package.json`` from *rel_path* up to *tree*, else None."""
     tree = tree.resolve()
-    p = (tree / rel_path).parent
+    try:  # walk up the real directories from where the file really is, never a lexical parent of a link
+        p = fs.safe_join(tree, rel_path, label="changed path").parent
+    except fs.PathRefused:  # it leads out: the project it is named in (or none), whose callers refuse the file itself
+        p = (tree / rel_path).parent
     while True:
         try:
             rel = p.resolve().relative_to(tree)
@@ -551,7 +557,7 @@ def validate_node_projects(
         root = node_root(tree, f)
         if root is not None:
             roots.setdefault(root, []).append(f)
-        elif f.endswith(JS_EXTS) and (tree / f).is_file():
+        elif f.endswith(JS_EXTS) and tree_file(tree, f):
             loose_js.append(f)
         elif f.endswith(TS_EXTS + (".vue", ".svelte")):
             out.unvalidated.append(f"{f}: no package.json above it, so nothing can typecheck it")
