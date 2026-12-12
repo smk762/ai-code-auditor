@@ -1,7 +1,8 @@
 """Silent-failure class guard (``pack-class-silent-failure``), the same rule agent-composer enforces.
 
-CI runs ruff ``B905,S110,S112`` over the repo (``.github/workflows/lint.yml``). This test is the same
-rule in stdlib, plus one thing ruff doesn't check: a ``noqa`` for it must give a reason.
+CI runs ruff ``B905`` (``.github/workflows/lint.yml``) and ``S110,S112`` (the suite rules' ``silent-except``,
+which skip ``tests/``) over the repo. This test is the same rule in stdlib, ``tests/`` included, plus one thing
+ruff doesn't check: a ``noqa`` for it must give a reason.
 
 * ``zip()`` with arguments says ``strict=``: ``True`` when the lengths must match (a mismatch
   raises), ``False`` when shorter is intended.
