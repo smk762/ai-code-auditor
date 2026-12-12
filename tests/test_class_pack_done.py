@@ -1,0 +1,165 @@
+"""When a class pack is done (#771 task 2): every repo with open findings in its class has a proven guard or a
+recorded exemption. A guard in one repo, or a validate_patch pass, records progress and never resolves it; the
+re-evaluation reopens a class pack resolved under the old rule while repos are still uncovered."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from auditor import class_packs as cp
+from auditor.agent_pack import AgentCodingPack, load_pack, packs_dir, update_pack_status, write_pack
+
+PID = "pack-class-fail-open"
+SHA = "a" * 40
+
+
+def child(out: Path, pid: str, repo: str, *, cls: str = "fail_open", status: str = "open") -> None:
+    d = packs_dir(out)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{pid}.yaml").write_text(json.dumps({
+        "work_item_id": pid, "kind": "nightly", "status": status, "priority": {"severity": "HIGH", "score": 0.7},
+        "repo": {"name": repo}, "location": {"file_path": "app/a.py", "line": 3, "code_snippet": ""},
+        "narrative": {"title": f"{pid} allows the request when the check errors"},
+        "governance": {"finding_class": {"id": cls, "guard": "helper"}}}))
+
+
+def three_repos(out: Path) -> None:
+    for repo in ("r1", "r2", "r3"):
+        child(out, f"{repo}-a", repo)
+    child(out, "r1-b", "r1")
+    cp.emit(out)
+
+
+def prove(out: Path, *repos: str, status: str = "proven") -> None:
+    """Record a guard for each repo and mark it proven (the nightly proof is tested in test_class_packs)."""
+    for repo in repos:
+        cp.record_guard(out, PID, repo=repo, commit=SHA, proof_test="tests/test_guard.py", fixtures=[])
+    data = load_pack(out, PID)
+    for repo in repos:
+        data["governance"]["class_guard"][repo]["proof"] = {"status": status, "dev_sha": SHA}
+    write_pack(AgentCodingPack.from_dict(data, fallback_id=PID), out, preserve_status=False)
+
+
+def nightly(out: Path, monkeypatch) -> dict:
+    monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {})
+    monkeypatch.setattr(cp, "_scans_by_repo", lambda *_: {})
+    return cp.run(out, runner=lambda *a: pytest.fail("a proven guard is not proven again"))
+
+
+def test_a_guard_in_one_of_three_repos_records_progress_and_does_not_resolve(tmp_path: Path, monkeypatch) -> None:
+    three_repos(tmp_path)
+    prove(tmp_path, "r1")
+    c = cp.coverage(load_pack(tmp_path, PID)["governance"], {"r1": 2, "r2": 1, "r3": 1})
+    assert (c["covered"], c["remaining"], c["done"]) == (["r1"], ["r2", "r3"], False)
+    assert c["repos"]["r1"]["helper_import"] is None  # the field waits for a reference helper (#771 task 3)
+
+    nightly(tmp_path, monkeypatch)
+    data = load_pack(tmp_path, PID)
+    assert data["status"] == "in_progress"
+    cov = data["governance"]["class_coverage"]
+    assert (cov["n_covered"], cov["n_total"], cov["remaining"]) == (1, 3, ["r2", "r3"])
+    brief = AgentCodingPack.from_dict(data).to_brief_md()
+    assert "1 of 3 repos" in brief and "r2" in brief.split("## Coverage", 1)[1]
+
+    # A validate_patch pass in one repo is progress, never the class pack's resolution.
+    after = update_pack_status(tmp_path, PID, "resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)",
+                               via_validate_patch=True)
+    assert after["status"] == "in_progress" and "1 of 3 repos" in after["status_note"]
+
+
+def test_guards_in_all_three_repos_resolve_it(tmp_path: Path, monkeypatch) -> None:
+    three_repos(tmp_path)
+    prove(tmp_path, "r1", "r2")
+    nightly(tmp_path, monkeypatch)
+    assert load_pack(tmp_path, PID)["status"] == "in_progress"
+    prove(tmp_path, "r3", status="pending")  # recorded, not proven: not covered yet
+    nightly(tmp_path, monkeypatch)
+    assert load_pack(tmp_path, PID)["status"] == "in_progress"
+    prove(tmp_path, "r3")
+    nightly(tmp_path, monkeypatch)
+    data = load_pack(tmp_path, PID)
+    assert data["status"] == "resolved" and data["status_note"].startswith("class coverage complete: 3 of 3 repos")
+
+
+def test_a_recorded_exemption_counts_as_covered(tmp_path: Path, monkeypatch) -> None:
+    three_repos(tmp_path)
+    prove(tmp_path, "r1", "r2")
+    with pytest.raises(ValueError, match="reason"):
+        cp.record_exemption(tmp_path, PID, repo="r3", reason="no")
+    with pytest.raises(ValueError, match="no open findings"):
+        cp.record_exemption(tmp_path, PID, repo="r9", reason="r9 has none of these findings at all")
+    cp.record_exemption(tmp_path, PID, repo="r3", reason="r3 is being retired this month; its findings go with it")
+    c = cp.coverage(load_pack(tmp_path, PID)["governance"], {"r1": 2, "r2": 1, "r3": 1})
+    assert c["done"] and c["repos"]["r3"]["exempt"].startswith("r3 is being retired")
+    nightly(tmp_path, monkeypatch)
+    assert load_pack(tmp_path, PID)["status"] == "resolved"
+
+
+def test_recheck_reopens_a_resolved_class_pack_with_uncovered_repos(tmp_path: Path) -> None:
+    three_repos(tmp_path)
+    prove(tmp_path, "r1")
+    data = load_pack(tmp_path, PID)
+    pack = AgentCodingPack.from_dict(data, fallback_id=PID)
+    pack.apply_status("resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)")  # the old rule
+    write_pack(pack, tmp_path, preserve_status=False)
+
+    dry = cp.recheck_resolved(tmp_path, dry_run=True)
+    assert [(r["pack"], r["covered"], r["total"], r["remaining"]) for r in dry["reopen"]] == \
+        [(PID, 1, 3, ["r2", "r3"])]
+    assert load_pack(tmp_path, PID)["status"] == "resolved"  # the dry run changes nothing
+
+    done = cp.recheck_resolved(tmp_path)
+    assert [r["pack"] for r in done["reopen"]] == [PID]
+    data = load_pack(tmp_path, PID)
+    assert data["status"] == "open" and data["status_note"].startswith("class coverage incomplete: 1 of 3 repos")
+    assert cp.recheck_resolved(tmp_path, dry_run=True)["reopen"] == []  # nothing resolved is left uncovered
+
+
+def test_recheck_keeps_a_covered_class_pack_and_a_persons_override(tmp_path: Path) -> None:
+    three_repos(tmp_path)
+    prove(tmp_path, "r1", "r2", "r3")
+    update_pack_status(tmp_path, PID, "resolved", override_reason="a person decided this class is done here")
+    assert cp.recheck_resolved(tmp_path, dry_run=True)["reopen"] == []
+    other = "pack-class-ssrf"
+    for repo in ("r1", "r2"):
+        child(tmp_path, f"s-{repo}", repo, cls="ssrf")
+    cp.emit(tmp_path)
+    update_pack_status(tmp_path, other, "resolved", override_reason="a person decided this class is done here")
+    rep = cp.recheck_resolved(tmp_path, dry_run=True)
+    assert rep["reopen"] == [] and [k["pack"] for k in rep["kept_override"]] == [other]
+
+
+def test_recheck_leaves_a_resolved_class_pack_with_no_open_findings(tmp_path: Path) -> None:
+    three_repos(tmp_path)
+    data = load_pack(tmp_path, PID)
+    pack = AgentCodingPack.from_dict(data, fallback_id=PID)
+    pack.apply_status("resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)")
+    write_pack(pack, tmp_path, preserve_status=False)
+    for pid, repo in (("r1-a", "r1"), ("r1-b", "r1"), ("r2-a", "r2"), ("r3-a", "r3")):
+        child(tmp_path, pid, repo, status="resolved")
+    rep = cp.recheck_resolved(tmp_path, dry_run=True)
+    assert rep["reopen"] == [] and [c["pack"] for c in rep["covered"]] == [PID]
+
+
+def test_a_pass_on_a_resolved_class_pack_leaves_a_persons_override(tmp_path: Path) -> None:
+    three_repos(tmp_path)
+    prove(tmp_path, "r1")
+    update_pack_status(tmp_path, PID, "resolved", override_reason="a person decided this class is done here")
+    after = update_pack_status(tmp_path, PID, "resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)",
+                               via_validate_patch=True, verification_updates={"evidence": {"kind": "tests"}})
+    assert after["status"] == "resolved" and after["status_note"].startswith("manual override: ")
+    assert after["verification"]["evidence"]["kind"] == "tests"
+    assert [k["pack"] for k in cp.recheck_resolved(tmp_path, dry_run=True)["kept_override"]] == [PID]
+
+
+def test_the_api_reports_the_status_a_class_pack_got(tmp_path: Path, monkeypatch) -> None:
+    from auditor import audit_api
+
+    three_repos(tmp_path)
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setattr(audit_api, "_load_pack_for_repo", lambda pid, repo: (load_pack(tmp_path, pid), ""))
+    monkeypatch.setattr("auditor.agent_pack.refresh_pack_rag", lambda *a, **k: None)
+    out = audit_api._resolve_pack_after_validation(PID, repo="r1", tool="pytest")
+    assert out["updated"] and out["status"] == "in_progress"

@@ -217,7 +217,8 @@ KIND_NOTES = {
     "architecture": "Architecture packs are policy violations from the ecosystem run: fix the call or import the "
                     "brief names; the next ecosystem run closes the pack once it no longer reports it.",
     "class_guard": "Class-guard packs ask for one guard (a check) for a whole finding class; its child packs close as "
-                   "the proven guard's rule stops firing on them.",
+                   "the proven guard's rule stops firing on them. A guard is per repo: the class pack resolves only once every "
+                   "repo with open findings in the class has a proven guard or an exemption.",
     "invariants": "Invariant packs ask you to verify or record an ownership or contract fact; the brief says how.",
     "readiness": "Readiness packs ask for a repo-level guard (CI, config or agent docs): a passing validate_patch "
                  "moves one to in_progress, and the nightly readiness check resolves it once it passes on dev.",

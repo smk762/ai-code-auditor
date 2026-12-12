@@ -201,6 +201,10 @@ children one by one.
 3. The nightly run proves it: the proof test must pass on `dev` and must **not** pass on the tree
    just before the guard commit. Then it closes that repo's children that the next scan no longer
    reports. Any still reported are marked `class_exception` and stay open as ordinary work.
+4. The class pack is done only when **every repo with open findings in the class** has a proven
+   guard, or a person has recorded an exemption with its reason (`ai-audit packs --exempt --id … --repo …
+   --note …`). One repo's guard, or a `validate_patch` pass on the class pack, moves it to `in_progress`
+   and never resolves it; its brief lists the repos covered and the ones left (#771).
 
 ### Manual path
 
