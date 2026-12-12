@@ -148,3 +148,71 @@ def test_history_file_round_trip_is_unchanged(tmp_path: Path) -> None:
     lines = [json.dumps({"at": f"2026-11-0{i}"}) for i in range(1, 4)]
     out = _history(tmp_path, ("\n".join(lines) + "\n").encode())
     assert [e["at"] for e in tm.load_history(out)] == ["2026-11-01", "2026-11-02", "2026-11-03"]
+
+
+# ── refresh commit order ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("failing", ["attribution", "outcome_queue", "fidelity_queue", "history"])
+def test_refresh_keeps_previous_report_when_side_output_or_history_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str,
+) -> None:
+    from auditor import outcome_causes, repro_fidelity
+
+    prev = {"generated_at": "2026-11-01T00:00:00+00:00", "headline": {"at": "2026-11-01"}, "marker": "previous"}
+    (tmp_path / tm.REPORT_NAME).write_text(json.dumps(prev))
+    if failing == "history":
+        (tmp_path / tm.HISTORY_NAME).mkdir()  # IsADirectoryError on append, even as root
+    else:
+        (tmp_path / tm.HISTORY_NAME).write_text(json.dumps(prev["headline"]) + "\n")
+
+    def fake_build(out, *, outcome_items, fidelity_items, attribution_out, **kw):
+        outcome_items.append({"pack_id": "p1", "cause": "environment"})
+        fidelity_items.append({"pack_id": "p1"})
+        attribution_out["https://github.com/o/r/pull/1"] = {"agent": "claude"}
+        return {"generated_at": "2026-11-02T00:00:00+00:00", "headline": {"at": "2026-11-02"}, "marker": "new"}
+
+    def boom(*a, **k):
+        raise OSError(f"{failing} failed")
+
+    monkeypatch.setattr(tm, "build", fake_build)
+    if failing == "attribution":
+        monkeypatch.setattr(tm, "write_attribution", boom)
+    elif failing == "outcome_queue":
+        monkeypatch.setattr(outcome_causes, "write_queue", boom)
+    elif failing == "fidelity_queue":
+        monkeypatch.setattr(repro_fidelity, "write_queue", boom)
+
+    with pytest.raises(OSError):
+        tm.refresh(tmp_path)
+    assert tm.load_report(tmp_path) == prev
+    if failing != "history":
+        assert tm.load_history(tmp_path) == [prev["headline"]]
+
+
+def test_refresh_commits_report_after_side_outputs_and_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auditor import outcome_causes, repro_fidelity
+
+    def fake_build(out, *, outcome_items, fidelity_items, attribution_out, **kw):
+        outcome_items.append({"pack_id": "p1", "cause": "environment"})
+        fidelity_items.append({"pack_id": "p1"})
+        attribution_out["https://github.com/o/r/pull/1"] = {"agent": "claude"}
+        return {"generated_at": "2026-11-02T00:00:00+00:00", "headline": {"at": "2026-11-02"}}
+
+    real_atomic = tm.atomic_write_text
+    seen_before_report: dict[str, bool] = {}
+
+    def spy_atomic(path, text, *args, **kwargs):
+        if Path(path).name == tm.REPORT_NAME:
+            seen_before_report["attribution"] = (tmp_path / tm.ATTRIBUTION_NAME).is_file()
+            seen_before_report["outcome_queue"] = (tmp_path / outcome_causes.QUEUE_NAME).is_file()
+            seen_before_report["fidelity_queue"] = (tmp_path / repro_fidelity.QUEUE_NAME).is_file()
+            seen_before_report["history"] = tm.load_history(tmp_path) == [{"at": "2026-11-02"}]
+        return real_atomic(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(tm, "build", fake_build)
+    monkeypatch.setattr(tm, "atomic_write_text", spy_atomic)
+    tm.refresh(tmp_path)
+    assert seen_before_report == {"attribution": True, "outcome_queue": True, "fidelity_queue": True, "history": True}
+    assert tm.load_report(tmp_path)["headline"] == {"at": "2026-11-02"}
