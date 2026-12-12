@@ -106,7 +106,8 @@ def test_fixtures_survive_output_of_the_wrong_shape(tmp_path: Path, printed: str
 def test_taxonomy_maps_every_suite_guard_rule() -> None:
     tax = fc.taxonomy()
     assert set(tax.static_rules["suite"]) == {"missing-timeout", "predictable-tmp", "request-path-to-fs",
-                                              "request-url-outbound", "token-compare", "agpl-import"}
+                                              "request-url-outbound", "token-compare", "agpl-import",
+                                              "admin-fail-open"}  # #771: mapped before argus-ci lands the rule
     assert all(tax.get(c).guard != "none" for c in tax.static_rules["suite"].values())
 
 
