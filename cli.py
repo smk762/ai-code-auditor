@@ -3131,6 +3131,12 @@ def main() -> None:
     if args.command == "credit":
         _credit(args)
         return
+    if args.command in {"repo-run", "ecosystem-run"}:
+        # The pipeline re-checks auth from the env: hand it the code and JWT accepted above (flags included)
+        if provided_auth:
+            os.environ["AI_AUDIT_AUTH_CODE_INPUT"] = provided_auth
+        if token:
+            os.environ["AI_AUDIT_AUTH_TOKEN"] = token
     if args.command == "repo-run":
         if args.model:
             os.environ["AI_AUDIT_LLM_MODEL"] = args.model

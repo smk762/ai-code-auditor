@@ -57,6 +57,6 @@ def enforce_cli_role(auth_mode: bool, token: str, required_role: str, action: st
     if token:
         return enforce_role(token, required_role, action)
     if auth_mode:
-        raise PermissionError(f"{action} needs an {required_role} JWT (--auth-token or "
-                              "AI_AUDIT_AUTH_TOKEN) when auth_mode is on")
+        raise PermissionError(f"{action} needs an {required_role} JWT in AI_AUDIT_AUTH_TOKEN "
+                              "when auth_mode is on")
     return None
