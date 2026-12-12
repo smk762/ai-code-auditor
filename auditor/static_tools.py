@@ -130,7 +130,25 @@ def run_static_checks(repo_name: str, repo_path: str) -> list[Finding]:
     findings.extend(_run_semgrep(repo_name, [repo_path]))
     findings.extend(suite_rules.scan(repo_name, repo_path))  # the argus-ci catalogue, as CI runs it (#55)
     findings.extend(workaround.scan(repo_name, repo_path))  # comments admitting a workaround (#60)
-    return findings
+    return drop_vendored(findings, repo_path)
+
+
+def drop_vendored(findings: list[Finding], root: str) -> list[Finding]:
+    """*findings* less those on a vendored copy in the checkout at *root* (``auditor/vendored.py``): the scanners run
+    over the whole tree, and a pack on an unedited copy is one pack GC closes and the next scan reopens (#647). One
+    filter for every tool; paths are matched whether a tool reports them absolute or root-relative."""
+    if not findings:
+        return findings
+    from auditor import vendored
+    from auditor.repo_scanner import IGNORE_DIRS
+
+    base = os.path.abspath(root)
+    vend, read = vendored.for_checkout(Path(base), IGNORE_DIRS), vendored.disk_reader(Path(base))
+
+    def rel(path: str) -> str:
+        return os.path.relpath(path, base) if os.path.isabs(path) else path
+
+    return [f for f in findings if not vend.why(rel(str(f.file_path or "")), read)]
 
 
 def drop_excluded(findings: list[Finding], root: str, exclude: tuple[str, ...]) -> list[Finding]:

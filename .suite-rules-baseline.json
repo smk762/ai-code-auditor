@@ -1,0 +1,50 @@
+{
+ "version": 1,
+ "tools": {
+  "ruff": "0.15.16",
+  "semgrep": "1.180.0"
+ },
+ "rules": [
+  "agpl-import",
+  "blocking-in-async",
+  "cortex-copy",
+  "handler-scans-all",
+  "handrolled-health",
+  "missing-timeout",
+  "model-call-bypass",
+  "peer-url-fallback",
+  "predictable-tmp",
+  "request-path-to-fs",
+  "request-url-outbound",
+  "service-peer-label",
+  "sibling-checkout-read",
+  "silent-except",
+  "token-compare"
+ ],
+ "entries": [
+  {
+   "rule": "model-call-bypass",
+   "path": "conductor/llm.py",
+   "text": "base,",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "audit-api:",
+   "count": 1
+  },
+  {
+   "rule": "service-peer-label",
+   "path": "docker-compose.yml",
+   "text": "auditor:",
+   "count": 1
+  },
+  {
+   "rule": "token-compare",
+   "path": "auditor/workaround.py",
+   "text": "if tok.type == tokenize.COMMENT:",
+   "count": 1
+  }
+ ]
+}

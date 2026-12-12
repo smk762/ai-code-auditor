@@ -36,7 +36,7 @@ def test_zero_misses_never_closes_and_a_missing_date_does_not_crash() -> None:
 
 def test_no_mirror_does_not_claim_the_file_is_unchanged() -> None:
     scans = [_scan(f"s{i}", 24 * i) for i in (1, 2, 3)]
-    r = plan([_pack("a")], scans, {}, now=NOW, misses=3)
+    r = plan([_pack("a")], scans, {}, now=NOW, misses=3, unchanged_misses=3)
     [c] = r["closures"]
     assert c.rule == "not_rescanned"
     assert "unchanged" not in c.reason and "detector drift" not in c.reason

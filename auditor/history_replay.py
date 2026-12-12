@@ -66,7 +66,7 @@ SAMPLE = 25  # diff examples kept per list
 # Status changes that the system made, not an agent or a person. The replay doesn't apply them: emission
 # reopens (it makes its own), pack GC and the class/extraction/structure syncs (they judge current dev).
 _SYSTEM_NOTE = re.compile(
-    r"^(gc \(|reported again after |duplicate of pack-|class_guard \(|every child closed|guard recorded for"
+    r"^(gc \(|reported again after |duplicate of pack-|class_guard \(|every child closed|class coverage |guard recorded for"
     r"|extraction approved|every copy is gone|not approved: )")
 _GC_REOPEN = "reported again after pack GC"
 # Until 2026-12-08 a pack closed as obsolete by a person or a script reopened with this note too, "(gc)" standing
