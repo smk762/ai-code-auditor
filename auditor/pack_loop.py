@@ -1181,7 +1181,22 @@ def branch_worktree(checkout: str | Path, branch: str) -> Path:
     path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
     _git(checkout, "fetch", "-q", "origin", branch)
     if not path.exists():
-        _git(checkout, "worktree", "add", "-q", str(path), "-B", branch, f"origin/{branch}")
+        # ``-B`` would reset an existing local branch to origin, dropping commits whose
+        # worktree is gone. Check the branch out as it is, and refuse when it is ahead.
+        try:
+            _git(checkout, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
+            exists = True
+        except subprocess.CalledProcessError:
+            exists = False
+        if exists:
+            ahead = _git(checkout, "rev-list", "--count", f"origin/{branch}..{branch}").strip()
+            if ahead != "0":
+                raise RuntimeError(f"{branch} has {ahead} commit(s) not on origin/{branch}; "
+                                   "refusing to reset it")
+            _git(checkout, "worktree", "add", "-q", str(path), branch)
+            _git(path, "merge", "-q", "--ff-only", f"origin/{branch}")
+        else:
+            _git(checkout, "worktree", "add", "-q", str(path), "-b", branch, f"origin/{branch}")
     else:
         _git(path, "merge", "-q", "--ff-only", f"origin/{branch}")
     return path
@@ -1301,7 +1316,12 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             detail = "" if r.state == "conflict" else failure_detail(v, wt)
             prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
                                    max_fixes=max_fixes, problem=problem, detail=detail)
-        outside = is_outside(model) and r.state != "review"  # the review is a Claude Code skill
+        # The review is a Claude Code skill. ci_pass already asks for MODEL; a direct call
+        # with an outside model must not hand that id to the Claude Code binary.
+        if r.state == "review" and is_outside(model):
+            model = MODEL
+        r.model = model
+        outside = is_outside(model) and r.state != "review"
         r.effort = "" if outside else EFFORT
         r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
         if outside:

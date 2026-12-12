@@ -6,6 +6,37 @@ from pathlib import Path
 from auditor import eval_seeded
 
 
+def test_new_api_probe_tests_are_written_into_the_base_tree(tmp_path: Path, monkeypatch) -> None:
+    """The control is dropped when the probe test is missing on dev, so both trees must contain it."""
+    from auditor import evidence
+
+    clean = tmp_path / "clean"
+    (clean / "pkg").mkdir(parents=True)
+    (clean / "pkg" / "__init__.py").write_text("")
+    mod = clean / "pkg" / "mod.py"
+    mod.write_text("def compute(value):\n    return value + 1\n")
+    test = clean / "tests" / "test_mod.py"
+    test.parent.mkdir()
+    test.write_text("def test_compute():\n    assert True\n")
+    seen: dict[str, dict[str, bool]] = {}
+
+    def fake_repro(patched, base_tree, tests, **kw):
+        base = base_tree()
+        for rel in tests:
+            if "test_seeded" not in rel:
+                continue
+            seen[rel] = {"base": (base / rel).is_file(), "patched": (patched / rel).is_file()}
+        return evidence.ReproResult(tool="pytest", patched={}, base={})
+
+    monkeypatch.setattr(evidence, "python_repro", fake_repro)
+    work = tmp_path / "work"
+    work.mkdir()
+    eval_seeded._judge_pair("r", clean, clean, test, mod, "flip", mod.read_text(),
+                            ["tests/test_mod.py::test_compute"], work, tmp_path, 30)
+    assert seen["tests/test_seeded_probe.py"] == {"base": True, "patched": True}
+    assert seen["tests/test_seeded_kw_probe.py"] == {"base": True, "patched": True}
+
+
 def test_a_module_symlinked_out_of_the_tree_is_never_a_target(tmp_path: Path) -> None:
     # pack-ai-code-auditor-b89e761bb7: the mutant is written to the module's path, and a symlink there (kept by the
     # export and by copytree(symlinks=True)) took the write onto whatever it pointed at, outside the tree.
