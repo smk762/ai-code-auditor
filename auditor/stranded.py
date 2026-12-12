@@ -6,7 +6,9 @@ Two entry points share one check of a git worktree:
   into each repo's ``.claude/settings.local.json``). When a Claude Code session is about to stop, it looks at the
   worktrees of the session's repo that the session's own tool calls named (a worktree's path or branch; in the
   shared main checkout, a dirty file's path) and blocks the stop once if any of them has uncommitted changes,
-  commits on no remote, or a pushed branch with no PR. Other sessions' work, however recent, is never counted. ``stop_hook_active`` lets the second stop through, so an agent that is waiting on the user
+  commits on no remote, or a pushed branch with no PR. A stale or obsolete edit is not one of those: an older
+  copy of a file ``origin/<base>`` has already replaced, on a branch that base already contains (house rules
+  §2). Other sessions' work, however recent, is never counted. ``stop_hook_active`` lets the second stop through, so an agent that is waiting on the user
   says so and stops. A check that can't run (no git, no gh, bad input) lets the stop through: a broken hook
   never traps a session.
 * **Sweep** (``ai-audit stranded``, daily timer). Every worktree of every suite working checkout, plus the
@@ -138,6 +140,69 @@ def _ahead(path: Path, base: str) -> int:
         return 0
 
 
+def _contained(path: Path, base: str) -> bool:
+    """HEAD is already in ``origin/<base>``: this branch has no commit of its own."""
+    try:
+        _git(path, "merge-base", "--is-ancestor", "HEAD", f"origin/{base}")
+        return True
+    except (subprocess.SubprocessError, OSError):
+        return False
+
+
+def _tip_blob(path: Path, base: str, rel: str) -> str:
+    """The blob of *rel* at ``origin/<base>``, or "" when that tip has no such path."""
+    try:
+        return _git(path, "rev-parse", "--verify", "--quiet", f"origin/{base}:{rel}").strip()
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def _work_blob(path: Path, rel: str) -> str | None:
+    """The working-tree blob of *rel*, "" when it is gone, None when it isn't a file we can hash."""
+    file = path / rel
+    if file.is_file():
+        try:
+            return _git(path, "hash-object", "--", rel).strip()
+        except (subprocess.SubprocessError, OSError):
+            return None
+    return "" if not file.exists() else None
+
+
+def _history_blobs(path: Path, base: str, rel: str) -> set[str]:
+    """Blobs of *rel* in ``origin/<base>``'s history. Empty when git can't say, so nothing looks stale."""
+    try:
+        out = _git(path, "rev-list", "--objects", f"origin/{base}", "--", rel)
+    except (subprocess.SubprocessError, OSError):
+        return set()
+    blobs = set()
+    for line in out.splitlines():
+        oid, _, name = line.partition(" ")
+        if name == rel and oid:
+            blobs.add(oid)
+    return blobs
+
+
+def _stale_file(path: Path, base: str, rel: str) -> bool:
+    """*rel* is an older copy of a file ``origin/<base>`` already replaced, or it already matches that tip."""
+    work = _work_blob(path, rel)
+    if work is None:
+        return False
+    tip = _tip_blob(path, base, rel)
+    if work == tip:
+        return True
+    if not work:
+        return False  # deleted locally while the tip still has the file
+    return work in _history_blobs(path, base, rel)
+
+
+def _live_files(path: Path, base: str, files: list[str]) -> list[str]:
+    """Drop stale or obsolete edits on a branch ``origin/<base>`` already contains (house rules §2). A checkout
+    that isn't contained, or a file whose blob ``dev`` has never had, stays: that is still work."""
+    if not files or not _contained(path, base):
+        return files
+    return [f for f in files if not _stale_file(path, base, f)]
+
+
 def gh_pr(path: Path, branch: str) -> dict[str, Any] | None | str:
     """The newest PR whose head is *branch* (any state), None when there is none, ``UNKNOWN`` when gh can't say."""
     try:
@@ -154,7 +219,7 @@ def check_worktree(repo: str, wt: Worktree, *, base: str, pr_lookup: PrLookup = 
     """What is stranded in one worktree: changes outside a commit, commits outside a remote, a branch outside a PR."""
     on_default = wt.branch in (base, "main", "master")
     items = []
-    if files := _dirty(wt.path, untracked=not on_default):
+    if files := _live_files(wt.path, base, _dirty(wt.path, untracked=not on_default)):
         shown = ", ".join(files[:5]) + (f" (+{len(files) - 5} more)" if len(files) > 5 else "")
         items.append(Item("uncommitted", repo, str(wt.path), wt.branch, f"{len(files)} file(s): {shown}"))
     if on_default:
@@ -281,8 +346,11 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
             if mine is False or mine == []:
                 continue
             if isinstance(mine, list):  # the shared main checkout: only this session's files
-                shown = ", ".join(mine[:5]) + (f" (+{len(mine) - 5} more)" if len(mine) > 5 else "")
-                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(mine)} file(s): {shown}"))
+                live = _live_files(wt.path, base, mine)
+                if not live:
+                    continue
+                shown = ", ".join(live[:5]) + (f" (+{len(live) - 5} more)" if len(live) > 5 else "")
+                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}"))
                 continue
             found += check_worktree(main.name, wt, base=base, pr_lookup=pr_lookup)
         except (subprocess.SubprocessError, OSError):
@@ -292,7 +360,9 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
     lines = [f"- {i.path} ({i.branch or 'detached'}): {i.kind}: {i.detail}" for i in found]
     reason = ("Work is stranded outside a PR (house rules, GET /audit/house-rules):\n" + "\n".join(lines) +
               f"\nCommit it, push, and open a PR into {base}; for a stop before it's done, open a draft PR that "
-              "says where you stopped. If you are waiting on the user, say so in one line and stop.")
+              "says where you stopped. If you are waiting on the user, say so in one line and stop. "
+              "A stale or obsolete edit is not this work: an older copy of a file already replaced on "
+              f"{base}, on a branch {base} already contains. Leave it, and do not commit it or open a PR for it.")
     return {"decision": "block", "reason": reason}
 
 
