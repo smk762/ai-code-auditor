@@ -116,7 +116,8 @@ def _patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
     except ImportError as exc:
         raise ScreenUnavailable(
             "detect-secrets is not installed, so no model request is sent (install the project from uv.lock)") from exc
-    by_name: dict[str, Any] = {cls.__name__: cls for cls in get_mapping_from_secret_type_to_class().values()}
+    plugins: list[Any] = list(get_mapping_from_secret_type_to_class().values())
+    by_name: dict[str, Any] = {cls.__name__: cls for cls in plugins}
     missing = sorted(set(PLUGINS) - set(by_name))
     if missing:
         raise ScreenUnavailable(f"detect-secrets lacks the plugins {missing}: the installed version is not the pin")
