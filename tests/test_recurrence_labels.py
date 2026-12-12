@@ -283,3 +283,14 @@ def test_the_matched_queue_file_carries_no_answer_key(tmp_path: Path, monkeypatc
     rl.save_label("old1>new1", "same_issue", output_dir=tmp_path, round_="matched")
     r = rl.matched_report(tmp_path)  # scored from the key file kept beside it
     assert r["matched_labelled"] == 1 and r["rate"] == 0.06 and r["same_issue"]["corrected_rate"] == 0.06
+
+
+def test_a_new_seed_draws_a_fresh_round_only_once_the_old_labels_are_moved_aside(tmp_path: Path, monkeypatch) -> None:
+    q = _matched_round(tmp_path, monkeypatch)
+    labels = tmp_path / "labels_matched.json"
+    assert rl.fresh_round_refusal(tmp_path, q["seed"] + 1, labels) == ""  # nothing labelled yet
+    labels.write_text("{}", encoding="utf-8")
+    assert rl.fresh_round_refusal(tmp_path, q["seed"], labels) == ""  # the same round again keeps its labels
+    assert "move it aside" in rl.fresh_round_refusal(tmp_path, q["seed"] + 1, labels)
+    labels.unlink()
+    assert rl.fresh_round_refusal(tmp_path, q["seed"] + 1, labels) == ""
