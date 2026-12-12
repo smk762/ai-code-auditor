@@ -573,10 +573,138 @@ def fix_landings(packs: Iterable[PackView], changes_by_repo: dict[str, Changes],
     return out
 
 
+# "This reverts commit <sha>" (git's own) or "Reverts <sha>, <sha> and <sha>" (a hand-written release revert).
+_REVERT_RE = re.compile(r"(?:This reverts commit|\bReverts?)\s+([0-9a-f]{7,40}(?:(?:\s*,\s*|\s+and\s+)[0-9a-f]{7,40})*)")
+
+
+@dataclass
+class DevHistory:
+    """One mirror's dev as the recurrence metric needs it: when the first-parent line first held each commit
+    (``arrival``), the commits that name each pack, and each revert with the commits it took back out."""
+
+    arrival: dict[str, datetime] = field(default_factory=dict)
+    named: dict[str, list[str]] = field(default_factory=dict)
+    reverts: list[tuple[datetime, set[str]]] = field(default_factory=list)
+    named_off_dev: set[str] = field(default_factory=set)  # packs a commit on another branch, never on dev, names
+
+
+def dev_history(path: Path) -> DevHistory | None:
+    """Read *path*'s dev (``origin/dev``, else HEAD), and the commits on other branches that never reached it, in
+    three git calls. None when the mirror can't be read."""
+    m = MirrorCommits(path)
+    if not m.ref:
+        return None
+    fp = m._git("rev-list", "--first-parent", "--reverse", m.ref)
+    log = m._git("log", m.ref, "--format=%H%x1f%P%x1f%cI%x1f%B%x1e")
+    if fp.returncode != 0 or log.returncode != 0:
+        return None
+    parents: dict[str, list[str]] = {}
+    date: dict[str, datetime] = {}
+    message: dict[str, str] = {}
+    for rec in log.stdout.split("\x1e"):
+        parts = rec.strip("\n").split("\x1f", 3)
+        if len(parts) == 4 and (when := _parse_ts(parts[2])):
+            parents[parts[0]], date[parts[0]], message[parts[0]] = parts[1].split(), when, parts[3]
+    h = DevHistory()
+    for f in fp.stdout.split():
+        if f not in date:
+            continue
+        h.arrival[f] = date[f]
+        stack = list(parents.get(f, [])[1:])  # what a merge brought in; older first-parent commits arrived earlier
+        while stack:
+            c = stack.pop()
+            if c in h.arrival or c not in date:
+                continue
+            h.arrival[c] = date[f]
+            stack.extend(parents.get(c, []))
+    from auditor.trailers import pack_ids
+
+    full = sorted(h.arrival)
+    for sha in h.arrival:
+        msg = message.get(sha, "")
+        if msg.lstrip().lower().startswith("revert"):
+            pass
+        else:
+            for i in dict.fromkeys([*pack_ids(msg), *PACK_ID_RE.findall(msg)]):
+                h.named.setdefault(i, []).append(sha)
+        for group in _REVERT_RE.findall(msg):
+            targets = set()
+            for short in re.findall(r"[0-9a-f]{7,40}", group):
+                hit = [x for x in full if x.startswith(short)]
+                if len(hit) == 1:
+                    t = hit[0]
+                    # a merge's revert takes out what it brought in
+                    targets |= {t} | {c for c, at in h.arrival.items() if at == h.arrival[t] and len(parents.get(t, [])) > 1}
+            if targets:
+                h.reverts.append((h.arrival[sha], targets))
+    off = m._git("log", "--all", "--not", m.ref, "--format=%B%x1e")
+    for msg in off.stdout.split("\x1e") if off.returncode == 0 else []:
+        if not msg.lstrip().lower().startswith("revert"):
+            h.named_off_dev.update(pack_ids(msg), PACK_ID_RE.findall(msg))
+    return h
+
+
+@dataclass
+class Landings:
+    """When each patched fix reached dev, as :func:`dev_landings` reads it."""
+
+    landed: dict[str, datetime | None] = field(default_factory=dict)  # None: named, but never reached dev
+    # no commit or PR names the pack: when it shipped is unknown. Dated by the old file rule (``fix_landings``) when
+    # the caller gives the changes, and counted apart as ``estimated``; else left out of the metric.
+    untraced: set[str] = field(default_factory=set)
+    reverted: dict[str, datetime] = field(default_factory=dict)  # a revert took the fix back out, at this time
+
+
+def dev_landings(packs: Iterable[PackView], history: dict[str, DevHistory], prs: list[dict[str, Any]] | None = None,
+                 *, since: datetime | None = None, changes: dict[str, Changes] | None = None) -> Landings:
+    """When each patch-resolved finding pack's fix reached dev, by commit ancestry, not by dates or files.
+
+    A fix is the commits that name the pack (its ``Pack:`` trailer or its id in the message) and the merge and
+    commits of a merged PR that names it. It landed when dev's first-parent line first held one of them. A PR
+    merged into another branch, or a branch never merged, leaves the pack unlanded (None) however its dates fall;
+    nothing naming it at all makes it ``untraced``. A later revert of the fix, or of the merge that brought it in,
+    is in ``reverted``. Packs resolved before *since*, or in repos with no history, are left out: recurrence then
+    dates them by the resolution as before. With *changes*, an untraced pack is dated by the first change to its
+    file after the resolution (``fix_landings``' estimate, early at worst) and stays in ``untraced``."""
+    by_pack: dict[str, set[str]] = defaultdict(set)
+    for pr in prs or []:
+        shas = {str(x) for x in [pr.get("merge_sha"), *(pr.get("commit_shas") or [])] if x}
+        for i in pr.get("pack_ids") or []:
+            by_pack[i] |= shas
+    out = Landings()
+    packs_ = list(packs)
+    for p in packs_:
+        if not p.is_finding or p.status != "resolved" or not p.path or not _patched(p):
+            continue
+        t = p.last_resolved_at()
+        h = history.get(p.repo)
+        if t is None or h is None or (since is not None and t < since):
+            continue
+        shas = set(h.named.get(p.id, [])) | by_pack.get(p.id, set())
+        if not shas and p.id in h.named_off_dev:  # its fix is on a branch that never reached dev
+            out.landed[p.id] = None
+            continue
+        if not shas:
+            out.untraced.add(p.id)
+            continue
+        on_dev = [s for s in shas if s in h.arrival]
+        if not on_dev:
+            out.landed[p.id] = None
+            continue
+        out.landed[p.id] = min(h.arrival[s] for s in on_dev)
+        if rv := [at for at, targets in h.reverts if targets & set(on_dev)]:
+            out.reverted[p.id] = min(rv)
+    if changes is not None and out.untraced:
+        out.landed.update(fix_landings([p for p in packs_ if p.id in out.untraced], changes, None, since=since))
+    return out
+
+
 def recurrence_metric(packs: list[PackView], scans: list[Scan],
                       landed: dict[str, datetime | None] | None = None, *,
                       outcomes: dict[str, str] | None = None,
-                      came_back: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+                      came_back: dict[str, dict[str, Any]] | None = None,
+                      untraced: set[str] | None = None,
+                      reverted: dict[str, datetime] | None = None) -> dict[str, Any]:
     """Resolved finding packs whose issue came back after the resolution.
 
     Evidence is a later pack linked by ``recurrence_of`` (definitive), a later pack in the same
@@ -596,7 +724,9 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     A patch-resolved pack is judged from when its fix reached dev (``landed``, see
     ``fix_landings``), not from when ``validate_patch`` passed: until the patch merges and the
     mirror syncs, every scan still reads the unfixed code. Those are ``unlanded``, counted apart
-    from pending: a pack that stays unlanded is a resolution whose fix never shipped.
+    from pending: a pack that stays unlanded is a resolution whose fix never shipped. A pack in *untraced* (no
+    commit or PR names it, so when it shipped is unknown) is counted apart too. A return seen at or after a
+    *reverted* time is ``reverted``, not ``regressed``: the fix was taken back out, it didn't fail to hold.
 
     *outcomes*, when given, is filled with each observed pack's ``held``, ``regressed`` or
     ``disputed`` (for ``scope_metric``). *came_back*, when given, gets each pack that came back: its ``kind``
@@ -624,7 +754,9 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
             found_in[(s.repo, f["path"])].append((s, f))
 
     resolved: list[tuple[PackView, datetime]] = []
-    pending = 0
+    pending = untraced_n = 0
+    untraced = untraced or set()
+    reverted = reverted or {}
     unlanded: list[tuple[PackView, datetime]] = []
     # A later pack and the scan finding it was emitted from are one piece of evidence: a pack
     # candidate carries its source finding's scan key too, so using either uses both.
@@ -641,6 +773,9 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
             continue
         t = p.last_resolved_at()
         if t is None:
+            continue
+        if p.id in untraced and (landed is None or p.id not in landed):
+            untraced_n += 1
             continue
         if landed is not None and p.id in landed:
             if (lt := landed[p.id]) is None:
@@ -675,10 +810,12 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         if dismissed.intersection(keys):
             rereport_dismissed.add(i)
 
-    observed = regressed = disputed = disputed_rereports = 0
+    observed = regressed = disputed = disputed_rereports = reverted_n = 0
+    estimated = estimated_regressed = 0  # dated by the file rule: no commit or PR names the pack
     outcomes = outcomes if outcomes is not None else {}
     examples: list[dict[str, Any]] = []
-    by_repo: dict[str, dict[str, int]] = defaultdict(lambda: {"observed": 0, "regressed": 0, "disputed": 0})
+    by_repo: dict[str, dict[str, int]] = defaultdict(lambda: {"observed": 0, "regressed": 0, "disputed": 0,
+                                                              "reverted": 0})
     for i, (p, t) in enumerate(resolved):
         evidence = assigned.get(i, "")
         if not evidence and not any(s.code_time > t for s in scans_by_repo.get(p.repo, [])):
@@ -686,12 +823,16 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
             continue
         observed += 1
         by_repo[p.repo]["observed"] += 1
+        guessed = p.id in untraced
+        estimated += guessed
         outcomes[p.id] = "held"
         if not evidence:
             continue
         note = next((str(h.get("note") or "") for h in reversed(p.history) if h.get("status") == "resolved"), "")
         own = bool(_DISPUTE_RE.search(note)) and not note.startswith("validate_patch passed")
         kind = "disputed" if own or i in rereport_dismissed else "regressed"
+        if kind == "regressed" and p.id in reverted and source[i][1] >= reverted[p.id]:
+            kind = "reverted"
         disputed_rereports += kind == "disputed" and not own
         outcomes[p.id] = kind
         if came_back is not None:
@@ -699,14 +840,20 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
                                "later": source[i][2]}
         if kind == "disputed":
             disputed += 1
+        elif kind == "reverted":
+            reverted_n += 1
         else:
             regressed += 1
+            estimated_regressed += guessed
         by_repo[p.repo][kind] += 1
         if len(examples) < 50:
             examples.append({"pack_id": p.id, "repo": p.repo, "path": p.path, "title": p.title, "kind": kind,
                              "resolved_at": t.isoformat(), "resolve_note": note[:160], "evidence": evidence})
     return {
         "observed": observed, "regressed": regressed, "disputed": disputed, "pending": pending,
+        "reverted": reverted_n, "untraced": untraced_n, "estimated": estimated,
+        # on fixes proven to have reached dev only (a commit or PR names them), as #724's follow-up measured
+        "rate_traced": _rate(regressed - estimated_regressed, observed - estimated),
         "disputed_rereports": disputed_rereports,
         "unlanded": len(unlanded),
         "unlanded_by_repo": dict(sorted(Counter(p.repo for p, _ in unlanded).items())),
@@ -1063,7 +1210,7 @@ query($q: String!, $cursor: String) {
   search(query: $q, type: ISSUE, first: 50, after: $cursor) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      number title body url mergedAt
+      number title body url mergedAt baseRefName
       repository { name nameWithOwner }
       mergeCommit { oid }
       commits(first: 100) { nodes { commit { oid message } } }
@@ -1072,15 +1219,53 @@ query($q: String!, $cursor: String) {
 }"""
 
 
+# GitHub search returns at most 1000 results a query, and the PRs naming packs passed that: one query per repo
+# and month keeps each well under it. The first month with agent PRs.
+PR_FETCH_START = "2026-10"
+
+
+def _months(start: str, now: datetime) -> list[str]:
+    """``merged:`` ranges, one per calendar month from *start* (YYYY-MM) through *now*'s month."""
+    y, m = (int(x) for x in start.split("-"))
+    out = []
+    while (y, m) <= (now.year, now.month):
+        ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
+        out.append(f"{y:04d}-{m:02d}-01..{(datetime(ny, nm, 1) - timedelta(days=1)).date().isoformat()}")
+        y, m = ny, nm
+    return out
+
+
+def _search_page(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], q: str, cursor: str | None, *,
+                 tries: int = 3, sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
+    """One page of a PR search. A dropped connection is retried twice (2s, then 4s): with a query per repo and
+    month, one transient failure must not lose the whole refresh."""
+    import time
+
+    for n in range(tries):
+        try:
+            return graphql(_PR_QUERY, {"q": q, "cursor": cursor}).get("search") or {}
+        except OSError:  # urllib's URLError and http.client's disconnects are OSErrors
+            if n == tries - 1:
+                raise
+            (sleep or time.sleep)(2.0 * 2 ** n)
+    return {}
+
+
 def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], owner: str, *,
-                    repos: set[str] | None = None, max_pages: int = 10) -> list[dict[str, Any]]:
-    """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`)."""
+                    repos: set[str] | None = None, max_pages: int = 20, start: str = PR_FETCH_START,
+                    now: datetime | None = None) -> list[dict[str, Any]]:
+    """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`), searched per repo and month so no
+    query reaches GitHub's 1000-result cap. ``base`` is the branch each merged into: a PR into anything but dev
+    didn't ship its fix (``dev_landings`` reads that from ancestry, not from this)."""
     found: dict[str, dict[str, Any]] = {}
-    for q in (f'user:{owner} is:pr is:merged "ai-code-auditor" in:title,body',
-              f'user:{owner} is:pr is:merged "pack-" in:body'):
+    scopes = [f"repo:{owner}/{r}" for r in sorted(repos)] if repos else [f"user:{owner}"]
+    queries = [f'{scope} is:pr is:merged merged:{month} {terms}'
+               for scope in scopes for month in _months(start, now or datetime.now(UTC))
+               for terms in ('"ai-code-auditor" in:title,body', '"pack-" in:body')]
+    for q in queries:
         cursor = None
         for _ in range(max_pages):
-            data = graphql(_PR_QUERY, {"q": q, "cursor": cursor}).get("search") or {}
+            data = _search_page(graphql, q, cursor)
             for n in data.get("nodes") or []:
                 if not n or not n.get("mergedAt"):
                     continue
@@ -1100,6 +1285,7 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
                     "repo": repo, "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
                     "number": n.get("number"), "title": n.get("title") or "", "url": n["url"],
                     "merged_at": n["mergedAt"], "merge_sha": (n.get("mergeCommit") or {}).get("oid") or "",
+                    "base": n.get("baseRefName") or "",
                     "commit_shas": [c["commit"]["oid"] for c in ((n.get("commits") or {}).get("nodes") or [])
                                     if c and c.get("commit")],
                     "pack_ids": sorted(set(PACK_ID_RE.findall(n.get("body") or "")) | set(trailed)),
@@ -1580,7 +1766,7 @@ def introduced_by_agent(rows: list[dict[str, Any]], pr_rows: list[dict[str, Any]
 def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] | None,
             git_log: GitLog | None, *, now: datetime | None = None,
             pack_commits: dict[str, Any] | None = None,
-            landed: dict[str, datetime | None] | None = None,
+            landed: dict[str, datetime | None] | Landings | None = None,
             outcome_labels: dict[str, str] | None = None,
             outcome_items: list[dict[str, Any]] | None = None,
             fidelity_labels: dict[str, str] | None = None,
@@ -1596,7 +1782,9 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
     events = resolution_events(packs)
     outcomes: dict[str, str] = {}
     came_back: dict[str, dict[str, Any]] = came_back_out if came_back_out is not None else {}
-    recurrence = recurrence_metric(packs, scans, landed, outcomes=outcomes, came_back=came_back)
+    lands = landed if isinstance(landed, Landings) else Landings(landed=dict(landed or {}))  # {} is no landing data
+    recurrence = recurrence_metric(packs, scans, lands.landed, outcomes=outcomes, came_back=came_back,
+                                   untraced=lands.untraced, reverted=lands.reverted)
     pr_rows: list[dict[str, Any]] = []
     prs_metric = (agent_pr_metric([p for p in prs if p.get("trailers")
                                    or is_agent_pr(p.get("title") or "", " ".join(p.get("pack_ids") or []))],
@@ -1745,9 +1933,10 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
             logger.warning("repro fidelity queue failed: %s", exc, exc_info=True)
     try:
         since = now_ - timedelta(days=lookback_days())
+        history = {r: h for r, p in paths.items() if (p / ".git").exists() and (h := dev_history(p)) is not None}
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
                    if (p / ".git").exists()}
-        landed = fix_landings(packs, changes, prs, since=since)
+        landed = dev_landings(packs, history, prs, since=since, changes=changes)
     except Exception as exc:  # noqa: BLE001 — without history, recurrence dates fixes by resolution
         logger.warning("fix landing lookup failed: %s", exc)
         landed = None
