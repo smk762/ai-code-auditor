@@ -11,6 +11,7 @@ import pytest
 
 from auditor import validate_node, validator
 from auditor.validate_node import error_ids, node_files, project_checks
+from auditor.contracts import ValidationResult
 from auditor.validator import extract_failure_summary, validate_patch_tree
 
 needs_npm = pytest.mark.skipif(shutil.which("npm") is None or shutil.which("node") is None,
@@ -124,6 +125,16 @@ def test_js_change_no_check_looked_at_is_never_a_pass(tmp_path: Path, monkeypatc
     monkeypatch.setattr(validate_node.shutil, "which", lambda name: f"/usr/bin/{name}")
     _write(tmp_path, {"README.md": "x\n"})
     r = validate_patch_tree(_Repo(), tmp_path, ["scripts/old.js"], cache_dir=tmp_path / "c")
+    assert not r.passed and r.tool == "skipped" and "scripts/old.js" in r.skipped_reason
+
+
+def test_a_deleted_loose_js_is_unvalidated_even_when_another_js_file_was_checked(tmp_path: Path, monkeypatch) -> None:
+    # another loose .js got node --check, so something ran: the deleted file must still be named, not hidden by it
+    monkeypatch.setattr(validate_node.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(validate_node, "_syntax_check", lambda tree, files, timeout_s: ValidationResult(
+        passed=True, tool=validate_node.SYNTAX_TOOL, duration_ms=0, errors=[], raw_output=""))
+    _write(tmp_path, {"scripts/kept.js": "x\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["scripts/kept.js", "scripts/old.js"], cache_dir=tmp_path / "c")
     assert not r.passed and r.tool == "skipped" and "scripts/old.js" in r.skipped_reason
 
 

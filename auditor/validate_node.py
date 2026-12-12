@@ -559,6 +559,8 @@ def validate_node_projects(
             roots.setdefault(root, []).append(f)
         elif f.endswith(JS_EXTS) and tree_file(tree, f):
             loose_js.append(f)
+        elif f.endswith(JS_EXTS):  # deleted outside any project: no check can see what used it
+            out.unvalidated.append(f"{f}: deleted outside any npm project, so no check looked at what used it")
         elif f.endswith(TS_EXTS + (".vue", ".svelte")):
             out.unvalidated.append(f"{f}: no package.json above it, so nothing can typecheck it")
     if loose_js:
