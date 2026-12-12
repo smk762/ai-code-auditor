@@ -189,3 +189,17 @@ def test_a_stray_label_cannot_stand_in_for_an_unlabelled_queued_item(tmp_path: P
     for build in (lambda: cg.build_settle(out, directory=ed), lambda: cg.promote(ed)):
         with pytest.raises(ValueError, match=f"complete.*{ids[2]}"):
             build()
+
+
+def test_a_second_promotion_keeps_the_first_backup(tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    gold = ed / "finding_classes_test2.jsonl"  # rewritten by both promotions: blind -> test, then test -> dev
+    seen = []
+    for _ in range(2):
+        q = cg.build_queue(out, n=2, directory=ed)
+        for it in q["items"]:
+            cg.save_label(it["id"], "ssrf", directory=ed)
+        seen.append(gold.read_text())
+        cg.promote(ed)
+    assert gold.with_suffix(".jsonl.bak").read_text() == seen[0]
+    assert gold.with_suffix(".jsonl.bak.2").read_text() == seen[1]
