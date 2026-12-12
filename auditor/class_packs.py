@@ -51,14 +51,12 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from io import BytesIO
 from pathlib import Path
 from tokenize import NAME, TokenError, generate_tokens
 from typing import Any
 
 from auditor import limits
 from auditor.finding_class import taxonomy
-from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -311,17 +309,29 @@ def _git(mirror: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _export(mirror: Path, rev: str, dest: Path) -> bool:
-    """Extract *rev* of *mirror* into *dest*; False (never an exception) when that fails."""
+    """Export *rev* of *mirror* into *dest* as its own git checkout, the way validate_patch exports its base
+    (``validate_base.export_tree``); False (never an exception) when that fails.
+
+    A guard test may read git: ``tests/repo_files.repo_files()`` lists the tree with ``git ls-files``, and a
+    bare ``git archive`` export made it exit 128, so a working guard was recorded as failed (#771). *dest* gets a
+    local repository with ``HEAD`` at *rev*, no remote, borrowing the mirror's objects read-only through
+    ``objects/info/alternates``: nothing is copied into or written to the mirror. An export that ends up without
+    that repository is a failure, not a git-less tree a proof would misread."""
+    from auditor.validate_base import BaseRef, export_tree
+
     try:
-        r = subprocess.run(["git", "archive", "--format=tar", rev], cwd=mirror, capture_output=True, timeout=300,
-                           check=False)
-        if r.returncode != 0:
+        top = _git(mirror, "rev-parse", "--absolute-git-dir")
+        sha = _git(mirror, "rev-parse", "-q", "--verify", f"{rev}^{{commit}}")
+        if top.returncode != 0 or sha.returncode != 0:
             return False
-        dest.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(fileobj=BytesIO(r.stdout)) as tf:
-            extract_tar(tf, dest)
-    except (subprocess.TimeoutExpired, OSError, tarfile.TarError) as exc:
+        if dest.exists():  # a second base() call: start from a clean export, never on top of a used one
+            shutil.rmtree(dest)
+        export_tree(BaseRef(git_dir=Path(top.stdout.strip()), ref=rev, sha=sha.stdout.strip()), mirror, dest)
+    except (subprocess.TimeoutExpired, OSError, RuntimeError, tarfile.TarError) as exc:
         logger.warning("class guard: could not export %s at %s: %s", mirror, rev, exc)
+        return False
+    if not (dest / ".git").is_dir():
+        logger.warning("class guard: the export of %s at %s has no git checkout", mirror, rev)
         return False
     return True
 

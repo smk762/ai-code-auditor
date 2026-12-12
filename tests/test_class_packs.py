@@ -221,6 +221,42 @@ def test_guard_paths_outside_the_export_fail_and_never_run(mirror, bad: str) -> 
         assert res["status"] == "failed" and "outside the repo" in res["note"]
 
 
+def _files_under(path: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(path)): p.read_bytes() for p in sorted(path.rglob("*")) if p.is_file()}
+
+
+def test_a_guard_test_that_lists_files_with_git_passes_in_the_proof_export(mirror) -> None:
+    # #771: the export was a bare ``git archive``, so a guard test listing the repo with ``git ls-files``
+    # (``tests/repo_files.repo_files()``, check=True) exited 128 and a working guard was recorded as failed.
+    # Both sides are now git checkouts at their commit, with no remote, and the mirror is only read.
+    from tests.repo_files import repo_files
+
+    git(mirror.path, "remote", "add", "origin", "https://example.invalid/r.git")
+    untouched = _files_under(mirror.path)
+    seen: dict[str, object] = {}
+
+    def run(tree: Path, base, tests):
+        seen["dev"] = sorted(str(p.relative_to(tree)) for p in repo_files("*.py", root=tree))
+        seen["dev_head"] = git(tree, "rev-parse", "HEAD")
+        seen["remotes"] = git(tree, "remote")
+        before = base()
+        assert before is not None
+        (before / "tests").mkdir()  # the proof test copied onto the tree before the guard, as run_repro does
+        (before / "tests" / "test_guard.py").write_text((tree / "tests" / "test_guard.py").read_text())
+        seen["before"] = sorted(str(p.relative_to(before)) for p in repo_files("*.py", root=before))
+        seen["before_head"] = git(before, "rev-parse", "HEAD")
+        t = "tests/test_guard.py::test_fires"
+        return SimpleNamespace(patched={t: "passed"}, repro=[t], notes=[])
+
+    res = cp.prove(rec(mirror.guard), mirror.path, run)
+    assert res["status"] == "proven", res
+    assert seen["dev"] == ["app.py", "tests/bad.py", "tests/test_guard.py"]
+    assert seen["before"] == ["app.py", "tests/test_guard.py"]
+    assert seen["dev_head"] == mirror.guard and seen["before_head"] == git(mirror.path, "rev-parse", "HEAD^")
+    assert seen["remotes"] == ""  # local only: nothing in the export can fetch or push
+    assert _files_under(mirror.path) == untouched
+
+
 # ── closing children: only what the guard's own rule covers ─────────────────
 
 NOW = datetime(2026, 11, 16, tzinfo=UTC)
