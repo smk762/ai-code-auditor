@@ -1287,6 +1287,8 @@ def validate_patch_tree(
         ran += node.ran
         notes += node.notes
         unvalidated = node.unvalidated
+        if not node.ran and not unvalidated:  # e.g. a deleted .js outside any npm project: nothing looked at it
+            unvalidated = [f"no check ran on {', '.join(js[:5])}"]
         if node.ran:
             tools.append(validate_node.SYNTAX_TOOL if node.syntax_only else validate_node.TOOL)
     tool = "+".join(dict.fromkeys(tools)) or "skipped"

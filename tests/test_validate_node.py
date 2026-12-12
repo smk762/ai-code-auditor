@@ -118,6 +118,15 @@ def test_missing_npm_skips_instead_of_passing(tmp_path: Path, monkeypatch) -> No
     assert not r.passed and r.tool == "skipped" and "not installed" in r.skipped_reason
 
 
+def test_js_change_no_check_looked_at_is_never_a_pass(tmp_path: Path, monkeypatch) -> None:
+    # npm is there, but the patch deletes a .js file outside any npm project: nothing ran on it and the
+    # node side reports nothing unvalidated either, which must still be a skip, not "no checks ran" passing
+    monkeypatch.setattr(validate_node.shutil, "which", lambda name: f"/usr/bin/{name}")
+    _write(tmp_path, {"README.md": "x\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["scripts/old.js"], cache_dir=tmp_path / "c")
+    assert not r.passed and r.tool == "skipped" and "scripts/old.js" in r.skipped_reason
+
+
 def test_failed_install_skips_instead_of_passing(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(validate_node, "ensure_node_modules", lambda root, cache: (None, "ETARGET no matching version"))
     _npm_project(tmp_path / "web")
