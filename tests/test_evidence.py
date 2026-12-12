@@ -111,6 +111,18 @@ def test_a_test_alone_never_fixes_a_bug_pack_that_cites_code() -> None:  # 75591
         == "test_only"
     bare = decide(BUG, tool="pytest", changed=["svc/tests/test_calc.py"], repro=None, tests=tests)
     assert (bare.status, bare.kind) == ("unverified", "none") and "cites no code" in bare.reason
+    # a claimed repro on test files alone still is not one: those files are copied onto dev
+    claimed = decide(BUG, tool="pytest", changed=["svc/tests/test_calc.py"],
+                     repro=_repro({"t::a": "passed"}, {"t::a": "failed"}), tests=tests)
+    assert claimed.status == "unverified" and "cites no code" in claimed.reason
+    # config (or other non-code) plus a test that fails on dev and passes with the fix does resolve;
+    # the same config change with a test that passes on dev does not
+    proven = decide(BUG, tool="pytest", changed=["deploy/compose.yaml", "svc/tests/test_calc.py"],
+                    repro=_repro({"t::a": "passed"}, {"t::a": "failed"}), tests=tests)
+    assert (proven.status, proven.kind) == ("resolved", "repro")
+    unproven = decide(BUG, tool="pytest", changed=["deploy/compose.yaml", "svc/tests/test_calc.py"],
+                      repro=_repro({"t::a": "passed"}, {"t::a": "passed"}), tests=tests)
+    assert unproven.status == "unverified" and "cites no code" in unproven.reason
     # a waiver still stands in, as for any code pack
     assert decide(_pack_at("/m/svc/app/calc.py"), tool="pytest", changed=["svc/tests/test_calc.py"], repro=None,
                   waiver="the fix landed in 1234abc; this pins it with a test").kind == "waiver"

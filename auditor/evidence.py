@@ -991,6 +991,11 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
                                                                                  "no tests ran (lint only)"))
     if not ch["code"]:
         cited = cited_path(pack)
+        if ev["needs_repro"] and ch["non_code"] and repro is not None and repro.repro:
+            # Config or docs changed as well, and a test fails on dev and passes with that change.
+            # A test file alone cannot show that: it is copied onto dev, so both trees run it.
+            return done("resolved", "repro", f"{len(repro.repro)} test(s) fail on dev and pass with the fix: "
+                        + ", ".join(repro.repro[:5]))
         if ev["needs_repro"] and cited and classify_changes([cited])["code"]:
             # A bug or security pack citing code isn't fixed by a new test alone: a passing test shows the code
             # is right now, not that it was wrong on dev. Already fixed there? Prove it with the fixing commit.
