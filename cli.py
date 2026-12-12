@@ -482,6 +482,8 @@ def _build_parser() -> argparse.ArgumentParser:
                                              "at /ui/recurrence-labels?round=matched into its own file")
     emt.add_argument("--sample", type=int, default=50, help="Counted pairs (default 50)")
     emt.add_argument("--controls", type=int, default=10, help="Unlinked same-file pairs mixed in (default 10)")
+    emt.add_argument("--seed", type=int, default=724, help="Sample seed (default 724, the 2026-12-12 round); a new "
+                                                            "one draws a fresh blind round, after its labels are moved aside")
     emt.add_argument("--rebuild", action="store_true", help="Pick the round again (its saved labels stay)")
     emt.add_argument("--report", action="store_true", help="The matcher's precision and the corrected rate")
     ecr = emb_sub.add_parser("class-review", help="#360: what active packs' neighbourhoods say about the class "
@@ -2304,7 +2306,9 @@ def _run_embeddings(args: argparse.Namespace) -> None:
             return
         if rl.load_queue(out_dir, "matched") and not args.rebuild:
             sys.exit("a matched round exists: --report to score it, --rebuild to pick again (its labels stay)")
-        mq = rl.build_matched(out_dir, sample=args.sample, controls=args.controls)
+        if refusal := rl.fresh_round_refusal(out_dir, args.seed):
+            sys.exit(refusal)
+        mq = rl.build_matched(out_dir, sample=args.sample, controls=args.controls, seed=args.seed)
         n = sum(1 for it in mq["items"] if it["matched"])
         print(f"{len(mq['items'])} pairs ({n} counted of {mq['matched_pool']}, {len(mq['items']) - n} unlinked, "
               "shuffled): label them at /ui/recurrence-labels?round=matched")

@@ -70,6 +70,17 @@ def test_promote_needs_the_whole_set_and_keeps_a_backup(tmp_path: Path) -> None:
     assert (ed / "finding_classes_test.jsonl.bak").read_text() == before
 
 
+def test_promoting_again_keeps_the_promoted_set_held_out(tmp_path: Path) -> None:
+    out, ed = _world(tmp_path)
+    q = cg.build_queue(out, n=2, directory=ed)
+    for it in q["items"]:
+        cg.save_label(it["id"], "ssrf", directory=ed)
+    cg.promote(ed)
+    assert cg.promote(ed) == {"test_to_dev": 0, "blind_to_test": 0}  # a re-run (or a retry) changes nothing
+    sets = {r["id"]: r["set"] for r in review.load_gold(ed, reviewed=False)}
+    assert {sets[it["id"]] for it in q["items"]} == {"test"} and sets["p0"] == "dev"
+
+
 def test_the_next_set_after_a_promotion_is_its_own_and_pushes_the_last_one_to_dev(tmp_path: Path) -> None:
     out, ed = _world(tmp_path)
     first = cg.build_queue(out, n=2, directory=ed)
