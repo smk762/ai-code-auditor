@@ -1700,7 +1700,9 @@ def introduced_metric(rows: list[dict[str, Any]], *, now: datetime,
     by_sev: Counter[str] = Counter()
     origin: Counter[str] = Counter()
     by_repo: Counter[str] = Counter()
+    report_rows = 0  # pre-existing findings kept as report rows, not packs (merge_hook.becomes_pack)
     for r in window:
+        report_rows += int(r.get("pre_existing_report_rows") or 0)
         for k, v in (r.get("findings_by_origin") or {}).items():
             origin[str(k)] += int(v or 0)
         for k, v in (r.get("introduced_by_severity") or {}).items():
@@ -1714,6 +1716,7 @@ def introduced_metric(rows: list[dict[str, Any]], *, now: datetime,
         "merges": merges,
         "introduced": origin.get("introduced", 0),
         "pre_existing": origin.get("pre_existing", 0),
+        "pre_existing_report_rows": report_rows,
         "introduced_by_severity": dict(by_sev),
         "introduced_medium_plus": medium_plus,
         "medium_plus_per_merge": round(medium_plus / merges, 3) if merges else None,

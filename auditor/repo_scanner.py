@@ -128,3 +128,12 @@ def scan_repo(repo: RepoConfig) -> list[Path]:
     if skipped_excluded:
         logger.info("repo '%s': skipped %d excluded file(s)", repo.name, skipped_excluded)
     return results
+
+
+def scanned_paths(repo: RepoConfig) -> set[str]:
+    """The files :func:`scan_repo` reads, as posix paths relative to the repo root (``subpath`` included): the
+    nightly scan's scope. A file the batch prefetch only defers while it churns is still in it."""
+    root = resolve_scan_root(repo)
+    sub = (repo.subpath or "").strip().replace("\\", "/").strip("/")
+    sub = "" if sub == "." else sub
+    return {f"{sub}/{rel}" if sub else rel for rel in (p.relative_to(root).as_posix() for p in scan_repo(repo))}

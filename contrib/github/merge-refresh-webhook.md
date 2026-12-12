@@ -62,6 +62,7 @@ The host poll and the API worker share the file through `reports/`, so every wri
 | `AI_AUDIT_MERGE_DEBOUNCE_S` | `900` | Per-repo quiet window (webhook/manual) |
 | `AI_AUDIT_MERGE_GLOBAL_GAP_S` | `120` | Pause between different repos in a burst |
 | `AI_AUDIT_MERGE_WEBHOOK_SECRET` | _(empty)_ | Required for `/audit/hooks/github`: unset, the route refuses every request (401) |
+| `AI_AUDIT_MERGE_PRE_EXISTING_PACKS` | `0` | `1`: every pre-existing finding becomes a pack. Off: only HIGH+ ones and those on files the nightly scan never reads; the rest are counted rows in `merge_report_rows.jsonl` |
 
 ## Optional webhook (tunnel / public URL only)
 

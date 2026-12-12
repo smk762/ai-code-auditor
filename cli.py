@@ -294,6 +294,12 @@ def _build_parser() -> argparse.ArgumentParser:
     packs.add_argument("--rule", default="",
                        help="With --guard: the static rule the guard enforces, e.g. ruff:B905,S110,S112. Only "
                             "children that rule fired on before the guard can be closed by it")
+    packs.add_argument("--exempt", action="store_true",
+                       help="Record that --repo won't carry the class pack --id's guard, with --note as the reason "
+                            "(>= 20 chars): it then counts as covered (#771)")
+    packs.add_argument("--class-recheck", action="store_true",
+                       help="Re-evaluate resolved class packs: reopen each one whose class still has open findings in "
+                            "a repo with no proven guard or exemption (#771); --dry-run lists them and changes nothing")
     packs.add_argument("--classify", action="store_true",
                        help="Write finding classes onto packs where Haiku, Sonnet and Opus agree on a guardable "
                             "class (Batch API, classes lane; --dry-run prices it)")
@@ -3179,8 +3185,8 @@ def main() -> None:
         cfg = load_ecosystem_config()
         out = cfg.output_dir
         # Reads (bundle, brief, list) and dry runs need no role; anything that writes packs is admin.
-        if args.guard or args.set_status or (
-                (args.classes or args.classify or args.gc or args.dedupe) and not args.dry_run):
+        if args.guard or args.exempt or args.set_status or (
+                (args.classes or args.class_recheck or args.classify or args.gc or args.dedupe) and not args.dry_run):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
             from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
@@ -3214,6 +3220,29 @@ def main() -> None:
                                            proof_test=args.proof_test, fixtures=args.fixture,
                                            public_base_url=public_base_url(), rule=args.rule)
             print(json.dumps(rec, indent=2))
+        elif args.exempt:
+            from auditor import class_packs
+
+            if not (args.pack_id and args.repo):
+                raise SystemExit("--exempt needs --id <class pack>, --repo and --note <reason>")
+            cov = class_packs.record_exemption(out, args.pack_id, repo=args.repo, reason=args.note,
+                                               public_base_url=public_base_url())
+            print(json.dumps(cov, indent=2) if args.json else class_packs.coverage_line(cov))
+        elif args.class_recheck:
+            from auditor import class_packs
+
+            rep = class_packs.recheck_resolved(out, dry_run=args.dry_run, public_base_url=public_base_url())
+            if args.json:
+                print(json.dumps(rep, indent=2))
+            else:
+                verb = "would reopen" if args.dry_run else "reopened"
+                for r in rep["reopen"]:
+                    print(f"{verb} {r['pack']}: {r['covered']} of {r['total']} repos covered, {r['open_findings']} open "
+                          f"findings; remaining: {', '.join(r['remaining']) or '-'}{' (' + r['skipped'] + ')' if r.get('skipped') else ''}")
+                for r in rep["kept_override"]:
+                    print(f"kept {r['pack']} (a person's override): {r['covered']} of {r['total']} repos covered")
+                print(f"{len(rep['reopen'])} {verb}, {len(rep['kept_override'])} kept by override, "
+                      f"{len(rep['covered'])} covered")
         elif args.classes:
             from auditor import class_packs
 
