@@ -2003,6 +2003,8 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     repro_fidelity.write_queue(out, fidelity, at=at)
     with (out / HISTORY_NAME).open("a", encoding="utf-8") as fh:
         fh.write(headline_line)
+        fh.flush()
+        os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
     # replace trust.json last so a failure in the queues or history leaves the previous report live
     atomic_write_text(out / REPORT_NAME, report_text)
     from auditor import work

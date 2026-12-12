@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -216,3 +217,31 @@ def test_refresh_commits_report_after_side_outputs_and_history(
     tm.refresh(tmp_path)
     assert seen_before_report == {"attribution": True, "outcome_queue": True, "fidelity_queue": True, "history": True}
     assert tm.load_report(tmp_path)["headline"] == {"at": "2026-11-02"}
+
+
+def test_refresh_makes_the_history_row_durable_before_trust_json_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_build(out, **kw):
+        return {"generated_at": "2026-11-02T00:00:00+00:00", "headline": {"at": "2026-11-02"}}
+
+    real_fsync, real_atomic = os.fsync, tm.atomic_write_text
+    events: list[str] = []
+
+    def fsync(fd):
+        history = tmp_path / tm.HISTORY_NAME
+        if history.exists() and os.path.samestat(os.fstat(fd), os.stat(history)):
+            events.append("history-fsync")
+        real_fsync(fd)
+
+    def spy_atomic(path, text, *args, **kwargs):
+        if Path(path).name == tm.REPORT_NAME:
+            events.append("report")
+        return real_atomic(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(tm, "build", fake_build)
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(tm, "atomic_write_text", spy_atomic)
+    tm.refresh(tmp_path)
+    # a power loss after the rename must not keep the new trust.json and lose its headline row
+    assert events[:2] == ["history-fsync", "report"]
