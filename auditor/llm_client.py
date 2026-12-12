@@ -14,6 +14,9 @@ cap, and the call's worst case (the whole ``max_tokens``) is held while it runs,
 over the cap the call is refused before the request is sent. A reply's ``id`` keys its row, so a replay of the same
 reply is not charged twice. A provider in ``AI_AUDIT_FREE_TIER_PROVIDERS`` is recorded at $0 and not capped. Local
 models are free and not recorded here.
+
+Every request is screened for committed credentials before it is sent (``auditor/secret_screen.py``): in
+``request_params`` (the sync Anthropic call and every batch) and in ``_generate`` for the other providers.
 """
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ from typing import Any
 
 import requests
 
-from auditor import dropped_findings, model_scope
+from auditor import dropped_findings, model_scope, secret_screen
 from auditor.chunker import source_line
 from auditor.config import (
     ModelProviderConfig,
@@ -376,6 +379,7 @@ class LLMClient:
                 return self._anthropic_generate(prompt)
             if not isinstance(prompt, str):
                 prompt = "".join(b["text"] for b in prompt)
+            prompt = secret_screen.screen_request(prompt, where=self._note or self.provider)
             if self.provider in OPENAI_CHAT_PROVIDERS:
                 payload: dict[str, Any] = {
                     "model": self.model,
@@ -411,8 +415,9 @@ class LLMClient:
             return text
         except Exception as exc:  # noqa: BLE001 — never let one unit kill the audit run
             self._failures += 1
-            # a refused budget says nothing about the backend: it doesn't count toward the breaker
-            if self.provider != "anthropic" and not isinstance(exc, BudgetExceeded) and self.breaker.failure():
+            # a refused budget or an unscreened request says nothing about the backend: neither counts toward the breaker
+            if self.provider != "anthropic" and not isinstance(exc, (BudgetExceeded, secret_screen.ScreenUnavailable)) \
+                    and self.breaker.failure():
                 logger.warning(
                     "LLM backend %s failed %d times in a row: skipping it (heuristics only) for %.0fs",
                     self.endpoint, self.breaker.consecutive, self.breaker.cooldown_s,
@@ -454,11 +459,12 @@ class LLMClient:
         return self._anthropic
 
     def request_params(self, prompt: str | list[dict[str, Any]]) -> dict[str, Any]:
-        """The Messages request for one review: the same params sent now or in a batch."""
+        """The Messages request for one review: the same params sent now or in a batch. The prompt is screened
+        for committed credentials (``auditor/secret_screen.py``; ScreenUnavailable when the detector can't run)."""
         params: dict[str, Any] = {
             "model": self.model,
             "max_tokens": 8192,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [{"role": "user", "content": secret_screen.screen_request(prompt, where=self._note)}],
         }
         if self.effort:
             params["output_config"] = {"effort": self.effort}

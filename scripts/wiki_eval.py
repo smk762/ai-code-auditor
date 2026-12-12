@@ -48,6 +48,7 @@ sys.path.insert(0, str(ROOT))
 
 import anthropic  # noqa: E402
 
+from auditor import secret_screen  # noqa: E402
 from auditor.chunker import extract_code_units  # noqa: E402
 from auditor.config import load_ecosystem_config  # noqa: E402
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root  # noqa: E402
@@ -201,10 +202,11 @@ def call(cl: anthropic.Anthropic, model: str, effort: str, *, system: Any = None
     output_config: dict[str, Any] = {"effort": effort}
     if schema:
         output_config["format"] = {"type": "json_schema", "schema": schema}
+    # the repo's code and pages, committed credentials replaced (auditor/secret_screen.py)
     kwargs: dict[str, Any] = dict(model=model, max_tokens=max_tokens, output_config=output_config,
-                                  messages=[{"role": "user", "content": content}])
+                                  messages=[{"role": "user", "content": secret_screen.screen_request(content, where=NOTE)}])
     if system is not None:
-        kwargs["system"] = system
+        kwargs["system"] = secret_screen.screen_request(system, where=NOTE)
     t0 = time.time()
     try:
         with cl.messages.stream(**kwargs) as stream:

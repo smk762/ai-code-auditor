@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from auditor import secret_screen
 from wiki import citations
 from wiki import notes as notes_mod
 from wiki import pages as pages_mod
@@ -59,13 +60,15 @@ def _anthropic(model: str, effort: str, context: str, question: str, client: Any
         import anthropic
 
         client = anthropic.Anthropic(max_retries=2)
+    # the README and notes are the repo's text: committed credentials are replaced (auditor/secret_screen.py)
     msg = client.messages.create(
         model=model,
         max_tokens=MAX_TOKENS,
         output_config={"effort": effort},
-        system=[{"type": "text", "text": ASK_SYSTEM},
-                {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}}],
-        messages=[{"role": "user", "content": question}],
+        system=secret_screen.screen_request([{"type": "text", "text": ASK_SYSTEM},
+                                             {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}}],
+                                            where="ask"),
+        messages=secret_screen.screen_request([{"role": "user", "content": question}], where="ask"),
     )
     cost = ledger.record_usage(LANE, getattr(msg, "model", model) or model, msg.usage, note="ask")
     text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")

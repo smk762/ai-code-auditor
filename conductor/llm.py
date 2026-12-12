@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from auditor import model_scope
+from auditor import model_scope, secret_screen
 from auditor.providers import LOCAL, provider_of
 from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, get_ledger
 
@@ -79,6 +79,8 @@ def completion(
     models = load_conductor_models()
     chosen = model or models.conductor
     model_scope.check(repo, chosen)
+    # committed credentials in the repo text are replaced in the request (auditor/secret_screen.py)
+    messages = secret_screen.screen_request(messages, where=note or lane)
     is_anthropic = _is_anthropic(chosen)
     requested_temperature = temperature
     if is_anthropic:
@@ -347,8 +349,8 @@ def tool_turn(
     kwargs: dict[str, Any] = {
         "model": name,
         "max_tokens": max_tokens,
-        "system": system,
-        "messages": messages,
+        "system": secret_screen.screen_request(system, where=note or lane),
+        "messages": secret_screen.screen_request(messages, where=note or lane),
         "tools": tools,
         "tool_choice": tool_choice or {"type": "auto"},
         "cache_control": {"type": "ephemeral"},

@@ -13,6 +13,8 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
 - **No secrets.** The provider key, the agent's audit token and the shared API token stay in this process: none is
   in a prompt, a tool result or the transcript. The model sees the pack's brief and the repo's files, and the repo
   must have opted in to outside models (``model_scope.check``), which is checked again here before anything is sent.
+  A credential the repo commits is sent as a placeholder (``auditor/secret_screen.py``), and a write that would
+  put a placeholder into a file is refused.
 - **Its own agent.** A session authenticates as ``fix-loop:<model>`` with that agent's work-scoped token
   (``agent_tokens.session_token``), so ``validate_patch`` credits the model that wrote the fix, and autonomy
   measures it from the same ``default`` rank and by the same rules as any Claude agent.
@@ -52,7 +54,7 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import action_log, agent_tokens, http_open, model_scope, pack_feedback, untrusted
+from auditor import action_log, agent_tokens, http_open, model_scope, pack_feedback, secret_screen, untrusted
 from auditor.fsutil import atomic_write_text
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, provider_of
@@ -225,6 +227,12 @@ class Worktree(RepoReader):
         data = content.encode("utf-8", "replace")
         if len(data) > MAX_WRITE_BYTES:
             raise ToolError(f"{rel}: {len(data)} bytes, more than the {MAX_WRITE_BYTES} a write may hold")
+        # The model saw this repo's credentials as placeholders: a write carrying one back would put the placeholder
+        # in place of the value. Edit around those lines instead.
+        before = target.read_bytes().decode("utf-8", "replace") if target.is_file() else ""
+        if secret_screen.placeholders(content) > secret_screen.placeholders(before):
+            raise ToolError(f"{rel}: the write holds a <secret:...> placeholder, which stands for a credential you "
+                            "weren't shown; leave those lines out of the edit (replace_in_file on the other lines)")
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.parent.resolve().is_relative_to(self.real):  # mkdir can't have left the tree, but be sure
             raise ToolError(f"{rel}: its directory leads outside the repository")
@@ -378,8 +386,9 @@ class Chat:
             raise RuntimeError(f"{BY_ID[provider].key_env} is not set")
         ledger = get_ledger()
         ledger.check(self.lane, self.model)
-        body = {"model": self.model.split("/", 1)[-1], "messages": self.messages, "tools": tools,
-                "max_tokens": MAX_OUTPUT_TOKENS}
+        # committed credentials in the repo's files are replaced in what is sent (auditor/secret_screen.py)
+        body = {"model": self.model.split("/", 1)[-1], "tools": tools, "max_tokens": MAX_OUTPUT_TOKENS,
+                "messages": secret_screen.screen_request(self.messages, where=self.note)}
         post = self.post or requests.post
 
         def call() -> dict[str, Any]:

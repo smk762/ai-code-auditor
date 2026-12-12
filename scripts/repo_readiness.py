@@ -42,6 +42,7 @@ sys.path.insert(0, str(ROOT))
 
 import anthropic  # noqa: E402
 
+from auditor import secret_screen  # noqa: E402
 from auditor.config import load_ecosystem_config  # noqa: E402
 from auditor.repo_resolver import resolve_repo_path  # noqa: E402
 from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS  # noqa: E402
@@ -288,7 +289,10 @@ def llm_review(cl: anthropic.Anthropic, root: Path, pre: dict) -> dict:
         with cl.messages.stream(
             model=MODEL, max_tokens=32000,
             output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
-            messages=[{"role": "user", "content": REVIEW_PROMPT.format(prechecks=pre_txt, docs=docs_txt, source=src_txt)}],
+            # every source and doc file of the repo: committed credentials replaced (auditor/secret_screen.py)
+            messages=secret_screen.screen_request(
+                [{"role": "user", "content": REVIEW_PROMPT.format(prechecks=pre_txt, docs=docs_txt, source=src_txt)}],
+                where=f"readiness {root.name}"),
         ) as stream:
             msg = stream.get_final_message()
     except anthropic.APIError as exc:
