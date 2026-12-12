@@ -50,3 +50,10 @@ def test_a_source_file_ast_cannot_parse_is_skipped_not_fatal(tmp_path: Path, mon
     monkeypatch.setattr(mod.ast, "parse", parse)
     pre = mod.prechecks(tmp_path)
     assert pre["module_docstring_pct"] == 100  # good.py counted, bad.py skipped
+
+
+def test_a_partial_review_renders_instead_of_raising_keyerror(monkeypatch) -> None:
+    mod = _load(monkeypatch)
+    rev = {"findings": [{"fix": "only a fix"}, "junk"]}
+    body = mod.issue_body("argus-x", "a" * 40, GI, PRE | {"opsec": []}, rev, public=False)
+    assert "only a fix" in body
