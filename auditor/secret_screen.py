@@ -26,7 +26,10 @@ installs from), run in-process on the text: no subprocess per chunk. Only its pa
 keyed values are used (:data:`PLUGINS`): the entropy and keyword plugins flag ordinary code (hashes, test passwords),
 and the private-key plugin matches only the header line, so a private key is found here by its whole PEM block
 (:func:`_key_end`), header to footer, also inside a numbered excerpt (``   12| ``) or a string escaped more than once.
-A match is replaced by its position, never by searching for its value again.
+Built in beside them (:data:`BUILTIN`): this project's own providers' key formats that detect-secrets 1.5.0 lacks
+(GitHub fine-grained PATs, Anthropic, Google/Gemini, xAI, and OpenAI project, service-account and admin keys), and a
+URL password after an empty user name (``redis://:<value>@host``). The list is the providers this project calls, not
+every vendor. A match is replaced by its position, never by searching for its value again.
 
 **Fail closed.** If detect-secrets can't be imported, :class:`ScreenUnavailable` is raised and the request is not
 sent. There is no weaker built-in fallback: a broken install would otherwise go unnoticed while sending less-screened
@@ -102,6 +105,22 @@ _TEMPLATE = re.compile(r"[{}$<>]|%(?![0-9A-Fa-f]{2})")
 # or too short to be a credential is left as it is.
 _URL_PLACEHOLDERS = frozenset({"password", "passwd", "pass", "token", "secret", "pat", "apikey", "api_key", "key"})
 _URL_MIN = 4
+
+# Built in beside the private-key rule: this project's own providers' key formats, which detect-secrets 1.5.0 doesn't
+# know (its GitHubTokenDetector has the classic ghp_/gho_/ghu_/ghs_/ghr_ tokens, its OpenAIDetector the keys holding
+# ``T3BlbkFJ``), and a URL password after an empty user name, which BasicAuthDetector needs a user for. Each is the
+# vendor's prefix plus a minimum body, never inside a longer token, so ``xai_client`` or ``AIzaTest`` stay as they are.
+# Not exhaustive: the providers this project calls.
+_TOKEN_EDGE = r"(?<![A-Za-z0-9_-])"
+_TOKEN_END = r"(?![A-Za-z0-9_-])"
+BUILTIN: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("github-pat", re.compile(rf"{_TOKEN_EDGE}github_pat_[A-Za-z0-9_]{{70,255}}{_TOKEN_END}")),
+    ("anthropic-key", re.compile(rf"{_TOKEN_EDGE}sk-ant-[A-Za-z0-9_-]{{40,}}")),
+    ("google-api-key", re.compile(rf"{_TOKEN_EDGE}AIza[0-9A-Za-z_-]{{35}}{_TOKEN_END}")),
+    ("xai-key", re.compile(rf"{_TOKEN_EDGE}xai-[A-Za-z0-9]{{48,}}{_TOKEN_END}")),
+    ("openai-key", re.compile(rf"{_TOKEN_EDGE}sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{{40,}}")),
+    ("url-password", re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://:([^\s:/?#\[\]@!$&'()*+,;=\"]+)@")),
+)
 
 
 class ScreenUnavailable(RuntimeError):
@@ -208,7 +227,7 @@ def _spans(text: str) -> list[tuple[int, int, str]]:
         end = _key_end(text, m.end())
         if end is not None:
             found.append((m.start(), end, "private-key"))
-    for kind, rx in _patterns():
+    for kind, rx in (*_patterns(), *BUILTIN):
         for m in rx.finditer(text):
             start, end = m.span()
             # A pattern's first group is the value when it sits inside the match (``aws…key = "<value>"``); one at

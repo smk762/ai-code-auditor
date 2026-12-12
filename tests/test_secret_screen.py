@@ -35,8 +35,16 @@ JWT = ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + "."
 KEY_LINES = ["MIIEowIBAAKCAQEA" + "EXAMPLEfakeKEYbody" * 3, "Zm9vYmFyEXAMPLEfakeKEYbodyZm9vYmFy" * 2,
              "EXAMPLEfakeKEYbodyEXAMPLEfakeKEYbody=="]
 PEM = ("-----BEGIN " + "RSA PRIVATE KEY-----\n" + "\n".join(KEY_LINES) + "\n-----END " + "RSA PRIVATE KEY-----")
+# This project's own providers' key formats (built-in patterns; detect-secrets 1.5.0 has none of them).
+GITHUB_PAT = "github_" + "pat_" + "11EXAMPLE0fakeEXAMPLE0" + "_" + ("fakeEXAMPLE0" * 5)[:59]
+ANTHROPIC = "sk-" + "ant-api03-" + ("EXAMPLEfakeKEY" * 7)[:93] + "AA"
+GOOGLE = "AI" + "za" + ("SyEXAMPLEfake" * 3)[:35]
+XAI = "xai" + "-" + ("EXAMPLEfake0" * 7)[:80]
+OPENAI_PROJECT = "sk-" + "proj-" + ("EXAMPLEfake0_-" * 9)[:120]
+EMPTY_USER_PASSWORD = "Ex4mpleRedisPassw0rd"
 # What must never be sent: the values themselves (a placeholder keeps the code around them).
-DECOYS = [AWS_ID, AWS_SECRET, GITHUB, SLACK, STRIPE, URL_PASSWORD, JWT, *KEY_LINES]
+DECOYS = [AWS_ID, AWS_SECRET, GITHUB, SLACK, STRIPE, URL_PASSWORD, JWT, *KEY_LINES,
+          GITHUB_PAT, ANTHROPIC, GOOGLE, XAI, OPENAI_PROJECT, EMPTY_USER_PASSWORD]
 
 SECRETS_FILE = f'''"""Settings for the demo service."""
 import os
@@ -51,6 +59,12 @@ SESSION = "{JWT}"
 SIGNING_KEY = """
 {PEM}
 """
+GH_PAT = "{GITHUB_PAT}"
+ANTHROPIC_API_KEY = "{ANTHROPIC}"
+GEMINI_API_KEY = "{GOOGLE}"
+XAI_API_KEY = "{XAI}"
+OPENAI_API_KEY = "{OPENAI_PROJECT}"
+CACHE_URL = "redis://:{EMPTY_USER_PASSWORD}@cache:6379/0"
 
 
 def connect(url=DB_URL):
@@ -71,6 +85,11 @@ DIGEST = hashlib.sha256(b"x").hexdigest()
 ID = uuid.UUID("12345678-1234-5678-1234-567812345678")
 BLOB = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 password = os.environ["PASSWORD"]
+xai_client = make_xai_client(model="xai-grok-4", key_env="XAI_API_KEY")
+FAKE = "AIzaTest"
+DOC_KEYS = "keys look like sk-ant-..., github_pat_..., AIza... and xai-..."
+IS_PAT = token.startswith("github_pat_") or token.startswith("sk-ant-")
+SLOTS = ["redis://:@cache", "redis://:{pw}@cache", "redis://:password@host", "amqp://:%s@mq", "redis://:x@h"]
 
 
 def is_private_key(text):
@@ -103,7 +122,9 @@ def test_every_decoy_is_replaced_by_its_typed_placeholder_and_every_line_keeps_i
     assert _leaks(out.text) == []
     assert out.text.count("\n") == SECRETS_FILE.count("\n")
     kinds = {h.kind for h in out.hits}
-    assert kinds == {"aws-key", "github-token", "slack-token", "stripe-key", "url-password", "jwt", "private-key"}
+    assert kinds == {"aws-key", "github-token", "slack-token", "stripe-key", "url-password", "jwt", "private-key",
+                     "github-pat", "anthropic-key", "google-api-key", "xai-key", "openai-key"}
+    assert 'CACHE_URL = "redis://:<secret:url-password>@cache:6379/0"' in out.text
     for before, after in zip(SECRETS_FILE.splitlines(), out.text.splitlines(), strict=True):
         if not any(d in before for d in DECOYS) and "PRIVATE KEY" not in before:
             assert after == before  # only the lines holding a value change
