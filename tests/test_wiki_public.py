@@ -55,6 +55,11 @@ def test_blank_denylist_or_private_name_does_not_block_text() -> None:
         "private repo named", "voluptas")
 
 
+def test_a_term_with_spaces_around_it_still_matches_at_a_sentence_edge() -> None:
+    assert public.gate("deployed on Jarrah.", ["Jarrah "], []) == ("deny-listed term", "Jarrah")
+    assert public.gate("voluptas calls it", [], [" voluptas"]) == ("private repo named", "voluptas")
+
+
 def test_denylist_is_required(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
     with pytest.raises(FileNotFoundError):

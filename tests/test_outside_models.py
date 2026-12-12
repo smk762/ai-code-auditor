@@ -61,8 +61,9 @@ def test_scope_sends_only_clean_text_from_public_repos() -> None:
 
 
 def test_scope_fails_closed_without_a_denylist(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    with pytest.raises(ValueError):
-        scope(denylist=[])
+    for blank in ([], [""], [" ", "\t"]):
+        with pytest.raises(ValueError):
+            scope(denylist=blank)
     monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(tmp_path / "missing"))
     with pytest.raises(FileNotFoundError):
         om.PublicScope(visibility=lambda r: "public", repos=[])
