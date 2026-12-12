@@ -26,8 +26,10 @@ unverified), and say in its body what it waits for.
 
 **Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it
 touches a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no
-`Pack:` trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). Run `/code-review high --fix` on it in the session
-that wrote it. Before fixing, re-check each finding's severity
+`Pack:` trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). Hand it to a reviewer
+that didn't write it: a subagent with a fresh context (the Agent tool) that runs `/code-review high --fix <pr>` in a
+worktree of the PR's branch, naming the PR so the review covers its diff against `dev`. Brief it with the PR and these rules, not with your view of the change, and see it through from the session
+that opened the PR. The pack loop's CI pass does this for its own PRs. Before fixing, re-check each finding's severity
 against the code: the review over-grades, and in its pilot only 6 of 28 HIGH/MEDIUM findings were really MEDIUM+.
 Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. Push the fixes, then record the review on
 the new head; the `pre-merge review` status stays red until you do:
@@ -37,7 +39,8 @@ gh pr comment <pr> --body "<!-- pre-merge-review head=$(gh pr view <pr> --json h
 Pre-merge review: <n> findings; fixed <which>; left for the nightly scan: <n> LOW; not real: <n>."
 ```
 
-A later push needs a new marker. Agent PRs from packs are exempt: they carry `validate_patch` evidence.
+A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry
+`validate_patch` evidence), not from the sensitive, merge-policy or workflow gates.
 
 A session never ends with uncommitted changes that `dev` does not already contain, or with commits that
 aren't in a PR. If you stop before the work is done, push anyway and open a draft PR whose body says

@@ -417,6 +417,61 @@ def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
                       view=lambda _u: (_ for _ in ()).throw(AssertionError("looked again")), fixer=fixer)
 
 
+def _review_status(state="FAILURE"):
+    return {"__typename": "StatusContext", "context": "pre-merge review", "state": state}
+
+
+def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_on_claude(tmp_path, monkeypatch):
+    """The house rules' review is a Claude Code skill, and a review by the PR's author is anchored on its own view: an
+    outside model's PR, or any PR, gets a separate Claude review session, counted apart from fixes."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "gemini/gemini-4-neon"}, "u/2": {}, "u/3": {"reviews": pack_loop.MAX_REVIEWS},
+                  "u/4": {}})
+    # u/4: the review waits for the tests, since a fix after it would move the head and void its marker
+    views = {"u/1": [_check("SUCCESS"), _review_status()], "u/2": [_check("FAILURE"), _review_status()],
+             "u/3": [_review_status()], "u/4": [_check(None, "IN_PROGRESS"), _review_status()]}
+    assert pack_loop.review_only({"statusCheckRollup": views["u/1"]})
+    assert not pack_loop.review_only({"statusCheckRollup": views["u/2"]})  # a real failure: fix that first
+    assert not pack_loop.review_only({"statusCheckRollup": [_review_status("SUCCESS")]})
+    labelled = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append((url, why)))
+    sessions = []
+
+    def fixer(r, p, v, **kw):
+        sessions.append((r.url, r.state, kw["model"], p.get("fixes"), p.get("reviews")))
+        r.result_line = "RESULT: reviewed 3 findings"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10,
+                            view=lambda u: {"state": "OPEN", "statusCheckRollup": views[u]}, fixer=fixer)
+    assert sorted(sessions) == [("u/1", "review", pack_loop.MODEL, 0, 1), ("u/2", "red", pack_loop.MODEL, 1, None)]
+    assert {r.url: r.state for r in res} == {"u/1": "review", "u/2": "red", "u/3": "review", "u/4": "pending"}
+    assert labelled == [("u/3", f"the pre-merge review is still missing after {pack_loop.MAX_REVIEWS} review sessions")]
+
+
+def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypatch):
+    from auditor import fix_loop
+
+    monkeypatch.setattr(fix_loop, "run_ci_fix", lambda **kw: (_ for _ in ()).throw(AssertionError("sent to the fix loop")))
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda checkout, branch: tmp_path)
+    monkeypatch.setattr(pack_loop, "transcript_path", lambda _sid: tmp_path / "none.jsonl")
+    seen = {}
+
+    def session(binary, prompt, cwd, **kw):
+        seen.update(prompt=prompt, **kw)
+        return {"result": "RESULT: reviewed 2 findings; fixed 1", "total_cost_usd": 0.9}
+
+    monkeypatch.setattr(pack_loop, "run_session", session)
+    r = pack_loop.CiResult(url="https://github.com/o/r/pull/7", pack_id="p", repo="r", state="review")
+    r = pack_loop.fix_pr(r, {"branch": "fix/pack-loop-r-p", "checkout": str(tmp_path / "co"), "reviews": 1},
+                         {"headRefName": "fix/pack-loop-r-p"}, binary="claude", budget_usd=2.0,
+                         model=pack_loop.MODEL, max_fixes=3)
+    assert r.action == "review" and r.result_line.startswith("RESULT: reviewed")
+    assert "/code-review high --fix https://github.com/o/r/pull/7" in seen["prompt"]  # the PR as its target
+    assert "pre-merge-review head=" in seen["prompt"]
+    assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
+
+
 def test_ci_pass_respects_the_budget(tmp_path):
     out = tmp_path / "out"
     _follow(out, {"u/1": {}})
