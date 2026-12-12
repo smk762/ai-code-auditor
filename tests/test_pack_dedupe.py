@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import agent_pack
 from auditor.agent_pack import (
     dedupe_packs,
@@ -77,7 +78,7 @@ def test_merge_rules(tmp_path: Path) -> None:
 
     # resolved packs are not merge targets: a comeback after a fix gets a fresh open pack
     [fixed] = _emit(tmp_path, [_f("Pickle loaded with weights_only=False", file="/m/x/s3.py")], "run-1")
-    update_pack_status(tmp_path, fixed, "resolved", via_validate_patch=True)
+    update_pack_status(tmp_path, fixed, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
     [back] = _emit(tmp_path, [_f("Pickle loaded with weights_only=False", file="/m/x/s3.py")], "run-3")
     assert back != fixed and load_pack(tmp_path, back)["status"] == "open"
 

@@ -8,8 +8,15 @@ from pathlib import Path
 
 import pytest
 
+import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import class_packs as cp
-from auditor.agent_pack import AgentCodingPack, load_pack, packs_dir, update_pack_status, write_pack
+from auditor.agent_pack import (
+    AgentCodingPack,
+    load_pack,
+    packs_dir,
+    update_pack_status,
+    write_pack,
+)
 
 PID = "pack-class-fail-open"
 SHA = "a" * 40
@@ -65,7 +72,7 @@ def test_a_guard_in_one_of_three_repos_records_progress_and_does_not_resolve(tmp
 
     # A validate_patch pass in one repo is progress, never the class pack's resolution.
     after = update_pack_status(tmp_path, PID, "resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)",
-                               via_validate_patch=True)
+                               via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
     assert after["status"] == "in_progress" and "1 of 3 repos" in after["status_note"]
 
 
@@ -148,7 +155,8 @@ def test_a_pass_on_a_resolved_class_pack_leaves_a_persons_override(tmp_path: Pat
     prove(tmp_path, "r1")
     update_pack_status(tmp_path, PID, "resolved", override_reason="a person decided this class is done here")
     after = update_pack_status(tmp_path, PID, "resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)",
-                               via_validate_patch=True, verification_updates={"evidence": {"kind": "tests"}})
+                               via_validate_patch=auditor.agent_pack.ValidatedPass("r"),
+                               verification_updates={"evidence": {"kind": "tests"}})
     assert after["status"] == "resolved" and after["status_note"].startswith("manual override: ")
     assert after["verification"]["evidence"]["kind"] == "tests"
     assert [k["pack"] for k in cp.recheck_resolved(tmp_path, dry_run=True)["kept_override"]] == [PID]

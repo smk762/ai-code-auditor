@@ -3119,7 +3119,7 @@ def _resolve_pack_after_validation(
     passing validate_patch, recording the evidence on the pack. Never raises."""
     from datetime import datetime, timezone
 
-    from auditor.agent_pack import refresh_pack_rag, update_pack_status
+    from auditor.agent_pack import ValidatedPass, refresh_pack_rag, update_pack_status
     from conductor.publish import public_base_url
 
     out = _output_dir()
@@ -3136,7 +3136,7 @@ def _resolve_pack_after_validation(
             public_base_url=public_base_url(),
             verification_updates=ver,
             expect=expect,
-            via_validate_patch=True,
+            via_validate_patch=ValidatedPass(repo=repo, tool=tool),
         )
     except Exception as exc:  # noqa: BLE001 — closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc)

@@ -19,8 +19,15 @@ from pathlib import Path
 import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule, run_state_machine_as_test
+from hypothesis.stateful import (
+    RuleBasedStateMachine,
+    initialize,
+    invariant,
+    rule,
+    run_state_machine_as_test,
+)
 
+import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import agent_pack
 from auditor.agent_pack import (
     CLAIMABLE_STATUSES,
@@ -93,7 +100,8 @@ class PackLifecycle(RuleBasedStateMachine):
 
     @rule(pid=pack_ids)
     def resolve_by_evidence(self, pid: str) -> None:
-        update_pack_status(self.out, pid, "resolved", "validate_patch: proven", via_validate_patch=True)
+        update_pack_status(self.out, pid, "resolved", "validate_patch: proven",
+                           via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
         self._wrote(pid, "resolved")
 
     @rule(pid=pack_ids, reason=notes)
