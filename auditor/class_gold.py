@@ -149,9 +149,19 @@ def _require_complete(q: dict[str, Any] | None, labels: dict[str, dict[str, Any]
                          f"missing: {', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''})")
 
 
+def _backup(p: Path) -> Path:
+    """Copy ``p`` to the first free ``.jsonl.bak``, ``.jsonl.bak.2``, ... An earlier backup is never overwritten."""
+    dest, n = p.with_suffix(".jsonl.bak"), 1
+    while dest.exists():
+        n += 1
+        dest = p.with_suffix(f".jsonl.bak.{n}")
+    dest.write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+    return dest
+
+
 def promote(directory: Path | None = None) -> dict[str, int]:
     """Make the blind set the held-out set: every other gold file's ``test`` rows become ``dev``, these become
-    ``test``. Each rewritten file is kept beside it as ``.bak`` first."""
+    ``test``. Each rewritten file is kept beside it first as ``.bak`` (``.bak.2``, ... on later runs)."""
     directory = directory or eval_dir()
     q = load_queue(directory)
     labels = load_labels(directory)
@@ -170,7 +180,7 @@ def promote(directory: Path | None = None) -> dict[str, int]:
                 r["set"], changed = "dev", True
                 moved["test_to_dev"] += 1
         if changed:
-            p.with_suffix(".jsonl.bak").write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+            _backup(p)
             p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     return moved
 
