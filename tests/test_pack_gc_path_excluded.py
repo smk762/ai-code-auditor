@@ -15,6 +15,7 @@ CODE = ["def check(x):", "    return eval(x)", "    # end", ""]
 SNIP = "\n".join(f"{i:>5}| {ln}" for i, ln in enumerate(CODE, start=1))
 FIXTURE = "tests/guard_fixtures/bad_eval.py"
 OWN = "tests/test_guard.py"
+CITED = "app/guard.py"
 
 
 def pack(pid: str, path: str, *, kind: str = "nightly", status: str = "open", history: list | None = None,
@@ -70,10 +71,11 @@ def test_the_pack_beside_it_another_repos_and_worked_or_asked_packs_are_left_alo
 
 def test_a_wontfix_on_an_excluded_path_is_not_reopened_when_its_cited_code_changes():
     decided = [{"status": "wontfix", "at": (T0 + timedelta(hours=1)).isoformat(),
-                "note": "a sample the rule must flag: `check` is called only by the guard test"}]
+                "note": "a sample the rule must flag: `check` in app/guard.py is called only by the guard test"}]
     changed = ["def check(x):", "    return eval(x or '0')", "    # end", ""]
     later = T0 + timedelta(days=1)
-    mirrors = {"x": FakeMirror({FIXTURE: changed, OWN: changed}, changes={FIXTURE: later, OWN: later})}
+    # The code the note cites in another file changed (#642); a pack's own code changing reopens nothing (#777).
+    mirrors = {"x": FakeMirror({FIXTURE: CODE, OWN: CODE, CITED: changed}, changes={CITED: later})}
     packs = [pack("fixture", FIXTURE, status="wontfix", history=decided),
              pack("own", OWN, status="wontfix", history=decided)]
     p = _plan(packs, mirrors=mirrors)
