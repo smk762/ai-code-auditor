@@ -34,7 +34,7 @@ def test_batch_mode_restores_cache_only_after_the_repo_pass(tmp_path: Path, monk
 
     repo = SimpleNamespace(name="r1")
     cfg = SimpleNamespace(
-        log_level="INFO", log_file_path=None, output_dir=str(tmp_path), repos=[repo], auth_mode="none", auth_code_env=""
+        log_level="INFO", log_file_path=None, output_dir=str(tmp_path), repos=[repo], auth_mode=False, auth_code_env=""
     )
     seen: dict[str, str | None] = {}
 

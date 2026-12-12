@@ -63,3 +63,32 @@ def test_cleanup_failure_neither_masks_the_error_nor_leaks_the_graph(tmp_path, m
     with pytest.raises(PermissionError, match="bad auth code"):  # was ConnectionError
         eco.run()
     assert events == ["graph.close", "metadata"]
+
+
+def test_auth_mode_on_refuses_a_run_without_an_admin_jwt(tmp_path, monkeypatch) -> None:
+    """With auth_mode on, an unset AI_AUDIT_AUTH_TOKEN must not skip the admin role check."""
+    class Graph:
+        def __init__(self, path):
+            pass
+
+        def close(self):
+            pass
+
+    def past_auth(*a, **k):
+        raise AssertionError("the run started without an admin JWT")
+
+    cfg = SimpleNamespace(log_level="INFO", log_file_path="", output_dir=str(tmp_path), repos=[],
+                          graph_db_path=str(tmp_path / "g.db"), auth_mode=True, auth_code_env="X")
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(eco, "load_ecosystem_config", lambda: cfg)
+    monkeypatch.setattr(eco, "setup_logging", lambda **kw: None)
+    monkeypatch.setattr(eco, "load_architecture_rules", dict)
+    monkeypatch.setattr(eco, "GraphBuilder", Graph)
+    monkeypatch.setattr(eco, "get_settings", lambda: SimpleNamespace())
+    monkeypatch.setattr(eco, "require_auth", lambda *a, **k: None)  # the auth code is right
+    monkeypatch.setattr(eco, "record_run_start", past_auth)
+    monkeypatch.setattr(eco, "record_run_progress", lambda meta: None)
+    monkeypatch.setattr(eco, "record_run_finish", lambda meta, pipeline: None)
+    monkeypatch.setattr(eco, "write_run_metadata", lambda meta, output_dir: None)
+    with pytest.raises(PermissionError, match="admin JWT"):  # was: the run went ahead
+        eco.run()

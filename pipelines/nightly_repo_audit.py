@@ -14,7 +14,7 @@ from auditor import dropped_findings
 from auditor.static_tools import recording_failures, recording_warnings
 from auditor.aggregator import dedupe_findings
 from auditor.archive import archive_reports
-from auditor.auth import enforce_role
+from auditor.auth import enforce_cli_role
 from auditor.config import load_ecosystem_config
 from auditor.llm_client import LLMClient
 from auditor.locks import pipeline_lock
@@ -41,9 +41,7 @@ def run() -> None:
     settings = get_settings()
     try:
         require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=os.getenv("AI_AUDIT_AUTH_CODE_INPUT", ""))
-        auth_token = os.getenv("AI_AUDIT_AUTH_TOKEN", "")
-        if auth_token:
-            enforce_role(auth_token, "admin", "pipeline:repo-run")
+        enforce_cli_role(cfg.auth_mode, os.getenv("AI_AUDIT_AUTH_TOKEN", ""), "admin", "pipeline:repo-run")
         ok, reason = llm.health_check()
         if not ok and settings.llm_healthcheck_required:
             raise RuntimeError(f"LLM health check failed: {reason}")

@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor.archive import archive_reports
-from auditor.auth import enforce_role
+from auditor.auth import enforce_cli_role
 from auditor.config import load_architecture_rules, load_ecosystem_config
 from auditor.contracts import CodeUnit
 from auditor.locks import pipeline_lock
@@ -155,9 +155,7 @@ def run() -> None:
         graph = GraphBuilder(cfg.graph_db_path)
         settings = get_settings()
         require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=os.getenv("AI_AUDIT_AUTH_CODE_INPUT", ""))
-        auth_token = os.getenv("AI_AUDIT_AUTH_TOKEN", "")
-        if auth_token:
-            enforce_role(auth_token, "admin", "pipeline:ecosystem-run")
+        enforce_cli_role(cfg.auth_mode, os.getenv("AI_AUDIT_AUTH_TOKEN", ""), "admin", "pipeline:ecosystem-run")
         logger.info("Recording run %s in database …", meta.run_id)
         record_run_start(meta.run_id, "ecosystem-audit")
         meta.current_stage = "scan_and_extract"
