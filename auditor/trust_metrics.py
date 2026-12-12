@@ -1991,16 +1991,20 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
                    **kw)
     if lost := lost_inputs(load_report(out), report):
         raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}")
-    atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1, default=str))
-    if attribution:
-        write_attribution(out, attribution, at=report["generated_at"])
     from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
 
-    write_queue(out, items, at=report["generated_at"])
-    repro_fidelity.write_queue(out, fidelity, at=report["generated_at"])
-    with (out / HISTORY_NAME).open("a") as fh:
-        fh.write(json.dumps(report["headline"], default=str) + "\n")
+    at = report["generated_at"]
+    report_text = json.dumps(report, indent=1, default=str)
+    headline_line = json.dumps(report["headline"], default=str) + "\n"
+    if attribution:
+        write_attribution(out, attribution, at=at)
+    write_queue(out, items, at=at)
+    repro_fidelity.write_queue(out, fidelity, at=at)
+    with (out / HISTORY_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(headline_line)
+    # replace trust.json last so a failure in the queues or history leaves the previous report live
+    atomic_write_text(out / REPORT_NAME, report_text)
     from auditor import work
 
     work.refresh_quietly(out, packs, now=kw.get("now"))  # the work page's trend: a chart, never the trust report
