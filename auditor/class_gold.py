@@ -151,21 +151,26 @@ def _require_complete(q: dict[str, Any] | None, labels: dict[str, dict[str, Any]
 
 def promote(directory: Path | None = None) -> dict[str, int]:
     """Make the blind set the held-out set: every other gold file's ``test`` rows become ``dev``, these become
-    ``test``. Each rewritten file is kept beside it as ``.bak`` first."""
+    ``test``. Each rewritten file is kept beside it as ``.bak`` first.
+
+    The blind rows are known by the queue's ids, not by their ``set`` field (which this rewrites), so a second run or
+    a retry after a partial one leaves them ``test`` instead of demoting them with the rest."""
     directory = directory or eval_dir()
     q = load_queue(directory)
     labels = load_labels(directory)
     _require_complete(q, labels)
     name = (q or {}).get("set") or SET
     mine = labels_path(directory, name).name
+    blind = {it["id"] for it in (q or {}).get("items", [])}
     moved = {"test_to_dev": 0, "blind_to_test": 0}
     for p in sorted(directory.glob("finding_classes_*.jsonl")):
         rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
         changed = False
         for r in rows:
-            if p.name == mine and r.get("set") == name:
-                r["set"], changed = "test", True
-                moved["blind_to_test"] += 1
+            if p.name == mine and r.get("id") in blind:
+                if r.get("set") != "test":
+                    r["set"], changed = "test", True
+                    moved["blind_to_test"] += 1
             elif r.get("set") == "test":
                 r["set"], changed = "dev", True
                 moved["test_to_dev"] += 1
