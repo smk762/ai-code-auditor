@@ -45,3 +45,18 @@ def enforce_role(token: str, required_role: str, action: str) -> AuthContext:
         raise PermissionError(f"Missing required role: {required_role}")
     audit_auth_event(context.subject, action, "allowed", f"role:{required_role}")
     return context
+
+
+def enforce_cli_role(auth_mode: bool, token: str, required_role: str, action: str) -> AuthContext | None:
+    """Role-check a locally run ``action`` (CLI command or pipeline) against the ai-audit JWT.
+
+    With auth_mode off (the host default: timers and agents run these locally) the JWT is an
+    optional narrowing check, so a missing one passes. With auth_mode on, a missing JWT is refused:
+    it must not pass where a low-privilege one would be.
+    """
+    if token:
+        return enforce_role(token, required_role, action)
+    if auth_mode:
+        raise PermissionError(f"{action} needs an {required_role} JWT (--auth-token or "
+                              "AI_AUDIT_AUTH_TOKEN) when auth_mode is on")
+    return None
