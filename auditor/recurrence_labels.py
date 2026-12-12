@@ -417,6 +417,18 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
     return queue
 
 
+def fresh_round_refusal(output_dir: str | Path, seed: int, labels: Path | None = None) -> str:
+    """Why a matched round with *seed* can't be drawn yet, or "". A new seed means a fresh blind sample (#754): saved
+    labels would pre-fill any pair it draws again, so they must be archived first. The same seed redraws the same
+    round, where keeping its labels is the point."""
+    old = load_queue(output_dir, "matched")
+    target = labels or labels_path("matched")
+    if old is None or old.get("seed") == seed or not target.exists():
+        return ""
+    return (f"seed {seed} draws a fresh round, but {target} holds the last one's labels: move it aside first, "
+            "so no pair is shown already labelled")
+
+
 def matched_report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """How often the matcher's "came back" is the same defect (precision), and ``trust.regressed`` corrected by it,
     under both readings: same defect only, or same defect or same area. Controls: same-file pairs it didn't link

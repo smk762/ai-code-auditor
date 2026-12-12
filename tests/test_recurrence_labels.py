@@ -271,3 +271,14 @@ def test_matched_round_endpoints(client, tmp_path: Path, monkeypatch) -> None:
     r = client.post("/audit/recurrence-labels", json={"pair_id": "old1>new1", "label": "same_issue", "round": "matched"})
     assert r.status_code == 200
     assert rl.load_labels(rl.labels_path("matched"))["old1>new1"]["label"] == "same_issue"
+
+
+def test_a_new_seed_draws_a_fresh_round_only_once_the_old_labels_are_moved_aside(tmp_path: Path, monkeypatch) -> None:
+    q = _matched_round(tmp_path, monkeypatch)
+    labels = tmp_path / "labels_matched.json"
+    assert rl.fresh_round_refusal(tmp_path, q["seed"] + 1, labels) == ""  # nothing labelled yet
+    labels.write_text("{}", encoding="utf-8")
+    assert rl.fresh_round_refusal(tmp_path, q["seed"], labels) == ""  # the same round again keeps its labels
+    assert "move it aside" in rl.fresh_round_refusal(tmp_path, q["seed"] + 1, labels)
+    labels.unlink()
+    assert rl.fresh_round_refusal(tmp_path, q["seed"] + 1, labels) == ""
