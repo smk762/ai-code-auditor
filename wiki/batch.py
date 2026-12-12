@@ -480,12 +480,13 @@ class Runner:
             chunk = todo[i:i + MAX_REQUESTS_PER_BATCH]
             # Intent first: a crash after submitting leaves these requests in flight (reconciled by a later
             # harvest_pending) rather than unrecorded, released, and paid for again by the next run.
+            # screened before the intent is written: a screen that can't run leaves no intent behind
+            sent = [{"custom_id": r.custom_id, "params": _screened(r)} for r in chunk]
             key = f"{INTENT_PREFIX}{uuid.uuid4().hex}"
             entry = {"stage": stage, "submitted_at": time.time(), "notes": {r.custom_id: r.note for r in chunk}}
             self._update_state(lambda batches, key=key, entry=entry: batches.__setitem__(key, entry))
             try:
-                batch = self.client.messages.batches.create(
-                    requests=[{"custom_id": r.custom_id, "params": _screened(r)} for r in chunk])
+                batch = self.client.messages.batches.create(requests=sent)
             except Exception as exc:
                 if 400 <= (getattr(exc, "status_code", None) or 0) < 500:  # refused: nothing was submitted
                     try:

@@ -68,7 +68,7 @@ sys.path.insert(0, str(ROOT))
 
 import anthropic  # noqa: E402
 
-from auditor import prompt_gate, prompt_retention  # noqa: E402
+from auditor import prompt_gate, prompt_retention, secret_screen  # noqa: E402
 from auditor.chunker import extract_code_units  # noqa: E402
 from auditor.config import ModelProviderConfig, load_ecosystem_config  # noqa: E402
 from auditor.contracts import CodeUnit  # noqa: E402
@@ -308,12 +308,13 @@ def eval_mode(sync: bool = False) -> str:
 
 
 def request_params(arm: Arm, content: str, max_tokens: int, schema: dict | None = None) -> dict[str, Any]:
-    """The Messages request for one review, judge or match call: the same params sync and batched."""
+    """The Messages request for one review, judge or match call: the same params sync and batched. Committed
+    credentials in *content* are replaced (``auditor/secret_screen.py``); text without one is sent as it is."""
     output_config: dict[str, Any] = {"effort": arm.effort}
     if schema:
         output_config["format"] = {"type": "json_schema", "schema": schema}
     return {"model": arm.model, "max_tokens": max_tokens, "output_config": output_config,
-            "messages": [{"role": "user", "content": content}]}
+            "messages": [{"role": "user", "content": secret_screen.screen_request(content, where=RUN_NOTE)}]}
 
 
 @dataclass(frozen=True)
@@ -597,7 +598,8 @@ def call_with_mirror(client: anthropic.Anthropic, arm: Arm, content: str, reader
             return {**total, "error": f"BudgetExceeded: {exc}", "latency_s": round(time.time() - t0, 2)}
         try:
             msg = client.messages.create(
-                model=arm.model, max_tokens=max_tokens, messages=messages, tools=tools,
+                model=arm.model, max_tokens=max_tokens, tools=tools,
+                messages=secret_screen.screen_request(messages, where=RUN_NOTE),  # the repo text it read, screened
                 tool_choice={"type": "auto" if turn < max_turns else "none"},
                 output_config={"effort": arm.effort, "format": {"type": "json_schema", "schema": schema}},
                 cache_control={"type": "ephemeral"},

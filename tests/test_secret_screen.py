@@ -475,3 +475,166 @@ def test_fix_loop_turns_and_a_write_never_puts_a_placeholder_in_a_file(tmp_path:
     assert (repo / "settings.py").read_text() == SECRETS_FILE
     wt.replace_in_file("settings.py", "def connect(", "def open_db(")  # an edit around the values is fine
     assert (repo / "settings.py").read_text() == SECRETS_FILE.replace("def connect(", "def open_db(")
+
+
+# ── the eval scripts' own clients (the prompt gate, judge, hunter, overflow and wiki evals, the fixer proxy) ─────
+
+def _script(monkeypatch: pytest.MonkeyPatch, name: str) -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(f"{name}_script", ROOT / "scripts" / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)  # its dataclasses look the module up
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _usage() -> Any:
+    return SimpleNamespace(input_tokens=1, output_tokens=1, cache_creation_input_tokens=0, cache_read_input_tokens=0,
+                           cache_creation=None)
+
+
+def test_model_eval_sync_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """model_eval.call: the prompt gate's arms and judge, and model_eval_round2's, hunter_eval's and overflow_eval's
+    Anthropic calls, which all go through it."""
+    me = _script(monkeypatch, "model_eval")
+    sent: list[Any] = []
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: sent.append(kw) or SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="[]")], stop_reason="end_turn", usage=_usage())))
+    assert me.call(client, me.Arm("h", "claude-haiku-5-5", "low"), f"Review:\n{SECRETS_FILE}", 100)["text"] == "[]"
+    assert len(sent) == 1 and _leaks(sent) == []
+
+
+def test_model_eval_batch_and_clean_text_keeps_its_request_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_wiki import FakeClient
+    from wiki.batch import request_id
+
+    me = _script(monkeypatch, "model_eval")
+    monkeypatch.setattr(me, "ROOT", tmp_path)
+    monkeypatch.setattr(me, "MODE", "batch")
+    monkeypatch.setattr(me, "RUN_TAG", "me-20261212-000000")
+    monkeypatch.setattr(me, "BATCH_POLL_S", 0)
+    arm = me.Arm("h", "claude-haiku-5-5", "low")
+    client = FakeClient(reply=lambda p: "[]")
+    got = me.call_many(client, "review", [me.Job("a::u1", arm, f"Review:\n{SECRETS_FILE}", 100)])
+    assert got["a::u1"]["text"] == "[]" and len(client.batches_created) == 1 and _leaks(client.batches_created) == []
+    # Text with no credential is sent exactly as before, so its batch id (a hash of the params) and every result
+    # stored under it are unchanged.
+    raw = {"model": arm.model, "max_tokens": 100, "output_config": {"effort": arm.effort},
+           "messages": [{"role": "user", "content": ORDINARY}]}
+    assert me.request_params(arm, ORDINARY, 100) == raw
+    assert request_id("p", me.request_params(arm, ORDINARY, 100)) == request_id("p", raw)
+
+
+def test_model_eval_mirror_judge_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """model_eval.call_with_mirror: the judge that reads the repo (judge_eval's too)."""
+    me = _script(monkeypatch, "model_eval")
+    sent: list[Any] = []
+    replies = iter([
+        SimpleNamespace(content=[SimpleNamespace(type="tool_use", id="tu1", name="read_file", input={"path": "s.py"})],
+                        stop_reason="tool_use", usage=_usage()),
+        SimpleNamespace(content=[SimpleNamespace(type="text", text="{}")], stop_reason="end_turn", usage=_usage())])
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: sent.append(json.loads(json.dumps(
+        kw["messages"], default=repr))) or next(replies)))
+    reader = SimpleNamespace(sibling_names=(), call=lambda name, args: SimpleNamespace(text=SECRETS_FILE, raw_bytes=1))
+    out = me.call_with_mirror(client, me.Arm("j", "claude-opus-5-5", "high"), f"Judge:\n{SECRETS_FILE}", reader,
+                              100, schema={"type": "object"})
+    assert out["text"] == "{}" and len(sent) == 2 and _leaks(sent) == []
+
+
+def test_wiki_eval_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    we = _script(monkeypatch, "wiki_eval")
+    sent: list[Any] = []
+
+    class _Stream:
+        def __init__(self, **kw: Any) -> None:
+            sent.append(kw)
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *a: Any) -> bool:
+            return False
+
+        def get_final_message(self) -> Any:
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")], stop_reason="end_turn",
+                                   usage=_usage())
+
+    cl = SimpleNamespace(messages=SimpleNamespace(stream=_Stream))
+    r = we.call(cl, "claude-haiku-5-5", "low", system=[{"type": "text", "text": SECRETS_FILE}],
+                content=f"Page:\n{SECRETS_FILE}", max_tokens=100)
+    assert r["text"] == "ok" and len(sent) == 1 and _leaks(sent) == []
+
+
+def test_fixer_proxy_forwards_the_screened_body(tmp_path: Path) -> None:
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from auditor import fixer_proxy as fp
+    from auditor.spend_ledger import SpendLedger
+
+    sent: list[Any] = []
+
+    class _Upstream:
+        def stream(self, method: str, url: str, headers: dict[str, str], json: dict[str, Any]) -> Any:
+            sent.append(json)
+            return _Ctx(SimpleNamespace(status_code=200, headers={}, iter_bytes=lambda: iter([b""])))
+
+    class _Ctx:
+        def __init__(self, r: Any) -> None:
+            self.r = r
+
+        def __enter__(self) -> Any:
+            return self.r
+
+        def __exit__(self, *a: Any) -> bool:
+            return False
+
+    meter = fp.Meter(SpendLedger(tmp_path / "s.db"), total_usd=1.0, run_usd=0.6)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, "claude-opus-5-5", "k", _Upstream(), "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"model": "claude-opus-5-5", "max_tokens": 10, "messages": [
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": SECRETS_FILE}]}]})
+    try:
+        conn = http.client.HTTPConnection(*srv.server_address, timeout=5)
+        conn.request("POST", "/run/r1/v1/messages", body=body.encode(), headers={"x-api-key": "access-key"})
+        conn.getresponse().read()
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert len(sent) == 1 and _leaks(sent) == []
+
+
+def test_a_models_signed_thinking_block_is_forwarded_untouched() -> None:
+    block = {"type": "thinking", "thinking": f"recall {AWS_ID}", "signature": "sig"}
+    assert secret_screen.screen_request([{"role": "assistant", "content": [block]}]) == \
+        [{"role": "assistant", "content": [block]}]
+
+
+def test_a_dry_run_prefetch_and_a_refused_wiki_batch_need_no_screen_and_leave_no_intent(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_detector: None) -> None:
+    import auditor.batch_review as br
+    from tests.test_wiki import FakeClient
+    from wiki.batch import Request, Runner, request_id
+
+    monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "1")
+    monkeypatch.setenv("AI_AUDIT_LLM_CACHE_PATH", str(tmp_path / "cache.db"))
+    monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("AI_AUDIT_LLM_MODEL", "claude-haiku-5-5")
+    monkeypatch.setattr(br, "resolve_scan_root", lambda repo: tmp_path / repo.name)
+    monkeypatch.setattr(br, "scan_repo", lambda repo: [repo.name])
+    monkeypatch.setattr(br, "extract_code_units", lambda name, f: [_unit(repo=name)])
+    monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: "## Repo Context")
+    stats = br.prefetch_reviews([RepoConfig(name="demo", path=str(tmp_path / "demo"))], dry_run=True)
+    assert stats.candidates == 1 and stats.submitted == 0  # priced without the detector, nothing sent
+
+    fake = FakeClient(reply=lambda p: "answer")
+    params = {"model": "claude-haiku-5-5", "max_tokens": 10, "messages": [{"role": "user", "content": "q"}]}
+    req = Request(request_id("t", params), params, 0.01, "wiki:demo")
+    runner = Runner(tmp_path, client=fake, poll_s=0)
+    with pytest.raises(secret_screen.ScreenUnavailable):
+        runner.run("t", [req])
+    assert fake.batches_created == [] and runner._load_state()["batches"] == {}

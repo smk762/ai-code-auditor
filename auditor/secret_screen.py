@@ -9,7 +9,13 @@ it is about to send, at the last step before the send (#759 task 1):
 - ``wiki.ask._anthropic`` (the ask box on Anthropic) and ``scripts/repo_readiness.py --llm``;
 - ``conductor.llm.completion`` (conductor and workers, code review) and ``conductor.llm.tool_turn`` (the hunter loop);
 - ``wiki.batch.BatchRunner`` (wiki notes, drafts and verification, batch and sync);
-- ``outside_models.OutsideClient.complete``, ``prose_rules`` and the fix loop's ``Chat.turn``.
+- ``outside_models.OutsideClient.complete``, ``prose_rules`` and the fix loop's ``Chat.turn``;
+- the evals' own clients: ``scripts/model_eval.py`` ``request_params`` and ``call_with_mirror`` (the prompt gate, and
+  ``model_eval_round2``, ``judge_eval``, ``hunter_eval``'s judge and ``overflow_eval``, which call them),
+  ``scripts/wiki_eval.py`` ``call``, and ``auditor/fixer_proxy.py`` (the fixer eval's requests, on the way out).
+
+Not covered: Claude Code sessions (the agent reads files itself; no request is built here); local embeddings
+(Ollama on loopback); the watchdog's probe (no repo text).
 
 A hit is replaced by a typed placeholder, ``<secret:aws-key>``, followed by as many newlines as the value held, so
 every line keeps its number (findings cite lines). Files, mirrors and caches are never changed. The screen is
@@ -261,8 +267,10 @@ def find(text: str) -> tuple[Hit, ...]:
     return screen_text(text).hits
 
 
-# Keys whose values are protocol fields, not text from a repo: never rewritten.
-_FIELDS = frozenset({"type", "id", "tool_use_id", "role", "model", "name", "cache_control", "custom_id"})
+# Keys whose values are protocol fields, not text from a repo: never rewritten. A model's thinking block (its text,
+# signature or redacted data) is its own output and is signed: changing it would make the API refuse the request.
+_FIELDS = frozenset({"type", "id", "tool_use_id", "role", "model", "name", "cache_control", "custom_id",
+                     "thinking", "signature", "data"})
 
 
 def _walk(value: Any, hits: list[Hit]) -> Any:
