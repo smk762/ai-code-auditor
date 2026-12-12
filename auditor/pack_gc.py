@@ -23,11 +23,14 @@ Rule                        Closes a wontfix pack when
                             are gone, and a scanned file has had a silent nightly scan since.
 ``wontfix_reason_changed``  (Not a duplicate, not ``ask``, not from a dropped scanner rule.) **Reopens** the
                             pack as ``open``
-                            instead: the decision's note cites another non-test file of the repo
-                            (``x.py`` or ``src/x.py:12``) that changed on the ref since the decision
-                            (first-parent: when it landed), and isn't "duplicate of …", so the
-                            reason ("not caller-supplied: controls.py builds it") may no longer
-                            hold. The note keeps the old reason for whoever looks again.
+                            instead: since the decision (first-parent: when it landed), and the note
+                            isn't "duplicate of …", the code the reason rests on changed: lines the
+                            note cites in another non-test file (``src/x.py:12-14``, ±2), a code
+                            name it mentions there (``check_value()``, ``Store.put``) on a changed
+                            line or in a changed body, or the finding's own code (its snippet's
+                            span). A change elsewhere in a cited file doesn't count (#642), so a
+                            file cited with no lines or names ("controls.py builds it") never
+                            reopens alone. The note keeps the old reason for whoever looks again.
 ==========================  ==================================================================
 
 A wontfix pack is never closed for not being rescanned or for age: with its code unchanged, the
@@ -40,7 +43,9 @@ Rule                    Closes an open finding pack when
 ``file_gone``           Its file is absent from the mirror's ``origin/dev`` (else ``HEAD``).
 ``not_rescanned``       (Nightly packs.) The last ``misses`` consecutive nightly scans of its repo
                         since it was last seen (``detected_at`` refreshes on every re-emit) don't
-                        report it. The reason says whether the file changed in between.
+                        report it, and its file changed since. When the file is unchanged (or its
+                        history unknown) the silence is the model's (#656): it also needs its
+                        cited lines gone, or else ``unchanged_misses`` silent scans in a row.
 ``vendored``            Its file is a vendored copy (#303, ``auditor/vendored.py``): pinned by a manifest
                         and unedited, or under ``vendor/`` or ``third_party/``. The scanner no longer
                         reads it; the finding belongs to the source repo. Wontfix packs stay.
@@ -75,6 +80,8 @@ packs, or of its wontfix packs, and more than ``HOLD_MIN``, is held unless ``for
 """
 from __future__ import annotations
 
+import builtins
+import difflib
 import json
 import logging
 import os
@@ -106,6 +113,9 @@ HOLD_SHARE = 0.5
 SCAN_KINDS = frozenset({"nightly"})          # re-detected by the nightly scan itself
 TTL_KINDS = frozenset({"diff_audit"})        # one-off reviews of a diff
 HUMAN_KINDS = frozenset({"ask"})             # filed by a person from chat: never expire
+# Nightly scans in a row that must miss a pack whose file is unchanged (#656). Of 339 runs of misses that ended with
+# the same finding reported again (2026-11-13..12-12), 58% were 3 or longer and 94% were 10 or shorter.
+UNCHANGED_MISSES = 10
 
 
 def enabled() -> bool:
@@ -220,6 +230,20 @@ class Mirror:
         except ValueError:
             return None
 
+    def lines_at(self, path: str, when: datetime) -> list[str] | None:
+        """The file's lines as the ref's first-parent line had them at *when* (what dev held then), or None when
+        unknown: no commit that old, the file absent then, or git failing."""
+        if not self.ok:
+            return None
+        cache: dict[datetime, str] = self.__dict__.setdefault("_rev_at", {})
+        if when not in cache:
+            r = self._git("rev-list", "-1", "--first-parent", f"--before={when.isoformat()}", self.ref)
+            cache[when] = r.stdout.strip() if r.returncode == 0 else ""
+        if not cache[when]:
+            return None
+        r = self._git("show", f"{cache[when]}:{path}")
+        return r.stdout.splitlines() if r.returncode == 0 else None
+
     def last_change(self, path: str) -> datetime | None:
         if not self.ok:
             return None
@@ -276,7 +300,7 @@ def _broken_latest_scan(seq: list[Scan]) -> bool:
 
 
 def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *, now: datetime,
-         misses: int = 3, ttl_days: int = 30, force: bool = False,
+         misses: int = 3, unchanged_misses: int = UNCHANGED_MISSES, ttl_days: int = 30, force: bool = False,
          repo: str = "", excluded: dict[str, str] | None = None) -> dict[str, Any]:
     """Which open finding packs to close and why, plus what was held back. Changes nothing. *excluded* maps each
     dropped scanner rule id to its reason (:func:`static_tools.dropped_rules`); None drops none."""
@@ -302,7 +326,8 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
         if p.status == "wontfix":
             c = _judge_wontfix(p, seq, m, keeper_status=status_of.get(p.duplicate_of, ""), excluded=excluded)
         else:
-            c = _judge(p, seq, m, now=now, misses=misses, ttl_days=ttl_days, excluded=excluded)
+            c = _judge(p, seq, m, now=now, misses=misses, unchanged_misses=unchanged_misses, ttl_days=ttl_days,
+                       excluded=excluded)
         if c:
             closures.append(c)
     held: dict[str, str] = {}
@@ -352,8 +377,11 @@ def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
     return ""
 
 
-_CITED_FILE_RE = re.compile(
-    r"(?<![\w/.:-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|go|rs|sh|sql|toml|ya?ml|json))\b(?!/)")
+_FILE_TOKEN = r"((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|go|rs|sh|sql|toml|ya?ml|json))"
+_CITED_FILE_RE = re.compile(r"(?<![\w/.:-])" + _FILE_TOKEN + r"\b(?!/)")
+# A file with lines: ``x.py:12``, ``x.py:12-14``, ``x.py#L12-L14``, ``x.py ~L12``, ``x.py line 12``, ``x.py (lines 3-4)``.
+_CITED_LINES_RE = re.compile(r"(?<![\w/.:-])" + _FILE_TOKEN
+                             + r"(?::L?|#L|\s*\(?~?(?:L|lines?\s+))(\d+)(?:\s*[-\u2013]\s*L?(\d+))?\b")
 
 
 _DUPLICATE_NOTE_RE = re.compile(r"\s*(?:re-found\s+)?duplicate\b", re.IGNORECASE)
@@ -362,22 +390,120 @@ _DUPLICATE_NOTE_RE = re.compile(r"\s*(?:re-found\s+)?duplicate\b", re.IGNORECASE
 _TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*$|[._](?:test|spec)\.\w+$")
 
 
+def _resolve(tok: str, files: set[str]) -> str:
+    """*tok* as a file on the ref: an exact path, or a bare or partial path exactly one file ends with; else ""."""
+    if tok in files:
+        return tok
+    ends = [f for f in files if f.endswith("/" + tok)]
+    return ends[0] if len(ends) == 1 else ""  # absent, or ambiguous: claim nothing
+
+
 def cited_files(note: str, files: set[str], own: str) -> list[str]:
     """The repo files a decision's note names, resolved on the ref: an exact path, or a bare or partial path
-    that exactly one file ends with. The pack's own file is left out (``code_changed`` covers it), and so are
-    tests: they churn far more often than a reason resting on them breaks."""
+    that exactly one file ends with. The pack's own file is left out (its own code is judged by its unit), and so
+    are tests: they churn far more often than a reason resting on them breaks."""
     out: list[str] = []
     for tok in dict.fromkeys(_CITED_FILE_RE.findall(note or "")):
-        if tok in files:
-            hit = tok
-        else:
-            ends = [f for f in files if f.endswith("/" + tok)]
-            if len(ends) != 1:
-                continue  # absent, or ambiguous: claim nothing
-            hit = ends[0]
-        if hit != own and hit not in out and not _TEST_FILE_RE.search(hit):
+        hit = _resolve(tok, files)
+        if hit and hit != own and hit not in out and not _TEST_FILE_RE.search(hit):
             out.append(hit)
     return out
+
+
+def cited_lines(note: str, files: set[str]) -> dict[str, list[tuple[int, int]]]:
+    """The line ranges a note cites, per resolved file (``controls.py:330-331`` -> ``{"app/controls.py": [(330,
+    331)]}``)."""
+    out: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for tok, lo, hi in _CITED_LINES_RE.findall(note or ""):
+        if hit := _resolve(tok, files):
+            a, b = int(lo), int(hi or lo)
+            out[hit].append((min(a, b), max(a, b)))
+    return dict(out)
+
+
+_CODE_NAME_RE = re.compile(r"`([^`\n]+)`|([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(\s*\()?")
+_NOT_NAMES = frozenset(dir(builtins)) | {"self", "this"}
+_NOT_CODE_SUFFIXES = frozenset({"md", "txt", "rst", "html", "dev", "com", "org", "io", "net"})  # docs and hosts
+
+
+def note_names(note: str) -> set[str]:
+    """The code names a note mentions: anything in backticks, dotted names (``Provenance._frame_and_art``), calls
+    (``stream_folder(``), and snake_case, camelCase or CamelCase words, minus builtins (``ValueError``) and file
+    names. Plain words never count: "the value is trusted" names nothing."""
+    text = _CITED_FILE_RE.sub(" ", note or "")
+    out: set[str] = set()
+    for m in _CODE_NAME_RE.finditer(text):
+        tick, word, call = m.groups()
+        if tick is not None:
+            out.update(t for t in re.findall(r"[A-Za-z_]\w*", tick) if len(t) >= 3 and (" " not in tick.strip()
+                       or re.search(r"_|[a-z][A-Z]", t)))
+            continue
+        parts = word.split(".")
+        if len(parts) > 1 and parts[-1].lower() in _NOT_CODE_SUFFIXES:
+            continue
+        for t in parts:
+            if len(t) >= 3 and (len(parts) > 1 or call or "_" in t.strip("_") or t.startswith("_")
+                                or re.search(r"[a-z][A-Z]", t)):
+                out.add(t)
+    return {t for t in out if t not in _NOT_NAMES and not t.isdigit()}
+
+
+_DEF_RE = re.compile(r"^(\s*)(?:export\s+)?(?:default\s+)?(?:pub(?:\(\w+\))?\s+)?(?:async\s+)?"
+                     r"(?:def|class|function|fn|func|interface|type|struct|enum|const|let|var|impl)\s+(\w+)")
+
+
+def _name_spans(lines: list[str], names: set[str]) -> list[tuple[int, int, str]]:
+    """Where each name is in *lines* (1-based, inclusive): every line it is on, and the whole body of a ``def`` /
+    ``class`` / ``function`` … it defines (to the next line indented no deeper that isn't a closing bracket)."""
+    spans: list[tuple[int, int, str]] = []
+    for i, ln in enumerate(lines):
+        for name in names & set(re.findall(r"\w+", ln)):
+            spans.append((i + 1, i + 1, name))
+            if (d := _DEF_RE.match(ln)) and d.group(2) == name:
+                indent, j = len(d.group(1)), i + 1
+                while j < len(lines):
+                    t = lines[j]
+                    if t.strip() and len(t) - len(t.lstrip()) <= indent and t.lstrip()[0] not in ")]}":
+                        break
+                    j += 1
+                spans.append((i + 1, j, name))
+    return spans
+
+
+def changed_spans(old: list[str], new: list[str]) -> list[tuple[int, int]]:
+    """The lines of *old* (1-based, inclusive) that *new* replaced or deleted; an insertion counts as touching the
+    lines on either side of it."""
+    out = []
+    for tag, i1, i2, _j1, _j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag in ("replace", "delete"):
+            out.append((i1 + 1, i2))
+        elif tag == "insert":
+            out.append((i1, i1 + 1))
+    return out
+
+
+def _touches(changed: list[tuple[int, int]], lo: int, hi: int) -> bool:
+    return any(a <= hi and b >= lo for a, b in changed)
+
+
+def _unit_span(snippet: str, line: int, lines: list[str]) -> tuple[int, int] | None:
+    """The finding's own code in *lines*: the span of its numbered snippet, moved to where its cited lines are
+    in *lines* (the file may have shifted since the scan). None when the snippet has no numbered lines."""
+    nums = [(int(m.group(1)), _norm(m.group(2))) for raw in snippet.splitlines()
+            if (m := _SNIPPET_LINE_RE.match(raw))]
+    if not nums:
+        return None
+    lo, hi = min(n for n, _ in nums), max(n for n, _ in nums)
+    core = cited_core(snippet, line)
+    if core:
+        first = next(n for n, t in nums if abs(n - line) <= CORE_RADIUS and t == core[0])
+        idx = [i for i, x in enumerate(lines) if _norm(x)]
+        cur = [_norm(lines[i]) for i in idx]
+        for k in range(len(cur) - len(core) + 1):
+            if cur[k:k + len(core)] == core:
+                shift = idx[k] + 1 - first
+                return lo + shift, hi + shift
+    return lo, hi
 
 
 def _decision(p: PackView) -> tuple[str, datetime | None]:
@@ -389,17 +515,41 @@ def _decision(p: PackView) -> tuple[str, datetime | None]:
 
 
 def _reason_changed(p: PackView, m: Mirror | None) -> str:
-    """Why the decision's reason should be looked at again, or "" when nothing it cites has changed."""
+    """Why the decision's reason should be looked at again, or "" when nothing it rests on has changed (#642).
+
+    It rests on the code the note cites, and on the finding's own code. Only a change there counts, never one
+    elsewhere in a file: on another file the note names, a change to a line range it cites (``x.py:12-14``,
+    ±CORE_RADIUS) or to a line naming, or the body defining, a code name the note mentions (:func:`note_names`);
+    on the pack's own file, a change inside its unit (:func:`_unit_span`). A file cited without lines or names
+    counts only through its names, so "controls.py builds it" alone never reopens. When the file's text at the
+    decision can't be read, any change to a cited file counts, as before."""
     note, at = _decision(p)
     if not (m is not None and m.ok and note and at) or _DUPLICATE_NOTE_RE.match(note):
         return ""  # "duplicate of <pack>" rests on that pack, not on the files it mentions
     files = m.files()
     if not files:
         return ""
-    changed = [f for f in cited_files(note, files, p.path) if (t := m.last_landed(f)) is not None and t > at]
-    if not changed:
+
+    def landed(f: str) -> bool:
+        return (t := m.last_landed(f)) is not None and t > at
+
+    lines, names, why = cited_lines(note, files), note_names(note), []
+    for f in (f for f in cited_files(note, files, p.path) if landed(f)):
+        old, new = m.lines_at(f, at), m.lines(f)
+        if old is None or new is None:
+            why.append(f"{f} (its text at the decision is unreadable)")
+            continue
+        changed = changed_spans(old, new)
+        hit = [f"{f}:{lo}" + (f"-{hi}" if hi != lo else "") for lo, hi in lines.get(f, [])
+               if _touches(changed, lo - CORE_RADIUS, hi + CORE_RADIUS)]
+        hit += sorted({f"{f} ({name})" for lo, hi, name in _name_spans(old, names) if _touches(changed, lo, hi)})
+        why += hit[:3]
+    if landed(p.path) and (old := m.lines_at(p.path, at)) is not None and (new := m.lines(p.path)) is not None \
+            and (span := _unit_span(p.snippet, p.line, old)) and _touches(changed_spans(old, new), *span):
+        why.append(f"{p.path} around L{p.line} (the finding's own code)")
+    if not why:
         return ""
-    return (f"{', '.join(changed[:5])} changed on {m.ref} since the wontfix of {at:%Y-%m-%d}; recheck the reason: "
+    return (f"{', '.join(why[:5])} changed on {m.ref} since the wontfix of {at:%Y-%m-%d}; recheck the reason: "
             f"{note[:600]}")
 
 
@@ -436,7 +586,8 @@ def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_sta
 
 
 def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, misses: int,
-           ttl_days: int, excluded: dict[str, str] | None = None) -> Closure | None:
+           ttl_days: int, unchanged_misses: int = UNCHANGED_MISSES,
+           excluded: dict[str, str] | None = None) -> Closure | None:
     def close(rule: str, reason: str) -> Closure:
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
@@ -457,18 +608,28 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
     seq = [s for s in seq if s.covers(p.path)]
     later = [s for s in seq if seen and s.at > seen]
     if p.kind in SCAN_KINDS:
-        recent = later[-misses:]
-        # misses < 1 would make zero scans "enough"; seen None leaves nothing to count from.
-        if misses >= 1 and seen and len(recent) >= misses and not any(_reported(p, s) for s in recent):
-            changed = m.last_change(p.path) if m is not None and m.ok else None
-            if changed is None:  # no usable mirror or history: don't claim either way
-                how = "file history unavailable"
-            elif changed > seen:
-                how = "the file changed since"
-            else:
-                how = "the file is unchanged (detector drift)"
-            return close("not_rescanned", f"not reported by the last {misses} nightly scans since "
-                         f"{seen:%Y-%m-%d}; {how}")
+        def silent(n: int) -> bool:
+            # n < 1 would make zero scans "enough"; seen None leaves nothing to count from.
+            recent = later[-n:] if n >= 1 else []
+            return bool(seen) and n >= 1 and len(recent) >= n and not any(_reported(p, s) for s in recent)
+
+        if seen is None or not silent(misses):
+            return None
+        changed = m.last_change(p.path) if m is not None and m.ok else None
+        since = f"since {seen:%Y-%m-%d}"
+        if changed is not None and changed > seen:
+            return close("not_rescanned", f"not reported by the last {misses} nightly scans {since}; "
+                         "the file changed since")
+        # The file is unchanged (or its history unknown), so the silence is the model's, not the code's (#656):
+        # close at once only when the cited lines are gone, else after unchanged_misses scans in a row.
+        if (core := cited_core(p.snippet, p.line)) and m is not None and m.ok \
+                and (current := m.lines(p.path)) is not None and not code_still_there(core, current):
+            return close("not_rescanned", f"not reported by the last {misses} nightly scans {since}, and the "
+                         f"cited lines around L{p.line} are gone from {m.ref}")
+        n = max(misses, unchanged_misses)
+        if silent(n):
+            how = "file history unavailable" if changed is None else "the file is unchanged (detector drift)"
+            return close("not_rescanned", f"not reported by the last {n} nightly scans {since}; {how}")
         return None
     if why := _code_changed(p, seq, m):
         return close("code_changed", why)
@@ -535,10 +696,12 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
         scans = load_scans(session)
     mirrors = {name: Mirror(path) for name, path in mirror_paths(mirrors_path).items()}
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
+    unchanged_misses = _int_env("AI_AUDIT_PACK_GC_UNCHANGED_MISSES", UNCHANGED_MISSES)
     ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
     from auditor.static_tools import dropped_rules
 
-    p = plan(packs, scans, mirrors, now=now, misses=misses, ttl_days=ttl, force=force, repo=repo,
+    p = plan(packs, scans, mirrors, now=now, misses=misses, unchanged_misses=unchanged_misses, ttl_days=ttl,
+             force=force, repo=repo,
              excluded=dropped_rules())
     closed = 0 if dry_run else apply(out, p["closures"], public_base_url=public_base_url)
     by_rule: dict[str, int] = defaultdict(int)
@@ -547,7 +710,8 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
         by_rule[c.rule] += 1
         by_repo[c.repo] += 1
     report = {
-        "at": now.isoformat(), "dry_run": dry_run, "force": force, "misses": misses, "ttl_days": ttl,
+        "at": now.isoformat(), "dry_run": dry_run, "force": force, "misses": misses,
+        "unchanged_misses": unchanged_misses, "ttl_days": ttl,
         "open_considered": p["open_considered"], "wontfix_considered": p["wontfix_considered"],
         "planned": len(p["closures"]), "closed": closed,
         "reopen_planned": sum(c.to_status == "open" for c in p["closures"]),

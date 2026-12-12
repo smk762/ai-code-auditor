@@ -29,12 +29,14 @@ def seen_scan(run: str, hours: float) -> tm.Scan:
 def test_blind_scans_never_close_a_pack_as_not_rescanned() -> None:
     m = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(0)})}
     p = pack("n", seen=1)
-    assert ids(plan([p], [blind("s1", 10), blind("s2", 20), blind("s3", 30)], m, now=NOW, misses=3)) == {}
+    assert ids(plan([p], [blind("s1", 10), blind("s2", 20), blind("s3", 30)], m, now=NOW, misses=3,
+                unchanged_misses=3)) == {}
     # Two scans that did read the file plus one that didn't are still not three.
-    assert ids(plan([p], [seen_scan("s1", 10), blind("s2", 20), seen_scan("s3", 30)], m, now=NOW, misses=3)) == {}
+    assert ids(plan([p], [seen_scan("s1", 10), blind("s2", 20), seen_scan("s3", 30)], m, now=NOW, misses=3,
+                unchanged_misses=3)) == {}
     # Blind about another file only: this file was read, so the silence counts.
     other = [blind("s1", 10, ("other.py",)), blind("s2", 20, ("other.py",)), blind("s3", 30, ("other.py",))]
-    assert ids(plan([p], other, m, now=NOW, misses=3)) == {"n": "not_rescanned"}
+    assert ids(plan([p], other, m, now=NOW, misses=3, unchanged_misses=3)) == {"n": "not_rescanned"}
 
 
 def test_blind_scans_dont_confirm_code_changed() -> None:
