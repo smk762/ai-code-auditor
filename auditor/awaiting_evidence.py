@@ -20,7 +20,7 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
      ``MAX_ENV_FAILURES`` such runs on the same head commit, hand it to a person (``needs-human``) with
      the reason: retrying one commit on one validator forever changes nothing.
    * **failed** (a test failed), **weak** (passed, but a pack wasn't resolved), **unrunnable** (skipped for a
-     reason a retry won't change, such as no project to run), **rejected**, **no_packs**, **no_patch**: hand it
+     reason a retry won't change, such as no project to run), **rejected** (not 408, 409 or 429, which retry like a 5xx), **no_packs**, **no_patch**: hand it
      to a person.
 
 A new commit on the PR resets its count. The label means "a draft only for want of evidence": an agent
@@ -51,6 +51,8 @@ LABEL = "awaiting-evidence"
 NEEDS_HUMAN = "needs-human"
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
+# 4xx a later night can clear. Any other 4xx is the request itself (an unknown pack, a bad diff).
+_RETRYABLE_CLIENT_ERRORS = frozenset({408, 409, 429})
 PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
 PR_FILES_CAP = 3000  # nor more of its files than this
 _PACK_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*[a-z0-9]\b")
@@ -183,7 +185,9 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                 body = post({"repo": pr["repo"], "patch": diff, "pack_ids": o.packs, "base_ref": base,
                              "timeout_s": timeout_s, "agent": "ai-audit:awaiting-evidence"})
             except urllib.error.HTTPError as exc:
-                if 400 <= exc.code < 500:  # the request itself is wrong (an unknown pack, a bad diff): resending won't help
+                # 408/409/429 are transient: resending next night can succeed. Any other 4xx is the request
+                # itself being wrong (an unknown pack, a bad diff): resending won't help.
+                if 400 <= exc.code < 500 and exc.code not in _RETRYABLE_CLIENT_ERRORS:
                     o.result, o.detail = "rejected", f"validate_patch answered {exc.code}: {_http_detail(exc)}"[:500]
                 else:
                     o.result, o.detail = "error", f"validate_patch answered {exc.code}"

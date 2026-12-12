@@ -193,6 +193,20 @@ def test_a_refused_request_goes_to_a_person_and_a_down_api_retries_uncounted(tmp
     assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
 
 
+@pytest.mark.parametrize("code", [408, 409, 429])
+def test_a_retryable_client_error_leaves_the_pr_for_the_next_night(tmp_path, code):
+    """408/409/429 are transient (timeout, conflict, rate limit), not a permanent rejection."""
+    hub = FakeHub([_pr()])
+
+    def limited(body):
+        raise _http(code)
+
+    rep = _run(tmp_path, hub, limited)
+    assert rep["counts"] == {"error": 1}
+    assert hub.comments == [] and hub.label_calls == [] and hub.ready == []
+    assert rep["prs"] == {}
+
+
 def test_packs_come_from_trailers_and_the_body_in_order_once():
     pr = {"messages": [f"x\n\nPack: {PACK}\n"], "body": f"| `{PACK}` |\nalso pack-ai-code-auditor-aaaaaaaaaa"}
     assert ae.pack_ids(pr) == [PACK, "pack-ai-code-auditor-aaaaaaaaaa"]
