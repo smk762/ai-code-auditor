@@ -73,6 +73,9 @@ LABELS_NAME = "recurrence_labels.json"
 # hold, mixed with same-file pairs it doesn't link, labelled against the recheck's definition. Its queue is its own.
 ROUNDS = ("", "recheck", "matched")
 MATCHED_NAME = "recurrence_matched.json"  # under the output dir: it quotes findings, so it stays out of git
+# The matched round's answer key (which pairs the matcher links, and the rate they feed) lives apart from the queue
+# a person labels from, and is read only to score the labels.
+MATCHED_KEY_NAME = "recurrence_matched_key.json"
 MATCHED_SAMPLE = 50
 MATCHED_CONTROLS = 10
 MATCHED_SEED = 724
@@ -407,23 +410,46 @@ def build_matched(output_dir: str | Path, *, sample: int = MATCHED_SAMPLE, contr
                       "resolved": _side(old, load_pack(output_dir, rid) or {}),
                       "later": _side(new, load_pack(output_dir, nid) or {})})
     rng.shuffle(items)
-    queue = {"generated_at": datetime.now(UTC).isoformat(), "seed": seed, "sampled": [i["pair_id"] for i in items],
-             "observed": rec.get("observed"), "regressed": rec.get("regressed"), "rate": rec.get("rate"),
-             "matched_pool": len(matched), "control_pool": len(pool), "items": items}
+    now = datetime.now(UTC).isoformat()
+    key = {"generated_at": now, "seed": seed, "observed": rec.get("observed"), "regressed": rec.get("regressed"),
+           "rate": rec.get("rate"), "matched_pool": len(matched), "control_pool": len(pool),
+           "matched": {it["pair_id"]: it["matched"] for it in items}}
+    blind = {"generated_at": now, "sampled": [i["pair_id"] for i in items],
+             "items": [{k: v for k, v in it.items() if k != "matched"} for it in items]}
     if write:
         from auditor.fsutil import atomic_write_text
 
-        atomic_write_text(Path(output_dir) / MATCHED_NAME, json.dumps(queue, indent=1))
-    return queue
+        atomic_write_text(Path(output_dir) / MATCHED_KEY_NAME, json.dumps(key, indent=1))
+        atomic_write_text(Path(output_dir) / MATCHED_NAME, json.dumps(blind, indent=1))
+    return {**key, **blind, "items": items}
+
+
+def load_matched_key(output_dir: str | Path) -> dict[str, Any]:
+    """The matched round's answer key, or {} when there is none. A queue written before the key had its own file
+    carried it inline (``matched`` per item, the rate at the top): that is read as the key."""
+    try:
+        data = json.loads((Path(output_dir) / MATCHED_KEY_NAME).read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("matched"), dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    q = load_queue(output_dir, "matched") or {}
+    if not any("matched" in it for it in q.get("items") or []):
+        return {}
+    return {k: q.get(k) for k in ("observed", "regressed", "rate")} | {
+        "matched": {it["pair_id"]: bool(it.get("matched")) for it in q["items"]}}
 
 
 def fresh_round_refusal(output_dir: str | Path, seed: int, labels: Path | None = None) -> str:
     """Why a matched round with *seed* can't be drawn yet, or "". A new seed means a fresh blind sample (#754): saved
     labels would pre-fill any pair it draws again, so they must be archived first. The same seed redraws the same
     round, where keeping its labels is the point."""
-    old = load_queue(output_dir, "matched")
+    queue = load_queue(output_dir, "matched")
+    # the seed lives in the key file, not the blinded queue (it would let a labeller redraw the answers);
+    # a queue written before the split still carries it inline
+    old_seed = load_matched_key(output_dir).get("seed", (queue or {}).get("seed"))
     target = labels or labels_path("matched")
-    if old is None or old.get("seed") == seed or not target.exists():
+    if queue is None or old_seed == seed or not target.exists():
         return ""
     return (f"seed {seed} draws a fresh round, but {target} holds the last one's labels: move it aside first, "
             "so no pair is shown already labelled")
@@ -436,13 +462,18 @@ def matched_report(output_dir: str | Path, labels: dict[str, dict[str, str]] | N
     q = load_queue(output_dir, "matched")
     if q is None:
         return {"status": "no_queue"}
+    key = load_matched_key(output_dir)
+    if not key:
+        return {"status": "no_key"}
     labels = load_labels(labels_path("matched")) if labels is None else labels
-    got = {it["pair_id"]: (it["matched"], (labels.get(it["pair_id"]) or {}).get("label", "")) for it in q["items"]}
+    is_match = key["matched"]
+    got = {it["pair_id"]: (bool(is_match.get(it["pair_id"])), (labels.get(it["pair_id"]) or {}).get("label", ""))
+           for it in q["items"] if it["pair_id"] in is_match}
     m = [lab for is_m, lab in got.values() if is_m and lab in LABELS]
     c = [lab for is_m, lab in got.values() if not is_m and lab in LABELS]
-    rate = q.get("rate")
-    out: dict[str, Any] = {"informational": True, "rate": rate, "regressed": q.get("regressed"),
-                           "observed": q.get("observed"), "matched_labelled": len(m), "controls_labelled": len(c),
+    rate = key.get("rate")
+    out: dict[str, Any] = {"informational": True, "rate": rate, "regressed": key.get("regressed"),
+                           "observed": key.get("observed"), "matched_labelled": len(m), "controls_labelled": len(c),
                            "labels": dict(Counter(m)), "control_labels": dict(Counter(c)),
                            "labelling_minutes": round(labelling_seconds(
                                {p: v for p, v in labels.items() if p in got}) / 60, 1)}

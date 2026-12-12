@@ -273,6 +273,18 @@ def test_matched_round_endpoints(client, tmp_path: Path, monkeypatch) -> None:
     assert rl.load_labels(rl.labels_path("matched"))["old1>new1"]["label"] == "same_issue"
 
 
+def test_the_matched_queue_file_carries_no_answer_key(tmp_path: Path, monkeypatch) -> None:
+    import json as _json
+
+    _matched_round(tmp_path, monkeypatch)
+    on_disk = _json.loads((tmp_path / rl.MATCHED_NAME).read_text(encoding="utf-8"))
+    assert all("matched" not in it for it in on_disk["items"])
+    assert not {"rate", "regressed", "observed", "matched_pool", "control_pool"} & set(on_disk)
+    rl.save_label("old1>new1", "same_issue", output_dir=tmp_path, round_="matched")
+    r = rl.matched_report(tmp_path)  # scored from the key file kept beside it
+    assert r["matched_labelled"] == 1 and r["rate"] == 0.06 and r["same_issue"]["corrected_rate"] == 0.06
+
+
 def test_a_new_seed_draws_a_fresh_round_only_once_the_old_labels_are_moved_aside(tmp_path: Path, monkeypatch) -> None:
     q = _matched_round(tmp_path, monkeypatch)
     labels = tmp_path / "labels_matched.json"
