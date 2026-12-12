@@ -286,6 +286,12 @@ class AgentCodingPack:
         if cmds:
             lines.extend(["", "## Verify", untrusted.block("\n".join(f"- {_one_line(c)}" for c in cmds))])
         lines.extend(["", "## Done means", f"- {self.done_means()}"])
+        if self.kind == "class_guard" and (cov := (self.governance or {}).get("class_coverage")):
+            from auditor.class_packs import coverage_brief
+
+            # repo names and our own counts: no text from a scanned repo except an exemption's reason
+            head, *rows = coverage_brief(cov)
+            lines.extend(["", "## Coverage", head, *([untrusted.block("\n".join(rows))] if rows else [])])
         last = verify.get("evidence") or {}
         if self.status == "unverified" and last.get("reason"):
             lines.extend(["- Last validate_patch passed but didn't prove the fix:", untrusted.block(str(last["reason"]))])
@@ -317,6 +323,12 @@ class AgentCodingPack:
 
         if self.kind == "world_model":
             return "Nothing to close: this is context, not work."
+        if self.kind == "class_guard":  # #771: per repo, then the class
+            if short:
+                return "a proven guard (or an exemption) in every repo with open findings"
+            return ("A guard is per repo: record each one with `/guard` once it merges, and the nightly run proves it. "
+                    "This pack resolves only when every repo with open findings in the class has a proven guard or "
+                    "a recorded exemption; a validate_patch pass in one repo is progress, not done.")
         if self.kind in STRUCTURE_KINDS:
             if short:
                 return "the violation is gone, none added or moved, tests pass"
@@ -1160,6 +1172,11 @@ def update_pack_status(
         current = pack.status or DEFAULT_PACK_STATUS
         if expect is not None and current not in expect:
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
+        if status == "resolved" and via_validate_patch and pack.kind == "class_guard":
+            # One repo's patch is progress on a class pack, never its end (#771): coverage resolves it.
+            from auditor.class_packs import validated_progress
+
+            status, note = validated_progress(pack, note or "validate_patch passed")
         if status == "wontfix" and note and note.strip():
             now = datetime.now(UTC)
             key = _wontfix_key(note)

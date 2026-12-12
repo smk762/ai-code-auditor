@@ -31,7 +31,15 @@ attributed hit is still on ``dev``, or the scan still reports the child, it's ma
 with no static rule (a helper plus a test): the test proves the guard, but it can't say which
 findings the guard removed. Semantic fixes go through ``validate_patch`` and never count here.
 
-When a class pack has no open children left and at least one guard is proven, it resolves itself.
+**When a class pack is done (#771).** A guard is per repo, and so is the class: a guard in one repo, or a
+``validate_patch`` pass on the class pack, is progress, never the end. The pack resolves only when every repo with
+open findings in its class is *covered*: a proven guard recorded for it, or an exemption recorded with its reason
+(``record_exemption``). :func:`coverage` says which repos are covered and which remain; it is stored on the pack
+(``governance.class_coverage``) and shown in its brief. A helper-type class whose shared reference helper exists
+(``governance.reference_helper``, unset until one does) also needs each guarded repo to import it
+(``helper_import`` on the repo's guard record). With no open findings left anywhere, one proven guard or
+exemption is enough, as before. :func:`recheck_resolved` reopens class packs resolved under the old rule
+(one repo's guard) while repos are still uncovered; a person's override is left alone.
 """
 from __future__ import annotations
 
@@ -91,6 +99,88 @@ def child_class(data: dict[str, Any]) -> str:
     return str(((data.get("governance") or {}).get("finding_class") or {}).get("id") or "")
 
 
+def coverage(gov: dict[str, Any], affected: dict[str, int]) -> dict[str, Any]:
+    """Which repos with open findings in the class (*affected*: repo -> open findings) are covered, and whether the
+    class pack is done. A repo is covered by a proven guard (and, once the class has a shared reference helper, the
+    guard record's ``helper_import`` true) or by a recorded exemption. A child with no repo (unreadable) is never
+    covered. Done: nothing remains, and at least one guard is proven or one exemption recorded."""
+    guards = {r: g for r, g in (gov.get("class_guard") or {}).items() if isinstance(g, dict)}
+    exempt = {r: e for r, e in (gov.get("class_exemptions") or {}).items() if isinstance(e, dict)}
+    need_helper = gov.get("guard_type") == "helper" and bool(gov.get("reference_helper"))
+    repos: dict[str, dict[str, Any]] = {}
+    for r in sorted(set(affected) | set(guards) | set(exempt)):
+        g = guards.get(r) or {}
+        proof = str((g.get("proof") or {}).get("status") or "") if not _bad_guard_record(g) else ""
+        helper_import = g.get("helper_import")  # None: unknown, or no reference helper yet
+        guarded = proof == "proven" and (not need_helper or helper_import is True)
+        why = str((exempt.get(r) or {}).get("reason") or "")
+        repos[r] = {"open": int(affected.get(r, 0)), "guard": proof or ("recorded" if g else "none"),
+                    "helper_import": helper_import, "exempt": why, "covered": bool(r) and (guarded or bool(why))}
+    covered = [r for r in sorted(affected) if repos[r]["covered"]]
+    remaining = [r for r in sorted(affected) if not repos[r]["covered"]]
+    anything = any(v["guard"] == "proven" for v in repos.values()) or bool(exempt)
+    return {"affected": sorted(affected), "covered": covered, "remaining": remaining,
+            "n_covered": len(covered), "n_total": len(affected), "repos": repos,
+            "reference_helper": gov.get("reference_helper") or None, "done": not remaining and anything}
+
+
+def coverage_line(cov: dict[str, Any]) -> str:
+    """One line for a status note: ``2 of 3 repos covered; remaining: r2, r3``."""
+    rest = ", ".join(r or "(unreadable child)" for r in cov.get("remaining") or [])
+    return (f"{cov.get('n_covered', 0)} of {cov.get('n_total', 0)} repos with open findings covered"
+            + (f"; remaining: {rest[:400]}" if rest else ""))
+
+
+def coverage_brief(cov: dict[str, Any]) -> list[str]:
+    """The brief's coverage section: per repo, its open findings, guard, exemption and helper import."""
+    lines = [f"{coverage_line(cov)}. Done when every repo with open findings has a proven guard (record it with "
+             "`/guard` after it merges) or a recorded exemption; a validate_patch pass is progress, not done."]
+    for r, v in sorted((cov.get("repos") or {}).items()):
+        state = "covered" if v.get("covered") else "not covered"
+        extra = f"; exempt: {v['exempt']}" if v.get("exempt") else ""
+        if cov.get("reference_helper"):
+            extra += f"; imports {cov['reference_helper']}: {v.get('helper_import')}"
+        lines.append(f"- {r or '(unreadable child)'}: {v.get('open', 0)} open, guard {v.get('guard')}, {state}{extra}")
+    return lines
+
+
+def _affected(out: Path, children: list[str]) -> dict[str, int]:
+    """Repo -> open (active) child findings. A child file that exists but can't be read counts under no repo,
+    so it is never covered: unread is never done."""
+    affected: Counter[str] = Counter()
+    for cid in children:
+        k = _child_pack(out, cid)
+        if k is None or k.get("status", "open") not in ACTIVE:
+            continue
+        repo = str((k.get("repo") or {}).get("name") or "")
+        if repo or not k:  # a readable child with no repo has nowhere for a guard to go: not a repo
+            affected[repo] += 1
+    return dict(affected)
+
+
+def _stored_affected(gov: dict[str, Any]) -> dict[str, int]:
+    """The open findings per repo the last coverage saw, to refresh it between nightly runs."""
+    cov = gov.get("class_coverage") or {}
+    repos = cov.get("repos") or {}
+    return {r: int((repos.get(r) or {}).get("open") or 0) for r in cov.get("affected") or []}
+
+
+def refresh_coverage(pack: Any) -> dict[str, Any]:
+    """Recompute *pack*'s stored coverage after a guard, proof or exemption changed (same open findings)."""
+    cov = coverage(pack.governance, _stored_affected(pack.governance))
+    pack.governance["class_coverage"] = cov
+    return cov
+
+
+def validated_progress(pack: Any, note: str) -> tuple[str, str]:
+    """A validate_patch pass on a class pack (#771): the status and note it gets instead of ``resolved``. One
+    repo's patch is progress; the pack resolves only through coverage (the nightly :func:`run`)."""
+    cov = refresh_coverage(pack)
+    return "in_progress", (f"{note}; a class pack resolves only when every repo with open findings in its class has "
+                           f"a proven guard or an exemption ({coverage_line(cov)}): record the guard with /guard "
+                           "once it merges")
+
+
 def qualifies(children: list[dict[str, Any]], *, min_instances: int, min_repos: int) -> bool:
     repos = {n for c in children if (n := str((c.get("repo") or {}).get("name") or ""))}  # unattributed: no repo
     return len(children) >= min_instances or len(repos) >= min_repos
@@ -122,6 +212,7 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
     assert c is not None and c.guard in GUARD_PLANS, cls
     pid = class_pack_id(cls)
     repos = Counter(str((x.get("repo") or {}).get("name") or "") for x in children)
+    with_repo = {r: n for r, n in repos.items() if r}
     # Code findings first: a docs page is a poor example of the pattern a guard has to match.
     ranked = sorted(children, key=lambda x: (not _is_code(x), -_SEV_ORDER.get(str((x.get("priority") or {}).get("severity", "")).upper(), 2),
                                              -float((x.get("priority") or {}).get("score") or 0), x["work_item_id"]))
@@ -131,6 +222,7 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
     top_sev = str((worst.get("priority") or {}).get("severity") or "MEDIUM") if worst else "MEDIUM"
     prev_gov = (prev or {}).get("governance") or {}
     guards = dict(prev_gov.get("class_guard") or {})
+    exemptions = dict(prev_gov.get("class_exemptions") or {})
     base = public_base_url.rstrip("/")
     title = f"Eliminate {cls}: one {c.guard} guard for {len(children)} open findings in {len(repos)} repos"
     desc = "\n".join([
@@ -156,7 +248,8 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
          "one. It has to pass on `dev` and must not pass on the tree just before the guard commit."),
     ])
     criteria = [
-        "Guard merged to dev in each repo it covers, with the existing hits baselined",
+        "Guard merged to dev, and proven, in every repo with open findings in the class (or an exemption "
+        "recorded with its reason), with the existing hits baselined: one repo's guard is progress, not done",
         "Proof test + positive/negative fixtures merged with it, and recorded on this pack",
         "Instances the guard can't express are left open and marked as exceptions",
     ]
@@ -175,7 +268,12 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
                     "class_id": cls, "guard_type": c.guard,
                     "children": sorted(x["work_item_id"] for x in children),
                     "children_by_repo": dict(repos.most_common()),
-                    "class_guard": guards},
+                    "class_guard": guards, "class_exemptions": exemptions,
+                    "reference_helper": prev_gov.get("reference_helper") or None,
+                    "class_coverage": coverage({"guard_type": c.guard, "class_guard": guards,
+                                                "class_exemptions": exemptions,
+                                                "reference_helper": prev_gov.get("reference_helper")},
+                                               with_repo)},
         verification={"validate_endpoint": "/audit/packs/{id}/guard".replace("{id}", pid)},
         provenance={"source": "class_packs", "detected_at": datetime.now(UTC).isoformat()},
     )
@@ -292,6 +390,37 @@ def record_guard(output_dir: str | Path, pack_id: str, *, repo: str, commit: str
     return guards[repo]
 
 
+MIN_EXEMPTION_CHARS = 20
+
+
+def record_exemption(output_dir: str | Path, pack_id: str, *, repo: str, reason: str,
+                     public_base_url: str = "") -> dict[str, Any]:
+    """Record that *repo* won't carry the class's guard, and why (#771): it then counts as covered. Only a repo
+    with open findings in the class can be exempted, so a mistyped name can't stand in for one. Returns the
+    pack's coverage."""
+    from auditor.agent_pack import AgentCodingPack, load_pack, pack_lock, upsert_index_entries, write_pack
+
+    repo, reason = str(repo or "").strip(), " ".join(str(reason or "").split())
+    if not repo:
+        raise ValueError("repo is required")
+    if len(reason) < MIN_EXEMPTION_CHARS:
+        raise ValueError(f"an exemption needs a reason of at least {MIN_EXEMPTION_CHARS} characters")
+    with pack_lock(output_dir):
+        data = load_pack(output_dir, pack_id)
+        if data is None or data.get("kind") != KIND:
+            raise LookupError(f"no class pack {pack_id}")
+        pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
+        if repo not in _stored_affected(pack.governance):
+            raise ValueError(f"{repo} has no open findings in this class; nothing to exempt")
+        exempt = dict(pack.governance.get("class_exemptions") or {})
+        exempt[repo] = {"reason": reason[:1000], "at": datetime.now(UTC).isoformat()}
+        pack.governance["class_exemptions"] = exempt
+        cov = refresh_coverage(pack)
+        write_pack(pack, output_dir, preserve_status=False)
+        upsert_index_entries(output_dir, [pack], public_base_url=public_base_url)
+    return cov
+
+
 def _record(pack: Any, repo: str, commit: str, proof_test: str, fixtures: list[str], note: str,
             rule: dict[str, Any] | None = None) -> dict[str, Any]:
     guards = dict(pack.governance.get("class_guard") or {})
@@ -301,6 +430,7 @@ def _record(pack: Any, repo: str, commit: str, proof_test: str, fixtures: list[s
     if rule:
         guards[repo]["rule"] = rule
     pack.governance["class_guard"] = guards
+    refresh_coverage(pack)
     if pack.status == "open":
         pack.apply_status("in_progress", f"guard recorded for {repo} at {commit[:12]}")
     return guards
@@ -642,15 +772,18 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
             pack.governance["class_guard"] = guards
             write_pack(pack, out, preserve_status=False)
             changed = True
-        # A class pack with nothing open left, and a guard proven somewhere, is done.
+        # Done when every repo with open findings in the class is covered (#771): one repo's guard is progress.
         fresh = load_pack(out, v.id) or {}
-        kids = [k for c in (fresh.get("governance") or {}).get("children") or []
-                if (k := _child_pack(out, c)) is not None]
-        proven_any = any(not _bad_guard_record(g) and (g.get("proof") or {}).get("status") == "proven"
-                         for g in ((fresh.get("governance") or {}).get("class_guard") or {}).values())
-        if fresh.get("status") in ACTIVE and proven_any and not any(k.get("status", "open") in ACTIVE for k in kids):
+        if not fresh:
+            continue
+        fgov = fresh.get("governance") or {}
+        cov = coverage(fgov, _affected(out, fgov.get("children") or []))
+        resolve = fresh.get("status") in ACTIVE and cov["done"]
+        if resolve or fgov.get("class_coverage") != cov:
             pack = AgentCodingPack.from_dict(fresh, fallback_id=v.id)
-            pack.apply_status("resolved", "every child closed and a guard is proven")
+            pack.governance["class_coverage"] = cov
+            if resolve:
+                pack.apply_status("resolved", f"class coverage complete: {coverage_line(cov)}")
             write_pack(pack, out, preserve_status=False)
             changed = True
     if changed:
@@ -660,6 +793,50 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
     if not dry_run:
         (out / REPORT_NAME).write_text(json.dumps(rep, indent=1))
     return rep
+
+
+def recheck_resolved(output_dir: str | Path | None = None, *, dry_run: bool = False,
+                     public_base_url: str = "") -> dict[str, Any]:
+    """Re-evaluate every resolved class pack under the coverage rule (#771) and, unless *dry_run*, reopen each one
+    with a repo still uncovered (one with no open findings left has nothing to reopen for). A pack a person resolved by override is listed, never reopened: that was a
+    decision. Each reopen is compare-and-set on ``resolved``, so a pack that moved meanwhile is left alone."""
+    from auditor.agent_pack import (
+        OVERRIDE_PREFIX,
+        PackStatusConflict,
+        _read_pack_yaml,
+        packs_dir,
+        update_pack_status,
+    )
+
+    out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    reopen, kept_override, covered = [], [], []
+    for f in sorted(packs_dir(out).glob(f"{class_pack_id('')}*.yaml")):
+        data = _read_pack_yaml(f)
+        if not data or data.get("kind") != KIND or data.get("status") != "resolved":
+            continue
+        gov = data.get("governance") or {}
+        cov = coverage(gov, _affected(out, gov.get("children") or []))
+        item = {"pack": data["work_item_id"], "covered": cov["n_covered"], "total": cov["n_total"],
+                "remaining": cov["remaining"], "open_findings": sum(cov["repos"][r]["open"] for r in cov["affected"])}
+        if not cov["remaining"]:  # done, or no open findings left: nothing uncovered to reopen for
+            covered.append(item)
+        elif str(data.get("status_note") or "").startswith(OVERRIDE_PREFIX):
+            kept_override.append(item)
+        else:
+            reopen.append(item)
+    reopened = 0
+    if not dry_run:
+        for item in reopen:
+            try:
+                update_pack_status(out, item["pack"], "open",
+                                   f"class coverage incomplete: {item['covered']} of {item['total']} repos with open "
+                                   f"findings covered; remaining: {', '.join(r or '(unreadable child)' for r in item['remaining'])[:400]}",
+                                   public_base_url=public_base_url, expect=frozenset({"resolved"}))
+                reopened += 1
+            except PackStatusConflict:
+                item["skipped"] = "its status changed since the check"
+    return {"dry_run": dry_run, "reopen": reopen, "reopened": reopened, "kept_override": kept_override,
+            "covered": covered}
 
 
 def _bad_guard_record(rec: Any) -> str:
