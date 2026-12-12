@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -328,3 +329,26 @@ def test_the_real_loader_reads_the_ledger_read_only_for_this_profile(tmp_path, m
     rows = action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1), db, profile="")
     assert [r["lane"] for r in rows] == ["audit", "pack_loop"] and rows[1]["agent"] == OPUS
     assert action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1), db, profile="other") == []
+
+
+def test_the_default_profile_includes_spend_rows_whose_profile_is_null(tmp_path) -> None:
+    """Rows left NULL when ``profile`` was added are the default profile's spend, not someone else's."""
+    db = tmp_path / "spend.db"
+    base = datetime.now(UTC)
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE spend (ts REAL NOT NULL, lane TEXT, profile TEXT)")
+    conn.executemany(
+        "INSERT INTO spend (ts, lane, profile) VALUES (?, ?, ?)",
+        [
+            (base.timestamp(), "legacy", None),
+            ((base + timedelta(seconds=1)).timestamp(), "default", ""),
+            ((base + timedelta(seconds=2)).timestamp(), "named", "other"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    since, until = base - timedelta(hours=1), base + timedelta(hours=1)
+    rows = action_record.load_ledger(since, until, db, profile="")
+    assert rows is not None and [r["lane"] for r in rows] == ["legacy", "default"]
+    named = action_record.load_ledger(since, until, db, profile="other")
+    assert named is not None and [r["lane"] for r in named] == ["named"]

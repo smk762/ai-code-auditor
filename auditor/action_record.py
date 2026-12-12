@@ -301,7 +301,10 @@ def load_ledger(since: datetime, until: datetime, path: str | Path | None = None
         q = f"SELECT {sel} FROM spend WHERE ts >= ? AND ts < ?"
         args: list[Any] = [since.timestamp(), until.timestamp()]
         if "profile" in cols:
-            q += " AND profile = ?"
+            # A column added with no default leaves older rows NULL; those are the default profile's
+            # spend. ``NULL = ''`` is not true, so the default ('') must match them explicitly.
+            q += " AND (profile = ? OR (profile IS NULL AND ? = ''))"
+            args.append(profile)
             args.append(profile)
         elif profile:
             return []
