@@ -137,6 +137,21 @@ def test_a_key_in_a_one_line_string_literal_is_replaced() -> None:
     assert _leaks(out.text) == [] and out.text == 'KEY = "<secret:private-key>"\nok = True\n'
 
 
+def test_a_key_in_a_numbered_excerpt_or_escaped_twice_is_replaced() -> None:
+    numbered = "\n".join(f"{i:>5}| {line}" for i, line in enumerate(SECRETS_FILE.splitlines(), 1))
+    nested = json.dumps({"env": json.dumps({"private_key": PEM + "\n"})})
+    for text in (numbered, nested, PEM.replace("\n", "\\\\n")):
+        out = secret_screen.screen_text(text)
+        assert _leaks(out.text) == [] and out.text.count("\n") == text.count("\n")
+        assert "private-key" in {h.kind for h in out.hits}
+
+
+def test_a_jwt_followed_by_a_path_or_a_full_stop_is_replaced() -> None:
+    for text in (f"https://x/verify/{JWT}/a", f"see {JWT}.x for details", f"token {JWT}."):
+        out = secret_screen.screen_text(text)
+        assert _leaks(out.text) == [] and [h.kind for h in out.hits] == ["jwt"]
+
+
 def test_a_request_payload_is_copied_not_changed_and_protocol_fields_are_kept() -> None:
     params = {"model": "m", "max_tokens": 10, "messages": [
         {"role": "user", "content": [{"type": "text", "text": SECRETS_FILE, "cache_control": {"type": "ephemeral"}}]},
@@ -380,6 +395,46 @@ def test_prose_rules_model_pass(tmp_path: Path) -> None:
     client = _Client(json.dumps({"answers": []}))
     pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=client, ledger=_Ledger())
     assert len(client.calls) == 1 and _leaks(client.calls) == []
+
+
+def test_wiki_ask_on_anthropic(tmp_path: Path) -> None:
+    from wiki import ask
+
+    sent: list[Any] = []
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: sent.append(kw) or SimpleNamespace(
+        model="m", stop_reason="end_turn", content=[SimpleNamespace(type="text", text="ok")],
+        usage=SimpleNamespace(input_tokens=1, output_tokens=1, cache_read_input_tokens=0,
+                              cache_creation_input_tokens=0))))
+    ask._anthropic("claude-opus-5-5", "low", f"## README.md\n{SECRETS_FILE}", f"why {AWS_ID}?", client=client)
+    assert len(sent) == 1 and _leaks(sent) == []
+    assert sent[0]["system"][1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_readiness_llm_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_repo_readiness_packs import _load
+
+    rr = _load(monkeypatch)
+    (tmp_path / "settings.py").write_text(SECRETS_FILE)
+    (tmp_path / "README.md").write_text(f"Use postgres://app:{URL_PASSWORD}@db/app\n")
+    sent: list[Any] = []
+
+    class _Stream:
+        def __init__(self, **kw: Any) -> None:
+            sent.append(kw)
+
+        def __enter__(self) -> Any:
+            return SimpleNamespace(get_final_message=lambda: SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="{}")],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1, cache_read_input_tokens=0,
+                                      cache_creation_input_tokens=0)))
+
+        def __exit__(self, *a: Any) -> None:
+            return None
+
+    rr.llm_review(SimpleNamespace(messages=SimpleNamespace(stream=_Stream)), tmp_path,
+                  {k: [] for k in ("undocumented_env", "undocumented_routes", "undocumented_entry_points",
+                                   "undocumented_subcommands")})
+    assert len(sent) == 1 and _leaks(sent) == []
 
 
 def test_fix_loop_turns_and_a_write_never_puts_a_placeholder_in_a_file(tmp_path: Path,

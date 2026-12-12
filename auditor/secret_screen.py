@@ -4,7 +4,9 @@ Every place that sends scanned-repo text to a provider calls :func:`screen_reque
 it is about to send, at the last step before the send (#759 task 1):
 
 - ``LLMClient.request_params`` and the non-Anthropic branch of ``LLMClient._generate`` (the scan, the diff audit and
-  merge refresh, the audit-lane batch queue, the nightly batch prefetch, ``wiki/ask``, ``equivalence``);
+  merge refresh, the audit-lane batch queue, the nightly batch prefetch, ``wiki/ask`` for other providers,
+  ``equivalence``);
+- ``wiki.ask._anthropic`` (the ask box on Anthropic) and ``scripts/repo_readiness.py --llm``;
 - ``conductor.llm.completion`` (conductor and workers, code review) and ``conductor.llm.tool_turn`` (the hunter loop);
 - ``wiki.batch.BatchRunner`` (wiki notes, drafts and verification, batch and sync);
 - ``outside_models.OutsideClient.complete``, ``prose_rules`` and the fix loop's ``Chat.turn``.
@@ -17,7 +19,8 @@ deterministic: the same text always comes out the same, so a prompt-cache prefix
 installs from), run in-process on the text: no subprocess per chunk. Only its pattern plugins for issued tokens and
 keyed values are used (:data:`PLUGINS`): the entropy and keyword plugins flag ordinary code (hashes, test passwords),
 and the private-key plugin matches only the header line, so a private key is found here by its whole PEM block
-(:func:`_key_end`), header to footer. A match is replaced by its position, never by searching for its value again.
+(:func:`_key_end`), header to footer, also inside a numbered excerpt (``   12| ``) or a string escaped more than once.
+A match is replaced by its position, never by searching for its value again.
 
 **Fail closed.** If detect-secrets can't be imported, :class:`ScreenUnavailable` is raised and the request is not
 sent. There is no weaker built-in fallback: a broken install would otherwise go unnoticed while sending less-screened
@@ -77,8 +80,10 @@ PLUGINS: dict[str, str] = {
 _KEY_NAME = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?"
 _KEY_HEAD = re.compile(rf"-{{4,5}} ?BEGIN {_KEY_NAME}(?: ?-{{4,5}})?")
 _KEY_FOOT = re.compile(rf"-{{4,5}} ?END {_KEY_NAME}(?: ?-{{4,5}})?")
+_KEY_GUTTER = re.compile(r"(?m)^[ \t]*\d+[ \t]*[|:]")  # a line-number gutter (``   12| ``) on a numbered excerpt
 _KEY_FIELD = re.compile(r"(?m)^[ \t\"']*[A-Za-z-]+: [^\n\\]*")  # Proc-Type:, DEK-Info:, Comment: ...
-_KEY_SEPARATORS = re.compile(r"\\[nr]|[\s\"'+,]")  # newlines (real or escaped), quotes and concatenation
+# newlines (real, or escaped once or more: a JSON string inside a JSON string), quotes and concatenation
+_KEY_SEPARATORS = re.compile(r"\\+[nr\"']|[\s\"'+,]")
 _KEY_MAX = 16_384  # a footer further than this from its header belongs to something else
 _PEM_MIN_BODY = 40  # base64 characters: a key body, not a mention of the header
 _BASE64 = re.compile(r"[A-Za-z0-9+/=]+")
@@ -138,9 +143,20 @@ def _jwt_valid(token: str) -> bool:
     return bool(JwtTokenDetector.is_formally_valid(token))
 
 
+def _jwt_end(text: str, start: int, end: int) -> int | None:
+    """Where the JWT the detector matched at *start*..*end* ends: its tail taken in, then cut back at each
+    separator in that tail (a path segment or a sentence's full stop after it) until it is a valid token."""
+    tail = _JWT_TAIL.match(text, end).end()  # type: ignore[union-attr]  # always matches
+    cuts = [tail] + [i for i in range(tail - 1, end - 1, -1) if text[i] in "./+="] + [end]
+    for cut in dict.fromkeys(cuts):
+        if _jwt_valid(text[start:cut]):
+            return cut
+    return None
+
+
 def _key_body(between: str) -> int:
     """How many base64 characters *between* holds when it is nothing but a key body; 0 when it is anything else."""
-    bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", between))
+    bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", _KEY_GUTTER.sub("", between)))
     return len(bare) if _BASE64.fullmatch(bare) else 0
 
 
@@ -194,8 +210,8 @@ def _spans(text: str) -> list[tuple[int, int, str]]:
             if end <= start:
                 continue
             if kind == "jwt":
-                end += _JWT_TAIL.match(text, end).end() - end  # type: ignore[union-attr]  # always matches
-                if not _jwt_valid(text[start:end]):
+                end = _jwt_end(text, start, end)
+                if end is None:
                     continue
             elif kind == "url-password" and _url_slot(text[start:end]):
                 continue
