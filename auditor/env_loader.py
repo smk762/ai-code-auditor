@@ -50,8 +50,10 @@ def suite_file_candidates(environ: Mapping[str, str] | None = None, home: Path |
     if named:
         return [Path(named).expanduser()]
     config_home = (environ.get("XDG_CONFIG_HOME") or "").strip()
-    return [Path(config_home) / "argus" / "suite.env" if config_home else home / ".config" / "argus" / "suite.env",
-            ETC_SUITE_FILE]
+    # A relative XDG_CONFIG_HOME is ignored, as cortex (>= 0.20) and the XDG spec do: it names a file under the cwd.
+    if not config_home or not Path(config_home).is_absolute():
+        return [home / ".config" / "argus" / "suite.env", ETC_SUITE_FILE]
+    return [Path(config_home) / "argus" / "suite.env", ETC_SUITE_FILE]
 
 
 def suite_file(environ: Mapping[str, str] | None = None, home: Path | None = None) -> Path | None:
