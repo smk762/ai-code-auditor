@@ -20,7 +20,8 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
      ``MAX_ENV_FAILURES`` such runs on the same head commit, hand it to a person (``needs-human``) with
      the reason: retrying one commit on one validator forever changes nothing.
    * **failed** (a test failed), **weak** (passed, but a pack wasn't resolved), **unrunnable** (skipped for a
-     reason a retry won't change, such as no project to run), **rejected** (not 408, 409 or 429, which retry like a 5xx), **no_packs**, **no_patch**: hand it
+     reason a retry won't change, such as no project to run), **rejected** (a 4xx other than 409 or 429, which
+     retry uncounted like a 5xx, and 408, which counts like a timeout), **no_packs**, **no_patch**: hand it
      to a person.
 
 A new commit on the PR resets its count. The label means "a draft only for want of evidence": an agent
@@ -51,8 +52,9 @@ LABEL = "awaiting-evidence"
 NEEDS_HUMAN = "needs-human"
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
-# 4xx a later night can clear. Any other 4xx is the request itself (an unknown pack, a bad diff).
-_RETRYABLE_CLIENT_ERRORS = frozenset({408, 409, 429})
+# 4xx a later night can clear (429: every validation slot busy). 408 is no answer in time and counts like a timeout.
+# Any other 4xx is the request itself (an unknown pack, a bad diff).
+_RETRYABLE_CLIENT_ERRORS = frozenset({409, 429})
 PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
 PR_FILES_CAP = 3000  # nor more of its files than this
 _PACK_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*[a-z0-9]\b")
@@ -145,6 +147,8 @@ def _comment(o: Outcome) -> str:
 
 def _client_timeout(exc: BaseException) -> bool:
     """Whether a POST failed by waiting too long for the answer (the server may still be running it)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 408  # a proxy or server gave up waiting: the run may still be going
     reason = getattr(exc, "reason", None)
     return isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(exc).lower()
 
@@ -184,23 +188,23 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
             try:
                 body = post({"repo": pr["repo"], "patch": diff, "pack_ids": o.packs, "base_ref": base,
                              "timeout_s": timeout_s, "agent": "ai-audit:awaiting-evidence"})
-            except urllib.error.HTTPError as exc:
-                # 408/409/429 are transient: resending next night can succeed. Any other 4xx is the request
-                # itself being wrong (an unknown pack, a bad diff): resending won't help.
-                if 400 <= exc.code < 500 and exc.code not in _RETRYABLE_CLIENT_ERRORS:
-                    o.result, o.detail = "rejected", f"validate_patch answered {exc.code}: {_http_detail(exc)}"[:500]
-                else:
-                    o.result, o.detail = "error", f"validate_patch answered {exc.code}"
-                    return o
             except Exception as exc:  # noqa: BLE001 — the API being down retries next night, uncounted
-                if not _client_timeout(exc):
-                    o.result, o.detail = "error", f"validate_patch failed: {exc}"[:300]
+                code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+                if _client_timeout(exc):
+                    # no answer in time (a client timeout or a 408): counted like a run that timed out, so it
+                    # can't retry this commit every night
+                    o.result, o.detail = "env", f"validate_patch didn't answer in time: {exc}"[:300]
+                    o.env_failures += 1
+                    if o.env_failures >= MAX_ENV_FAILURES:
+                        o.result = "escalated"
+                elif code is not None and 400 <= code < 500 and code not in _RETRYABLE_CLIENT_ERRORS:
+                    # the request itself is wrong (an unknown pack, a bad diff): resending won't help
+                    o.result, o.detail = "rejected", f"validate_patch answered {code}: {_http_detail(exc)}"[:500]
+                else:
+                    # 409/429, a 5xx or the API down: resending next night can succeed
+                    o.result = "error"
+                    o.detail = f"validate_patch answered {code}" if code else f"validate_patch failed: {exc}"[:300]
                     return o
-                # no answer in time: counted like a run that timed out, so it can't retry this commit every night
-                o.result, o.detail = "env", f"validate_patch didn't answer in time: {exc}"[:300]
-                o.env_failures += 1
-                if o.env_failures >= MAX_ENV_FAILURES:
-                    o.result = "escalated"
             else:
                 o.result, o.detail, o.evidence = classify(body, o.packs)
                 if o.result == "env":
