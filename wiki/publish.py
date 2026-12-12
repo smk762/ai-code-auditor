@@ -49,9 +49,21 @@ def _same_remote(actual: str, wanted: str) -> bool:
     return bool(actual) and norm(actual) == norm(wanted)
 
 
+def _refuse_escaped_entries(bundle: Path) -> None:
+    """Refuse a symlink, or a file whose resolved path is outside the bundle, before anything is copied."""
+    root = bundle.resolve()
+    for f in sorted(bundle.rglob("*")):
+        rel = f.relative_to(bundle)
+        if f.is_symlink():
+            raise RuntimeError(f"bundle entry {rel} is a symlink; refusing to publish it")
+        if f.is_file() and not f.resolve().is_relative_to(root):
+            raise RuntimeError(f"bundle entry {rel} resolves outside the bundle; refusing to publish it")
+
+
 def verify_bundle(bundle: Path, *, denylist_path: str | Path | None = None,
                   private_names: list[str] | None = None) -> dict[str, Any]:
     """The bundle's manifest, after checking its hash and gating every file. Raises on failure."""
+    _refuse_escaped_entries(bundle)
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
     actual = bundle_hash_of(bundle)
     if manifest.get("bundle_sha256") != actual:
@@ -123,11 +135,13 @@ def publish(bundle_dir: str | Path, *, repo: str = DEFAULT_REPO, checkout: str |
             if child.name == ".git":
                 continue
             shutil.rmtree(child) if child.is_dir() else child.unlink()
+        _refuse_escaped_entries(bundle)
         for f in bundle.rglob("*"):
-            if f.is_file():
-                dest = co / f.relative_to(bundle)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(f, dest)
+            if f.is_symlink() or not f.is_file():
+                continue
+            dest = co / f.relative_to(bundle)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, dest)
         _git(co, "add", "-A")
         repos = manifest["repos"]  # a mapping: verify_bundle refused anything else before the checkout was touched
         lines = "\n".join(f"- {name} @ {str((info or {}).get('sha') or '')[:10]}" for name, info in sorted(repos.items()))

@@ -306,7 +306,8 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
     from auditor import autonomy, cost_efficiency
 
     mine = {str(e.get("id")) for e in assigned}
-    rows = [r for r in sessions if not r.get("preflight") and r.get("comparison") == c.name
+    rows = [r for r in sessions if not r.get("preflight") and r.get("tier") != "forced"
+            and r.get("comparison") == c.name
             and r.get("model") == arm.model and (comparisons.deal(c, pid := str((r.get("pick") or {}).get("id") or ""))
                                                  or Arm("", "")).model == arm.model and pid]
     # sessions a person forced onto this arm's model (``pack-loop --model``) on packs dealt to it: the hash didn't

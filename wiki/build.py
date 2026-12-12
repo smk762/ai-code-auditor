@@ -295,11 +295,15 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
                 entries[page] = previous[page] | {"stale": True}
             continue
         # keep the checked text before the citation pass, so a checker change can be
-        # re-applied later without paying for the model calls again
-        raw_dir = wiki_dir(out) / ("_raw_public" if public else "_raw") / name
-        raw_dir.mkdir(parents=True, exist_ok=True)
-        (raw_dir / f"{page}.md").write_text(r.text or "", encoding="utf-8")
-        md, dropped = citations.drop_failed_claims(r.text or "", root)
+        # re-applied later without paying for the model calls again. The public tree
+        # gets only the citation-checked page: the raw draft and the dropped claim
+        # strings are internal.
+        raw_text = r.text or ""
+        if not public:
+            raw_dir = wiki_dir(out) / "_raw" / name
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            (raw_dir / f"{page}.md").write_text(raw_text, encoding="utf-8")
+        md, dropped = citations.drop_failed_claims(raw_text, root)
         rep = citations.check(md, root)
         (d / f"{page}.md").write_text(md, encoding="utf-8")
         written.append(page)
@@ -307,7 +311,9 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
         res.dropped_claims += len(dropped)
         entries[page] = {"slug": page, "title": title, "file": f"{page}.md", "generated_at": utc_now_iso(),
                          "source_sha": sha, "words": len(md.split()), "citations": rep.to_dict(),
-                         "dropped_claims": dropped[:30], "cited_files": citations.cited_files(md, root),
+                         "dropped_claims": [] if public else dropped[:30],
+                         "dropped_claim_count": len(dropped),
+                         "cited_files": citations.cited_files(md, root),
                          "cited_ranges": citations.cited_ranges(md, root),
                          "generator": "llm", "model": pages_mod.PAGE_MODEL}
 

@@ -263,6 +263,21 @@ def test_publish_commits_as_bot_only_on_change(wiki: Path, tmp_path: Path) -> No
     assert remote_head == first["commit"]  # not pushed without --push
 
 
+def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_path: Path) -> None:
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("super-secret-key-material\n")
+    (wiki / "wiki_public" / "stolen.txt").symlink_to(secret)
+    co = tmp_path / "co"
+    with pytest.raises(RuntimeError, match="symlink"):
+        pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
+    assert not co.exists()
+    assert not (tmp_path / "co").joinpath("stolen.txt").exists()
+
+
 def test_publish_refuses_tampered_or_leaky_bundles(wiki: Path, tmp_path: Path) -> None:
     from wiki import publish as pub
 

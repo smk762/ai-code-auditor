@@ -990,12 +990,17 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("unverified", "none", "the cited test is changed, but " + (_nothing_passed(tests) or
                                                                                  "no tests ran (lint only)"))
     if not ch["code"]:
-        if ev["needs_repro"] and (cited := cited_path(pack)) and classify_changes([cited])["code"]:
+        cited = cited_path(pack)
+        if ev["needs_repro"] and cited and classify_changes([cited])["code"]:
             # A bug or security pack citing code isn't fixed by a new test alone: a passing test shows the code
             # is right now, not that it was wrong on dev. Already fixed there? Prove it with the fixing commit.
             return done("unverified", "none", f"the pack cites {cited.rsplit('/', 1)[-1]}, code, but the "
                         "patch changes only tests: fix the code with a test that fails on dev, prove an earlier "
                         "fix with its commit's diff and base_ref, or pass evidence_waiver")
+        if ev["needs_repro"]:
+            # Citing nothing (or only docs) used to skip the repro bar and resolve as test-only.
+            return done("unverified", "none", "a bug or security pack isn't fixed by a test alone, even when it "
+                        "cites no code: add a test that fails on dev and passes with the fix, or pass evidence_waiver")
         if tests_ran(tool, tests):
             return done("resolved", "test_only", "test-only change; the tests ran and passed")
         return done("unverified", "none", "test-only change, but " + (_nothing_passed(tests) or "no tests ran (lint only)"))

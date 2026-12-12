@@ -228,6 +228,22 @@ def test_per_provider_night_budgets_cap_each_providers_share(tmp_path: Path, lim
     assert not [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
 
 
+def test_a_provider_with_no_night_cap_is_not_forecast_as_zero(tmp_path: Path, lim) -> None:
+    """None (or a missing key) is no cap. ``or 0.0`` used to forecast that provider as $0."""
+    db = _ledger(tmp_path, [(_t(6, 20), "pack_loop", "claude-opus-5-5", 14.0),
+                            (_t(6, 21), "pack_loop", "xai/grok-4.7", 9.0)])
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
+                     _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(6, 19), _t(6, 23))]))
+    lim(pack_loop_night_usd={"anthropic": 10, "xai": None, "gemini": 5, "openai": None})
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    loop = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop")
+    assert loop["stages"][0]["expected_usd"] == 19.0  # $10 Claude + the $9 xAI history, uncapped
+    lim(pack_loop_night_usd={"anthropic": 10, "xai": 0, "gemini": 5, "openai": None})
+    f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+    loop = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop")
+    assert loop["stages"][0]["expected_usd"] == 10.0  # an explicit 0 still caps
+
+
 def test_only_each_jobs_own_past_cost_counts_never_the_accounts_burn(tmp_path: Path, lim) -> None:
     """The owner: the 7-day burn is inflated by one early large wiki run, so it must not move a warning."""
     lim(total_usd=200)
