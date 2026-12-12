@@ -45,10 +45,15 @@ def scan(run: str, hours: float, findings: list[tuple[str, str, int]] = (), repo
 
 
 class FakeMirror(Mirror):
-    def __init__(self, files: dict[str, list[str]], changes: dict[str, datetime] | None = None):
+    def __init__(self, files: dict[str, list[str]], changes: dict[str, datetime] | None = None,
+                 old: dict[str, list[str]] | None = None):
         self.path, self.ref = Path("/m"), "origin/dev"
         self._files, self._text = set(files), dict(files)
         self._changes = changes or {}
+        self._old = old or {}  # the text at a wontfix decision, where it differs from now
+
+    def lines_at(self, path: str, when: datetime) -> list[str] | None:
+        return self._old.get(path, self._text.get(path))
 
     def last_change(self, path: str) -> datetime | None:
         return self._changes.get(path)
@@ -110,18 +115,62 @@ def test_nightly_pack_closes_after_n_consecutive_misses() -> None:
     m = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(0)})}  # last changed before it was seen
     p = pack("n", seen=1)
     two = [scan("s1", 10), scan("s2", 20)]
-    assert ids(plan([p], two, m, now=NOW, misses=3)) == {}
+    assert ids(plan([p], two, m, now=NOW, misses=3, unchanged_misses=3)) == {}
     three = [*two, scan("s3", 30)]
-    r = plan([p], three, m, now=NOW, misses=3)
+    r = plan([p], three, m, now=NOW, misses=3, unchanged_misses=3)
     assert ids(r) == {"n": "not_rescanned"} and "detector drift" in r["closures"][0].reason
     # reported in any of the last three: stays open
     hit = [scan("s1", 10), scan("s2", 20, [("app/calc.py", "add subtracts instead of adding", 2)]), scan("s3", 30)]
-    assert ids(plan([p], hit, m, now=NOW, misses=3)) == {}
+    assert ids(plan([p], hit, m, now=NOW, misses=3, unchanged_misses=3)) == {}
+
+
+def test_a_scan_miss_alone_never_closes_a_pack_whose_file_is_unchanged() -> None:
+    """#656: with its file unchanged since it was last seen, the scan's silence is the model's, not the code's. It
+    closes once the cited lines are gone, or after unchanged_misses silent scans in a row, not after misses."""
+    unchanged = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(0)})}
+    p = pack("n", seen=1)
+    silent = [scan(f"s{i}", 10 * i) for i in range(1, 11)]
+    assert ids(plan([p], silent[:3], unchanged, now=NOW, misses=3)) == {}
+    assert ids(plan([p], silent[:9], unchanged, now=NOW, misses=3, unchanged_misses=10)) == {}
+    r = plan([p], silent, unchanged, now=NOW, misses=3, unchanged_misses=10)
+    assert ids(r) == {"n": "not_rescanned"} and "last 10 nightly scans" in r["closures"][0].reason
+    assert "detector drift" in r["closures"][0].reason
+    reported = [*silent[:5], scan("hit", 55, [("app/calc.py", "add subtracts instead of adding", 2)]), *silent[5:]]
+    assert ids(plan([p], reported, unchanged, now=NOW, misses=3, unchanged_misses=10)) == {}  # not 10 in a row
+    assert ids(plan([p], silent[:3], {}, now=NOW, misses=3)) == {}  # history unknown: as unchanged
+
+    # The code really is gone: the usual misses are enough.
+    gone = {"x": FakeMirror({"app/calc.py": FIXED}, {"app/calc.py": at(0)})}
+    r = plan([p], silent[:3], gone, now=NOW, misses=3)
+    assert ids(r) == {"n": "not_rescanned"} and "cited lines around L2 are gone" in r["closures"][0].reason
+    changed_gone = {"x": FakeMirror({"app/calc.py": FIXED}, {"app/calc.py": at(5)})}
+    assert ids(plan([p], silent[:3], changed_gone, now=NOW, misses=3)) == {"n": "not_rescanned"}
+
+
+def test_a_changed_file_that_still_holds_the_cited_lines_waits_like_an_unchanged_one() -> None:
+    """#656 extended: a change elsewhere in the file doesn't make the scan's silence about these lines mean more.
+    While the cited lines are on dev the pack waits for unchanged_misses; only a pack whose lines can't be checked
+    (no snippet) still closes at misses when its file changed."""
+    changed = {"x": FakeMirror({"app/calc.py": ["# new header", *CODE]}, {"app/calc.py": at(5)})}
+    p = pack("n", seen=1)
+    silent = [scan(f"s{i}", 10 * i) for i in range(1, 11)]
+    assert ids(plan([p], silent[:3], changed, now=NOW, misses=3)) == {}
+    assert ids(plan([p], silent[:9], changed, now=NOW, misses=3, unchanged_misses=10)) == {}
+    r = plan([p], silent, changed, now=NOW, misses=3, unchanged_misses=10)
+    assert ids(r) == {"n": "not_rescanned"} and "last 10 nightly scans" in r["closures"][0].reason
+    assert "cited lines are still there" in r["closures"][0].reason
+
+    unchecked = pack("u", seen=1, snip="")  # nothing to look for: the old rule
+    r = plan([unchecked], silent[:3], changed, now=NOW, misses=3)
+    assert ids(r) == {"u": "not_rescanned"} and "the file changed since" in r["closures"][0].reason
+    unreadable = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(5)})}
+    unreadable["x"]._text = {}  # listed, but its text can't be read
+    assert ids(plan([p], silent[:3], unreadable, now=NOW, misses=3)) == {"n": "not_rescanned"}
 
 
 def test_not_rescanned_says_when_the_file_changed() -> None:
     m = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(15)})}
-    r = plan([pack("n", seen=1)], [scan("s1", 10), scan("s2", 20), scan("s3", 30)], m, now=NOW, misses=3)
+    r = plan([pack("n", seen=1, snip="")], [scan("s1", 10), scan("s2", 20), scan("s3", 30)], m, now=NOW, misses=3)
     assert "the file changed since" in r["closures"][0].reason
 
 
@@ -209,16 +258,24 @@ def test_cited_files_resolve_to_one_repo_file_or_nothing() -> None:
         ["app/controls.py"]
 
 
+CONTROLS = [f"x{i} = {i}" for i in range(1, 341)]  # app/controls.py at the decision: line 330 is "x330 = 330"
+
+
+def controls(*edits: int) -> list[str]:
+    return [f"x{i} = 0" if i in edits else ln for i, ln in enumerate(CONTROLS, 1)]
+
+
 def test_wontfix_reopens_when_a_file_its_reason_cites_changed_since() -> None:
-    """A reason resting on another file is looked at again when that file lands a change, not on a calendar."""
-    files = {"app/calc.py": CODE, "app/controls.py": ["x"]}
+    """A reason resting on another file is looked at again when the lines it cites there change, not on a
+    calendar."""
+    files = {"app/calc.py": CODE, "app/controls.py": controls(330)}
     note = "False positive: controls.py:330 validates the value before calling add"
-    later = {"x": FakeMirror(files, {"app/controls.py": at(5)})}
+    later = {"x": FakeMirror(files, {"app/controls.py": at(5)}, old={"app/controls.py": CONTROLS})}
     r = plan([decided("w", note)], [], later, now=NOW)
     assert ids(r) == {"w": "wontfix_reason_changed"}
     [c] = r["closures"]
     assert (c.from_status, c.to_status) == ("wontfix", "open")
-    assert "app/controls.py changed on origin/dev" in c.reason and note in c.reason
+    assert "app/controls.py:330 changed on origin/dev" in c.reason and note in c.reason
 
     before = {"x": FakeMirror(files, {"app/controls.py": at(1)})}
     assert ids(plan([decided("w", note)], [], before, now=NOW)) == {}  # unchanged since the decision
@@ -229,6 +286,52 @@ def test_wontfix_reopens_when_a_file_its_reason_cites_changed_since() -> None:
     assert ids(plan([decided("a", note, kind="ask")], [], later, now=NOW)) == {}  # a person's call: file_gone only
     dup = decided("d", note, duplicate_of="k")
     assert ids(plan([dup, pack("k")], [], later, now=NOW)) == {}  # a duplicate follows its keeper
+
+
+def test_wontfix_reopens_only_when_the_code_its_reason_rests_on_changed() -> None:
+    """#642: a change elsewhere in a cited file leaves the decision alone; a change to the lines or the code names
+    the note cites, or to the finding's own code, reopens it. Unreadable history falls back to the whole file."""
+    def plan_for(note: str, now_controls: list[str], **mirror) -> dict[str, str]:
+        files = {"app/calc.py": CODE, "app/controls.py": now_controls}
+        m = FakeMirror(files, {"app/controls.py": at(5)}, old=mirror.get("old", {"app/controls.py": CONTROLS}))
+        return ids(plan([decided("w", note)], [], {"x": m}, now=NOW))
+
+    reopened = {"w": "wontfix_reason_changed"}
+    lines = "False positive: controls.py:330-331 validates the value before calling add"
+    assert plan_for(lines, controls(100)) == {}  # elsewhere in the file
+    assert plan_for(lines, controls(332)) == reopened  # within CORE_RADIUS of the cited range
+    assert plan_for("see app/controls.py#L330 for the check", controls(330)) == reopened
+    assert plan_for("see controls.py ~L328-330 for the check", controls(10, 329)) == reopened
+
+    named = "Already handled: `x200` in controls.py refuses it"
+    assert plan_for(named, controls(100)) == {}
+    assert plan_for(named, controls(200)) == reopened
+    body = ["def check_value(v):", "    if v < 0:", "        raise ValueError(v)", "", "def other():", "    pass"]
+    edited = [*body[:2], "        return v", *body[3:]]
+    called = "Not a bug: check_value() in controls.py raises first"
+    assert plan_for(called, edited, old={"app/controls.py": body}) == reopened  # inside the body it names
+    assert plan_for(called, [*body[:5], "    return 1"], old={"app/controls.py": body}) == {}  # another def
+
+    bare = "Not caller-supplied: controls.py builds it"  # a file, no lines, no code names: never enough alone
+    assert plan_for(bare, controls(330)) == {}
+    unreadable = {"x": FakeMirror({"app/calc.py": CODE, "app/controls.py": ["x"]}, {"app/controls.py": at(5)})}
+    unreadable["x"]._old = {"app/controls.py": None}
+    r = plan([decided("w", lines)], [], unreadable, now=NOW)
+    assert ids(r) == reopened and "unreadable" in r["closures"][0].reason
+
+    # The finding's own code: its snippet's span, found where it sits in the file at the decision.
+    head = [f"h{i} = {i}" for i in range(20)]  # the snippet says lines 1-5; at the decision they were 21-25
+    long_calc = [*head, *CODE, *[f"y{i} = {i}" for i in range(40)]]
+    own = {"app/calc.py": at(5)}
+
+    def own_plan(now_calc: list[str]) -> dict[str, str]:
+        m = FakeMirror({"app/calc.py": now_calc}, own, old={"app/calc.py": long_calc})
+        return ids(plan([decided("w", "the value is trusted")], [], {"x": m}, now=NOW))
+
+    assert own_plan([*long_calc[:50], "y = 0", *long_calc[51:]]) == {}  # far below the finding
+    assert own_plan([*head[:3], "h = 0", *long_calc[4:]]) == {}  # inside the snippet's stale span: not its code
+    tweaked = [*long_calc[:21], "    total = a - b  # bug, still", *long_calc[22:]]
+    assert own_plan(tweaked) == reopened
 
 
 def test_wontfix_duplicate_follows_its_keeper() -> None:
@@ -253,8 +356,8 @@ def test_mass_wontfix_closure_is_held_separately() -> None:
 
 def test_missing_mirror_only_disables_mirror_rules() -> None:
     p = pack("n", seen=1)
-    r = plan([p], [scan("s1", 10), scan("s2", 20), scan("s3", 30)], {}, now=NOW, misses=3)
-    assert ids(r) == {"n": "not_rescanned"}
+    r = plan([p], [scan("s1", 10), scan("s2", 20), scan("s3", 30)], {}, now=NOW, misses=3, unchanged_misses=3)
+    assert ids(r) == {"n": "not_rescanned"} and "file history unavailable" in r["closures"][0].reason
 
 
 # ── safety ───────────────────────────────────────────────────────────────────
@@ -359,22 +462,29 @@ def test_apply_skips_a_wontfix_reopened_since_planning(live) -> None:
 def test_apply_reopens_a_wontfix_whose_cited_file_landed_a_change(live) -> None:
     out = live["out"]
     repo = live["mirrors"].parent / "mirror" / "x"
-    (repo / "caller.py").write_text("def call():\n    return ok()\n")
+    tail = "".join(f"\ndef f{i}():\n    return {i}\n" for i in range(10))
+    (repo / "caller.py").write_text("def call():\n    return ok()\n" + tail)
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "caller")
-    update_pack_status(out, live["kept"], "wontfix", "False positive: caller.py uses the return value")
+    update_pack_status(out, live["kept"], "wontfix", "False positive: caller.py:2 uses the return value")
     rep = pack_gc.run(out, mirrors_path=live["mirrors"])
     assert load_pack(out, live["kept"])["status"] == "wontfix" and rep["reopen_planned"] == 0
 
-    (repo / "caller.py").write_text("def call():\n    ok()\n")
-    _git(repo, "add", ".")
-    later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "drop the use"], cwd=repo,
-                   check=True, capture_output=True, env={**__import__("os").environ, "GIT_COMMITTER_DATE": later})
+    def land(text: str, msg: str, hours: int) -> None:
+        (repo / "caller.py").write_text(text)
+        _git(repo, "add", ".")
+        when = (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", msg], cwd=repo,
+                       check=True, capture_output=True, env={**__import__("os").environ, "GIT_COMMITTER_DATE": when})
+
+    land("def call():\n    return ok()\n" + tail.replace("return 9", "return 99"), "elsewhere", 1)
+    rep = pack_gc.run(out, mirrors_path=live["mirrors"])
+    assert load_pack(out, live["kept"])["status"] == "wontfix" and rep["reopen_planned"] == 0  # not the cited line
+    land("def call():\n    ok()\n" + tail, "drop the use", 2)
     rep = pack_gc.run(out, mirrors_path=live["mirrors"])
     assert rep["reopen_planned"] == 1 and rep["by_rule"] == {"wontfix_reason_changed": 1}
     data = load_pack(out, live["kept"])
-    assert data["status"] == "open" and data["status_note"].startswith("gc (wontfix_reason_changed): caller.py")
+    assert data["status"] == "open" and data["status_note"].startswith("gc (wontfix_reason_changed): caller.py:2")
     assert "uses the return value" in data["status_note"]  # the old reason travels with it
     assert data["governance"]["gc"]["to"] == "open"
     assert "wontfix_reason_changed" not in tm.gc_metric(tm.load_packs(out))["by_rule"]  # a recheck is not a GC close
