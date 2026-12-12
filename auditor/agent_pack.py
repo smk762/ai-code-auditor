@@ -1172,11 +1172,17 @@ def update_pack_status(
         current = pack.status or DEFAULT_PACK_STATUS
         if expect is not None and current not in expect:
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
+        keep_status = False
         if status == "resolved" and via_validate_patch and pack.kind == "class_guard":
-            # One repo's patch is progress on a class pack, never its end (#771): coverage resolves it.
+            # One repo's patch is progress on a class pack, never its end (#771): coverage resolves it. A pack
+            # already resolved (by coverage, or a person's override) keeps its status and note: a pass is no reason
+            # to undo that, and the override must stay visible to the recheck.
             from auditor.class_coverage import validated_progress
 
-            status, note = validated_progress(pack, note or "validate_patch passed")
+            if current == "resolved":
+                keep_status = True
+            else:
+                status, note = validated_progress(pack, note or "validate_patch passed")
         if status == "wontfix" and note and note.strip():
             now = datetime.now(UTC)
             key = _wontfix_key(note)
@@ -1188,7 +1194,8 @@ def update_pack_status(
                                              f"{BULK_WONTFIX_HOURS}h; {BULK_WONTFIX_REFUSAL}")
                 note = OVERRIDE_PREFIX + reason + f" ({note.strip()})"
             bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
-        pack.apply_status(status, (note or "")[:2000])
+        if not keep_status:
+            pack.apply_status(status, (note or "")[:2000])
         if repair_updates:
             pack.repair.update(repair_updates)
         if verification_updates:

@@ -3143,7 +3143,8 @@ def _resolve_pack_after_validation(
         return {"id": pack_id, "updated": False, "reason": str(exc)}
     if updated is None:  # an expect/status mismatch: nothing changed, nothing to re-send
         return {"id": pack_id, "updated": False, "status": status}
-    result: dict[str, Any] = {"id": pack_id, "updated": True, "status": status}
+    # The status the writer stored, not the one asked for: a class pack's pass is progress (in_progress), not resolved.
+    result: dict[str, Any] = {"id": pack_id, "updated": True, "status": str(updated.get("status") or status)}
     # The status is persisted by now, so a RAG outage must not report it as not updated.
     try:
         refresh_pack_rag(out, updated)  # a resolved pack leaves the RAG collection; unverified stays
