@@ -140,6 +140,50 @@ def test_a_diff_audit_reviews_the_repos_own_change_and_not_the_vendored_copy(tmp
                         ImpactResult(directly_changed=frozenset(changed), transitively_affected=frozenset()))
     monkeypatch.setattr(da, "build_repo_briefing", lambda *a, **k: "")
     monkeypatch.setattr(da, "LLMClient", FakeLLM)
-    monkeypatch.setattr(da, "run_static_checks_on_files", lambda name, files, root=None, **_: [])
+    statics: list[list[str]] = []
+    monkeypatch.setattr(da, "run_static_checks_on_files",
+                        lambda name, files, root=None, **_: statics.append(list(files)) or [])
     da.run_diff_audit(RepoConfig(name="r", path=str(root)), diff)
     assert seen == [["src/app.py"]]
+    assert statics == [[str(root / "src" / "app.py")]]  # the static pass never sees the copy either (#647)
+
+
+# ── static checks (#647) ─────────────────────────────────────────────────────
+
+def test_static_findings_on_a_vendored_copy_are_dropped_and_the_repos_own_are_kept(tmp_path: Path, monkeypatch) -> None:
+    """The whole-repo static pass runs over everything, so a bandit (or any scanner's) hit on a pinned copy or on
+    vendor/ code would become a pack that pack GC closes and the next scan reopens. The same hit in the repo's own
+    code is still reported."""
+    import subprocess
+
+    from auditor import static_tools, suite_rules, workaround
+    from auditor.contracts import Finding
+
+    root = _repo(tmp_path)
+    copy, third, own = "web/vendor/dh/sync-shared.mjs", "lib/vendor/three-pass.js", "src/app.js"
+    (root / "web" / "vendor" / "dh" / "tool.py").write_text("x = 1\n")  # under vendor/, unpinned
+    hit = {"test_id": "B602", "test_name": "subprocess_popen_with_shell_equals_true", "issue_severity": "HIGH",
+           "line_number": 1, "issue_text": "shell=True", "code": "1 x"}
+    bandit = {"results": [{**hit, "filename": str(root / p)} for p in (copy, "web/vendor/dh/tool.py", own)]}
+
+    def fake_run(cmd, **kw):
+        out = bandit if "bandit" in cmd[0] else {"results": [], "errors": []}
+        return subprocess.CompletedProcess(cmd, 1, json.dumps(out), "")
+
+    def other(source: str):
+        return lambda name, path, *a, **k: [
+            Finding(id=f"{source}:x:{p}:1", type="security", severity="MEDIUM", repo=name, file_path=p, line=1,
+                    title="t", description="", evidence="", recommendation="", source=source) for p in (third, own)]
+
+    monkeypatch.setattr(static_tools, "tool_path", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(static_tools.subprocess, "run", fake_run)
+    monkeypatch.setattr(suite_rules, "scan", other("suite_rules"))
+    monkeypatch.setattr(workaround, "scan", other("workaround"))
+
+    found = static_tools.run_static_checks("r", str(root))
+    assert sorted((f.source, f.file_path) for f in found) == [
+        ("bandit", str(root / own)), ("suite_rules", own), ("workaround", own)]
+
+    # An edited copy is the repo's own code now: its hit is reported.
+    (root / copy).write_bytes(COPY + b"// local fix\n")
+    assert str(root / copy) in {f.file_path for f in static_tools.run_static_checks("r", str(root))}
