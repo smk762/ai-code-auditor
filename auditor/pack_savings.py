@@ -33,6 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.fsutil import atomic_write_text
 from auditor.agent_pack import (
     ACTIVE_PACK_STATUSES,
@@ -78,11 +80,9 @@ def cited_file(pack: dict[str, Any], repo_path: Path | None = None) -> Path | No
     if not fp or not root:
         return None
     try:
-        base = Path(root).resolve()
-        path = (base / fp).resolve()
-    except (OSError, RuntimeError, ValueError):
+        return safe_join(root, str(fp), allow_absolute=True, label="file_path")
+    except PathRefused:
         return None
-    return path if path.is_relative_to(base) else None
 
 
 def orientation(repo_path: Path) -> tuple[int, list[str]]:

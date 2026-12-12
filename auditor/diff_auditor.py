@@ -8,6 +8,8 @@ import subprocess
 from typing import Any
 from pathlib import Path
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor import repo_resolver, vendored
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig
@@ -322,18 +324,13 @@ def _contained_paths(repo_path: Path, paths: list[str]) -> list[str]:
     Absolute paths, ``..`` segments and anything resolving (e.g. via a symlink)
     outside the repository root are dropped with a warning.
     """
-    root = repo_path.resolve()
     kept: list[str] = []
     for p in paths:
-        pure = Path(p)
-        if not p or pure.is_absolute() or ".." in pure.parts:
-            logger.warning("diff audit: ignoring path outside the repo: %r", p)
-            continue
-        try:
-            inside = (root / pure).resolve().is_relative_to(root)
-        except (OSError, RuntimeError):
-            inside = False
-        if not inside:
+        try:  # the caller's spelling goes on to git, which reads it lexically: no ".." even when it stays inside
+            if ".." in Path(p).parts:
+                raise PathRefused("path: has a '..'")
+            safe_join(repo_path, p)
+        except PathRefused:
             logger.warning("diff audit: ignoring path outside the repo: %r", p)
             continue
         kept.append(p)

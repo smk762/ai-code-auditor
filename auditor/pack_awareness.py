@@ -42,9 +42,10 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor import agent_tokens, trailers, untrusted
 from auditor.config import load_ecosystem_config
-from auditor.safe_paths import contained
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
 # Committed files must not carry a real LAN address: agents read the base URL from the env
@@ -347,8 +348,8 @@ def _escapes(root: Path, rel: str | Path) -> bool:
     A checkout's files are untrusted: a committed ``.github/pull_request_template.md -> ~/.ssh/...``
     must never be read or overwritten through."""
     try:
-        contained(root, rel)
-    except (ValueError, OSError, RuntimeError):
+        safe_join(root, rel)
+    except PathRefused:
         return True
     return False
 
