@@ -204,6 +204,43 @@ def test_a_long_run_of_letters_is_screened_in_linear_time() -> None:
     assert time.perf_counter() - start < 5  # an unbounded URL scheme took ~25 s here
 
 
+def test_an_aws_secret_key_after_its_name_or_its_key_id_is_replaced() -> None:
+    for text in (f"AWS_SECRET_ACCESS_KEY={AWS_SECRET}\n", f"aws_secret_access_key: {AWS_SECRET}",
+                 f'new S3Client({{credentials: {{accessKeyId: "{AWS_ID}", secretAccessKey: "{AWS_SECRET}"}}}})',
+                 f'credentials.NewStaticCredentials("{AWS_ID}", "{AWS_SECRET}", "")',
+                 f'new BasicAWSCredentials("{AWS_ID}", "{AWS_SECRET}");',
+                 json.dumps({"AccessKeyId": AWS_ID, "SecretAccessKey": AWS_SECRET})):
+        out = secret_screen.screen_text(text)
+        assert _leaks(out.text) == [] and {h.kind for h in out.hits} == {"aws-key"}, text[:30]
+    digest = "da39a3ee5e6b4b0d3255bfef95601890afd80709"  # a hex digest near a key ID is not a secret key
+    assert digest in secret_screen.screen_text(f'{AWS_ID} at "{digest}"').text
+    unset = 'aws_secret_access_key = os.environ["AWS_SECRET_ACCESS_KEY"]'
+    assert secret_screen.screen_text(unset).text == unset
+
+
+def test_a_key_in_grep_output_or_with_header_fields_in_an_escaped_string_is_replaced() -> None:
+    lines = PEM.split("\n")
+    grep = "\n".join(f"keys/id_rsa:{n}:{line}" for n, line in enumerate(lines, 1))
+    encrypted = "\n".join([lines[0], "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,AB12CD34EF56AB12", "",
+                           *lines[1:]])
+    pgp = ("-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n" + "\n".join(KEY_LINES)
+           + "\n-----END " + "PGP PRIVATE KEY BLOCK-----")
+    for text in (grep, json.dumps({"key": encrypted}), json.dumps(json.dumps({"key": encrypted})),
+                 json.dumps({"key": pgp})):
+        out = secret_screen.screen_text(text)
+        assert _leaks(out.text) == [] and [h.kind for h in out.hits] == ["private-key"], text[:30]
+        assert out.text.count("\n") == text.count("\n")
+
+
+def test_a_long_line_of_double_slashes_is_screened_in_linear_time() -> None:
+    import time
+    start = time.perf_counter()
+    assert secret_screen.screen_text("//" * 100_000 + "\n").hits == ()
+    assert time.perf_counter() - start < 5  # detect-secrets' npm pattern took ~15 s here
+    npmrc = "//registry.npmjs.org/:_authToken=" + "npm_" + "EXAMPLEfake0" * 3
+    assert secret_screen.screen_text(npmrc).text == "//registry.npmjs.org/:_authToken=<secret:npm-token>"
+
+
 def test_a_request_payload_is_copied_not_changed_and_protocol_fields_are_kept() -> None:
     params = {"model": "m", "max_tokens": 10, "messages": [
         {"role": "user", "content": [{"type": "text", "text": SECRETS_FILE, "cache_control": {"type": "ephemeral"}}]},
