@@ -102,6 +102,8 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def test_merge_refresh_labels_its_packs_and_logs_the_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # every old-line finding a pack, as before #617 task 4 (test_merge_pre_existing_rows covers the default)
+    monkeypatch.setenv("AI_AUDIT_MERGE_PRE_EXISTING_PACKS", "1")
     repo = tmp_path / "r"
     repo.mkdir()
     for args in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
