@@ -425,9 +425,11 @@ def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_on_claude(tmp_p
     """The house rules' review is a Claude Code skill, and a review by the PR's author is anchored on its own view: an
     outside model's PR, or any PR, gets a separate Claude review session, counted apart from fixes."""
     out = tmp_path / "out"
-    _follow(out, {"u/1": {"model": "gemini/gemini-4-neon"}, "u/2": {}, "u/3": {"reviews": pack_loop.MAX_REVIEWS}})
+    _follow(out, {"u/1": {"model": "gemini/gemini-4-neon"}, "u/2": {}, "u/3": {"reviews": pack_loop.MAX_REVIEWS},
+                  "u/4": {}})
+    # u/4: the review waits for the tests, since a fix after it would move the head and void its marker
     views = {"u/1": [_check("SUCCESS"), _review_status()], "u/2": [_check("FAILURE"), _review_status()],
-             "u/3": [_review_status()]}
+             "u/3": [_review_status()], "u/4": [_check(None, "IN_PROGRESS"), _review_status()]}
     assert pack_loop.review_only({"statusCheckRollup": views["u/1"]})
     assert not pack_loop.review_only({"statusCheckRollup": views["u/2"]})  # a real failure: fix that first
     assert not pack_loop.review_only({"statusCheckRollup": [_review_status("SUCCESS")]})
@@ -443,7 +445,7 @@ def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_on_claude(tmp_p
     res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10,
                             view=lambda u: {"state": "OPEN", "statusCheckRollup": views[u]}, fixer=fixer)
     assert sorted(sessions) == [("u/1", "review", pack_loop.MODEL, 0, 1), ("u/2", "red", pack_loop.MODEL, 1, None)]
-    assert {r.url: r.state for r in res} == {"u/1": "review", "u/2": "red", "u/3": "review"}
+    assert {r.url: r.state for r in res} == {"u/1": "review", "u/2": "red", "u/3": "review", "u/4": "pending"}
     assert labelled == [("u/3", f"the pre-merge review is still missing after {pack_loop.MAX_REVIEWS} review sessions")]
 
 
@@ -465,7 +467,8 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
                          {"headRefName": "fix/pack-loop-r-p"}, binary="claude", budget_usd=2.0,
                          model=pack_loop.MODEL, max_fixes=3)
     assert r.action == "review" and r.result_line.startswith("RESULT: reviewed")
-    assert "/code-review high --fix" in seen["prompt"] and "pre-merge-review head=" in seen["prompt"]
+    assert "/code-review high --fix https://github.com/o/r/pull/7" in seen["prompt"]  # the PR as its target
+    assert "pre-merge-review head=" in seen["prompt"]
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
 
 

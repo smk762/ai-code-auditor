@@ -5,7 +5,8 @@ A PR into ``dev`` that isn't a bot's *needs* a review when it touches a sensitiv
 feature PR (no ``Pack:`` trailer, no "Audit packs" section), adds ``pre_merge_review.min_added_lines`` lines or more
 (``config/limits.yaml``). The body is the author's free text, so a pack marker in it waives only the size floor. It *has*
 one when a comment by an owner, member or collaborator carries :data:`MARKER` naming the PR's current head commit:
-the authoring session posts it after ``/code-review high --fix`` and pushing the fixes (house rules §2).
+the reviewer posts it after ``/code-review high --fix`` and pushing the fixes: a subagent the authoring session
+hands the PR to, or the pack loop's review pass for its own PRs (house rules §2).
 
 Why these PRs: in the 2026-12-10 pilot (#622), PRs of 400+ added lines carried 82% of the MEDIUM+ findings their
 lines later drew, and the review caught bugs the post-merge diff audit didn't (2 of 7 overlap; 22 of 28 HIGH/MEDIUM

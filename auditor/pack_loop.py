@@ -59,7 +59,9 @@ the next run cleans them up first (:func:`recover`).
 A session ends when its PR is open: it doesn't watch CI. The loop's **CI pass** (:func:`ci_pass`) does, at the start
 of a run and at its end (waiting up to ``ci_wait_s`` for checks still running, which costs nothing): green is done,
 pending waits for the next pass, and red or conflicting starts one fix session on the PR's branch, with the failure
-log. After :data:`MAX_CI_FIXES` fix sessions, or one that says it can't, the PR is labelled ``needs-human`` with a
+log. A PR whose only red check is the house rules' ``pre-merge review`` status, once its other checks are done,
+gets a review session instead (:data:`REVIEW`, always on :data:`MODEL`, at most :data:`MAX_REVIEWS`). After
+:data:`MAX_CI_FIXES` fix sessions, or one that says it can't, the PR is labelled ``needs-human`` with a
 comment, as the house rules say. The PRs it follows are kept in ``pack_loop/prs.json``.
 
 Tests and ``validate_patch`` run only when a rule in :data:`TEST_RULES` calls for them. Each session's transcript is
@@ -254,8 +256,9 @@ word for what it does. Its only red check is the `pre-merge review` status: the 
 head before it merges (it touches a sensitive path, the merge policy or the workflows). This is review session
 {attempt} of at most {max_reviews} for this PR.
 
-1. `git fetch origin`, then run the code-review skill on this branch against origin/dev, at high with --fix
-   (`/code-review high --fix`, through the Skill tool).
+1. `git fetch origin`, then run the code-review skill on this PR, at high with --fix, naming the PR as its target
+   (`/code-review high --fix {pr_url}`, through the Skill tool), so it reviews the PR's diff against its base (dev),
+   not against whatever origin/HEAD names.
 2. Before fixing, re-check each finding's severity against the code: the review over-grades. Fix what stays MEDIUM
    or above on this branch; leave LOWs to the nightly scan. Run only the tests of the files you changed, once.
    Commit (TZ=UTC) and push.
@@ -1095,13 +1098,17 @@ def ci_state(view: dict[str, Any]) -> str:
     if str(view.get("mergeable") or "").upper() == "CONFLICTING":
         return "conflict"
     checks = view.get("statusCheckRollup") or []
-    verdicts = [str(c.get("conclusion") or c.get("state") or "").upper() for c in checks]
-    if any(v in _RED for v in verdicts):
+    if any(str(c.get("conclusion") or c.get("state") or "").upper() in _RED for c in checks):
         return "red"
-    if any(str(c.get("status") or "COMPLETED").upper() != "COMPLETED" or v in ("", "PENDING", "EXPECTED")
-           for c, v in zip(checks, verdicts, strict=True)):
+    if any(_pending(c) for c in checks):
         return "pending"
     return "green"
+
+
+def _pending(check: dict[str, Any]) -> bool:
+    """Whether one entry of ``statusCheckRollup`` is still running (or expected and not yet started)."""
+    verdict = str(check.get("conclusion") or check.get("state") or "").upper()
+    return str(check.get("status") or "COMPLETED").upper() != "COMPLETED" or verdict in ("", "PENDING", "EXPECTED")
 
 
 def review_only(view: dict[str, Any]) -> bool:
@@ -1209,7 +1216,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             try:
                 v = view(url)
                 st = ci_state(v)
-                states[url] = ("review" if st == "red" and review_only(v) else st, v)
+                if st == "red" and review_only(v):
+                    # the review waits for the other checks: a fix after it moves the head and voids its marker
+                    st = "pending" if any(_pending(c) for c in v.get("statusCheckRollup") or []) else "review"
+                states[url] = (st, v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
         if time.monotonic() >= deadline or not any(st == "pending" for st, _ in states.values()):
