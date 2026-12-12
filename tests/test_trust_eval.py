@@ -441,3 +441,36 @@ def test_nan_value_is_insufficient_not_fail():
 def test_an_unknown_gate_operator_is_refused_not_read_as_at_least(op: str) -> None:
     with pytest.raises(ValueError, match="op must be"):
         trust_eval.Gate("x", "c", 1, "d", op, 0.05, 5)
+
+
+def test_regressed_counts_the_same_defect_only_from_a_fresh_measured_share(tmp_path: Path) -> None:
+    """trust.regressed is the matcher's rate times its hand-measured same-defect share (#724), only from a sample of
+    at least REGRESSED_SHARE_MIN_N labelled counted pairs no older than REGRESSED_SHARE_MAX_AGE_DAYS; else the raw
+    rate, with the reason."""
+    import json as _json
+
+    from auditor import recurrence_labels as rl
+
+    trust = {"recurrence": {"rate": 0.06, "observed": 1000}}
+
+    def gate(share):
+        return {g.id: g for g in trust_eval.build_gates(trust, None, regressed_share=share)}["trust.regressed"]
+
+    g = gate({"share": 0.62, "ci95": [0.48, 0.74], "n": 50, "at": "2026-12-12"})
+    assert g.value == 0.0372 and g.status == "pass" and "x 62% the same defect" in g.note
+    g = gate({"why": "not measured"})
+    assert g.value == 0.06 and g.status == "fail" and g.note == "not measured"
+
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    assert "not measured" in trust_eval.regressed_share_eval(tmp_path, now=now)["why"]
+    items = [{"pair_id": f"o{i}>n{i}", "repo": "r", "matched": True, "same_file": True,
+              "resolved": {"pack_id": f"o{i}"}, "later": {"pack_id": f"n{i}"}} for i in range(40)]
+    (tmp_path / rl.MATCHED_NAME).write_text(_json.dumps({"generated_at": now.isoformat(), "rate": 0.06,
+                                                         "items": items}))
+    for i in range(40):
+        rl.save_label(f"o{i}>n{i}", "same_issue" if i % 2 else "same_area_other_issue", output_dir=tmp_path,
+                      round_="matched")
+    got = trust_eval.regressed_share_eval(tmp_path, now=now)
+    assert (got["share"], got["n"], got["at"]) == (0.5, 40, "2026-12-12")
+    stale = trust_eval.regressed_share_eval(tmp_path, now=now + timedelta(days=61))
+    assert "older than 60 days" in stale["why"]

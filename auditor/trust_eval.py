@@ -140,6 +140,34 @@ def _since_bar(report: dict[str, Any]) -> tuple[int, int, int, str]:
     return sum(by.values()), int(fr.get("lint_only_since_bar") or 0), int(by.get("waiver") or 0), "since the bar"
 
 
+# trust.regressed counts a return of the same defect only (owner's decision, 2026-12-12, #724): the recurrence
+# matcher's rate times the hand-measured share of its matches that are the same defect (the `matched` labelling
+# round, recurrence_labels.matched_report). Only from a sample this big and this recent; else the raw rate stands.
+REGRESSED_SHARE_MIN_N = 30
+REGRESSED_SHARE_MAX_AGE_DAYS = 60
+
+
+def regressed_share_eval(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """The same-defect share of the matcher's counted pairs, or ``{"why": ...}`` when it can't be used."""
+    from auditor import recurrence_labels
+
+    r = recurrence_labels.matched_report(output_dir)
+    same = r.get("same_issue") or {}
+    n = int(r.get("matched_labelled") or 0)
+    q = recurrence_labels.load_queue(output_dir, "matched") or {}
+    try:
+        built = datetime.fromisoformat(str(q.get("generated_at")))
+    except ValueError:
+        built = None
+    if same.get("precision") is None or n < REGRESSED_SHARE_MIN_N:
+        return {"why": f"same-defect share not measured ({n} of {REGRESSED_SHARE_MIN_N} counted pairs labelled)"}
+    if built is None or (now or datetime.now(UTC)) - built > timedelta(days=REGRESSED_SHARE_MAX_AGE_DAYS):
+        return {"why": f"same-defect share older than {REGRESSED_SHARE_MAX_AGE_DAYS} days: "
+                       "label a fresh round (`ai-audit embeddings matched --rebuild`)"}
+    return {"share": float(same["precision"]), "ci95": same.get("precision_ci95"), "n": n,
+            "at": built.date().isoformat()}
+
+
 def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                 classes: dict[str, Any] | None = None, class_lifecycle: dict[str, Any] | None = None,
                 rules_fixtures: dict[str, Any] | None = None,
@@ -147,7 +175,8 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                 guard_seeded: dict[str, Any] | None = None,
                 guard_hook: dict[str, Any] | None = None,
                 prompt_promotion: dict[str, Any] | None = None,
-                history_replay: dict[str, Any] | None = None) -> list[Gate]:
+                history_replay: dict[str, Any] | None = None,
+                regressed_share: dict[str, Any] | None = None) -> list[Gate]:
     t = trust or {}
     gates: list[Gate] = []
 
@@ -183,10 +212,19 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
 
     # ── #52 trust metrics ──
     rc = t.get("recurrence") or {}
+    rate, share = rc.get("rate"), regressed_share or {}
+    if rate is not None and "share" in share:
+        value = round(rate * share["share"], 4)
+        lo, hi = share.get("ci95") or (None, None)
+        note = (f"{rate:.2%} matched x {share['share']:.0%} the same defect (n={share['n']}, sampled {share['at']}"
+                + (f"; share 95% CI {lo:.0%}-{hi:.0%}" if lo is not None else "") + ")")
+    else:
+        value, note = rate, share.get("why", "")
     gates.append(Gate("trust.regressed", "trust metrics", 52,
-                      "Resolved packs whose issue came back (regressions; fleet-wide, every attribution: the trust "
-                      "ranks' effectiveness rate is per agent and tier, verified PRs only)", "<=", 0.05, 50)
-                 .judge(rc.get("rate"), int(rc.get("observed") or 0)))
+                      "Resolved packs whose defect came back (the same defect, not another in the same area: the "
+                      "matcher's rate times its hand-measured same-defect share; fleet-wide, every attribution: the "
+                      "trust ranks' effectiveness rate is per agent and tier, verified PRs only)", "<=", 0.05, 50)
+                 .judge(value, int(rc.get("observed") or 0), note))
     prs = t.get("agent_prs") or {}
     from auditor import trust_metrics
 
@@ -461,7 +499,7 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
     gates = build_gates(_read_json(out / TRUST_REPORT), _read_json(out / SEEDED_NAME), classes_eval(out),
                         class_lifecycle_eval(out), rules_fixtures(out), arch_contracts_eval(),
                         _read_json(out / GUARD_SEEDED_NAME), guard_hook_eval(out), _prompt_promotion(out),
-                        _read_json(out / REPLAY_NAME))
+                        _read_json(out / REPLAY_NAME), regressed_share_eval(out, now=now))
     for g in gates:
         if g.id in INFORMATIONAL:
             g.informational = True
