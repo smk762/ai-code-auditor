@@ -26,12 +26,12 @@ Rule                        Closes a wontfix pack when
                             pack as ``open``
                             instead: since the decision (first-parent: when it landed), and the note
                             isn't "duplicate of …", the code the reason rests on changed: lines the
-                            note cites in another non-test file (``src/x.py:12-14``, ±2), a code
+                            note cites in another non-test file (``src/x.py:12-14``, ±2), or a code
                             name it mentions there (``check_value()``, ``Store.put``) on a changed
-                            line or in a changed body, or the finding's own code (its snippet's
-                            span). A change elsewhere in a cited file doesn't count (#642), so a
-                            file cited with no lines or names ("controls.py builds it") never
-                            reopens alone. The note keeps the old reason for whoever looks again.
+                            line or in a changed body. A change elsewhere in a cited file doesn't
+                            count (#642), so a file cited with no lines or names ("controls.py
+                            builds it") never reopens alone, and neither does a change to the
+                            pack's own code (the scanner's job). The note keeps the old reason.
 ==========================  ==================================================================
 
 A wontfix pack is never closed for not being rescanned or for age: with its code unchanged, the
@@ -416,7 +416,7 @@ def _resolve(tok: str, files: set[str]) -> str:
 
 def cited_files(note: str, files: set[str], own: str) -> list[str]:
     """The repo files a decision's note names, resolved on the ref: an exact path, or a bare or partial path
-    that exactly one file ends with. The pack's own file is left out (its own code is judged by its unit), and so
+    that exactly one file ends with. The pack's own file is left out (its own code is the scanner's to judge), and so
     are tests: they churn far more often than a reason resting on them breaks."""
     out: list[str] = []
     for tok in dict.fromkeys(_CITED_FILE_RE.findall(note or "")):
@@ -502,26 +502,6 @@ def _touches(changed: list[tuple[int, int]], lo: int, hi: int) -> bool:
     return any(a <= hi and b >= lo for a, b in changed)
 
 
-def _unit_span(snippet: str, line: int, lines: list[str]) -> tuple[int, int] | None:
-    """The finding's own code in *lines*: the span of its numbered snippet, moved to where its cited lines are
-    in *lines* (the file may have shifted since the scan). None when the snippet has no numbered lines."""
-    nums = [(int(m.group(1)), _norm(m.group(2))) for raw in snippet.splitlines()
-            if (m := _SNIPPET_LINE_RE.match(raw))]
-    if not nums:
-        return None
-    lo, hi = min(n for n, _ in nums), max(n for n, _ in nums)
-    core = cited_core(snippet, line)
-    if core:
-        first = next(n for n, t in nums if abs(n - line) <= CORE_RADIUS and t == core[0])
-        idx = [i for i, x in enumerate(lines) if _norm(x)]
-        cur = [_norm(lines[i]) for i in idx]
-        for k in range(len(cur) - len(core) + 1):
-            if cur[k:k + len(core)] == core:
-                shift = idx[k] + 1 - first
-                return lo + shift, hi + shift
-    return lo, hi
-
-
 def _decision(p: PackView) -> tuple[str, datetime | None]:
     """The note and time of the latest move to wontfix."""
     for h in reversed(p.history):
@@ -533,12 +513,12 @@ def _decision(p: PackView) -> tuple[str, datetime | None]:
 def _reason_changed(p: PackView, m: Mirror | None) -> str:
     """Why the decision's reason should be looked at again, or "" when nothing it rests on has changed (#642).
 
-    It rests on the code the note cites, and on the finding's own code. Only a change there counts, never one
-    elsewhere in a file: on another file the note names, a change to a line range it cites (``x.py:12-14``,
-    ±CORE_RADIUS) or to a line naming, or the body defining, a code name the note mentions (:func:`note_names`);
-    on the pack's own file, a change inside its unit (:func:`_unit_span`). A file cited without lines or names
-    counts only through its names, so "controls.py builds it" alone never reopens. When the file's text at the
-    decision can't be read, any change to a cited file counts, as before."""
+    It rests on the code the note cites in other files. Only a change there counts, never one elsewhere in a file:
+    a change to a line range it cites (``x.py:12-14``, ±CORE_RADIUS) or to a line naming, or the body defining, a
+    code name the note mentions (:func:`note_names`). A file cited without lines or names counts for nothing, so
+    "controls.py builds it" alone never reopens, and a note that cites no other file never does. The pack's own
+    code is the scanner's to judge: a re-detection merges into the pack. When a cited file's text at the decision
+    can't be read, any change to it counts, as before."""
     note, at = _decision(p)
     if not (m is not None and m.ok and note and at) or _DUPLICATE_NOTE_RE.match(note):
         return ""  # "duplicate of <pack>" rests on that pack, not on the files it mentions
@@ -560,9 +540,6 @@ def _reason_changed(p: PackView, m: Mirror | None) -> str:
                if _touches(changed, lo - CORE_RADIUS, hi + CORE_RADIUS)]
         hit += sorted({f"{f} ({name})" for lo, hi, name in _name_spans(old, names) if _touches(changed, lo, hi)})
         why += hit[:3]
-    if landed(p.path) and (old := m.lines_at(p.path, at)) is not None and (new := m.lines(p.path)) is not None \
-            and (span := _unit_span(p.snippet, p.line, old)) and _touches(changed_spans(old, new), *span):
-        why.append(f"{p.path} around L{p.line} (the finding's own code)")
     if not why:
         return ""
     return (f"{', '.join(why[:5])} changed on {m.ref} since the wontfix of {at:%Y-%m-%d}; recheck the reason: "

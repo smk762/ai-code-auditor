@@ -290,7 +290,8 @@ def test_wontfix_reopens_when_a_file_its_reason_cites_changed_since() -> None:
 
 def test_wontfix_reopens_only_when_the_code_its_reason_rests_on_changed() -> None:
     """#642: a change elsewhere in a cited file leaves the decision alone; a change to the lines or the code names
-    the note cites, or to the finding's own code, reopens it. Unreadable history falls back to the whole file."""
+    the note cites in another file reopens it, and the finding's own code never does. Unreadable history falls back
+    to the whole cited file."""
     def plan_for(note: str, now_controls: list[str], **mirror) -> dict[str, str]:
         files = {"app/calc.py": CODE, "app/controls.py": now_controls}
         m = FakeMirror(files, {"app/controls.py": at(5)}, old=mirror.get("old", {"app/controls.py": CONTROLS}))
@@ -319,19 +320,17 @@ def test_wontfix_reopens_only_when_the_code_its_reason_rests_on_changed() -> Non
     r = plan([decided("w", lines)], [], unreadable, now=NOW)
     assert ids(r) == reopened and "unreadable" in r["closures"][0].reason
 
-    # The finding's own code: its snippet's span, found where it sits in the file at the decision.
-    head = [f"h{i} = {i}" for i in range(20)]  # the snippet says lines 1-5; at the decision they were 21-25
-    long_calc = [*head, *CODE, *[f"y{i} = {i}" for i in range(40)]]
-    own = {"app/calc.py": at(5)}
-
-    def own_plan(now_calc: list[str]) -> dict[str, str]:
-        m = FakeMirror({"app/calc.py": now_calc}, own, old={"app/calc.py": long_calc})
-        return ids(plan([decided("w", "the value is trusted")], [], {"x": m}, now=NOW))
-
-    assert own_plan([*long_calc[:50], "y = 0", *long_calc[51:]]) == {}  # far below the finding
-    assert own_plan([*head[:3], "h = 0", *long_calc[4:]]) == {}  # inside the snippet's stale span: not its code
-    tweaked = [*long_calc[:21], "    total = a - b  # bug, still", *long_calc[22:]]
-    assert own_plan(tweaked) == reopened
+    # The finding's own code is the scanner's to judge (a re-detection merges into the pack), never a reason to
+    # reopen: a change to its own snippet lines, its own file cited with lines or not, reopens nothing.
+    tweaked = ["def add(a, b):", "    total = a - b  # bug, still", *CODE[2:]]
+    for note in ("the value is trusted", "calc.py:2 is intended", "false positive: print() in a README example"):
+        m = FakeMirror({"app/calc.py": tweaked}, {"app/calc.py": at(5)}, old={"app/calc.py": CODE})
+        assert ids(plan([decided("w", note)], [], {"x": m}, now=NOW)) == {}
+    both = FakeMirror({"app/calc.py": tweaked, "app/controls.py": controls(330)},
+                      {"app/calc.py": at(5), "app/controls.py": at(5)},
+                      old={"app/calc.py": CODE, "app/controls.py": CONTROLS})
+    r = plan([decided("w", lines)], [], {"x": both}, now=NOW)
+    assert ids(r) == reopened and "own code" not in r["closures"][0].reason  # the cited other file still counts
 
 
 def test_wontfix_duplicate_follows_its_keeper() -> None:
