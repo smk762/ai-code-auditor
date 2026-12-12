@@ -178,6 +178,10 @@ PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"
 REPORT_DIR = "pack_loop"
 PRS_NAME = "prs.json"
 MAX_CI_FIXES = 3
+# A PR whose only red check is the house rules' `pre-merge review` status (auditor/pre_merge_review.py) needs a review,
+# not a fix: the CI pass hands it to a separate Claude session that didn't write it, whichever model did (the review
+# is a Claude Code skill). It runs on MODEL: the review pilot found Opus's review worth ~$1 a PR.
+MAX_REVIEWS = 2
 MAX_VALIDATES = 3
 CI_WAIT_S = 900
 BRANCH_PREFIX = "fix/pack-loop-"
@@ -240,6 +244,30 @@ merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a
 
 {detail}
 """
+
+REVIEW = """You are running unattended in the review pass of the ai-code-auditor's pack loop. Nobody will answer a question:
+decide, act, and finish.
+
+Your working directory is a git worktree of {repo} on branch {branch}: the branch of {pr_url} (pack {pack_id}). Work
+only here. Another agent wrote this PR and you are its reviewer: you didn't write it, so don't take its description's
+word for what it does. Its only red check is the `pre-merge review` status: the house rules require a review of its
+head before it merges (it touches a sensitive path, the merge policy or the workflows). This is review session
+{attempt} of at most {max_reviews} for this PR.
+
+1. `git fetch origin`, then run the code-review skill on this branch against origin/dev, at high with --fix
+   (`/code-review high --fix`, through the Skill tool).
+2. Before fixing, re-check each finding's severity against the code: the review over-grades. Fix what stays MEDIUM
+   or above on this branch; leave LOWs to the nightly scan. Run only the tests of the files you changed, once.
+   Commit (TZ=UTC) and push.
+3. Then record the review on the PR's head as it is after your push (the current head if you changed nothing):
+   gh pr comment {pr_url} --body "<!-- pre-merge-review head=$(gh pr view {pr_url} --json headRefOid -q .headRefOid) level=high -->
+   Pre-merge review: <n> findings; fixed <which>; left for the nightly scan: <n> LOW; not real: <n>."
+   The PR is public: name each finding in a few words, with no exploit detail.
+- If a MEDIUM+ finding can't be fixed safely here, don't record the review: end with cant_fix and the finding.
+- Never make anything pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard
+  seed, or --no-verify. Don't watch CI: the loop checks it again.
+- End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence."""
+
 
 
 @dataclass
@@ -397,8 +425,8 @@ class CiResult:
     url: str
     pack_id: str
     repo: str
-    state: str  # green | pending | red | conflict | merged | closed | unknown
-    action: str = "none"  # none | fix | needs_human
+    state: str  # green | pending | red | review | conflict | merged | closed | unknown
+    action: str = "none"  # none | fix | review | needs_human
     started_at: str = ""
     model: str = ""
     effort: str = ""
@@ -1076,6 +1104,15 @@ def ci_state(view: dict[str, Any]) -> str:
     return "green"
 
 
+def review_only(view: dict[str, Any]) -> bool:
+    """Whether the PR's only red check is the `pre-merge review` status: it waits on a review, not a fix."""
+    from auditor.pre_merge_review import STATUS_CONTEXT
+
+    red = [str(c.get("context") or c.get("name") or "") for c in view.get("statusCheckRollup") or []
+           if str(c.get("conclusion") or c.get("state") or "").upper() in _RED]
+    return bool(red) and all(n == STATUS_CONTEXT for n in red)
+
+
 def gh_view(url: str) -> dict[str, Any]:
     out = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeable,headRefName,statusCheckRollup"],
                          capture_output=True, **LENIENT_TEXT, timeout=60, check=True).stdout
@@ -1171,7 +1208,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 continue
             try:
                 v = view(url)
-                states[url] = (ci_state(v), v)
+                st = ci_state(v)
+                states[url] = ("review" if st == "red" and review_only(v) else st, v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
         if time.monotonic() >= deadline or not any(st == "pending" for st, _ in states.values()):
@@ -1187,16 +1225,21 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
-        if state in ("red", "conflict"):
-            if int(p.get("fixes") or 0) >= max_fixes:
+        if state in ("red", "conflict", "review"):
+            # a review runs on Claude whoever wrote the PR, and counts apart from fixes
+            counter, most = ("reviews", MAX_REVIEWS) if state == "review" else ("fixes", max_fixes)
+            want = MODEL if state == "review" else model or str(p.get("model") or "") or MODEL
+            if int(p.get(counter) or 0) >= most:
                 r.action = "needs_human"
-                needs_human(url, Path(str(p.get("checkout"))), f"still {state} after {p.get('fixes')} fix sessions")
+                why = (f"the pre-merge review is still missing after {p.get(counter)} review sessions"
+                       if state == "review" else f"still {state} after {p.get(counter)} fix sessions")
+                needs_human(url, Path(str(p.get("checkout"))), why)
                 p["needs_human"] = True
-            elif (cap := _fix_cap(model or str(p.get("model") or "") or MODEL, per_pack_usd, room)) is None:
-                r.error = "budget: no fix session"
+            elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
+                r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
             else:
-                p["fixes"] = int(p.get("fixes") or 0) + 1
-                r.model = model or str(p.get("model") or "") or MODEL
+                p[counter] = int(p.get(counter) or 0) + 1
+                r.model = want
                 _save_prs(out, {**prs, **live})  # the attempt counts before it's paid for, so a crash can't repeat it
                 try:
                     kw = {} if fixer else {"output_dir": out}
@@ -1238,11 +1281,17 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     try:
         branch = plain_branch(str(p.get("branch") or v.get("headRefName") or ""))
         wt = branch_worktree(str(p.get("checkout")), branch)
-        problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
-        detail = "" if r.state == "conflict" else failure_detail(v, wt)
-        prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
-                               max_fixes=max_fixes, problem=problem, detail=detail)
-        outside = is_outside(model)
+        if r.state == "review":
+            r.action = "review"
+            prompt = REVIEW.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
+                                   attempt=p["reviews"], max_reviews=MAX_REVIEWS)
+            detail = ""
+        else:
+            problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
+            detail = "" if r.state == "conflict" else failure_detail(v, wt)
+            prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
+                                   max_fixes=max_fixes, problem=problem, detail=detail)
+        outside = is_outside(model) and r.state != "review"  # the review is a Claude Code skill
         r.effort = "" if outside else EFFORT
         r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
         if outside:
@@ -1253,8 +1302,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                                       lane=LANE, harness_paths=HARNESS_PATHS, budget_usd=budget_usd,
                                       output_dir=output_dir)
         else:
-            res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model, note=f"ci-fix:{r.pack_id}",
-                              billing=r.billing)
+            res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model,
+                              note=f"{'review' if r.state == 'review' else 'ci-fix'}:{r.pack_id}", billing=r.billing)
         r.limited = r.billing == "plan" and usage_limited(res)
         r.cost_usd = float(res.get("total_cost_usd") or 0)
         r.turns = int(res.get("num_turns") or 0)
