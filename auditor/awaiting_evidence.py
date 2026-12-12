@@ -197,9 +197,10 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                     o.env_failures += 1
                     if o.env_failures >= MAX_ENV_FAILURES:
                         o.result = "escalated"
-                elif code is not None and 400 <= code < 500 and code not in _RETRYABLE_CLIENT_ERRORS:
+                elif (isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500
+                      and exc.code not in _RETRYABLE_CLIENT_ERRORS):
                     # the request itself is wrong (an unknown pack, a bad diff): resending won't help
-                    o.result, o.detail = "rejected", f"validate_patch answered {code}: {_http_detail(exc)}"[:500]
+                    o.result, o.detail = "rejected", f"validate_patch answered {exc.code}: {_http_detail(exc)}"[:500]
                 else:
                     # 409/429, a 5xx or the API down: resending next night can succeed
                     o.result = "error"
