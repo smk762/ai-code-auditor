@@ -123,6 +123,11 @@ def test_a_test_alone_never_fixes_a_bug_pack_that_cites_code() -> None:  # 75591
     unproven = decide(BUG, tool="pytest", changed=["deploy/compose.yaml", "svc/tests/test_calc.py"],
                       repro=_repro({"t::a": "passed"}, {"t::a": "passed"}), tests=tests)
     assert unproven.status == "unverified" and "cites no code" in unproven.reason
+    # a pack citing code is not fixed by config or docs plus a test, even one that fails on dev
+    cites_code = decide(_pack_at("/m/svc/app/calc.py"), tool="pytest",
+                        changed=["README.md", "svc/tests/test_calc.py"],
+                        repro=_repro({"t::a": "passed"}, {"t::a": "failed"}), tests=tests)
+    assert cites_code.status == "unverified" and "changes only tests" in cites_code.reason
     # a waiver still stands in, as for any code pack
     assert decide(_pack_at("/m/svc/app/calc.py"), tool="pytest", changed=["svc/tests/test_calc.py"], repro=None,
                   waiver="the fix landed in 1234abc; this pins it with a test").kind == "waiver"
