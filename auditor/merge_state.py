@@ -82,8 +82,9 @@ def load_state(path: Path, *, strict: bool = False) -> dict[str, Any]:
             raise StateUnreadable(f"{path}: {problem}")
         logger.warning("merge poll state %s unreadable, shown as empty: %s", path, problem)
         return {"repos": {}, "updated_at": ""}
-    if data.get("repos") is None:
-        data["repos"] = {}
+    for key in ("repos", "pending", "audited"):
+        if data.get(key) is None:
+            data[key] = {}
     return data
 
 
