@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -158,6 +159,34 @@ def test_evaluate_writes_report_and_history(tmp_path: Path) -> None:
     assert json.loads((tmp_path / trust_eval.REPORT_NAME).read_text())["at"]
     trust_eval.evaluate(tmp_path, record=False)
     assert len((tmp_path / trust_eval.HISTORY_NAME).read_text().splitlines()) == 2
+
+
+def test_evaluate_does_not_update_report_when_history_append_fails(tmp_path: Path) -> None:
+    report_path = tmp_path / trust_eval.REPORT_NAME
+    report_path.write_text(json.dumps({"at": "previous"}))
+    (tmp_path / trust_eval.HISTORY_NAME).mkdir()  # unwritable as a file, regardless of uid
+    with pytest.raises(OSError):
+        trust_eval.evaluate(tmp_path)
+    assert json.loads(report_path.read_text()) == {"at": "previous"}
+
+
+def test_evaluate_appends_history_before_atomically_replacing_report(tmp_path: Path, monkeypatch) -> None:
+    report_path = tmp_path / trust_eval.REPORT_NAME
+    history_path = tmp_path / trust_eval.HISTORY_NAME
+    real_replace = os.replace
+    history_at_replace: list[list[str]] = []
+
+    def tracking_replace(src, dst):
+        if Path(dst) == report_path:
+            rows = [json.loads(line)["at"] for line in history_path.read_text(encoding="utf-8").splitlines()]
+            history_at_replace.append(rows)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", tracking_replace)
+    rep = trust_eval.evaluate(tmp_path)
+    assert history_at_replace == [[rep["at"]]]
+    assert json.loads(report_path.read_text())["at"] == rep["at"]
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
 
 def test_evaluate_quietly_refreshes_a_week_old_seeded_eval(tmp_path: Path, monkeypatch) -> None:
