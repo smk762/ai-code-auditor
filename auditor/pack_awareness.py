@@ -91,7 +91,8 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
    `attribution.agent` names who is credited. If it is empty or credits another model, read only your model's
    line from the Argus suite file (your own first, then `/etc/argus/suite.env`):
    `{agent_tokens.SUITE_TOKEN_COMMAND}`
-   (`AUDIT_WORK_SONNET`, `AUDIT_WORK_HAIKU` or `AUDIT_WORK_FABLE` on those models);
+   (`AUDIT_WORK_SONNET`, `AUDIT_WORK_HAIKU` or `AUDIT_WORK_FABLE` on those models;
+   {agent_tokens.SUITE_OTHER_NOTE});
    never print it or source the whole file. If that fails or you get a 401, stop and say so,
    never work under another model's token, and ask the user for an agent token (`ai-audit agent-token add --agent <tool>:<model> --scope work`);
    don't open settings or env files to find it.

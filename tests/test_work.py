@@ -198,6 +198,8 @@ def test_every_agent_surface_names_the_suite_file_token() -> None:
     for name, text in surfaces.items():
         assert "/etc/argus/suite.env" in text or "agent_tokens.SUITE_FILE" in text, name
         assert all(v in text for v in agent_tokens.SUITE_TOKEN_VARS) or "SUITE_TOKEN_VARS" in text, name
+        # A non-Claude agent (Grok in Cursor) must find its own line's name, not only the Claude ones.
+        assert agent_tokens.SUITE_OTHER_EXAMPLE in text or "SUITE_OTHER_NOTE" in text, name
 
 
 def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not(tmp_path: Path) -> None:
