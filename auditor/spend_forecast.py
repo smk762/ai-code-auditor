@@ -193,10 +193,7 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
                  else f"its only run in the journal window: ${top:.2f} on {day}")
         if lane == "pack_loop":
             nights = limits.pack_loop_night_usd()
-            # A missing cap, or an explicit None, is no cap. ``or 0.0`` used to zero both,
-            # so a provider the config never named was forecast as $0. An explicit 0 still caps.
-            capped = {k: v if k not in nights or nights[k] is None else min(v, nights[k])
-                      for k, v in acc.items()}
+            capped = {k: min(v, nights.get(k) or 0.0) for k, v in acc.items()}
             if capped != acc:
                 acc, top = capped, sum(capped.values())
                 basis += ", capped at each provider's spend.pack_loop_night_usd"
