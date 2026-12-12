@@ -287,7 +287,7 @@ class AgentCodingPack:
             lines.extend(["", "## Verify", untrusted.block("\n".join(f"- {_one_line(c)}" for c in cmds))])
         lines.extend(["", "## Done means", f"- {self.done_means()}"])
         if self.kind == "class_guard" and (cov := (self.governance or {}).get("class_coverage")):
-            from auditor.class_packs import coverage_brief
+            from auditor.class_coverage import coverage_brief
 
             # repo names and our own counts: no text from a scanned repo except an exemption's reason
             head, *rows = coverage_brief(cov)
@@ -1174,7 +1174,7 @@ def update_pack_status(
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
         if status == "resolved" and via_validate_patch and pack.kind == "class_guard":
             # One repo's patch is progress on a class pack, never its end (#771): coverage resolves it.
-            from auditor.class_packs import validated_progress
+            from auditor.class_coverage import validated_progress
 
             status, note = validated_progress(pack, note or "validate_patch passed")
         if status == "wontfix" and note and note.strip():
