@@ -24,7 +24,10 @@ import re
 import tokenize
 from pathlib import Path
 
+from argus_cortex import fs
+
 from auditor.contracts import Finding
+from auditor.safe_paths import tree_file
 
 SOURCE = "workaround"
 SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".sh", ".bash"}
@@ -162,12 +165,14 @@ def scanned(rel: str | Path) -> bool:
 
 
 def _files(root: Path, rel_paths: list[str] | None) -> list[Path]:
+    """The files to scan, as spelled under *root*; only those that resolve inside it (a link the repo commits,
+    an absolute or ``..`` path from a caller, is never read)."""
     if rel_paths is not None:
-        return [root / p for p in rel_paths if scanned(p)]
+        return [root / p for p in rel_paths if scanned(p) and tree_file(root, p)]
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
-        out.extend(Path(dirpath) / f for f in filenames if scanned(f))
+        out.extend(Path(dirpath) / f for f in filenames if scanned(f) and fs.is_within(root, Path(dirpath) / f))
     return sorted(out)
 
 

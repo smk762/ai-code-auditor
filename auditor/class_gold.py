@@ -20,6 +20,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_name
+
 from auditor.finding_class import eval_dir
 
 SET = "test2"  # the first blind set's name; a queue written before set names rotated has no other
@@ -37,7 +39,9 @@ def current_set(directory: Path | None = None) -> str:
 
 
 def labels_path(directory: Path | None = None, name: str | None = None) -> Path:
-    return (directory or eval_dir()) / f"finding_classes_{name or current_set(directory)}.jsonl"
+    """The gold file of set *name* (default: the queue's). A set name read from the queue file is data: one that
+    isn't a single safe file-name segment raises ``PathRefused`` (a ``ValueError``)."""
+    return (directory or eval_dir()) / f"finding_classes_{safe_name(name or current_set(directory), label='set')}.jsonl"
 
 
 def _next_set(directory: Path) -> str:

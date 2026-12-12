@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor.safe_paths import contained, extract_tar, normalize_rel
+from auditor.safe_paths import extract_tar, normalize_rel, tree_file
 from tests import repo_files as tree
 
 REPO = Path(__file__).resolve().parents[1]
@@ -172,11 +172,12 @@ def test_normalize_rel_refuses_escapes(path: str) -> None:
         normalize_rel(path)
 
 
-def test_contained_keeps_paths_under_the_root(tmp_path: Path) -> None:
+def test_tree_file_keeps_paths_under_the_root(tmp_path: Path) -> None:
     root = tmp_path / "root"
     (root / "d").mkdir(parents=True)
+    (root / "d" / "f").write_text("x")
+    (tmp_path / "secret").write_text("x")
     (root / "out").symlink_to(tmp_path)
-    assert contained(root, "d/../d") == (root / "d").resolve()
-    for rel in ("../x", "/etc/passwd", "out/secret"):
-        with pytest.raises(ValueError):
-            contained(root, rel)
+    assert tree_file(root, "d/../d/f") == (root / "d" / "f").resolve()
+    for rel in ("../secret", str(tmp_path / "secret"), "out/secret", "d", ""):
+        assert tree_file(root, rel) is None

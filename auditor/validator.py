@@ -29,6 +29,7 @@ from packaging.utils import canonicalize_name
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
+from auditor.safe_paths import tree_file
 from auditor.proc import child_env, run as proc_run
 from auditor import netns, tripwire, validate_cache
 from auditor.validate_base_cache import BaseRuns
@@ -648,12 +649,13 @@ def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
         if rel in seen:
             continue
         seen.add(rel)
+        path = tree_file(root, rel)
         try:
-            text = (root / rel).read_text(encoding="utf-8", errors="replace")
+            text = path.read_text(encoding="utf-8", errors="replace") if path else ""
         except OSError:
             continue
         for mod in _IMPORT_RE.findall(text):
-            if (root / rel.parent / f"{mod}.py").is_file():
+            if tree_file(root, rel.parent / f"{mod}.py"):
                 files.append(rel.parent / f"{mod}.py")
                 continue
             dist = _IMPORT_DISTS.get(mod)
@@ -1220,7 +1222,7 @@ def validate_patch_tree(
     on the same commit reruns only its own suspect failures there instead of the whole suite."""
     from auditor import validate_node
 
-    py = sorted({f for f in changed if f.endswith(".py") and (tree / f).is_file()})
+    py = sorted({f for f in changed if f.endswith(".py") and tree_file(tree, f)})
     # A .py file the patch deletes or renames away still picks its project's tests: a removed
     # module breaks whatever imports it. Only files that exist are linted.
     py_projects = sorted({f for f in changed if f.endswith(".py")})

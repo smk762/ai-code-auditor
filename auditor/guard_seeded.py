@@ -51,6 +51,8 @@ from typing import Any
 
 import yaml
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -133,8 +135,13 @@ def _plantable(tree: Path, rel: str, exclude: set[str]) -> bool:
         return False
     if _SKIP_DIRS.intersection(p.parts[:-1]) or any(part.startswith(".") for part in p.parts[:-1]):
         return False
-    f = tree / rel
-    if f.is_symlink() or not f.is_file():
+    if (tree / rel).is_symlink():
+        return False
+    try:  # links followed, a linked directory on the way included: the seed is planted inside the tree only
+        f = safe_join(tree, rel, label="seed file")
+    except PathRefused:
+        return False
+    if not f.is_file():
         return False
     try:
         ast.parse(f.read_text(encoding="utf-8"))

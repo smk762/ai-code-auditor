@@ -42,6 +42,8 @@ from typing import Any
 
 import yaml
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.contracts import utc_now_iso
 from auditor.decisions import DecisionConflict as DecisionConflict
 from auditor.decisions import close_idle, locked, save_decisions
@@ -257,7 +259,11 @@ def progress(decision: dict[str, Any], repo_paths: dict[str, str | Path]) -> lis
         root = repo_paths.get(str(u.get("repo")))
         state = "unknown"
         if root and u.get("path"):
-            found = _defines(Path(root) / str(u["path"]), str(u.get("symbol")))
+            try:  # a decision's unit path is data: only a file under its repo is read
+                path = safe_join(root, str(u["path"]), label="unit path")
+            except PathRefused:
+                path = None
+            found = None if path is None else _defines(path, str(u.get("symbol")))
             state = "unknown" if found is None else "left" if found else "gone"
         rows.append({**u, "state": state})
     return rows

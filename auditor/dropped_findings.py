@@ -10,7 +10,7 @@ Stage           Reason                  What was dropped
 ``response``    ``unparseable``         A model reply that isn't a JSON array (its candidates are unknown;
                                         the file is listed as unreviewed and heuristics stand in)
 ``parse``       ``not_an_object``       An item of the reply's array that isn't a JSON object
-``suite``       ``malformed_hit``       A suite-rule hit without a rule name or path
+``suite``       ``malformed_hit``       A suite-rule hit without a rule name or path, or one outside the repo
 ``suite``       ``convention_rule``     A hit of a convention rule: it enforces a shape, it's not a finding
 ``suite``       ``unknown_rule``        A hit of a rule the catalogue doesn't describe
 ``dedupe``      ``duplicate``           A finding repeating another's file, type, line and title

@@ -28,6 +28,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex import fs
+
 from auditor import dropped_findings
 from auditor.contracts import Finding
 from auditor.repo_paths import mirror_paths
@@ -145,6 +147,15 @@ def _run(cdir: Path, args: list[str], *, timeout: int = 900) -> subprocess.Compl
                           timeout=timeout, env=_env(), check=False)
 
 
+def _in_repo(root: Path, path: str) -> bool:
+    """Whether a hit's *path* names a file under *root*, links followed (a hit is data, like a model's reply)."""
+    try:
+        fs.safe_join(root, path, allow_absolute=True, label="hit path")
+    except fs.PathRefused:
+        return False
+    return True
+
+
 def scan(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
          cdir: Path | None = None) -> list[Finding]:
     """Guard-rule hits in *repo_root* (optionally only *paths*) as findings. Never raises."""
@@ -177,7 +188,7 @@ def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None 
     for h in hits:
         # Untrusted tool output: a list/dict rule is unhashable and an int path can't join a Path.
         if not isinstance(h, dict) or not isinstance(h.get("rule"), str) or not h["rule"] \
-                or not isinstance(h.get("path"), str) or not h["path"]:
+                or not isinstance(h.get("path"), str) or not _in_repo(root, h["path"]):
             dropped_findings.suite_drop(repo_name, "malformed_hit", h)
             continue
         m = meta.get(h.get("rule")) or {}
