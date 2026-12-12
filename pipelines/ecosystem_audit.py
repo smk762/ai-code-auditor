@@ -166,13 +166,14 @@ def run() -> None:
             "Acquiring distributed pipeline lock (set REDIS_URL to a reachable host; "
             "or rely on no-lock fallback if REDIS_LOCK_REQUIRED is not set) …"
         )
-        with pipeline_lock("ecosystem-audit", ttl_s=7200):
+        with pipeline_lock("ecosystem-audit", ttl_s=7200) as lock:
             logger.info("Pipeline lock step complete — starting scan of %d repo(s) …", len(cfg.repos))
             resume_run_id = os.getenv("AI_AUDIT_RESUME_RUN_ID", "")
             completed = completed_repos_for_run("ecosystem-audit", resume_run_id) if resume_run_id else set()
             t0 = time.monotonic()
             _scan_and_extract(cfg.repos, meta, completed, all_units, repo_roots, repo_files)
             meta.mark_stage("scan_and_extract", int((time.monotonic() - t0) * 1000), status="partial_success" if meta.errors else "success")
+            lock.ensure_held()  # each stage writes shared state: stop as soon as the lock is gone
             meta.current_stage = "graph_and_embedding_index"
             record_run_progress(meta)
             logger.info(
@@ -188,6 +189,7 @@ def run() -> None:
                 raise RuntimeError(f"Embedding provider health check failed: {reason}")
             embedding_index.rebuild(all_units)
             meta.mark_stage("graph_and_embedding_index", int((time.monotonic() - t1) * 1000))
+            lock.ensure_held()  # each stage writes shared state: stop as soon as the lock is gone
             meta.current_stage = "pattern_mining"
             record_run_progress(meta)
             logger.info("Pattern mining and duplicate detection …")
@@ -229,6 +231,7 @@ def run() -> None:
             write_extraction_candidates_yaml(extraction_candidates, output_dir=cfg.output_dir, ecosystem_name="smk-stack")
             write_extraction_candidates_markdown(extraction_candidates, output_dir=cfg.output_dir)
             meta.mark_stage("pattern_mining", int((time.monotonic() - t2) * 1000))
+            lock.ensure_held()  # each stage writes shared state: stop as soon as the lock is gone
             meta.current_stage = "governance_and_reports"
             record_run_progress(meta)
             logger.info("Architecture / governance and report generation …")
