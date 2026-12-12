@@ -87,14 +87,17 @@ _KEY_NAME = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?"
 _KEY_HEAD = re.compile(rf"-{{4,5}} ?BEGIN {_KEY_NAME}(?: ?-{{4,5}})?")
 _KEY_FOOT = re.compile(rf"-{{4,5}} ?END {_KEY_NAME}(?: ?-{{4,5}})?")
 _KEY_GUTTER = re.compile(r"(?m)^[ \t]*\d+[ \t]*[|:]")  # a line-number gutter (``   12| ``) on a numbered excerpt
+# a line's diff marker (``-`` removed, ``+`` added) or comment prefix (``#``, ``//``, `` * ``, ``;``, ``>``)
+_KEY_LINE_PREFIX = re.compile(r"(?m)^[ \t]*(?:[-+#;>*]|//)[ \t]*")
 _KEY_FIELD = re.compile(r"(?m)^[ \t\"']*[A-Za-z-]+: [^\n\\]*")  # Proc-Type:, DEK-Info:, Comment: ...
-# newlines (real, or escaped once or more: a JSON string inside a JSON string), quotes and concatenation
-_KEY_SEPARATORS = re.compile(r"\\+[nr\"']|[\s\"'+,]")
+# newlines (real, or escaped once or more: a JSON string inside a JSON string), escaped slashes, quotes, concatenation
+_KEY_SEPARATORS = re.compile(r"\\+[nr\"'/]|[\s\"'+,]")
 _KEY_MAX = 16_384  # a footer further than this from its header belongs to something else
 _PEM_MIN_BODY = 40  # base64 characters: a key body, not a mention of the header
 _BASE64 = re.compile(r"[A-Za-z0-9+/=]+")
 _JWT_TAIL = re.compile(r"[A-Za-z0-9_\-.+/=]*")
-_TEMPLATE = re.compile(r"[{}$%<>]")  # a URL password that is a template slot (``{pw}``, ``${PW}``, ``%s``), not a value
+# a URL password that is a template slot (``{pw}``, ``${PW}``, ``%s``), not a value; ``%40`` is percent-encoding, a value
+_TEMPLATE = re.compile(r"[{}$<>]|%(?![0-9A-Fa-f]{2})")
 # A URL "password" that is a word standing for one (docs: ``user:password@host``), a digit run (``alpine:3@sha256``)
 # or too short to be a credential is left as it is.
 _URL_PLACEHOLDERS = frozenset({"password", "passwd", "pass", "token", "secret", "pat", "apikey", "api_key", "key"})
@@ -162,7 +165,7 @@ def _jwt_end(text: str, start: int, end: int) -> int | None:
 
 def _key_body(between: str) -> int:
     """How many base64 characters *between* holds when it is nothing but a key body; 0 when it is anything else."""
-    bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", _KEY_GUTTER.sub("", between)))
+    bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", _KEY_LINE_PREFIX.sub("", _KEY_GUTTER.sub("", between))))
     return len(bare) if _BASE64.fullmatch(bare) else 0
 
 
