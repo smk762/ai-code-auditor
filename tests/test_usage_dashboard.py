@@ -104,6 +104,8 @@ def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch, set_l
     ((10, 100, 50, 9, [("audit", 15, 15)]), "warning"),
     ((100, 100, 140), "critical"),
     ((500, None, 900), "info"),
+    ((0, 0, 0), "critical"),  # a total cap of 0 refuses every call: it is a cap, not "no cap"
+    ((10, 100, 50, 9, [("recurrence", 0, 0)]), "info"),  # a lane switched off at 0 is not an alert
 ])
 def test_status_severity_follows_the_dashboard_thresholds(args, severity) -> None:
     from auditor.usage_dashboard import usage_status
@@ -131,6 +133,33 @@ def test_status_text_is_short_and_speakable() -> None:
     assert "cap is reached" in full["spoken"]
     assert usage_status(_status_input(3, None, 9))["summary"] == (
         "Claude API spend this month: $3.00 (no cap), projected $9.00; resets in 9 days")
+
+
+def test_status_text_at_the_edges_of_a_cap() -> None:
+    from auditor.usage_dashboard import usage_status
+
+    zero = usage_status(_status_input(0, 0, 0))
+    assert zero["summary"].startswith("Claude API spend this month: $0.00 of $0 cap (100%)")
+    assert "cap is reached" in zero["spoken"] and "no cap" not in zero["spoken"]
+    off = usage_status(_status_input(5, 100, 9, 9, [("recurrence", 0, 0)]))
+    assert "lane" not in off["summary"] and "lane" not in off["spoken"]
+
+    # just under the cap is never shown as 100%: that figure means calls are refused
+    close = usage_status(_status_input(199.6, 200, 199.9))
+    assert "(99%)" in close["summary"] and "99 percent" in close["spoken"] and close["severity"] == "notice"
+    assert "(100%)" in usage_status(_status_input(200, 200, 200))["summary"]
+    assert "(125%)" in usage_status(_status_input(250, 200, 250))["summary"]
+
+    # a large or fractional cap is written out, not rounded to six digits or put in scientific notation
+    assert "of $1500000 cap" in usage_status(_status_input(10, 1_500_000, 50))["summary"]
+    assert "of $12345.67 cap" in usage_status(_status_input(10, 12345.67, 50))["summary"]
+
+    # a notice raised by a lane says which lane, in the spoken line as in the summary
+    near = usage_status(_status_input(10, 100, 50, 9, [("audit_batch", 13, 15)]))
+    assert near["severity"] == "notice" and "The audit batch lane is close to its cap." in near["spoken"]
+    two = usage_status(_status_input(10, 100, 50, 9, [("audit", 13, 15), ("wiki", 9, 10)]))
+    assert "The audit and wiki lanes are close to their caps." in two["spoken"]
+    assert not set("$%_;:/") & set(two["spoken"])
 
 
 def test_process_table_escapes_process_names() -> None:
