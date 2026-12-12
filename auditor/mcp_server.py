@@ -133,7 +133,7 @@ def _explain(resp: httpx.Response) -> str:
                 "header 'X-API-Token: <value of AI_AUDIT_AGENT_TOKEN>'. Use the token of the model you are running "
                 "as, never another model's. Each Claude model's token is in the Argus suite file "
                 f"(~/.config/argus/suite.env, then {agent_tokens.SUITE_FILE}: {', '.join(agent_tokens.SUITE_TOKEN_VARS)}); "
-                "for another agent, or if it has none for you, ask the user to issue one (ai-audit agent-token add --agent <tool>:<model> "
+                f"{agent_tokens.SUITE_OTHER_NOTE}. If it has none for you, ask the user to issue one (ai-audit agent-token add --agent <tool>:<model> "
                 f"--scope work). The API said: {detail}")
     if code == 429:
         wait = resp.headers.get("retry-after", "a few")

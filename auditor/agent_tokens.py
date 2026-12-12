@@ -104,6 +104,11 @@ SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH
 SUITE_FILE = "/etc/argus/suite.env"  # the host-wide copy; a person's own comes first
 USER_SUITE_FILE = '"${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env"'  # as the shell command names it
 SUITE_TOKEN_VARS = ("AUDIT_WORK_OPUS", "AUDIT_WORK_SONNET", "AUDIT_WORK_HAIKU", "AUDIT_WORK_FABLE")
+# Any other tool or model keeps its token under the name suite_var gives it, the line `agent-token add --suite-line`
+# prints. Without this, a Grok session read only the Claude names, found none for itself and stopped.
+SUITE_OTHER_EXAMPLE = "AUDIT_WORK_CURSOR_GROK_4_7"  # suite_var("cursor:grok-4.7", "work"); a test holds them equal
+SUITE_OTHER_NOTE = ("on any other tool or model, AUDIT_WORK_<TOOL>_<MODEL>, the line `ai-audit agent-token add "
+                    "--suite-line` prints (" + SUITE_OTHER_EXAMPLE + " for Grok 4.7 in Cursor)")
 
 
 def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (USER_SUITE_FILE, SUITE_FILE)) -> str:
@@ -121,7 +126,7 @@ SUITE_TOKEN_STEP = (
     "tool and model. If AI_AUDIT_AGENT_TOKEN is empty or credits another model, load your model's line from the Argus "
     "suite file (your own ~/.config/argus/suite.env first, then " + SUITE_FILE + "), reading only that one line and "
     "never printing it: `" + SUITE_TOKEN_COMMAND + "` "
-    "(AUDIT_WORK_SONNET, AUDIT_WORK_HAIKU or AUDIT_WORK_FABLE on those models). Don't source the whole file: it also "
+    "(AUDIT_WORK_SONNET, AUDIT_WORK_HAIKU or AUDIT_WORK_FABLE on those models; " + SUITE_OTHER_NOTE + "). Don't source the whole file: it also "
     "holds the shared token and provider keys. If that fails (no token for your model) or you still get a 401, stop "
     "and say so: never work under another model's token or the shared one. Ask the user for a token "
     "(`ai-audit agent-token add --agent <tool>:<model> --scope work`); don't search .env or settings files for it."
