@@ -634,6 +634,7 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
     from auditor.agent_pack import (
         AgentCodingPack,
         load_pack,
+        pack_lock,
         rebuild_index,
         refresh_pack_rag,
         write_pack,
@@ -714,19 +715,21 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
             write_pack(pack, out, preserve_status=False)
             changed = True
         # Done when every repo with open findings in the class is covered (#771): one repo's guard is progress.
-        fresh = load_pack(out, v.id) or {}
-        if not fresh:
-            continue
-        fgov = fresh.get("governance") or {}
-        cov = coverage(fgov, _affected(out, fgov.get("children") or []))
-        resolve = fresh.get("status") in ACTIVE and cov["done"]
-        if resolve or fgov.get("class_coverage") != cov:
-            pack = AgentCodingPack.from_dict(fresh, fallback_id=v.id)
-            pack.governance["class_coverage"] = cov
-            if resolve:
-                pack.apply_status("resolved", f"class coverage complete: {coverage_line(cov)}")
-            write_pack(pack, out, preserve_status=False)
-            changed = True
+        # Locked load → write, so a guard, exemption or status recorded meanwhile isn't overwritten by a stale copy.
+        with pack_lock(out):
+            fresh = load_pack(out, v.id) or {}
+            if not fresh:
+                continue
+            fgov = fresh.get("governance") or {}
+            cov = coverage(fgov, _affected(out, fgov.get("children") or []))
+            resolve = fresh.get("status") in ACTIVE and cov["done"]
+            if resolve or fgov.get("class_coverage") != cov:
+                pack = AgentCodingPack.from_dict(fresh, fallback_id=v.id)
+                pack.governance["class_coverage"] = cov
+                if resolve:
+                    pack.apply_status("resolved", f"class coverage complete: {coverage_line(cov)}")
+                write_pack(pack, out, preserve_status=False)
+                changed = True
     if changed:
         rebuild_index(out, public_base_url=public_base_url)
     rep.update({"proofs": proofs, "closed": closed, "exceptions": exceptions, "waiting": len(waiting),

@@ -141,3 +141,25 @@ def test_recheck_leaves_a_resolved_class_pack_with_no_open_findings(tmp_path: Pa
         child(tmp_path, pid, repo, status="resolved")
     rep = cp.recheck_resolved(tmp_path, dry_run=True)
     assert rep["reopen"] == [] and [c["pack"] for c in rep["covered"]] == [PID]
+
+
+def test_a_pass_on_a_resolved_class_pack_leaves_a_persons_override(tmp_path: Path) -> None:
+    three_repos(tmp_path)
+    prove(tmp_path, "r1")
+    update_pack_status(tmp_path, PID, "resolved", override_reason="a person decided this class is done here")
+    after = update_pack_status(tmp_path, PID, "resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)",
+                               via_validate_patch=True, verification_updates={"evidence": {"kind": "tests"}})
+    assert after["status"] == "resolved" and after["status_note"].startswith("manual override: ")
+    assert after["verification"]["evidence"]["kind"] == "tests"
+    assert [k["pack"] for k in cp.recheck_resolved(tmp_path, dry_run=True)["kept_override"]] == [PID]
+
+
+def test_the_api_reports_the_status_a_class_pack_got(tmp_path: Path, monkeypatch) -> None:
+    from auditor import audit_api
+
+    three_repos(tmp_path)
+    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setattr(audit_api, "_load_pack_for_repo", lambda pid, repo: (load_pack(tmp_path, pid), ""))
+    monkeypatch.setattr("auditor.agent_pack.refresh_pack_rag", lambda *a, **k: None)
+    out = audit_api._resolve_pack_after_validation(PID, repo="r1", tool="pytest")
+    assert out["updated"] and out["status"] == "in_progress"
