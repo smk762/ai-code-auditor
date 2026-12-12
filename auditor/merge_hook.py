@@ -73,6 +73,26 @@ def merge_audit_batch() -> bool:
     return _bool_env("AI_AUDIT_MERGE_AUDIT_BATCH", True)
 
 
+def merge_pre_existing_packs() -> bool:
+    """Every ``pre_existing`` finding of a merge refresh becomes a pack, as before #617 task 4. Off (the default),
+    only :func:`becomes_pack`'s do, and the rest are kept as report rows (:data:`REPORT_ROWS_LOG`)."""
+    return _bool_env("AI_AUDIT_MERGE_PRE_EXISTING_PACKS", False)
+
+
+_PACK_SEVERITIES = frozenset({"CRITICAL", "HIGH"})
+
+
+def becomes_pack(origin: str, severity: str, *, nightly_reads: bool) -> bool:
+    """Whether a merge refresh's finding becomes a pack (#617 task 4, #645 task 1). An ``introduced`` one always
+    does. A ``pre_existing`` one (old code the review re-read: the hunk's unit or an importer) does when it is HIGH
+    or above, or when its file is one the nightly scan never reads (``repo_scanner.scanned_paths``), so nothing else
+    would report it. The importer review stays as it is: on 2026-12-12 it held 108 bugs proven by a repro test, all
+    pre-existing; this keeps their 83 HIGH and leaves 16 MEDIUM and 9 LOW as report rows."""
+    from auditor.diff_auditor import INTRODUCED
+
+    return origin == INTRODUCED or str(severity or "").upper() in _PACK_SEVERITIES or not nightly_reads
+
+
 def merge_debounce_s() -> int:
     return max(0, _int_env("AI_AUDIT_MERGE_DEBOUNCE_S", 900))
 
@@ -535,6 +555,7 @@ def run_merge_refresh(
             logger.warning("merge diff failed for %s (%s..%s): %s", repo_cfg.name, before, after, exc)
 
     findings_count = 0
+    report_rows = 0  # pre-existing findings kept as report rows instead of packs (#617 task 4)
     by_origin: dict[str, int] = {}  # findings on lines the merge added vs older code beside them (#617)
     introduced_sev: dict[str, int] = {}
     pr_credit: dict[str, Any] = {}  # introduced findings split by the PR that wrote the line (#675)
@@ -595,8 +616,13 @@ def run_merge_refresh(
                         [(added_path(f.file_path, added, mirror) or "", f.line, f.severity)
                          for f, o in zip(result.findings, origins, strict=True) if o == INTRODUCED],
                         prefix=base.prefix)
+                    to_pack, pack_origins = list(result.findings), list(origins)
+                    if not merge_pre_existing_packs():
+                        to_pack, pack_origins, report_rows = _split_report_rows(
+                            result.findings, origins, repo_cfg, tree, mirror, out,
+                            {"repo": repo_cfg.name, "run_id": run_id, "before": range_start, "after": after})
                     packs = emit_packs_from_findings(
-                        result.findings,
+                        to_pack,
                         output_dir=out,
                         repo_path=mirror,
                         code_root=tree,
@@ -606,7 +632,7 @@ def run_merge_refresh(
                         transitively_affected=sorted(result.impact.transitively_affected),
                         public_base_url=public_base_url(),
                         ingest_rag=do_rag,
-                        diff_origins=origins,
+                        diff_origins=pack_origins,
                     )
                     packs_ids.extend(p.work_item_id for p in packs)
             else:
@@ -621,9 +647,14 @@ def run_merge_refresh(
             if static_warned and not not_audited:
                 message = "; ".join((message or "audited",
                                      f"{len(static_warned)} scanner warning(s) to triage (static_warnings)"))
+            if report_rows and not not_audited:
+                kept = (f"{report_rows} pre-existing finding(s) kept as report rows ({REPORT_ROWS_LOG}), "
+                        "left to the nightly scan")
+                message = "; ".join((message or "audited", kept))
             if not_audited:
                 findings_count = 0  # none were emitted
                 by_origin, introduced_sev, pr_credit = {}, {}, {}
+                report_rows = 0
                 message = ("merge waiting for its batch review; the next poll audits it from the cache" if waiting
                            else "merge not audited; world pack left as the last audited run built it")
             else:
@@ -647,7 +678,8 @@ def run_merge_refresh(
     if not not_audited:
         record_merge_audit(out, {"repo": repo_cfg.name, "run_id": run_id, "before": range_start, "after": after,
                                  "findings": findings_count, "findings_by_origin": by_origin,
-                                 "introduced_by_severity": introduced_sev, **pr_credit})
+                                 "introduced_by_severity": introduced_sev,
+                                 "pre_existing_report_rows": report_rows, **pr_credit})
     return {
         "repo": repo_cfg.name,
         "ok": not not_audited,
@@ -666,6 +698,7 @@ def run_merge_refresh(
         "findings": findings_count,
         "findings_by_origin": by_origin,
         "introduced_by_severity": introduced_sev,
+        "pre_existing_report_rows": report_rows,
         "unreviewed_files": unreviewed,
         "static_failures": static_failed,
         # Files a scanner couldn't analyse: listed for triage; they don't make the audit incomplete.
@@ -678,6 +711,73 @@ def run_merge_refresh(
 
 
 MERGE_AUDITS_LOG = "merge_audits.jsonl"
+REPORT_ROWS_LOG = "merge_report_rows.jsonl"
+
+
+def _rel_to(path: str, root: Path) -> str:
+    try:
+        return Path(path).relative_to(root).as_posix()
+    except ValueError:
+        return Path(os.path.normpath(path)).as_posix()
+
+
+def _split_report_rows(findings: list[Any], origins: list[str], repo_cfg: Any, tree: Path, mirror: Path,
+                       out: str | Path, run: dict[str, Any]) -> tuple[list[Any], list[str], int]:
+    """The findings that become packs, their origins, and how many were kept as report rows instead
+    (:func:`becomes_pack`). Each row holds the whole finding, so it can be made a pack later. Rows that can't be
+    written become packs: a finding is never dropped. A nightly scope that can't be read keeps every finding a pack."""
+    from auditor.config import RepoConfig
+    from auditor.repo_scanner import scanned_paths
+
+    try:
+        # The merged tree as the nightly reads the mirror: same subpath and excludes.
+        scope = scanned_paths(RepoConfig(name=repo_cfg.name, path=str(tree),
+                                         subpath=str(getattr(repo_cfg, "subpath", "") or ""),
+                                         exclude=tuple(getattr(repo_cfg, "exclude", ()) or ())))
+    except (OSError, ValueError) as exc:
+        logger.warning("nightly scope of %s unreadable; every finding becomes a pack: %s", repo_cfg.name, exc)
+        return list(findings), list(origins), 0
+    keep: list[tuple[Any, str]] = []
+    rows: list[dict[str, Any]] = []
+    for f, o in zip(findings, origins, strict=True):
+        rel = _rel_to(f.file_path, mirror)
+        if becomes_pack(o, f.severity, nightly_reads=rel in scope):
+            keep.append((f, o))
+        else:
+            rows.append({**run, "origin": o, "file": rel, "line": f.line, "severity": f.severity, "class": f.type,
+                         "title": f.title, "finding": asdict(f)})
+    if rows:
+        try:
+            _append_report_rows(out, rows)
+        except OSError as exc:
+            logger.warning("could not keep %d report rows of %s; they become packs: %s", len(rows), run["run_id"], exc)
+            return list(findings), list(origins), 0
+    return [f for f, _ in keep], [o for _, o in keep], len(rows)
+
+
+def _append_report_rows(output_dir: str | Path, rows: list[dict[str, Any]]) -> None:
+    at = datetime.now(timezone.utc).isoformat()
+    text = "".join(json.dumps({"at": at, **r}, sort_keys=True, default=str) + "\n" for r in rows)
+    with (Path(output_dir) / REPORT_ROWS_LOG).open("a", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def load_report_rows(output_dir: str | Path) -> list[dict[str, Any]]:
+    """The merge refreshes' pre-existing findings kept as report rows (:data:`REPORT_ROWS_LOG`), oldest first."""
+    path = Path(output_dir) / REPORT_ROWS_LOG
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
 
 
 def record_merge_audit(output_dir: str | Path, row: dict[str, Any]) -> None:
