@@ -189,6 +189,13 @@ def test_evaluate_appends_history_before_atomically_replacing_report(tmp_path: P
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
 
+def test_a_history_row_cut_short_by_a_crash_does_not_swallow_the_next_row(tmp_path: Path) -> None:
+    history_path = tmp_path / trust_eval.HISTORY_NAME
+    history_path.write_text('{"at": "2026-11-01T00:00:00+00:00", "statuses": {"a": "pass"}}\n{"at": "2026-11-0')
+    rep = trust_eval.evaluate(tmp_path)
+    assert [r["at"] for r in trust_eval._read_jsonl(history_path)] == ["2026-11-01T00:00:00+00:00", rep["at"]]
+
+
 def test_evaluate_quietly_refreshes_a_week_old_seeded_eval(tmp_path: Path, monkeypatch) -> None:
     calls = []
     (tmp_path / trust_eval.SEEDED_NAME).write_text(json.dumps(seeded(age_days=1)))

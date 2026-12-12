@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import binomial
-from auditor.fsutil import atomic_write_text
+from auditor.fsutil import append_line, atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -523,10 +523,7 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
     report["exit"]["met"] = (report["exit"]["gates_two_weeks"]["met"] and report["exit"]["metrics_four_weeks"]["met"]
                              and report["summary"]["pending"] == 0)
     if record:
-        with (out / HISTORY_NAME).open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"at": at, "statuses": statuses}) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        append_line(out / HISTORY_NAME, json.dumps({"at": at, "statuses": statuses}))
         atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))
     return report
 

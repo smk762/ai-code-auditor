@@ -28,3 +28,11 @@ def test_data_is_fsynced_before_the_rename_and_the_dir_after(tmp_path: Path, mon
     assert target.read_text() == '{"new": true}\n'
     assert events == ["fsync-file", "replace", "fsync-dir"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json"]
+
+
+def test_append_line_ends_a_row_cut_short_before_appending(tmp_path: Path) -> None:
+    log = tmp_path / "h.jsonl"
+    fsutil.append_line(log, '{"a": 1}')  # a new file: no leading newline
+    log.write_bytes(log.read_bytes() + b'{"b": ')  # a crash mid-append
+    fsutil.append_line(log, '{"c": 3}\n')
+    assert log.read_text().splitlines() == ['{"a": 1}', '{"b": ', '{"c": 3}']
