@@ -224,6 +224,26 @@ def test_an_unmerged_guard_is_invalid(tmp_path: Path, monkeypatch) -> None:
     assert g["status"] == "invalid" and "isn't on the mirror" in g["note"]
 
 
+def test_a_guard_test_that_lists_files_with_git_runs_on_the_export(tmp_path: Path, monkeypatch) -> None:
+    # #771: the export is class_packs._export's, which was a bare ``git archive``; a proof test listing the
+    # repo with ``git ls-files`` (as ``tests/repo_files.repo_files()`` does) exited 128 there, so the guard read
+    # as "already fails unplanted". The clean export and each planted copy are git checkouts.
+    listed = ('    files = [REPO / p for p in __import__("subprocess").run(\n'
+              '        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "pkg/*.py"],\n'
+              '        cwd=REPO, capture_output=True, check=True).stdout.decode().split("\\0") if p]\n')
+    out, mirrors, seeds = _setup(tmp_path, monkeypatch)
+    repo = tmp_path / "mirror" / "demo"
+    old = _git(repo, "rev-parse", "HEAD")
+    test = repo / "tests/test_guard.py"
+    test.write_text(test.read_text().replace('    files = sorted((REPO / "pkg").rglob("*.py"))\n', listed))
+    _git(repo, "commit", "-qam", "list with git")
+    pack = out / "agent_packs/pack-class-silent-failure.yaml"
+    pack.write_text(pack.read_text().replace(old, _git(repo, "rev-parse", "HEAD")))
+    g = _run(out, mirrors, seeds)["guards"][0]
+    assert g["status"] == "ok", g
+    assert {s["seed"]: s["status"] for s in g["seeds"]} == {"t_except_pass": "caught", "t_except_continue": "caught"}
+
+
 def test_the_mirror_is_never_written(tmp_path: Path, monkeypatch) -> None:
     out, mirrors, seeds = _setup(tmp_path, monkeypatch)
     repo = tmp_path / "mirror" / "demo"
