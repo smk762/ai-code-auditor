@@ -1018,12 +1018,13 @@ def test_branch_worktree_refuses_to_reset_a_local_branch_ahead_of_origin(tmp_pat
     origin, co = tmp_path / "origin.git", tmp_path / "r"
     git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
     git(tmp_path, "clone", "-q", str(origin), str(co))
-    git(co, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+    who = ("-c", "user.email=t@t", "-c", "user.name=t")  # CI has no git identity
+    git(co, *who, "commit", "-q", "--allow-empty", "-m", "init")
     git(co, "push", "-q", "origin", "HEAD:dev")
     git(co, "checkout", "-q", "-b", "fix/kept")
-    git(co, "commit", "-q", "--allow-empty", "-m", "pushed")
+    git(co, *who, "commit", "-q", "--allow-empty", "-m", "pushed")
     git(co, "push", "-q", "origin", "fix/kept")
-    git(co, "commit", "-q", "--allow-empty", "-m", "only local")
+    git(co, *who, "commit", "-q", "--allow-empty", "-m", "only local")
     tip = git(co, "rev-parse", "fix/kept").strip()
     git(co, "checkout", "-q", "dev")  # the branch is not checked out, so a reset would be allowed
     with pytest.raises(RuntimeError, match="not on origin"):
