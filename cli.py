@@ -2565,8 +2565,7 @@ def _run_ask(
     provided_auth = auth_code or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
     token = auth_token or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
-    if token:
-        enforce_role(token, "analyst", "cli:ask")
+    _enforce_cli_role(cfg, token, "analyst", "cli:ask")
     index = EmbeddingIndex(cfg.embedding_index_path)
     search = SemanticSearch(index)
     if not search.enabled:
@@ -2918,8 +2917,7 @@ def _run_diff_audit(
     provided_auth = auth_code or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
     require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=provided_auth)
     token = auth_token or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
-    if token:
-        enforce_role(token, "analyst", "cli:diff-audit")
+    _enforce_cli_role(cfg, token, "analyst", "cli:diff-audit")
 
     repo = next((r for r in cfg.repos if r.name == repo_name), None)
     if repo is None:

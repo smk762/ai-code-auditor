@@ -180,3 +180,18 @@ def test_approve_extraction_of_an_unknown_candidate_exits_cleanly(monkeypatch, t
     monkeypatch.setattr(extraction, "decide", lambda *a, **k: None)
     with pytest.raises(SystemExit, match="Candidate id not found: no-such-id"):
         cli.main()
+
+
+@pytest.mark.parametrize("run", ["diff_audit", "ask"])
+def test_analyst_reads_without_jwt_are_refused_when_auth_is_on(monkeypatch, run) -> None:
+    # pack-ai-code-auditor-ad98604bcf: an unset AI_AUDIT_AUTH_TOKEN skipped the role check.
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=True, auth_code_env="X", repos=[]))
+    monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "EmbeddingIndex", lambda *a, **k: pytest.fail("ran past the gate"))
+    with pytest.raises(PermissionError, match="analyst JWT"):
+        if run == "diff_audit":
+            cli._run_diff_audit(repo_name="r")
+        else:
+            cli._run_ask("q")
