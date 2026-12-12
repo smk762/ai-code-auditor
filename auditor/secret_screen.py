@@ -28,8 +28,9 @@ and the private-key plugin matches only the header line, so a private key is fou
 (:func:`_key_end`), header to footer, also inside a numbered excerpt (``   12| ``) or a string escaped more than once.
 Built in beside them (:data:`BUILTIN`): this project's own providers' key formats that detect-secrets 1.5.0 lacks
 (GitHub fine-grained PATs, Anthropic, Google/Gemini, xAI, and OpenAI project, service-account and admin keys), and a
-URL password after an empty user name (``redis://:<value>@host``). The list is the providers this project calls, not
-every vendor. A match is replaced by its position, never by searching for its value again.
+URL password after an empty user name (``redis://:<value>@host``), and an AWS secret access key after its name or its
+key ID, unquoted too. The list is the providers this project calls, not every vendor. NpmDetector's pattern is
+swapped for a linear one (:data:`_LINEAR`). A match is replaced by its position, never by searching for its value again.
 
 **Fail closed.** If detect-secrets can't be imported, :class:`ScreenUnavailable` is raised and the request is not
 sent. There is no weaker built-in fallback: a broken install would otherwise go unnoticed while sending less-screened
@@ -89,7 +90,9 @@ PLUGINS: dict[str, str] = {
 _KEY_NAME = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?"
 _KEY_HEAD = re.compile(rf"-{{4,5}} ?BEGIN {_KEY_NAME}(?: ?-{{4,5}})?")
 _KEY_FOOT = re.compile(rf"-{{4,5}} ?END {_KEY_NAME}(?: ?-{{4,5}})?")
-_KEY_GUTTER = re.compile(r"(?m)^[ \t]*\d+[ \t]*[|:]")  # a line-number gutter (``   12| ``) on a numbered excerpt
+# a line-number gutter: a numbered excerpt's (``   12| ``) or a ``grep -n`` hit's (``path/to/key.pem:12:``)
+_KEY_GUTTER = re.compile(r"(?m)^(?:[^\n:]{1,1024}:)?[ \t]*\d+[ \t]*[|:]")
+_KEY_ESCAPED_NEWLINE = re.compile(r"\\+[nr]")  # ``\n`` in a string, escaped once or more: a line start too
 # a line's diff marker (``-`` removed, ``+`` added) or comment prefix (``#``, ``//``, `` * ``, ``;``, ``>``)
 _KEY_LINE_PREFIX = re.compile(r"(?m)^[ \t]*(?:[-+#;>*]|//)[ \t]*")
 _KEY_FIELD = re.compile(r"(?m)^[ \t\"']*[A-Za-z-]+: [^\n\\]*")  # Proc-Type:, DEK-Info:, Comment: ...
@@ -116,6 +119,8 @@ _URL_MIN = 4
 # (``%3D``): those end in a letter or digit but are not part of the token.
 _TOKEN_EDGE = r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
 _TOKEN_END = r"(?![A-Za-z0-9_-])"
+_AWS_SECRET = (r"(?<![A-Za-z0-9/+])(?=[A-Za-z0-9/+]{0,39}[a-z])(?=[A-Za-z0-9/+]{0,39}[A-Z])"
+               r"([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])")
 BUILTIN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("github-pat", re.compile(rf"{_TOKEN_EDGE}github_pat_[A-Za-z0-9_]{{70,255}}{_TOKEN_END}")),
     ("anthropic-key", re.compile(rf"{_TOKEN_EDGE}sk-ant-[A-Za-z0-9_-]{{40,}}")),
@@ -123,6 +128,12 @@ BUILTIN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("xai-key", re.compile(rf"{_TOKEN_EDGE}xai-[A-Za-z0-9]{{48,}}{_TOKEN_END}")),
     ("openai-key", re.compile(rf"{_TOKEN_EDGE}sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{{40,}}")),
     ("url-password", re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://:([^\s:/?#\[\]@!$&'()*+,;=\"]+)@")),
+    # An AWS secret access key: detect-secrets finds one only inside quotes within 20 characters of ``aws``. Here also
+    # after a name for it (``AWS_SECRET_ACCESS_KEY=``, ``secretAccessKey:``, unquoted too) or a little after an access
+    # key ID (``NewStaticCredentials("AKIA…", "<secret>")``). Mixed case, so a 40-character hex digest is no hit.
+    ("aws-key", re.compile(rf"(?i:secret[_-]?access[_-]?key|aws[_-]?secret(?:[_-]?access)?[_-]?key)[\"']?\s*"
+                           rf"(?::=|=>|[:=])\s*[\"']?{_AWS_SECRET}")),
+    ("aws-key", re.compile(rf"(?:AKIA|ASIA)[0-9A-Z]{{16}}[^\n]{{0,160}}?{_AWS_SECRET}")),
 )
 
 
@@ -144,6 +155,15 @@ class Screened:
     hits: tuple[Hit, ...]
 
 
+# detect-secrets patterns that scan a long line in quadratic time, swapped for a linear one with the same value group.
+# NpmDetector's ``//.+/:_authToken=`` retries ``.+`` from every ``//`` (100 KB of ``//`` took 15 s); the ``//`` before
+# the registry adds nothing, since ``/:_authToken=`` is the .npmrc key itself.
+_LINEAR: dict[str, re.Pattern[str]] = {
+    r"\/\/.+\/:_authToken=\s*((npm_.+)|([A-Fa-f0-9-]{36})).*":
+        re.compile(r"/:_authToken=\s*((npm_.+)|([A-Fa-f0-9-]{36}))"),
+}
+
+
 @functools.cache
 def _patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
     """(kind, compiled pattern) for every chosen plugin, in a fixed order. ScreenUnavailable without detect-secrets."""
@@ -157,7 +177,8 @@ def _patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
     missing = sorted(set(PLUGINS) - set(by_name))
     if missing:
         raise ScreenUnavailable(f"detect-secrets lacks the plugins {missing}: the installed version is not the pin")
-    return tuple((PLUGINS[name], rx) for name in sorted(PLUGINS) for rx in by_name[name].denylist)
+    return tuple((PLUGINS[name], _LINEAR.get(rx.pattern, rx))
+                 for name in sorted(PLUGINS) for rx in by_name[name].denylist)
 
 
 def available() -> bool:
@@ -187,7 +208,8 @@ def _jwt_end(text: str, start: int, end: int) -> int | None:
 
 def _key_body(between: str) -> int:
     """How many base64 characters *between* holds when it is nothing but a key body; 0 when it is anything else."""
-    bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", _KEY_LINE_PREFIX.sub("", _KEY_GUTTER.sub("", between))))
+    lines = _KEY_ESCAPED_NEWLINE.sub("\n", between)
+    bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", _KEY_LINE_PREFIX.sub("", _KEY_GUTTER.sub("", lines))))
     return len(bare) if _BASE64.fullmatch(bare) else 0
 
 
