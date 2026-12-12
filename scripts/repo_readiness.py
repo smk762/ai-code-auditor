@@ -324,14 +324,17 @@ def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, 
     else:
         L.append("**No README.**")
     if rev and "findings" in rev:
-        L.append(f"README accuracy: {rev['readme_freshness']}/5. {rev['summary']}")
+        L.append(f"README accuracy: {rev.get('readme_freshness', '?')}/5. {rev.get('summary', '')}")
     L.append("")
     if rev and rev.get("findings"):
         L += ["## README / docs vs code", ""]
         order = {"high": 0, "medium": 1, "low": 2}
-        for f in sorted(rev["findings"], key=lambda f: order.get(str(f.get("severity", "")).lower(), 3)):
-            L.append(f"- [ ] **{f['severity']} · {f['kind']}**: {f['fix']}  \n"
-                     f"  Docs: {f['readme_says']}  \n  Code: {f['code_shows']} (`{f['evidence']}`)")
+        for f in sorted(rev["findings"], key=lambda f: order.get(str(f.get("severity", "") if isinstance(f, dict) else "").lower(), 3)):
+            if not isinstance(f, dict):
+                continue
+            L.append(f"- [ ] **{f.get('severity', '?')} · {f.get('kind', '?')}**: {f.get('fix', '?')}  \n"
+                     f"  Docs: {f.get('readme_says', '?')}  \n  Code: {f.get('code_shows', '?')} "
+                     f"(`{f.get('evidence', '?')}`)")
         L.append("")
     if pre["opsec"]:
         L += ["## Opsec (published docs must pass, see argus-studio#169 Approach 6)", ""]
