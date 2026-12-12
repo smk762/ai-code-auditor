@@ -146,6 +146,23 @@ def test_a_key_in_a_numbered_excerpt_or_escaped_twice_is_replaced() -> None:
         assert "private-key" in {h.kind for h in out.hits}
 
 
+def test_a_key_in_a_diff_a_comment_or_with_escaped_slashes_is_replaced() -> None:
+    lines = PEM.splitlines()
+    for text in ("".join(f"-{ln}\n" for ln in lines), "".join(f"+{ln}\n" for ln in lines),
+                 "".join(f"# {ln}\n" for ln in lines), "".join(f" * {ln}\n" for ln in lines),
+                 "".join(f"-{ln}\n" for ln in lines[:3]), json.dumps(PEM).replace("/", "\\/")):
+        out = secret_screen.screen_text(text)
+        assert _leaks(out.text) == [] and out.text.count("\n") == text.count("\n")
+        assert [h.kind for h in out.hits] == ["private-key"]
+
+
+def test_a_percent_encoded_url_password_is_replaced_and_a_printf_slot_is_not() -> None:
+    out = secret_screen.screen_text(f"DB = 'postgres://app:{URL_PASSWORD[:6]}%40{URL_PASSWORD[6:]}@db/app'")
+    assert URL_PASSWORD[6:] not in out.text and [h.kind for h in out.hits] == ["url-password"]
+    slots = "A = 'postgres://app:%s@db/app' % pw\nB = 'postgres://app:%(pw)s@db/app'\n"
+    assert secret_screen.screen_text(slots).text == slots
+
+
 def test_a_jwt_followed_by_a_path_or_a_full_stop_is_replaced() -> None:
     for text in (f"https://x/verify/{JWT}/a", f"see {JWT}.x for details", f"token {JWT}."):
         out = secret_screen.screen_text(text)
@@ -565,6 +582,34 @@ def test_wiki_eval_call(monkeypatch: pytest.MonkeyPatch) -> None:
     r = we.call(cl, "claude-haiku-5-5", "low", system=[{"type": "text", "text": SECRETS_FILE}],
                 content=f"Page:\n{SECRETS_FILE}", max_tokens=100)
     assert r["text"] == "ok" and len(sent) == 1 and _leaks(sent) == []
+
+
+def test_fixer_proxy_without_the_detector_sends_and_charges_nothing(no_detector: None, tmp_path: Path) -> None:
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from auditor import fixer_proxy as fp
+    from auditor.spend_ledger import SpendLedger
+
+    class _Upstream:
+        def stream(self, *a: Any, **k: Any) -> Any:
+            pytest.fail("an unscreened request was sent")
+
+    ledger = SpendLedger(tmp_path / "s.db")
+    meter = fp.Meter(ledger, total_usd=1.0, run_usd=0.6)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, "claude-opus-5-5", "k", _Upstream(), "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"model": "claude-opus-5-5", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    try:
+        conn = http.client.HTTPConnection(*srv.server_address, timeout=5)
+        conn.request("POST", "/run/r1/v1/messages", body=body.encode(), headers={"x-api-key": "access-key"})
+        status = conn.getresponse().status
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert status == 503 and list(ledger.rows_since(0)) == [] and meter._open == {}
 
 
 def test_fixer_proxy_forwards_the_screened_body(tmp_path: Path) -> None:
