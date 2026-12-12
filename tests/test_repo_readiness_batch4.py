@@ -57,3 +57,10 @@ def test_a_partial_review_renders_instead_of_raising_keyerror(monkeypatch) -> No
     rev = {"findings": [{"fix": "only a fix"}, "junk"]}
     body = mod.issue_body("argus-x", "a" * 40, GI, PRE | {"opsec": []}, rev, public=False)
     assert "only a fix" in body
+
+
+@pytest.mark.parametrize("findings", [None, 5, "none", {"a": 1}, ["junk", 3]])
+def test_findings_that_are_not_a_list_of_dicts_render_no_docs_section(monkeypatch, findings) -> None:
+    mod = _load(monkeypatch)
+    body = mod.issue_body("argus-x", "a" * 40, GI, PRE | {"opsec": []}, {"findings": findings}, public=False)
+    assert "## README / docs vs code" not in body

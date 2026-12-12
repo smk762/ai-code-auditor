@@ -313,6 +313,12 @@ def _opsec_item(hit: str, public: bool) -> str:
     return m.group("where") if m else "(location withheld)"
 
 
+def review_findings(rev: dict | None) -> list[dict]:
+    """The review's findings that can be rendered: a list of dicts, whatever shape the model returned."""
+    found = rev.get("findings") if rev else None
+    return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+
+
 def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, public: bool) -> str:
     L = [f"Audited at `dev` @ `{snap_sha[:10]}` by ai-code-auditor's scan-readiness check "
          f"(smk762/ai-code-auditor#8). The suite DeepWiki"
@@ -326,12 +332,10 @@ def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, 
     if rev and "findings" in rev:
         L.append(f"README accuracy: {rev.get('readme_freshness', '?')}/5. {rev.get('summary', '')}")
     L.append("")
-    if rev and rev.get("findings"):
+    if findings := review_findings(rev):
         L += ["## README / docs vs code", ""]
         order = {"high": 0, "medium": 1, "low": 2}
-        for f in sorted(rev["findings"], key=lambda f: order.get(str(f.get("severity", "") if isinstance(f, dict) else "").lower(), 3)):
-            if not isinstance(f, dict):
-                continue
+        for f in sorted(findings, key=lambda f: order.get(str(f.get("severity", "")).lower(), 3)):
             L.append(f"- [ ] **{f.get('severity', '?')} · {f.get('kind', '?')}**: {f.get('fix', '?')}  \n"
                      f"  Docs: {f.get('readme_says', '?')}  \n  Code: {f.get('code_shows', '?')} "
                      f"(`{f.get('evidence', '?')}`)")
@@ -431,8 +435,9 @@ def main() -> int:
             public = vis.get(name) == "PUBLIC" and name.startswith("argus-")
             (run / f"{name}.json").write_text(json.dumps({"sha": sha, "git": gi, "prechecks": pre, "review": rev}, indent=1))
             (run / "issues" / f"{name}.md").write_text(issue_body(name, sha, gi, pre, rev, public))
-            nf = len(rev.get("findings", [])) if rev else 0
-            hi = sum(str(f.get("severity", "")).lower() == "high" for f in rev.get("findings", [])) if rev else 0
+            findings = review_findings(rev)
+            nf = len(findings)
+            hi = sum(str(f.get("severity", "")).lower() == "high" for f in findings)
             rows.append((name, sha, gi, pre, rev, nf, hi))
             print(f"  {name:20} files={pre['source_files']:4} opsec={len(pre['opsec'])} "
                   f"readme={gi.get('readme') or '-'} findings={nf} (high {hi}) "
