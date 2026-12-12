@@ -43,9 +43,11 @@ Rule                    Closes an open finding pack when
 ``file_gone``           Its file is absent from the mirror's ``origin/dev`` (else ``HEAD``).
 ``not_rescanned``       (Nightly packs.) The last ``misses`` consecutive nightly scans of its repo
                         since it was last seen (``detected_at`` refreshes on every re-emit) don't
-                        report it, and its file changed since. When the file is unchanged (or its
-                        history unknown) the silence is the model's (#656): it also needs its
-                        cited lines gone, or else ``unchanged_misses`` silent scans in a row.
+                        report it, and its cited lines (``cited_core``) are gone from the ref. While
+                        they are still there, changed file or not, the silence is the model's
+                        (#656): it needs ``unchanged_misses`` silent scans in a row. A pack whose
+                        lines can't be checked (no snippet, unreadable file) closes at ``misses``
+                        when its file changed, else at ``unchanged_misses``.
 ``vendored``            Its file is a vendored copy (#303, ``auditor/vendored.py``): pinned by a manifest
                         and unedited, or under ``vendor/`` or ``third_party/``. The scanner no longer
                         reads it; the finding belongs to the source repo. Wontfix packs stay.
@@ -616,19 +618,24 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         if seen is None or not silent(misses):
             return None
         changed = m.last_change(p.path) if m is not None and m.ok else None
+        file_changed = changed is not None and changed > seen
         since = f"since {seen:%Y-%m-%d}"
-        if changed is not None and changed > seen:
+        # The silence is the model's, not the code's, while the cited lines are still there (#656), whatever else
+        # changed in the file: close at once only when they are gone, else after unchanged_misses scans in a row.
+        current = m.lines(p.path) if m is not None and m.ok else None
+        core = cited_core(p.snippet, p.line)
+        how = ("the file changed elsewhere" if file_changed else
+               "file history unavailable" if changed is None else "the file is unchanged (detector drift)")
+        if core and current is not None and m is not None:
+            if not code_still_there(core, current):
+                return close("not_rescanned", f"not reported by the last {misses} nightly scans {since}, and the "
+                             f"cited lines around L{p.line} are gone from {m.ref}")
+            how = f"the cited lines are still there; {how}"
+        elif file_changed:  # nothing to check the lines by: the change is the best evidence there is
             return close("not_rescanned", f"not reported by the last {misses} nightly scans {since}; "
                          "the file changed since")
-        # The file is unchanged (or its history unknown), so the silence is the model's, not the code's (#656):
-        # close at once only when the cited lines are gone, else after unchanged_misses scans in a row.
-        if (core := cited_core(p.snippet, p.line)) and m is not None and m.ok \
-                and (current := m.lines(p.path)) is not None and not code_still_there(core, current):
-            return close("not_rescanned", f"not reported by the last {misses} nightly scans {since}, and the "
-                         f"cited lines around L{p.line} are gone from {m.ref}")
         n = max(misses, unchanged_misses)
         if silent(n):
-            how = "file history unavailable" if changed is None else "the file is unchanged (detector drift)"
             return close("not_rescanned", f"not reported by the last {n} nightly scans {since}; {how}")
         return None
     if why := _code_changed(p, seq, m):

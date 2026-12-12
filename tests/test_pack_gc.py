@@ -143,13 +143,34 @@ def test_a_scan_miss_alone_never_closes_a_pack_whose_file_is_unchanged() -> None
     gone = {"x": FakeMirror({"app/calc.py": FIXED}, {"app/calc.py": at(0)})}
     r = plan([p], silent[:3], gone, now=NOW, misses=3)
     assert ids(r) == {"n": "not_rescanned"} and "cited lines around L2 are gone" in r["closures"][0].reason
-    changed = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(5)})}
-    assert ids(plan([p], silent[:3], changed, now=NOW, misses=3)) == {"n": "not_rescanned"}
+    changed_gone = {"x": FakeMirror({"app/calc.py": FIXED}, {"app/calc.py": at(5)})}
+    assert ids(plan([p], silent[:3], changed_gone, now=NOW, misses=3)) == {"n": "not_rescanned"}
+
+
+def test_a_changed_file_that_still_holds_the_cited_lines_waits_like_an_unchanged_one() -> None:
+    """#656 extended: a change elsewhere in the file doesn't make the scan's silence about these lines mean more.
+    While the cited lines are on dev the pack waits for unchanged_misses; only a pack whose lines can't be checked
+    (no snippet) still closes at misses when its file changed."""
+    changed = {"x": FakeMirror({"app/calc.py": ["# new header", *CODE]}, {"app/calc.py": at(5)})}
+    p = pack("n", seen=1)
+    silent = [scan(f"s{i}", 10 * i) for i in range(1, 11)]
+    assert ids(plan([p], silent[:3], changed, now=NOW, misses=3)) == {}
+    assert ids(plan([p], silent[:9], changed, now=NOW, misses=3, unchanged_misses=10)) == {}
+    r = plan([p], silent, changed, now=NOW, misses=3, unchanged_misses=10)
+    assert ids(r) == {"n": "not_rescanned"} and "last 10 nightly scans" in r["closures"][0].reason
+    assert "cited lines are still there" in r["closures"][0].reason
+
+    unchecked = pack("u", seen=1, snip="")  # nothing to look for: the old rule
+    r = plan([unchecked], silent[:3], changed, now=NOW, misses=3)
+    assert ids(r) == {"u": "not_rescanned"} and "the file changed since" in r["closures"][0].reason
+    unreadable = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(5)})}
+    unreadable["x"]._text = {}  # listed, but its text can't be read
+    assert ids(plan([p], silent[:3], unreadable, now=NOW, misses=3)) == {"n": "not_rescanned"}
 
 
 def test_not_rescanned_says_when_the_file_changed() -> None:
     m = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(15)})}
-    r = plan([pack("n", seen=1)], [scan("s1", 10), scan("s2", 20), scan("s3", 30)], m, now=NOW, misses=3)
+    r = plan([pack("n", seen=1, snip="")], [scan("s1", 10), scan("s2", 20), scan("s3", 30)], m, now=NOW, misses=3)
     assert "the file changed since" in r["closures"][0].reason
 
 
