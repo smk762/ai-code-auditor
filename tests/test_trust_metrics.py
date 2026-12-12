@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -419,8 +420,12 @@ def test_fetch_agent_prs_filters_and_paginates() -> None:
         return {"search": pages[variables["cursor"]] if "ai-code-auditor" in variables["q"] else
                 {"pageInfo": {"hasNextPage": False}, "nodes": [node(3, "fix: x", "pack-x-0123456789")]}}
 
-    prs = tm.fetch_agent_prs(gql, "o", repos={"x"})
+    prs = tm.fetch_agent_prs(gql, "o", repos={"x"}, start="2026-11", now=T0 + timedelta(days=40))
     assert [(p["number"], p["pack_ids"]) for p in prs] == [(1, []), (3, ["pack-x-0123456789", "pack-x-3"])]
+    # one query per repo, month and search term: none reaches GitHub's 1000-result cap
+    firsts = sorted(c["q"] for c in calls if c["cursor"] is None)
+    assert len(firsts) == 4 and all(q.startswith("repo:o/x is:pr is:merged merged:2026-1") for q in firsts)
+    assert {q.split()[3] for q in firsts} == {"merged:2026-11-01..2026-11-30", "merged:2026-12-01..2026-12-31"}
     assert prs[0]["commit_shas"] == ["c1"] and prs[0]["merge_sha"] == "m1"
     assert [p["claimed_agents"] for p in prs] == [[], ["cursor"]]  # what the trailers claim: display only
     # a row cached before the key was renamed still shows its claim
@@ -674,3 +679,92 @@ def test_came_back_names_the_later_pack_that_matched() -> None:
     back: dict = {}
     tm.recurrence_metric([a, b, new, linked], [scan("s2", 8, [])], came_back=back)
     assert {k: (v["source"], v["later"]) for k, v in back.items()} == {"a": ("pack", "n"), "b": ("link", "m")}
+
+
+# ── landings by ancestry: stranded heads, PRs into other branches, reverts ──
+
+def _repo_at(tmp_path: Path):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*a: str, hours: float = 0) -> str:
+        stamp = at(hours)
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True,
+                              env={**env, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}).stdout.strip()
+
+    def commit(msg: str, hours: float) -> str:
+        (tmp_path / "app.py").write_text(msg)
+        git("add", ".", hours=hours)
+        git("commit", "-qm", msg, hours=hours)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "dev")
+    commit("base", 0)
+    return git, commit
+
+
+def test_a_fix_lands_when_dev_first_holds_a_commit_that_names_it(tmp_path: Path) -> None:
+    git, commit = _repo_at(tmp_path)
+    git("checkout", "-qb", "fix/a")
+    commit("fix a\n\nPack: pack-x-aaaaaaaaaa", 6)  # committed at 6, merged at 8: it landed at 8
+    git("checkout", "-q", "dev")
+    git("merge", "-q", "--no-ff", "-m", "Merge fix/a", "fix/a", hours=8)
+    git("checkout", "-qb", "stranded")
+    commit("fix b\n\nPack: pack-x-bbbbbbbbbb", 7)  # a branch that never merges into dev
+    git("checkout", "-qb", "review-fix")
+    pr_into_branch = commit("fix c (a PR merged into a feature branch)", 7)
+    git("checkout", "-q", "dev")
+    commit("unrelated change to the same file", 9)  # the old rule took this as d's landing
+    git("checkout", "-qb", "fix/e")
+    e = commit("fix e\n\nPack: pack-x-eeeeeeeeee", 10)
+    git("checkout", "-q", "dev")
+    merge_e = (git("merge", "-q", "--no-ff", "-m", "Merge fix/e", "fix/e", hours=11), git("rev-parse", "HEAD"))[1]
+    commit(f"suite-rules: release as in v1\n\nReverts {merge_e[:7]} for this release.", 12)
+
+    h = tm.dev_history(tmp_path)
+    assert h is not None and h.arrival[e] == T0 + timedelta(hours=11)
+
+    def resolved(pid: str) -> tm.PackView:
+        return pack(pid, path="/m/x/app.py", status="resolved", history=[("resolved", 5, PYTEST)])
+
+    packs = [resolved(f"pack-x-{c * 10}") for c in "abcde"]
+    prs = [{"merged_at": at(7), "merge_sha": pr_into_branch, "commit_shas": [pr_into_branch],
+            "pack_ids": ["pack-x-cccccccccc"]}]
+    got = tm.dev_landings(packs, {"x": h}, prs, since=T0)
+    assert got.landed == {"pack-x-aaaaaaaaaa": T0 + timedelta(hours=8), "pack-x-bbbbbbbbbb": None,
+                          "pack-x-cccccccccc": None, "pack-x-eeeeeeeeee": T0 + timedelta(hours=11)}
+    assert got.untraced == {"pack-x-dddddddddd"}  # nothing names it: its unrelated file change is no landing
+    assert got.reverted == {"pack-x-eeeeeeeeee": T0 + timedelta(hours=12)}
+    # with the file changes, the untraced pack is estimated by its file's next change, and stays untraced
+    est = tm.dev_landings(packs, {"x": h}, prs, since=T0, changes={"x": tm.MirrorCommits(tmp_path).path_changes(at(0))})
+    assert est.landed["pack-x-dddddddddd"] is not None and est.untraced == {"pack-x-dddddddddd"}
+
+
+def test_a_return_after_the_fix_was_reverted_is_reverted_not_regressed() -> None:
+    issue = ("app.py", "Missing timeout on HTTP call", 10)
+    p = pack("a", title="Missing timeout on HTTP call", status="resolved", history=[("resolved", 5, PYTEST)])
+    landed, reverted = {"a": T0 + timedelta(hours=8)}, {"a": T0 + timedelta(hours=10)}
+    r = tm.recurrence_metric([p], [scan("s3", 12, [issue])], landed, reverted=reverted)
+    assert (r["observed"], r["regressed"], r["reverted"], r["rate"]) == (1, 0, 1, 0.0)
+    r = tm.recurrence_metric([p], [scan("s3", 9, [issue])], landed, reverted=reverted)  # back before the revert
+    assert (r["regressed"], r["reverted"]) == (1, 0)
+    r = tm.recurrence_metric([p], [scan("s3", 12, [issue])], {}, untraced={"a"})
+    assert (r["observed"], r["regressed"], r["untraced"]) == (0, 0, 1)
+    # an estimated landing counts in rate, not in rate_traced
+    r = tm.recurrence_metric([p], [scan("s3", 12, [issue])], landed, untraced={"a"})
+    assert (r["observed"], r["regressed"], r["estimated"], r["rate"], r["rate_traced"]) == (1, 1, 1, 1.0, None)
+
+
+def test_a_dropped_connection_is_retried_then_raised() -> None:
+    tries = []
+
+    def gql(_q: str, _v: dict) -> dict:
+        tries.append(1)
+        if len(tries) < 3:
+            raise ConnectionResetError("remote end closed")
+        return {"search": {"nodes": []}}
+
+    assert tm._search_page(gql, "q", None, sleep=lambda _s: None) == {"nodes": []} and len(tries) == 3
+    tries.clear()
+    with pytest.raises(OSError):
+        tm._search_page(lambda *_a: (_ for _ in ()).throw(OSError("down")), "q", None, sleep=lambda _s: None)
