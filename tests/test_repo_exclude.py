@@ -29,8 +29,58 @@ def test_argus_ci_excludes_its_suite_rules_fixtures_and_nothing_else() -> None:
     patterns = _argus_ci().exclude
     assert excluded(FIXTURE, patterns)
     assert excluded("suite-rules/fixtures/agpl-import/negative_ok.py", patterns)
-    for rel in (PRODUCT, "scripts/check_workflows.py", "suite-rules/_generate.py", "fixtures/x.py"):
+    assert excluded("adr/fixtures/some-rule/positive.md", patterns)  # ADR linter samples, not product code
+    for rel in (PRODUCT, "scripts/check_workflows.py", "suite-rules/_generate.py", "fixtures/x.py", "adr/lint.py"):
         assert not excluded(rel, patterns), rel
+
+
+# Generated or synced copies. Each is scanned in the repo that owns it.
+_COPIED = {
+    "argus-assay": (
+        ("web/vendor/dh/theme.css", True),
+        ("web/public/dh-theme.js", True),
+        ("fixture/frames/a/b.png", True),
+        ("web/schema/mint-wire.schema.json", True),
+        ("web/src/app.js", False),
+    ),
+    "argus-cull": (
+        ("web/vendor/dh/a.js", True),
+        ("web/public/dh-theme.js", True),
+        ("web/content/curator/page.md", True),
+        ("web/src/app.js", False),
+    ),
+    "argus-handbook": (
+        ("web/vendor/dh/a.js", True),
+        ("web/public/dh-theme.js", True),
+        ("web/src/content/packages/mint/index.md", True),
+        ("web/public/package-docs/mint/index.html", True),
+        ("web/src/app.js", False),
+    ),
+    "argus-studio": (
+        ("web/vendor/dh/a.js", True),
+        ("web/public/dh-theme.js", True),
+        ("schema/forge-parity.json", True),
+        ("schema/forge-wire.schema.json", True),
+        ("schema/own.json", False),
+    ),
+}
+_DH_ONLY = (
+    "argus-halo", "argus-lightbox", "argus-mask", "argus-proof", "argus-quarry",
+    "argus-realms", "argus-safelight", "argus-sightline",
+)
+
+
+def test_synced_copies_are_excluded_and_product_code_is_not() -> None:
+    by_name = {r.name: r for r in load_ecosystem_config().repos}
+    for name, cases in _COPIED.items():
+        for rel, want in cases:
+            assert excluded(rel, by_name[name].exclude) is want, (name, rel)
+    for name in _DH_ONLY:
+        patterns = by_name[name].exclude
+        assert excluded("web/vendor/dh/a.js", patterns)
+        assert excluded("web/public/dh-theme.js", patterns)
+        assert not excluded("web/src/app.js", patterns), name
+        assert not excluded("web/public/dh-theme.jsx", patterns), name
 
 
 @pytest.mark.parametrize(("rel", "want"), [
