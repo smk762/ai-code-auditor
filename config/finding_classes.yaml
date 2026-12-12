@@ -317,6 +317,7 @@ static_rules:
     missing-timeout: missing_timeout
     predictable-tmp: path_traversal
     request-path-to-fs: path_traversal
+    data-path-join: path_traversal
     request-url-outbound: ssrf
     token-compare: secret_exposure
     admin-fail-open: fail_open
