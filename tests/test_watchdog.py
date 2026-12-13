@@ -518,3 +518,12 @@ def test_an_open_timeout_circuit_fails_the_watchdog_once_per_commit(tmp_path) ->
     [c] = watchdog.check_circuits(output_dir=tmp_path)
     assert c.status == "fail" and c.name == "circuits:r" and "aaaaaaaaaaaa" in c.detail
     assert c.alert_key == "r@" + "a" * 40 and "circuits/clear" in c.next_step
+
+
+def test_a_poll_failure_of_unknown_age_fails_rather_than_waits(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-084f6e5c42: an error with no readable failing_since may be weeks old, so it is a fail."""
+    state = tmp_path / "poll.json"
+    for since in ({}, {"failing_since": "not a time"}):
+        state.write_text(json.dumps({"repos": {"argus-x": {"error": "GitHub 404", **since}}}))
+        [got] = watchdog.check_poll(state_path=state, now=1e9)
+        assert got.status == "fail" and "argus-x (failing since: unknown)" in got.detail
