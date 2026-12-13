@@ -459,6 +459,19 @@ def test_included_requirement_files_are_checked_too(files: dict, status: str) ->
     assert r.status == status, r.detail
 
 
+@pytest.mark.parametrize("files,status", [  # pack-ai-code-auditor-0119222af0: a lock covers its own root only
+    ({"prod/main.tf": "", "prod/.terraform.lock.hcl": "", "staging/main.tf": ""}, FAIL),
+    ({"prod/main.tf": "", "prod/.terraform.lock.hcl": "", "staging/main.tf": "",
+      "staging/.terraform.lock.hcl": ""}, PASS),
+    ({"main.tf": "", ".terraform.lock.hcl": "", "modules/vpc/main.tf": ""}, PASS),
+    ({"envs/prod/main.tf": "", "envs/prod/.terraform.lock.hcl": "", "modules/vpc/main.tf": ""}, PASS),
+    ({"main.tf": ""}, FAIL),
+])
+def test_each_terraform_root_needs_its_own_lock(files: dict, status: str) -> None:
+    r = rr.check_deps_pinned(DictTree(files), rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == status, r.detail
+
+
 # ── false failures fixed before they open packs (#545) ───────────────────────
 
 def test_ruff_run_by_ci_with_no_config_file_is_a_linter() -> None:
