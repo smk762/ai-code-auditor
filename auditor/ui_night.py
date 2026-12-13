@@ -77,6 +77,15 @@ def _mission(path: Path) -> dict[str, Any] | None:
     }
 
 
+def _scanner_errors(rec: dict[str, Any] | None) -> list[str]:
+    """The record's "repo: error" scanner failures; records before #648 kept them only in ``worker_stats``."""
+    rec = rec or {}
+    errs = rec.get("scanner_errors")
+    if errs is None:
+        errs = (rec.get("worker_stats") or {}).get("scanner_errors")
+    return [str(e).strip().splitlines()[0] if str(e).strip() else "no error text" for e in errs or []]
+
+
 def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Things a human should look at, grouped so 12 identical failures read as one line."""
     reasons: dict[str, list[str]] = {}
@@ -89,6 +98,9 @@ def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> lis
         elif re.search(r"\bnot (available|found)\b", summary, re.IGNORECASE):
             reasons.setdefault(f"incomplete: {summary.splitlines()[0][:300]}", []).append(m["id"])
     out = [{"kind": "mission", "text": text, "missions": ids} for text, ids in reasons.items()]
+    # A scanner's silence is not a clean result (#648): a failed scanner run is a problem to look at.
+    for err in _scanner_errors(rec):
+        out.append({"kind": "scanner", "text": f"scanner failed: {err[:400]}"})
     for d in (rec or {}).get("decisions_needed") or []:
         out.append({"kind": "decision", "text": str(d.get("summary") or "").strip()[:400],
                     "repo": d.get("repo"), "id": d.get("id")})
@@ -132,6 +144,7 @@ def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: d
         # findings from PARTIAL workers: packs, but no PR until a worker finishes checking them
         "unverified_held": list(((rec or {}).get("worker_stats") or {}).get("unverified_held") or []),
         "decisions_needed": len((rec or {}).get("decisions_needed") or []),
+        "scanner_errors": _scanner_errors(rec),
         "ended_reason": (rec or {}).get("ended_reason"),
         "headline": (rec or {}).get("summary_one_liner"),
         "spend": spend,

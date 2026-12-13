@@ -38,9 +38,13 @@ def build_status(
     cost_usd_est: float = 0.0,
     next_rest_window: str = "",
     summary_one_liner: str | None = None,
+    scanner_errors: list[str] | None = None,
 ) -> MithrandirStatus:
     json_url, md_url = latest_urls()
-    one = summary_one_liner or _default_one_liner(ended_reason, findings, draft_prs, decisions_needed)
+    if scanner_errors is None:
+        scanner_errors = [str(e) for e in (worker_stats or {}).get("scanner_errors") or []]
+    one = summary_one_liner or _default_one_liner(ended_reason, findings, draft_prs, decisions_needed,
+                                                  scanner_errors)
     return MithrandirStatus(
         run_id=run_id,
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -58,6 +62,7 @@ def build_status(
         worker_stats=worker_stats,
         cost_usd_est=cost_usd_est,
         next_rest_window=next_rest_window,
+        scanner_errors=list(scanner_errors),
     )
 
 
@@ -66,10 +71,14 @@ def _default_one_liner(
     findings: FindingsSummary,
     draft_prs: list[DraftPr],
     decisions: list[DecisionNeeded],
+    scanner_errors: list[str] | None = None,
 ) -> str:
     parts = [
         f"Rest {ended_reason}: {findings.confirmed} confirmed, {len(draft_prs)} draft PRs",
     ]
+    if scanner_errors:
+        # A scanner's silence is not a clean result: say the scan is incomplete.
+        parts.append(f"static scan incomplete ({len(scanner_errors)} scanner error(s))")
     if decisions:
         parts.append(f"{len(decisions)} decision(s)")
     return ", ".join(parts)[:120]
