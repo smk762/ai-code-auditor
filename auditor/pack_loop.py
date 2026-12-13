@@ -49,8 +49,9 @@ split instead of hiding it.
 **Mirror sync** (:class:`MirrorSync`): before a repo's first session of the run (a pick's, or a PR's in the CI pass),
 its mirror's ``origin/*`` refs and tags are fetched from the forge (``conductor.mirrors.fetch_repo``; its work tree and
 local branches are left alone), once per repo per run, before the pre-flight reads ``origin/dev``. A repo whose fetch
-fails runs no session this run; its picks are logged as skipped with why (``preflight``,
-``mirror_sync: <cause>: ...``), at no cost. The cause is classified from git's output (``conductor.mirrors.fetch_failure_cause``:
+fails runs no pack session this run; its picks are logged as skipped with why (``preflight``,
+``mirror_sync: <cause>: ...``), at no cost. A PR's CI fix still runs: it works from the PR branch in the working
+checkout, never the mirror. The cause is classified from git's output (``conductor.mirrors.fetch_failure_cause``:
 a left lock file, credentials, the network, no such repo), and only the cause and what to do about it leave the
 server log: the run's ``mirror_sync`` summary (``LATEST.json``, :func:`render`), the night page, and a ``notice`` to
 the status webhooks (:func:`notify_mirror_sync`). The night conductor's one-liner can't carry it: its wrap-up comes
@@ -1345,8 +1346,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows; send one fix session to each red or conflicting one.
 
-    A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None): when that
-    fails, the PR gets no session this pass and ``error`` says why.
+    A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None), so the
+    repo's one fetch of the run comes first; when that fails the session still runs (owner, 2026-12-13: it works
+    from the PR branch in the working checkout, fetched on its own, never from the mirror), and only the repo's
+    packs are skipped.
 
     The fix session runs on *model* if given, else on the model that opened the PR (so a tier's cost includes its
     own CI fixes), else on :data:`MODEL`."""
@@ -1394,9 +1397,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
-            elif why := synced(r.repo):
-                r.error = why
             else:
+                # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no PR: its session
+                # works from the PR branch in the working checkout, which branch_worktree fetches on its own
+                synced(r.repo)
                 p[counter] = int(p.get(counter) or 0) + 1
                 r.model = want
                 _save_prs(out, {**prs, **live})  # the attempt counts before it's paid for, so a crash can't repeat it
@@ -1618,8 +1622,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     its repo), and *latest* False leaves ``LATEST.json`` to the caller. A *worker* may raise :class:`NotStarted`.
 
     *sync* (a :class:`MirrorSync`, a new one when None) syncs a repo's mirror once a run, before the first session
-    there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no session this run, and each of
-    its picks is logged as skipped with why, at no cost. ``rep.mirror_sync`` sums
+    there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no pack session this run, and each of
+    its picks is logged as skipped with why, at no cost (its PRs' CI fixes still run). ``rep.mirror_sync`` sums
     those repos up, and a real run (*latest*) sends it to the status webhooks."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))

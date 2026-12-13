@@ -1509,18 +1509,37 @@ def test_a_sync_that_raises_is_a_failed_sync(monkeypatch, caplog):
     assert "disk full" not in why and "disk full" in caplog.text  # the exception's text: the server log only
 
 
-def test_ci_pass_starts_no_fix_session_in_a_repo_whose_mirror_could_not_sync(tmp_path):
+def test_a_failed_mirror_fetch_still_lets_a_prs_ci_fix_run_and_skips_the_repos_packs(tmp_path, monkeypatch):
+    """Owner, 2026-12-13: a CI fix works from the PR branch in the working checkout, never the mirror, so a failed
+    mirror fetch holds only the repo's packs."""
+    import functools
+
+    import conductor.mirrors as cm
+
     out = tmp_path / "out"
+    _index(out, [_e("a0")])
     _follow(out, {"u/1": {}})
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
+    monkeypatch.setattr(cm, "fetch_repo", lambda name, config_path=None: cm.MirrorSyncResult(
+        name=name, path="", ok=False, action="fetch-failed", error="fatal: Authentication failed for 'https://x'"))
     red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    fixed: list[str] = []
 
-    def fixer(*_a, **_k):
-        raise AssertionError("a fix session started on a stale mirror")
+    def fixer(r, p, v, **_k):
+        fixed.append(r.url)
+        r.action = "fix"
+        return r
 
-    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=1, budget_left=lambda *_a: 10, view=lambda _u: red,
-                            fixer=fixer, sleep=lambda _s: None, sync=lambda repo: f"mirror sync failed ({repo})")
-    assert res[0].error == "mirror sync failed (r)" and res[0].action != "fix"
-    assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 0  # not counted as an attempt
+    def work(pick, **_kw):
+        raise AssertionError("a pack session started on a mirror that could not sync")
+
+    ci = functools.partial(pack_loop.ci_pass, view=lambda _u: red, fixer=fixer, sleep=lambda _s: None)
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
+                        per_pack_usd=5, ci=ci, worker=work, holds=lambda *_a: "")
+    assert fixed == ["u/1"] and rep.ci[0].action == "fix" and not rep.ci[0].error
+    assert [o.pick.id for o in rep.preflight] == ["a0"] and rep.preflight[0].preflight.startswith("mirror_sync: auth:")
+    assert rep.mirror_sync == [{"repo": "r", "cause": "auth", "packs_skipped": 1,
+                                "action": cm.FETCH_FAILURE_ACTIONS["auth"]}]
 
 
 def test_a_slow_mirror_fetch_never_starts_a_session_past_the_deadline(tmp_path, monkeypatch):
