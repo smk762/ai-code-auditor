@@ -294,10 +294,33 @@ def _days(n: int) -> str:
     return f"{n} day{'' if n == 1 else 's'}"
 
 
+def _cap_text(cap: float) -> str:
+    """A cap in dollars with no trailing zeros: 190, 12345.67, never 1.5e+06."""
+    return f"{cap:.2f}".rstrip("0").rstrip(".")
+
+
+def _percent(spent: float, cap: float) -> int:
+    """Whole percent of *cap* spent. Below the cap it stops at 99, so 100 always means the cap is reached."""
+    if spent >= cap:
+        return 100 if cap <= 0 else round(100 * spent / cap)
+    return min(round(100 * spent / cap), 99)
+
+
+def _lanes_sentence(names: list[str], one: str, many: str) -> str:
+    """Spoken lane names: "The audit batch lane <one>." or "The audit and wiki lanes <many>."."""
+    spoken = [n.replace("_", " ") for n in names]
+    if len(spoken) == 1:
+        return f"The {spoken[0]} lane {one}."
+    return f"The {', '.join(spoken[:-1])} and {spoken[-1]} lanes {many}."
+
+
 def usage_status(data: dict[str, Any]) -> dict[str, str]:
     """``summary``, ``spoken`` and ``severity`` for the budget month in ``usage_data``'s output."""
     m = data["month"]
     spent, cap, projected, days_left = m["spent"], m["cap"], m["projected"], m["days_left"]
+    # a total cap of 0 is a cap (it refuses every call); only None means no cap
+    capped = cap is not None
+    # a lane at 0 is switched off on purpose (a retired lane), so it raises nothing, as on the dashboard
     capped_lanes = [ln for ln in data.get("lanes") or [] if ln.get("cap")]
     at_cap = [ln["lane"] for ln in capped_lanes if ln["month_spent"] >= ln["cap"]]
     near = [ln["lane"] for ln in capped_lanes
@@ -306,17 +329,17 @@ def usage_status(data: dict[str, Any]) -> dict[str, str]:
     # a provider account whose recorded credit runs out before the budget month resets (auditor/provider_credit.py)
     short = [a for a in data.get("accounts") or [] if (a.get("run_out") or {}).get("warn")]
 
-    if cap and spent >= cap:
+    if capped and spent >= cap:
         severity = "critical"
-    elif (cap and projected >= cap) or at_cap or short:
+    elif (capped and projected >= cap) or at_cap or short:
         severity = "warning"
-    elif (cap and projected >= NEAR_CAP * cap) or near:
+    elif (capped and projected >= NEAR_CAP * cap) or near:
         severity = "notice"
     else:
         severity = "info"
 
-    if cap:
-        head = f"Claude API spend this month: ${spent:.2f} of ${cap:g} cap ({spent / cap:.0%})"
+    if capped:
+        head = f"Claude API spend this month: ${spent:.2f} of ${_cap_text(cap)} cap ({_percent(spent, cap)}%)"
     else:
         head = f"Claude API spend this month: ${spent:.2f} (no cap)"
     lanes = ""
@@ -329,22 +352,21 @@ def usage_status(data: dict[str, Any]) -> dict[str, str]:
     if len(summary) > SUMMARY_MAX:
         summary = summary[:SUMMARY_MAX - 3].rstrip() + "..."
 
-    if cap:
-        pct = round(100 * spent / cap)
+    if capped:
+        pct = _percent(spent, cap)
         parts = [f"Claude API spend this month is {_dollars(spent)} of a {round(cap)} dollar cap, {pct} percent."]
     else:
         parts = [f"Claude API spend this month is {_dollars(spent)}, with no cap."]
-    if cap and spent >= cap:
+    if capped and spent >= cap:
         parts.append("The monthly cap is reached, so capped calls are refused.")
-    elif cap and projected >= cap:
+    elif capped and projected >= cap:
         parts.append(f"At this rate it goes over the cap, reaching {_dollars(projected)}.")
     else:
         parts.append(f"At this rate it reaches {_dollars(projected)}.")
-    spoken_lanes = [ln.replace("_", " ") for ln in at_cap]
-    if len(spoken_lanes) == 1:
-        parts.append(f"The {spoken_lanes[0]} lane has hit its cap.")
-    elif spoken_lanes:
-        parts.append(f"The {', '.join(spoken_lanes[:-1])} and {spoken_lanes[-1]} lanes have hit their caps.")
+    if at_cap:
+        parts.append(_lanes_sentence(at_cap, "has hit its cap", "have hit their caps"))
+    elif near:  # as in the summary: a notice has to say which lane raised it
+        parts.append(_lanes_sentence(near, "is close to its cap", "are close to their caps"))
     for a in short:
         days = a["run_out"]["days"]
         parts.append(f"{a['label']} credit is spent." if days <= 0 else
