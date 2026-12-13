@@ -791,7 +791,8 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
     summary = api.pr_summary(pack_id, state.evidence if resolved else "", agent)
     # the server's title (pr-summary, from the pack store) when it sent one of the right shape, so the PR and the
     # flow's documented title agree; else the same facts as this loop holds them
-    subject = summary.get("title") if trailers.is_pr_title(summary.get("title")) else trailers.pr_title(
+    sent = summary.get("title")
+    subject = sent if isinstance(sent, str) and trailers.is_pr_title(sent) else trailers.pr_title(
         pack_ids=[pack_id], finding_class=finding_class, kind=kind, file_path=file_path, repo=repo)
     what = state.summary or f"Fix for pack {pack_id}."
     try:
