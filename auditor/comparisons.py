@@ -57,7 +57,7 @@ class ComparisonsError(ValueError):
 @dataclass(frozen=True)
 class Arm:
     agent: str  # canonical agent id (trailers.parse_agent), as the server credits the arm's validations
-    model: str  # what the pack loop runs the arm on (pack_loop.agent_for(model) == agent)
+    model: str  # what the pack loop runs the arm on (pack_loop.session_agent(model) == agent)
     share_pct: float | None = None
 
 
@@ -162,7 +162,7 @@ def _date(v: Any, where: str) -> date | None:
 
 
 def _arm(raw: Any, where: str) -> Arm:
-    from auditor.trailers import agent_for, parse_agent
+    from auditor.trailers import parse_agent, session_agent
 
     if not isinstance(raw, dict):
         raise ComparisonsError(f"{where}: an arm is {{agent, model}}, got {raw!r}")
@@ -172,7 +172,7 @@ def _arm(raw: Any, where: str) -> Arm:
     if not model or not agent:
         raise ComparisonsError(f"{where}: an arm needs an agent id (<tool>:<model>) and a model")
     try:
-        runs_as = agent_for(model)
+        runs_as = session_agent(model)
     except ValueError as exc:
         raise ComparisonsError(f"{where}: model {model!r}: {exc}") from None
     if runs_as != agent:
