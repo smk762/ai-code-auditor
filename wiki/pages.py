@@ -10,6 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.repo_resolver import resolve_repo_path
 
 PAGE_MODEL = "claude-opus-5-5"
@@ -81,12 +83,24 @@ def _eco(ecosystem_text: str | None) -> str:
     return ECOSYSTEM_DOC.read_text(encoding="utf-8") if ECOSYSTEM_DOC.is_file() else ""
 
 
+def readme_file(base: Path) -> Path | None:
+    """*base*'s README: the first ``README*`` that is a file inside the repo, or None. A link that leads out of the
+    repo is skipped (a scanned repo is untrusted: its README must never pull a host file into a prompt); a link
+    to another file in the repo is followed. Files only: a README.assets/ dir sorts before README.md."""
+    for p in sorted(base.glob("README*")):
+        try:
+            target = safe_join(base, p.name, label="README")
+        except PathRefused:
+            continue
+        if target.is_file():
+            return target
+    return None
+
+
 def _readme_and_notes(repo, notes: list[dict[str, Any]]) -> list[str]:
     parts: list[str] = []
     try:
-        base = resolve_repo_path(repo)
-        # files only: a README.assets/ dir sorts before README.md
-        readme = next((p for p in sorted(base.glob("README*")) if p.is_file()), None)
+        readme = readme_file(resolve_repo_path(repo))
         readme_text = readme.read_text(encoding="utf-8", errors="replace") if readme else None
     except Exception:  # noqa: BLE001 — a missing or unreadable README is fine
         readme, readme_text = None, None
