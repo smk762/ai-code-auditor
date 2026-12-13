@@ -723,9 +723,12 @@ def check_poll(*, state_path: Path | None = None, now: float | None = None) -> l
     hours = _int_env("AI_AUDIT_WATCHDOG_POLL_ERROR_H", 24)
     repos = dict(_state(state_path).get("repos") or {})
     failing = {r: e for r, e in repos.items() if e.get("error")}
-    long = sorted(r for r, e in failing.items() if (_age_s(e.get("failing_since", ""), now) or 0) >= hours * 3600)
+    # a failure whose start can't be read (state from before failing_since, or a bad stamp) may be weeks old: it fails
+    ages = {r: _age_s(e.get("failing_since", ""), now) for r, e in failing.items()}
+    long = sorted(r for r, age in ages.items() if age is None or age >= hours * 3600)
     if long:
-        detail = "; ".join(f"{r}: {str(failing[r]['error'])[:200]}" for r in long)
+        detail = "; ".join(f"{r}{' (failing since: unknown)' if ages[r] is None else ''}: "
+                           f"{str(failing[r]['error'])[:200]}" for r in long)
         return [Check("poll", "fail", f"{len(long)} repo(s) unreadable by the merge poll for over {hours}h: {detail}",
                       "A 404 on every branch is a GITHUB_TOKEN that can't see the repo: grant it the repo, or "
                       "drop the repo from config/repo_mirrors.yaml")]
