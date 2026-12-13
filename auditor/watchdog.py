@@ -68,7 +68,7 @@ REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
-          "merges", "night")
+          "merges", "night", "keys")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -281,7 +281,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
     Manual entries and ``baseline:`` one-offs count toward the month's spend, as the caps count them, but not
     toward the burn, a jump or activity (``provider_credit``'s rule). Read-only on the ledger."""
     from auditor import provider_credit
-    from auditor.providers import BY_ID, PROVIDERS
+    from auditor.providers import BY_ID, PROVIDERS, key_var
     from auditor.spend_ledger import DEFAULT_PATH, budget_month_start
 
     now = time.time() if now is None else now
@@ -352,7 +352,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
         out.append(Check(f"spend:{q.key}:stopped", "fail",
                          f"{label} spent on {q.days} days of the week up to {q.since}, nothing since (its longest "
                          f"silence that week was {q.usual / 3600:.0f}h)",
-                         f"Check {p.key_env if p else 'its key'} and the provider's console: a revoked key, spent "
+                         f"Check {key_var(q.key) if p else 'its key'} and the provider's console: a revoked key, spent "
                          "credit or a billing stop looks like this. Then the lanes that call it (ai-audit budget)"))
 
     factor = limits.number("watchdog.jump_factor")
@@ -873,6 +873,25 @@ def check_night(*, output_dir: str | Path | None = None, now: datetime | None = 
 
 # ── running and alerting ───────────────────────────────────────────────────
 
+def check_keys() -> list[Check]:
+    """An outside provider whose calls go on the suite's shared key (auditor/providers.py: own keys): its console
+    then counts other services' calls, so it can't be reconciled with the spend ledger. A notice, sent once."""
+    from auditor.providers import PROVIDERS, key_source
+
+    out: list[Check] = []
+    for p in PROVIDERS:
+        if not p.own_env:
+            continue
+        src = key_source(p.id)
+        if src == "shared":
+            out.append(Check(f"keys:{p.id}", "warn", f"{p.label} calls go on the suite's shared {p.key_env}",
+                             f"Create a key for the auditor alone in the provider's console and set {p.own_env} "
+                             "(the Argus suite file or .env)", alert_key="shared"))
+        elif src == "own":
+            out.append(Check(f"keys:{p.id}", "ok", f"{p.label}: the auditor's own {p.own_env}"))
+    return out
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -886,6 +905,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "forecast": check_forecast,
     "merges": check_merges,
     "night": check_night,
+    "keys": check_keys,
 }
 
 

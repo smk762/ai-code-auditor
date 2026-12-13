@@ -15,7 +15,7 @@ from typing import Any
 import yaml
 
 from auditor import model_scope, secret_screen
-from auditor.providers import LOCAL, provider_of
+from auditor.providers import LOCAL, key_for_env, litellm_key, provider_of
 from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, get_ledger
 
 logger = logging.getLogger(__name__)
@@ -114,6 +114,7 @@ def completion(
             messages=messages,
             max_tokens=max_tokens,
             **extra,
+            **litellm_key(chosen),  # the auditor's own key, else LiteLLM reads the suite's shared one itself
         )
     except Exception as exc:
         # Only a failed model call reaches the fallbacks: once a call has succeeded (and
@@ -140,6 +141,7 @@ def completion(
                     messages=messages,
                     max_tokens=max_tokens,
                     **({"temperature": fb_temperature} if fb_temperature is not None else {}),
+                    **litellm_key(fb),
                 )
             except Exception as fb_exc:  # noqa: BLE001 — try the next fallback; the primary's error is raised last
                 logger.warning("fallback model %s failed too: %s", fb, fb_exc)
@@ -263,11 +265,11 @@ def _requests_completion(
 
     # OpenAI-compatible (openai/, xai/, etc.)
     if model.startswith("openai/") or model.startswith("gpt"):
-        key = os.getenv("OPENAI_API_KEY", "")
+        key = key_for_env("OPENAI_API_KEY")
         base = "https://api.openai.com/v1/chat/completions"
         name = model.split("/", 1)[-1] if "/" in model else model
     elif model.startswith("xai/") or model.startswith("grok"):
-        key = os.getenv("XAI_API_KEY", "")
+        key = key_for_env("XAI_API_KEY")
         base = "https://api.x.ai/v1/chat/completions"
         name = model.split("/", 1)[-1]
     else:

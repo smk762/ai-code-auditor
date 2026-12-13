@@ -131,8 +131,8 @@ from auditor import (
     work,
 )
 from auditor.fsutil import atomic_write_text
+from auditor.providers import OUTSIDE_TOOL, is_outside, key_var, outside_key_vars, provider_of
 from auditor.git_ops import redact_secrets
-from auditor.providers import OUTSIDE_TOOL, is_outside, provider_of
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 from auditor.trailers import (  # pack_loop.agent_for and session_agent are what callers use
     CLAUDE_CODE_TOOL, agent_for, harness_for, session_agent)
@@ -333,7 +333,7 @@ def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
     if not is_outside(model):
         return ""
     from auditor import fix_loop, model_scope
-    from auditor.providers import BY_ID, key_set
+    from auditor.providers import key_set
 
     provider = provider_of(model)
     if runtime and pick.outside_failed:
@@ -343,7 +343,7 @@ def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
     if not model_scope.opted_in(pick.repo):
         return f"{pick.repo} hasn't set allow_outside_models"
     if runtime and not key_set(provider):
-        return f"{BY_ID[provider].key_env} isn't set"
+        return f"{key_var(provider)} isn't set"
     if not limits.pack_loop_night_usd().get(provider):
         return f"no night budget for {provider}"
     return ""
@@ -895,14 +895,15 @@ def usage_limited(res: dict[str, Any]) -> bool:
 
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
-    without the shared API secrets (people and the CLI only), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
+    without the shared API secrets (people and the CLI only) or the outside providers' keys (a Claude session never
+    calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
-    for var in (*SHARED_SECRET_VARS, EFFORT_VAR):  # the effort is --effort's (EFFORT), not the host's
+    for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
     if agent_token:
         env[agent_tokens.ENV_VAR] = agent_token
@@ -975,10 +976,12 @@ def session_settings(agent: str) -> tuple[str, Path]:
     """*agent*'s work-scoped session token (:func:`agent_tokens.session_token`) and a 0600 Claude Code settings
     file beside the store that sets it as ``AI_AUDIT_AGENT_TOKEN`` and blanks the shared secrets. The session
     gets it with ``--settings``, which outranks ``~/.claude/settings.json``, so a shared token (or another agent's
-    token) set there never reaches it."""
+    token) set there never reaches it. The outside providers' keys are blanked too, as :func:`session_env` drops
+    them: a launcher that passes only this file still gives its session none."""
     token = agent_tokens.session_token(agent)
     path = agent_tokens.session_store_path().parent / f"{re.sub(r'[^A-Za-z0-9._-]', '_', agent)}.settings.json"
-    env = {agent_tokens.ENV_VAR: token, **dict.fromkeys(SHARED_SECRET_VARS, "")}
+    env = {agent_tokens.ENV_VAR: token, **dict.fromkeys(SHARED_SECRET_VARS, ""),
+           **dict.fromkeys(sorted(outside_key_vars()), "")}
     atomic_write_text(path, json.dumps({"env": env}, indent=1) + "\n", mode=0o600)
     return token, path
 
