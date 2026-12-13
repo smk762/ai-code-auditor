@@ -287,3 +287,17 @@ def test_a_state_that_cannot_be_read_is_never_overwritten(tmp_path: Path) -> Non
     with pytest.raises(merge_state.StateUnreadable):
         merge_state.record_outcome(path, "r", audited=False, before="a" * 40, after="b" * 40, covered=None)
     assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_load_state_normalizes_null_and_missing_sections(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text('{"pending": null, "repos": {"r": "x"}}', encoding="utf-8")
+    state = merge_state.load_state(path)
+    assert state["pending"] == {} and state["audited"] == {} and state["repos"] == {"r": "x"}
+
+
+def test_a_null_pending_section_still_takes_a_failed_merge(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text('{"pending": null, "audited": null, "repos": {}}', encoding="utf-8")
+    merge_state.record_outcome(path, "r", audited=False, before="a" * 40, after="b" * 40, covered=None)
+    assert merge_state.pending_for(path, "r")["after"] == "b" * 40  # was a TypeError in the writer
