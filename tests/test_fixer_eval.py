@@ -479,6 +479,21 @@ def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     assert (base / "pkg/café.py").read_text(encoding="utf-8") == "x = 2\n"
 
 
+@pytest.mark.parametrize("name", ['say "hi".py', "back\\slash.py", "tab\there.py"])
+def test_a_path_git_still_quotes_is_named_by_its_repo_path(tmp_path, name):
+    """pack-ai-code-auditor-0b44e5595d: with core.quotePath off git still C-quotes a name holding a quote,
+    backslash or control character, so the header kept the scratch paths."""
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d in (base, tree):
+        (d / "pkg").mkdir(parents=True)
+    (base / "pkg" / name).write_text("x = 1\n")
+    (tree / "pkg" / name).write_text("x = 2\n")
+    patch = fe.diff_trees(base, tree)
+    assert str(tmp_path) not in patch, patch
+    fe.apply_patch(base, patch)
+    assert (base / "pkg" / name).read_text() == "x = 2\n"
+
+
 def test_two_correct_fixes_differ_in_quality_and_quality_never_decides_correct(setup):
     """#675: the axis the hidden tests can't see. A scoped fix and a sprawling one are both correct; only
     the quality block tells them apart, and a sprawling fix is not made incorrect by it."""
