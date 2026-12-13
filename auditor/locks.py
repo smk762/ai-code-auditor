@@ -33,8 +33,9 @@ class LockLostError(RuntimeError):
 class PipelineLock:
     """What ``pipeline_lock`` yields: the body can see whether it still holds the lock.
 
-    ``lost`` is set by the renewal thread once the lock is gone. Call ``ensure_held()`` before a
-    step that must not run concurrently (e.g. writing findings); it raises ``LockLostError``.
+    ``lost`` is set by the renewal thread once the lock is gone. Bodies must call ``ensure_held()``
+    between stages and before a step that must not run concurrently (e.g. writing findings); it
+    raises ``LockLostError``. Nothing interrupts a body that never calls it.
     A body that finishes after losing the lock also raises ``LockLostError`` on exit, so the run
     is never reported as an exclusive success.
     """

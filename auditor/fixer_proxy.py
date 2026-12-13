@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 
+from auditor import secret_screen
 from auditor.spend_ledger import SpendLedger, model_rates
 
 logger = logging.getLogger(__name__)
@@ -158,7 +159,13 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
             try:
                 body = check(json.loads(raw), models)
                 model = body["model"]
+                # the fixer's tool results carry the repo's files: committed credentials replaced on the way out.
+                # Screened before the reservation, so a screen that can't run sends and charges nothing.
+                sent_body = secret_screen.screen_request(body, where=f"fixer-eval {m[1]}")
                 token = meter.reserve(m[1], worst_case(raw, body, model))
+            except secret_screen.ScreenUnavailable as exc:
+                logger.warning("not sent %s: %s", m[1], exc)
+                return self._fail(503, f"fixer eval: {exc}")
             except (Refused, ValueError, TypeError, AttributeError) as exc:
                 logger.warning("refused %s: %s", m[1], exc)
                 return self._fail(400, f"fixer eval: {exc}")
@@ -168,7 +175,7 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
             sent = True
             answered = False  # once the status line is out, an error can only cut the stream short
             try:
-                with client.stream("POST", UPSTREAM + m[2], headers=headers, json=body) as r:
+                with client.stream("POST", UPSTREAM + m[2], headers=headers, json=sent_body) as r:
                     answered = True
                     self.send_response(r.status_code)
                     for h in ("content-type", "request-id", "retry-after"):

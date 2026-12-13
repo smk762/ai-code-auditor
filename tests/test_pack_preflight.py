@@ -197,7 +197,9 @@ def test_a_rule_id_only_quoted_or_a_persons_pack_still_runs(tmp_path):
         assert pf(pid, "open") == "", pid
 
 
-def test_the_real_exclude_list_is_what_the_check_reads(tmp_path, monkeypatch):
+def test_an_injected_exclude_list_is_what_the_check_reads(tmp_path, monkeypatch):
+    # The list is replaced with a fake RULE, so this proves the check reads semgrep_excludes through the module
+    # attribute (dropped_rules -> semgrep_exclude_reasons -> semgrep_excludes); it says nothing about the real file.
     from auditor import static_tools
 
     monkeypatch.setattr(static_tools, "semgrep_excludes", lambda path=None: ([RULE], []))
@@ -210,6 +212,25 @@ def test_the_real_exclude_list_is_what_the_check_reads(tmp_path, monkeypatch):
     fb = pack_feedback.for_pack(out, "p")
     assert len(fb) == 1 and fb[0]["category"] == "other" and "Only pack GC closes packs" in fb[0]["message"]
     assert yaml.safe_load((out / "agent_packs" / "p.yaml").read_text())["status"] == "open"
+
+
+def test_the_real_exclude_list_is_what_the_check_reads(tmp_path, monkeypatch):
+    # No patch: the rule comes from config/semgrep_exclude.yaml as the scans read it, so a change to that file
+    # (or to how Preflight reads it) moves this test with it.
+    from auditor import static_tools
+
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)  # it replaces the file's rules
+    rules, _ = static_tools.semgrep_excludes()
+    assert rules, "config/semgrep_exclude.yaml excludes no semgrep rule, so there is nothing to check against"
+    real = rules[0]
+    assert f"--exclude-rule={real}" in static_tools.semgrep_command("semgrep", [])  # what the scans leave out
+    out = tmp_path / "out"
+    _rule_pack(out, "p", title=real, finding_id=f"semgrep:{real}:/tmp/x/r/app.py:11")
+    why = pack_preflight.Preflight(out, mirror_dirs={})("p", "open")
+    assert why.startswith(f"rule_excluded: semgrep rule {real} is in config/semgrep_exclude.yaml"), why
+    kept = "tests.never-excluded-rule"  # made up, so excluding a real rule later can't make this the excluded one
+    _rule_pack(out, "other", title=kept, finding_id=f"semgrep:{kept}:/tmp/x/r/app.py:11")
+    assert pack_preflight.Preflight(out, mirror_dirs={})("other", "open") == ""
 
 
 def test_a_pack_from_a_bandit_test_left_out_is_skipped(tmp_path):

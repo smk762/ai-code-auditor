@@ -5,6 +5,11 @@
     python scripts/repo_readiness.py --snapshot-dir /tmp/snap --llm      # + Sonnet README-vs-code review
     python scripts/repo_readiness.py --repos argus-cortex,argus-lens --llm
 
+--repos is a comma list; each name is stripped. A requested name that is not an
+enabled configured repo (typo, or disabled), or a list that names no repo, stops the
+run with exit 1 before any snapshot or model call, so a typo never pays for a
+partial audit that looks complete.
+
 Never touches working trees: each repo is `git fetch`ed (remote refs only) and origin/<branch>
 is exported with `git archive` into --snapshot-dir. Writes reports/repo_readiness/<run>/:
 <repo>.json (all findings), issues/<repo>.md (draft issue body), summary.md.
@@ -42,6 +47,7 @@ sys.path.insert(0, str(ROOT))
 
 import anthropic  # noqa: E402
 
+from auditor import secret_screen  # noqa: E402
 from auditor.config import load_ecosystem_config  # noqa: E402
 from auditor.repo_resolver import resolve_repo_path  # noqa: E402
 from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS  # noqa: E402
@@ -288,7 +294,10 @@ def llm_review(cl: anthropic.Anthropic, root: Path, pre: dict) -> dict:
         with cl.messages.stream(
             model=MODEL, max_tokens=32000,
             output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
-            messages=[{"role": "user", "content": REVIEW_PROMPT.format(prechecks=pre_txt, docs=docs_txt, source=src_txt)}],
+            # every source and doc file of the repo: committed credentials replaced (auditor/secret_screen.py)
+            messages=secret_screen.screen_request(
+                [{"role": "user", "content": REVIEW_PROMPT.format(prechecks=pre_txt, docs=docs_txt, source=src_txt)}],
+                where=f"readiness {root.name}"),
         ) as stream:
             msg = stream.get_final_message()
     except anthropic.APIError as exc:
@@ -313,6 +322,12 @@ def _opsec_item(hit: str, public: bool) -> str:
     return m.group("where") if m else "(location withheld)"
 
 
+def review_findings(rev: dict | None) -> list[dict]:
+    """The review's findings that can be rendered: a list of dicts, whatever shape the model returned."""
+    found = rev.get("findings") if rev else None
+    return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+
+
 def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, public: bool) -> str:
     L = [f"Audited at `dev` @ `{snap_sha[:10]}` by ai-code-auditor's scan-readiness check "
          f"(smk762/ai-code-auditor#8). The suite DeepWiki"
@@ -324,14 +339,15 @@ def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, 
     else:
         L.append("**No README.**")
     if rev and "findings" in rev:
-        L.append(f"README accuracy: {rev['readme_freshness']}/5. {rev['summary']}")
+        L.append(f"README accuracy: {rev.get('readme_freshness', '?')}/5. {rev.get('summary', '')}")
     L.append("")
-    if rev and rev.get("findings"):
+    if findings := review_findings(rev):
         L += ["## README / docs vs code", ""]
         order = {"high": 0, "medium": 1, "low": 2}
-        for f in sorted(rev["findings"], key=lambda f: order.get(str(f.get("severity", "")).lower(), 3)):
-            L.append(f"- [ ] **{f['severity']} · {f['kind']}**: {f['fix']}  \n"
-                     f"  Docs: {f['readme_says']}  \n  Code: {f['code_shows']} (`{f['evidence']}`)")
+        for f in sorted(findings, key=lambda f: order.get(str(f.get("severity", "")).lower(), 3)):
+            L.append(f"- [ ] **{f.get('severity', '?')} · {f.get('kind', '?')}**: {f.get('fix', '?')}  \n"
+                     f"  Docs: {f.get('readme_says', '?')}  \n  Code: {f.get('code_shows', '?')} "
+                     f"(`{f.get('evidence', '?')}`)")
         L.append("")
     if pre["opsec"]:
         L += ["## Opsec (published docs must pass, see argus-studio#169 Approach 6)", ""]
@@ -387,6 +403,33 @@ def _new_run_dir(base: Path) -> Path:
         return run
 
 
+def _select_repos(spec: str, configured) -> tuple[list, list[tuple[str, str]]]:
+    """Enabled repos named by ``--repos``, and requested names that matched none.
+
+    ``all`` (after strip) is every enabled repo. A comma list is stripped, so
+    ``"a, b"`` is ``a`` and ``b`` rather than ``" b"``, which matches nothing and
+    used to be dropped. A typo or a disabled repo is ``(name, "unknown"|"disabled")``;
+    a list naming nothing at all is ``("", "empty")``. main() refuses either before any work.
+    """
+    enabled = [r for r in configured if r.enabled]
+    if spec.strip() == "all":
+        return enabled, []
+    wanted = list(dict.fromkeys(part.strip() for part in spec.split(",") if part.strip()))
+    if not wanted:
+        return [], [("", "empty")]
+    by_name = {r.name: r for r in configured}
+    enabled_names = {r.name for r in enabled}
+    repos = [r for r in enabled if r.name in set(wanted)]
+    missing: list[tuple[str, str]] = []
+    for name in wanted:
+        if name in enabled_names:
+            continue
+        repo = by_name.get(name)
+        why = "disabled" if repo is not None and not repo.enabled else "unknown"
+        missing.append((name, why))
+    return repos, missing
+
+
 def main() -> int:
     global MODEL, EFFORT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -400,8 +443,13 @@ def main() -> int:
     args = ap.parse_args()
     MODEL, EFFORT = args.model, args.effort
 
-    repos = [r for r in load_ecosystem_config().repos if r.enabled
-             and (args.repos == "all" or r.name in args.repos.split(","))]
+    repos, missing = _select_repos(args.repos, load_ecosystem_config().repos)
+    if missing:  # before any snapshot or paid call: a rerun with the right name would pay for the rest again
+        for name, why in missing:
+            label = {"disabled": "disabled", "empty": "--repos names no repo"}.get(why, "not a configured repo")
+            print(f"  ! {name}: {label}" if name else f"  ! {label}", file=sys.stderr, flush=True)
+        print("  nothing audited: fix --repos and rerun", file=sys.stderr, flush=True)
+        return 1
     vis = json.loads(Path(args.visibility).read_text()) if args.visibility else {}
     run = _new_run_dir(ROOT / "reports" / "repo_readiness")
     snapdir = Path(args.snapshot_dir)
@@ -428,8 +476,9 @@ def main() -> int:
             public = vis.get(name) == "PUBLIC" and name.startswith("argus-")
             (run / f"{name}.json").write_text(json.dumps({"sha": sha, "git": gi, "prechecks": pre, "review": rev}, indent=1))
             (run / "issues" / f"{name}.md").write_text(issue_body(name, sha, gi, pre, rev, public))
-            nf = len(rev.get("findings", [])) if rev else 0
-            hi = sum(str(f.get("severity", "")).lower() == "high" for f in rev.get("findings", [])) if rev else 0
+            findings = review_findings(rev)
+            nf = len(findings)
+            hi = sum(str(f.get("severity", "")).lower() == "high" for f in findings)
             rows.append((name, sha, gi, pre, rev, nf, hi))
             print(f"  {name:20} files={pre['source_files']:4} opsec={len(pre['opsec'])} "
                   f"readme={gi.get('readme') or '-'} findings={nf} (high {hi}) "

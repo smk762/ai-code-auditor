@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import pipelines.nightly_repo_audit as nightly
+from auditor.locks import PipelineLock
 
 
 @pytest.mark.parametrize("prev", [None, "0"])
@@ -54,7 +55,7 @@ def test_batch_mode_restores_cache_only_after_the_repo_pass(tmp_path: Path, monk
     monkeypatch.setattr(nightly, "LLMClient", lambda *a, **k: SimpleNamespace(health_check=lambda: (True, "")))
     monkeypatch.setattr(nightly, "get_settings", lambda: SimpleNamespace(llm_healthcheck_required=False))
     monkeypatch.setattr(nightly, "require_auth", noop)
-    monkeypatch.setattr(nightly, "pipeline_lock", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(nightly, "pipeline_lock", lambda *a, **k: contextlib.nullcontext(PipelineLock("repo-audit")))
     monkeypatch.setattr(nightly, "run_repo_audit", audit)
     monkeypatch.setattr(nightly, "head_commit", lambda *_: "abc")
     monkeypatch.setattr(nightly, "resolve_scan_root", lambda r: tmp_path)

@@ -65,6 +65,52 @@ def test_cleanup_failure_neither_masks_the_error_nor_leaks_the_graph(tmp_path, m
     assert events == ["graph.close", "metadata"]
 
 
+def test_a_lock_lost_during_the_scan_stops_the_run_before_the_graph_stage(tmp_path, monkeypatch) -> None:
+    import contextlib
+
+    from auditor.locks import LockLostError, PipelineLock
+
+    lock = PipelineLock("ecosystem-audit")
+    events: list[str] = []
+
+    class Graph:
+        def __init__(self, path):
+            pass
+
+        def upsert_code_units(self, units):
+            events.append("graph.upsert")
+
+        def close(self):
+            pass
+
+    def scan(repos, meta, completed, units, roots, files):
+        events.append("scan")
+        lock.lost.set()  # the heartbeat saw the key expire or another run take it, mid-scan
+
+    cfg = SimpleNamespace(log_level="INFO", log_file_path="", output_dir=str(tmp_path), repos=[],
+                          graph_db_path=str(tmp_path / "g.db"), auth_mode=False, auth_code_env="")
+    finished: list = []
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AI_AUDIT_RESUME_RUN_ID", raising=False)
+    monkeypatch.setattr(eco, "load_ecosystem_config", lambda: cfg)
+    monkeypatch.setattr(eco, "setup_logging", lambda **kw: None)
+    monkeypatch.setattr(eco, "load_architecture_rules", dict)
+    monkeypatch.setattr(eco, "GraphBuilder", Graph)
+    monkeypatch.setattr(eco, "get_settings", lambda: SimpleNamespace())
+    monkeypatch.setattr(eco, "require_auth", lambda *a, **k: None)
+    monkeypatch.setattr(eco, "record_run_start", lambda *a, **k: None)
+    monkeypatch.setattr(eco, "record_run_progress", lambda meta: None)
+    monkeypatch.setattr(eco, "pipeline_lock", lambda *a, **k: contextlib.nullcontext(lock))
+    monkeypatch.setattr(eco, "_scan_and_extract", scan)
+    monkeypatch.setattr(eco, "record_run_finish", lambda meta, pipeline: finished.append(meta.status))
+    monkeypatch.setattr(eco, "write_run_metadata", lambda meta, output_dir: None)
+    with pytest.raises(LockLostError):
+        eco.run()
+    # Without the stage check the graph and embedding stage ran on with no exclusivity.
+    assert events == ["scan"]
+    assert finished == ["failed"]
+
+
 def test_auth_mode_on_refuses_a_run_without_an_admin_jwt(tmp_path, monkeypatch) -> None:
     """With auth_mode on, an unset AI_AUDIT_AUTH_TOKEN must not skip the admin role check."""
     class Graph:

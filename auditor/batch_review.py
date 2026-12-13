@@ -229,7 +229,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
             except Exception as exc:  # noqa: BLE001 - read again by the next refresh or night
                 logger.warning("audit batch %s not harvested now: %s", batch_id, exc)
 
-    candidates: list[tuple[bool, float, str, dict[str, Any], CodeUnit]] = []
+    candidates: list[tuple[bool, float, str, list[dict[str, Any]], CodeUnit]] = []
     out_per_review = output_tokens(model)
     seen: set[str] = set()
     defer_churn = os.getenv("AI_AUDIT_BATCH_DEFER_CHURN", "1").strip().lower() not in {"0", "false", "no", "off"}
@@ -283,15 +283,8 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                 # 5-minute entry can expire before the rest of the repo reaches it.
                 blocks = llm.build_prompt_blocks(unit, repo_path=str(root), ttl="1h")
                 prompt = "".join(b["text"] for b in blocks)
-                params: dict[str, Any] = {
-                    "model": model,
-                    "max_tokens": 8192,
-                    "messages": [{"role": "user", "content": blocks}],
-                }
-                if llm.effort:
-                    params["output_config"] = {"effort": llm.effort}
                 candidates.append((bool(RISKY.search(unit.raw_text)), estimate_usd(model, prompt, out_per_review),
-                                   key, params, unit))
+                                   key, blocks, unit))
     stats.candidates = len(candidates)
     # A scanned repo's files reviewed (or settled, or gone) tonight drop out; the rest keep their first date.
     # Repos not scanned tonight (not in *repos*, disabled, unreadable) keep their entries as they were.
@@ -334,7 +327,9 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     # share the cached overview + repo briefing rather than the budget-fit order's mix.
     chosen.sort(key=lambda c: (c[4].repo, c[4].file_path, c[4].start_line))
     units_by_id = {c[2]: c[4] for c in chosen}
-    requests = [{"custom_id": c[2], "params": c[3]} for c in chosen]
+    # the sync call's request (same model and effort for every repo), credentials screened: built only now, so a
+    # dry run never needs the detector
+    requests = [{"custom_id": c[2], "params": probe.request_params(c[3])} for c in chosen]
     stats.submitted = len(requests)
     for i in range(0, len(requests), MAX_REQUESTS_PER_BATCH):
         chunk = requests[i : i + MAX_REQUESTS_PER_BATCH]

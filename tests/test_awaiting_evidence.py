@@ -99,6 +99,7 @@ def test_env_failures_retry_quietly_then_escalate_and_a_new_head_resets_the_coun
 @pytest.mark.parametrize("fail", [
     TimeoutError("timed out"),                                   # the read: the server is still running it
     urllib.error.URLError(TimeoutError("timed out")),            # the connect
+    urllib.error.HTTPError("u", 408, "Request Timeout", {}, None),  # a proxy or server gave up waiting
 ])
 def test_no_answer_in_time_counts_toward_the_commit_so_it_cannot_retry_every_night(tmp_path, fail):
     """A client timeout used to be an uncounted error: retried every night, forever, on the same commit."""
@@ -191,6 +192,21 @@ def test_a_refused_request_goes_to_a_person_and_a_down_api_retries_uncounted(tmp
     rep = _run(tmp_path, hub, refused)
     assert rep["counts"] == {"rejected": 1} and "unknown pack" in hub.comments[0][1]
     assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+
+
+@pytest.mark.parametrize("code", [409, 429])
+def test_a_retryable_client_error_leaves_the_pr_for_the_next_night(tmp_path, code):
+    """409/429 are transient (conflict, every validation slot busy), not a permanent rejection. A 408 counts like a
+    timeout instead (test_no_answer_in_time_counts_toward_the_commit_so_it_cannot_retry_every_night)."""
+    hub = FakeHub([_pr()])
+
+    def limited(body):
+        raise _http(code)
+
+    rep = _run(tmp_path, hub, limited)
+    assert rep["counts"] == {"error": 1}
+    assert hub.comments == [] and hub.label_calls == [] and hub.ready == []
+    assert rep["prs"] == {}
 
 
 def test_packs_come_from_trailers_and_the_body_in_order_once():
