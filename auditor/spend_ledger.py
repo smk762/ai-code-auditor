@@ -192,6 +192,7 @@ class SpendLedger:
         self.path = Path(path or os.getenv("AI_AUDIT_SPEND_DB") or DEFAULT_PATH)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()  # reserve() calls remaining() while holding it
+        self._unrecorded = ""  # a paid call record_usage_or_refuse couldn't record: check() refuses from then on
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute(
@@ -282,6 +283,17 @@ class SpendLedger:
             cache_read=int(get("cache_read_input_tokens", 0) or 0),
             cache_write_1h=int(write_1h or 0), batch=batch, note=note, key=key,
         )
+
+    def record_usage_or_refuse(self, lane: str, model: str, usage: Any, *, note: str = "") -> float:
+        """:meth:`record_usage` after a paid call has returned, never raising: the call is never failed over
+        bookkeeping. A failure is logged and stops this ledger instead: every later :meth:`check` refuses, so
+        spend the ledger couldn't record never runs on past a cap. Returns the cost, 0.0 when unrecorded."""
+        try:
+            return self.record_usage(lane, model, usage, note=note)
+        except Exception as exc:  # noqa: BLE001 — any failure leaves the spend unrecorded
+            logger.exception("spend ledger record failed (%s/%s): refusing further paid calls", lane, model)
+            self._unrecorded = f"{lane}/{model}: {type(exc).__name__}"
+            return 0.0
 
     def record_manual(self, lane: str, usd: float, note: str = "", *, key: str | None = None,
                       agent: str = "") -> None:
@@ -521,6 +533,9 @@ class SpendLedger:
         return min(left) if left else float("inf")
 
     def check(self, lane: str, model: str | None = None) -> None:
+        if self._unrecorded:
+            raise BudgetExceeded(f"the spend ledger couldn't record a paid call ({self._unrecorded}): refusing "
+                                 f"lane '{lane}' for the rest of this process (fix the ledger, then restart)")
         if self.remaining(lane, model) <= 0:
             by = self.spent_by_provider()
             scope = self.scope()
