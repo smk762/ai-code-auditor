@@ -260,3 +260,30 @@ def test_the_recompute_and_the_batch_tail_hold_one_build_lock(local: Path, monke
     block = tail[tail.index("with build_lock(cfg.output_dir):"):tail.index("# Gates last")]
     for step in ("refresh_trust", "refresh_cost", "refresh_comparisons", "refresh_autonomy", "refresh_usage_store"):
         assert "        logger.info(" in block and f"{step}(cfg.output_dir)" in block, step
+
+
+def test_a_step_no_tag_or_rank_reads_fails_without_stopping_the_tags(local: Path, monkeypatch, capsys) -> None:
+    """#825: a malformed comparisons file must not cost a night's tags. The failure is said; the run is ok."""
+    from auditor import comparison_report, cost_efficiency, usage_store
+
+    assert trust_recompute.BLOCKING == ("trust_metrics", "autonomy")
+    monkeypatch.setattr(comparison_report, "refresh_quietly", lambda out: {"error": "comparisons.yaml: bad"})
+    monkeypatch.setattr(cost_efficiency, "refresh_quietly", lambda out: 1 / 0)
+    monkeypatch.setattr(usage_store, "refresh_quietly", lambda out: {"error": "ledger unreadable"})
+    rep = trust_recompute.run(local)
+    assert rep["failed"] == ["cost_efficiency", "comparisons", "action_record"] and rep["blocking"] == [], rep
+    assert rep["ok"] and trust_metrics.load_report(local)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "trust", "recompute"])
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "_enforce_cli_role", lambda *a, **k: None)
+    cli.main()  # exits 0: the tags' unit goes on
+    assert "failed, not blocking the tags: cost_efficiency, comparisons, action_record" in capsys.readouterr().err
+    # a failed rank step does stop them
+    monkeypatch.setattr(autonomy, "refresh_quietly", lambda out: {"error": "policy unreadable"})
+    rep = trust_recompute.run(local)
+    assert not rep["ok"] and rep["blocking"] == ["autonomy"], rep
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    # the exit names the step that stopped the tags, and only it; the others are said apart (#831 review)
+    assert str(stopped.value).endswith("failed: autonomy (this stops the tags)"), stopped.value
+    assert "not blocking the tags: cost_efficiency, comparisons, action_record" in capsys.readouterr().err

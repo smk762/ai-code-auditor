@@ -4,8 +4,9 @@ The batch review's tail computes the trust metrics, cost efficiency, the compari
 record at about 03:41, before the pack loop merges the night's PRs; ``ai-audit tag nightly`` at 09:30 judged harm from
 that ``trust.json``, hours old. :func:`run` (``ai-audit trust recompute``) recomputes the same five, in the tail's
 order, and nothing else. The pack loop's unit runs it when the loop ends (ExecStartPost) and the nightly tags' unit
-runs it first (ExecStartPre), so a failed recompute stops the tags; the tag route also refuses on a trust report older
-than ``tag.trust_max_age_hours`` whatever the timers do (``server_tag._fresh``).
+runs it first (ExecStartPre), so a recompute that fails one of :data:`BLOCKING` (the trust report, the ranks) stops
+the tags; the tag route also refuses on a trust report older than ``tag.trust_max_age_hours`` whatever the timers do
+(``server_tag._fresh``). This file is merge policy (``autonomy.POLICY_PATHS``).
 
 It calls no model: every step reads local state (pack YAMLs, the findings DB, the mirrors, the ledger, the action
 log) and, with a GitHub token, lists agent PRs from GitHub and fetches dev of the repos a tag grant covers. It is idempotent: each step rewrites its report from those
@@ -34,6 +35,10 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 STEPS = ("trust_metrics", "cost_efficiency", "comparisons", "autonomy", "action_record")
+# The steps whose failure fails the run, and so stops the nightly tags: the trust report the tag route judges harm
+# from, and the ranks computed on it. The other three are read by people and the API, never by a tag or a rank: a
+# malformed comparisons file must not cost a night's tags (#825).
+BLOCKING = ("trust_metrics", "autonomy")
 
 
 def _trust(out: Path) -> dict[str, Any]:
@@ -88,7 +93,8 @@ def _quiet(module: str, fn: str = "refresh_quietly") -> Callable[[Path], dict[st
 
 def run(output_dir: str | Path | None = None) -> dict[str, Any]:
     """Run every step (:data:`STEPS`) and say what each did. ``failed`` names the steps that errored or were
-    skipped; the run is a failure when it isn't empty."""
+    skipped, ``blocking`` those of them in :data:`BLOCKING`; the run is a failure (``ok`` false) when that isn't
+    empty."""
     from auditor import trust_metrics
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
@@ -124,4 +130,5 @@ def _run(out: Path) -> dict[str, Any]:
         if isinstance(got, dict) and got.get("error"):
             failed.append(name)
     return {"at": datetime.now(UTC).isoformat(timespec="seconds"), "output_dir": str(out), "steps": steps,
-            "failed": failed, "ok": not failed}
+            "failed": failed, "blocking": [s for s in failed if s in BLOCKING],
+            "ok": not any(s in BLOCKING for s in failed)}

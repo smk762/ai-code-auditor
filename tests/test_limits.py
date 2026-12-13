@@ -106,6 +106,15 @@ def test_a_bad_value_is_a_config_error_at_load(tmp_path: Path, monkeypatch, text
         limits.load()
 
 
+def test_a_moved_tag_limit_is_refused_naming_where_it_went(tmp_path: Path, monkeypatch) -> None:
+    """#825: tag.trust_max_age_hours is merge policy now (config/autonomy.yaml). A line left here is refused, never
+    read, and the error says where it went."""
+    assert "tag.trust_max_age_hours" not in limits.SPEC
+    _write(tmp_path, "tag:\n  trust_max_age_hours: 24\n", monkeypatch)
+    with pytest.raises(limits.LimitsError, match="moved to config/autonomy.yaml"):
+        limits.load()
+
+
 def test_an_edit_applies_without_a_restart(tmp_path: Path, monkeypatch) -> None:
     p = _write(tmp_path, "validate:\n  max_concurrent: 2\n", monkeypatch)
     assert limits.count("validate.max_concurrent") == 2

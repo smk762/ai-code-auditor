@@ -58,6 +58,9 @@ CONFIG_MEANING = {
     "tag_rc_age_nights": "Tags (#608): nights a nightly tag ages before the tag route may tag its commit as an rc; "
                          "also how long a harm event keeps nightly tags back.",
     "tag_next_version": "Tags (#608): the next version per repo, set by a person; rc and release tags are only of it.",
+    "tag_trust_max_age_hours": "Tags (#641, #825): hours old the trust report, and the agent PR list it was built "
+                               "from, may be when the tag route judges harm from it; older, and nightly and rc refuse "
+                               "(harm_record_stale). More than 0, at most 24.",
 }
 
 # The YAML key a Config field is read from, where it differs from the field name.
@@ -65,7 +68,7 @@ _CONFIG_KEY = {"sensitive_classes": "sensitive.classes", "sensitive_paths": "sen
                "sensitive_titles": "sensitive.title_patterns", "effectiveness_signal": "effectiveness.signal",
                "effectiveness_window": "effectiveness.window", "effectiveness_min_sample": "effectiveness.min_sample",
                "effectiveness_tolerance": "effectiveness.tolerance", "tag_rc_age_nights": "tag.rc_age_nights",
-               "tag_next_version": "tag.next_version"}
+               "tag_next_version": "tag.next_version", "tag_trust_max_age_hours": "tag.trust_max_age_hours"}
 
 
 def _jsonable(v: Any) -> Any:
@@ -451,6 +454,7 @@ def _tag_route(cfg: Any, path: str) -> dict[str, Any]:
                             "source": "auditor/server_tag.py: CONDITIONS"}
                            for c, r in server_tag.CONDITIONS.items()],
             "rc_age_nights": cfg.tag_rc_age_nights, "next_version": dict(cfg.tag_next_version),
+            "trust_max_age_hours": cfg.tag_trust_max_age_hours,
             "rule": "Three levels above merge, per repo: nightly tags dev's tip nightly-YYYY-MM-DD (UTC), rc tags an "
                     "aged nightly vX.Y.Z-rc.N, release tags vX.Y.Z on main's merge commit after a person merged the "
                     "dev to main PR. A person grants each level with a reason and an expiry; a level includes those "

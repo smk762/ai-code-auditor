@@ -114,9 +114,10 @@ CONDITIONS: dict[str, str] = {
     "no_harm_record": "nightly, rc: the trust report (reports/trust.json, by_unit) can be read, so harm can be "
                       "ruled out.",
     "harm_record_stale": "nightly, rc: the trust report was computed, from an agent PR list fetched from GitHub, within "
-                         "tag.trust_max_age_hours (config/limits.yaml, default 1h) of the tag, so a revert or harm "
+                         "tag.trust_max_age_hours (config/autonomy.yaml, default 1h) of the tag, so a revert or harm "
                          "since the last recompute isn't missed (#641). "
-                         "`ai-audit trust recompute` refreshes it; the nightly step's unit runs it first.",
+                         "`ai-audit trust recompute` (an admin's command) refreshes it; the nightly step's unit runs it "
+                         "first, so decide answers for after that recompute and lists this under not_checked.",
     "harm_open": "nightly: no confirmed harm in the repo (a revert, or a fix-forward a person labelled harmful) in the "
                  "last tag.rc_age_nights nights. Packs that came back and fix-forwards waiting for a label are counted "
                  "and shown, and don't block.",
@@ -257,6 +258,8 @@ class Outcome:
     codes: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     facts: dict[str, Any] = field(default_factory=dict)
+    preview: bool = False  # decide: nothing is tagged, and a stale trust report is noted, not refused
+    notes: dict[str, str] = field(default_factory=dict)  # code -> what a preview left to the act
 
     @property
     def tagged(self) -> bool:
@@ -447,6 +450,8 @@ def _shown(o: Outcome, events: list[dict[str, Any]], window: str) -> None:
 
 
 FUTURE_SLACK = timedelta(minutes=5)  # a report dated further ahead than this has no age that can be trusted
+# A preview's note is a reason and what the answer stands for instead: longer than a reason, and never cut mid-sentence
+NOTE_MAX = 2 * server_merge.REASON_MAX
 
 
 def _age(report: dict[str, Any], key: str, now: datetime) -> timedelta | None:
@@ -454,15 +459,18 @@ def _age(report: dict[str, Any], key: str, now: datetime) -> timedelta | None:
     return now - at if at else None
 
 
-def _fresh(o: Outcome, report: dict[str, Any], now: datetime) -> bool:
-    """The trust report's age against ``tag.trust_max_age_hours`` (#641): harm judged on a report computed hours
-    before the tag would miss a revert since. The age of the agent PR list it was built from (``prs_fetched_at``)
-    counts too: a build whose GitHub listing failed keeps the cached list under a new ``generated_at``. Refuses
-    ``harm_record_stale`` when either is older, or when the report doesn't say. ``facts.trust_age_minutes`` and
-    ``facts.prs_age_minutes`` record the ages read."""
-    from auditor import limits
+def _fresh(o: Outcome, report: dict[str, Any], now: datetime, cfg: Any = None) -> bool:
+    """The trust report's age against ``tag.trust_max_age_hours`` (#641, ``config/autonomy.yaml``): harm judged on a
+    report computed hours before the tag would miss a revert since. The age of the agent PR list it was built from
+    (``prs_fetched_at``) counts too: a build whose GitHub listing failed keeps the cached list under a new
+    ``generated_at``. Refuses ``harm_record_stale`` when either is older, or when the report doesn't say.
+    ``facts.trust_age_minutes`` and ``facts.prs_age_minutes`` record the ages read.
 
-    limit = timedelta(hours=limits.number("tag.trust_max_age_hours"))
+    A preview (:func:`decide`) notes it instead (``not_checked``, #825): the report is stale most of the day, and
+    the nightly tags' unit recomputes it first, so a refusal there would hide what that run will do."""
+    from auditor import autonomy
+
+    limit = timedelta(hours=float(getattr(cfg, "tag_trust_max_age_hours", autonomy.DEFAULT_TRUST_MAX_AGE_HOURS)))
     age, prs_age = _age(report, "generated_at", now), _age(report, "prs_fetched_at", now)
     o.facts["trust_age_minutes"] = round(age.total_seconds() / 60, 1) if age is not None else None
     o.facts["prs_age_minutes"] = round(prs_age.total_seconds() / 60, 1) if prs_age is not None else None
@@ -483,8 +491,16 @@ def _fresh(o: Outcome, report: dict[str, Any], now: datetime) -> bool:
     else:
         why = (f"the trust report's agent PR list was fetched from GitHub {prs_age.total_seconds() / 3600:.1f}h ago "
                f"({report.get('prs_fetched_at')})")
-    o.refuse("harm_record_stale", f"{why}, over the {hours} limit (tag.trust_max_age_hours), so harm since then "
-                                  "can't be ruled out: run `ai-audit trust recompute`")
+    o.facts["harm_record_stale"] = True
+    why = f"{why}, over the {hours} limit (tag.trust_max_age_hours), so harm since then can't be ruled out"
+    if o.preview:
+        o.notes["harm_record_stale"] = server_merge._scrub(
+            f"{why}: a tag asked for now is refused until the trust report is recomputed. This answer is for after "
+            "that recompute, which the nightly tags' unit runs first (`ai-audit trust recompute`, an admin's "
+            "command), and it doesn't know of harm since the report")[:NOTE_MAX]
+        return False
+    o.refuse("harm_record_stale", f"{why}: `ai-audit trust recompute` (an admin's command; the nightly tags' unit "
+                                  "runs it first) refreshes it")
     return False
 
 
@@ -498,7 +514,7 @@ def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: 
         o.refuse("no_harm_record", "the trust report (reports/trust.json, by_unit) can't be read, so harm in the repo "
                                    "can't be ruled out: refresh the trust metrics")
         return None
-    _fresh(o, report or {}, now)
+    _fresh(o, report or {}, now, cfg)
     return events
 
 
@@ -776,11 +792,12 @@ def decide(repo: str, level: str, *, output_dir: str | Path | None = None, hub: 
            enforce_hub: Any = None, cfg: Any = None, now: datetime | None = None) -> dict[str, Any]:
     """Whether :func:`tag` would tag *repo* at *level* now, and why or why not, by the same steps, on the forge read
     with the read token: nothing minted, created or logged. What only the act checks is ``not_checked``
-    (:data:`NOT_PREVIEWED`). Never raises."""
+    (:data:`NOT_PREVIEWED`, and ``harm_record_stale`` when the trust report is too old to tag on now: the answer
+    is then for after the recompute the nightly tags' unit runs first). Never raises."""
     from auditor import autonomy, github_auth
 
     now = now or datetime.now(UTC)
-    o = Outcome(repo=repo, level=level)
+    o = Outcome(repo=repo, level=level, preview=True)
     try:
         if _gate(o, output_dir, now):
             slug = _credential(o)
@@ -795,15 +812,20 @@ def decide(repo: str, level: str, *, output_dir: str | Path | None = None, hub: 
         o.refuse("internal_error", f"the tag route's answer couldn't be worked out ({type(exc).__name__})")
     return {"would_tag": not o.codes, **{k: v for k, v in o.as_dict().items() if k not in ("tagged", "outcome",
                                                                                            "caller", "tag_object")},
-            "not_checked": dict(NOT_PREVIEWED), "text": text(o),
+            "not_checked": {**NOT_PREVIEWED, **o.notes}, "text": text(o),
             "how": "would_tag true: POST /audit/autonomy/tag {repo, level} (MCP tag_repo, ai-audit tag run) tags it, "
                    "checking every condition again and the not_checked ones too. Otherwise nothing is tagged: the "
-                   "reasons say what a person would change."}
+                   "reasons say what a person would change." + (STALE_HOW if "harm_record_stale" in o.notes else "")}
+
+
+STALE_HOW = (" Now, harm_record_stale is under not_checked: until the trust report is recomputed (the nightly tags' "
+             "unit does it first) the tag route refuses it.")
 
 
 def text(o: Outcome) -> str:
     """The answer in words, for the policy page and the CLI, with the harm that doesn't block (``facts.harm``)."""
-    note = str((o.facts.get("harm") or {}).get("note") or "")
+    note = " ".join(n for n in (str((o.facts.get("harm") or {}).get("note") or ""),
+                                *(f"Not checked: {v}." for v in o.notes.values())) if n)
     tail = f" {note}" if note else ""
     if not o.codes:
         return f"Would tag {o.repo} {o.tag} on {o.sha[:12]} (grant {o.grant}).{tail}"

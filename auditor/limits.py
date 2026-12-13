@@ -128,9 +128,6 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "readiness.pack_loop_eligible": (FLAG, False),
     "readiness.doc_refs_interval_days": (DAYS0, 7.0),
     "pre_merge_review.min_added_lines": (COUNT, 400),
-    # the tag route refuses nightly and rc when the trust report it judges harm from is older than this (#641); a day
-    # at most: past that the check means nothing
-    "tag.trust_max_age_hours": (Kind(False, 0.0, 24.0, lo_open=True), 1.0),
     "dedupe.ast_min": (FRACTION, 0.72),
     "dedupe.embed_min": (FRACTION, 0.78),
     "dedupe.sig_min": (FRACTION, 0.60),
@@ -147,6 +144,9 @@ SCOPE_POLICY = "tokens.max_scope_by_model."
 TOKEN_SCOPES = ("read", "work", "admin")
 # Where the outside models' pack shares were before #546 task 6: a key under it is refused, naming where it moved.
 MOVED_OUTSIDE = "pack_loop.outside"  # the outside models' shares: now comparisons in config/comparisons.yaml
+# A threshold of the tag gate, now merge policy (#825): refused here, naming where it went, so a leftover line neither
+# loosens the gate nor reads as a plain typo.
+MOVED_TAG = "tag.trust_max_age_hours"
 SHARED_ONLY = ("spend.total_usd", "spend.reset_day", "spend.providers.")
 
 # The environment variables these keys replaced. Set, each is ignored with a warning naming it.
@@ -211,6 +211,9 @@ def _check(key: str, value: Any, where: Path) -> Any:
     if key == MOVED_OUTSIDE or key.startswith(MOVED_OUTSIDE + "."):
         raise LimitsError(f"{where}: {key}: the outside models' shares moved to config/comparisons.yaml (a "
                           "comparison per tier, salt outside-1, so no pack changes model); their budgets stay here")
+    if key == MOVED_TAG:
+        raise LimitsError(f"{where}: {key} moved to config/autonomy.yaml (tag.trust_max_age_hours, merge policy, "
+                          "#825): move the line there, where a change waits for a person")
     if key not in SPEC:
         raise LimitsError(f"{where}: unknown key {key!r} (the keys are in auditor/limits.py SPEC)")
     kind, _ = SPEC[key]
