@@ -168,7 +168,7 @@ def _code_spans_only(md: str) -> list[list[str]]:
     tokens = MarkdownIt("commonmark").enable("table").parse(md)
     assert not [t for t in tokens if t.type == "fence"]
     rows: list[list[str]] = []
-    for prev, tok in zip([None, *tokens], tokens):
+    for prev, tok in zip([None, *tokens[:-1]], tokens, strict=True):
         if tok.type == "tr_open":
             rows.append([])
         if tok.type != "inline":
