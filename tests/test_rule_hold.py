@@ -236,6 +236,25 @@ def test_a_closed_rule_fix_pack_keeps_its_status_when_a_new_false_positive_is_li
     assert d["governance"]["related_findings"] == ["a", "b"]
 
 
+def test_a_pack_held_night_after_night_gets_one_note_not_one_a_night(loop):
+    out, night = loop
+    night(NIGHT1, ["a"], judged=("a",))
+    night(NIGHT1, ["b2"])
+    night(NIGHT2, ["b"], judged=("b",))  # another pack sets the hold the next night
+    rep, _ = night(NIGHT2, ["b2"])
+    assert [o.pick.id for o in rep.preflight] == ["b2"] and "(b)" in rep.preflight[0].preflight
+    notes = [f for f in pack_feedback.for_pack(out, "b2") if f["agent"] == pack_preflight.AGENT]
+    assert len(notes) == 1 and "rule_held" in notes[0]["message"]
+
+
+def test_a_cut_off_row_in_the_hold_file_costs_only_itself(loop):
+    out, night = loop
+    night(NIGHT1, ["a"], judged=("a",))
+    with (out / "pack_loop" / f"rule-holds-{NIGHT1}.jsonl").open("ab") as fh:
+        fh.write(b'{"rule": "caf\xc3')  # an append cut mid-character
+    assert [h["pack_id"] for h in rule_hold.holds(out, NIGHT1)] == ["a"]
+
+
 @pytest.mark.parametrize("prov, want", [
     ({"source": "semgrep", "finding_id": "semgrep:python.x.y:a.py:3"}, ("semgrep", "python.x.y")),
     ({"source": "bandit", "finding_id": "bandit:B310:a.py:3"}, ("bandit", "B310")),
