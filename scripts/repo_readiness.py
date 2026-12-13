@@ -464,6 +464,7 @@ def main() -> int:
 
     rows = []
     failed: dict[str, str] = {}
+    failed_cost = 0.0  # paid reviews whose formatting failed still count toward the run's cost
     with ThreadPoolExecutor(args.concurrency) as pool:
         futures = {pool.submit(work, r): r.name for r in repos}
         for fut in as_completed(futures):
@@ -473,23 +474,33 @@ def main() -> int:
                 failed[futures[fut]] = f"{type(exc).__name__}: {exc}"
                 print(f"  ! {futures[fut]}: {failed[futures[fut]]}", flush=True)
                 continue
-            public = vis.get(name) == "PUBLIC" and name.startswith("argus-")
-            (run / f"{name}.json").write_text(json.dumps({"sha": sha, "git": gi, "prechecks": pre, "review": rev}, indent=1))
-            (run / "issues" / f"{name}.md").write_text(issue_body(name, sha, gi, pre, rev, public))
-            findings = review_findings(rev)
-            nf = len(findings)
-            hi = sum(str(f.get("severity", "")).lower() == "high" for f in findings)
+            try:
+                # The raw (paid) result goes to disk first, so a formatting failure below can't lose it.
+                (run / f"{name}.json").write_text(
+                    json.dumps({"sha": sha, "git": gi, "prechecks": pre, "review": rev}, indent=1, default=str))
+                public = vis.get(name) == "PUBLIC" and name.startswith("argus-")
+                (run / "issues" / f"{name}.md").write_text(issue_body(name, sha, gi, pre, rev, public))
+                findings = review_findings(rev)
+                nf = len(findings)
+                hi = sum(str(f.get("severity", "")).lower() == "high" for f in findings)
+                line = (f"  {name:20} files={pre['source_files']:4} opsec={len(pre['opsec'])} "
+                        f"readme={gi.get('readme') or '-'} findings={nf} (high {hi}) "
+                        f"{('$%.2f' % rev.get('cost', 0)) if rev else ''} {rev.get('error', '') if rev else ''}")
+            except Exception as exc:  # noqa: BLE001 — one repo's bad result is its ERROR row, not the run's end
+                failed[name] = f"{type(exc).__name__}: {exc}"
+                print(f"  ! {name}: {failed[name]}", flush=True)
+                cost = rev.get("cost", 0) if isinstance(rev, dict) else 0
+                failed_cost += cost if isinstance(cost, (int, float)) else 0
+                continue
             rows.append((name, sha, gi, pre, rev, nf, hi))
-            print(f"  {name:20} files={pre['source_files']:4} opsec={len(pre['opsec'])} "
-                  f"readme={gi.get('readme') or '-'} findings={nf} (high {hi}) "
-                  f"{('$%.2f' % rev.get('cost', 0)) if rev else ''} {rev.get('error', '') if rev else ''}", flush=True)
+            print(line, flush=True)
 
     rows.sort()
     L = ["# Repo scan-readiness audit\n",
          "| Repo | dev sha | README age | Code commits since | Accuracy | Findings (high) | Opsec | "
          "Undoc env | Undoc routes | Mod docstrings | Oversize |",
          "|---|---|---|---|---|---|---|---|---|---|---|"]
-    total = 0.0
+    total = failed_cost
     for name, sha, gi, pre, rev, nf, hi in rows:
         total += rev.get("cost", 0) if rev else 0
         L.append(f"| {name} | `{sha[:8]}` | {gi.get('days_since_readme', '–')}d | {gi.get('code_commits_since_readme', '–')} | "
