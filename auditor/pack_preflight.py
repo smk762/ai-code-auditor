@@ -50,7 +50,7 @@ from auditor.trust_metrics import load_prs_cache, pack_view
 
 logger = logging.getLogger(__name__)
 
-AGENT = "pack-loop:preflight"
+AGENT = rule_hold.PREFLIGHT_AGENT
 FEEDBACK_PREFIX = "pack-loop pre-flight skipped this pack without a session: "
 
 

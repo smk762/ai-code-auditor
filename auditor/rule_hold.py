@@ -41,6 +41,7 @@ from auditor import pack_feedback
 logger = logging.getLogger(__name__)
 
 KIND = "rule_fix"
+PREFLIGHT_AGENT = "pack-loop:preflight"  # pre-flight's own feedback (pack_preflight.AGENT): never a session's verdict
 SCANNER_SOURCES = frozenset({"semgrep", "bandit", "suite"})
 # Where each scanner's rule is fixed or excluded: the pack's repo.
 RULE_HOME = {"suite": "argus-ci", "semgrep": "ai-code-auditor", "bandit": "ai-code-auditor"}
@@ -91,7 +92,7 @@ def holds(output_dir: str | Path, night: str) -> list[dict[str, Any]]:
     """The night's hold rows (each a pack judged wrong: its rule, repo and id)."""
     try:
         text = _file(output_dir, night).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):  # missing, or not UTF-8 (UnicodeDecodeError): no holds read
         return []
     rows = []
     for line in text.splitlines():
@@ -122,7 +123,6 @@ def held(output_dir: str | Path, night: str, data: dict[str, Any]) -> str:
 def judged_wrong(output_dir: str | Path, pack_id: str, *, started_at: str, status_after: str) -> str:
     """Why the session that started at *started_at* judged its pack wrong (``wontfix``, ``false_positive``), or "".
     Only feedback left on this pack during the session counts, and only its category."""
-    from auditor.pack_preflight import AGENT as PREFLIGHT_AGENT
     from auditor.work import _ts
 
     start = _ts(started_at)
