@@ -1487,11 +1487,15 @@ def test_each_repo_is_synced_once_before_its_first_session_and_a_failed_sync_ski
     assert [o.pick.id for o in rep.outcomes] == ["a0", "a1"]
     skipped = {o.pick.id: o.preflight for o in rep.preflight}
     assert set(skipped) == {"b0", "b1"}
-    assert all(why.startswith("mirror_sync:") and "could not read from remote" in why for why in skipped.values())
+    # the reason is the classified cause and what to do, never git's output
+    assert all(why.startswith("mirror_sync: other:") and "could not read from remote" not in why
+               for why in skipped.values())
     assert not pack_feedback.for_pack(out, "b0")  # a reason about the run, not the pack
+    assert rep.mirror_sync == [{"repo": "b", "cause": "other", "packs_skipped": 2,
+                                "action": cm.FETCH_FAILURE_ACTIONS["other"]}]
 
 
-def test_a_sync_that_raises_is_a_failed_sync(monkeypatch):
+def test_a_sync_that_raises_is_a_failed_sync(monkeypatch, caplog):
     import conductor.mirrors as cm
 
     def boom(name, config_path=None):
@@ -1499,7 +1503,10 @@ def test_a_sync_that_raises_is_a_failed_sync(monkeypatch):
 
     monkeypatch.setattr(cm, "fetch_repo", boom)
     sync = pack_loop.MirrorSync()
-    assert "disk full" in sync("r") and sync.done == {"r": sync("r")}
+    with caplog.at_level("WARNING", logger="auditor.pack_loop"):
+        why = sync("r")
+    assert why.startswith("mirror_sync: other:") and sync.done == {"r": sync("r")} and sync.failed == {"r": "other"}
+    assert "disk full" not in why and "disk full" in caplog.text  # the exception's text: the server log only
 
 
 def test_ci_pass_starts_no_fix_session_in_a_repo_whose_mirror_could_not_sync(tmp_path):

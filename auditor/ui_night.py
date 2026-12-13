@@ -107,6 +107,39 @@ def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> lis
     return out
 
 
+def _pack_loop_mirror_sync(output_dir: Path) -> dict[str, Any] | None:
+    """The last pack-loop run's repos skipped for a failed mirror fetch (``pack_loop/LATEST.json``), or None.
+
+    The pack loop runs after the conductor session it follows has wrapped up, so this is read here rather than from
+    the mithrandir record. Repo, cause, count and action only: a reason recorded before the cause was kept may
+    hold git's output, so it is classified again and never shown."""
+    from auditor.pack_loop import MIRROR_SYNC, REPORT_DIR, mirror_sync_summary
+
+    path = output_dir / REPORT_DIR / "LATEST.json"
+    rep = _read_json(path) if path.is_file() else None
+    if not rep:
+        return None
+    rows = rep.get(MIRROR_SYNC)
+    if not isinstance(rows, list):
+        rows = mirror_sync_summary({}, ((str((o.get("pick") or {}).get("repo") or ""), str(o.get("preflight") or ""))
+                                        for o in rep.get("preflight") or [] if isinstance(o, dict)))
+    from conductor.mirrors import FETCH_FAILURE_ACTIONS
+
+    rows = [{"repo": str(r.get("repo") or ""), "cause": c, "packs_skipped": int(r.get("packs_skipped") or 0),
+             "action": FETCH_FAILURE_ACTIONS[c]}
+            for r in rows if isinstance(r, dict) and (c := str(r.get("cause") or "other")) in FETCH_FAILURE_ACTIONS]
+    return {"started_at": str(rep.get("started_at") or ""), "rows": rows}
+
+
+def _mirror_sync_problems(loop: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Each repo the pack loop skipped for a failed mirror fetch: a notice, like a single scanner error."""
+    return [{"kind": "mirror_sync", "severity": "notice", "repo": r["repo"], "cause": r["cause"],
+             "packs_skipped": r["packs_skipped"], "action": r["action"],
+             "text": f"{r['repo']}: the pack loop's mirror fetch failed ({r['cause']}); "
+                     f"{r['packs_skipped']} pack(s) skipped that run. To do: {r['action']}"}
+            for r in (loop or {}).get("rows") or []]
+
+
 def _spend(start: datetime, end: datetime) -> dict[str, Any]:
     from auditor.spend_ledger import get_ledger
 
@@ -117,7 +150,7 @@ def _spend(start: datetime, end: datetime) -> dict[str, Any]:
 
 
 def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: datetime | None,
-             *, detail: bool) -> dict[str, Any]:
+             *, detail: bool, pack_loop: dict[str, Any] | None = None) -> dict[str, Any]:
     missions = [m for p in sorted(run_dir.glob("*.json")) if (m := _mission(p))]
     counts = Counter(m["status"] for m in missions)
     start = _session_start(run_dir.name)
@@ -152,7 +185,8 @@ def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: d
     if detail:
         out |= {
             "missions": missions,
-            "problems": _problems(missions, rec),
+            "problems": _problems(missions, rec) + _mirror_sync_problems(pack_loop),
+            "pack_loop": pack_loop,
             "window": (rec or {}).get("window"),
             "repos": (rec or {}).get("repos") or [],
             "scanner_counts": (rec or {}).get("scanner_counts") or {},
@@ -161,6 +195,20 @@ def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: d
             "mithrandir_generated_at": (rec or {}).get("generated_at"),
         }
     return out
+
+
+def _loop_of(output_dir: Path, run_dir: Path, end: datetime | None) -> dict[str, Any] | None:
+    """The last pack-loop run, when it began inside this session's night: from the session's start until the next
+    session's (the newest session's night has no end, so a loop run after a night without a session still shows)."""
+    loop = _pack_loop_mirror_sync(output_dir)
+    start = _session_start(run_dir.name)
+    try:
+        at = datetime.fromisoformat(loop["started_at"]) if loop and loop["started_at"] else None
+    except ValueError:
+        return None
+    if at is None or start is None or at.tzinfo is None or at < start or (end is not None and at >= end):
+        return None
+    return loop
 
 
 def night_data(output_dir: str | Path, run_id: str = "") -> dict[str, Any] | None:
@@ -181,7 +229,8 @@ def night_data(output_dir: str | Path, run_id: str = "") -> dict[str, Any] | Non
     history = [_session(out_dir, p, records.get(p.name), ends.get(p.name), detail=False)
                for p in runs[:HISTORY_LIMIT]]
     return {
-        "session": _session(out_dir, selected, records.get(selected.name), ends.get(selected.name), detail=True)
+        "session": _session(out_dir, selected, records.get(selected.name), ends.get(selected.name), detail=True,
+                            pack_loop=_loop_of(out_dir, selected, ends.get(selected.name)))
         if selected else None,
         "history": history,
     }
