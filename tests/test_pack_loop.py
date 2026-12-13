@@ -1626,3 +1626,33 @@ def test_one_repos_slow_fetch_holds_no_lane_that_wants_another_repo(monkeypatch)
     lane.join(5)
     other.join(5)
     assert not held, "a lane asking about an already-fetched repo waited on another repo's fetch"
+
+
+def test_a_suspension_of_everything_starts_no_session_not_even_a_ci_fix(tmp_path):
+    """sus-382acadadf (2026-12-13): the loop launched sessions under a suspension of every scope, each paid for its
+    model and then had every write refused (423). Now the run starts nothing, CI fixes included."""
+    from auditor import suspension
+
+    suspension.suspend(reason="zero-tolerance gate(s) failed: rules.fixtures", output_dir=tmp_path / "out")
+    ran, ci_runs = [], []
+    rep = _run(tmp_path, 3, worker=lambda pick, **_k: ran.append(pick.id),
+               ci=lambda *_a, **_k: ci_runs.append(1) or [])
+    assert ran == [] and ci_runs == [] and rep.stopped.startswith("autonomy suspended (sus-")
+
+
+def test_a_scoped_suspension_passes_over_only_the_packs_it_covers(tmp_path):
+    from auditor import suspension
+
+    out = tmp_path / "out"
+    _index(out, [_e("p0", score=0.9, finding_class="injection"), _e("p1", score=0.8, finding_class="fail_open")])
+    suspension.suspend(reason="this class's guard is under review", repo="r", finding_class="injection",
+                       output_dir=out)
+    import auditor.pack_loop as pl
+    orig = pl.checkouts
+    pl.checkouts = lambda: _checkout(tmp_path)
+    try:
+        rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=10, budget_usd=100,
+                            per_pack_usd=5, ci=lambda *_a, **_k: [], worker=_worker({}, {"p1"}))
+    finally:
+        pl.checkouts = orig
+    assert [o.pick.id for o in rep.outcomes] == ["p1"]

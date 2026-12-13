@@ -127,9 +127,11 @@ from auditor import (
     pack_preflight,
     risk,
     rule_hold,
+    suspension,
     untrusted,
     work,
 )
+from auditor.autonomy import UNCLASSIFIED
 from auditor.fsutil import atomic_write_text
 from auditor.git_ops import redact_secrets
 from auditor.providers import OUTSIDE_TOOL, is_outside, provider_of
@@ -1724,6 +1726,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
+        # The kill switch (#273): a suspension of every scope starts nothing, CI fixes included. Every write a
+        # session made would be refused (423) after its model had already been paid for.
+        if sus := suspension.covering(output_dir=out):
+            rep.stopped = f"autonomy suspended ({sus['id']}): {sus['reason']}"
+            logger.warning("pack-loop: %s; no sessions", rep.stopped)
+            return rep
 
         # each provider's own budget for the night: Anthropic's is budget_usd, an outside one's comes from
         # provider_budgets (None or 0: it runs no session)
@@ -1787,6 +1795,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     passed_over(pick, r, ended_code.get(provider, "no_budget"),
                                 ended.get(provider, f"no night budget for {provider}"))
                     continue
+                agent = session_agent(model or (r.model if r else MODEL))
+                if sus := suspension.covering(pick.repo, pick.finding_class or UNCLASSIFIED, agent, output_dir=out):
+                    # a suspension of this repo, class or agent: its session's writes would be refused (423)
+                    logger.info("pack-loop: %s suspended for %s (%s)", pick.id, agent, sus["id"])
+                    passed_over(pick, r, "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}")
+                    continue  # nothing spent: not a session, not a miss
                 cap = (per_severity or {}).get(provider)
                 if cap is not None and worked[slot] >= cap:
                     capped.add(f"{provider} {pick.severity or 'unknown'}")
