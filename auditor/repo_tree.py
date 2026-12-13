@@ -11,6 +11,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path, PurePosixPath
 
+from auditor.textio import decode_lenient
+
 MAX_FILE_BYTES = 2_000_000
 # Where the validator and test-env never look, so neither does a check.
 SKIP_PARTS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", "fixtures", "testdata",
@@ -61,7 +63,7 @@ class MirrorTree(Tree):
             raise Unreadable("no mirror for this repo")
         self.path = path
         try:
-            self.sha = self.git("rev-parse", "--verify", "-q", "origin/dev^{commit}").decode().strip()
+            self.sha = decode_lenient(self.git("rev-parse", "--verify", "-q", "origin/dev^{commit}")).strip()
         except Unreadable as exc:
             raise Unreadable("the mirror has no origin/dev") from exc
         listing = self.git("ls-tree", "-r", "-z", "--name-only", self.sha)
