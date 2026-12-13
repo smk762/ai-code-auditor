@@ -204,6 +204,11 @@ def test_pr_summary_quotes_a_planted_title_as_code_its_cell_can_not_leave(tmp_pa
     msg = f"fix: x\n\nWhat.\n\n{body['trailers']}\n"
     assert trailers.parse(msg) == {"Pack": ["pack-evil-1", "pack-evil-2"], "Evidence": ["repro"]}
     assert "`" not in body["trailers"] and INJECT not in body["trailers"]
+    # the title an agent commits and opens the PR with: server facts only, never the finding's title (#311)
+    title = body["title"]
+    assert re.fullmatch(r"fix\(bug\): [A-Za-z0-9._/@+…-]+ \[1\+1\]", title) and len(title) <= 72, title
+    assert INJECT not in title and "`" not in title and "\n" not in title
+    assert trailers.pack_pr_title(tmp_path, ["pack-evil-1", "pack-evil-2"]) == title
 
 
 def _hostile_hit() -> dict:

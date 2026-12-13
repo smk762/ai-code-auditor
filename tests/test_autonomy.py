@@ -380,6 +380,8 @@ def test_the_compat_level_maps_each_rank(tmp_path: Path, rank: str, level: str) 
     ("bug", "billing/invoice.py", "t", ""),
     ("bug", "app/x.py", "Delete stale rows on startup", ""),  # data deletion
     ("bug", "app/x.py", "t", "Session token is logged"),      # a security word in a resolved pack's title
+    # data deletion in a resolved pack's title: its PR's title is built from facts, not from it (#311)
+    ("bug", "app/x.py", "fix(data_integrity): app/x.py [0a9ba5beb5]", "Delete rows still referenced"),
 ])
 def test_a_sensitive_change_never_reaches_merge(tmp_path: Path, cls: str, path: str, title: str,
                                                 pack_title: str) -> None:

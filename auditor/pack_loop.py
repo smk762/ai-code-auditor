@@ -298,6 +298,7 @@ class Pick:
     title: str = ""
     finding_class: str = ""
     file_path: str = ""
+    kind: str = ""
     # fix-loop sessions that already had the pack and left it unresolved: their failed validate_patch runs, or the
     # paid sessions that ended without one (a cap, a silent model, a provider error, a give_up)
     outside_failed: int = 0
@@ -606,6 +607,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         picks.append(Pick(id=pid, repo=repo, severity=sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
+                          kind=str(e.get("kind") or ""),
                           outside_failed=_attempts_failed(load_pack(out, pid) or {}, outside=True)
                           or outside_sessions[pid]))
     picks.sort(key=lambda p: (work._SEV_RANK.get(p.severity, 5), -p.score, p.id))
@@ -1071,7 +1073,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             from auditor import fix_loop
 
             res = fix_loop.run_pack(repo=pick.repo, pack_id=pick.id, title=pick.title,
-                                    finding_class=pick.finding_class, worktree=wt, branch=branch, model=o.model,
+                                    finding_class=pick.finding_class, file_path=pick.file_path, kind=pick.kind,
+                                    worktree=wt, branch=branch, model=o.model,
                                     agent=agent_for(o.model), lane=LANE, harness_paths=HARNESS_PATHS,
                                     max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
                                     output_dir=output_dir)

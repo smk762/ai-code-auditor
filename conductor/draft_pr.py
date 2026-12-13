@@ -21,6 +21,7 @@ from auditor.git_ops import (
     sanitize_branch_slug,
 )
 from auditor.textio import LENIENT_TEXT
+from auditor.trailers import code_span
 from conductor.schemas import CodeReviewSummary, DraftPr
 
 logger = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ def _draft_pr_in(
     try:
         intent.parent.mkdir(parents=True, exist_ok=True)
         intent.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
-        message = f"audit: {shorten(title, 64)}" + (f"\n\nAgent: {agent}" if agent else "")
+        message = shorten(title, PR_TITLE_CHARS) + (f"\n\nAgent: {agent}" if agent else "")
         commit_repair(repo_path, message=message, paths=[intent_rel])
         push = push_repair_branch(repo_path, branch=br.branch)
     except (GitError, OSError, TypeError, ValueError) as exc:
@@ -386,7 +387,9 @@ def finding_to_pr_body(
             where = Path(where).name if where.startswith("/") else where
             line = f":{f['line']}" if isinstance(f.get("line"), int) and f.get("line") else ""
             title = shorten(_redact(str(f.get("title") or f.get("symbol") or "finding"), repo_path), 140)
-            items.append(f"- [{shorten(str(f.get('severity') or '?'), 12)}] `{where}{line}` {title}")
+            # repo text, so code spans it can't leave (trailers.code_span, #311)
+            items.append(" ".join(x for x in (f"- [{shorten(str(f.get('severity') or '?'), 12)}]",
+                                              code_span(where + line, 160), code_span(title, 140)) if x))
         more = len(rest) - _MAX_OTHER_FINDINGS
         if more > 0:
             items.append(f"- and {more} more in the pack list")

@@ -112,8 +112,9 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
 5. **Commit:** end each fix commit with trailers, one `Pack: <id>` per pack it fixes, plus
    `Evidence: <kind>` (from validate_patch), `Class: <class>` when the pack has one, and
    `Agent: <tool>:<model>` unless your `Co-Authored-By:` line already names you (Claude Code, Cursor).
-   `GET {base}/audit/pr-summary?packs=<id>,<id>&evidence=<kind>&agent=<tool>:<model>` returns the exact trailer block and
-   the table for the PR's "Audit packs" section. A revert then maps to exactly those packs.
+   `GET {base}/audit/pr-summary?packs=<id>,<id>&evidence=<kind>&agent=<tool>:<model>` returns the exact trailer block,
+   the `title` for the commit's subject and the PR, and the table for the PR's "Audit packs" section. A revert then
+   maps to exactly those packs.
 6. **PR:** {trailers.PR_STEP}
 
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:

@@ -106,7 +106,7 @@ def test_the_workers_other_findings_are_listed() -> None:
                "line": 18, "severity": "LOW"}] + [{"title": f"n{i}", "severity": "LOW"} for i in range(6)]
     body = finding_to_pr_body({"title": "t"}, "s", repo_path=ROOT, others=others)
     section = body.split("### Other findings in this pass (no PR)\n")[1]
-    assert "- [LOW] `.github/workflows/ci.yml:18` Actions pinned to mutable tags" in section
+    assert "- [LOW] `.github/workflows/ci.yml:18` `Actions pinned to mutable tags @" in section
     assert "@everyone" not in section and "and 2 more" in section and ROOT not in body
 
 

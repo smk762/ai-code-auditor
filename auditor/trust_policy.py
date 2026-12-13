@@ -52,7 +52,7 @@ CONFIG_MEANING = {
     "sensitive_classes": "Finding classes a person signs off at every rank (never merge), besides the security classes.",
     "sensitive_paths": "Path globs (repo-relative, fnmatch, case-insensitive) whose change a person signs off at every "
                        "rank.",
-    "sensitive_titles": "PR title patterns (data deletion) a person signs off at every rank.",
+    "sensitive_titles": "PR or pack title patterns (data deletion) a person signs off at every rank.",
     "predecessors": "New agent id -> the agent it replaces: it starts one rank below the predecessor, provisionally.",
     "overrides": "Ranks pinned regardless of the record (agent, tier, repo), each with a reason.",
     "tag_rc_age_nights": "Tags (#608): nights a nightly tag ages before the tag route may tag its commit as an rc; "

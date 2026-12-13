@@ -33,7 +33,8 @@ from auditor.textio import LENIENT_TEXT
 
 # The pack loop's last step. Every surface that hands an agent the loop (AGENTS.md, the awareness block, the MCP
 # instructions, the work hand-off) says it in these words: test_pack_flow_ends_in_a_pr pins them together.
-_PR_OPEN = ("Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "
+_PR_OPEN = ("Push the branch and open a PR into dev without asking (never main), titled with the pr-summary's title "
+            "(the same as the commit's subject; never the finding's title), with the pr-summary markdown in its "
             "\"Audit packs\" section. Open it ready for review; open it as a draft only when the change touches auth, "
             "secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that "
             "can't run yet, evidence still unverified), and say in its body what it waits for.")
@@ -197,6 +198,7 @@ def agents(message: str) -> list[str]:
 
 def _pack_facts(output_dir: str | Path, pack_id: str) -> dict[str, Any]:
     from auditor.agent_pack import load_pack
+    from auditor.finding_class import pack_rel_path
 
     data = load_pack(output_dir, pack_id) or {}
     gov, ver = data.get("governance") or {}, data.get("verification") or {}
@@ -207,6 +209,8 @@ def _pack_facts(output_dir: str | Path, pack_id: str) -> dict[str, Any]:
         "repo": (data.get("repo") or {}).get("name", ""),
         "status": data.get("status", ""),
         "class": (gov.get("finding_class") or {}).get("id") or "",
+        "kind": str(data.get("kind") or ""),
+        "file_path": pack_rel_path(data) if data else "",
         "class_parent": gov.get("class_parent") or "",
         "evidence": ev.get("kind") or "",
         "repro": list((ev.get("repro") or {}).get("repro") or [])[:3] if isinstance(ev.get("repro"), dict) else [],
@@ -243,7 +247,7 @@ def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver
 def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
     """The visible PR-body section: one row per pack, looked up in the pack store. Packs are named by
     id, never linked: a PR body is public, and the audit API's base URL is a private host (#128). Finding
-    titles and test ids are scanned-repo text, quoted as code spans that can't leave their cell (:func:`_cell`)."""
+    titles and test ids are scanned-repo text, quoted as code spans that can't leave their cell (:func:`code_span`)."""
     ids = list(dict.fromkeys(ids))
     if not ids:
         return "### Audit packs\n\nThis PR fixes no audit packs."
@@ -262,19 +266,89 @@ def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
     return "\n".join(rows)
 
 
-def _cell(text: str, limit: int = 90) -> str:
+# A pack fix's PR title and commit subject (#311): built only from facts the server holds, never from the finding's
+# title (scanned-repo text, which goes in the PR body as a code span instead, :func:`code_span`).
+PR_TITLE_CHARS = 72
+_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")  # a taxonomy class id or a pack kind
+_PATH_UNSAFE = re.compile(r"[^A-Za-z0-9._/@+-]+")
+# control and bidi characters: a code span on one line shows them as nothing, or reorders what follows
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
+
+
+def _rel_path(file_path: str, repo: str = "") -> str:
+    """*file_path* relative to its repo (a pack may hold the mirror's absolute path), in path characters only."""
+    fp = str(file_path or "").replace("\\", "/")
+    if repo and (i := fp.find(f"/{repo}/")) >= 0:
+        fp = fp[i + len(repo) + 2:]
+    elif fp.startswith("/"):
+        fp = fp.rsplit("/", 1)[-1]  # an absolute path outside the repo: never a host path in a PR title
+    fp = _PATH_UNSAFE.sub("_", fp).strip("_")
+    while fp.startswith(("./", "/")):
+        fp = fp.removeprefix("./").lstrip("/")
+    return fp
+
+
+def _middle_cut(text: str, limit: int) -> str:
+    """*text* cut to *limit* by dropping its middle (a path's file name is at its end)."""
+    if len(text) <= limit:
+        return text
+    if limit < 2:
+        return text[:max(limit, 0)]
+    head = (limit - 1) // 3
+    return text[:head] + "…" + text[len(text) - (limit - 1 - head):]
+
+
+def pack_suffix(pack_id: str) -> str:
+    """The last segment of a pack id (its digest), which names it in a title without matching a full pack id."""
+    return re.sub(r"[^a-z0-9]", "", str(pack_id or "").lower().rsplit("-", 1)[-1])[:12]
+
+
+def pr_title(*, pack_ids: list[str], finding_class: str = "", kind: str = "", file_path: str = "", repo: str = "",
+             verb: str = "fix") -> str:
+    """``<verb>(<class>): <path> [<pack suffix>]``, at most :data:`PR_TITLE_CHARS` characters (#311).
+
+    Every part is a server-side fact that can't carry free text: the class is a taxonomy id (else the pack's kind,
+    else ``pack``), the path is the finding's file relative to its repo in path characters only (its middle cut when
+    long), and the suffix is the pack id's last segment (``+N`` for N more packs). The finding's title never goes in."""
+    ids = [i for i in dict.fromkeys(str(x).strip() for x in pack_ids) if i]
+    cls = next((c for c in (finding_class, kind) if _IDENT_RE.match(str(c or ""))), "pack")
+    verb = verb if _IDENT_RE.match(verb) else "fix"
+    suffix = pack_suffix(ids[0]) if ids else ""
+    if len(ids) > 1:
+        suffix += f"+{len(ids) - 1}"
+    head, tail = f"{verb}({cls}): ", f" [{suffix}]" if suffix else ""
+    path = _rel_path(file_path, repo) or (f"{len(ids)} packs" if len(ids) > 1 else "")
+    room = PR_TITLE_CHARS - len(head) - len(tail)
+    return (head + _middle_cut(path, room)).rstrip() + tail
+
+
+def pack_pr_title(output_dir: str | Path, ids: list[str]) -> str:
+    """:func:`pr_title` for a fix of *ids*, from the pack store: one class and one file when all the packs share
+    them, else the first pack's class and the pack count."""
+    facts = [f for f in (_pack_facts(output_dir, i) for i in dict.fromkeys(ids)) if f["found"]]
+    classes = list(dict.fromkeys(f["class"] or f["kind"] for f in facts))
+    paths = list(dict.fromkeys(f["file_path"] for f in facts))
+    return pr_title(pack_ids=list(ids), finding_class=classes[0] if classes else "",
+                    file_path=paths[0] if len(paths) == 1 else "",
+                    repo=facts[0]["repo"] if facts else "")
+
+
+def code_span(text: str, limit: int = 90) -> str:
     """Pack-store text (a finding title, a test id) as one code span in one table cell (#311).
 
     The PR body is pasted by agents and read on GitHub, so it can't hold an untrusted-data block: the text goes in as
     quoted code instead. It is one line (no fence or heading can start), cut to *limit*, its pipes escaped (so it
     can't add a cell or a row), and the span's backtick run is longer than any run inside (so the text can't close
     it early)."""
-    text = " ".join(str(text or "").split())[:limit]
+    text = " ".join(_CONTROL.sub(" ", str(text or "")).split())[:limit]
     if not text:
         return ""
     ticks = "`" * (max((len(r) for r in re.findall(r"`+", text)), default=0) + 1)
     pad = " " if text[0] == "`" or text[-1] == "`" else ""
     return f"{ticks}{pad}{text.replace('|', chr(92) + '|')}{pad}{ticks}"
+
+
+_cell = code_span
 
 
 def range_pack_ids(repo_path: str | Path, rev_range: str) -> list[str]:

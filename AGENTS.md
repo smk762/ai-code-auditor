@@ -155,8 +155,9 @@ End each fix commit with one trailer block: one `Pack: <id>` line per pack the c
 exactly those packs. Get the block and the PR-body table in one call:
 
 ```bash
-curl "$AI_AUDIT_PUBLIC_BASE_URL/audit/pr-summary?packs=<id>,<id>&evidence=repro"   # {"trailers", "markdown"}
+curl "$AI_AUDIT_PUBLIC_BASE_URL/audit/pr-summary?packs=<id>,<id>&evidence=repro"   # {"trailers", "title", "markdown"}
 ai-audit pr-summary --pack <id> --trailers --evidence repro                        # same, locally
+ai-audit pr-summary --pack <id> --title                                            # the title, locally
 ```
 
 Say who made the fix with `Agent: <tool>:<model>` (`&agent=` / `--agent`, e.g. `antigravity:gemini-3.1-pro`).
@@ -170,7 +171,7 @@ read it.
 
 ### Push and open the PR
 
-Push the branch and open a PR into dev without asking (never main), with the pr-summary markdown in its "Audit packs" section. Open it ready for review; open it as a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body what it waits for. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts without asking, and once it is green merge only by asking the server (MCP merge_pr) where GET /audit/autonomy/decide answers route.would_merge, never any other way. The rules: [auditor/house_rules.md](auditor/house_rules.md).
+Push the branch and open a PR into dev without asking (never main), titled with the pr-summary's title (the same as the commit's subject; never the finding's title), with the pr-summary markdown in its "Audit packs" section. Open it ready for review; open it as a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body what it waits for. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts without asking, and once it is green merge only by asking the server (MCP merge_pr) where GET /audit/autonomy/decide answers route.would_merge, never any other way. The rules: [auditor/house_rules.md](auditor/house_rules.md).
 
 ```bash
 git push -u origin HEAD
