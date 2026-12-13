@@ -136,6 +136,16 @@ def test_an_unproven_guards_rule_is_never_loaded(tmp_path: Path) -> None:
     assert gh.proven_rules(tmp_path) == [{"tool": "ruff", "select": ["S113"], "class": "missing_timeout"}]
 
 
+def test_a_rule_two_classes_proved_runs_once_and_names_both(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-07fc44873e: the same selection proven by two class guards keeps both classes."""
+    proven = {"commit": "a" * 40, "proof_test": "t.py", "rule": {"tool": "ruff", "select": ["S113"]},
+              "proof": {"status": "proven"}}
+    _class_pack(tmp_path, "missing_timeout", {"argus-a": proven})
+    _class_pack(tmp_path, "blocking_io_async", {"argus-b": proven})
+    assert gh.proven_rules(tmp_path) == [{"tool": "ruff", "select": ["S113"],
+                                          "class": "blocking_io_async, missing_timeout"}]
+
+
 @pytest.mark.skipif(not (shutil.which("ruff") or Path(__import__("sys").executable).with_name("ruff").is_file()),
                     reason="ruff not installed")
 def test_a_proven_class_guard_rule_runs_and_a_failed_suite_makes_the_run_partial(repo: Path, tmp_path: Path) -> None:
