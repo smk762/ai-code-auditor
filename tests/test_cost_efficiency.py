@@ -192,13 +192,40 @@ def _arm_packs(arm: str, n: int) -> list[str]:
     from auditor import comparisons
 
     trial = comparisons.by_name(TRIAL)
-    out, i = [], 0
-    while len(out) < n:
+    if arm not in {a.model for a in trial.arms}:  # never dealt: the search below would never end
+        raise ValueError(f"{arm!r} is not an arm of {TRIAL}")
+    out = []
+    for i in range(max(1000, 100 * n)):  # a share of a few % still fills n well inside this
+        if len(out) >= n:
+            return out
         pid = f"pack-r-{i:05d}"
         if comparisons.deal(trial, pid).model == arm:
             out.append(pid)
-        i += 1
-    return out
+    if len(out) >= n:
+        return out
+    raise ValueError(f"{TRIAL} dealt {arm!r} only {len(out)} of {n} packs in the ids searched")
+
+
+def test_arm_packs_refuses_an_arm_the_trial_never_deals() -> None:
+    """pack-ai-code-auditor-0175cb8559: an unknown arm raises at once rather than hang the run. A trace hook stops a
+    search still going after a few seconds, so an endless one fails this test instead of hanging it."""
+    import sys
+    import time
+
+    deadline = time.monotonic() + 5
+
+    def stop_late(frame, event, arg):  # noqa: ARG001 - the trace hook's signature
+        if time.monotonic() > deadline:
+            raise TimeoutError("_arm_packs never returned for an arm the trial doesn't deal")
+        return stop_late
+
+    before = sys.gettrace()
+    sys.settrace(stop_late)
+    try:
+        with pytest.raises(ValueError, match="not an arm"):
+            _arm_packs("no-such-model", 1)
+    finally:
+        sys.settrace(before)
 
 
 @pytest.mark.parametrize(("haiku_ok", "verdict"), [(0.80, "cheaper model holds accuracy"),
