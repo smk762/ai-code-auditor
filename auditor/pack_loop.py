@@ -49,8 +49,13 @@ split instead of hiding it.
 **Mirror sync** (:class:`MirrorSync`): before a repo's first session of the run (a pick's, or a PR's in the CI pass),
 its mirror's ``origin/*`` refs and tags are fetched from the forge (``conductor.mirrors.fetch_repo``; its work tree and
 local branches are left alone), once per repo per run, before the pre-flight reads ``origin/dev``. A repo whose fetch
-fails runs no session this run; its picks are logged as skipped with why (``preflight``, ``mirror_sync: ...``), at no
-cost.
+fails runs no pack session this run; its picks are logged as skipped with why (``preflight``,
+``mirror_sync: <cause>: ...``), at no cost. A PR's CI fix still runs: it works from the PR branch in the working
+checkout, never the mirror. The cause is classified from git's output (``conductor.mirrors.fetch_failure_cause``:
+a left lock file, credentials, the network, no such repo), and only the cause and what to do about it leave the
+server log: the run's ``mirror_sync`` summary (``LATEST.json``, :func:`render`), the night page, and a ``notice`` to
+the status webhooks (:func:`notify_mirror_sync`). The night conductor's one-liner can't carry it: its wrap-up comes
+before the loop's fetches.
 
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
@@ -125,6 +130,7 @@ from auditor import (
     work,
 )
 from auditor.fsutil import atomic_write_text
+from auditor.git_ops import redact_secrets
 from auditor.providers import OUTSIDE_TOOL, is_outside, provider_of
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 from auditor.trailers import (  # pack_loop.agent_for and session_agent are what callers use
@@ -431,6 +437,7 @@ class Report:
     stopped: str = ""
     recovered: list[str] = field(default_factory=list)
     ci: list[CiResult] = field(default_factory=list)
+    mirror_sync: list[dict[str, Any]] = field(default_factory=list)  # mirror_sync_summary(): repos a fetch failed
 
     @property
     def spent(self) -> float:
@@ -667,6 +674,7 @@ class MirrorSync:
 
     def __init__(self) -> None:
         self.done: dict[str, str] = {}
+        self.failed: dict[str, str] = {}  # repo → the failed fetch's cause (conductor.mirrors.fetch_failure_cause)
         self._lock = threading.Lock()
         self._repo_locks: dict[str, threading.Lock] = {}
 
@@ -679,15 +687,153 @@ class MirrorSync:
             lock = self._repo_locks.setdefault(repo, threading.Lock())
         with lock:
             if repo not in self.done:
+                cause = ""
                 try:
                     r = mirrors.fetch_repo(repo)
-                    why = "" if r.ok else f"{r.action}: {r.error}"
+                    if not r.ok:
+                        cause = r.cause or mirrors.fetch_failure_cause(r.error)
+                        # git's own output (it can hold the remote's URL or host paths) goes to the log only, and
+                        # without a URL's credentials
+                        logger.warning("pack-loop: %s: mirror fetch failed (%s, %s): %s", repo, cause, r.action,
+                                       redact_secrets(r.error))
                 except Exception as exc:  # noqa: BLE001 — a sync that raised is a sync that failed
-                    why = f"{type(exc).__name__}: {exc}"
-                self.done[repo] = f"mirror_sync: the mirror could not sync, skipped this run ({why})"[:300] if why else ""
-                if why:
-                    logger.warning("pack-loop: %s: %s", repo, self.done[repo])
+                    cause = mirrors.fetch_failure_cause(exc=exc)
+                    logger.warning("pack-loop: %s: mirror fetch raised (%s): %s", repo, cause,
+                                   redact_secrets(f"{type(exc).__name__}: {exc}"))
+                if cause:
+                    self.failed[repo] = cause
+                self.done[repo] = mirror_sync_reason(cause) if cause else ""
             return self.done[repo]
+
+
+MIRROR_SYNC = "mirror_sync"
+
+
+def mirror_sync_reason(cause: str) -> str:
+    """A pick's skip reason for a repo whose mirror fetch failed: the cause's class and what to do, never git's
+    output. ``mirror_sync: <cause>: ...``, which :func:`mirror_sync_summary` reads back."""
+    from conductor.mirrors import FETCH_FAILURE_ACTIONS
+
+    return f"{MIRROR_SYNC}: {cause}: the mirror could not sync, skipped this run; {FETCH_FAILURE_ACTIONS[cause]}"
+
+
+def mirror_sync_cause(why: str) -> str:
+    """The cause class of a ``mirror_sync:`` skip reason: the word this build writes, or for a reason from before
+    the cause was recorded (it held git's output), that output classified again."""
+    from conductor.mirrors import FETCH_FAILURE_ACTIONS, fetch_failure_cause
+
+    word = why.split(":", 2)[1].strip() if why.count(":") >= 2 else ""
+    return word if word in FETCH_FAILURE_ACTIONS else fetch_failure_cause(why)
+
+
+def mirror_sync_summary(failed: dict[str, str], skipped: Iterable[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Each repo whose mirror fetch failed this run: its cause, what to do, and how many packs it skipped.
+
+    *failed* is :attr:`MirrorSync.failed` (repo → cause); *skipped* the run's pre-flight skips as (repo, reason). A
+    reason from before the cause was recorded is classified again; only the cause, never the reason's text, goes
+    out, so git's output in an old reason never reaches a page or a webhook."""
+    from conductor.mirrors import FETCH_FAILURE_ACTIONS
+
+    causes, packs = dict(failed), Counter[str]()
+    for repo, why in skipped:
+        if not str(why).startswith(f"{MIRROR_SYNC}:"):
+            continue
+        packs[repo] += 1
+        if repo not in causes:
+            causes[repo] = mirror_sync_cause(str(why))
+    causes = {repo: cause if cause in FETCH_FAILURE_ACTIONS else "other" for repo, cause in causes.items()}
+    return [{"repo": repo, "cause": cause, "packs_skipped": packs[repo], "action": FETCH_FAILURE_ACTIONS[cause]}
+            for repo, cause in sorted(causes.items())]
+
+
+def mirror_sync_line(rows: list[dict[str, Any]]) -> str:
+    """One line (at most 120 characters) naming the repos a failed mirror fetch skipped and the packs they held."""
+    n = sum(int(r.get("packs_skipped") or 0) for r in rows)
+    repos = ", ".join(str(r.get("repo")) for r in rows)
+    line = (f"Pack loop: mirror sync failed for {len(rows)} repo{'s' if len(rows) != 1 else ''}, "
+            f"{n} pack{'s' if n != 1 else ''} skipped ({repos})")
+    return line if len(line) <= 120 else line[:117].rstrip() + "..."
+
+
+def mirror_sync_rows(rows: list[dict[str, Any]]) -> list[str]:
+    return [f"  {r['repo']}: {r['cause']}, {r['packs_skipped']} pack(s) skipped. {r['action']}" for r in rows]
+
+
+MIRROR_SYNC_LOG = "mirror_sync-"  # mirror_sync-<date>.jsonl: one line per run that skipped a repo (the night page)
+MIRROR_SYNC_NOTICE = "mirror_sync_notice.json"  # the last notice sent: what it named and when
+NOTICE_REPEAT_H = 20  # the same repos and causes are told again after this, so once a night while they last
+
+
+def record_mirror_sync(output_dir: Path, rep: Report) -> None:
+    """One line per run to ``mirror_sync-<date>.jsonl`` when the run skipped a repo for a failed mirror fetch, so a
+    later run rewriting ``LATEST.json`` (the compare run before the night's loop, the day loop, a CI-only run) can't
+    take a night's failure off the night page."""
+    if not rep.mirror_sync:
+        return
+    d = output_dir / REPORT_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    with _LOG_LOCK, (d / f"{MIRROR_SYNC_LOG}{rep.started_at[:10]}.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"run_started_at": rep.started_at, MIRROR_SYNC: rep.mirror_sync}) + "\n")
+
+
+def publish_mirror_sync(output_dir: Path, rep: Report) -> bool:
+    """The end of a real run: log its mirror-sync skips for the night page and tell the status webhooks."""
+    try:
+        record_mirror_sync(output_dir, rep)
+    except OSError:
+        logger.exception("pack-loop: couldn't log the run's mirror-sync skips")
+    return notify_mirror_sync(rep, output_dir=output_dir)
+
+
+def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] | None = None,
+                       output_dir: Path | None = None, now: datetime | None = None) -> bool:
+    """Send the status webhooks a ``notice`` when the run skipped a repo for a failed mirror fetch. The pack loop
+    runs after the night conductor's wrap-up has built its one-liner, so this, the night page and the run's own
+    summary are where the morning reader finds it. Repo names, causes, counts and actions only.
+
+    With *output_dir*, the same repos and causes are told once per :data:`NOTICE_REPEAT_H`: the compare run before
+    the night's loop, the loop itself and the day loop each fetch again, and a broken mirror fails each of them.
+    Whether a notice got out (a target took it); one that didn't is tried again by the next run."""
+    if not rep.mirror_sync:
+        return False
+    now = now or datetime.now(UTC)
+    key = sorted([str(r.get("repo")), str(r.get("cause"))] for r in rep.mirror_sync)
+    state_path = output_dir / REPORT_DIR / MIRROR_SYNC_NOTICE if output_dir is not None else None
+    if state_path is not None:
+        try:
+            last = json.loads(state_path.read_text(encoding="utf-8"))
+            if last.get("key") == key and now - datetime.fromisoformat(last["sent_at"]) < timedelta(
+                    hours=NOTICE_REPEAT_H):
+                logger.info("pack-loop: mirror-sync notice already sent at %s", last["sent_at"])
+                return False
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass  # no notice sent yet, or a state file this can't read: send
+    one = mirror_sync_line(rep.mirror_sync)
+    try:
+        if notify is None:
+            from conductor.webhook import notify_extra_targets
+
+            def notify(status: dict[str, Any]) -> Any:
+                return notify_extra_targets(status=status)
+        res = notify({"type": "pack_loop_mirror_sync", "source": "ai-code-auditor", "severity": "notice",
+                      "requires_ack": False, "quiet_exempt": False, "started_at": rep.started_at,
+                      "summary_one_liner": one, "summary": "\n".join([one, *mirror_sync_rows(rep.mirror_sync)]),
+                      "mirror_sync": rep.mirror_sync})
+    except Exception:  # noqa: BLE001 — the report is written either way; the night page still lists it
+        logger.exception("pack-loop: the mirror-sync notice failed")
+        return False
+    # notify_extra_targets never raises: it answers one result per target, and none when no target is configured
+    sent = any(isinstance(r, dict) and r.get("sent") for r in res) if isinstance(res, list) else res is not False
+    if not sent:
+        logger.warning("pack-loop: the mirror-sync notice reached no status webhook")
+        return False
+    if state_path is not None:
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(state_path, json.dumps({"key": key, "sent_at": now.isoformat(timespec="seconds")}))
+        except OSError:
+            logger.exception("pack-loop: couldn't record the mirror-sync notice")
+    return True
 
 
 def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
@@ -1277,8 +1423,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows; send one fix session to each red or conflicting one.
 
-    A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None): when that
-    fails, the PR gets no session this pass and ``error`` says why.
+    A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None), so the
+    repo's one fetch of the run comes first; when that fails the session still runs (owner, 2026-12-13: it works
+    from the PR branch in the working checkout, fetched on its own, never from the mirror), and only the repo's
+    packs are skipped.
 
     The fix session runs on *model* if given, else on the model that opened the PR (so a tier's cost includes its
     own CI fixes), else on :data:`MODEL`."""
@@ -1326,9 +1474,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
-            elif why := synced(r.repo):
-                r.error = why
             else:
+                # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no PR: its session
+                # works from the PR branch in the working checkout, which branch_worktree fetches on its own
+                synced(r.repo)
                 p[counter] = int(p.get(counter) or 0) + 1
                 r.model = want
                 _save_prs(out, {**prs, **live})  # the attempt counts before it's paid for, so a crash can't repeat it
@@ -1552,8 +1701,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     its repo), and *latest* False leaves ``LATEST.json`` to the caller. A *worker* may raise :class:`NotStarted`.
 
     *sync* (a :class:`MirrorSync`, a new one when None) syncs a repo's mirror once a run, before the first session
-    there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no session this run, and each of its
-    picks is logged as skipped with why, at no cost."""
+    there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no pack session this run, and each of
+    its picks is logged as skipped with why, at no cost (its PRs' CI fixes still run). ``rep.mirror_sync`` sums
+    those repos up, and a real run (*latest*) sends it to the status webhooks."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -1715,14 +1865,23 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                       sync=synced)
             rep.ci += late
             _append_ci(out, late)
+        rep.mirror_sync = mirror_sync_summary(getattr(synced, "failed", {}),
+                                              ((o.pick.repo, o.preflight) for o in rep.preflight))
     if latest:
         write_latest(out, rep)
+        publish_mirror_sync(out, rep)
     return rep
 
 
 def write_latest(output_dir: Path, rep: Report) -> None:
     atomic_write_text(output_dir / REPORT_DIR / "LATEST.json",
                       json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str))
+
+
+def _safe_why(why: str) -> str:
+    """A skip reason as a page may show it: a ``mirror_sync:`` one from before the cause was recorded held git's
+    output, so it is shown as its cause and what to do."""
+    return mirror_sync_reason(mirror_sync_cause(why)) if why.startswith(f"{MIRROR_SYNC}:") else why
 
 
 def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = None) -> dict[str, Any]:
@@ -1741,7 +1900,7 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
             "started_at": rep.get("started_at"), "stopped": rep.get("stopped") or "", "spent": rep.get("spent") or 0,
             "eligible": len(rep.get("picks") or []),
             "preflight": [{"id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
-                           "why": o.get("preflight") or ""} for o in rep.get("preflight") or []],
+                           "why": _safe_why(str(o.get("preflight") or ""))} for o in rep.get("preflight") or []],
             "outcomes": [{
                 "id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
                 "severity": (o.get("pick") or {}).get("severity"), "title": (o.get("pick") or {}).get("title"),
@@ -1803,6 +1962,9 @@ def render(rep: Report, *, show: int = 15) -> str:
         lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, its "
                      "rule is held tonight, or its repo's mirror couldn't sync):")
         lines += [f"  {o.pick.severity:8} {o.pick.id}: {o.preflight[:140]}" for o in rep.preflight[:show]]
+    if rep.mirror_sync:
+        lines.append(mirror_sync_line(rep.mirror_sync) + ":")
+        lines += mirror_sync_rows(rep.mirror_sync)
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")
         for o in rep.outcomes:

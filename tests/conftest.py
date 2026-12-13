@@ -185,6 +185,14 @@ def _isolated_rag_ledger(tmp_path_factory: pytest.TempPathFactory, monkeypatch: 
 
 
 @pytest.fixture(autouse=True)
+def _no_real_status_webhooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pack-loop run that skipped a repo sends the status webhooks a notice (``pack_loop.notify_mirror_sync``):
+    never to the ones a host's env names."""
+    for var in ("AI_AUDIT_STATUS_WEBHOOKS", "AI_AUDIT_MITHRANDIR_WEBHOOK_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_rag_sends(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pack RAG ingest is on by default: a test emitting packs (the pipeline smoke tests) would post
     them to whatever rag-ingest the env names, the live one on the host or in the API container."""

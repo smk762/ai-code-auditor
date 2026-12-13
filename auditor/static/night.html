@@ -95,6 +95,8 @@ function render(d) {
       ? `<li class="decision"><b>Decision${x.repo ? ` · ${esc(x.repo)}` : ""}:</b> ${esc(x.text)}<div class="ids">${esc(x.id || "")}</div></li>`
       : x.kind === "scanner"
       ? `<li class="decision"><b>Static scan incomplete${twoNights(x.repeated)}:</b> ${esc(x.text)}</li>`
+      : x.kind === "mirror_sync"
+      ? `<li class="decision"><b>Pack loop skipped ${esc(x.repo)}:</b> ${esc(x.text)}</li>`
       : `<li>${esc(x.text)}<div class="ids">${UI.plural(x.missions.length, "mission")}: ${esc(x.missions.join(", "))}</div></li>`).join("")
     : `<li class="muted clear">Nothing — every mission completed, every scanner ran and no decisions are pending.</li>`;
 
