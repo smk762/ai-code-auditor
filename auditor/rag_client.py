@@ -181,6 +181,21 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
         ) from exc
 
 
+# A hit's fields that quote the scanned repo: wiki prose and pack text cite its code and its findings (#311).
+UNTRUSTED_HIT_FIELDS = ("title", "text", "path")
+
+
+def untrusted_hits(res: dict[str, Any]) -> dict[str, Any]:
+    """*res* (a :func:`search` answer) as an agent may read it: each hit's repo-quoting fields in an untrusted-data
+    block it can't close, and the answer saying once what the blocks are. Every surface that shows hits to an agent
+    (``GET /audit/search``, so MCP ``search``; ``ai-audit search --json``) goes through this."""
+    from auditor import untrusted
+
+    hits = [{**h, **{k: untrusted.block(h[k]) for k in UNTRUSTED_HIT_FIELDS if isinstance(h.get(k), str) and h[k]}}
+            if isinstance(h, dict) else h for h in res.get("hits") or []]
+    return {**res, "note": untrusted.NOTE, "hits": hits}
+
+
 # ── Retiring docs ────────────────────────────────────────────────────────────
 #
 # rag-ingest replaces a doc's chunks when the same id is re-sent, and ``POST /delete``
