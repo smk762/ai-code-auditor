@@ -31,12 +31,22 @@ def _flat(policy: dict) -> str:
 
 def test_every_config_field_is_a_setting_with_its_value_meaning_and_source(policy: dict) -> None:
     cfg = autonomy.load_config()
+    keys = [s["key"] for s in policy["defines"]["settings"]]
+    assert len(keys) == len(set(keys)), "a setting is defined more than once"
     settings = {s["key"]: s for s in policy["defines"]["settings"]}
     assert set(settings) == {f.name for f in dataclasses.fields(autonomy.Config)}
     for f in dataclasses.fields(autonomy.Config):
         s = settings[f.name]
         assert s["meaning"] and s["source"], f.name
         assert s["value"] == trust_policy._jsonable(getattr(cfg, f.name))
+
+
+def test_duplicate_setting_definition_fails_the_drift_check(policy: dict) -> None:
+    # A second, wrong copy listed first: a dict keeps only the last entry, so a silent collapse would let it pass.
+    settings = policy["defines"]["settings"]
+    policy["defines"]["settings"] = [dict(settings[0], meaning="")] + settings
+    with pytest.raises(AssertionError):
+        test_every_config_field_is_a_setting_with_its_value_meaning_and_source(policy)
 
 
 def test_every_rank_is_shown_with_what_it_permits_and_its_old_level(policy: dict) -> None:
