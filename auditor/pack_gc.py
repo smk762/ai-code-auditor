@@ -61,7 +61,7 @@ Rule                    Closes an open finding pack when
                         for a file the nightly scanner covers, no nightly scan since the pack was last
                         seen reports it. For files it doesn't cover (docs, config), the change is
                         enough.
-``expired``             (``TTL_KINDS``: diff_audit, security and invariants packs.) Open for more than
+``expired``             (``TTL_KINDS``: diff_audit and invariants packs.) Open for more than
                         ``ttl_days`` since last seen. These are one-off reviews no scan re-detects (#657). Invariants
                         packs carry no file: TTL is the only rule that closes them, and only from ``open``.
 ``rule_excluded``       (semgrep and bandit packs.) The scanner rule the pack records (``provenance``:
@@ -125,9 +125,9 @@ REPORT_NAME = "pack_gc.json"
 HOLD_MIN = 10
 HOLD_SHARE = 0.5
 SCAN_KINDS = frozenset({"nightly"})          # re-detected by the nightly scan itself
-# One-off reviews, never re-detected by a nightly scan: a diff's review; a conductor security mission's finding, often on
-# evidence its model never saw (#657); an invariants pack, whose producer was retired (#416) so nothing re-reports it.
-TTL_KINDS = frozenset({"diff_audit", "security", "invariants"})
+# One-off reviews, never re-detected by a nightly scan: a diff's review; an invariants pack, whose producer was retired
+# (#416) so nothing re-reports it (#657). A conductor security pack (a CVE) is left out on purpose: it never expires.
+TTL_KINDS = frozenset({"diff_audit", "invariants"})
 HUMAN_KINDS = frozenset({"ask"})             # filed by a person from chat: never expire
 # Nightly scans in a row that must miss a pack whose file is unchanged (#656). Of 339 runs of misses that ended with
 # the same finding reported again (2026-11-13..12-12), 58% were 3 or longer and 94% were 10 or shorter.
