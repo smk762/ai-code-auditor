@@ -333,6 +333,25 @@ def test_harm_record_stale_refuses_on_a_report_older_than_the_limit(world) -> No
     assert _tag(world, "nightly").tagged
 
 
+def test_harm_record_stale_says_over_the_limit_only_of_a_report_whose_age_is_known(world) -> None:
+    _grant(world)
+    for at, over in ((NOW - timedelta(hours=3), True), (None, False), (NOW + timedelta(hours=2), False)):
+        _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=at)
+        reason = server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)["reasons"][0]
+        assert ("over the 1h limit" in reason) is over, reason
+        assert "1h limit (tag.trust_max_age_hours)" in reason and "can't be ruled out" in reason, reason
+
+
+def test_a_trust_report_written_between_two_reads_is_not_called_undated(world, monkeypatch) -> None:
+    """The report is read once: unreadable at that read is no_harm_record, whatever a later read would find."""
+    _grant(world)
+    fresh = {"generated_at": (NOW - timedelta(minutes=1)).isoformat(), "by_unit": {"cc/LOW": {"prs": []}}}
+    reads = iter([None])
+    monkeypatch.setattr(server_tag, "_trust_report", lambda out: next(reads, fresh))
+    d = server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)
+    assert d["codes"] == ["no_harm_record"], d
+
+
 def test_harm_record_stale_follows_the_limit_in_limits_yaml(world, set_limits) -> None:
     from auditor import limits
 

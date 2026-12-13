@@ -462,13 +462,15 @@ def _fresh(o: Outcome, report: dict[str, Any], now: datetime) -> bool:
         return True
     hours = f"{limit.total_seconds() / 3600:g}h"
     if age is None:
-        why = "the trust report doesn't say when it was computed (generated_at)"
+        why = ("the trust report doesn't say when it was computed (generated_at), so it can't be shown to be within "
+               f"the {hours} limit (tag.trust_max_age_hours) and harm since it was computed")
     elif age < -FUTURE_SLACK:
-        why = f"the trust report is dated {report.get('generated_at')}, ahead of now"
+        why = (f"the trust report is dated {report.get('generated_at')}, ahead of now, so its age can't be held to "
+               f"the {hours} limit (tag.trust_max_age_hours) and harm since it was computed")
     else:
-        why = f"the trust report was computed {age.total_seconds() / 3600:.1f}h ago ({report.get('generated_at')})"
-    o.refuse("harm_record_stale", f"{why}, over the {hours} limit (tag.trust_max_age_hours), so harm since then "
-                                  "can't be ruled out: run `ai-audit trust recompute`")
+        why = (f"the trust report was computed {age.total_seconds() / 3600:.1f}h ago ({report.get('generated_at')}), "
+               f"over the {hours} limit (tag.trust_max_age_hours), so harm since then")
+    o.refuse("harm_record_stale", f"{why} can't be ruled out: run `ai-audit trust recompute`")
     return False
 
 
@@ -477,12 +479,15 @@ def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: 
     """The repo's harm events, or None (refused) when the trust report can't be read. A report too old to judge on
     is refused too, and its events are still counted, so the answer shows the harm it does know of."""
     report = _trust_report(output_dir)
-    events = harm_events(repo, output_dir, cfg, lambda sha: hub.commit_date(slug, sha), report=report)
+    # one read: with no report, harm_events would read the file again, and a report written between the two reads
+    # would give its events an age taken from nothing (refused as undated, when it is seconds old)
+    events = (harm_events(repo, output_dir, cfg, lambda sha: hub.commit_date(slug, sha), report=report)
+              if report is not None else None)
     if events is None:
         o.refuse("no_harm_record", "the trust report (reports/trust.json, by_unit) can't be read, so harm in the repo "
                                    "can't be ruled out: refresh the trust metrics")
         return None
-    _fresh(o, report or {}, now)
+    _fresh(o, report, now)
     return events
 
 

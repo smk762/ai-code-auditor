@@ -108,6 +108,39 @@ def test_a_failed_trust_build_fails_the_run_skips_the_ranks_and_the_tag_refuses(
     assert server_tag._fresh(o, kept, datetime.now(UTC)) is False and o.codes == ["harm_record_stale"]
 
 
+def test_a_failed_pr_listing_fails_the_run_and_keeps_the_last_report(local: Path, monkeypatch) -> None:
+    """With a token the agent PRs are listed strictly: the build would keep the cached list and date the report now,
+    so the tag route would take a report without the night's PRs for a fresh one."""
+    from auditor import merge_poll
+
+    kept = {"generated_at": (datetime.now(UTC) - timedelta(hours=6)).isoformat(), "by_unit": {}}
+    (local / trust_metrics.REPORT_NAME).write_text(json.dumps(kept))
+    monkeypatch.setattr(merge_poll, "github_token", lambda: "a-token")
+
+    def down(*a, **k):
+        raise RuntimeError("GitHub answered 502")
+
+    monkeypatch.setattr(trust_metrics, "refresh_prs", down)
+    rep = trust_recompute.run(local)
+    assert rep["failed"][:2] == ["trust_metrics", "autonomy"], rep
+    assert "502" in rep["steps"]["trust_metrics"]["error"]
+    assert json.loads((local / trust_metrics.REPORT_NAME).read_text()) == kept
+
+
+def test_with_a_token_the_prs_are_listed_once_before_the_build(local: Path, monkeypatch) -> None:
+    from auditor import merge_poll
+
+    calls: list[object] = []
+    monkeypatch.setattr(merge_poll, "github_token", lambda: "a-token")
+    monkeypatch.setattr(trust_metrics, "refresh_prs", lambda out, **k: calls.append("prs") or [])
+    built = trust_metrics.refresh
+    monkeypatch.setattr(trust_metrics, "refresh",
+                        lambda out, **k: calls.append(k.get("refresh_github")) or built(out, **k))
+    rep = trust_recompute.run(local)
+    assert "trust_metrics" not in rep["failed"], rep
+    assert calls == ["prs", False]
+
+
 def test_trust_metrics_switched_off_fails_the_recompute(local: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_TRUST_METRICS", "0")
     rep = trust_recompute.run(local)

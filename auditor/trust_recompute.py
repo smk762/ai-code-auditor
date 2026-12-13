@@ -12,7 +12,9 @@ log) and, with a GitHub token, lists agent PRs from GitHub. It is idempotent: ea
 inputs (a rank moves on the record, not on how often it is read); the trust and rank histories gain a row a run.
 
 Unlike the batch review's tail, the trust metrics run strictly (``trust_metrics.refresh``): a refused or failed build
-fails the run, and the ranks, which read it, are skipped rather than recomputed on the old report.
+fails the run, and the ranks, which read it, are skipped rather than recomputed on the old report. So does a failed
+agent PR listing when there is a token: the report would carry a new date over the cached list. With no token the
+cached list is used, as in the tail.
 """
 from __future__ import annotations
 
@@ -34,7 +36,11 @@ def _trust(out: Path) -> dict[str, Any]:
 
     if not trust_metrics.trust_metrics_enabled():
         raise RuntimeError("AI_AUDIT_TRUST_METRICS is off: the trust report isn't recomputed")
-    return trust_metrics.refresh(out, refresh_github=bool(github_token()))["headline"]
+    if github_token():
+        # listed here, not by the build: the build keeps the cached list when GitHub fails, and a report built on
+        # last night's list is dated now while it lacks the night's PRs, so a revert of one would go unseen
+        trust_metrics.refresh_prs(out)
+    return trust_metrics.refresh(out, refresh_github=False)["headline"]
 
 
 def _quiet(module: str, fn: str = "refresh_quietly") -> Callable[[Path], dict[str, Any]]:
