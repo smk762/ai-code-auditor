@@ -203,18 +203,26 @@ def test_diff_audit_ttl_and_ask_never_expires() -> None:
     assert ids(r) == {"d": "expired"}
 
 
-def test_security_and_invariants_packs_expire_like_a_diff_review() -> None:
-    """#657: a conductor security pack and an invariants pack (its producer retired, #416, and no file) are one-off
-    reviews nothing re-detects, so they stayed open for good. They close at the TTL, from open only."""
+def test_invariants_packs_expire_like_a_diff_review() -> None:
+    """#657: an invariants pack (its producer retired, #416, and no file) is a one-off review nothing re-detects, so
+    it stayed open for good. It closes at the TTL, from open only."""
     m = {"x": FakeMirror({"app/calc.py": CODE})}
-    packs = [pack("s", kind="security"), pack("i", kind="invariants", path="", snip=""),
+    packs = [pack("i", kind="invariants", path="", snip=""),
              pack("iw", kind="invariants", path="", snip="", status="wontfix"),
              pack("ic", kind="invariants", path="", snip="", status="claimed"),
              pack("arch", kind="architecture", path="", snip="")]
     assert ids(plan(packs, [], m, now=NOW, ttl_days=30)) == {}  # within the TTL
     r = plan(packs, [], m, now=NOW + timedelta(days=40), ttl_days=30)
-    assert ids(r) == {"s": "expired", "i": "expired"}
-    assert ids(plan(packs, [], {"x": FakeMirror({})}, now=NOW, ttl_days=30)) == {"s": "file_gone"}  # no file for i
+    assert ids(r) == {"i": "expired"}
+
+
+def test_security_packs_never_expire() -> None:
+    """A conductor security pack (a CVE) stays open however long nothing re-detects it; only its file going away
+    closes it."""
+    m = {"x": FakeMirror({"app/calc.py": CODE})}
+    packs = [pack("s", kind="security"), pack("snf", kind="security", path="", snip="")]
+    assert ids(plan(packs, [], m, now=NOW + timedelta(days=400), ttl_days=30)) == {}
+    assert ids(plan(packs, [], {"x": FakeMirror({})}, now=NOW, ttl_days=30)) == {"s": "file_gone"}
 
 
 def test_only_open_finding_packs_are_considered() -> None:
