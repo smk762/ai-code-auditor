@@ -586,9 +586,12 @@ def test_an_api_error_on_one_repo_is_recorded_and_the_pass_still_returns(tmp_pat
     rep = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=down, ledger=_Ledger())
     assert len(down.calls) == 1 and "APIConnectionError" in rep["model_pass"]["errors"][0]
     assert rep["repos"]["demo"]["counts"][pr.NO_CHECK] == 1
+    cache_file = tmp_path / "out" / pr.LLM_CACHE_NAME  # the cache is file-backed in out/, so the second run sees it
+    assert not cache_file.exists() or json.loads(cache_file.read_text()) == {}
     good = _Client(json.dumps({"answers": []}))
     again = pr.run(tmp_path / "out", mirrors_path=cfg, llm=True, client=good, ledger=_Ledger())
     assert len(good.calls) == 1 and again["model_pass"]["cached"] == 0  # the failure was never cached
+    assert len(json.loads(cache_file.read_text())) == 1  # only the good reply is stored
 
 
 def test_a_line_suffix_a_bare_test_file_name_and_a_ci_script_resolve_as_cited() -> None:
