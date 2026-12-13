@@ -308,7 +308,7 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
     for o in loop_runs:
         url, model = str(o.get("pr_url") or ""), str(o.get("model") or "")
         if url and model and url not in opened:
-            opened[url] = (f"agent:{agent_for(model)}", _ts(o.get("started_at")))
+            opened[url] = (f"agent:{o.get('agent') or agent_for(model)}", _ts(o.get("started_at")))
     for key, at in opened.values():
         for w, win in wins.items():
             rows[key][w]["prs_opened"] += _in(at, win)

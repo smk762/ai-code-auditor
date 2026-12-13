@@ -17,6 +17,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from conductor.scanner_failures import label, scanner_keys
+
 logger = logging.getLogger(__name__)
 
 SESSION_RE = re.compile(r"^rest-(\d{8}T\d{6})-[0-9a-f]+$")
@@ -86,6 +88,12 @@ def _scanner_errors(rec: dict[str, Any] | None) -> list[str]:
     return [str(e).strip().splitlines()[0] if str(e).strip() else "no error text" for e in errs or []]
 
 
+def _scanner_repeated(rec: dict[str, Any] | None) -> list[str]:
+    """Scanner keys that failed this night and the night before (``conductor.scanner_failures``)."""
+    keys = (rec or {}).get("scanner_repeated")
+    return [str(k) for k in keys] if isinstance(keys, list) else []
+
+
 def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Things a human should look at, grouped so 12 identical failures read as one line."""
     reasons: dict[str, list[str]] = {}
@@ -99,8 +107,11 @@ def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> lis
             reasons.setdefault(f"incomplete: {summary.splitlines()[0][:300]}", []).append(m["id"])
     out = [{"kind": "mission", "text": text, "missions": ids} for text, ids in reasons.items()]
     # A scanner's silence is not a clean result (#648): a failed scanner run is a problem to look at.
+    repeated = set(_scanner_repeated(rec))
     for err in _scanner_errors(rec):
-        out.append({"kind": "scanner", "text": f"scanner failed: {err[:400]}"})
+        again = sorted(repeated & scanner_keys(err))
+        out.append({"kind": "scanner", "text": f"scanner failed: {err[:400]}",
+                    "repeated": [label(k) for k in again]})
     for d in (rec or {}).get("decisions_needed") or []:
         out.append({"kind": "decision", "text": str(d.get("summary") or "").strip()[:400],
                     "repo": d.get("repo"), "id": d.get("id")})
@@ -225,6 +236,7 @@ def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: d
         "unverified_held": list(((rec or {}).get("worker_stats") or {}).get("unverified_held") or []),
         "decisions_needed": len((rec or {}).get("decisions_needed") or []),
         "scanner_errors": _scanner_errors(rec),
+        "scanner_repeated": [label(k) for k in _scanner_repeated(rec)],
         "ended_reason": (rec or {}).get("ended_reason"),
         "headline": (rec or {}).get("summary_one_liner"),
         "spend": spend,

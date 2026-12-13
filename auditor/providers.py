@@ -19,9 +19,10 @@ A model id answers two questions, and each has its own function (#571):
   names its host whatever model follows it: ``vertex_ai/claude-…`` is Google Vertex AI's (``vertex``), not
   Anthropic's, so it is an outside model and its spend is Vertex's. A ``<prefix>/`` this module doesn't know is
   no provider at all (``""``): never the bare name's, so an unknown host is outside and never exempt.
-- :func:`model_vendor_of` is who **made** the model, whoever hosts it: agents are grouped by model for trust and
-  promotion (``trailers.agent_for``, ``trailers.canonical_model``), so ``vertex_ai/claude-opus-5-5`` is the same
-  agent as ``claude-opus-5-5``.
+- :func:`model_vendor_of` is who **made** the model, whoever hosts it. An agent id's model part ignores the host
+  (``trailers.canonical_model``: ``vertex_ai/claude-opus-5-5`` is ``claude-opus-5.5``); its tool part is the harness
+  that ran the session (``trailers.agent_for``), which the pack loop picks by host (:func:`is_outside`). Only an id
+  named without its harness (an old run-log row) takes the tool from the maker (:func:`is_outside_maker`).
 
 A hosted provider (``hosted``) has no bare model names of its own and no fix-loop endpoint: it runs no pack-loop
 session, and its monthly cap defaults to 0 (``auditor/limits.py``), so nothing is spent there until a person sets one.
@@ -173,6 +174,7 @@ def is_outside(model: str) -> bool:
 
 
 def is_outside_maker(model: str) -> bool:
-    """Whether *model* was made by an outside provider, whoever hosts it: the agent-grouping question
-    (``trailers.agent_for``), so ``vertex_ai/claude-…`` signs as the same agent as ``claude-…``."""
+    """Whether *model* was made by an outside provider, whoever hosts it: the tool ``trailers.agent_for`` infers
+    for an agent id named without the harness that ran it (an old run-log row), as every id was before the harness
+    was passed."""
     return model_vendor_of(model) in {p.id for p in MAKERS if p.id != "anthropic"}

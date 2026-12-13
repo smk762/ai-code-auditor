@@ -288,7 +288,7 @@ def _model_tiers() -> dict[str, Any]:
     from auditor import agent_tokens, comparisons, limits, pack_loop
 
     def row(when: str, models: tuple[str, ...], tier: str, source: str) -> dict[str, Any]:
-        agents = [pack_loop.agent_for(m) for m in models]
+        agents = [pack_loop.session_agent(m) for m in models]
         return {"when": when, "tier": tier, "models": list(models), "agents": agents,
                 "max_token_scope": [agent_tokens.max_scope(a) for a in agents],
                 "source": f"auditor/pack_loop.py: route, {source}"}

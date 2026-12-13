@@ -20,9 +20,9 @@ local `.env`.
 
 ## Judgment calls
 
-- Scanned repos are read from their mirrors at `~/mirrors/<name>`, never from a working checkout, and nothing writes
-  a mirror. `../argus-core` is a symlink alias for the cortex mirror: suite repos import `@../argus-core/SUITE.md` on
-  purpose.
+- Scanned repos are read from their mirrors at `~/mirrors/<name>`, never from a working checkout. Only the mirror
+  sync (`conductor/mirrors.py`) writes a mirror: the nightly full sync, and the pack loop's fetch of refs and tags.
+  `../argus-core` is a symlink alias for the cortex mirror: suite repos import `@../argus-core/SUITE.md` on purpose.
 - Anything that calls a paid model (scan, wiki, evals, `--llm` passes) has a `--dry-run` that prices it. Run that
   first, and state the cost and the expected gain before spending.
 - Record every change to a prompt, guard, seed, evidence rule or autonomy setting with `ai-audit harness-change add`:

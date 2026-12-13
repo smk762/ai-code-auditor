@@ -1288,6 +1288,41 @@ def test_an_outside_pack_runs_in_the_fix_loop_never_claude_code(tmp_path, monkey
     assert o.tools == {"counts": {"validate": 1}} and o.result_line.startswith("RESULT: resolved")
 
 
+def test_a_claude_model_the_fix_loop_runs_signs_as_the_fix_loop_never_claude_code(tmp_path, monkeypatch):
+    """The agent follows the harness that ran: a hosted Claude the loop sends to the fix loop (a pick's session or
+    a PR's CI fix) is credited and given a token as ``fix-loop:…``, never as Claude Code's agent."""
+    from auditor import fix_loop
+
+    hosted = "vertex_ai/claude-opus-5-5"
+    seen: dict = {}
+    monkeypatch.setattr(fix_loop, "run_pack", lambda **kw: seen.update(kw) or {"result": "RESULT: blocked"})
+    o, claude = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM", title=PLAIN), model=hosted)
+    assert claude == {} and seen["model"] == hosted
+    assert seen["agent"] == o.agent == "fix-loop:claude-opus-5.5"
+
+    sent: list[dict] = []
+    monkeypatch.setattr(fix_loop, "run_ci_fix", lambda **kw: sent.append(kw) or {"result": "RESULT: pushed x"})
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda checkout, branch: tmp_path)
+    r = pack_loop.CiResult(url="u", pack_id="p", repo="r", state="conflict")
+    r = pack_loop.fix_pr(r, {"branch": "fix/x", "checkout": str(tmp_path), "fixes": 1}, {"headRefName": "fix/x"},
+                         binary="claude", budget_usd=1, model=hosted, max_fixes=3)
+    assert sent[0]["agent"] == r.agent == "fix-loop:claude-opus-5.5"
+
+
+def test_a_claude_code_session_signs_and_is_tokened_as_claude_code(tmp_path, monkeypatch):
+    """Claude Code running a Claude model keeps its agent: the token it is given is ``claude-code:…``'s."""
+    seen: dict = {}
+
+    def settings(agent):
+        seen["agent"] = agent
+        raise ValueError("stop before launching")
+
+    monkeypatch.setattr(pack_loop, "session_settings", settings)
+    monkeypatch.setattr(pack_loop, "record_spend", lambda *a, **k: None)
+    res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, model="claude-opus-5-5", billing="plan")
+    assert res["is_error"] and seen["agent"] == "claude-code:claude-opus-5.5"
+
+
 def _mixed_run(tmp_path, monkeypatch, worker, **kw):
     """Six MEDIUM packs: m1, m3 and m4 are Grok's, the rest Sonnet's."""
     out = tmp_path / "out"
