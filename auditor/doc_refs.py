@@ -2,7 +2,7 @@
 
 An agent doc is read by every session, and it rots silently: a file moves, a function is renamed, a command
 is dropped, and the doc still sends agents there. This reads each scanned repo's agent docs from its
-mirror's ``origin/dev`` (git objects only, like the rest of ``auditor.repo_readiness``) and resolves what
+mirror's ``origin/dev`` (git objects only, ``auditor/repo_tree.py``) and resolves what
 they name against the same commit. No model, no network.
 
 The docs: ``AGENTS.md``, ``CLAUDE.md`` and ``GEMINI.md`` anywhere in the tree (not under fixtures or vendored
@@ -55,17 +55,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from auditor.repo_readiness import (
-    FAIL,
-    PASS,
-    UNKNOWN,
-    Ctx,
-    MirrorTree,
-    Result,
-    Tree,
-    Unreadable,
-    _skipped,
-)
+from auditor.repo_tree import Mirrors, MirrorTree, Tree, Unreadable, skipped
 
 DOC_NAMES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 _DOC_DIRS = (".cursor/rules/", ".claude/commands/", ".claude/agents/", ".claude/skills/")
@@ -94,6 +84,14 @@ _SOURCE = ("*.py", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.go", "*.rs", "*
 
 
 @dataclass(frozen=True)
+class Run:
+    """The repo being read and the scanned repos beside it."""
+
+    repo: str
+    mirrors: Mirrors
+
+
+@dataclass(frozen=True)
 class Ref:
     doc: str
     line: int
@@ -106,7 +104,7 @@ class Ref:
 
 
 def agent_docs(tree: Tree) -> list[str]:
-    docs = [f for f in tree.files if not _skipped(f) and (
+    docs = [f for f in tree.files if not skipped(f) and (
         PurePosixPath(f).name in DOC_NAMES or f in _DOC_FILES
         or (f.startswith(_DOC_DIRS) and f.endswith((".md", ".mdc"))))]
     return sorted(docs, key=lambda f: (f.count("/"), f))
@@ -224,7 +222,7 @@ class Index:
         with no history (a fixture) says so with ``history``, a set of paths."""
         if self._deleted is None:
             if isinstance(self.tree, MirrorTree):
-                out = self.tree._git("log", "--no-renames", "--diff-filter=D", "--name-only", "--format=", "-z",
+                out = self.tree.git("log", "--no-renames", "--diff-filter=D", "--name-only", "--format=", "-z",
                                      self.tree.sha)
                 gone = {p.decode("utf-8", errors="surrogateescape") for p in out.split(b"\0") if p}
             else:
@@ -292,7 +290,7 @@ def _source_lines(tree: Tree, literals: list[str], pathspecs: tuple[str, ...]) -
     ends = tuple(g.lstrip("*") for g in pathspecs)
     out = []
     for path in sorted(tree.files):
-        if path.endswith(ends) and not _skipped(path):
+        if path.endswith(ends) and not skipped(path):
             try:
                 out += [ln for ln in tree.text(path).splitlines() if any(s in ln for s in literals)]
             except Unreadable:
@@ -300,24 +298,24 @@ def _source_lines(tree: Tree, literals: list[str], pathspecs: tuple[str, ...]) -
     return "\n".join(out)
 
 
-def _index(tree: Tree, ctx: Ctx) -> Index:
+def _index(tree: Tree, ctx: Run) -> Index:
     """One index per tree for the run, kept on the run's ``Mirrors`` (with its tree, so an id is never reused)."""
-    cache: dict[int, Index] = ctx.mirrors.__dict__.setdefault("_doc_ref_indexes", {})
+    cache = ctx.mirrors.cache.setdefault("doc_refs", {})
     got = cache.get(id(tree))
     if got is None or got.tree is not tree:
         got = cache[id(tree)] = Index(tree)
     return got
 
 
-def _other(name: str, ctx: Ctx) -> Index:
+def _other(name: str, ctx: Run) -> Index:
     return _index(ctx.mirrors.tree(name), ctx)
 
 
-def _others(ctx: Ctx, near: str | None = None) -> list[Index]:
+def _others(ctx: Run, near: str | None = None) -> list[Index]:
     """Every other scanned repo that can be read; with *near*, only the ones that text names (in full, or
     without the suite's prefix: "echo's ``docs/voice.md``")."""
     out = []
-    for name in sorted(set(ctx.mirrors.paths) | set(ctx.mirrors._trees) | set(ctx.mirrors.aliases)):
+    for name in ctx.mirrors.names():
         if ctx.mirrors.aliases.get(name, name) == ctx.repo:
             continue
         short = name.partition("-")[2] if name.count("-") == 1 else ""
@@ -332,7 +330,7 @@ def _others(ctx: Ctx, near: str | None = None) -> list[Index]:
     return out
 
 
-def _resolve_path(ref: Ref, idx: Index, ctx: Ctx) -> bool | None:
+def _resolve_path(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     """True: there. False: gone. None: not this repo's to judge. Raises :class:`Unreadable`."""
     target, _, node = ref.text.partition("::")
     here = list(PurePosixPath(ref.doc).parent.parts)
@@ -371,7 +369,7 @@ def _resolve_path(ref: Ref, idx: Index, ctx: Ctx) -> bool | None:
     return any(o.has(path) for o in _others(ctx))  # never this repo's: a neighbour's, or nobody's
 
 
-def _resolve_link(ref: Ref, idx: Index, ctx: Ctx) -> bool | None:
+def _resolve_link(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     """A link's target is a path from the doc's directory (or, as GitHub also reads it, the root)."""
     here = list(PurePosixPath(ref.doc).parent.parts)
     for seg in ref.text.strip("/").split("/"):
@@ -399,14 +397,14 @@ def _defines(idx: Index, path: str, node: str) -> bool:
 _DEF = r"^\s*(?:(?:async\s+)?def|class)\s+{0}\b|^\s*(?:self\.)?{0}\s*(?::[^=\n]+)?=[^=]|\bimport\b.*\b{0}\b|^\s*{0},?\s*$"
 
 
-def _resolve_symbol(ref: Ref, idx: Index, ctx: Ctx) -> bool | None:
+def _resolve_symbol(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     parts = ref.text.split(".")
     whole = "/".join(parts)
     if any(f == whole + ".py" or f.endswith("/" + whole + ".py") for f in idx.files) or idx.tail(whole):
         return True  # the dotted name is itself a module or package
     for i in range(len(parts) - 2, -1, -1):
         mod = "/".join(parts[:i + 1])
-        files = [f for f in idx.files if (f == mod + ".py" or f.endswith("/" + mod + ".py")) and not _skipped(f)]
+        files = [f for f in idx.files if (f == mod + ".py" or f.endswith("/" + mod + ".py")) and not skipped(f)]
         pkgs = [f[:-len("/__init__.py")] for f in idx.files
                 if f == mod + "/__init__.py" or f.endswith("/" + mod + "/__init__.py")]
         if not files and not pkgs:
@@ -433,7 +431,7 @@ def _route_literal(route: str) -> str:
     return "/" + "/".join(out)
 
 
-def _resolve_route(ref: Ref, idx: Index, ctx: Ctx) -> bool | None:
+def _resolve_route(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     lit = _route_literal(ref.text)
     head = "/" + lit.strip("/").split("/", 1)[0]
     if lit.count("/") < 2 or not idx.contains(head + "/"):
@@ -441,7 +439,7 @@ def _resolve_route(ref: Ref, idx: Index, ctx: Ctx) -> bool | None:
     return idx.contains(lit) or any(o.contains(lit) for o in _others(ctx))  # another repo's API, called here
 
 
-def _resolve_command(ref: Ref, idx: Index, ctx: Ctx) -> bool | None:
+def _resolve_command(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     sub = ref.text.split(" ", 1)[1]
     idx.grep([f'"{sub}"', f"'{sub}'"], ("*.py",))
     return idx.contains(f'"{sub}"') or idx.contains(f"'{sub}'")
@@ -450,9 +448,10 @@ def _resolve_command(ref: Ref, idx: Index, ctx: Ctx) -> bool | None:
 _RESOLVERS = {PATH: _resolve_path, LINK: _resolve_link, SYMBOL: _resolve_symbol, ROUTE: _resolve_route, COMMAND: _resolve_command}
 
 
-def assess(tree: Tree, ctx: Ctx) -> dict[str, Any]:
-    """``docs``, ``judged`` (references resolved either way), ``dead`` (each with its doc and line) and
-    ``unread`` (what couldn't be read)."""
+def assess(tree: Tree, repo: str, mirrors: Mirrors) -> dict[str, Any]:
+    """For *repo*'s *tree*: ``docs``, ``judged`` (references resolved either way, and ``by_kind``), ``dead``
+    (each with its doc and line) and ``unread`` (what couldn't be read)."""
+    ctx = Run(repo, mirrors)
     idx = _index(tree, ctx)
     docs = agent_docs(tree)
     dead: list[dict[str, Any]] = []
@@ -478,30 +477,20 @@ def assess(tree: Tree, ctx: Ctx) -> dict[str, Any]:
     return {"docs": docs, "judged": sum(judged.values()), "by_kind": judged, "dead": dead, "unread": unread}
 
 
-def check_doc_refs(tree: Tree, ctx: Ctx) -> Result:
-    got = assess(tree, ctx)
-    if not got["docs"]:
-        return Result(FAIL, "no AGENTS.md or CLAUDE.md")
-    if got["dead"]:
-        shown = ", ".join(f"{r['doc']}:{r['line']} `{r['text']}`" for r in got["dead"][:4])
-        return Result(FAIL, f"{len(got['dead'])} of {got['judged']} references name nothing on dev: {shown}")
-    if got["unread"]:
-        return Result(UNKNOWN, "; ".join(got["unread"][:3]))
-    return Result(PASS, f"{got['judged']} reference(s) resolve")
-
-
 def run(mirrors_path: Any = None, repos: list[str] | None = None) -> dict[str, dict[str, Any]]:
     """:func:`assess` for every scanned repo (or *repos*), read now. A repo that can't be read has ``error``."""
-    from auditor.repo_readiness import Mirrors, _mirrors_config
+    from auditor.repo_paths import mirror_paths
+    from conductor.mirrors import load_mirrors_config
 
-    paths, aliases = _mirrors_config(mirrors_path)
+    paths = mirror_paths(mirrors_path)
+    aliases = {str(k): str(v) for k, v in (load_mirrors_config(mirrors_path).get("aliases") or {}).items()}
     if unknown := sorted(set(repos or ()) - set(paths)):
         raise ValueError(f"no mirror configured for: {', '.join(unknown)}")
     mirrors = Mirrors(paths, aliases)
     out: dict[str, dict[str, Any]] = {}
     for name in sorted(repos or paths):
         try:
-            out[name] = assess(mirrors.tree(name), Ctx(name, mirrors, None))
+            out[name] = assess(mirrors.tree(name), name, mirrors)
         except Unreadable as exc:
             out[name] = {"error": str(exc)[:300]}
     return out

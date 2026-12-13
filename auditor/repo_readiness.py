@@ -63,7 +63,6 @@ import json
 import logging
 import os
 import re
-import subprocess
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -72,117 +71,22 @@ from typing import Any
 
 import yaml
 
+from auditor import doc_refs
 from auditor.fsutil import atomic_write_text
+from auditor.repo_tree import DictTree, Mirrors, MirrorTree, Tree, Unreadable
+from auditor.repo_tree import skipped as _skipped
 from auditor.safe_paths import normalize_rel
 
 logger = logging.getLogger(__name__)
+# The trees a check reads moved to auditor/repo_tree.py; these names are still read from here.
+__all__ = ["DictTree", "MirrorTree", "Mirrors", "Tree", "Unreadable"]
 
 REPORT_NAME = "repo_readiness.json"
 THRESHOLD = 0.8
 MIN_SAMPLE = 20  # below this many packs a rate is shown but marked too few to read
-MAX_FILE_BYTES = 2_000_000
 PASS, FAIL, UNKNOWN = "pass", "fail", "unknown"
 LEVELS: tuple[tuple[int, str], ...] = ((1, "Runs"), (2, "Checked"), (3, "Documented"), (4, "Guarded"))
 LEVEL_NAMES = {0: "None", **dict(LEVELS)}
-# Where the validator and test-env never look, so neither does a check.
-_SKIP_PARTS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", "fixtures", "testdata",
-                         "site-packages", ".tox", "vendor", "third_party"})
-
-
-class Unreadable(Exception):
-    """A file, tree or mirror that can't be read: whatever depended on it is unknown."""
-
-
-# ── trees: a mirror's origin/dev, read-only ───────────────────────────────────
-
-class Tree:
-    """What a check reads: the paths on a ref and their text. ``text`` raises :class:`Unreadable`."""
-
-    sha = ""
-    files: frozenset[str] = frozenset()
-
-    def text(self, path: str) -> str:  # pragma: no cover - interface
-        raise NotImplementedError
-
-    def has(self, path: str) -> bool:
-        return path in self.files
-
-
-class DictTree(Tree):
-    """An in-memory tree (fixtures): a ``None`` value is a file that can't be read."""
-
-    def __init__(self, files: dict[str, str | None], sha: str = "fixture"):
-        self._files = dict(files)
-        self.files = frozenset(files)
-        self.sha = sha
-
-    def text(self, path: str) -> str:
-        t = self._files.get(path)
-        if t is None:
-            raise Unreadable(f"{path}: can't be read")
-        return t
-
-
-class MirrorTree(Tree):
-    """A mirror's ``origin/dev`` through git objects. Only reads: ``rev-parse``, ``ls-tree``, ``cat-file``."""
-
-    def __init__(self, path: Path | None):
-        if path is None or not (path / ".git").exists():
-            raise Unreadable("no mirror for this repo")
-        self.path = path
-        try:
-            self.sha = self._git("rev-parse", "--verify", "-q", "origin/dev^{commit}").decode().strip()
-        except Unreadable as exc:
-            raise Unreadable("the mirror has no origin/dev") from exc
-        listing = self._git("ls-tree", "-r", "-z", "--name-only", self.sha)
-        self.files = frozenset(p.decode("utf-8", errors="surrogateescape") for p in listing.split(b"\0") if p)
-        self._cache: dict[str, str] = {}
-
-    def _git(self, *args: str) -> bytes:
-        try:
-            r = subprocess.run(["git", *args], cwd=self.path, capture_output=True, timeout=60, check=False)
-        except (OSError, subprocess.SubprocessError) as exc:  # a timeout, or no git
-            raise Unreadable(f"git {args[0]}: {exc}"[:300]) from exc
-        if r.returncode != 0:
-            raise Unreadable(f"git {args[0]}: {r.stderr.decode(errors='replace').strip()[:200]}")
-        return r.stdout
-
-    def text(self, path: str) -> str:
-        if path not in self._cache:
-            if path not in self.files:
-                raise Unreadable(f"{path}: not on origin/dev")
-            data = self._git("cat-file", "blob", f"{self.sha}:{path}")
-            if len(data) > MAX_FILE_BYTES:
-                raise Unreadable(f"{path}: over {MAX_FILE_BYTES} bytes")
-            self._cache[path] = data.decode("utf-8-sig", errors="replace")
-        return self._cache[path]
-
-
-class Mirrors:
-    """The other scanned repos, for cross-repo imports and reusable workflows. ``tree`` raises
-    :class:`Unreadable` for a repo with no readable mirror."""
-
-    def __init__(self, paths: dict[str, Path] | None = None, aliases: dict[str, str] | None = None,
-                 trees: dict[str, Tree] | None = None):
-        self.paths = dict(paths or {})
-        self.aliases = dict(aliases or {})
-        self._trees: dict[str, Tree | Unreadable] = dict(trees or {})
-
-    def known(self, name: str) -> bool:
-        """A scanned repo (readable or not), as opposed to one outside the set, such as ``actions``."""
-        return self.aliases.get(name, name) in self.paths or self.aliases.get(name, name) in self._trees
-
-    def tree(self, name: str) -> Tree:
-        name = self.aliases.get(name, name)
-        if name not in self._trees:
-            try:
-                self._trees[name] = MirrorTree(self.paths.get(name))
-            except Unreadable as exc:
-                self._trees[name] = exc
-        got = self._trees[name]
-        if isinstance(got, Unreadable):
-            raise Unreadable(f"{name}: {got}")
-        return got
 
 
 # ── checks ───────────────────────────────────────────────────────────────────
@@ -213,10 +117,6 @@ class Check:
     fn: Callable[[Tree, Ctx], Result]
     every_days: str = ""  # the limits key holding its cadence in days; "": every run
     scored: bool = True  # whether its level counts it
-
-
-def _skipped(path: str) -> bool:
-    return any(p in _SKIP_PARTS for p in PurePosixPath(path).parts)
 
 
 def _own(files: Iterable[str]) -> list[str]:
@@ -898,9 +798,16 @@ def _doc_command(tree: Tree, ctx: Ctx, pattern: re.Pattern[str], what: str) -> R
 
 
 def check_doc_refs(tree: Tree, ctx: Ctx) -> Result:
-    from auditor.doc_refs import check_doc_refs as check  # it imports this module
-
-    return check(tree, ctx)
+    """What the agent docs name that isn't on dev (``auditor/doc_refs.py``)."""
+    got = doc_refs.assess(tree, ctx.repo, ctx.mirrors)
+    if not got["docs"]:
+        return Result(FAIL, "no AGENTS.md or CLAUDE.md")
+    if got["dead"]:
+        shown = ", ".join(f"{r['doc']}:{r['line']} `{r['text']}`" for r in got["dead"][:4])
+        return Result(FAIL, f"{len(got['dead'])} of {got['judged']} references name nothing on dev: {shown}")
+    if got["unread"]:
+        return Result(UNKNOWN, "; ".join(got["unread"][:3]))
+    return Result(PASS, f"{got['judged']} reference(s) resolve")
 
 
 def check_setup_command(tree: Tree, ctx: Ctx) -> Result:

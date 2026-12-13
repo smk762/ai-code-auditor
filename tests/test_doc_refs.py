@@ -35,7 +35,7 @@ def _assess(doc: str, files: dict[str, str | None] | None = None, *, others: dic
             history: tuple[str, ...] = (), name: str = "AGENTS.md") -> dict:
     tree = DictTree({**REPO, **(files or {}), name: doc})
     tree.history = set(history)  # type: ignore[attr-defined]
-    return dr.assess(tree, Ctx("demo", Mirrors(trees=dict(others or {})), None))
+    return dr.assess(tree, "demo", Mirrors(trees=dict(others or {})))
 
 
 def _dead(doc: str, **kw) -> list[str]:
@@ -71,7 +71,7 @@ def test_a_reference_resolves_until_what_it_names_is_gone(doc: str, loss: dict, 
     kept = {k: v for k, v in {**REPO, **files, **loss}.items() if v is not None}
     tree = DictTree({**kept, "AGENTS.md": doc})
     tree.history = {k for k, v in loss.items() if v is None}  # type: ignore[attr-defined]
-    got = dr.assess(tree, Ctx("demo", Mirrors(), None))
+    got = dr.assess(tree, "demo", Mirrors())
     assert [r["text"] for r in got["dead"]] == [dead]
     assert got["dead"][0]["doc"] == "AGENTS.md" and got["dead"][0]["line"] >= 1
 
@@ -143,12 +143,12 @@ def test_a_path_into_another_repo_is_read_in_its_mirror_and_is_unknown_when_that
     mirrors = Mirrors({"argus-gone": Path("/nonexistent")}, trees={"argus-core": core})
     tree = DictTree({**REPO, "CLAUDE.md": "Read `../argus-core/SUITE.md`, `../argus-core/GONE.md`, "
                                            "`../argus-gone/SUITE.md` and `../elsewhere/notes.md`.\n"})
-    got = dr.assess(tree, Ctx("demo", mirrors, None))
+    got = dr.assess(tree, "demo", mirrors)
     assert [r["text"] for r in got["dead"]] == ["../argus-core/GONE.md"]
     assert len(got["unread"]) == 1 and "argus-gone" in got["unread"][0]
-    assert dr.check_doc_refs(tree, Ctx("demo", mirrors, None)).status == FAIL
+    assert rr.check_doc_refs(tree, Ctx("demo", mirrors, None)).status == FAIL
     tree = DictTree({**REPO, "CLAUDE.md": "Read `../argus-gone/SUITE.md`.\n"})
-    assert dr.check_doc_refs(tree, Ctx("demo", mirrors, None)).status == UNKNOWN
+    assert rr.check_doc_refs(tree, Ctx("demo", mirrors, None)).status == UNKNOWN
 
 
 def test_every_agent_doc_is_read_and_fixture_or_vendored_ones_are_not() -> None:
@@ -157,18 +157,18 @@ def test_every_agent_doc_is_read_and_fixture_or_vendored_ones_are_not() -> None:
             ".github/copilot-instructions.md": "`auditor/e_gone.py`", "GEMINI.md": "`auditor/f_gone.py`",
             "tests/fixtures/x/AGENTS.md": "`auditor/g_gone.py`", "node_modules/p/CLAUDE.md": "`auditor/h_gone.py`",
             "docs/notes.md": "`auditor/i_gone.py`"}
-    got = dr.assess(DictTree({**REPO, **docs}), Ctx("demo", Mirrors(), None))
+    got = dr.assess(DictTree({**REPO, **docs}), "demo", Mirrors())
     assert sorted(r["text"][8] for r in got["dead"]) == list("abcdef")
     assert {r["doc"] for r in got["dead"]} == set(got["docs"])
 
 
 def test_the_check_fails_on_a_dead_reference_passes_without_one_and_is_unknown_when_a_doc_cant_be_read() -> None:
     ctx = Ctx("demo", Mirrors(), None)
-    r = dr.check_doc_refs(DictTree({**REPO, "AGENTS.md": "x\n\nSee `auditor/gone.py` and `auditor/work.py`.\n"}), ctx)
+    r = rr.check_doc_refs(DictTree({**REPO, "AGENTS.md": "x\n\nSee `auditor/gone.py` and `auditor/work.py`.\n"}), ctx)
     assert r.status == FAIL and "1 of 2" in r.detail and "AGENTS.md:3 `auditor/gone.py`" in r.detail
-    assert dr.check_doc_refs(DictTree({**REPO, "AGENTS.md": "See `auditor/work.py`.\n"}), ctx).status == PASS
-    assert dr.check_doc_refs(DictTree({**REPO, "AGENTS.md": None}), ctx).status == UNKNOWN
-    assert dr.check_doc_refs(DictTree(REPO), ctx).status == FAIL
+    assert rr.check_doc_refs(DictTree({**REPO, "AGENTS.md": "See `auditor/work.py`.\n"}), ctx).status == PASS
+    assert rr.check_doc_refs(DictTree({**REPO, "AGENTS.md": None}), ctx).status == UNKNOWN
+    assert rr.check_doc_refs(DictTree(REPO), ctx).status == FAIL
 
 
 def _git(cwd: Path, *a: str) -> str:
@@ -192,7 +192,7 @@ def test_a_mirrors_history_says_a_missing_path_was_deleted(tmp_path: Path) -> No
     head = _git(mirror, "rev-parse", "HEAD")
     other = DictTree({"scripts/old.py": "", "scripts/never.py": ""})
     mirrors = Mirrors({"demo": mirror}, trees={"argus-other": other})
-    got = dr.assess(mirrors.tree("demo"), Ctx("demo", mirrors, None))
+    got = dr.assess(mirrors.tree("demo"), "demo", mirrors)
     assert [r["text"] for r in got["dead"]] == ["scripts/old.py"] and got["judged"] == 3
     assert _git(mirror, "rev-parse", "HEAD") == head and _git(mirror, "status", "--porcelain") == ""
 
@@ -210,7 +210,7 @@ class _Checkout(rr.Tree):
 
 
 def test_this_repos_agent_docs_name_only_what_is_here() -> None:
-    got = dr.assess(_Checkout(ROOT), Ctx("ai-code-auditor", Mirrors(), None))
+    got = dr.assess(_Checkout(ROOT), "ai-code-auditor", Mirrors())
     assert {"AGENTS.md", "CLAUDE.md"} <= set(got["docs"]) and got["judged"] > 40
     assert not got["dead"], "agent docs name what isn't in the repo (fix the doc, or the reader in auditor/doc_refs.py): " \
                             + ", ".join(f"{r['doc']}:{r['line']} `{r['text']}`" for r in got["dead"])
