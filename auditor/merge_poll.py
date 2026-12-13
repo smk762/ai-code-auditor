@@ -139,7 +139,12 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
         except urllib.error.URLError as exc:
             raise RuntimeError(f"GitHub unreachable for {slug}: {exc}") from exc
 
-        obj = payload.get("object") if isinstance(payload, dict) else None
+        # an exact ref or nothing: a list (prefix matches) or another branch's ref is this branch missing
+        if not isinstance(payload, dict) or payload.get("ref", f"refs/heads/{cand}") != f"refs/heads/{cand}":
+            last_err = f"GitHub 404 for {slug}@{cand}: no ref named exactly refs/heads/{cand}"
+            missing.append(cand)
+            continue
+        obj = payload.get("object")
         sha = str((obj or {}).get("sha") or "").strip() if isinstance(obj, dict) else ""
         if sha and cand != branch:
             # The repo is visible but has no *branch*: another branch's tip would describe different code.
