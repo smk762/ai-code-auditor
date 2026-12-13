@@ -230,7 +230,8 @@ def test_the_report_says_each_changes_window_and_when_it_gives_up(tmp_path: Path
     _gates(tmp_path, evidence__lint_only=(0.02, 40, 20, "<="), scan__persistence=(0.9, 600, 500, ">="))
     _add(tmp_path, metric="evidence.lint_only", expect="hold")
     _add(tmp_path, metric="scan.persistence", change="rolling")
-    rolling, counted = hc.report(tmp_path, now=T0)["changes"]
+    by_metric = {c["metric"]: c for c in hc.report(tmp_path, now=T0)["changes"]}  # by name, never by list order
+    counted, rolling = by_metric["evidence.lint_only"], by_metric["scan.persistence"]
     assert (counted["window"], rolling["window"]) == ("since_change", "rolling")
     assert datetime.fromisoformat(counted["give_up_after"]) - T0 == hc.CEILING and rolling["give_up_after"] is None
 
