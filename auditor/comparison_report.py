@@ -119,7 +119,7 @@ def assign(output_dir: str | Path, pack_id: str, *, today: date | None = None,
     the route the pack loop would give it now (with the loop's own holds, so a key missing here shows). Read-only.
     Raises KeyError for a pack the index doesn't hold."""
     from auditor import autonomy, work
-    from auditor.pack_loop import TIER_MODEL, agent_for, route
+    from auditor.pack_loop import TIER_MODEL, route, session_agent
 
     entry = next((e for e in work._index_entries(Path(output_dir)) if str(e.get("id")) == pack_id), None)
     if entry is None:
@@ -141,11 +141,11 @@ def assign(output_dir: str | Path, pack_id: str, *, today: date | None = None,
             out.update(comparison=got.comparison.name, agent=got.arm.agent, model=got.arm.model)
         else:
             m = TIER_MODEL[out["tier"]]
-            out.update(model=m, agent=agent_for(m))
+            out.update(model=m, agent=session_agent(m))
         if not out["steps"]:
             out["steps"] = [{"comparison": None, "outcome": "none", "why": f"no comparison for {out['tier']}"}]
     r = route(_pick(entry))
-    out["loop_route"] = {"model": r.model, "agent": agent_for(r.model), "tier": r.tier, "why": r.why,
+    out["loop_route"] = {"model": r.model, "agent": session_agent(r.model), "tier": r.tier, "why": r.why,
                          "comparison": r.comparison or None}
     return out
 

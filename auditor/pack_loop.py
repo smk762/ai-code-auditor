@@ -127,7 +127,8 @@ from auditor import (
 from auditor.fsutil import atomic_write_text
 from auditor.providers import OUTSIDE_TOOL, is_outside, provider_of
 from auditor.textio import LENIENT_TEXT, read_text_lenient
-from auditor.trailers import agent_for  # noqa: F401 — pack_loop.agent_for is what callers use
+from auditor.trailers import (  # pack_loop.agent_for and session_agent are what callers use
+    CLAUDE_CODE_TOOL, agent_for, harness_for, session_agent)
 from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
@@ -383,6 +384,7 @@ class Outcome:
     pick: Pick
     started_at: str
     model: str = ""
+    agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
     tier: str = ""
     route_why: str = ""
     effort: str = ""  # the --effort a Claude session ran at; "" for an outside model, which is sent none
@@ -446,6 +448,7 @@ class CiResult:
     action: str = "none"  # none | fix | review | needs_human
     started_at: str = ""
     model: str = ""
+    agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
     effort: str = ""
     billing: str = "api"
     limited: bool = False
@@ -761,19 +764,20 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     return env
 
 
-def record_spend(res: dict[str, Any], model: str, note: str) -> None:
+def record_spend(res: dict[str, Any], model: str, note: str, *, agent: str = "") -> None:
     """Record a session's cost in the spend ledger's ``pack_loop`` lane (#412).
 
     One row per model from the JSON's ``modelUsage`` (tokens, cache included, priced by the ledger like every
     other lane), else the session's own ``total_cost_usd`` as one manual row. On a subscription that figure is
     Claude Code's estimate, not an invoice. Cache writes are priced at the TTL the session ran with
     (:data:`CACHE_TTL`, 1 hour unless the host set another), as ``total_cost_usd`` prices them. Every row names
-    the agent the session ran as (:func:`agent_for` *model*, the agent whose work token it was given), never one a
+    the agent the session ran as (*agent*, whose work token it was given; Claude Code's agent for *model* when the
+    caller names none), never one a
     trailer or the session's output claims, and carries the session id as its idempotency key, so recording the
     same session twice charges once (#501). A ledger failure is logged, never fatal: the session's work stands."""
     from auditor.spend_ledger import get_ledger
 
-    agent = agent_for(model)
+    agent = agent or agent_for(model, CLAUDE_CODE_TOOL)
     sid = str(res.get("session_id") or "").strip()
     # the session wrote its cache with the TTL session_env gave it: at 1 hour every write bills at 2x input, not 1.25x
     one_hour = (os.getenv(CACHE_TTL_VAR) or CACHE_TTL) == "1h"
@@ -837,15 +841,16 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
     On *billing* "api" its cost goes in the ledger's ``pack_loop`` lane under *note*; a "plan" session's
     ``total_cost_usd`` is Claude Code's estimate of plan usage, not money, so it stays in the run log only.
 
-    The session signs as :func:`agent_for` *model* and authenticates with that agent's own work-scoped token,
-    never the shared one (:func:`session_settings`); with no token to give it, it doesn't start."""
+    The session signs as Claude Code's agent for *model* (:func:`agent_for`, harness ``claude-code``, whoever made
+    or hosts the model) and authenticates with that agent's own work-scoped token, never the shared one
+    (:func:`session_settings`); with no token to give it, it doesn't start."""
     note = note or f"session:{cwd.name}"
-    agent = agent_for(model)
+    agent = agent_for(model, CLAUDE_CODE_TOOL)
     try:
         token, settings = session_settings(agent)
     except (OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
         return _unpriced(f"no agent token for {agent}: {type(exc).__name__}: {exc}"[:500], ran=False,
-                         budget_usd=budget_usd, model=model, note=note, billing=billing)
+                         budget_usd=budget_usd, model=model, note=note, billing=billing, agent=agent)
     # the prefix the action log writes for the session's requests (never the token): the action record joins them
     sha = {"token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]}
     cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
@@ -854,14 +859,14 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
         proc = _run_group(cmd, cwd=cwd, timeout_s=timeout_s, env=session_env(billing=billing, agent_token=token))
     except subprocess.TimeoutExpired:
         return {**_unpriced(f"session timed out after {timeout_s}s", ran=True, budget_usd=budget_usd, model=model,
-                            note=note, billing=billing), **sha}
+                            note=note, billing=billing, agent=agent), **sha}
     try:
         res = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {**_unpriced((proc.stderr or proc.stdout)[-500:], ran=bool((proc.stdout or "").strip()),
-                            budget_usd=budget_usd, model=model, note=note, billing=billing), **sha}
+                            budget_usd=budget_usd, model=model, note=note, billing=billing, agent=agent), **sha}
     if billing == "api":
-        record_spend(res, model, note)
+        record_spend(res, model, note, agent=agent)
     return {**res, **sha} if isinstance(res, dict) else res
 
 
@@ -882,7 +887,8 @@ def session_tokens(res: dict[str, Any]) -> dict[str, int]:
     return out if found else {}
 
 
-def _unpriced(result: str, *, ran: bool, budget_usd: float, model: str, note: str, billing: str) -> dict[str, Any]:
+def _unpriced(result: str, *, ran: bool, budget_usd: float, model: str, note: str, billing: str,
+              agent: str = "") -> dict[str, Any]:
     """The result of a session whose JSON never came back (a timeout, output that doesn't parse), so its cost is
     unknown. On *billing* "api" it still gets a ledger row: a session that *ran* (it timed out, or printed
     something) is charged at its ``--max-budget-usd`` cap, the most it could have spent, because the ledger is the
@@ -894,7 +900,8 @@ def _unpriced(result: str, *, ran: bool, budget_usd: float, model: str, note: st
     try:
         from auditor.spend_ledger import get_ledger
 
-        get_ledger().record_manual(LANE, usd, note=f"{note} ({model}; cost unknown, {why})", agent=agent_for(model))
+        get_ledger().record_manual(LANE, usd, note=f"{note} ({model}; cost unknown, {why})",
+                                   agent=agent or agent_for(model, CLAUDE_CODE_TOOL))
     except Exception:  # accounting only, as in record_spend
         logger.exception("could not record pack-loop spend for %s", note)
     return {"is_error": True, "result": result, "total_cost_usd": usd}
@@ -1053,8 +1060,12 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     from auditor.agent_pack import load_pack
 
     r = Route(model, "forced", "--model") if model else route(pick)
-    outside = is_outside(r.model)  # an outside model's session is the fix loop's, billed to its provider's key
-    o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model, tier=r.tier,
+    # an outside-hosted model's session is the fix loop's, billed to its provider's key; the session signs as the
+    # harness that runs it (trailers.agent_for), so a Claude model in the fix loop never gets Claude Code's agent
+    harness = harness_for(r.model)
+    outside = harness == OUTSIDE_TOOL
+    o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
+                agent=agent_for(r.model, harness), tier=r.tier,
                 route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
     t0 = time.monotonic()
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
@@ -1075,11 +1086,11 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             res = fix_loop.run_pack(repo=pick.repo, pack_id=pick.id, title=pick.title,
                                     finding_class=pick.finding_class, file_path=pick.file_path, kind=pick.kind,
                                     worktree=wt, branch=branch, model=o.model,
-                                    agent=agent_for(o.model), lane=LANE, harness_paths=HARNESS_PATHS,
+                                    agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
                                     max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
                                     output_dir=output_dir)
         else:
-            prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=agent_for(o.model),
+            prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
                                      max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
                 str(hand.get("prompt") or "")
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
@@ -1379,14 +1390,16 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         if r.state == "review" and is_outside(model):
             model = MODEL
         r.model = model
-        outside = is_outside(model) and r.state != "review"
+        harness = CLAUDE_CODE_TOOL if r.state == "review" else harness_for(model)
+        outside = harness == OUTSIDE_TOOL
+        r.agent = agent_for(model, harness)
         r.effort = "" if outside else EFFORT
         r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
         if outside:
             from auditor import fix_loop
 
             res = fix_loop.run_ci_fix(repo=r.repo, pack_id=r.pack_id, worktree=wt, branch=branch, pr_url=r.url,
-                                      state=r.state, detail=detail, model=model, agent=agent_for(model),
+                                      state=r.state, detail=detail, model=model, agent=r.agent,
                                       lane=LANE, harness_paths=HARNESS_PATHS, budget_usd=budget_usd,
                                       output_dir=output_dir)
         else:
@@ -1476,7 +1489,7 @@ def _hold_rule(out: Path, night: str, o: Outcome) -> None:
     pack on the rule's fix pack (:mod:`auditor.rule_hold`). Never stops the loop."""
     try:
         rule_hold.after_session(out, night, pack_id=o.pick.id, started_at=o.started_at, status_after=o.status_after,
-                                agent=agent_for(o.model))
+                                agent=o.agent or session_agent(o.model))
     except Exception:  # noqa: BLE001 — a hold not recorded costs a session, never the run
         logger.exception("pack-loop: couldn't record a rule hold after %s", o.pick.id)
 
@@ -1596,8 +1609,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         def passed_over(pick: Pick, r: Route | None, code: str, why: str) -> None:
             if r is None or not r.comparison:
                 return
-            g = skips.setdefault((r.comparison, agent_for(r.model), code), {
-                "comparison": r.comparison, "agent": agent_for(r.model), "model": r.model, "reason": code,
+            g = skips.setdefault((r.comparison, session_agent(r.model), code), {
+                "comparison": r.comparison, "agent": session_agent(r.model), "model": r.model, "reason": code,
                 "why": why[:200], "n": 0, "packs": []})
             g["n"] += 1
             if len(g["packs"]) < MAX_SKIP_IDS:

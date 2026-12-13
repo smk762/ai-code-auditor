@@ -10,6 +10,7 @@ from typing import Any
 
 from conductor.briefing import build_briefing
 from conductor.publish import latest_urls, public_base_url, publish_status
+from conductor.scanner_failures import describe, repeated_scanners
 from conductor.schemas import (
     _SEV_RANK,
     DecisionNeeded,
@@ -39,12 +40,15 @@ def build_status(
     next_rest_window: str = "",
     summary_one_liner: str | None = None,
     scanner_errors: list[str] | None = None,
+    previous_scanner_errors: list[str] | None = None,
 ) -> MithrandirStatus:
+    """*previous_scanner_errors*: the night before's (``scanner_failures.previous_night_errors``); None when unknown."""
     json_url, md_url = latest_urls()
     if scanner_errors is None:
         scanner_errors = [str(e) for e in (worker_stats or {}).get("scanner_errors") or []]
+    repeated = repeated_scanners(scanner_errors, previous_scanner_errors)
     one = summary_one_liner or _default_one_liner(ended_reason, findings, draft_prs, decisions_needed,
-                                                  scanner_errors)
+                                                  scanner_errors, repeated)
     return MithrandirStatus(
         run_id=run_id,
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -63,6 +67,7 @@ def build_status(
         cost_usd_est=cost_usd_est,
         next_rest_window=next_rest_window,
         scanner_errors=list(scanner_errors),
+        scanner_repeated=repeated,
     )
 
 
@@ -72,16 +77,21 @@ def _default_one_liner(
     draft_prs: list[DraftPr],
     decisions: list[DecisionNeeded],
     scanner_errors: list[str] | None = None,
+    scanner_repeated: list[str] | None = None,
 ) -> str:
     parts = [
         f"Rest {ended_reason}: {findings.confirmed} confirmed, {len(draft_prs)} draft PRs",
     ]
-    if scanner_errors:
+    if scanner_errors and not scanner_repeated:
         # A scanner's silence is not a clean result: say the scan is incomplete.
         parts.append(f"static scan incomplete ({len(scanner_errors)} scanner error(s))")
     if decisions:
         parts.append(f"{len(decisions)} decision(s)")
-    return ", ".join(parts)[:120]
+    line = ", ".join(parts)
+    if scanner_repeated:
+        # The warning's reason leads, so the 120-character cut never takes it.
+        line = f"{describe(scanner_repeated, scanner_errors or [])}: static scan incomplete. {line}"
+    return line[:120]
 
 
 def wrap_up(

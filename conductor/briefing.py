@@ -6,6 +6,7 @@ import re
 from typing import Sequence
 
 from conductor.publish import count_words, md_passes_tts_rules
+from conductor.scanner_failures import describe
 from conductor.schemas import DecisionNeeded, DraftPr, MithrandirStatus
 
 
@@ -57,6 +58,10 @@ def render_speakable_markdown(status: MithrandirStatus) -> str:
         n = len(status.scanner_errors)
         parts.append(f"The static scan is incomplete: {n} scanner run{'s' if n != 1 else ''} failed, "
                      "so no scanner hits is not a clean result.")
+        if status.scanner_repeated:
+            # Scanner names and fixed hints only: never the error text.
+            said = describe(status.scanner_repeated, status.scanner_errors)
+            parts.append(said[0].upper() + said[1:] + ".")
 
     if status.draft_prs:
         named = []

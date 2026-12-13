@@ -140,11 +140,29 @@ def derive_severity(
     decisions_needed: list[DecisionNeeded] | None = None,
     draft_prs: list[DraftPr] | None = None,
     scanner_errors: list[str] | None = None,
+    scanner_repeated: list[str] | None = None,
 ) -> StatusSeverity:
     """Honest severity so quiet hours are not interrupted with noncritical updates.
 
     A scanner that failed or lacked its tool is never "info": a scanner's silence is not a clean result (#648).
+    The same scanner failing two nights running (*scanner_repeated*) is at least "warning".
     """
+    base = _base_severity(ended_reason, findings, decisions_needed, draft_prs, scanner_errors)
+    if scanner_repeated and _STATUS_RANK[base] < _STATUS_RANK["warning"]:
+        return "warning"
+    return base
+
+
+_STATUS_RANK = {"info": 0, "notice": 1, "warning": 2, "critical": 3}
+
+
+def _base_severity(
+    ended_reason: EndedReason,
+    findings: FindingsSummary | None,
+    decisions_needed: list[DecisionNeeded] | None,
+    draft_prs: list[DraftPr] | None,
+    scanner_errors: list[str] | None,
+) -> StatusSeverity:
     findings = findings or FindingsSummary()
     decisions_needed = decisions_needed or []
     draft_prs = draft_prs or []
@@ -201,6 +219,8 @@ class MithrandirStatus:
     pr_brief: str = ""
     # "repo: error" for each scanner run that failed or lacked its tool (#648): the night's scan is incomplete.
     scanner_errors: list[str] = field(default_factory=list)
+    # Scanner keys (conductor.scanner_failures) that also failed the night before: the status is at least "warning".
+    scanner_repeated: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.event_id:
@@ -221,6 +241,7 @@ class MithrandirStatus:
                     list(self.decisions_needed),
                     list(self.draft_prs),
                     list(self.scanner_errors),
+                    list(self.scanner_repeated),
                 ),
             )
         if self.quiet_exempt is None:
@@ -245,6 +266,7 @@ class MithrandirStatus:
             list(self.decisions_needed),
             list(self.draft_prs),
             list(self.scanner_errors),
+            list(self.scanner_repeated),
         )
         quiet_exempt = (
             bool(self.quiet_exempt)
@@ -272,6 +294,7 @@ class MithrandirStatus:
             "repos": list(self.repos),
             "scanner_counts": dict(self.scanner_counts),
             "scanner_errors": list(self.scanner_errors),
+            "scanner_repeated": list(self.scanner_repeated),
             "findings": self.findings.to_dict(),
             "draft_prs": [p.to_dict() for p in self.draft_prs],
             "decisions_needed": [d.to_dict() for d in self.decisions_needed],

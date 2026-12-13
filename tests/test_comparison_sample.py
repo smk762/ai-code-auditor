@@ -153,7 +153,7 @@ def test_run_works_each_sampled_pack_once_within_tonights_budgets(tmp_path, monk
 
     def runner(out, **kw):
         calls.append(kw)
-        o = SimpleNamespace(model=pack_loop.SONNET, cost_usd=1.25)
+        o = SimpleNamespace(model=pack_loop.SONNET, agent="", cost_usd=1.25)
         return SimpleNamespace(outcomes=[o], ci=[], stopped="no packs left to try")
 
     got = comparison_sample.run(tmp_path, NAME, budget_usd=20.0, runner=runner, now=NOW,
@@ -179,7 +179,7 @@ def test_run_that_raises_still_records_what_its_sessions_spent(tmp_path, monkeyp
     _write_sample(set_comparisons, comparison_sample.draw(tmp_path, NAME, 3, now=NOW))
 
     def runner(out, **kw):
-        kw["report"].outcomes.append(SimpleNamespace(model=pack_loop.SONNET, cost_usd=2.5))
+        kw["report"].outcomes.append(SimpleNamespace(model=pack_loop.SONNET, agent="", cost_usd=2.5))
         raise RuntimeError("provider went away")
 
     with pytest.raises(RuntimeError, match="provider went away"):

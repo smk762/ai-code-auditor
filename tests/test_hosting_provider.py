@@ -20,7 +20,13 @@ from auditor.spend_ledger import (
     is_priced,
     stored_model,
 )
-from auditor.trailers import agent_for, canonical_model
+from auditor.trailers import (
+    agent_for,
+    canonical_model,
+    harness_for,
+    parse_agent,
+    session_agent,
+)
 
 VERTEX_CLAUDE = "vertex_ai/claude-opus-5-5"
 BEDROCK_CLAUDE = "bedrock/us.anthropic.claude-opus-5-5-v1:0"
@@ -77,6 +83,47 @@ def test_trust_groups_agents_by_model_not_host(model: str) -> None:
 def test_an_outside_makers_model_is_one_agent_wherever_it_is_hosted() -> None:
     assert agent_for("vertex_ai/gemini-4-neon") == agent_for("gemini/gemini-4-neon") == "fix-loop:gemini-4-neon"
     assert agent_for("xai/grok-4.7") == "fix-loop:grok-4.7"
+
+
+def test_the_tool_part_is_the_harness_that_ran_the_session() -> None:
+    """An agent id follows the harness that ran (owner's decision 2026-12-13): a Claude model run in the fix loop is
+    the fix loop's agent, never Claude Code's track record. The model part still ignores the host."""
+    assert agent_for(VERTEX_CLAUDE, "fix-loop") == "fix-loop:claude-opus-5.5"
+    assert agent_for("claude-opus-5-5", "claude-code") == "claude-code:claude-opus-5.5"
+    assert agent_for("xai/grok-4.7", "fix-loop") == agent_for("xai/grok-4.7") == "fix-loop:grok-4.7"
+    assert agent_for(VERTEX_CLAUDE, "fix-loop") == agent_for("anthropic/claude-opus-5-5", "fix-loop") \
+        == agent_for(BEDROCK_CLAUDE, "fix-loop")
+    # the pack loop runs a hosted Claude in the fix loop (the host decides the harness), so it signs as the fix loop
+    assert harness_for(VERTEX_CLAUDE) == harness_for(UNKNOWN_HOST) == "fix-loop"
+    assert session_agent(VERTEX_CLAUDE) == session_agent(UNKNOWN_HOST) == "fix-loop:claude-opus-5.5"
+    assert harness_for("claude-opus-5-5") == harness_for("anthropic/claude-opus-5-5") == "claude-code"
+    assert session_agent("anthropic/claude-opus-5-5") == "claude-code:claude-opus-5.5"
+
+
+# The agent ids in reports/trust.json on 2026-12-13 (read-only snapshot): ids with a trust history. Each pack-loop
+# one maps to the model it is configured to run on.
+TRUST_IDS_2026_12_13 = {
+    "claude-code:claude-fable-5.2": "claude-fable-5-2", "claude-code:claude-haiku-5.5": "claude-haiku-5-5",
+    "claude-code:claude-opus-5.5": "claude-opus-5-5", "claude-code:claude-sonnet-5.5": "claude-sonnet-5-5",
+    "fix-loop:gemini-4-neon": "gemini/gemini-4-neon", "fix-loop:grok-4.7": "xai/grok-4.7",
+    "cursor": "", "cursor:grok-4.7": "",  # not pack-loop agents: read from trailers and tokens, unchanged
+}
+
+
+def test_no_configured_agent_id_changes_when_the_harness_names_the_tool() -> None:
+    """Every id the pack loop is configured to run as, or that has a trust history, is the same whether the tool is
+    named by the harness that runs the session or inferred from the model's maker: no id or its history moves."""
+    from auditor import comparisons, pack_loop
+
+    configured = {(a.agent, a.model) for c in comparisons.load() for a in c.arms}
+    configured |= {(agent_for(m), m) for m in (pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU,
+                                                *pack_loop.TIER_MODEL.values())}
+    configured |= {(aid, m) for aid, m in TRUST_IDS_2026_12_13.items() if m}
+    assert {m for _a, m in configured} >= {"xai/grok-4.7", "gemini/gemini-4-neon", "claude-sonnet-5-5"}
+    for aid, model in configured:
+        assert session_agent(model) == agent_for(model) == aid, model
+    for aid in TRUST_IDS_2026_12_13:
+        assert parse_agent(aid) == aid
 
 
 def test_model_names_keep_their_own_dots_and_suffixes() -> None:

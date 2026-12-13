@@ -397,13 +397,39 @@ def issue_fields(body: str) -> dict[str, str]:
     return out
 
 
-def agent_for(model: str) -> str:
-    """The ``Agent:`` trailer for a pack-loop session on *model* (``claude-sonnet-5-5`` →
-    ``claude-code:claude-sonnet-5.5``, ``xai/grok-4.7`` → ``fix-loop:grok-4.7``): autonomy earns and loses levels per
-    agent, so each model must sign as itself. Every agent starts at autonomy's ``default`` and moves by the same
-    rules, whatever its provider. Agents are grouped by the model, not its host (#571): ``vertex_ai/claude-opus-5-5``
-    signs as ``claude-code:claude-opus-5.5``. Here, not in ``pack_loop``, so ``comparisons`` checks its arms without
-    a cycle."""
+CLAUDE_CODE_TOOL = "claude-code"  # the tool part of a Claude Code session's agent id
+
+
+def agent_for(model: str, harness: str = "") -> str:
+    """The agent id a session on *model* run in *harness* signs and is credited as (``claude-sonnet-5-5`` in Claude
+    Code → ``claude-code:claude-sonnet-5.5``, ``xai/grok-4.7`` in the fix loop → ``fix-loop:grok-4.7``): autonomy
+    earns and loses levels per agent, so each model must sign as itself. Every agent starts at autonomy's ``default``
+    and moves by the same rules, whatever its provider. Here, not in ``pack_loop``, so ``comparisons`` checks its
+    arms without a cycle.
+
+    The tool part is the *harness* that ran the session, which the code launching it passes (:func:`harness_for`):
+    a Claude model run in the fix loop is ``fix-loop:claude-…``, never Claude Code's agent, whose track record it
+    didn't earn. The model part ignores the host (#571): ``vertex_ai/claude-opus-5-5`` is ``claude-opus-5.5``. With
+    no *harness* (an old run-log row, a model named without its session) the tool is inferred from who made the
+    model, as every id before the harness was passed was: an outside maker's is ``fix-loop``, any other
+    ``claude-code``."""
     from auditor.providers import OUTSIDE_TOOL, is_outside_maker
 
-    return agent_id(OUTSIDE_TOOL if is_outside_maker(model) else "claude-code", model)
+    tool = harness or (OUTSIDE_TOOL if is_outside_maker(model) else CLAUDE_CODE_TOOL)
+    return agent_id(tool, model)
+
+
+def harness_for(model: str) -> str:
+    """The harness the pack loop runs a session on *model* in: the fix loop (:mod:`auditor.fix_loop`) for a model
+    hosted outside Anthropic and this host (``providers.is_outside``: the host decides, so ``vertex_ai/claude-…``
+    is the fix loop's), Claude Code otherwise. The pack loop launches by this, and names the session's agent by it."""
+    from auditor.providers import OUTSIDE_TOOL, is_outside
+
+    return OUTSIDE_TOOL if is_outside(model) else CLAUDE_CODE_TOOL
+
+
+def session_agent(model: str) -> str:
+    """The agent a pack-loop session on *model* runs as: :func:`agent_for` in the harness :func:`harness_for` picks.
+    What the pack loop launches as, and what anything predicting its sessions (comparison arms, model tiers, token
+    scopes) names."""
+    return agent_for(model, harness_for(model))
