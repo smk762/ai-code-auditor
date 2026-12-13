@@ -22,5 +22,6 @@ def urlopen(req: urllib.request.Request | str, *, timeout: float) -> Any:
     scheme = urlsplit(url).scheme.lower()
     if scheme not in SCHEMES:
         raise ValueError(f"refusing to open {scheme or 'scheme-less'} URL {url!r}: only http(s) is allowed")
-    # the one dynamic urlopen in the auditor's own calls: the scheme was checked just above
-    return urllib.request.urlopen(req, timeout=timeout)  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+    # the one dynamic urlopen in the auditor's own calls: the scheme was checked just above. urllib-scheme-allowlist
+    # can't see that `url` is `req`'s own URL (req.full_url, or req itself), so it takes the check for another URL's.
+    return urllib.request.urlopen(req, timeout=timeout)  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected, urllib-scheme-allowlist

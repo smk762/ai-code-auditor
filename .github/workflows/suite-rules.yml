@@ -4,7 +4,7 @@ name: Suite rules
 # A hit not in .suite-rules-baseline.json fails, and on a PR the baseline may only shrink against the base
 # branch's. The reusable workflow and the catalogue it runs are both read at the pinned commit (argus-ci
 # ADR-0011); Dependabot proposes each argus-ci release. Silence one hit with a reasoned `# nosemgrep: <id>` or
-# `# noqa: <code>` on its line, never by growing the baseline.
+# `# noqa: <code>` on its line, never by growing the baseline (a rule new in argus-ci may enter it once, on adoption).
 
 on:
   push:
@@ -16,4 +16,4 @@ permissions:
 
 jobs:
   suite-rules:
-    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@9e68932e22d7dcaba7c0536e2385d20e6abcfdc0 # v1.0.0
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@228c93a6f330f26e4f96ef218b03997186a502de # v1.2.0
