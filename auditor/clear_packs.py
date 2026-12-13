@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote
@@ -101,7 +102,9 @@ def _sampled(output_dir: Path) -> dict[str, str]:
         if not c.sample:
             continue
         done = comparison_sample.attempted(output_dir, c.name)
-        out.update({pid: c.name for pid, _ in c.sample_ids if pid not in done})
+        today = datetime.now(UTC).date()
+        stopped = {a.agent for a in c.arms if a.stopped(today)}  # a stopped arm waits for nothing
+        out.update({pid: c.name for pid, agent in c.sample_ids if pid not in done and agent not in stopped})
     return out
 
 

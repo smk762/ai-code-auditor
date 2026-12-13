@@ -52,7 +52,7 @@ CONFIG_MEANING = {
     "sensitive_classes": "Finding classes a person signs off at every rank (never merge), besides the security classes.",
     "sensitive_paths": "Path globs (repo-relative, fnmatch, case-insensitive) whose change a person signs off at every "
                        "rank.",
-    "sensitive_titles": "PR title patterns (data deletion) a person signs off at every rank.",
+    "sensitive_titles": "PR or pack title patterns (data deletion) a person signs off at every rank.",
     "predecessors": "New agent id -> the agent it replaces: it starts one rank below the predecessor, provisionally.",
     "overrides": "Ranks pinned regardless of the record (agent, tier, repo), each with a reason.",
     "tag_rc_age_nights": "Tags (#608): nights a nightly tag ages before the tag route may tag its commit as an rc; "
@@ -322,7 +322,7 @@ def _model_tiers() -> dict[str, Any]:
                 "security_reason, SECURITY_CLASSES, SECURITY_TITLE"),
             *split,
             *(row(f"{t} (severity {' or '.join(risk_severities(t))}) that no comparison deals", (m,),
-                  "sonnet" if m == pack_loop.SONNET else t.lower(), "TIER_MODEL")
+                  "opus" if m == pack_loop.MODEL else "sonnet" if m == pack_loop.SONNET else t.lower(), "TIER_MODEL")
               for t, m in pack_loop.TIER_MODEL.items()),
             row("Any other or unknown severity", (pack_loop.MODEL,), "opus", "MODEL"),
         ],
@@ -342,9 +342,10 @@ def _model_tiers() -> dict[str, Any]:
 
 
 def risk_severities(tier: str) -> tuple[str, ...]:
-    from auditor import risk
+    """The severities the pack loop routes as *tier* (HIGH: not CRITICAL, which goes to Opus first)."""
+    from auditor import comparisons
 
-    return risk.SEVERITIES[tier]  # type: ignore[index]
+    return comparisons.TIER_SEVERITIES[tier]
 
 
 def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:

@@ -263,8 +263,9 @@ async def validate_patch(ctx: Context, repo: str, patch: str, pack_id: str = "",
 @_tool("read")
 async def pr_summary(ctx: Context, packs: list[str], evidence: str = "", waiver: str = "",
                      agent: str = "") -> dict[str, Any]:
-    """The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix and the table for the PR's
-    "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro)."""
+    """The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix, the title for its commit subject and
+    PR (built from server-side facts, never the finding's title), and the table for the PR's "Audit packs" section.
+    evidence is the kind validate_patch reported (e.g. repro)."""
     return (await _call(ctx, "GET", "/audit/pr-summary", params={
         "packs": ",".join(packs), "evidence": evidence, "waiver": waiver, "agent": agent})).json()
 

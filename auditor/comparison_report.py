@@ -46,7 +46,7 @@ import statistics
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from auditor import comparisons
 from auditor.comparisons import Arm, Comparison
@@ -80,7 +80,7 @@ def _pick(e: dict[str, Any]) -> Any:
 
 def excluded(e: dict[str, Any], cfg: Any = None) -> str:
     """Why the pack in index entry *e* is never split, or "": what isn't pack-loop work, and what the tiers rule
-    sends to Opus first (HIGH, an unknown severity, a security or sensitive pack)."""
+    sends to Opus first (CRITICAL, an unknown severity, a security or sensitive pack)."""
     from auditor import limits, risk, work
     from auditor.pack_loop import PERSON_KINDS, TIER_MODEL, security_reason
 
@@ -92,10 +92,10 @@ def excluded(e: dict[str, Any], cfg: Any = None) -> str:
     if kind == "readiness" and not limits.flag("readiness.pack_loop_eligible"):
         return "a readiness pack: the pack loop doesn't pick it (readiness.pack_loop_eligible)"
     sev = str(e.get("severity") or "").upper()
-    tier = next((t for t in TIER_MODEL if sev in risk.SEVERITIES[cast("risk.Tier", t)]), "")
+    tier = next((t for t in TIER_MODEL if sev in comparisons.TIER_SEVERITIES[t]), "")
     if not tier:
         return (f"severity {sev or 'unknown'}: the tiers rule sends it to Opus, never split" if sev not in
-                risk.SEVERITIES["HIGH"] else f"{sev}: HIGH goes to Opus by the tiers rule, never split")
+                risk.SEVERITIES["HIGH"] else f"{sev}: the tiers rule sends it to Opus, never split")
     if sec := security_reason(_pick(e), cfg=cfg):
         return f"a security or sensitive pack ({sec}): Opus by the tiers rule, never split"
     return ""
@@ -657,12 +657,11 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
     c = comparisons.by_name(name, comps)
     if c is None:
         raise KeyError(name)
-    from auditor import risk
     from auditor.pack_loop import select
 
     # Only what the loop itself would pick (open, a checkout, not stale-claimed by another, tries left), so the
     # ``--ids`` line below runs every pack it names.
-    pickable = {p.id for p in select(out, now=now, severities=list(risk.SEVERITIES[cast("risk.Tier", c.tier)]))[0]}
+    pickable = {p.id for p in select(out, now=now, severities=list(comparisons.TIER_SEVERITIES[c.tier]))[0]}
     index = [e for e in work._index_entries(out) if str(e.get("id")) in pickable]
     d = dealt(index, comps, today=now.date(), cfg=autonomy.load_config())
     sessions, _ci, _skips = load_runs(out)
@@ -678,7 +677,8 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
         if c.sample:  # a fixed sample: exactly its packs not yet worked, whatever --per-arm says
             done = {str((r.get("pick") or {}).get("id")) for r in sessions if r.get("comparison") == c.name
                     and not r.get("preflight")}
-            chosen = [pid for pid, g in c.sample_ids if g == a.agent and pid not in done]
+            chosen = [] if a.stopped(now.date()) else [pid for pid, g in c.sample_ids if g == a.agent
+                                                        and pid not in done]
             packs = [pid for pid in chosen if pid in pickable]  # left, and the loop would pick it now
         ids += chosen
         est = session_estimate(a.model, sessions)

@@ -69,7 +69,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `pr_summary(packs, evidence, waiver, agent)`
 
-**Read-only.** The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix and the table for the PR's "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro).
+**Read-only.** The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix, the title for its commit subject and PR (built from server-side facts, never the finding's title), and the table for the PR's "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro).
 
 ### `search(q, repo, kind, top_k)`
 

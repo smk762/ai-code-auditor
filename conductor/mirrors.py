@@ -26,6 +26,7 @@ class MirrorSyncResult:
     branch: str = ""
     action: str = ""
     error: str = ""
+    cause: str = ""  # a failed fetch's class (:func:`fetch_failure_cause`); "" when it didn't fail
 
 
 # Network git (clone, fetch) runs unattended: never wait on a credential prompt, never hang.
@@ -45,6 +46,44 @@ def _git(
         timeout=timeout,
         env={**os.environ, **_NO_PROMPT_ENV},
     )
+
+
+# Why a mirror's fetch failed, and what a person does about it. The cause and its action are what a page, the one-line
+# summary or a webhook may say: the fetch's own output can hold the remote's URL (and a token in it) or host paths,
+# so it goes to the server log only.
+FETCH_FAILURE_ACTIONS: dict[str, str] = {
+    "lock_file": "a git lock file (a *.lock under the mirror's .git) is left by a killed git: once no git runs "
+                 "in the mirror, remove it",
+    "auth": "the forge refused the mirror's credentials: check that the token or SSH key the mirror fetches "
+            "with is valid and can read the repo",
+    "network": "the forge could not be reached or the fetch timed out: check the host's network and the forge's "
+               "status; the next run fetches again",
+    "no_repo": "the forge has no repo at the mirror's remote (renamed, deleted, or a wrong URL; a private repo the "
+               "token can't see reads the same): fix the remote in config/repo_mirrors.yaml or the token's access",
+    "other": "git fetch failed for another reason: read the fetch's output in the server log (journalctl)",
+}
+_FETCH_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    # only git's own "Unable to create '<path>.lock': File exists": a ref that moved under the fetch or a ref name
+    # conflict also says "cannot lock ref", and there's no lock file to remove there
+    ("lock_file", re.compile(r"unable to create '[^'\n]*\.lock'[^\n]*file exists", re.IGNORECASE)),
+    ("no_repo", re.compile(r"repository not found|does not appear to be a git repository|no such remote|"
+                           r"repository '.*' does not exist|returned error: 404", re.IGNORECASE)),
+    ("auth", re.compile(r"authentication failed|permission denied \(publickey|permission to .* denied|"
+                        r"could not read (username|password)|terminal prompts disabled|invalid username or password|access denied|"
+                        r"host key verification failed|returned error: 40[13]", re.IGNORECASE)),
+    ("network", re.compile(r"could not resolve host|temporary failure in name resolution|timed out|timeout|"
+                           r"connection (refused|reset|closed)|network is unreachable|failed to connect|"
+                           r"early eof|rpc failed|\bssl\b|gnutls|\btls\b|returned error: 5\d\d", re.IGNORECASE)),
+)
+
+
+def fetch_failure_cause(output: str = "", exc: BaseException | None = None) -> str:
+    """The class of a failed fetch or clone, from git's output (or the exception that stopped it): one of
+    :data:`FETCH_FAILURE_ACTIONS`. The one place a fetch failure is classified."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "network"
+    text = f"{output}\n{exc or ''}"
+    return next((cause for cause, pattern in _FETCH_FAILURE_PATTERNS if pattern.search(text)), "other")
 
 
 def _clone(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -384,10 +423,13 @@ def fetch_repo(name: str, config_path: str | Path | None = None) -> MirrorSyncRe
     try:
         f = _git(["fetch", "--prune", "--tags", "--force", "origin"], path, timeout=NETWORK_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as exc:
-        return MirrorSyncResult(name=name, path=str(path), ok=False, action="fetch-failed", error=str(exc)[:300])
+        return MirrorSyncResult(name=name, path=str(path), ok=False, action="fetch-failed", error=str(exc)[:300],
+                                cause=fetch_failure_cause(exc=exc))
     if f.returncode != 0:
         err = (f.stderr or f"git fetch exited {f.returncode}").strip()
-        if ".lock" in err and "exists" in err:  # a killed git left its lock: every later fetch fails until it goes
+        cause = fetch_failure_cause(err)
+        if cause == "lock_file":  # a killed git left its lock: every later fetch fails until it goes
             err = "a git lock file is left in the mirror (remove it once no git runs there): " + err
-        return MirrorSyncResult(name=name, path=str(path), ok=False, action="fetch-failed", error=err[:300])
+        return MirrorSyncResult(name=name, path=str(path), ok=False, action="fetch-failed", error=err[:300],
+                                cause=cause)
     return MirrorSyncResult(name=name, path=str(path), ok=True, action="fetch")

@@ -218,7 +218,7 @@ function render(p) {
   fill("pins", o.config_overrides.entries, (r) => [code(r.agent), code(r.tier), code(r.repo), code(r.rank), esc(r.reason)], "no rank is pinned");
   const sen = o.sensitive, pol = o.policy_paths;
   fill("caps", [
-    { when: `Sensitive: class ${list(sen.classes)}; security class ${list(sen.security_classes)}; path ${list(sen.paths)}; PR title ${list(sen.title_patterns)}; a resolved pack's title matching ${code(sen.security_title_pattern)}. ${esc(sen.rule)}`, cap: sen.cap, source: sen.source },
+    { when: `Sensitive: class ${list(sen.classes)}; security class ${list(sen.security_classes)}; path ${list(sen.paths)}; PR or pack title ${list(sen.title_patterns)}; a resolved pack's title matching ${code(sen.security_title_pattern)}. ${esc(sen.rule)}`, cap: sen.cap, source: sen.source },
     { when: `The merge policy itself: ${list(pol.paths)}. ${esc(pol.rule)}`, cap: pol.cap, source: pol.source },
     ...o.merge_caps.map((c) => ({ ...c, when: esc(c.when) })),
   ], (r) => [r.when, code(r.cap), src(r.source)]);

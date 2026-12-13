@@ -166,10 +166,11 @@ def test_fetch_repo_failing_is_a_failed_sync_and_a_left_lock_says_so(tmp_path: P
     (mirror / ".git" / "refs" / "remotes" / "origin" / "dev.lock").write_text("")  # a killed fetch's leftover
     res = fetch_repo("m", cfg)
     assert not res.ok and res.action == "fetch-failed" and "lock file is left" in res.error
+    assert res.cause == "lock_file"
     (mirror / ".git" / "refs" / "remotes" / "origin" / "dev.lock").unlink()
     _git(mirror, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
     res = fetch_repo("m", cfg)
-    assert not res.ok and res.action == "fetch-failed" and res.error
+    assert not res.ok and res.action == "fetch-failed" and res.error and res.cause == "no_repo"
 
 
 def test_a_moved_tag_moves_in_the_mirror_too(tmp_path: Path) -> None:

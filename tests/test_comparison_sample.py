@@ -361,3 +361,25 @@ def test_premint_never_logs_the_session_store_it_could_not_parse(tmp_path: Path,
         comparison_sample._premint(["claude-code:claude-opus-5.5"])
     assert "no session token" in caplog.text
     assert "SECRETSECRET" not in caplog.text
+
+
+def test_a_stopped_arm_leaves_a_running_sample_without_moving_a_pack(tmp_path, monkeypatch, set_comparisons):
+    """An arm stopped mid-sample (Gemini off LOW, 2026-12-13): the sample file still loads, the stopped arm has
+    nothing runnable and nothing waits on it, the other arm's packs run as drawn, and interactive agents may take
+    the stopped arm's packs again."""
+    from auditor import clear_packs
+
+    set_comparisons(OPEN)
+    _queue(tmp_path, monkeypatch, {"big": 40, "mid": 40})
+    doc = comparison_sample.draw(tmp_path, NAME, 3, now=NOW)
+    _write_sample(set_comparisons, doc)
+    set_comparisons(SAMPLED.replace(f'model: claude-haiku-5-5}}', f'model: claude-haiku-5-5, stop: 2026-12-01}}', 1))
+    pl = comparison_sample.plan(tmp_path, NAME, now=NOW)
+    haiku, sonnet = pl["arms"][HAIKU], pl["arms"][SONNET]
+    assert haiku["stopped"] == "2026-12-01" and haiku["runnable"] == [] and haiku["n_at_most"] == 0
+    assert all("the arm stopped on 2026-12-01" in why for why in haiku["never"])
+    assert sorted(sonnet["runnable"]) == sorted(doc["arms"][SONNET]) and sonnet["stopped"] is None
+    assert sorted(pl["runnable"]) == sorted(doc["arms"][SONNET])
+    s = comparison_report.sample(tmp_path, NAME, 3, now=NOW)
+    assert {a["agent"]: a["packs"] for a in s["arms"]} == {HAIKU: [], SONNET: doc["arms"][SONNET]}
+    assert set(clear_packs._sampled(tmp_path)) == set(doc["arms"][SONNET])

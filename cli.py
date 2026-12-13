@@ -765,7 +765,8 @@ def _build_parser() -> argparse.ArgumentParser:
                          "(ai-audit-pack-loop-day.service). Without it, a run outside --nightly gives each outside "
                          "provider its whole spend.pack_loop_night_usd")
     pl.add_argument("--model", default="", help="Run every session on this model instead of routing by severity "
-                    "(Opus for HIGH+ and security packs, Sonnet for MEDIUM, Haiku or Sonnet for LOW)")
+                    "(Opus for CRITICAL and security packs; HIGH, MEDIUM and LOW by config/comparisons.yaml, else Opus "
+                    "for HIGH and Sonnet below)")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
     pl.add_argument("--claim-night", action="store_true",
                     help="The nightly unit's ExecCondition (auditor/night_start.py): exit 0 and record the start if "
@@ -863,6 +864,8 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="Read Pack: trailers from these commits instead (e.g. origin/dev..HEAD)")
     prs_.add_argument("--repo-path", default=".", help="With --range: the checkout to read")
     prs_.add_argument("--trailers", action="store_true", help="Print the commit trailer block instead of the table")
+    prs_.add_argument("--title", action="store_true",
+                      help="Print the PR title and commit subject (server-side facts, never a finding's title)")
     prs_.add_argument("--evidence", default="", help="With --trailers: evidence kind from validate_patch")
     prs_.add_argument("--waiver", default="", help="With --trailers: the evidence waiver reason")
     prs_.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
@@ -3592,7 +3595,16 @@ def main() -> None:
         ids = list(args.pack)
         if args.rev_range:
             ids += trailers.range_pack_ids(args.repo_path, args.rev_range)
-        if args.trailers:
+        if args.title:
+            try:  # the ids as the API route checks them: well formed, and in the pack store
+                trailers.render(_output_dir_default(), ids)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
+            missing = [i for i in dict.fromkeys(ids) if not trailers.pack_found(_output_dir_default(), i)]
+            if not ids or missing:
+                raise SystemExit(f"no pack store entry for: {', '.join(missing)}" if missing else "name a --pack")
+            print(trailers.pack_pr_title(_output_dir_default(), ids))
+        elif args.trailers:
             try:
                 print(trailers.render(_output_dir_default(), ids, evidence=args.evidence, waiver=args.waiver,
                                       agent=args.agent))

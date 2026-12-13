@@ -270,8 +270,14 @@ def test_a_mixed_tier_pr_counts_in_its_highest_tier() -> None:
 def test_one_tier_definition_serves_the_ranks_the_model_routing_and_the_action_record() -> None:
     from auditor import action_record, pack_loop
 
-    assert (pack_loop.LOW_SEVERITIES, pack_loop.SONNET_SEVERITIES, pack_loop.OPUS_SEVERITIES) == tuple(
-        risk.SEVERITIES[t] for t in risk.TIERS)
+    from auditor import comparisons
+
+    # Opus always takes risk's HIGH tier less what a HIGH comparison may deal (CRITICAL); together they are the tier
+    assert (pack_loop.LOW_SEVERITIES, pack_loop.SONNET_SEVERITIES, pack_loop.OPUS_SEVERITIES
+            + comparisons.TIER_SEVERITIES["HIGH"]) == tuple(risk.SEVERITIES[t] for t in risk.TIERS)
+    assert pack_loop.OPUS_SEVERITIES == ("CRITICAL",)
+    assert {t: comparisons.TIER_SEVERITIES[t] for t in ("LOW", "MEDIUM")} == {
+        t: risk.SEVERITIES[t] for t in ("LOW", "MEDIUM")}
     assert action_record.TIERS == risk.TIERS
     for tier, sevs in risk.SEVERITIES.items():
         for sev in sevs:
@@ -380,6 +386,8 @@ def test_the_compat_level_maps_each_rank(tmp_path: Path, rank: str, level: str) 
     ("bug", "billing/invoice.py", "t", ""),
     ("bug", "app/x.py", "Delete stale rows on startup", ""),  # data deletion
     ("bug", "app/x.py", "t", "Session token is logged"),      # a security word in a resolved pack's title
+    # data deletion in a resolved pack's title: its PR's title is built from facts, not from it (#311)
+    ("bug", "app/x.py", "fix(data_integrity): app/x.py [0a9ba5beb5]", "Delete rows still referenced"),
 ])
 def test_a_sensitive_change_never_reaches_merge(tmp_path: Path, cls: str, path: str, title: str,
                                                 pack_title: str) -> None:

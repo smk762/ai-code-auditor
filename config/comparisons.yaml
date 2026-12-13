@@ -8,13 +8,13 @@
 #
 # A comparison:
 #   name     unique, lowercase words and digits joined by "-"
-#   tier     LOW (LOW and INFO packs) or MEDIUM. HIGH packs, and every security or sensitive pack whatever its
-#            severity, go to Opus by the tiers rule (pack_loop.route) and are never split: a HIGH comparison is
-#            refused until a person changes that rule.
+#   tier     LOW (LOW and INFO packs), MEDIUM or HIGH (HIGH packs only). CRITICAL packs, and every security or
+#            sensitive pack whatever its severity, go to Opus by the tiers rule (pack_loop.route) and are never split;
+#            a HIGH pack no comparison deals goes to Opus (HIGH opened to comparisons by the owner, 2026-12-13).
 #   salt     what a pack id is hashed with: sha256("<salt>:<pack id>"). Default: the name. A new salt deals every
 #            pack again, so changing it starts a new trial; keep it while a trial runs.
 #   start    optional date (YYYY-MM-DD): before it the comparison deals nothing, and its report counts from it.
-#   arms     two or more {agent, model}: agent is the id the server credits (the token's agent, never a trailer);
+#   arms     two or more {agent, model, stop?}: agent is the id the server credits (the token's agent, never a trailer);
 #            model is what the pack loop runs it on, and agent must be what it runs as (pack_loop.session_agent).
 #            With share_pct on every arm, a pack's point in 0-100 (sha256 mod 10000 / 100) falls in an arm's band,
 #            in the order listed, and the rest of the tier falls through (one arm is then allowed: a share). Without
@@ -22,7 +22,10 @@
 #   sample   optional fixed sample (samples/<name>.json, beside this file; even split only), drawn by
 #            `ai-audit compare draw`: the comparison deals only the pack ids listed there, each to the arm the hash
 #            gives it (loading refuses a file that moves one), and every other pack of the tier falls through to
-#            the next comparison, as a pack past the arms' shares does. Without it the comparison deals the whole tier.
+#            the next comparison, as a pack past the arms' shares does.
+#            stop (optional date, YYYY-MM-DD, UTC): from that day the arm deals nothing new and its packs go on to the
+#            next comparison, as if held. The hash and the sample stay as they were, so what the arm did before is
+#            still reported: this is how an arm leaves a comparison that is running. Without it the comparison deals the whole tier.
 #   note     optional free text, shown in the report.
 #
 # Order matters: a pack of a tier goes to the first comparison of that tier that deals it an arm which may take it;
@@ -45,7 +48,17 @@ comparisons:
       - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
       - {agent: "claude-code:claude-sonnet-5.5", model: claude-sonnet-5-5}
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7}
-      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon}
+      # Stopped 2026-12-13 (owner: Gemini to MEDIUM and HIGH): 14 of 27 resolved at $0.69 each; the gaps to
+      # Sonnet (+39 points) and Grok (+30) already show. Its unworked sample packs fall through.
+      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, stop: 2026-12-13}
+  # HIGH (owner's call, 2026-12-13): Gemini takes 10% of the HIGH packs that aren't security or sensitive (those, and
+  # CRITICAL, stay on Opus); the rest go to Opus. The nightly loop works HIGH first, so these sessions spend Gemini's
+  # night budget before outside-medium does.
+  - name: outside-high
+    tier: HIGH
+    start: 2026-12-13
+    arms:
+      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}
   # Outside models (auditor/fix_loop.py): 10% each of the MEDIUM packs; of the LOW packs, Gemini 10% and Grok 50%
   # (10% until the owner's call of 2026-12-10, "Grok subscription increased, extend its use in testing"). Both use
   # the salt "outside-1" that pack_loop.outside in config/limits.yaml used before #546 task 6: a pack keeps its
@@ -61,9 +74,10 @@ comparisons:
   - name: outside-low
     tier: LOW
     salt: outside-1
-    note: "Grok 10% -> 50% on 2026-12-10 (owner: Grok subscription increased); Gemini stays 10%"
+    note: "Grok 10% -> 50% on 2026-12-10 (owner: Grok subscription increased); Gemini stopped 2026-12-13 (MEDIUM and HIGH only), its band falls through"
     arms:
-      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}
+      # stopped, not removed: removing it would shift Grok's band and move Grok's packs
+      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10, stop: 2026-12-13}
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 50}
   # The LOW trial (2026-12): what the outside shares leave of LOW (40% since 2026-12-10, 80% before), half Haiku,
   # half Sonnet.

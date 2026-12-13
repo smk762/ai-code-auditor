@@ -54,7 +54,8 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import action_log, agent_tokens, http_open, model_scope, pack_feedback, secret_screen, untrusted
+from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, secret_screen, trailers,
+                     untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
@@ -641,7 +642,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
              agent: str, lane: str, budget_usd: float, api_base: str, harness_paths: tuple[str, ...] = (),
              max_validates: int = 3, output_dir: str | Path | None = None,
              post: Callable[..., Any] | None = None, api: AgentApi | None = None,
-             pr: Callable[..., str] = open_pr, push: bool = True) -> dict[str, Any]:
+             pr: Callable[..., str] = open_pr, push: bool = True, file_path: str = "", kind: str = "") -> dict[str, Any]:
     """Work one pack on *model* in *worktree* (a fresh branch from ``origin/dev``). Returns the session's result
     in the shape of a Claude Code session's JSON, so :func:`pack_loop.work_one` reads both the same way. Its last
     line is ``RESULT: resolved|unverified|gave_up|blocked``, then the PR's URL when one was opened.
@@ -769,7 +770,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
                       subtype=f"error_{end.outcome}" if err else "")
     try:
         url = _open_pack_pr(api, wt, pr, repo=repo, pack_id=pack_id, title=title, finding_class=finding_class,
-                            branch=branch, agent=agent, model=model, state=state, resolved=end.outcome == "resolved",
+                            file_path=file_path, kind=kind, branch=branch, agent=agent, model=model, state=state, resolved=end.outcome == "resolved",
                             push=push)
     except (subprocess.SubprocessError, urllib.error.URLError, OSError, ValueError) as exc:
         return finish(f"RESULT: {end.outcome}", error=f"the fix validated but its PR didn't open: "
@@ -778,18 +779,26 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
 
 
 def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: str, pack_id: str, title: str,
-                  finding_class: str, branch: str, agent: str, model: str, state: _PackState, resolved: bool,
-                  push: bool) -> str:
+                  finding_class: str, file_path: str, kind: str, branch: str, agent: str, model: str,
+                  state: _PackState, resolved: bool, push: bool) -> str:
     """Commit the session's changes with the pack's trailers, push, and open the PR: ready for review when the
-    pack resolved and the change touches nothing sensitive, else a draft that says what it waits for."""
+    pack resolved and the change touches nothing sensitive, else a draft that says what it waits for.
+
+    The commit subject and the PR title are built from server-side facts (``trailers.pr_title``: class, file,
+    pack id), never from the finding's *title*, which is scanned-repo text: the body quotes it as a code span."""
     from auditor import autonomy
 
     paths = wt.changed()
     summary = api.pr_summary(pack_id, state.evidence if resolved else "", agent)
-    subject = "fix: " + _one_line(title or pack_id, 67)
+    # the server's title (pr-summary, from the pack store) when it sent one of the right shape, so the PR and the
+    # flow's documented title agree; else the same facts as this loop holds them
+    sent = summary.get("title")
+    subject = sent if isinstance(sent, str) and trailers.is_pr_title(sent) else trailers.pr_title(
+        pack_ids=[pack_id], finding_class=finding_class, kind=kind, file_path=file_path, repo=repo)
     what = state.summary or f"Fix for pack {pack_id}."
     try:
-        sensitive = autonomy.sensitive_reason(autonomy.load_config(), [finding_class], paths, title,
+        # the finding's title still counts, as the pack's title: a data-deletion or security word drafts the PR
+        sensitive = autonomy.sensitive_reason(autonomy.load_config(), [finding_class], paths, subject,
                                               pack_titles=[title])
     except (OSError, ValueError) as exc:
         sensitive = f"autonomy config unreadable ({exc})"[:200]  # the safe side: a draft
@@ -800,8 +809,10 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
          env=_commit_env())
     if push:
         _git(wt.root, "push", "-q", "-u", "origin", branch, env=_commit_env())
+    finding = trailers.code_span(title, 200, table=False)
     body = "\n\n".join(x for x in (
         f"## What\n\n{what}",
+        f"## Finding\n\nThe finding's title, quoted from the scanned repo: {finding}" if finding else "",
         "## Waits for\n\n" + "\n".join(f"- {w}" for w in waits) if waits else "",
         f"## Audit packs\n\n{str(summary.get('markdown') or '').strip()}",
         (f"Written by `{agent}` ({model}) in the ai-code-auditor pack loop's fix loop. The model had no shell: "
@@ -861,7 +872,8 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
     if end.outcome == "pushed":
         try:
             what = said["summary"] or "Fix the failing checks."
-            _git(wt.root, "commit", "-q", "-m", f"fix CI: {_one_line(what, 64)}\n\n{what}\n\nAgent: {agent}\n",
+            # the subject names the pack by a server fact; the model's words, which read the repo's logs, go below it
+            _git(wt.root, "commit", "-q", "-m", f"fix CI [{trailers.pack_suffix(pack_id)}]\n\n{what}\n\nAgent: {agent}\n",
                  env=_commit_env())
             if push:
                 _git(wt.root, "push", "-q", "origin", branch, env=_commit_env())

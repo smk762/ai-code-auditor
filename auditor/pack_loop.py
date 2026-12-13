@@ -27,11 +27,11 @@ pack as ``other`` feedback. The pack itself is untouched: only pack GC closes on
 holds that rule's other packs in that repo at or below the judged pack's severity (never CRITICAL) for the rest of
 the night (pre-flight ``rule_held``) and lists the pack on the rule's one ``rule_fix`` pack, which a person picks up.
 
-**Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
+**Model tiers** (:func:`route`): Opus for CRITICAL and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
-tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models' shares (10% each of
-MEDIUM; of LOW, Gemini 10% and Grok 50%), then LOW split between Haiku and Sonnet, so agents can be compared on like
-work; what no comparison deals goes to Sonnet. Each
+tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today Gemini 10% of HIGH, the outside models' shares
+of MEDIUM (10% each) and Grok 50% of LOW, then LOW split between Haiku and Sonnet, so agents can be compared on like
+work; what no comparison deals goes to the tier's model (:data:`TIER_MODEL`: Opus for HIGH, Sonnet below). Each
 session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
 model that opened it. ``--model`` overrides.
 
@@ -49,8 +49,13 @@ split instead of hiding it.
 **Mirror sync** (:class:`MirrorSync`): before a repo's first session of the run (a pick's, or a PR's in the CI pass),
 its mirror's ``origin/*`` refs and tags are fetched from the forge (``conductor.mirrors.fetch_repo``; its work tree and
 local branches are left alone), once per repo per run, before the pre-flight reads ``origin/dev``. A repo whose fetch
-fails runs no session this run; its picks are logged as skipped with why (``preflight``, ``mirror_sync: ...``), at no
-cost.
+fails runs no pack session this run; its picks are logged as skipped with why (``preflight``,
+``mirror_sync: <cause>: ...``), at no cost. A PR's CI fix still runs: it works from the PR branch in the working
+checkout, never the mirror. The cause is classified from git's output (``conductor.mirrors.fetch_failure_cause``:
+a left lock file, credentials, the network, no such repo), and only the cause and what to do about it leave the
+server log: the run's ``mirror_sync`` summary (``LATEST.json``, :func:`render`), the night page, and a ``notice`` to
+the status webhooks (:func:`notify_mirror_sync`). The night conductor's one-liner can't carry it: its wrap-up comes
+before the loop's fetches.
 
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
@@ -115,6 +120,7 @@ from argus_cortex.fs import safe_name
 from auditor import (
     action_log,
     agent_tokens,
+    comparisons,
     http_open,
     limits,
     pack_feedback,
@@ -126,6 +132,7 @@ from auditor import (
 )
 from auditor.fsutil import atomic_write_text
 from auditor.providers import OUTSIDE_TOOL, is_outside, key_var, outside_key_vars, provider_of
+from auditor.git_ops import redact_secrets
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 from auditor.trailers import (  # pack_loop.agent_for and session_agent are what callers use
     CLAUDE_CODE_TOOL, agent_for, harness_for, session_agent)
@@ -133,7 +140,8 @@ from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
 
-MODEL = "claude-opus-5-5"  # the most capable: HIGH and above, security packs, and a PR whose model isn't recorded
+# the most capable: CRITICAL, security packs, a HIGH pack no comparison deals, and a PR whose model isn't recorded
+MODEL = "claude-opus-5-5"
 SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
 AGENT = "claude-code:claude-opus-5.5"
@@ -158,12 +166,13 @@ SECURITY_TITLE = risk.SECURITY_TITLE
 # The tiers as data, read by route() and shown on the trust policy page (auditor/trust_policy.py). Order: Opus
 # severities first, then any security pack to Opus, then the tier's comparisons (config/comparisons.yaml), then the
 # tier's model; anything else goes to Opus. The severities are the risk tiers trust ranks are earned in
-# (auditor/risk.py), so the two can't drift.
-OPUS_SEVERITIES = risk.SEVERITIES["HIGH"]
+# (auditor/risk.py), so the two can't drift: Opus always takes risk's HIGH tier less what a HIGH comparison may deal
+# (comparisons.TIER_SEVERITIES), which leaves CRITICAL.
+OPUS_SEVERITIES = tuple(s for s in risk.SEVERITIES["HIGH"] if s not in comparisons.TIER_SEVERITIES["HIGH"])
 SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
 LOW_SEVERITIES = risk.SEVERITIES["LOW"]
 # What a pack of a split tier goes to when no comparison deals it an arm.
-TIER_MODEL = {"MEDIUM": SONNET, "LOW": SONNET}
+TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": SONNET}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
 # case is a full reply), so what a provider has left below it is left unspent tonight.
 OUTSIDE_MIN_SESSION_USD = 0.25
@@ -299,6 +308,7 @@ class Pick:
     title: str = ""
     finding_class: str = ""
     file_path: str = ""
+    kind: str = ""
     # fix-loop sessions that already had the pack and left it unresolved: their failed validate_patch runs, or the
     # paid sessions that ended without one (a cap, a silent model, a provider error, a give_up)
     outside_failed: int = 0
@@ -356,16 +366,14 @@ def security_reason(pick: Pick, *, cfg: Any = None) -> str:
 
 
 def route(pick: Pick) -> Route:
-    """Opus for HIGH and above and for any security pack. The rest by the hash-split comparisons of the pick's tier
+    """Opus for CRITICAL and for any security pack. The rest by the hash-split comparisons of the pick's tier
     (:func:`auditor.comparisons.walk`, holds by :func:`arm_hold`); what none deals goes to the tier's model
     (:data:`TIER_MODEL`). An unknown severity goes to Opus."""
-    from auditor import comparisons
-
     if pick.severity in OPUS_SEVERITIES:
         return Route(MODEL, "opus", pick.severity)
     if sec := security_reason(pick):
         return Route(MODEL, "opus", f"security: {sec}")
-    tier = next((t for t in TIER_MODEL if pick.severity in risk.SEVERITIES[t]), "")
+    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
     got = comparisons.walk(pick.id, tier, hold=lambda arm: arm_hold(arm.model, pick))
@@ -375,7 +383,8 @@ def route(pick: Pick) -> Route:
         return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{held}",
                      got.comparison.name)
     model = TIER_MODEL[tier]
-    return Route(model, "sonnet" if model == SONNET else tier.lower(), pick.severity + held)
+    kind = "opus" if model == MODEL else "sonnet" if model == SONNET else tier.lower()
+    return Route(model, kind, pick.severity + held)
 
 
 @dataclass
@@ -431,6 +440,7 @@ class Report:
     stopped: str = ""
     recovered: list[str] = field(default_factory=list)
     ci: list[CiResult] = field(default_factory=list)
+    mirror_sync: list[dict[str, Any]] = field(default_factory=list)  # mirror_sync_summary(): repos a fetch failed
 
     @property
     def spent(self) -> float:
@@ -609,6 +619,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         picks.append(Pick(id=pid, repo=repo, severity=sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
+                          kind=str(e.get("kind") or ""),
                           outside_failed=_attempts_failed(load_pack(out, pid) or {}, outside=True)
                           or outside_sessions[pid]))
     picks.sort(key=lambda p: (work._SEV_RANK.get(p.severity, 5), -p.score, p.id))
@@ -667,6 +678,7 @@ class MirrorSync:
 
     def __init__(self) -> None:
         self.done: dict[str, str] = {}
+        self.failed: dict[str, str] = {}  # repo → the failed fetch's cause (conductor.mirrors.fetch_failure_cause)
         self._lock = threading.Lock()
         self._repo_locks: dict[str, threading.Lock] = {}
 
@@ -679,15 +691,153 @@ class MirrorSync:
             lock = self._repo_locks.setdefault(repo, threading.Lock())
         with lock:
             if repo not in self.done:
+                cause = ""
                 try:
                     r = mirrors.fetch_repo(repo)
-                    why = "" if r.ok else f"{r.action}: {r.error}"
+                    if not r.ok:
+                        cause = r.cause or mirrors.fetch_failure_cause(r.error)
+                        # git's own output (it can hold the remote's URL or host paths) goes to the log only, and
+                        # without a URL's credentials
+                        logger.warning("pack-loop: %s: mirror fetch failed (%s, %s): %s", repo, cause, r.action,
+                                       redact_secrets(r.error))
                 except Exception as exc:  # noqa: BLE001 — a sync that raised is a sync that failed
-                    why = f"{type(exc).__name__}: {exc}"
-                self.done[repo] = f"mirror_sync: the mirror could not sync, skipped this run ({why})"[:300] if why else ""
-                if why:
-                    logger.warning("pack-loop: %s: %s", repo, self.done[repo])
+                    cause = mirrors.fetch_failure_cause(exc=exc)
+                    logger.warning("pack-loop: %s: mirror fetch raised (%s): %s", repo, cause,
+                                   redact_secrets(f"{type(exc).__name__}: {exc}"))
+                if cause:
+                    self.failed[repo] = cause
+                self.done[repo] = mirror_sync_reason(cause) if cause else ""
             return self.done[repo]
+
+
+MIRROR_SYNC = "mirror_sync"
+
+
+def mirror_sync_reason(cause: str) -> str:
+    """A pick's skip reason for a repo whose mirror fetch failed: the cause's class and what to do, never git's
+    output. ``mirror_sync: <cause>: ...``, which :func:`mirror_sync_summary` reads back."""
+    from conductor.mirrors import FETCH_FAILURE_ACTIONS
+
+    return f"{MIRROR_SYNC}: {cause}: the mirror could not sync, skipped this run; {FETCH_FAILURE_ACTIONS[cause]}"
+
+
+def mirror_sync_cause(why: str) -> str:
+    """The cause class of a ``mirror_sync:`` skip reason: the word this build writes, or for a reason from before
+    the cause was recorded (it held git's output), that output classified again."""
+    from conductor.mirrors import FETCH_FAILURE_ACTIONS, fetch_failure_cause
+
+    word = why.split(":", 2)[1].strip() if why.count(":") >= 2 else ""
+    return word if word in FETCH_FAILURE_ACTIONS else fetch_failure_cause(why)
+
+
+def mirror_sync_summary(failed: dict[str, str], skipped: Iterable[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Each repo whose mirror fetch failed this run: its cause, what to do, and how many packs it skipped.
+
+    *failed* is :attr:`MirrorSync.failed` (repo → cause); *skipped* the run's pre-flight skips as (repo, reason). A
+    reason from before the cause was recorded is classified again; only the cause, never the reason's text, goes
+    out, so git's output in an old reason never reaches a page or a webhook."""
+    from conductor.mirrors import FETCH_FAILURE_ACTIONS
+
+    causes, packs = dict(failed), Counter[str]()
+    for repo, why in skipped:
+        if not str(why).startswith(f"{MIRROR_SYNC}:"):
+            continue
+        packs[repo] += 1
+        if repo not in causes:
+            causes[repo] = mirror_sync_cause(str(why))
+    causes = {repo: cause if cause in FETCH_FAILURE_ACTIONS else "other" for repo, cause in causes.items()}
+    return [{"repo": repo, "cause": cause, "packs_skipped": packs[repo], "action": FETCH_FAILURE_ACTIONS[cause]}
+            for repo, cause in sorted(causes.items())]
+
+
+def mirror_sync_line(rows: list[dict[str, Any]]) -> str:
+    """One line (at most 120 characters) naming the repos a failed mirror fetch skipped and the packs they held."""
+    n = sum(int(r.get("packs_skipped") or 0) for r in rows)
+    repos = ", ".join(str(r.get("repo")) for r in rows)
+    line = (f"Pack loop: mirror sync failed for {len(rows)} repo{'s' if len(rows) != 1 else ''}, "
+            f"{n} pack{'s' if n != 1 else ''} skipped ({repos})")
+    return line if len(line) <= 120 else line[:117].rstrip() + "..."
+
+
+def mirror_sync_rows(rows: list[dict[str, Any]]) -> list[str]:
+    return [f"  {r['repo']}: {r['cause']}, {r['packs_skipped']} pack(s) skipped. {r['action']}" for r in rows]
+
+
+MIRROR_SYNC_LOG = "mirror_sync-"  # mirror_sync-<date>.jsonl: one line per run that skipped a repo (the night page)
+MIRROR_SYNC_NOTICE = "mirror_sync_notice.json"  # the last notice sent: what it named and when
+NOTICE_REPEAT_H = 20  # the same repos and causes are told again after this, so once a night while they last
+
+
+def record_mirror_sync(output_dir: Path, rep: Report) -> None:
+    """One line per run to ``mirror_sync-<date>.jsonl`` when the run skipped a repo for a failed mirror fetch, so a
+    later run rewriting ``LATEST.json`` (the compare run before the night's loop, the day loop, a CI-only run) can't
+    take a night's failure off the night page."""
+    if not rep.mirror_sync:
+        return
+    d = output_dir / REPORT_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    with _LOG_LOCK, (d / f"{MIRROR_SYNC_LOG}{rep.started_at[:10]}.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"run_started_at": rep.started_at, MIRROR_SYNC: rep.mirror_sync}) + "\n")
+
+
+def publish_mirror_sync(output_dir: Path, rep: Report) -> bool:
+    """The end of a real run: log its mirror-sync skips for the night page and tell the status webhooks."""
+    try:
+        record_mirror_sync(output_dir, rep)
+    except OSError:
+        logger.exception("pack-loop: couldn't log the run's mirror-sync skips")
+    return notify_mirror_sync(rep, output_dir=output_dir)
+
+
+def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] | None = None,
+                       output_dir: Path | None = None, now: datetime | None = None) -> bool:
+    """Send the status webhooks a ``notice`` when the run skipped a repo for a failed mirror fetch. The pack loop
+    runs after the night conductor's wrap-up has built its one-liner, so this, the night page and the run's own
+    summary are where the morning reader finds it. Repo names, causes, counts and actions only.
+
+    With *output_dir*, the same repos and causes are told once per :data:`NOTICE_REPEAT_H`: the compare run before
+    the night's loop, the loop itself and the day loop each fetch again, and a broken mirror fails each of them.
+    Whether a notice got out (a target took it); one that didn't is tried again by the next run."""
+    if not rep.mirror_sync:
+        return False
+    now = now or datetime.now(UTC)
+    key = sorted([str(r.get("repo")), str(r.get("cause"))] for r in rep.mirror_sync)
+    state_path = output_dir / REPORT_DIR / MIRROR_SYNC_NOTICE if output_dir is not None else None
+    if state_path is not None:
+        try:
+            last = json.loads(state_path.read_text(encoding="utf-8"))
+            if last.get("key") == key and now - datetime.fromisoformat(last["sent_at"]) < timedelta(
+                    hours=NOTICE_REPEAT_H):
+                logger.info("pack-loop: mirror-sync notice already sent at %s", last["sent_at"])
+                return False
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass  # no notice sent yet, or a state file this can't read: send
+    one = mirror_sync_line(rep.mirror_sync)
+    try:
+        if notify is None:
+            from conductor.webhook import notify_extra_targets
+
+            def notify(status: dict[str, Any]) -> Any:
+                return notify_extra_targets(status=status)
+        res = notify({"type": "pack_loop_mirror_sync", "source": "ai-code-auditor", "severity": "notice",
+                      "requires_ack": False, "quiet_exempt": False, "started_at": rep.started_at,
+                      "summary_one_liner": one, "summary": "\n".join([one, *mirror_sync_rows(rep.mirror_sync)]),
+                      "mirror_sync": rep.mirror_sync})
+    except Exception:  # noqa: BLE001 — the report is written either way; the night page still lists it
+        logger.exception("pack-loop: the mirror-sync notice failed")
+        return False
+    # notify_extra_targets never raises: it answers one result per target, and none when no target is configured
+    sent = any(isinstance(r, dict) and r.get("sent") for r in res) if isinstance(res, list) else res is not False
+    if not sent:
+        logger.warning("pack-loop: the mirror-sync notice reached no status webhook")
+        return False
+    if state_path is not None:
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(state_path, json.dumps({"key": key, "sent_at": now.isoformat(timespec="seconds")}))
+        except OSError:
+            logger.exception("pack-loop: couldn't record the mirror-sync notice")
+    return True
 
 
 def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
@@ -1085,7 +1235,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             from auditor import fix_loop
 
             res = fix_loop.run_pack(repo=pick.repo, pack_id=pick.id, title=pick.title,
-                                    finding_class=pick.finding_class, worktree=wt, branch=branch, model=o.model,
+                                    finding_class=pick.finding_class, file_path=pick.file_path, kind=pick.kind,
+                                    worktree=wt, branch=branch, model=o.model,
                                     agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
                                     max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
                                     output_dir=output_dir)
@@ -1280,8 +1431,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows; send one fix session to each red or conflicting one.
 
-    A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None): when that
-    fails, the PR gets no session this pass and ``error`` says why.
+    A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None), so the
+    repo's one fetch of the run comes first; when that fails the session still runs (owner, 2026-12-13: it works
+    from the PR branch in the working checkout, fetched on its own, never from the mirror), and only the repo's
+    packs are skipped.
 
     The fix session runs on *model* if given, else on the model that opened the PR (so a tier's cost includes its
     own CI fixes), else on :data:`MODEL`."""
@@ -1329,9 +1482,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
-            elif why := synced(r.repo):
-                r.error = why
             else:
+                # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no PR: its session
+                # works from the PR branch in the working checkout, which branch_worktree fetches on its own
+                synced(r.repo)
                 p[counter] = int(p.get(counter) or 0) + 1
                 r.model = want
                 _save_prs(out, {**prs, **live})  # the attempt counts before it's paid for, so a crash can't repeat it
@@ -1555,8 +1709,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     its repo), and *latest* False leaves ``LATEST.json`` to the caller. A *worker* may raise :class:`NotStarted`.
 
     *sync* (a :class:`MirrorSync`, a new one when None) syncs a repo's mirror once a run, before the first session
-    there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no session this run, and each of its
-    picks is logged as skipped with why, at no cost."""
+    there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no pack session this run, and each of
+    its picks is logged as skipped with why, at no cost (its PRs' CI fixes still run). ``rep.mirror_sync`` sums
+    those repos up, and a real run (*latest*) sends it to the status webhooks."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -1718,14 +1873,23 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                       sync=synced)
             rep.ci += late
             _append_ci(out, late)
+        rep.mirror_sync = mirror_sync_summary(getattr(synced, "failed", {}),
+                                              ((o.pick.repo, o.preflight) for o in rep.preflight))
     if latest:
         write_latest(out, rep)
+        publish_mirror_sync(out, rep)
     return rep
 
 
 def write_latest(output_dir: Path, rep: Report) -> None:
     atomic_write_text(output_dir / REPORT_DIR / "LATEST.json",
                       json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str))
+
+
+def _safe_why(why: str) -> str:
+    """A skip reason as a page may show it: a ``mirror_sync:`` one from before the cause was recorded held git's
+    output, so it is shown as its cause and what to do."""
+    return mirror_sync_reason(mirror_sync_cause(why)) if why.startswith(f"{MIRROR_SYNC}:") else why
 
 
 def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = None) -> dict[str, Any]:
@@ -1744,7 +1908,7 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
             "started_at": rep.get("started_at"), "stopped": rep.get("stopped") or "", "spent": rep.get("spent") or 0,
             "eligible": len(rep.get("picks") or []),
             "preflight": [{"id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
-                           "why": o.get("preflight") or ""} for o in rep.get("preflight") or []],
+                           "why": _safe_why(str(o.get("preflight") or ""))} for o in rep.get("preflight") or []],
             "outcomes": [{
                 "id": (o.get("pick") or {}).get("id"), "repo": (o.get("pick") or {}).get("repo"),
                 "severity": (o.get("pick") or {}).get("severity"), "title": (o.get("pick") or {}).get("title"),
@@ -1806,6 +1970,9 @@ def render(rep: Report, *, show: int = 15) -> str:
         lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, its "
                      "rule is held tonight, or its repo's mirror couldn't sync):")
         lines += [f"  {o.pick.severity:8} {o.pick.id}: {o.preflight[:140]}" for o in rep.preflight[:show]]
+    if rep.mirror_sync:
+        lines.append(mirror_sync_line(rep.mirror_sync) + ":")
+        lines += mirror_sync_rows(rep.mirror_sync)
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")
         for o in rep.outcomes:
