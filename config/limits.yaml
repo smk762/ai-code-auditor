@@ -161,6 +161,12 @@ pre_merge_review:
   # 2026-11-26..12-09 sample, PRs at 400+ carried 82% of the MEDIUM+ findings their lines later drew; under 100, 1%.
   min_added_lines: 400
 
+tag:
+  # Hours old the trust report (reports/trust.json) may be when the tag route judges harm from it (#641): older, and
+  # nightly and rc refuse (harm_record_stale). `ai-audit trust recompute` runs after the pack loop and just before
+  # `ai-audit tag nightly` (their units), so the nightly step reads a report minutes old. Default 1.
+  trust_max_age_hours: 1
+
 class_packs:
   # Open findings of one class before it gets a class pack.
   min_instances: 5

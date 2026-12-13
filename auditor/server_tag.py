@@ -113,6 +113,9 @@ CONDITIONS: dict[str, str] = {
                            "unknown).",
     "no_harm_record": "nightly, rc: the trust report (reports/trust.json, by_unit) can be read, so harm can be "
                       "ruled out.",
+    "harm_record_stale": "nightly, rc: the trust report was computed within tag.trust_max_age_hours (config/limits.yaml, "
+                         "default 1h) of the tag, so a revert or harm since the last recompute isn't missed (#641). "
+                         "`ai-audit trust recompute` refreshes it; the nightly step's unit runs it first.",
     "harm_open": "nightly: no confirmed harm in the repo (a revert, or a fix-forward a person labelled harmful) in the "
                  "last tag.rc_age_nights nights. Packs that came back and fix-forwards waiting for a label are counted "
                  "and shown, and don't block.",
@@ -135,9 +138,9 @@ CONDITIONS: dict[str, str] = {
 # The codes each level can give beyond the ones every level shares (the policy page groups them so).
 LEVEL_CODES: dict[str, tuple[str, ...]] = {
     "nightly": ("already_tagged", "ci_not_green", "dev_not_restricted", "tags_not_restricted", "no_harm_record",
-                "harm_open"),
+                "harm_record_stale", "harm_open"),
     "rc": ("no_next_version", "version_not_next", "no_aged_nightly", "already_tagged", "tags_not_restricted",
-           "no_harm_record", "harm_in_nightly"),
+           "no_harm_record", "harm_record_stale", "harm_in_nightly"),
     "release": ("no_next_version", "version_not_next", "already_tagged", "main_not_release_merge",
                 "merged_by_server", "head_not_rc", "tags_not_restricted"),
 }
@@ -365,18 +368,27 @@ SHOWN_HARM = ("came_back", "unlabelled")  # counted and shown in the answer, nev
 HARM_WHERE = {"came_back": "the trust page (/ui/trust, Regressed after a fix)",
               "unlabelled": "the harm review (/ui/harm-labels), where a person labels them"}
 
-def harm_events(repo: str, output_dir: str | Path | None, cfg: Any,
-                revert_date: Callable[[str], str]) -> list[dict[str, Any]] | None:
-    """Every harm event on *repo*'s agent PRs, from the trust report and the harm labels (module docstring): ``[{pr,
-    merged_at, kind, why, at}]``, ``kind`` one of revert, harmful, came_back, unlabelled; ``at`` "" when unknown.
-    None when the trust report (or its ``by_unit``) can't be read. *revert_date* reads a revert commit's date."""
-    from auditor import autonomy, harm_labels
+def _trust_report(output_dir: str | Path | None) -> dict[str, Any] | None:
+    from auditor import autonomy
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     try:
         report = json.loads((out / autonomy.TRUST_REPORT_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return report if isinstance(report, dict) else None
+
+
+def harm_events(repo: str, output_dir: str | Path | None, cfg: Any, revert_date: Callable[[str], str],
+                report: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
+    """Every harm event on *repo*'s agent PRs, from the trust report and the harm labels (module docstring): ``[{pr,
+    merged_at, kind, why, at}]``, ``kind`` one of revert, harmful, came_back, unlabelled; ``at`` "" when unknown.
+    None when the trust report (or its ``by_unit``) can't be read. *revert_date* reads a revert commit's date;
+    *report* is the trust report when the caller read it already."""
+    from auditor import autonomy, harm_labels
+
+    out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    report = report if report is not None else _trust_report(output_dir)
     by_unit = report.get("by_unit") if isinstance(report, dict) else None
     if not isinstance(by_unit, dict):
         return None
@@ -433,12 +445,44 @@ def _shown(o: Outcome, events: list[dict[str, Any]], window: str) -> None:
                        "where": {k: HARM_WHERE[k] for k in SHOWN_HARM}, "note": note}
 
 
-def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: TagHub,
-           slug: str) -> list[dict[str, Any]] | None:
-    events = harm_events(repo, output_dir, cfg, lambda sha: hub.commit_date(slug, sha))
+FUTURE_SLACK = timedelta(minutes=5)  # a report dated further ahead than this has no age that can be trusted
+
+
+def _fresh(o: Outcome, report: dict[str, Any], now: datetime) -> bool:
+    """The trust report's age against ``tag.trust_max_age_hours`` (#641): harm judged on a report computed hours
+    before the tag would miss a revert since. Refuses ``harm_record_stale`` when it is older, or when it doesn't say
+    when it was computed. ``facts.trust_age_minutes`` records the age read."""
+    from auditor import limits
+
+    limit = timedelta(hours=limits.number("tag.trust_max_age_hours"))
+    at = _when(report.get("generated_at")) if report.get("generated_at") else None
+    age = now - at if at else None
+    o.facts["trust_age_minutes"] = round(age.total_seconds() / 60, 1) if age is not None else None
+    if age is not None and -FUTURE_SLACK <= age <= limit:
+        return True
+    hours = f"{limit.total_seconds() / 3600:g}h"
+    if at is None:
+        why = "the trust report doesn't say when it was computed (generated_at)"
+    elif age < -FUTURE_SLACK:
+        why = f"the trust report is dated {report.get('generated_at')}, ahead of now"
+    else:
+        why = f"the trust report was computed {age.total_seconds() / 3600:.1f}h ago ({report.get('generated_at')})"
+    o.refuse("harm_record_stale", f"{why}, over the {hours} limit (tag.trust_max_age_hours), so harm since then "
+                                  "can't be ruled out: run `ai-audit trust recompute`")
+    return False
+
+
+def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: TagHub, slug: str,
+           now: datetime) -> list[dict[str, Any]] | None:
+    """The repo's harm events, or None (refused) when the trust report can't be read. A report too old to judge on
+    is refused too, and its events are still counted, so the answer shows the harm it does know of."""
+    report = _trust_report(output_dir)
+    events = harm_events(repo, output_dir, cfg, lambda sha: hub.commit_date(slug, sha), report=report)
     if events is None:
         o.refuse("no_harm_record", "the trust report (reports/trust.json, by_unit) can't be read, so harm in the repo "
                                    "can't be ruled out: refresh the trust metrics")
+        return None
+    _fresh(o, report or {}, now)
     return events
 
 
@@ -472,7 +516,7 @@ def _nightly(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pat
     if row.get("status") != merge_enforcement.RESTRICTED:
         o.refuse("dev_not_restricted", f"{DEV} is {row.get('status')} on the forge, not restricted: "
                                        f"{row.get('detail') or 'see ai-audit merge-enforcement check'}")
-    events = _harms(o, o.repo, output_dir, cfg, hub, slug)
+    events = _harms(o, o.repo, output_dir, cfg, hub, slug, now)
     if events is not None:
         since = now - timedelta(days=cfg.tag_rc_age_nights)
         # a time that can't be read counts as recent; a fix-forward waiting for a label is shown however old
@@ -564,7 +608,7 @@ def _rc(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | N
         o.refuse("already_tagged", f"{nightly['name']} ({o.sha[:12]}) is tagged {rcs[o.sha]} already: the next rc "
                                    "waits for a newer aged nightly")
     tagged_at = _when(got.get("at"))
-    events = _harms(o, o.repo, output_dir, cfg, hub, slug)
+    events = _harms(o, o.repo, output_dir, cfg, hub, slug, now)
     if events is None:
         return
     if tagged_at is None:

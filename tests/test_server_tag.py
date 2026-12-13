@@ -100,8 +100,10 @@ class FakeTagHub:
         return {"ref": f"refs/tags/{name}", "tag_object": "f" * 40}
 
 
-def _trust(out: Path, prs: list[dict]) -> None:
-    (out / autonomy.TRUST_REPORT_NAME).write_text(json.dumps({"by_unit": {"cc/LOW": {"prs": prs}}}))
+def _trust(out: Path, prs: list[dict], at: datetime | None = NOW - timedelta(minutes=10)) -> None:
+    """The trust report the tag route judges harm from, computed *at* (None: a report that doesn't say when)."""
+    report = {"by_unit": {"cc/LOW": {"prs": prs}}, **({"generated_at": at.isoformat()} if at else {})}
+    (out / autonomy.TRUST_REPORT_NAME).write_text(json.dumps(report))
 
 
 def _pr(n: int, merged_at: str, **kw) -> dict:
@@ -307,6 +309,41 @@ def test_no_harm_record(world) -> None:
     (world["out"] / autonomy.TRUST_REPORT_NAME).unlink()
     _refused(world, "nightly", "no_harm_record")
     _refused(world, "rc", "no_harm_record")
+
+
+def test_harm_record_stale_refuses_on_a_report_older_than_the_limit(world) -> None:
+    """#641: harm judged on a trust report hours old misses a revert since. Older than tag.trust_max_age_hours (1h by
+    default), undated or dated ahead: nightly and rc refuse with the reason; a fresh one leaves the answer unchanged."""
+    _grant(world)
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": OLD_RC, "at": "2026-12-01T03:00:00Z"}
+    fresh = {level: server_tag.decide("demo", level, output_dir=world["out"], now=NOW) for level in ("nightly", "rc")}
+    assert all(d["would_tag"] for d in fresh.values()), fresh
+    assert fresh["nightly"]["facts"]["trust_age_minutes"] == 10.0
+    for at, said in ((NOW - timedelta(hours=5, minutes=48), "5.8h ago"), (None, "doesn't say when"),
+                     (NOW + timedelta(hours=2), "ahead of now")):
+        _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=at)
+        for level in ("nightly", "rc"):
+            d = server_tag.decide("demo", level, output_dir=world["out"], now=NOW)
+            assert not d["would_tag"] and d["codes"] == ["harm_record_stale"], d
+            assert said in d["reasons"][0] and "tag.trust_max_age_hours" in d["reasons"][0], d["reasons"]
+            assert "ai-audit trust recompute" in d["text"]
+        _refused(world, "nightly", "harm_record_stale")
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=59))
+    assert server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)["would_tag"]
+    assert _tag(world, "nightly").tagged
+
+
+def test_harm_record_stale_follows_the_limit_in_limits_yaml(world, set_limits) -> None:
+    from auditor import limits
+
+    _grant(world)
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(hours=3))
+    _refused(world, "nightly", "harm_record_stale")
+    set_limits({"tag.trust_max_age_hours": 4})
+    assert _tag(world, "nightly").tagged
+    set_limits({"tag.trust_max_age_hours": 0})
+    with pytest.raises(limits.LimitsError, match="trust_max_age_hours"):
+        limits.number("tag.trust_max_age_hours")
 
 
 BACK = {"pack": "p1", "kind": "regressed", "source": "link", "at": "2026-12-08T09:00:00Z"}
@@ -588,6 +625,7 @@ def test_decide_answers_as_the_act_would_reading_with_the_read_token_and_creatin
 
 def test_decide_route_and_the_act_route(world) -> None:
     c = world["client"]
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=datetime.now(UTC))  # fresh on the routes' real clock
     r = c.get("/audit/autonomy/tag/decide", params={"repo": "demo", "level": "nightly"})
     assert r.status_code == 200 and r.json()["codes"] == ["no_grant"]
     assert c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"}).status_code == 401
@@ -878,6 +916,7 @@ def test_the_nightly_step_asks_every_granted_level_lowest_first_and_a_refusal_is
 def test_the_nightly_tag_date_is_utc(world) -> None:
     _grant(world, "nightly")
     late = datetime(2026, 12, 9, 23, 30, tzinfo=UTC).astimezone(__import__("zoneinfo").ZoneInfo("Australia/Perth"))
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=late - timedelta(minutes=5))
     rep = server_tag.nightly(world["out"], now=late, cfg=world["cfg"])
     assert rep["date"] == "2026-12-09" and world["hub"].created[0]["name"] == "nightly-2026-12-09"
 

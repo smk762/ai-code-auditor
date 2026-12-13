@@ -25,4 +25,8 @@ ExecCondition=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --claim-night
 # nothing. "-": its failure never stops the nightly.
 ExecStartPre=-%h/ai-code-auditor/.venv/bin/ai-audit compare run low-cheap-4way-1 --nightly --until 08:00
 ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --nightly --until 08:00
+# The night's merges are in: recompute the trust metrics, cost efficiency, comparisons, ranks and action record the
+# batch review's tail computed before the loop (#641; no model call, auditor/trust_recompute.py). "-": a failure
+# here doesn't fail the loop; the nightly tags' unit recomputes again first and stops on a failure.
+ExecStartPost=-%h/ai-code-auditor/.venv/bin/ai-audit trust recompute
 TimeoutStartSec=8h

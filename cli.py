@@ -866,9 +866,11 @@ def _build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--cached", action="store_true", help="Show the last report instead of recomputing")
     tr.add_argument("--history", action="store_true", help="Show the recorded trend instead")
     tr.add_argument("--github", action="store_true", help="Re-list agent PRs from GitHub (needs GITHUB_TOKEN)")
-    tr.add_argument("view", nargs="?", choices=["status"],
+    tr.add_argument("view", nargs="?", choices=["status", "recompute"],
                     help="status: where each agent stands per tier (rank and why, the run toward the next, what "
-                         "broke the last, unlocks, cost beside it), as GET /audit/trust/ranks.json and /ui/trust")
+                         "broke the last, unlocks, cost beside it), as GET /audit/trust/ranks.json and /ui/trust. "
+                         "recompute: the trust metrics, cost efficiency, comparisons, ranks and action record, as "
+                         "the batch review's tail computes them; no model call. Exits 1 when a step fails (#641)")
     tr.add_argument("--agent", default="", help="status: only this agent")
     tr.add_argument("--tier", default="", choices=["", "LOW", "MEDIUM", "HIGH"], help="status: only this tier")
     tr.add_argument("--all", action="store_true", help="status: every agent × tier cell, those with no history too")
@@ -3114,12 +3116,13 @@ def main() -> None:
     token = getattr(args, "auth_token", "") or os.getenv("AI_AUDIT_AUTH_TOKEN", "")
     # Every person-only action (PERSON_ONLY) needs the admin login, as its API route refuses every agent token.
     # merge-refresh / merge-poll fetch dev, move dev-tip baselines and force re-audits, and
-    # `autonomy --refresh` rewrites the autonomy state and `autonomy suspend` flips the kill switch:
-    # the same admin gate as the runs (listing suspensions only reads)
+    # `autonomy --refresh` (and `trust recompute`, which runs it) rewrites the autonomy state and `autonomy suspend`
+    # flips the kill switch: the same admin gate as the runs (listing suspensions only reads)
     if _person_only_action(args) or args.command in {
             "repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
             args.command == "autonomy" and (getattr(args, "refresh", False)
                                             or getattr(args, "action", None) == "suspend")) or (
+            args.command == "trust" and getattr(args, "view", None) == "recompute") or (
             args.command == "tag" and getattr(args, "action", None) in {"run", "nightly"}
             and not getattr(args, "dry_run", False)):
         _enforce_cli_role(cfg, token, "admin", f"cli:{args.command}")
@@ -3549,6 +3552,17 @@ def main() -> None:
             # what the next tag would do reads GitHub, per granted repo and level: only where a tag grant is live
             forecast = trust_status.tag_forecast(cfg.output_dir) if doc["tagging"]["grants"] else None
             print("\n".join(trust_status.text(doc, only_history=not args.all, forecast=forecast)))
+    elif args.command == "trust" and args.view == "recompute":
+        from auditor import trust_recompute
+
+        rep = trust_recompute.run(cfg.output_dir)
+        if args.json:
+            print(json.dumps(rep, indent=2, default=str))
+        else:
+            for name, got in rep["steps"].items():
+                print(f"{name:16} {'FAILED ' if name in rep['failed'] else ''}{json.dumps(got, default=str)[:300]}")
+        if rep["failed"]:
+            raise SystemExit(f"ai-audit trust recompute: failed: {', '.join(rep['failed'])}")
     elif args.command == "trust":
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":
