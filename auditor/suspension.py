@@ -1,4 +1,4 @@
-"""The autonomy kill switch (#273): suspend autonomous work, tell someone, resume only on green gates.
+"""The autonomy kill switch (#273): suspend autonomous work, tell someone, resume once no checker is broken.
 
 A threshold breach demotes one autonomy scope a level (``auditor/autonomy.py``) and the lane budgets stop
 spend, but nothing stopped autonomous work across the board, nobody was told, and nothing had to pass before
@@ -11,8 +11,10 @@ a scope rose again. A suspension covers a scope (repo, finding class, agent; ``*
 - after the nightly gates, a failed zero-tolerance gate (``<= 0%`` or ``>= 100%``, not informational) suspends
   every scope (``auto:<gate>``) and sends the status webhooks;
 - ``resume`` needs a reason (20+ characters) and a fresh gate evaluation (it lists gates, and ran within
-  ``MAX_GATES_AGE`` and after the suspension) in which no non-informational gate fails, and every gate an
-  automatic suspension names passes.
+  ``MAX_GATES_AGE`` and after the suspension) in which no zero-tolerance gate fails, and every gate an
+  automatic suspension names passes. A threshold gate failing (a rate past its bar, such as ``gc.reopen_rate``)
+  doesn't hold a resume: it can't suspend anything, it stays red on the trust page, and the ranks still read
+  it. The kill switch is for a broken checker, and it lifts when no checker is broken.
 
 ``reports/autonomy_suspensions.jsonl`` is the record: one line per suspend or resume, only ever appended. The
 current state is the fold of it.
@@ -160,9 +162,11 @@ def resume(suspension_id: str, *, reason: str, gates_report: dict[str, Any], by:
         raise ResumeRefused(f"no active suspension {suspension_id!r}")
     _check_fresh(gates_report, sus, now or datetime.now(UTC))
     gates = {g.get("id"): g for g in gates_report.get("gates") or [] if isinstance(g, dict)}
-    red = sorted(gid for gid, g in gates.items() if g.get("status") == "fail" and not g.get("informational"))
+    # What can suspend is what holds a resume: a zero-tolerance gate (a checker that is broken). A threshold gate
+    # past its bar can't suspend, so it can't keep a suspension on either.
+    red = sorted(zero_tolerance_breaches(gates_report))
     if red:
-        raise ResumeRefused(f"gates still failing on a fresh run: {', '.join(red)}")
+        raise ResumeRefused(f"zero-tolerance gates still failing on a fresh run: {', '.join(red)}")
     unproven = sorted(gid for gid in sus.get("gates") or [] if (gates.get(gid) or {}).get("status") != "pass")
     if unproven:
         raise ResumeRefused(f"the gate(s) that suspended it haven't passed on a fresh run: {', '.join(unproven)}")
