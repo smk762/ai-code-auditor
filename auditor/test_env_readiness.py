@@ -277,6 +277,7 @@ def _in_api_image(out: Path, repos: list[str] | None, workers: int,
         cmd += ["--timeout", str(timeout_s)]
     logger.info("test env: Python %s here, %s in the API image: running the check there", this_python(),
                 validator_python())
+    before = _report_stamp(out / REPORT_NAME)  # a report this run didn't write is an earlier run's, not this one's
     try:
         proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=CONTAINER_TIMEOUT_S,
                               check=False)
@@ -291,7 +292,20 @@ def _in_api_image(out: Path, repos: list[str] | None, workers: int,
     if proc.returncode != 0 or report is None or stale_interpreter(report):
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
         raise InterpreterMismatch(f"the check in the API image failed (exit {proc.returncode}): {' | '.join(tail)}"[:600])
+    if _report_stamp(out / REPORT_NAME) == before:
+        raise InterpreterMismatch(f"the check in the API image exited 0 but wrote no new {REPORT_NAME}: the one there "
+                                  "is an earlier run's")
     return report
+
+
+def _report_stamp(path: Path) -> tuple[int, int, int] | None:
+    """The report file's identity: the check writes it with atomic_write_text (a new file renamed into place), so a
+    new write always changes the inode, even within one mtime tick."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def _output_dir(output_dir: str | Path | None, cfg: Any = None) -> Path:

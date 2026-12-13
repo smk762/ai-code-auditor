@@ -58,6 +58,8 @@ def test_a_mismatched_interpreter_runs_the_check_in_the_api_image(monkeypatch) -
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(ter.subprocess, "run", fake_run)
+    stamps = iter(range(1000))  # every run writes a fresh report (the fake writes none)
+    monkeypatch.setattr(ter, "_report_stamp", lambda _p: next(stamps), raising=False)
     monkeypatch.setattr(ter, "load_report", lambda _o: {"python": "2.7.18", "repos": {}, "stale_interpreter": ""})
     rep = ter.run(out, repos=["argus-echo"], workers=2)
     [(cmd, cwd)] = calls
