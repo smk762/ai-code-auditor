@@ -252,6 +252,16 @@ def test_a_request_payload_is_copied_not_changed_and_protocol_fields_are_kept() 
     assert out["messages"][1] == params["messages"][1] and out["model"] == "m"
 
 
+def test_a_dict_key_is_screened_like_a_value() -> None:
+    # pack-ai-code-auditor-fcd012f841: keys were copied verbatim, so a credential used as a key went out whole
+    params = {"model": "m", "messages": [{"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "tu1", "content": "ok"},
+        {"type": "tool_use", "id": "tu2", "name": "lookup", "input": {GITHUB: "owner", "path": "a.py"}}]}]}
+    out = secret_screen.screen_request(params)
+    assert _leaks(out) == []  # json.dumps writes the keys too
+    assert out["messages"][0]["content"][1]["input"]["path"] == "a.py" and out["model"] == "m"
+
+
 def test_the_log_names_kinds_and_counts_never_a_value(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG):
         secret_screen.screen_request([{"role": "user", "content": SECRETS_FILE}], where="demo")

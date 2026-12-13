@@ -330,7 +330,9 @@ def _walk(value: Any, hits: list[Hit]) -> Any:
     if isinstance(value, tuple):
         return tuple(_walk(v, hits) for v in value)
     if isinstance(value, dict):
-        return {k: (v if k in _FIELDS else _walk(v, hits)) for k, v in value.items()}
+        # a key is text too (a tool input or params dict can be keyed by a path or a token): screened like a value
+        return {(k if k in _FIELDS or not isinstance(k, str) else _walk(k, hits)):
+                (v if k in _FIELDS else _walk(v, hits)) for k, v in value.items()}
     return value  # an SDK object (a model's own earlier reply) is sent as it is
 
 
