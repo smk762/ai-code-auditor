@@ -76,7 +76,7 @@ def test_only_the_scanner_record_counts_and_worked_or_asked_packs_are_left_alone
 
 def test_a_wontfix_pack_from_an_excluded_rule_is_not_reopened_when_its_reason_changes():
     decided = [{"status": "wontfix", "at": (T0 + timedelta(hours=1)).isoformat(),
-                "note": "false positive: only T from app/schema.py is interpolated"}]
+                "note": "false positive: only T from app/schema.py:1 is interpolated"}]
     mirrors = {"x": FakeMirror({"app/db.py": CODE, "app/schema.py": ["T = 'y'"]},
                                changes={"app/schema.py": T0 + timedelta(days=1)})}
     packs = [pack("excluded", status="wontfix", history=decided),
@@ -141,7 +141,7 @@ def test_an_open_pack_from_a_bandit_test_left_out_closes_naming_the_test_and_its
 
 def test_bandit_packs_worked_asked_resolved_or_only_quoting_the_test_are_left_alone():
     decided = [{"status": "wontfix", "at": (T0 + timedelta(hours=1)).isoformat(),
-                "note": "false positive: only T from app/schema.py is interpolated"}]
+                "note": "false positive: only T from app/schema.py:1 is interpolated"}]
     mirrors = {"x": FakeMirror({"app/db.py": CODE, "app/schema.py": ["T = 'y'"]},
                                changes={"app/schema.py": T0 + timedelta(days=1)})}
     packs = [
