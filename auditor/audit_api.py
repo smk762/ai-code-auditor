@@ -1384,7 +1384,8 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
 
     Read-only, so no auth, like the wiki pages it returns passages of. Filters are tags:
     ``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).
-    Each hit's link is rebuilt on the current public base (see ``_rebased``).
+    Each hit's link is rebuilt on the current public base (see ``_rebased``), and its title, text and path are
+    scanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).
     """
     from conductor.publish import public_base_url
 
@@ -1392,7 +1393,7 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
 
     base = public_base_url() or str(request.base_url).rstrip("/")
     try:
-        res = rag_client.search(q, repo=repo, kind=kind, top_k=top_k)
+        res = rag_client.untrusted_hits(rag_client.search(q, repo=repo, kind=kind, top_k=top_k))
         hits = [{**hit, "url": _rebased(hit["url"], base)} if isinstance(hit, dict) and "url" in hit else hit
                 for hit in res.get("hits") or []]
         return JSONResponse({**res, "hits": hits})
