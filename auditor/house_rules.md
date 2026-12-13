@@ -9,9 +9,11 @@ have cleared.
 ## 1. Start in a fresh worktree from dev
 
 ```bash
-git fetch origin
-git worktree add ../<repo>-<topic> -b <type>/<topic> origin/dev
+git fetch origin && git worktree add ../<repo>-<topic> -b <type>/<topic> origin/dev
 ```
+
+Cut it only after a fetch that worked: if `git fetch` fails, `origin/dev` is as old as your last fetch, so stop
+and say so rather than branch from it.
 
 Never work in a shared checkout (other sessions switch its branch and carry your changes into their
 commits), and never branch from `main`.

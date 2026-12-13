@@ -58,7 +58,10 @@ repos:
 ```
 
 Patch validation, the structure scan and the seeded evals read the mirrors in `config/repo_mirrors.yaml`, from
-`origin/<branch>`. `ai-audit rest-run` syncs mirrors first. `bash scripts/sync_repo_mirrors.sh` does it by hand. A mirror
+`origin/<branch>`. `ai-audit rest-run` syncs mirrors first, and the pack loop fetches a repo's mirror (its `origin/*`
+refs and tags only, never its work tree) before its first session of a run (a repo whose fetch fails is skipped that
+run). `bash scripts/sync_repo_mirrors.sh` does it by hand.
+A sync fetches every branch and tag (a tag moved upstream moves too); a failed fetch is a failed sync. A mirror
 with a unique local commit is never reset.
 
 ## Docker

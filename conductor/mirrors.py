@@ -156,8 +156,13 @@ def checkout_scan_branch(repo: Path, preferred: str = "dev", report: dict[str, s
     """Fetch + checkout preferred branch (dev), falling back to main/master.
 
     An existing local branch is updated with :func:`_update_local_branch`; its outcome goes in
-    ``report["update"]`` when *report* is given."""
-    _git(["fetch", "--all", "--prune"], repo, timeout=NETWORK_TIMEOUT_S)
+    ``report["update"]`` when *report* is given, and a failed fetch's error in ``report["fetch"]``.
+
+    Tags come along whatever commit they name (``--tags``), and a tag moved upstream moves here too (``--force``),
+    so a mirror holds the forge's tags; ``--prune`` drops deleted branches, never tags."""
+    f = _git(["fetch", "--all", "--prune", "--tags", "--force"], repo, timeout=NETWORK_TIMEOUT_S)
+    if f.returncode != 0 and report is not None:
+        report["fetch"] = (f.stderr or f"git fetch exited {f.returncode}").strip()[:300]
     candidates = [preferred, "main", "master"]
     for name in candidates:
         local = name
@@ -233,6 +238,9 @@ def _sync_mirror_item(
             rep: dict[str, str] = {}
             checked = checkout_scan_branch(path, preferred, report=rep)
             update = rep.get("update", "")
+            if rep.get("fetch"):  # origin/* is as old as the last fetch that worked: not synced
+                return MirrorSyncResult(name=name, path=str(path), ok=False, branch=checked, action="fetch-failed",
+                                        error=rep["fetch"])
             return MirrorSyncResult(
                 name=name, path=str(path), ok=True, branch=checked,
                 action=f"fetch+{update}" if update else "fetch",
@@ -352,3 +360,34 @@ def sync_mirrors(
         results.append(_sync_mirror_item(item, preferred=preferred))
     results.extend(ensure_checkout_aliases(cfg))
     return results
+
+
+def fetch_repo(name: str, config_path: str | Path | None = None) -> MirrorSyncResult:
+    """Bring the configured mirror *name*'s ``origin/*`` refs and tags to the forge, and touch nothing else.
+
+    The pack loop's sync before a repo's first session (``pack_loop.MirrorSync``): what it reads there is
+    ``origin/dev`` (the pre-flight). The work tree, the index and every local branch stay as the nightly
+    :func:`sync_mirrors` left them, so a scan reading the mirror's files while the loop runs never sees them change
+    under it, and no local commit is at stake. A mirror not on disk yet is cloned (nothing can be reading it). A
+    failed fetch is a failed sync; a name no mirror has is nothing to sync (``ok``, action ``none``)."""
+    cfg = load_mirrors_config(config_path)
+    item = next((i for i in cfg.get("mirrors") or [] if str(i.get("name") or "") == name), None)
+    if item is None:
+        return MirrorSyncResult(name=name, path="", ok=True, action="none", error="no mirror configured")
+    raw = str(item.get("path") or "").strip()
+    if not raw or not (Path(raw) / ".git").exists():
+        res = _sync_mirror_item(item, preferred=str(cfg.get("default_branch") or "dev"))
+        if res.ok:
+            ensure_checkout_aliases(cfg)
+        return res
+    path = Path(raw)
+    try:
+        f = _git(["fetch", "--prune", "--tags", "--force", "origin"], path, timeout=NETWORK_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return MirrorSyncResult(name=name, path=str(path), ok=False, action="fetch-failed", error=str(exc)[:300])
+    if f.returncode != 0:
+        err = (f.stderr or f"git fetch exited {f.returncode}").strip()
+        if ".lock" in err and "exists" in err:  # a killed git left its lock: every later fetch fails until it goes
+            err = "a git lock file is left in the mirror (remove it once no git runs there): " + err
+        return MirrorSyncResult(name=name, path=str(path), ok=False, action="fetch-failed", error=err[:300])
+    return MirrorSyncResult(name=name, path=str(path), ok=True, action="fetch")

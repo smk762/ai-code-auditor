@@ -1452,3 +1452,116 @@ def test_transcript_path_never_globs_a_session_id(tmp_path: Path, sid: str) -> N
     (tmp_path / ".claude" / "x.jsonl").write_text("{}\n")
     assert pack_loop.transcript_path(sid_real, home=tmp_path) == proj / f"{sid_real}.jsonl"
     assert pack_loop.transcript_path(sid, home=tmp_path) is None
+
+
+# ── the mirror is synced before a repo's first worktree (owner's rule, 2026-12-13) ──
+
+def test_each_repo_is_synced_once_before_its_first_session_and_a_failed_sync_skips_it(tmp_path, monkeypatch):
+    import conductor.mirrors as cm
+
+    out = tmp_path / "out"
+    _index(out, [_e("a0", score=0.9), _e("b0", repo="b", file_path="/host/b/pkg/m.py", score=0.8),
+                 _e("a1", score=0.7), _e("b1", repo="b", file_path="/host/b/pkg/m.py", score=0.6)])
+    cos = _checkout(tmp_path)
+    (tmp_path / "b" / "pkg").mkdir(parents=True)
+    (tmp_path / "b" / "pyproject.toml").write_text("")
+    cos["b"] = tmp_path / "b"
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: cos)
+    events: list[str] = []
+
+    def fetch_repo(name, config_path=None):
+        events.append(f"sync {name}")
+        return cm.MirrorSyncResult(name=name, path="", ok=name == "r", action="fetch-failed" if name != "r" else "ff",
+                                   error="" if name == "r" else "could not read from remote")
+
+    monkeypatch.setattr(cm, "fetch_repo", fetch_repo)
+
+    def work(pick, **_kw):
+        events.append(f"work {pick.id}")
+        return pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=1.0, status_after="resolved")
+
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
+                        per_pack_usd=5, ci=lambda *_a, **_k: [], worker=work, holds=lambda *_a: "")
+    # one sync per repo per run, before its first session; the repo that couldn't sync runs nothing
+    assert events == ["sync r", "work a0", "sync b", "work a1"]
+    assert [o.pick.id for o in rep.outcomes] == ["a0", "a1"]
+    skipped = {o.pick.id: o.preflight for o in rep.preflight}
+    assert set(skipped) == {"b0", "b1"}
+    assert all(why.startswith("mirror_sync:") and "could not read from remote" in why for why in skipped.values())
+    assert not pack_feedback.for_pack(out, "b0")  # a reason about the run, not the pack
+
+
+def test_a_sync_that_raises_is_a_failed_sync(monkeypatch):
+    import conductor.mirrors as cm
+
+    def boom(name, config_path=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cm, "fetch_repo", boom)
+    sync = pack_loop.MirrorSync()
+    assert "disk full" in sync("r") and sync.done == {"r": sync("r")}
+
+
+def test_ci_pass_starts_no_fix_session_in_a_repo_whose_mirror_could_not_sync(tmp_path):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+
+    def fixer(*_a, **_k):
+        raise AssertionError("a fix session started on a stale mirror")
+
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=1, budget_left=lambda *_a: 10, view=lambda _u: red,
+                            fixer=fixer, sleep=lambda _s: None, sync=lambda repo: f"mirror sync failed ({repo})")
+    assert res[0].error == "mirror sync failed (r)" and res[0].action != "fix"
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 0  # not counted as an attempt
+
+
+def test_a_slow_mirror_fetch_never_starts_a_session_past_the_deadline(tmp_path, monkeypatch):
+    """A repo's first fetch can take minutes: the deadline is checked again after it."""
+    import time
+
+    out = tmp_path / "out"
+    _index(out, [_e("a0", score=0.9)])
+    cos = _checkout(tmp_path)
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: cos)
+
+    def slow(repo):
+        time.sleep(1.2)
+        return ""
+
+    def work(pick, **_kw):
+        raise AssertionError("a session started past the deadline")
+
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
+                        per_pack_usd=5, ci=lambda *_a, **_k: [], worker=work, holds=lambda *_a: "", sync=slow,
+                        deadline=datetime.now(UTC) + timedelta(seconds=1))
+    assert rep.stopped == "deadline" and not rep.outcomes
+
+
+def test_one_repos_slow_fetch_holds_no_lane_that_wants_another_repo(monkeypatch):
+    import threading
+
+    import conductor.mirrors as cm
+
+    started, release = threading.Event(), threading.Event()
+
+    def fetch_repo(name, config_path=None):
+        if name == "slow":
+            started.set()
+            release.wait(10)
+        return cm.MirrorSyncResult(name=name, path="", ok=True, action="fetch")
+
+    monkeypatch.setattr(cm, "fetch_repo", fetch_repo)
+    sync = pack_loop.MirrorSync()
+    assert sync("fast") == ""
+    lane = threading.Thread(target=sync, args=("slow",))
+    lane.start()
+    assert started.wait(5)
+    other = threading.Thread(target=sync, args=("fast",))
+    other.start()
+    other.join(2)
+    held = other.is_alive()
+    release.set()
+    lane.join(5)
+    other.join(5)
+    assert not held, "a lane asking about an already-fetched repo waited on another repo's fetch"
