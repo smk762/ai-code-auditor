@@ -61,6 +61,8 @@ FIXTURES = [
     ("setup_command", {"AGENTS.md": "Run `uv sync` first.\n"}, {"AGENTS.md": "Be careful.\n"}, None),
     ("test_command", {"CLAUDE.md": "@docs/dev.md\n", "docs/dev.md": "```\nmake test\n```\n"},
      {"CLAUDE.md": "Run the app with `make run`.\n"}, None),
+    ("doc_refs", {"AGENTS.md": "Hand-offs are in `auditor/work.py`.\n", "auditor/work.py": ""},
+     {"AGENTS.md": "Hand-offs are in `auditor/work.py`.\n", "auditor/other.py": ""}, None),
     ("suite_rules_ci", {".github/workflows/suite.yml": SUITE_CI}, {".github/workflows/ci.yml": PY_CI}, None),
     ("deps_pinned", {"pyproject.toml": "", "uv.lock": "", "web/package.json": "{}", "web/package-lock.json": "{}",
                      "tools/requirements.txt": "ruff==0.15\n--hash=sha256:x\n"},

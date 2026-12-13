@@ -15,7 +15,7 @@ A pack follows its check on the latest report, the way the extraction and cycle 
   or closes, so a missing, empty or partial report closes nothing.
 - an open pack whose check a repo the report read no longer has is ``obsolete``.
 
-Volume: 32 repos and 17 checks would open well over a hundred packs on the first night. At most
+Volume: 32 repos and 18 checks would open well over a hundred packs on the first night. At most
 ``readiness.packs_max_active`` readiness packs are active (open, claimed, in progress, unverified) at once,
 and ``readiness.packs_max_per_repo`` per repo (``config/limits.yaml``); what doesn't fit waits for a night
 with room. Room goes first to the checks that make CI a merge signal (``MERGE_SIGNAL_CHECKS``), then by level
@@ -64,6 +64,11 @@ GUIDE: dict[str, tuple[str, str]] = {
                   "Add an AGENTS.md or CLAUDE.md that says how to set up, test and work in the repo."),
     "doc_imports": ("Fix agent-doc imports that don't resolve",
                     "Fix or remove the `@` imports in the agent docs that name files that aren't there."),
+    "doc_refs": ("Fix agent docs that name code which is gone",
+                 "Each reference listed names a path, symbol, command or route that isn't on dev. Point it at "
+                 "where the code is now, or delete the sentence if what it describes is gone; "
+                 "`ai-audit readiness --doc-refs --repo <repo>` lists every one with its line. Change the docs, "
+                 "not the code."),
     "setup_command": ("Say in the agent docs how to set up",
                       "Give the setup command (`uv sync`, `npm ci`, …) in AGENTS.md or CLAUDE.md."),
     "test_command": ("Say in the agent docs how to test",
@@ -88,6 +93,7 @@ GUIDE: dict[str, tuple[str, str]] = {
 }
 # Where an agent starts: the file the check reads.
 WHERE = {"readme": "README.md", "agent_doc": "AGENTS.md", "doc_imports": "AGENTS.md", "setup_command": "AGENTS.md",
+         "doc_refs": "AGENTS.md",
          "test_command": "AGENTS.md", "ci_tests": ".github/workflows", "ci_lint": ".github/workflows",
          "suite_rules_ci": ".github/workflows", "branch_rules": ".github/workflows", "ci_green": ".github/workflows",
          "ci_type_check": ".github/workflows", "coverage_threshold": ".github/workflows"}

@@ -11,7 +11,9 @@ Runs         ``readme``: a README at the top; ``test_env``: the test-env report 
 Checked      ``tests``: test files exist; ``linter`` and ``type_checker``: configured;
              ``ci_tests`` and ``ci_lint``: CI runs the tests, and a linter or type checker
 Documented   ``agent_doc``: AGENTS.md or CLAUDE.md; ``doc_imports``: its ``@`` imports resolve;
-             ``setup_command`` and ``test_command``: the agent docs say how to set up and test
+             ``setup_command`` and ``test_command``: the agent docs say how to set up and test;
+             ``doc_refs``: the paths, symbols, commands and routes the agent docs name are on dev
+             (``auditor/doc_refs.py``; not counted toward the level yet)
 Guarded      ``suite_rules_ci``: CI runs argus-ci's suite rules; ``deps_pinned``: every Python, npm
              and Terraform project has a lockfile (or fully pinned requirements);
              ``branch_rules``: a workflow checks the branch rules (``main`` follows ``dev``);
@@ -22,7 +24,13 @@ Guarded      ``suite_rules_ci``: CI runs argus-ci's suite rules; ``deps_pinned``
 
 A repo reaches a level when it has reached the one before and at least ``THRESHOLD`` (80%) of the
 level's own checks pass, so each level's checks are what the next one stands on. Below Runs it is
-level 0.
+level 0. A check marked ``scored: false`` is reported and opens its pack, but no level counts it: a
+new check starts that way, so adding it moves no repo's level.
+
+A check with a cadence (``Check.every_days``, a ``config/limits.yaml`` key; 0 is every run) is not read
+again while its last pass is younger than that: the run carries the result forward with its
+``checked_at``. A fail or an unknown is read again on every run, so a fix shows the next night, and a
+run for named repos (``ai-audit readiness --repo``) reads everything.
 
 Anything that can't be read is ``unknown``, never a pass or a fail: a check whose file can't be read,
 a test-env report that is missing, stale or failed for the repo, a reusable workflow or an imported
@@ -194,6 +202,7 @@ class Ctx:
     test_env: dict[str, Any] | None  # the whole test-env report, or None when there is none
     ci: CI | None = None  # read once, by the first check that needs it
     ci_status: CiStatus | None = None  # CI's state on a commit (GitHub); None: never read, so unknown
+    carried: dict[str, dict[str, Any]] = field(default_factory=dict)  # check id → a last result still in its cadence
 
 
 @dataclass(frozen=True)
@@ -202,6 +211,8 @@ class Check:
     level: int
     label: str
     fn: Callable[[Tree, Ctx], Result]
+    every_days: str = ""  # the limits key holding its cadence in days; "": every run
+    scored: bool = True  # whether its level counts it
 
 
 def _skipped(path: str) -> bool:
@@ -886,6 +897,12 @@ def _doc_command(tree: Tree, ctx: Ctx, pattern: re.Pattern[str], what: str) -> R
     return Result(FAIL, f"the agent docs give no {what} command")
 
 
+def check_doc_refs(tree: Tree, ctx: Ctx) -> Result:
+    from auditor.doc_refs import check_doc_refs as check  # it imports this module
+
+    return check(tree, ctx)
+
+
 def check_setup_command(tree: Tree, ctx: Ctx) -> Result:
     return _doc_command(tree, ctx, SETUP_CMD_RE, "setup")
 
@@ -1015,6 +1032,8 @@ CHECKS: tuple[Check, ...] = (
     Check("doc_imports", 3, "agent doc imports resolve", check_doc_imports),
     Check("setup_command", 3, "agent docs give a setup command", check_setup_command),
     Check("test_command", 3, "agent docs give a test command", check_test_command),
+    Check("doc_refs", 3, "agent docs name what is on dev", check_doc_refs,
+          every_days="readiness.doc_refs_interval_days", scored=False),
     Check("suite_rules_ci", 4, "suite rules in CI", check_suite_rules_ci),
     Check("deps_pinned", 4, "dependencies pinned", check_deps_pinned),
     Check("branch_rules", 4, "branch rules checked", check_branch_rules),
@@ -1029,6 +1048,9 @@ CHECKS: tuple[Check, ...] = (
 def run_checks(tree: Tree, ctx: Ctx) -> list[dict[str, Any]]:
     out = []
     for c in CHECKS:
+        if c.id in ctx.carried:
+            out.append(ctx.carried[c.id])
+            continue
         try:
             r = c.fn(tree, ctx)
         except Unreadable as exc:
@@ -1036,7 +1058,32 @@ def run_checks(tree: Tree, ctx: Ctx) -> list[dict[str, Any]]:
         except Exception as exc:
             logger.warning("readiness check %s crashed on %s", c.id, ctx.repo, exc_info=True)
             r = Result(UNKNOWN, f"check crashed: {type(exc).__name__}: {exc}"[:300])
-        out.append({"id": c.id, "level": c.level, "label": c.label, "status": r.status, "detail": r.detail[:300]})
+        got = {"id": c.id, "level": c.level, "label": c.label, "status": r.status, "detail": r.detail[:300]}
+        if not c.scored:
+            got["scored"] = False
+        if c.every_days:
+            got["checked_at"] = datetime.now(UTC).isoformat()
+        out.append(got)
+    return out
+
+
+def carried_checks(prev: dict[str, Any] | None, now: datetime | None = None) -> dict[str, dict[str, Any]]:
+    """The checks of a repo's last result (*prev*) that passed within their cadence: not read again yet."""
+    from auditor import limits
+
+    now = now or datetime.now(UTC)
+    last = {c.get("id"): c for c in (prev or {}).get("checks") or [] if isinstance(c, dict)}
+    out = {}
+    for c in CHECKS:
+        old = last.get(c.id)
+        if not c.every_days or not old or old.get("status") != PASS:
+            continue
+        try:
+            age = (now - datetime.fromisoformat(str(old.get("checked_at")))).total_seconds() / 86400
+        except (TypeError, ValueError):
+            continue
+        if 0 <= age < limits.number(c.every_days):
+            out[c.id] = old
     return out
 
 
@@ -1046,7 +1093,7 @@ def level_of(checks: list[dict[str, Any]], threshold: float = THRESHOLD) -> dict
     level = 0
     by_level = []
     for n, name in LEVELS:
-        mine = [c for c in checks if c["level"] == n]
+        mine = [c for c in checks if c["level"] == n and c.get("scored", True)]
         p = sum(c["status"] == PASS for c in mine)
         u = sum(c["status"] == UNKNOWN for c in mine)
         total = len(mine) or 1
@@ -1069,7 +1116,7 @@ def assess(repo: str, tree: Tree, ctx: Ctx) -> dict[str, Any]:
     nxt = (lv["at_least"] or 0) + 1
     return {"dev_sha": tree.sha, **lv,
             # what stands between this repo and the next level, and everything else that failed
-            "next_level": [c for c in checks if c["level"] == nxt and c["status"] != PASS],
+            "next_level": [c for c in checks if c["level"] == nxt and c["status"] != PASS and c.get("scored", True)],
             "failing": [c for c in checks if c["status"] == FAIL],
             "checks": checks}
 
@@ -1157,7 +1204,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     if ci_status is None:
         ci_status = github_ci_status(mirrors_path)
     test_env = load_test_env(out)
-    prev = ((load_report(out) or {}).get("repos") or {}) if repos else {}
+    last = (load_report(out) or {}).get("repos") or {}
+    prev = last if repos else {}
     results: dict[str, dict[str, Any]] = {}
     for name in sorted(paths):
         if repos and name not in repos:
@@ -1170,7 +1218,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
             results[name] = {"level": None, "name": "unknown", "at_least": None, "reason": str(exc)[:300],
                              "checks": [], "failing": [], "next_level": []}
             continue
-        results[name] = assess(name, tree, Ctx(name, mirrors, test_env, ci_status=ci_status))
+        carried = {} if repos else carried_checks(last.get(name))
+        results[name] = assess(name, tree, Ctx(name, mirrors, test_env, ci_status=ci_status, carried=carried))
     try:
         outcomes = outcomes_by_repo(load_packs(out))
     except Exception as exc:
