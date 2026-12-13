@@ -163,6 +163,11 @@ def cache_root(output_dir: str | Path | None = None) -> Path:
     return root.resolve()
 
 
+def cache_repo(top: Path, output_dir: str | Path | None = None) -> Path:
+    """The bare cache repository :func:`resolve_base` fetches *top*'s branch into (objects borrowed from *top*)."""
+    return cache_root(output_dir) / f"{top.name}-{hashlib.sha1(str(top).encode()).hexdigest()[:8]}.git"
+
+
 def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path | None = None,
                  fetch: bool | None = None, force: bool = False) -> BaseRef:
     """The commit a patch for *repo_path* should be validated on, fetching *branch* first.
@@ -194,8 +199,8 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return _mirror_base(top, prefix, branch, f"cache dir {root} unusable: {exc}")
-    key = f"{top.name}-{hashlib.sha1(str(top).encode()).hexdigest()[:8]}"
-    cache = root / f"{key}.git"
+    cache = cache_repo(top, output_dir)
+    key = cache.name.removesuffix(".git")
     # one stamp per branch: a fetch of dev says nothing about how old the cached origin/main is
     stamp = root / f".{key}.{hashlib.sha1(branch.encode()).hexdigest()[:8]}.fetched"
     ttl = _float_env("AI_AUDIT_VALIDATE_FETCH_TTL_S", 60)
