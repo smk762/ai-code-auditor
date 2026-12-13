@@ -956,7 +956,9 @@ def run_checks(tree: Tree, ctx: Ctx) -> list[dict[str, Any]]:
     out = []
     for c in CHECKS:
         if c.id in ctx.carried:
-            out.append(ctx.carried[c.id])
+            # as it was read, but whether a level counts it is today's code's call, not the old report's
+            kept = {k: v for k, v in ctx.carried[c.id].items() if k != "scored"}
+            out.append(kept if c.scored else {**kept, "scored": False})
             continue
         try:
             r = c.fn(tree, ctx)

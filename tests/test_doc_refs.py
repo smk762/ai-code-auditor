@@ -111,6 +111,9 @@ def test_a_gate_or_key_that_shares_a_modules_name_resolves_where_the_source_writ
 def test_a_dotted_module_a_submodule_and_a_template_copy_resolve() -> None:
     assert _dead("`auditor.wiki.refresh`, `wiki.refresh` and `wiki.refresh.stale_pages` are the refresh.") == []
     assert _dead("The generated package's `tests/test_flow.py::test_a` checks it.") == []
+    # A template's copy at the path itself: the file isn't there to read for the name, so the name isn't asked.
+    at_root = _assess("`tests/test_gen.py::test_a` checks it.", files={"tests/test_gen.py.jinja": "def test_a(): ...\n"})
+    assert at_root["dead"] == [] and at_root["unread"] == [] and at_root["judged"] == 1
     assert _dead("`wiki.gone_page` is the refresh.") == ["wiki.gone_page"]
     # ``file.symbol`` on a path: the file is looked for, the symbol (any language) is not.
     for doc in ("The helper is `lib/csp.cspHeader`.", "The helper is `lib/gone.cspHeader`."):
@@ -149,6 +152,31 @@ def test_a_path_into_another_repo_is_read_in_its_mirror_and_is_unknown_when_that
     assert rr.check_doc_refs(tree, Ctx("demo", mirrors, None)).status == FAIL
     tree = DictTree({**REPO, "CLAUDE.md": "Read `../argus-gone/SUITE.md`.\n"})
     assert rr.check_doc_refs(tree, Ctx("demo", mirrors, None)).status == UNKNOWN
+    # A neighbour that can't be read may be the one that has it: the line names it, no line does, or a route.
+    for doc in ("argus-gone's `auditor/check-cloud-init.sh` refuses it.", "Run `auditor/check-cloud-init.sh`.",
+                "The rules are at `GET /audit/house-rules`."):
+        tree = DictTree({**REPO, "CLAUDE.md": doc + "\n"})
+        got = dr.assess(tree, "demo", mirrors)
+        assert got["dead"] == [] and len(got["unread"]) == 1 and "argus-gone" in got["unread"][0], doc
+        assert rr.check_doc_refs(tree, Ctx("demo", mirrors, None)).status == UNKNOWN
+    # What a readable one has still resolves, and what was deleted here is dead, whatever can't be read.
+    tree = DictTree({**REPO, "CLAUDE.md": "Read `auditor/SUITE.md` and `auditor/old.py`.\n"})
+    tree.history = {"auditor/old.py"}  # type: ignore[attr-defined]
+    both = Mirrors({"argus-gone": Path("/nonexistent")}, trees={"argus-core": DictTree({"auditor/SUITE.md": ""})})
+    got = dr.assess(tree, "demo", both)
+    assert [r["text"] for r in got["dead"]] == ["auditor/old.py"] and got["unread"] == [] and got["judged"] == 2
+
+
+def test_a_gitignored_path_is_skipped_from_a_nested_doc_and_by_a_nested_gitignore() -> None:
+    nested = {"web/.gitignore": "dist/\n/.cache\n"}
+    for doc, name in (("Copy it to `../reports/out.json`.", "web/CLAUDE.md"),
+                      ("The build lands in `web/dist/index.js` and `web/.cache/build.json`.", "AGENTS.md"),
+                      ("The build lands in `dist/index.js`.", "web/CLAUDE.md")):
+        got = _assess(doc, files=nested, name=name)
+        assert got["dead"] == [] and got["judged"] == 0, (doc, got)
+    # A nested .gitignore speaks only for its own directory, and a path it doesn't name is still judged.
+    assert _dead("The build lands in `docs/dist/index.js`.", files=nested) == ["docs/dist/index.js"]
+    assert _dead("See `../auditor/gone.py`.", files=nested, name="web/CLAUDE.md") == ["../auditor/gone.py"]
 
 
 def test_every_agent_doc_is_read_and_fixture_or_vendored_ones_are_not() -> None:
@@ -247,6 +275,9 @@ def test_a_carried_result_is_reported_as_it_was_and_a_fresh_one_is_stamped() -> 
             "scored": False, "checked_at": "2026-12-10T00:00:00+00:00"}
     carried = rr.run_checks(tree, Ctx("demo", Mirrors(), None, carried={"doc_refs": kept}))
     assert next(c for c in carried if c["id"] == "doc_refs") == kept
+    # Whether a level counts it is the check's own word, not the old report's.
+    stale = rr.run_checks(tree, Ctx("demo", Mirrors(), None, carried={"doc_refs": {**kept, "scored": True}}))
+    assert next(c for c in stale if c["id"] == "doc_refs") == kept
     fresh = next(c for c in rr.run_checks(tree, Ctx("demo", Mirrors(), None)) if c["id"] == "doc_refs")
     assert fresh["status"] == FAIL and fresh["scored"] is False
     assert datetime.fromisoformat(fresh["checked_at"]) > datetime(2026, 12, 12, tzinfo=UTC)
@@ -284,3 +315,30 @@ def test_a_failing_unscored_check_is_listed_as_failing_but_not_as_what_the_next_
     got = rr.assess("demo", DictTree(files), Ctx("demo", Mirrors(), None))
     assert "doc_refs" in [c["id"] for c in got["failing"]]
     assert "doc_refs" not in [c["id"] for c in got["next_level"]]
+
+
+def test_what_only_looks_like_a_reference_is_not_a_dead_one() -> None:
+    # A branch name or two choices under a top-level directory, and what a command makes.
+    for doc in ("Name branches like `docs/fix-typo` or `auditor/cleanup`.", "Pick `docs/tests`.",
+                "```bash\ncp docs/guide.md docs/local-notes.md\nmkdir docs/drafts/\n```"):
+        assert _dead(doc) == [], doc
+    assert _dead("```bash\ncp docs/gone.md docs/local-notes.md\n```") == ["docs/gone.md"]
+    assert _dead("Read `docs/gone.md` and `docs/gone/`.") == ["docs/gone.md", "docs/gone/"]
+    # A word after the script's name is a subcommand only where a command starts.
+    assert _dead("```bash\n# demo is installed by pip\necho demo works\n```") == []
+    assert _dead("```bash\n$ demo gone\nFOO=1 demo lost && demo scan\n```") == ["demo gone", "demo lost"]
+
+
+def test_a_subcommand_named_by_its_function_resolves() -> None:
+    click = {"cli.py": "@main.command()\ndef scan():\n    pass\n\n@main.command()\ndef harness_change():\n    pass\n"}
+    assert _dead("Run `demo scan --dry-run`, then `demo harness-change add`.", files=click) == []
+    assert _dead("Run `demo gone`.", files=click) == ["demo gone"]
+
+
+def test_a_route_under_a_router_prefix_or_with_an_example_value_resolves() -> None:
+    mounted = {"auditor/api.py": 'router = APIRouter(prefix="/audit")\n@router.get("/agent-flow")\ndef f(): ...\n'
+                                 'URL = "/audit/x"\n'}
+    assert _dead("Fetch `GET /audit/agent-flow`.", files=mounted) == []
+    assert _dead("Fetch `GET /audit/gone-flow`.", files=mounted) == ["GET /audit/gone-flow"]
+    assert _dead("```bash\ncurl -X GET /audit/packs/pack-123\n```") == []
+    assert _dead("```bash\ncurl -X GET /audit/gone/pack-123\n```") == ["GET /audit/gone/pack-123"]

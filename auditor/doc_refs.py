@@ -20,26 +20,28 @@ What is read as a reference, in inline code, link targets and fenced blocks:
 ``symbol``   ``module.name`` where ``module`` is a Python file in the tree: ``name`` must be defined,
              assigned or imported in it, be a submodule, or (a gate or config key that shares a module's
              name) be written out in the source
-``command``  a subcommand of a console script the repo declares (``[project.scripts]``): it must be a
-             quoted string in the repo's Python
-``route``    ``GET /a/b``: the path up to its first parameter must be in this repo's source, or in
-             another scanned repo's (its API, called from here)
+``command``  a subcommand of a console script the repo declares (``[project.scripts]``), where a command
+             starts: it must be a quoted string in the repo's Python, or a function of that name
+``route``    ``GET /a/b``: the path up to its first parameter must be in this repo's source (whole, or as
+             a router's quoted prefix and the quoted rest), or in another scanned repo's (its API, called
+             from here). An example value (``/packs/pack-123``) stands for a parameter
 ===========  ==============================================================================================
 
 Precision comes first: a miss costs nothing, a false alarm opens a pack. So a reference is judged only
 when it is anchored in the repo, and these are skipped, never failed: a bare name (``cli.py``, ``out/``), a
 path whose first segment is no directory here (``origin/dev``, an ``owner/repo`` slug, a MIME type), a host
 path, a glob, a placeholder (``tests/test_x.py``, ``a/.../b.py``), a gitignored path, a dotted name whose
-module isn't a file here, a script the repo doesn't declare, and a route whose first segment the repo
-never names.
+module isn't a file here, a script the repo doesn't declare, a route whose first segment the repo
+never names, what a documented ``cp``, ``mv``, ``ln``, ``mkdir`` or ``touch`` makes, and a path that never
+was on the branch and has neither a file extension nor a closing ``/`` (``docs/fix-typo`` may be a branch).
 
 A doc also names files in the repos beside it ("argus-halo's ``scripts/check.sh``"). A path missing here
 resolves when a scanned repo the same lines name has it. Otherwise the repo's own history decides: a path
 that was on the branch and is gone was deleted or moved, so the reference is dead; one that never was
-resolves if any scanned repo has it. A reference into another repo that can't be read is unknown.
+resolves if any scanned repo has it. A reference that a repo which can't be read may hold is unknown.
 
 Measured on the 33 mirrors (2026-12-13): 494 references judged in under 4 s, one dead and no false alarm;
-with each resolved reference's target taken away in turn, 291 of 310 paths (94%) and 26 of 26 symbols were
+with each resolved reference's target taken away in turn, 267 of 284 paths (94%) and 27 of 27 symbols were
 caught. The misses are generic paths (``docs/adr/``) on a line that names another repo that has one too.
 
 The check fails when any judged reference resolves to nothing. ``ai-audit readiness --doc-refs`` lists each
@@ -51,6 +53,7 @@ import fnmatch
 import re
 import subprocess
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
@@ -79,6 +82,9 @@ _EXTS = frozenset({"py", "pyi", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "
 # Names an example uses for "some file" or "some test": never a claim about this repo.
 _PLACEHOLDER_RE = re.compile(r"^(?:test_)?(?:x|y|z|foo|bar|baz|name|example|something|thing|file|module|my\w*|your\w*)"
                              r"(?:_test)?$", re.IGNORECASE)
+# What may stand before a command on its line, and the commands whose arguments name what they make.
+_LEADS = frozenset({"$", "sudo", "&&", "||", "|", ";", "run", "exec", "time", "then", "do"})
+_MAKES_LAST, _MAKES_ALL = frozenset({"cp", "mv", "ln"}), frozenset({"mkdir", "touch"})
 _TEMPLATE = (".jinja", ".j2", ".tmpl")  # a project template's copy of the file (copier, cookiecutter)
 _SOURCE = ("*.py", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.go", "*.rs", "*.yaml", "*.yml", "*.json")
 
@@ -154,12 +160,20 @@ def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[
         for m in _ROUTE_RE.finditer(code):
             found.append((off + m.start(), ROUTE, f"{m.group(1)} {m.group(2).rstrip('.,;:')}"))
         toks = code.split()
+        comment = code.lstrip().startswith("#")
+        verb = next((t for t in toks if t not in ("$", "sudo")), "")
         for i, raw in enumerate(toks):
             tok = _clean(raw)
-            if tok in scripts and i + 1 < len(toks) and re.fullmatch(r"[a-z][a-z0-9-]*", toks[i + 1]):
-                found.append((off, COMMAND, f"{tok} {toks[i + 1]}"))
+            if tok in scripts:
+                # A command only where one starts: "# demo is installed by pip" names no subcommand.
+                starts = i == 0 or toks[i - 1] in _LEADS or "=" in toks[i - 1]
+                if (starts and not comment and i + 1 < len(toks)
+                        and re.fullmatch(r"[a-z][a-z0-9-]*", toks[i + 1])):
+                    found.append((off, COMMAND, f"{tok} {toks[i + 1]}"))
             elif _DOTTED_RE.match(tok) and not _is_file_name(tok):
                 found.append((off, SYMBOL, tok))
+            elif verb in _MAKES_ALL or (verb in _MAKES_LAST and i == len(toks) - 1):
+                continue  # what the command makes: not on dev until it is run
             elif _pathish(tok):
                 found.append((off, PATH, tok))
     for m in _LINK_RE.finditer(_SPAN_RE.sub(_blank, prose)):
@@ -200,7 +214,7 @@ class Index:
         for f in tree.files:
             self.dirs.update(_parents(f))
         self.top = {f.split("/", 1)[0] for f in tree.files}
-        self._ignored: list[str] | None = None
+        self._ignored: dict[str, list[str]] = {}  # directory ("" is the root) → its .gitignore's patterns
         self._deleted: set[str] | None = None
         self._scripts: frozenset[str] | None = None
         self._grep: dict[str, bool] = {}
@@ -231,23 +245,31 @@ class Index:
         tail = "/" + path
         return path in self._deleted or any(f.endswith(tail) for f in self._deleted)
 
-    def ignored(self, path: str) -> bool:
-        """Whether the root ``.gitignore`` names *path* or a directory above it (generated, so never on dev)."""
-        if self._ignored is None:
+    def _ignore_patterns(self, base: str) -> list[str]:
+        """The patterns of the ``.gitignore`` in directory *base* ("" is the root)."""
+        if base not in self._ignored:
+            name = f"{base}/.gitignore" if base else ".gitignore"
             try:
-                lines = self.tree.text(".gitignore").splitlines() if self.tree.has(".gitignore") else []
+                lines = self.tree.text(name).splitlines() if self.tree.has(name) else []
             except Unreadable:
                 lines = []
-            self._ignored = [p.strip().strip("/") for p in lines
-                             if p.strip() and not p.lstrip().startswith(("#", "!"))]
+            self._ignored[base] = [p.strip().strip("/") for p in lines
+                                   if p.strip() and not p.lstrip().startswith(("#", "!"))]
+        return self._ignored[base]
+
+    def ignored(self, path: str) -> bool:
+        """Whether a ``.gitignore``, at the root or in a directory above *path*, names *path* or a directory
+        above it (generated, so never on dev). A nested one's patterns are read from its own directory."""
         parts = path.split("/")
-        prefixes = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
-        for pat in self._ignored:
-            if "/" in pat:
-                if any(fnmatch.fnmatchcase(p, pat) for p in prefixes):
+        for depth in range(len(parts)):
+            rel = parts[depth:]
+            prefixes = ["/".join(rel[:i]) for i in range(1, len(rel) + 1)]
+            for pat in self._ignore_patterns("/".join(parts[:depth])):
+                if "/" in pat:
+                    if any(fnmatch.fnmatchcase(p, pat) for p in prefixes):
+                        return True
+                elif any(fnmatch.fnmatchcase(seg, pat) for seg in rel):
                     return True
-            elif any(fnmatch.fnmatchcase(seg, pat) for seg in parts):
-                return True
         return False
 
     def scripts(self) -> frozenset[str]:
@@ -311,9 +333,9 @@ def _other(name: str, ctx: Run) -> Index:
     return _index(ctx.mirrors.tree(name), ctx)
 
 
-def _others(ctx: Run, near: str | None = None) -> list[Index]:
+def _others(ctx: Run, near: str | None = None, unread: list[str] | None = None) -> list[Index]:
     """Every other scanned repo that can be read; with *near*, only the ones that text names (in full, or
-    without the suite's prefix: "echo's ``docs/voice.md``")."""
+    without the suite's prefix: "echo's ``docs/voice.md``"). Why one couldn't be read is added to *unread*."""
     out = []
     for name in ctx.mirrors.names():
         if ctx.mirrors.aliases.get(name, name) == ctx.repo:
@@ -325,9 +347,22 @@ def _others(ctx: Run, near: str | None = None) -> list[Index]:
             continue
         try:
             out.append(_other(name, ctx))
-        except Unreadable:
-            continue
+        except Unreadable as exc:
+            if unread is not None and str(exc) not in unread:  # an alias and its repo are one mirror
+                unread.append(str(exc))
     return out
+
+
+def _in_others(ctx: Run, holds: Callable[[Index], bool], near: str | None = None) -> bool:
+    """Whether another scanned repo (with *near*, one that text names) *holds* what a reference names. Raises
+    :class:`Unreadable` when none that could be read does and one couldn't be: that one may hold it, so the
+    reference is unknown, never dead."""
+    unread: list[str] = []
+    if any(holds(o) for o in _others(ctx, near, unread)):
+        return True
+    if unread:
+        raise Unreadable("; ".join(unread[:3]))
+    return False
 
 
 def _resolve_path(ref: Ref, idx: Index, ctx: Run) -> bool | None:
@@ -346,7 +381,10 @@ def _resolve_path(ref: Ref, idx: Index, ctx: Run) -> bool | None:
                 if not rest or ".." in rest or not ctx.mirrors.known(rest[0]):
                     return None
                 return len(rest) == 1 or _other(rest[0], ctx).has("/".join(rest[1:]))
-        return idx.has("/".join(here)) if here else True
+        inner = "/".join(here)
+        if not here or idx.has(inner):
+            return True
+        return None if idx.ignored(inner) else False
     path = "/".join(parts)
     local = "/".join([*here, *parts])
     for p in (path, local):
@@ -360,13 +398,16 @@ def _resolve_path(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     if "." in name.strip(".") and name.rpartition(".")[2] not in _EXTS:  # ``lib/style.tintMatrix``: file.symbol
         return True if idx.stem(path.rpartition(".")[0]) else None
     # A doc also names files in the repos beside it ("argus-halo's `scripts/check.sh`").
-    if any(o.has(path) for o in _others(ctx, ref.near)):
+    if _in_others(ctx, lambda o: o.has(path), ref.near):
         return True
     if idx.was_here(path):
         return False  # deleted or moved here, and the doc names no other repo that has it
     if not (parts[0] in idx.top or idx.has("/".join([*here, parts[0]])) or idx.tail(parts[0])):
         return None
-    return any(o.has(path) for o in _others(ctx))  # never this repo's: a neighbour's, or nobody's
+    if not (_is_file_name(name) or target.endswith("/")):
+        # ``docs/fix-typo`` may be a branch, ``docs/tests`` two choices: only a file or a directory is a claim.
+        return True if any(o.has(path) for o in _others(ctx, None)) else None
+    return _in_others(ctx, lambda o: o.has(path))  # never this repo's: a neighbour's, or nobody's
 
 
 def _resolve_link(ref: Ref, idx: Index, ctx: Run) -> bool | None:
@@ -387,9 +428,9 @@ def _resolve_link(ref: Ref, idx: Index, ctx: Run) -> bool | None:
 
 def _defines(idx: Index, path: str, node: str) -> bool:
     """Whether *path* defines the test or name a ``file::name`` reference gives (true for none, a placeholder,
-    or a file that isn't Python)."""
+    a file that isn't Python, or one that is here only as a template's copy)."""
     name = node.split("::")[0].split("[")[0]
-    if not name or _PLACEHOLDER_RE.match(name) or not path.endswith(".py"):
+    if not name or _PLACEHOLDER_RE.match(name) or not path.endswith(".py") or path not in idx.files:
         return True
     return bool(re.search(_DEF.format(re.escape(name)), idx.tree.text(path), re.MULTILINE))
 
@@ -436,13 +477,33 @@ def _resolve_route(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     head = "/" + lit.strip("/").split("/", 1)[0]
     if lit.count("/") < 2 or not idx.contains(head + "/"):
         return None  # too short to tell, or a service this repo doesn't hold
-    return idx.contains(lit) or any(o.contains(lit) for o in _others(ctx))  # another repo's API, called here
+    if idx.contains(lit) or _mounted(idx, lit):
+        return True
+    # An example value where the route has a parameter (``/audit/packs/pack-123``): the part before it,
+    # followed by a parameter, is the route.
+    segs = lit.strip("/").split("/")
+    cut = next((i for i, seg in enumerate(segs) if any(c.isdigit() for c in seg)), len(segs))
+    if 2 <= cut < len(segs) and idx.contains("/" + "/".join(segs[:cut]) + "/"):
+        return True
+    return _in_others(ctx, lambda o: o.contains(lit) or _mounted(o, lit))  # another repo's API, called here
+
+
+def _mounted(idx: Index, lit: str) -> bool:
+    """Whether the source writes *lit* in two quoted halves: a router's prefix and the route under it."""
+    segs = lit.strip("/").split("/")
+    for i in range(1, len(segs)):
+        pre, suf = "/" + "/".join(segs[:i]), "/" + "/".join(segs[i:])
+        if any(idx.contains(q + pre + q) for q in "\"'") and any(idx.contains(q + suf + q) for q in "\"'"):
+            return True
+    return False
 
 
 def _resolve_command(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     sub = ref.text.split(" ", 1)[1]
-    idx.grep([f'"{sub}"', f"'{sub}'"], ("*.py",))
-    return idx.contains(f'"{sub}"') or idx.contains(f"'{sub}'")
+    # argparse writes the name as a string; click and typer take it from the function.
+    named = [f'"{sub}"', f"'{sub}'", f"def {sub.replace('-', '_')}("]
+    idx.grep(named, ("*.py",))
+    return any(idx.contains(s) for s in named)
 
 
 _RESOLVERS = {PATH: _resolve_path, LINK: _resolve_link, SYMBOL: _resolve_symbol, ROUTE: _resolve_route, COMMAND: _resolve_command}
