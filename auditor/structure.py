@@ -68,7 +68,7 @@ class Unreadable(Exception):
 
 
 def in_scope(path: str) -> bool:
-    from auditor.evidence import is_test_file
+    from auditor.change_kinds import is_test_file  # stdlib only: the scan child runs with no packages (-S)
 
     p = PurePosixPath(path)
     return (p.suffix == ".py" and p.name != "conftest.py" and not is_test_file(path)
