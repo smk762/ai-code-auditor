@@ -78,14 +78,15 @@ def test_a_profile_with_no_autonomy_file_keeps_the_suite_list(tmp_path: Path, mo
 
 
 @pytest.mark.parametrize("content", ["- a\n- b\n", "just a string\n", "42\n"])
-def test_pack_facts_non_mapping_pack_is_high(tmp_path: Path, content: str) -> None:
-    (tmp_path / "packs").mkdir(exist_ok=True)
+def test_pack_facts_non_mapping_pack_is_high(tmp_path: Path, content: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import yaml
+
     from auditor import agent_pack
 
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(agent_pack, "load_pack", lambda *_a, **_k: __import__("yaml").safe_load(content))
-    try:
-        tiers, titles = au._pack_facts(tmp_path, ["p"])
-    finally:
-        monkey.undo()
-    assert tiers == ["HIGH"] and titles == [""]
+    path = agent_pack.pack_file_path(tmp_path, "p")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    assert au._pack_facts(tmp_path, ["p"]) == (["HIGH"], [""])  # the real loader on a real file
+    # and a loader that hands back the non-mapping as-is still fails closed
+    monkeypatch.setattr(agent_pack, "load_pack", lambda *_a, **_k: yaml.safe_load(content))
+    assert au._pack_facts(tmp_path, ["p"]) == (["HIGH"], [""])
