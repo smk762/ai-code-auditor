@@ -105,6 +105,18 @@ def test_a_manual_metric_is_observed_by_hand_only(tmp_path: Path) -> None:
     assert row["verdict"] == "as_expected"
 
 
+def test_a_gate_metric_never_takes_a_typed_in_value(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-0afe4d4650: a gate metric's verdict rests on the gate's reading, so a value given by
+    hand (the CLI's --value) is refused; only the nightly passes a reading on."""
+    _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
+    c = _add(tmp_path)
+    with pytest.raises(hc.HarnessChangeError, match="gate metric"):
+        hc.observe(tmp_path, c["id"], after={"value": 0.99, "n": 500, "min_n": 10})
+    assert hc.load(tmp_path)[0]["observations"] == []
+    hc.observe(tmp_path, c["id"], after={"value": 0.8, "n": 20, "min_n": 10}, source="nightly")
+    assert len(hc.load(tmp_path)[0]["observations"]) == 1
+
+
 def test_nightly_observes_when_due_retries_thin_samples_weekly_and_stops_once_decided(tmp_path: Path) -> None:
     _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
     c = _add(tmp_path)

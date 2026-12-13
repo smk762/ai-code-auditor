@@ -386,6 +386,9 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
     if change is None:
         raise HarnessChangeError(f"no change {change_id!r}")
     now = now or datetime.now(UTC)
+    if after is not None and not change["metric"].startswith(MANUAL) and source != "nightly":
+        # a gate metric's value is the gate's reading (the nightly passes it on): never one a caller types in
+        raise HarnessChangeError(f"{change['metric']} is a gate metric: it is read from the gate, not given a value")
     if after is None:
         if change["metric"].startswith(MANUAL):
             raise HarnessChangeError("a manual metric is observed with --value, --n and --min-n")
