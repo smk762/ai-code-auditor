@@ -6,7 +6,9 @@ rule, and the session judged it wrong. The rule is the one the pack records (``p
 ``bandit`` or ``suite``, and the rule id in its ``provenance.finding_id``, ``<source>:<rule>:<path>:<line>``), never
 a rule named in a title, a brief or an agent's feedback text. "Judged wrong" is the pack's status after the session
 (``wontfix``) or ``false_positive`` feedback the session left on its own pack; feedback the session left in another
-category last (``too_big``, ``blocked_by_env``, ...) says the finding may be real, so it doesn't count.
+category last (``too_big``, ``blocked_by_env``, ...) says the finding may be real, so it doesn't count. Nor does a
+``wontfix`` no session decided: a pick the hand-off skipped or the plan refused (someone else closed the pack), or a
+pack closed as another's duplicate. The hold is recorded even when the rule-fix pack can't be written.
 
 **The hold** is per rule and per repo: a row ``{source, rule, repo, ...}`` in ``pack_loop/rule-holds-<night>.jsonl``,
 where the night is the UTC date the run started (``Report.started_at``). Pre-flight (:mod:`auditor.pack_preflight`)
@@ -37,10 +39,13 @@ from pathlib import Path
 from typing import Any
 
 from auditor import pack_feedback
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
 KIND = "rule_fix"
+#: who pre-flight signs its skip notes as (``pack_preflight.AGENT``); here because pre-flight imports this module
+PREFLIGHT_AGENT = "pack-loop:preflight"
 SCANNER_SOURCES = frozenset({"semgrep", "bandit", "suite"})
 # Where each scanner's rule is fixed or excluded: the pack's repo.
 RULE_HOME = {"suite": "argus-ci", "semgrep": "ai-code-auditor", "bandit": "ai-code-auditor"}
@@ -89,12 +94,8 @@ def _file(output_dir: str | Path, night: str) -> Path:
 
 def holds(output_dir: str | Path, night: str) -> list[dict[str, Any]]:
     """The night's hold rows (each a pack judged wrong: its rule, repo and id)."""
-    try:
-        text = _file(output_dir, night).read_text(encoding="utf-8")
-    except OSError:
-        return []
     rows = []
-    for line in text.splitlines():
+    for line in read_text_lenient(_file(output_dir, night), default="").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
@@ -122,7 +123,6 @@ def held(output_dir: str | Path, night: str, data: dict[str, Any]) -> str:
 def judged_wrong(output_dir: str | Path, pack_id: str, *, started_at: str, status_after: str) -> str:
     """Why the session that started at *started_at* judged its pack wrong (``wontfix``, ``false_positive``), or "".
     Only feedback left on this pack during the session counts, and only its category."""
-    from auditor.pack_preflight import AGENT as PREFLIGHT_AGENT
     from auditor.work import _ts
 
     start = _ts(started_at)
@@ -246,9 +246,16 @@ def after_session(output_dir: str | Path, night: str, *, pack_id: str, started_a
     why = judged_wrong(output_dir, pack_id, started_at=started_at, status_after=status_after)
     if not why:
         return None
+    if why == "wontfix" and (data.get("governance") or {}).get("duplicate_of"):
+        return None  # closed as another pack's duplicate: nothing here says the rule is wrong
     repo = _repo(data)
     fp = {"pack_id": pack_id, "repo": repo, "why": why, "at": started_at}
-    fix, happened = ensure_fix_pack(output_dir, source, rule, fp)
+    fix = fix_pack_id(source, rule)
+    try:
+        fix, happened = ensure_fix_pack(output_dir, source, rule, fp)
+    except Exception:  # noqa: BLE001 — the hold is what saves the sessions: a fix pack that can't be written never drops it
+        logger.exception("pack-loop: couldn't list %s on %s; the hold is still recorded", pack_id, fix)
+        happened = "failed"
     row = {"night": night, "source": source, "rule": rule, "repo": repo, "pack_id": pack_id, "why": why,
            "at": started_at, "fix_pack": fix, "fix_pack_was": happened}
     record(output_dir, night, row)

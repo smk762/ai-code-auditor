@@ -169,6 +169,49 @@ def test_what_counts_as_judged_wrong(tmp_path):
     assert rule_hold.judged_wrong(out, "x", started_at=later, status_after="open") == ""
 
 
+def test_a_pick_no_session_worked_or_closed_as_a_duplicate_holds_nothing(loop):
+    out, night = loop
+    hold_file = out / "pack_loop" / f"rule-holds-{NIGHT1}.jsonl"
+    start = datetime.now(UTC).isoformat()
+    pick = pack_loop.Pick(id="a", repo="r", severity="MEDIUM", score=0.5, status="open", checkout="")
+    _set_status(out, "a", "wontfix")  # someone closed it between the pick and its session: the hand-off skips it
+    for o in (pack_loop.Outcome(pick=pick, started_at=start, status_after="wontfix",
+                                error="hand-off skipped it: status is wontfix"),
+              pack_loop.Outcome(pick=pick, started_at=start, status_after="wontfix", limited=True, worktree="/wt")):
+        pack_loop._hold_rule(out, NIGHT1, o)
+    assert not hold_file.exists() and not list((out / "agent_packs").glob("pack-rule-fix-*.yaml"))
+    p = out / "agent_packs" / "a.yaml"  # closed as another pack's duplicate: not a verdict on the rule
+    p.write_text(yaml.safe_dump({**yaml.safe_load(p.read_text()), "governance": {"duplicate_of": "b"}}))
+    assert rule_hold.after_session(out, NIGHT1, pack_id="a", started_at=start, status_after="wontfix") is None
+    assert not hold_file.exists()
+    rep, worked = night(NIGHT1, ["b", "b2"])
+    assert rep.preflight == [] and worked == ["b", "b2"]
+
+
+def test_the_hold_stands_when_the_rule_fix_pack_cant_be_written(loop, monkeypatch):
+    out, night = loop
+
+    def broken(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rule_hold, "ensure_fix_pack", broken)
+    night(NIGHT1, ["a"], judged=("a",))
+    rep, worked = night(NIGHT1, ["b"])
+    assert [o.pick.id for o in rep.preflight] == ["b"] and worked == []
+    assert rule_hold.holds(out, NIGHT1)[0]["fix_pack_was"] == "failed"
+
+
+def test_a_pack_held_night_after_night_gets_one_note_not_one_a_night(loop):
+    out, night = loop
+    night(NIGHT1, ["a"], judged=("a",))
+    night(NIGHT1, ["b2"])
+    night(NIGHT2, ["b"], judged=("b",))  # another pack sets the hold the next night
+    rep, _ = night(NIGHT2, ["b2"])
+    assert [o.pick.id for o in rep.preflight] == ["b2"] and "(b)" in rep.preflight[0].preflight
+    notes = [f for f in pack_feedback.for_pack(out, "b2") if f["agent"] == pack_preflight.AGENT]
+    assert len(notes) == 1 and "rule_held" in notes[0]["message"]
+
+
 @pytest.mark.parametrize("prov, want", [
     ({"source": "semgrep", "finding_id": "semgrep:python.x.y:a.py:3"}, ("semgrep", "python.x.y")),
     ({"source": "bandit", "finding_id": "bandit:B310:a.py:3"}, ("bandit", "B310")),

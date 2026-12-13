@@ -1420,7 +1420,11 @@ def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
 
 def _hold_rule(out: Path, night: str, o: Outcome) -> None:
     """If *o*'s session judged a scanner rule's finding wrong, hold that rule in that repo tonight and list the
-    pack on the rule's fix pack (:mod:`auditor.rule_hold`). Never stops the loop."""
+    pack on the rule's fix pack (:mod:`auditor.rule_hold`). Never stops the loop. An outcome no session worked (the
+    hand-off skipped the pick, it failed before its worktree, the plan refused it) judged nothing, whatever the
+    pack's status says by then: someone else closed it."""
+    if o.limited or (o.error and not o.worktree):
+        return
     try:
         rule_hold.after_session(out, night, pack_id=o.pick.id, started_at=o.started_at, status_after=o.status_after)
     except Exception:  # noqa: BLE001 — a hold not recorded costs a session, never the run
@@ -1722,7 +1726,8 @@ def _tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def render(rep: Report, *, show: int = 15) -> str:
     lines = [f"Pack loop · {len(rep.picks)} packs eligible, {len(rep.skipped)} skipped · stopped: {rep.stopped}"]
     if rep.preflight:
-        lines.append(f"Pre-flight skipped {len(rep.preflight)} (the finding can't hold on dev, no session):")
+        lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, or its "
+                     "rule is held tonight):")
         lines += [f"  {o.pick.severity:8} {o.pick.id}: {o.preflight[:140]}" for o in rep.preflight[:show]]
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")
