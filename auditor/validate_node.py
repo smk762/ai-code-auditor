@@ -479,6 +479,12 @@ def _gap_from_patch(script: str, args: list[str], root: Path, tree: Path,
     return base_res.passed or not _env_gap_is_the_cause(base_root, script, base_res.raw_output)
 
 
+def _headed(header: str, out: str) -> str:
+    """*header* then the tail of *out*, within ``_OUTPUT_LIMIT``: the header says what failed, so it is the part
+    kept (a tail slice of header + out would cut it first)."""
+    return header + (out or "")[len(header) - _OUTPUT_LIMIT:] if len(header) < _OUTPUT_LIMIT else header[:_OUTPUT_LIMIT]
+
+
 def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tree: Callable[[], Path | None],
                   cache_dir: Path, timeout_s: int, res: ValidationResult, label: str,
                   notes: list[str]) -> ValidationResult:
@@ -500,8 +506,8 @@ def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tre
         return res
     new = patched - error_ids(script, base_res.raw_output, base_root)
     if new:
-        res.raw_output = (f"new {script} errors from this patch: {'; '.join(sorted(new))[:1500]}\n"
-                          + res.raw_output)[-_OUTPUT_LIMIT:]
+        res.raw_output = _headed(f"new {script} errors from this patch: {'; '.join(sorted(new))[:1500]}\n",
+                                 res.raw_output)
         return res
     notes.append(f"{label}: {script} fails on the base branch too ({sum(patched.values())} error(s)), not counted")
     return ValidationResult(passed=True, tool=TOOL, duration_ms=res.duration_ms + base_res.duration_ms,
@@ -598,8 +604,8 @@ def validate_node_projects(
                 # no base run to compare is unvalidated, never discounted.
                 gap = _gap_from_patch(script, args, root, tree, base_tree, cache_dir, timeout_s)
                 if gap:
-                    res.raw_output = (f"{script} runs on the base branch but can't start with this patch: "
-                                      f"{line.strip()[:200]}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
+                    res.raw_output = _headed(f"{script} runs on the base branch but can't start with this patch: "
+                                             f"{line.strip()[:200]}\n", res.raw_output)
                     results.append((script, res))
                     continue
                 if gap is None:
