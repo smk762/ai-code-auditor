@@ -319,6 +319,7 @@ static_rules:
     request-path-to-fs: path_traversal
     data-path-join: path_traversal
     request-url-outbound: ssrf
+    urllib-scheme-allowlist: ssrf
     token-compare: secret_exposure
     admin-fail-open: fail_open
     agpl-import: licence_violation
