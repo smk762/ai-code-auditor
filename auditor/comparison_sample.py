@@ -187,7 +187,8 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
     index = {str(e.get("id")): e for e in work._index_entries(out)} if left else {}
     arms: dict[str, dict[str, Any]] = {a.agent: {"model": a.model, "sample": 0, "attempted": 0, "left": 0,
                                                  "runnable": [], "blocked": {}, "never": {},
-                                                 "stopped": a.stop.isoformat() if a.stopped(now.date()) else None}
+                                                 "stopped": a.stop.isoformat() if a.stop and a.stopped(now.date())
+                                                 else None}
                                        for a in c.arms}
     started = c.started(now.date())
     for pid, agent in c.sample_ids:
