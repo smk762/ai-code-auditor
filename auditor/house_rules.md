@@ -21,7 +21,9 @@ commits), and never branch from `main`.
 ## 2. Finish with a PR, without asking
 
 If you changed anything `dev` does not already contain, commit it (`TZ=UTC`, with the pack trailers from
-`pr-summary`), push, and open a PR into `dev`. Don't ask first: the PR is the review gate. Open it ready
+`pr-summary`), push, and open a PR into `dev`. For a pack fix, the commit's subject and the PR's title are the
+`title` `pr-summary` returns (built from the class, the file and the pack id), never the finding's title. Don't ask
+first: the PR is the review gate. Open it ready
 for review. Open it as a draft only when the change touches auth, secrets, migrations, data deletion or
 another sensitive area, or when it waits on something (a test that can't run yet, evidence still
 unverified), and say in its body what it waits for.

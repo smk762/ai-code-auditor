@@ -80,7 +80,7 @@ sensitive:
     - "*invoice*"
     - "*stripe*"
     - "*checkout*"
-  title_patterns:                             # data deletion, matched case-insensitively on the PR title
+  title_patterns:                             # data deletion, matched case-insensitively on the PR and pack titles
     # delete/purge/wipe/erase in any form ("deleted", "deletes", "deletion"); drop and truncate only bare
     # (the SQL verbs): "dropped" and "truncated" titles are nearly all silent failures, not deletion.
     - "\\b(delet(e|es|ed|ing|ion|ions)|drop|truncate|purg(e|es|ed|ing)|wip(e|es|ed|ing)|eras(e|es|ed|ing|ure))\\b"

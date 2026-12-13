@@ -949,8 +949,9 @@ def policy_reason(paths: Sequence[str]) -> str:
 def sensitive_reason(cfg: Config, classes: Iterable[str], paths: Sequence[str], title: str, *,
                      pack_titles: Iterable[str] = ()) -> str:
     """Why a change is sensitive, so a person signs it off at every rank, or "": a security class
-    (``risk.SECURITY_CLASSES``) or a ``sensitive`` class, a sensitive path glob, a data-deletion *title*, or a pack
-    title with a security word (``risk.SECURITY_TITLE``)."""
+    (``risk.SECURITY_CLASSES``) or a ``sensitive`` class, a sensitive path glob, a data-deletion *title* or pack
+    title, or a pack title with a security word (``risk.SECURITY_TITLE``). A pack's PR title is built from facts,
+    not from its finding's title (#311), so the finding's own words are matched here as a pack title."""
     for c in classes:
         if c in risk.SECURITY_CLASSES:
             return f"security class {c}"
@@ -963,6 +964,10 @@ def sensitive_reason(cfg: Config, classes: Iterable[str], paths: Sequence[str], 
     for pat in cfg.sensitive_titles:
         if pat.search(title or ""):
             return f"title matches {pat.pattern}"
+    pack_titles = list(pack_titles)
+    for t in pack_titles:
+        if pat_hit := next((pat for pat in cfg.sensitive_titles if pat.search(t or "")), None):
+            return f"pack title matches {pat_hit.pattern}"
     for t in pack_titles:
         if word := risk.security_title(t):
             return f"title says {word!r}"

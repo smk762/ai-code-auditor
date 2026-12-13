@@ -14,6 +14,7 @@ from auditor.agent_pack import (
     pack_rag_ingest_enabled,
     stable_pack_id,
 )
+from auditor import trailers
 from auditor.config import load_ecosystem_config
 from conductor import rotation
 from conductor.code_review import review_draft_pr
@@ -64,12 +65,18 @@ def _autonomy(repo: str, pack_id: str, file_path: str, title: str, output_dir: s
               severity: str = ""):
     """Trust ranks' answer for this PR (#546), for this agent in the finding's risk tier (its *severity*). The
     pack's class, when the classifier has set one, counts toward whether the change is sensitive."""
-    from auditor.agent_pack import load_pack
     from auditor.autonomy import decide
 
-    cls = (((load_pack(output_dir, pack_id) or {}).get("governance") or {}).get("finding_class") or {})
-    return decide(repo, str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent, severity=severity,
+    return decide(repo, _pack_class(output_dir, pack_id), agent=agent, severity=severity,
                   paths=[file_path], title=title, pack_titles=[title], output_dir=output_dir)
+
+
+def _pack_class(output_dir: str | Path, pack_id: str) -> str:
+    """The pack's class id, when the classifier has set one, else ""."""
+    from auditor.agent_pack import load_pack
+
+    cls = (((load_pack(output_dir, pack_id) or {}).get("governance") or {}).get("finding_class") or {})
+    return str(cls.get("id") or "") if isinstance(cls, dict) else ""
 
 
 @dataclass
@@ -310,6 +317,11 @@ def run_rest_session(
             title = shorten(str(top.get("title") or task.title), PR_TITLE_CHARS)
             gate = _autonomy(task.repo, pack_id, str(top.get("file") or top.get("file_path") or ""), title, out,
                              agent, str(top.get("severity") or ""))
+            # the PR's title and commit subject: server-side facts, never the finding's title (#311), which the
+            # body carries inside its fenced finding
+            pr_title = trailers.pr_title(pack_ids=[pack_id], finding_class=_pack_class(out, pack_id),
+                                         kind=task.mission, file_path=str(top.get("file") or top.get("file_path") or ""),
+                                         repo=task.repo, verb="audit")
             if not gate.may_open_pr:
                 # Still confirmed and still a pack; the unit is at `report` (an override or a suspension).
                 logger.info("no PR for %s (%s): %s", task.repo, gate.scope, gate.reason)
@@ -321,7 +333,7 @@ def run_rest_session(
             pr_res = create_draft_pr(
                 Path(task.repo_path),
                 repo_name=task.repo,
-                title=title,
+                title=pr_title,
                 body=body,
                 slug=f"{task.mission}-{task.id[-6:]}",
                 severity=str(top.get("severity") or "MEDIUM"),

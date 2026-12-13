@@ -249,3 +249,21 @@ def test_pr_bound_text_never_carries_the_api_host(tmp_path: Path, monkeypatch) -
     assert '"file_path": "app/up.py"' in pr and "/home/someone" not in pr.split("### Finding")[1].split('"evidence"')[0]
     outside = finding_to_pr_body({"file": "/srv/other/x.py"}, "s", pack_id="p")
     assert '"file": "x.py"' in outside
+
+
+def test_cli_pr_summary_title_refuses_ids_the_route_would(tmp_path: Path, monkeypatch, capsys) -> None:
+    """``ai-audit pr-summary --title`` checks its ids as the API route does: a typo is an error, never a title."""
+    import sys
+
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    pack(tmp_path, "pack-l-1", cls="ssrf")
+    for argv, err in ((["--pack", "pakc-typo"], "not pack ids"), (["--pack", "pack-l-9"], "pack-l-9"), ([], "--pack")):
+        monkeypatch.setattr(sys, "argv", ["ai-audit", "pr-summary", "--title", *argv])
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+        assert err in str(exc.value)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "pr-summary", "--title", "--pack", "pack-l-1"])
+    cli.main()
+    assert capsys.readouterr().out.strip() == "fix(ssrf): [1]"

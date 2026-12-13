@@ -56,6 +56,14 @@ def is_pack_pr(body: str | None) -> bool:
     return bool(_PACK_PR_RE.search(body or ""))
 
 
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def code_spans(body: str | None) -> list[str]:
+    """The text of every one-line code span in *body* (``trailers.code_span`` quotes a finding's title as one)."""
+    return [m.group(2).strip() for m in _CODE_SPAN_RE.finditer(body or "")]
+
+
 def min_added_lines() -> int:
     from auditor import limits
 
@@ -73,6 +81,11 @@ def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: i
         return ""
     if sens := autonomy.sensitive_reason(autonomy.load_config(), [], paths, title):
         return f"sensitive: {sens}"
+    # A pack PR's title is facts (class, file, pack id: trailers.pr_title, #311), so its finding's title is in its body,
+    # quoted as code: a deletion word there still needs the review. CI has no pack store to read the title from.
+    if is_pack_pr(body) and (sens := autonomy.sensitive_reason(autonomy.load_config(), [], [],
+                                                                "\n".join(code_spans(body)))):
+        return f"sensitive: finding {sens}"
     if pol := autonomy.policy_reason(paths):
         return f"merge policy: {pol}"
     if wf := next((p for p in paths if fnmatch.fnmatch(p, WORKFLOW_GLOB)), None):
