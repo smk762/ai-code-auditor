@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -270,16 +271,24 @@ def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
 # title (scanned-repo text, which goes in the PR body as a code span instead, :func:`code_span`).
 PR_TITLE_CHARS = 72
 _IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")  # a taxonomy class id or a pack kind
-_PATH_UNSAFE = re.compile(r"[^A-Za-z0-9._/@+-]+")
-# control and bidi characters: a code span on one line shows them as nothing, or reorders what follows
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
+_PATH_UNSAFE = re.compile(r"[^A-Za-z0-9._/+-]+")  # no "@": a path part never reads as a mention
+# the shape pr_title gives, so a caller can trust a title the server sent: ``<verb>(<class>): ...``, one line
+_PR_TITLE_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}\([a-z][a-z0-9_]{0,39}\):[ A-Za-z0-9._/+\-\[\]…]*$")
+# control, format (bidi, zero-width, BOM) and line/paragraph separator characters: a code span on one line shows
+# them as nothing, or reorders what follows
+_CONTROL_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def _visible(text: str) -> str:
+    """*text* with every control or format character a space."""
+    return "".join(" " if unicodedata.category(ch) in _CONTROL_CATEGORIES else ch for ch in text)
 
 
 def _rel_path(file_path: str, repo: str = "") -> str:
     """*file_path* relative to its repo (a pack may hold the mirror's absolute path), in path characters only."""
     fp = str(file_path or "").replace("\\", "/")
-    if repo and (i := fp.find(f"/{repo}/")) >= 0:
-        fp = fp[i + len(repo) + 2:]
+    if fp.startswith("/") and repo and (i := fp.find(f"/{repo}/")) >= 0:  # only an absolute path: a relative one
+        fp = fp[i + len(repo) + 2:]  # is the repo's already, and may hold a directory named like the repo
     elif fp.startswith("/"):
         fp = fp.rsplit("/", 1)[-1]  # an absolute path outside the repo: never a host path in a PR title
     fp = _PATH_UNSAFE.sub("_", fp).strip("_")
@@ -307,9 +316,10 @@ def pr_title(*, pack_ids: list[str], finding_class: str = "", kind: str = "", fi
              verb: str = "fix") -> str:
     """``<verb>(<class>): <path> [<pack suffix>]``, at most :data:`PR_TITLE_CHARS` characters (#311).
 
-    Every part is a server-side fact that can't carry free text: the class is a taxonomy id (else the pack's kind,
-    else ``pack``), the path is the finding's file relative to its repo in path characters only (its middle cut when
-    long), and the suffix is the pack id's last segment (``+N`` for N more packs). The finding's title never goes in."""
+    Every part is a server-side fact: the class is a taxonomy id (else the pack's kind, else ``pack``), the path is
+    the finding's file relative to its repo in path characters only (its middle cut when long), and the suffix is the
+    pack id's last segment (``+N`` for N more packs). The finding's title never goes in. The path is still the
+    scanned repo's own names: it can't break the line, add a trailer or a mention, but its words are the repo's."""
     ids = [i for i in dict.fromkeys(str(x).strip() for x in pack_ids) if i]
     cls = next((c for c in (finding_class, kind) if _IDENT_RE.match(str(c or ""))), "pack")
     verb = verb if _IDENT_RE.match(verb) else "fix"
@@ -320,6 +330,11 @@ def pr_title(*, pack_ids: list[str], finding_class: str = "", kind: str = "", fi
     path = _rel_path(file_path, repo) or (f"{len(ids)} packs" if len(ids) > 1 else "")
     room = PR_TITLE_CHARS - len(head) - len(tail)
     return (head + _middle_cut(path, room)).rstrip() + tail
+
+
+def pack_found(output_dir: str | Path, pack_id: str) -> bool:
+    """Whether *pack_id* is in the pack store."""
+    return bool(_pack_facts(output_dir, pack_id)["found"])
 
 
 def pack_pr_title(output_dir: str | Path, ids: list[str]) -> str:
@@ -333,19 +348,24 @@ def pack_pr_title(output_dir: str | Path, ids: list[str]) -> str:
                     repo=facts[0]["repo"] if facts else "")
 
 
-def code_span(text: str, limit: int = 90) -> str:
-    """Pack-store text (a finding title, a test id) as one code span in one table cell (#311).
+def is_pr_title(text: Any) -> bool:
+    """Whether *text* has :func:`pr_title`'s shape: one line of at most :data:`PR_TITLE_CHARS` characters."""
+    return isinstance(text, str) and len(text) <= PR_TITLE_CHARS and bool(_PR_TITLE_RE.match(text))
+
+
+def code_span(text: str, limit: int = 90, *, table: bool = True) -> str:
+    """Pack-store text (a finding title, a test id) as one code span (#311), by default in one table cell.
 
     The PR body is pasted by agents and read on GitHub, so it can't hold an untrusted-data block: the text goes in as
-    quoted code instead. It is one line (no fence or heading can start), cut to *limit*, its pipes escaped (so it
-    can't add a cell or a row), and the span's backtick run is longer than any run inside (so the text can't close
-    it early)."""
-    text = " ".join(_CONTROL.sub(" ", str(text or "")).split())[:limit]
+    quoted code instead. It is one line (no fence or heading can start), cut to *limit*, its pipes escaped in a
+    *table* (so it can't add a cell or a row; outside one GitHub would show the backslash), and the span's backtick
+    run is longer than any run inside (so the text can't close it early)."""
+    text = " ".join(_visible(str(text or "")).split())[:limit]
     if not text:
         return ""
     ticks = "`" * (max((len(r) for r in re.findall(r"`+", text)), default=0) + 1)
     pad = " " if text[0] == "`" or text[-1] == "`" else ""
-    return f"{ticks}{pad}{text.replace('|', chr(92) + '|')}{pad}{ticks}"
+    return f"{ticks}{pad}{text.replace('|', chr(92) + '|') if table else text}{pad}{ticks}"
 
 
 _cell = code_span

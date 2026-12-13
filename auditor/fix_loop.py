@@ -789,8 +789,10 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
 
     paths = wt.changed()
     summary = api.pr_summary(pack_id, state.evidence if resolved else "", agent)
-    subject = trailers.pr_title(pack_ids=[pack_id], finding_class=finding_class, kind=kind, file_path=file_path,
-                                repo=repo)
+    # the server's title (pr-summary, from the pack store) when it sent one of the right shape, so the PR and the
+    # flow's documented title agree; else the same facts as this loop holds them
+    subject = summary.get("title") if trailers.is_pr_title(summary.get("title")) else trailers.pr_title(
+        pack_ids=[pack_id], finding_class=finding_class, kind=kind, file_path=file_path, repo=repo)
     what = state.summary or f"Fix for pack {pack_id}."
     try:
         # the finding's title still counts, as the pack's title: a data-deletion or security word drafts the PR
@@ -805,7 +807,7 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
          env=_commit_env())
     if push:
         _git(wt.root, "push", "-q", "-u", "origin", branch, env=_commit_env())
-    finding = trailers.code_span(title, 200)
+    finding = trailers.code_span(title, 200, table=False)
     body = "\n\n".join(x for x in (
         f"## What\n\n{what}",
         f"## Finding\n\nThe finding's title, quoted from the scanned repo: {finding}" if finding else "",

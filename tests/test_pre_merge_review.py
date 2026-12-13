@@ -90,3 +90,20 @@ def test_a_pr_that_only_mentions_audit_packs_is_not_exempt(body):
     """pack-ai-code-auditor-442e4c6b45: "Audit packs" anywhere in the body exempted a big feature PR."""
     assert not pmr.check(_pr(additions=5000, body=body), ["auditor/x.py"], [], min_lines=400).ok
     assert pmr.is_pack_pr("Fix\r\n\r\n### Audit packs\r\n\r\n| Pack |")
+
+
+def test_a_pack_prs_finding_title_in_its_body_still_trips_the_deletion_gate():
+    # #311 moved a pack's finding title out of the PR title (now facts) into the body as a code span: CI has no pack
+    # store, so a deletion word there must still need the review, as it did when it was the PR's title.
+    from auditor import trailers
+
+    title = "fix(data_integrity): app/sessions.py [abc123]"
+    row = f"| `pack-r-abc123` {trailers.code_span('Delete orphaned sessions on startup')} | data_integrity | | open |"
+    body = f"## What\n\nx\n\n### Audit packs\n\n| Pack | Class | Evidence | Status |\n|---|---|---|---|\n{row}"
+    r = pmr.check(_pr(additions=10, body=body, title=title), ["app/sessions.py"], [], min_lines=400)
+    assert not r.ok and "sensitive" in r.description
+    assert pmr.check(_pr(additions=10, body=body, title=title), ["app/sessions.py"], [_marker()], min_lines=400).ok
+    calm = body.replace("Delete orphaned", "Count orphaned")
+    assert pmr.check(_pr(additions=10, body=calm, title=title), ["app/sessions.py"], [], min_lines=400).ok
+    # a feature PR's prose is not a finding's title: code spans there don't trip it
+    assert pmr.check(_pr(additions=10, body="Renames `delete` to `remove`"), ["auditor/x.py"], [], min_lines=400).ok

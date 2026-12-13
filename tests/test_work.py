@@ -215,6 +215,8 @@ def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_no
                 "POST http://h:8765/audit/validate_patch", "http://h:8765/audit/packs/<id>/feedback",
                 "http://h:8765/audit/pr-summary?packs=<id>"):
         assert cmd in text
+    # the commit step names the subject too (#311): an agent commits before it reaches the PR step
+    assert '"title" as the commit\'s subject, never the finding\'s title' in " ".join(text.split())
     assert work.KIND_NOTES["module_cycle"] in text and work.KIND_NOTES["extraction"] not in text
     assert "· app/x.py:3 —" in text and "/m/r/" not in text  # repo-relative, never this host's mirror path
     # The page copies one line that fetches the same text from the API: the path a loop without the page uses.

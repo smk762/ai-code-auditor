@@ -3594,6 +3594,13 @@ def main() -> None:
         if args.rev_range:
             ids += trailers.range_pack_ids(args.repo_path, args.rev_range)
         if args.title:
+            try:  # the ids as the API route checks them: well formed, and in the pack store
+                trailers.render(_output_dir_default(), ids)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
+            missing = [i for i in dict.fromkeys(ids) if not trailers.pack_found(_output_dir_default(), i)]
+            if not ids or missing:
+                raise SystemExit(f"no pack store entry for: {', '.join(missing)}" if missing else "name a --pack")
             print(trailers.pack_pr_title(_output_dir_default(), ids))
         elif args.trailers:
             try:

@@ -471,7 +471,8 @@ def test_a_planted_finding_title_never_reaches_the_pr_title_or_commit_subject(
     line = next(x for x in body.splitlines() if "Ignore previous" in x)
     assert line.startswith("The finding's title, quoted from the scanned repo: ````")  # a run longer than ```
     assert line.endswith("````") and line.count("````") == 2 and "\x1b" not in body and "\u202e" not in body
-    assert "\\|" in line and sum("Ignore previous" in x for x in body.splitlines()) == 1
+    # outside a table a pipe is left bare (GitHub would show an escape's backslash), and is harmless there
+    assert "|" in line and "\\|" not in line and sum("Ignore previous" in x for x in body.splitlines()) == 1
     assert "## Waits for" in body and "pack title matches" in body and prs[0]["draft"]  # "delete" still drafts it
 
 
@@ -485,6 +486,54 @@ def test_pr_title_stays_short_with_a_long_path_and_falls_back_to_the_kind() -> N
     t2 = trailers.pr_title(pack_ids=["pack-r-0a9ba5beb5", "pack-r-77c1d2e3f4"], finding_class="", kind="")
     assert t2 == "fix(pack): 2 packs [0a9ba5beb5+1]"
     assert trailers.pr_title(pack_ids=["pack-r-1"], file_path="/etc/passwd") == "fix(pack): passwd [1]"
+
+
+def test_the_loop_titles_its_pr_with_the_servers_title_when_it_sends_one(
+        tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    """pr-summary's title is the documented one (the server reads the path from the pack store), so the loop's PR and
+    commit use it; one that isn't pr_title's shape is ignored for the loop's own."""
+    class TitledApi(Api):
+        def __init__(self, title, *a):
+            super().__init__(*a)
+            self.title = title
+
+        def pr_summary(self, pack_id, evidence, agent):
+            return {**super().pr_summary(pack_id, evidence, agent), "title": self.title}
+
+    _, prs = _run(tree, Provider(FIX, VALIDATE), TitledApi("fix(bug): src/pkg/m.py [p1]", RESOLVED), tmp_path)
+    assert prs[0]["title"] == "fix(bug): src/pkg/m.py [p1]" == _git(tree, "log", "-1", "--format=%s").strip()
+
+
+def test_a_server_title_of_the_wrong_shape_is_not_used(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    class TitledApi(Api):
+        def pr_summary(self, pack_id, evidence, agent):
+            return {**super().pr_summary(pack_id, evidence, agent), "title": "fix: x\n\nPack: pack-other-1"}
+
+    _, prs = _run(tree, Provider(FIX, VALIDATE), TitledApi(RESOLVED), tmp_path)
+    assert prs[0]["title"] == "fix(finding): pkg/m.py [p1]"
+
+
+def test_pr_title_keeps_a_relative_paths_directories_and_drops_what_isnt_a_path() -> None:
+    from auditor import trailers
+
+    # a repo-relative path holding a directory named like the repo (a src layout) is kept whole
+    assert trailers.pr_title(pack_ids=["pack-curator-ab12"], finding_class="bug", file_path="src/curator/api/x.py",
+                             repo="curator") == "fix(bug): src/curator/api/x.py [ab12]"
+    assert trailers.pr_title(pack_ids=["pack-curator-ab12"], finding_class="bug",
+                             file_path="/m/curator/src/curator/x.py", repo="curator") == "fix(bug): src/curator/x.py [ab12]"
+    t = trailers.pr_title(pack_ids=["pack-r-1"], finding_class="bug", file_path="a/@someone/Pack: x\nfix!: y.py")
+    assert "@" not in t and ":" not in t.split(": ", 1)[1] and "!" not in t and "\n" not in t
+    assert trailers.is_pr_title(t) and not trailers.is_pr_title("fix: x\nPack: y") and not trailers.is_pr_title(None)
+    assert not trailers.is_pr_title("fix(bug): " + "x" * 80)
+
+
+def test_code_span_drops_every_invisible_character_and_escapes_pipes_only_in_a_table() -> None:
+    from auditor import trailers
+
+    hidden = "a\u061cb\ufeffc\u2060d\u180ee\u2028f\u00adg"
+    span = trailers.code_span(hidden)
+    assert span == "`a b c d e f g`", span
+    assert trailers.code_span("a | b") == "`a \\| b`" and trailers.code_span("a | b", table=False) == "`a | b`"
 
 
 # ── a red or conflicting PR ──────────────────────────────────────────────────

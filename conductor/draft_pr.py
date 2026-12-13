@@ -389,7 +389,8 @@ def finding_to_pr_body(
             title = shorten(_redact(str(f.get("title") or f.get("symbol") or "finding"), repo_path), 140)
             # repo text, so code spans it can't leave (trailers.code_span, #311)
             items.append(" ".join(x for x in (f"- [{shorten(str(f.get('severity') or '?'), 12)}]",
-                                              code_span(where + line, 160), code_span(title, 140)) if x))
+                                              code_span(where + line, 160, table=False),
+                                              code_span(title, 140, table=False)) if x))
         more = len(rest) - _MAX_OTHER_FINDINGS
         if more > 0:
             items.append(f"- and {more} more in the pack list")
