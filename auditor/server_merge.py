@@ -106,6 +106,8 @@ CONDITIONS: dict[str, str] = {
                        "is green on dev, in a fresh readiness report).",
     "merge_refused": "GitHub accepts the merge pinned to the checked head (a push after the checks is a 409).",
     "merge_error": "The merge call answers; one that fails is recorded as error and settled nightly by merge sha.",
+    "policy_untracked": "The merge policy loads from the checkout's config/autonomy.yaml (in a profile, the "
+                        "profile's own): an AI_AUDIT_AUTONOMY_CONFIG naming any other file refuses every merge.",
     "internal_error": "Nothing unexpected happens on the way; anything that does refuses.",
 }
 
@@ -528,6 +530,21 @@ NOT_PREVIEWED: dict[str, str] = {
                                         "diff_not_head", "not_mergeable", "mergeable_unknown", "ci_not_green")}
 
 
+def _policy(o: Outcome, cfg: Any) -> Any:
+    """*cfg*, else the autonomy config the server runs from; None, with *o* refused ``policy_untracked``, when
+    ``AI_AUDIT_AUTONOMY_CONFIG`` names a file the loader refuses (``autonomy.config_file``)."""
+    from auditor import autonomy
+
+    if cfg is not None:
+        return cfg
+    try:
+        return autonomy.load_config()
+    except autonomy.ConfigRefused as exc:  # the full text names server paths: the log, not a reason a no-auth read returns
+        logger.warning("%s: %s", __name__, exc)
+        o.refuse("policy_untracked", CONDITIONS["policy_untracked"])
+        return None
+
+
 def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: Any = None,
             fetch: Callable[[str, int], dict[str, Any]] | None = None, now: datetime | None = None) -> dict[str, Any]:
     """Whether the merge route would merge PR *pr* now, by the route's own steps (:func:`_credential`,
@@ -539,13 +556,10 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
     those. Nothing is logged: it is a read. Never raises."""
     o = Outcome(repo=repo, pr=0)
     try:
-        from auditor import autonomy
-
         now = now or datetime.now(UTC)
         o.pr = int(pr)
-        if _credential(o, repo) is not None:
-            _decide(o, repo, o.pr, output_dir=output_dir, cfg=cfg or autonomy.load_config(), fetch=cached_fetch(fetch),
-                    now=now, as_credited=True)
+        if (cfg := _policy(o, cfg)) is not None and _credential(o, repo) is not None:
+            _decide(o, repo, o.pr, output_dir=output_dir, cfg=cfg, fetch=cached_fetch(fetch), now=now, as_credited=True)
             if "pr_unreadable" not in o.codes:
                 _signal(o, repo, output_dir, now)
     except Exception as exc:  # noqa: BLE001 — a preview that can't be worked out says it wouldn't merge
@@ -561,12 +575,12 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
 
 def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: MergeHub | None,
          fetch: Callable[[str, int], dict[str, Any]] | None, cfg: Any, now: datetime) -> None:
-    from auditor import autonomy
-
     if not o.agent:
         o.refuse("no_agent_token", "the merge route merges for an agent: send your own AI_AUDIT_AGENT_TOKEN as "
                                    "X-API-Token (a person merges on GitHub, not here)")
         return
+    if (cfg := _policy(o, cfg)) is None:
+        return  # no policy to judge by: nothing is minted or read
     checked = _credential(o, repo)
     if checked is None:
         return
@@ -575,7 +589,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     if credential is None:
         return
     once = cached_fetch(fetch)  # one GitHub read of the PR for every decide this call makes
-    _decide(o, repo, pr, output_dir=output_dir, cfg=cfg or autonomy.load_config(), fetch=once, now=now)
+    _decide(o, repo, pr, output_dir=output_dir, cfg=cfg, fetch=once, now=now)
     if "pr_unreadable" in o.codes:
         return
     hub = hub or GitHubMergeHub(credential)

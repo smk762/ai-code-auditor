@@ -344,6 +344,7 @@ def test_refresh_refuses_a_report_from_before_ranks(tmp_path: Path) -> None:
 def test_refresh_quietly_keeps_yesterdays_ranks_on_a_bad_config(tmp_path: Path, monkeypatch) -> None:
     bad = tmp_path / "autonomy.yaml"
     bad.write_text("ceiling: yolo\n")
+    monkeypatch.setattr(au, "ALLOWED_ROOTS", (tmp_path,))  # pytest seam: config/ only in production
     monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(bad))
     assert "error" in au.refresh_quietly(tmp_path)
     assert not (tmp_path / au.STATE_NAME).exists()

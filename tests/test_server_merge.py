@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from auditor import (action_log, agent_tokens, audit_api, autonomy, merge_enforcement, merge_grants, merge_trust,
                      repo_readiness, server_merge, suspension, trust_policy, watchdog)
 
+REAL_LOAD_CONFIG = autonomy.load_config  # the fixture replaces it; the policy-file tests need the real loader
 CC = "claude-code:claude-opus-5.5"
 OTHER = "cursor"
 SHARED = "shared-" + "s" * 30
@@ -423,6 +424,40 @@ def test_what_only_the_route_checks_on_github_is_listed_not_judged(world) -> Non
     route = _decide(world)["route"]
     assert route["would_merge"] is True and "ci_not_green" in route["not_checked"]
     _refused(world, "ci_not_green")  # the route itself still checks it
+
+
+def test_an_untracked_policy_file_refuses_the_merge_and_decide_fails_closed(world, tmp_path: Path,
+                                                                            monkeypatch) -> None:
+    """AI_AUDIT_AUTONOMY_CONFIG outside config/: the route refuses with policy_untracked, decide answers 200 with no
+    merge and the reason, never a 500."""
+    _grant(world)
+    monkeypatch.setattr(autonomy, "load_config", REAL_LOAD_CONFIG)
+    outside = tmp_path / "elsewhere.yaml"
+    outside.write_text("default: merge\nceiling: merge\n")
+    monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(outside))
+    body = _refused(world, "policy_untracked")
+    assert any("AI_AUDIT_AUTONOMY_CONFIG" in r for r in body["reasons"]), body
+    d = _decide(world)
+    assert d["may_merge"] is False and d["route"]["would_merge"] is False, d
+    assert d["route"]["codes"] == ["policy_untracked"] and "AI_AUDIT_AUTONOMY_CONFIG" in d["route"]["reasons"][0]
+    assert "AI_AUDIT_AUTONOMY_CONFIG" in d["reason"]
+    r = world["client"].get("/audit/autonomy/decide", params={"repo": "demo"})
+    assert r.status_code == 200 and r.json()["may_merge"] is False
+    route = server_merge.preview("demo", 7, output_dir=tmp_path)
+    assert route["would_merge"] is False and route["codes"] == ["policy_untracked"]
+
+
+def test_decide_on_a_refused_policy_names_no_server_path_and_keeps_ignored(world, tmp_path: Path,
+                                                                           monkeypatch) -> None:
+    """Decide needs no login: a refused policy's answer names no server path, and still lists what it ignored."""
+    monkeypatch.setattr(autonomy, "load_config", REAL_LOAD_CONFIG)
+    monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(tmp_path / "elsewhere.yaml"))
+    r = world["client"].get("/audit/autonomy/decide", params={"repo": "demo", "pr": 7, "class": "x"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["route"]["codes"] == ["policy_untracked"] and body["ignored"]["params"] == ["class"], body
+    text = json.dumps(body)
+    assert str(tmp_path) not in text and str(Path(autonomy.__file__).resolve().parents[1]) not in text, text
 
 
 @pytest.mark.parametrize("bad_pr, exc_name", [("not-a-number", "ValueError"), (None, "TypeError")])

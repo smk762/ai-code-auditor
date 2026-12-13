@@ -84,11 +84,11 @@ def _jsonable(v: Any) -> Any:
 
 
 def _autonomy_config_path() -> str:
-    """The file ``autonomy.load_config`` reads, said the way it picks it."""
+    """The file ``autonomy.load_config`` reads, relative to the checkout when inside it (the page needs no login)."""
     from auditor import autonomy
-    from auditor.profile import config_path
 
-    return os.getenv("AI_AUDIT_AUTONOMY_CONFIG", "").strip() or str(config_path("autonomy.yaml", autonomy.CONFIG_PATH))
+    path, root = autonomy.config_file(), Path(autonomy.__file__).resolve().parents[1]
+    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
 
 
 def _ranks(cfg: Any) -> list[dict[str, Any]]:

@@ -1023,11 +1023,14 @@ def _revert_depth(subject: str) -> int:
 
 def mature_days() -> int:
     """Days after its merge an agent PR is mature (counts toward a trust rank): the autonomy policy's
-    ``mature_days``, else its default when the policy can't be read (autonomy refuses to run on it anyway)."""
+    ``mature_days``, else its default when the policy can't be read (autonomy refuses to run on it anyway). A policy
+    file the loader refuses (``autonomy.ConfigRefused``) is raised, never read as the default."""
     from auditor import autonomy
 
     try:
         return autonomy.load_config().mature_days
+    except autonomy.ConfigRefused:
+        raise
     except ValueError:
         return autonomy.Config().mature_days
 

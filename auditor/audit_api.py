@@ -4378,23 +4378,39 @@ def get_autonomy_decide(
 
     sent = {"agent": agent, "class": finding_class, "paths": paths, "title": title}
     ignored = sorted(k for k, v in sent.items() if v)
-    if pr is None:
-        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir()), "pr",
-                             "fail closed (no pr= given: the server derives the change from the PR)")
-        derived: dict[str, Any] | None = None
-        route: dict[str, Any] = {"would_merge": False, "agent": None, "grant": None, "rank": None, "codes": [],
-                                 "reasons": ["no pr= given: the merge route merges one PR"], "not_checked": {}}
-    else:
+    try:
         cfg = autonomy.load_config()
-        fetch = server_merge.cached_fetch(None)  # one GitHub read of the PR for decide and the route's answer
-        d, got = autonomy.decide_pr(repo, pr, output_dir=_output_dir(), cfg=cfg, fetch=fetch)
-        derived = got.as_dict()
-        route = server_merge.preview(repo, pr, output_dir=_output_dir(), cfg=cfg, fetch=fetch)
+    except autonomy.ConfigRefused as exc:  # fail closed: no rank and no merge, said why, never a 500
+        logger.warning("autonomy decide: %s", exc)  # the full text names server paths: the log, not this no-auth answer
+        why = server_merge.CONDITIONS["policy_untracked"]
+        d = autonomy.Decision("report", f"fail closed: {why}", "")
+        derived, route = None, {"would_merge": False, "agent": None, "grant": None, "rank": None,
+                                "codes": ["policy_untracked"], "reasons": [why], "not_checked": {}}
+    else:
+        d, derived, route = _decide_with(repo, pr, cfg)
     body: dict[str, Any] = {**d.as_dict(), "derived": derived, "route": route}
     if ignored:
         body["ignored"] = {"params": ignored, "why": "class, paths, title and agent are derived on the server from "
                            "the PR and validate_patch's record; the values sent were not used"}
     return JSONResponse(body)
+
+
+def _decide_with(repo: str, pr: int | None, cfg: Any) -> tuple[Any, dict[str, Any] | None, dict[str, Any]]:
+    """Decide's rank, derived change and route answer for *pr* under *cfg* (:func:`get_autonomy_decide`)."""
+    from auditor import autonomy, server_merge
+
+    if pr is None:
+        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir(), cfg=cfg), "pr",
+                             "fail closed (no pr= given: the server derives the change from the PR)")
+        derived: dict[str, Any] | None = None
+        route: dict[str, Any] = {"would_merge": False, "agent": None, "grant": None, "rank": None, "codes": [],
+                                 "reasons": ["no pr= given: the merge route merges one PR"], "not_checked": {}}
+    else:
+        fetch = server_merge.cached_fetch(None)  # one GitHub read of the PR for decide and the route's answer
+        d, got = autonomy.decide_pr(repo, pr, output_dir=_output_dir(), cfg=cfg, fetch=fetch)
+        derived = got.as_dict()
+        route = server_merge.preview(repo, pr, output_dir=_output_dir(), cfg=cfg, fetch=fetch)
+    return d, derived, route
 
 
 class _MergeRequest(BaseModel):
