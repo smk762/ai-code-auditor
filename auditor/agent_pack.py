@@ -1092,6 +1092,16 @@ class DirectResolveRefused(ValueError):
     """A ``resolved`` status set outside validate_patch without an override reason."""
 
 
+@dataclass(frozen=True)
+class ValidatedPass:
+    """What validate_patch hands the writer after a passing run: the only value that lets ``resolved`` skip the
+    override reason. A record, not a flag, so nothing a request carries (a bool, string or dict from JSON) can
+    stand in for it; the API builds one only in ``_resolve_pack_after_validation``."""
+
+    repo: str
+    tool: str = ""
+
+
 # A wontfix is a judgment about one pack's code (#645). On 2026-12-06/07 one note closed 1,709 packs nobody had looked
 # at one by one, and a later re-detection of each kept that status: real findings were hidden. A note already used on
 # BULK_WONTFIX_MAX other packs in the last BULK_WONTFIX_HOURS is refused, unless a person gives an override reason
@@ -1143,7 +1153,7 @@ def update_pack_status(
     repair_updates: dict[str, Any] | None = None,
     verification_updates: dict[str, Any] | None = None,
     expect: Any = None,
-    via_validate_patch: bool = False,
+    via_validate_patch: ValidatedPass | None = None,
     override_reason: str = "",
 ) -> dict[str, Any] | None:
     """Persist a lifecycle status on the pack YAML and refresh INDEX.json.
@@ -1153,14 +1163,18 @@ def update_pack_status(
     updated pack dict, or ``None`` when the pack does not exist. Raises ``ValueError`` for an
     unknown status.
 
-    ``resolved`` is set only by validate_patch (*via_validate_patch*), or by a person's override with a reason
+    ``resolved`` is set only by validate_patch (*via_validate_patch*, a :class:`ValidatedPass`; any other value
+    raises ``TypeError``), or by a person's override with a reason
     of at least :data:`MIN_OVERRIDE_CHARS`, which is written into the note behind :data:`OVERRIDE_PREFIX`.
     Anything else raises ``DirectResolveRefused`` and writes nothing: this is the one writer every route, the
     MCP server and the CLI go through, so the evidence bar holds whichever way a caller comes in.
     """
     if status not in PACK_STATUSES:
         raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
-    if status == "resolved" and not via_validate_patch:
+    if via_validate_patch is not None and not isinstance(via_validate_patch, ValidatedPass):
+        raise TypeError("via_validate_patch takes the ValidatedPass validate_patch built, not "
+                        f"{type(via_validate_patch).__name__}: a flag is no proof a validation ran")
+    if status == "resolved" and via_validate_patch is None:
         reason = (override_reason or "").strip()
         if len(reason) < MIN_OVERRIDE_CHARS:
             raise DirectResolveRefused(f"not resolved: {DIRECT_RESOLVE_REFUSAL}")
@@ -1177,7 +1191,7 @@ def update_pack_status(
         if expect is not None and current not in expect:
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
         keep_status = False
-        if status == "resolved" and via_validate_patch and pack.kind == "class_guard":
+        if status == "resolved" and via_validate_patch is not None and pack.kind == "class_guard":
             # One repo's patch is progress on a class pack, never its end (#771): coverage resolves it. A pack
             # already resolved (by coverage, or a person's override) keeps its status and note: a pass is no reason
             # to undo that, and the override must stay visible to the recheck.

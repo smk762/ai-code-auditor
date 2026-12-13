@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import agent_pack
 from auditor.agent_pack import (
     AgentCodingPack,
@@ -93,7 +94,7 @@ def test_missing_repo_path_never_reads_the_auditor_cwd(tmp_path: Path, monkeypat
 
 def test_link_recurrences_with_none_governance(tmp_path: Path) -> None:
     [old] = _emit(tmp_path, [_f("Model unloaded while inference is running")], "run-1")
-    update_pack_status(tmp_path, old, "resolved", via_validate_patch=True)
+    update_pack_status(tmp_path, old, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
     new = build_pack_from_finding(_f("Model unloaded while inference is still running"), run_id="run-2")
     new.work_item_id = "pack-x-new"
     new.governance = None
