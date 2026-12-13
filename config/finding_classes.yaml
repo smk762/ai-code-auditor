@@ -323,6 +323,8 @@ static_rules:
     token-compare: secret_exposure
     admin-fail-open: fail_open
     agpl-import: licence_violation
+    blocking-in-async: blocking_io_async
+    handler-scans-all: unbounded_resource
   # auditor/workaround.py (#60): workaround:<kind>:<path>:<line>
   workaround:
     marker: workaround
