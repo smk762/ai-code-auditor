@@ -47,9 +47,10 @@ stopping first) is written to ``pack_loop/skips-<date>.jsonl`` with why, so a co
 split instead of hiding it.
 
 **Mirror sync** (:class:`MirrorSync`): before a repo's first session of the run (a pick's, or a PR's in the CI pass),
-its mirror is synced to the forge's ``dev`` by the nightly sync (``conductor.mirrors.sync_repo``), once per repo per
-run, before the pre-flight reads it. A repo whose sync fails runs no session this run; its picks are logged as
-skipped with why (``preflight``), at no cost.
+its mirror's ``origin/*`` refs and tags are fetched from the forge (``conductor.mirrors.fetch_repo``; its work tree and
+local branches are left alone), once per repo per run, before the pre-flight reads ``origin/dev``. A repo whose fetch
+fails runs no session this run; its picks are logged as skipped with why (``preflight``, ``mirror_sync: ...``), at no
+cost.
 
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
@@ -651,29 +652,36 @@ def _git(cwd: str | Path, *args: str) -> str:
 
 
 class MirrorSync:
-    """Each repo's mirror synced to the forge's ``dev`` once a run, before the run cuts its first worktree there.
+    """Each repo's mirror fetched from the forge once a run, before the run's first session there.
 
-    The worktree itself comes from the working checkout, fetched just before (:func:`make_worktree`); what the mirror
-    holds is what the pre-flight and the brief read. The sync is the nightly one (``conductor.mirrors.sync_repo``,
-    the one writer of a mirror). Calling it with a repo answers ``""`` once its mirror is synced, else why it
-    couldn't be, remembered for the run: a failed sync is never retried into a stale base. Shared by the lanes of a
-    compare run, so it locks."""
+    The worktree itself comes from the working checkout, fetched just before (:func:`make_worktree`); the mirror's
+    ``origin/dev`` is what the pre-flight reads. The fetch (``conductor.mirrors.fetch_repo``) moves only the mirror's
+    ``origin/*`` refs and tags, never its work tree or local branches: a scan may be reading those files beside the
+    loop (the ecosystem scan at 02:00, the batch review's tail), and they stay as the nightly sync left them.
+    Calling it with a repo answers ``""`` once its mirror is fetched, else why it couldn't be (``mirror_sync: ...``),
+    remembered for the run: a failed fetch is never retried into a stale base. Shared by the lanes of a compare run:
+    one lane's slow fetch holds only the lanes that want the same repo."""
 
     def __init__(self) -> None:
         self.done: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._repo_locks: dict[str, threading.Lock] = {}
 
     def __call__(self, repo: str) -> str:
         from conductor import mirrors
 
         with self._lock:
+            if repo in self.done:
+                return self.done[repo]
+            lock = self._repo_locks.setdefault(repo, threading.Lock())
+        with lock:
             if repo not in self.done:
                 try:
-                    r = mirrors.sync_repo(repo)
+                    r = mirrors.fetch_repo(repo)
                     why = "" if r.ok else f"{r.action}: {r.error}"
                 except Exception as exc:  # noqa: BLE001 — a sync that raised is a sync that failed
                     why = f"{type(exc).__name__}: {exc}"
-                self.done[repo] = f"mirror sync failed, skipped this run ({why})"[:300] if why else ""
+                self.done[repo] = f"mirror_sync: the mirror could not sync, skipped this run ({why})"[:300] if why else ""
                 if why:
                     logger.warning("pack-loop: %s: %s", repo, self.done[repo])
             return self.done[repo]
@@ -1639,12 +1647,16 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     rep.stopped = "deadline"
                     reached.discard(pick.id)
                     break
-                if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
-                    passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
-                    continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
                 if why := synced(pick.repo):  # before the pre-flight, which reads the mirror
                     skip_preflight(out, rep, pick, why, feedback=False)
                     continue  # nothing spent: not a session, not a miss
+                if deadline and datetime.now(UTC) >= deadline:  # again: a repo's first fetch can take minutes
+                    rep.stopped = "deadline"
+                    reached.discard(pick.id)
+                    break
+                if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
+                    passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
+                    continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
                 if why := check(pick.id, pick.status):
                     skip_preflight(out, rep, pick, why)
                     continue  # nothing spent: not a session, not a miss
@@ -1775,8 +1787,8 @@ def _tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def render(rep: Report, *, show: int = 15) -> str:
     lines = [f"Pack loop · {len(rep.picks)} packs eligible, {len(rep.skipped)} skipped · stopped: {rep.stopped}"]
     if rep.preflight:
-        lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, or its "
-                     "rule is held tonight):")
+        lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, its "
+                     "rule is held tonight, or its repo's mirror couldn't sync):")
         lines += [f"  {o.pick.severity:8} {o.pick.id}: {o.preflight[:140]}" for o in rep.preflight[:show]]
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")

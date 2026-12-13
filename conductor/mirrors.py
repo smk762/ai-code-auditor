@@ -362,13 +362,32 @@ def sync_mirrors(
     return results
 
 
-def sync_repo(name: str, config_path: str | Path | None = None) -> MirrorSyncResult:
-    """Sync the one configured mirror called *name*, as :func:`sync_mirrors` would (its ``default_branch``).
+def fetch_repo(name: str, config_path: str | Path | None = None) -> MirrorSyncResult:
+    """Bring the configured mirror *name*'s ``origin/*`` refs and tags to the forge, and touch nothing else.
 
-    A name no mirror has comes back failed, never as synced: a caller that needs a fresh mirror can't use one that
-    isn't configured."""
+    The pack loop's sync before a repo's first session (``pack_loop.MirrorSync``): what it reads there is
+    ``origin/dev`` (the pre-flight). The work tree, the index and every local branch stay as the nightly
+    :func:`sync_mirrors` left them, so a scan reading the mirror's files while the loop runs never sees them change
+    under it, and no local commit is at stake. A mirror not on disk yet is cloned (nothing can be reading it). A
+    failed fetch is a failed sync; a name no mirror has is nothing to sync (``ok``, action ``none``)."""
     cfg = load_mirrors_config(config_path)
-    for item in cfg.get("mirrors") or []:
-        if str(item.get("name") or "") == name:
-            return _sync_mirror_item(item, preferred=str(cfg.get("default_branch") or "dev"))
-    return MirrorSyncResult(name=name, path="", ok=False, action="skip", error="no mirror configured")
+    item = next((i for i in cfg.get("mirrors") or [] if str(i.get("name") or "") == name), None)
+    if item is None:
+        return MirrorSyncResult(name=name, path="", ok=True, action="none", error="no mirror configured")
+    raw = str(item.get("path") or "").strip()
+    if not raw or not (Path(raw) / ".git").exists():
+        res = _sync_mirror_item(item, preferred=str(cfg.get("default_branch") or "dev"))
+        if res.ok:
+            ensure_checkout_aliases(cfg)
+        return res
+    path = Path(raw)
+    try:
+        f = _git(["fetch", "--prune", "--tags", "--force", "origin"], path, timeout=NETWORK_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return MirrorSyncResult(name=name, path=str(path), ok=False, action="fetch-failed", error=str(exc)[:300])
+    if f.returncode != 0:
+        err = (f.stderr or f"git fetch exited {f.returncode}").strip()
+        if ".lock" in err and "exists" in err:  # a killed git left its lock: every later fetch fails until it goes
+            err = "a git lock file is left in the mirror (remove it once no git runs there): " + err
+        return MirrorSyncResult(name=name, path=str(path), ok=False, action="fetch-failed", error=err[:300])
+    return MirrorSyncResult(name=name, path=str(path), ok=True, action="fetch")

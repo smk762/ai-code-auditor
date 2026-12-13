@@ -91,12 +91,12 @@ def _no_real_merge_app(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_real_mirror_sync(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The pack loop syncs a repo's mirror before its first session (``pack_loop.MirrorSync``): in a test that would
-    clone from GitHub into the test home. Every test's sync succeeds without git; tests of the sync call the real
-    ``sync_repo`` they imported."""
+    """The pack loop fetches a repo's mirror before its first session (``pack_loop.MirrorSync``): in a test that
+    would reach the network, or clone into the test home. Every test's fetch succeeds without git; tests of the fetch
+    call the real ``fetch_repo`` they imported, on temp repos."""
     import conductor.mirrors as cm
 
-    monkeypatch.setattr(cm, "sync_repo", lambda name, config_path=None: cm.MirrorSyncResult(
+    monkeypatch.setattr(cm, "fetch_repo", lambda name, config_path=None: cm.MirrorSyncResult(
         name=name, path="", ok=True, action="test"))
 
 
