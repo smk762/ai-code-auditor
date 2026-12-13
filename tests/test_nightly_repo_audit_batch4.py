@@ -6,10 +6,13 @@ import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import pipelines.nightly_repo_audit as nightly
+from auditor.locks import LockLostError, PipelineLock
 
 
-def _harness(tmp_path: Path, monkeypatch, audit, head_commit=lambda *_: "abc"):
+def _harness(tmp_path: Path, monkeypatch, audit, head_commit=lambda *_: "abc", lock=None, repos=("r1",)):
     import auditor.agent_pack
     import auditor.class_packs
     import auditor.harness_changes
@@ -25,7 +28,7 @@ def _harness(tmp_path: Path, monkeypatch, audit, head_commit=lambda *_: "abc"):
     monkeypatch.delenv("AI_AUDIT_LLM_BATCH", raising=False)
     monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
     cfg = SimpleNamespace(log_level="INFO", log_file_path=None, output_dir=str(tmp_path),
-                          repos=[SimpleNamespace(name="r1")], auth_mode=False, auth_code_env="")
+                          repos=[SimpleNamespace(name=n) for n in repos], auth_mode=False, auth_code_env="")
     seen: dict = {"repo_runs": [], "stored": None}
     noop = lambda *a, **k: None  # noqa: E731
     monkeypatch.setattr(auditor.retry.time, "sleep", noop)
@@ -34,7 +37,8 @@ def _harness(tmp_path: Path, monkeypatch, audit, head_commit=lambda *_: "abc"):
     monkeypatch.setattr(nightly, "LLMClient", lambda *a, **k: SimpleNamespace(health_check=lambda: (True, "")))
     monkeypatch.setattr(nightly, "get_settings", lambda: SimpleNamespace(llm_healthcheck_required=False))
     monkeypatch.setattr(nightly, "require_auth", noop)
-    monkeypatch.setattr(nightly, "pipeline_lock", lambda *a, **k: contextlib.nullcontext())
+    handle = lock or PipelineLock("repo-audit")
+    monkeypatch.setattr(nightly, "pipeline_lock", lambda *a, **k: contextlib.nullcontext(handle))
     monkeypatch.setattr(nightly, "run_repo_audit", audit)
     monkeypatch.setattr(nightly, "head_commit", head_commit)
     monkeypatch.setattr(nightly, "resolve_scan_root", lambda r: tmp_path)
@@ -125,3 +129,21 @@ def test_a_file_a_scanner_could_not_analyse_is_reported_and_the_scan_stays_compl
                                                      "message": "syntax error"}]}
     assert "static_failures" not in meta.extra and meta.errors == []
     assert meta.stage_status["repo_scan_and_audit"] == "success"
+
+
+def test_a_lost_lock_stops_the_run_before_the_next_repo_and_before_findings_are_stored(tmp_path, monkeypatch) -> None:
+    lock = PipelineLock("repo-audit")
+    audited = []
+
+    def audit(repo, llm=None, unreviewed=None, lease_events=None):
+        audited.append(repo.name)
+        lock.lost.set()  # the heartbeat saw the key expire or another run take it, mid-repo
+        return [], ["finding"]
+
+    seen = _harness(tmp_path, monkeypatch, audit, lock=lock, repos=("r1", "r2"))
+    with pytest.raises(LockLostError):
+        nightly.run()
+    # Before: the pass kept auditing and stored findings with no exclusivity; only the exit check fired.
+    assert audited == ["r1"]
+    assert seen["stored"] is None
+    assert seen["meta"].status == "failed"

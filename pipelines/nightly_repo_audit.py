@@ -51,7 +51,7 @@ def run() -> None:
         record_run_start(meta.run_id, "repo-audit")
         batch_mode = os.getenv("AI_AUDIT_LLM_BATCH", "").strip().lower() in {"1", "true", "yes", "on"}
         prev_cache_only = os.environ.get("AI_AUDIT_LLM_CACHE_ONLY")
-        with pipeline_lock("repo-audit", ttl_s=8 * 3600 if batch_mode else 7200):
+        with pipeline_lock("repo-audit", ttl_s=8 * 3600 if batch_mode else 7200) as lock:
             if batch_mode:
                 from auditor.batch_review import prefetch_reviews
 
@@ -64,6 +64,8 @@ def run() -> None:
             try:
                 t0 = time.monotonic()
                 for repo in cfg.repos:
+                    # Outside the per-repo except below: a lost lock ends the pass, it is not one repo's failure.
+                    lock.ensure_held()
                     tries = [0]  # every call with_retries makes, not just the first
                     leases: list[dict] = []
                     attempt: list[dropped_findings.Record] = []
@@ -142,6 +144,7 @@ def run() -> None:
             meta.mark_stage("repo_scan_and_audit", int((time.monotonic() - t0) * 1000), status="partial_success" if meta.errors else "success")
 
             t1 = time.monotonic()
+            lock.ensure_held()  # before any report or finding is written
             with dropped_findings.recording(drops):
                 deduped = dedupe_findings(all_findings)
             meta.extra["dropped_findings"] = dropped_findings.write_quietly(drops, cfg.output_dir)
