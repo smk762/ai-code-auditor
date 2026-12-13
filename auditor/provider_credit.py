@@ -79,7 +79,7 @@ def accounts(ledger: SpendLedger | None = None, *, now: datetime | None = None) 
         spent = month_spent["total"] if p.id == "anthropic" else month_spent.get(p.id, 0.0)
         cap = limits.usd("spend.total_usd") if p.id == "anthropic" else pcaps.get(p.id)
         reading = ledger.latest_credit(p.id)
-        if p.id not in ALWAYS and not spent and cap is None and reading is None:
+        if p.id not in ALWAYS and not spent and (cap is None or (p.hosted and not cap)) and reading is None:
             continue
         per_day = burn.get(p.id, 0.0) / BURN_DAYS
         entry: dict[str, Any] = {

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Introduced findings: real or not?</title>
+<link rel="stylesheet" href="/audit/static/ui.css">
+<script src="/audit/static/ui.js"></script>
+</head>
+<body class="page-trust page-introduced-labels">
+<!--#nav-->
+<main>
+  <header class="page">
+    <h1>Is the introduced finding real?</h1>
+    <div class="sub" id="sub">Loading…</div>
+    <p class="hint">Each item is an open MEDIUM+ finding the post-merge diff audit raised on a line the merge added (#617). Before a PR is ever blocked on such findings, a person checks how often they are right. <b>Real</b>: a defect in the code the merge added. <b>Not real</b>: a misread, a non-issue, or not about the added code. <b>Unsure</b> is a skip and never counts. The sample is fixed by pack id, so it is the same set on every visit; a pack that closes is replaced by the next one. The latest label wins; every label is kept. Nothing here changes a pack or a gate. Without the page: <span class="mono">GET /audit/introduced-labels.json</span> and <span class="mono">POST /audit/introduced-labels</span> with a person's credentials (no agent token may label).</p>
+    <label class="muted"><input type="checkbox" id="hide-labelled"> hide labelled items</label>
+  </header>
+
+  <section class="grid">
+    <div class="card span-12" id="summary"></div>
+  </section>
+  <section class="grid" id="items"></section>
+</main>
+
+<script>
+const { esc } = UI;
+const safeUrl = (u) => /^https:\/\//.test(u || "") ? u : "";
+let data = null;
+
+const pct = (p) => p == null ? "–" : `${(p * 100).toFixed(0)}%`;
+const ci = (c) => c ? `${pct(c[0])}–${pct(c[1])}` : "–";
+
+function row(name, s) {
+  return `<tr><td>${esc(name)}</td><td>${s.labelled}</td><td>${s.real}</td><td>${s.not_real}</td><td>${s.unsure}</td><td>${pct(s.precision)}</td><td>${ci(s.ci95)}</td></tr>`;
+}
+
+function renderSummary() {
+  const s = data.summary;
+  const sides = { agent: "Agent PR", not_agent: "Non-agent PR", unknown: "PR unknown" };
+  document.getElementById("summary").innerHTML = `
+    <h2>Precision: ${pct(s.precision)} <span class="muted">(95% Wilson ${ci(s.ci95)})</span></h2>
+    <p class="muted">${s.labelled} labelled · sample ${s.sample} of ${s.population} open introduced MEDIUM+ diff-audit packs. Precision = real / (real + not real).</p>
+    <table><thead><tr><th></th><th>Labelled</th><th>Real</th><th>Not real</th><th>Unsure</th><th>Precision</th><th>95% CI</th></tr></thead>
+    <tbody>${row("All", s)}${Object.entries(s.by_severity).map(([k, v]) => row(k, v)).join("")}${Object.entries(s.by_side).map(([k, v]) => row(sides[k] || k, v)).join("")}</tbody></table>`;
+}
+
+function card(c, k) {
+  const labels = data.labels.map((l) => `<button type="button" class="choice${c.label === l.id ? " picked" : ""}" data-k="${k}" data-id="${esc(l.id)}" aria-pressed="${c.label === l.id}">${esc(l.text)}</button>`).join("");
+  const pr = c.pr_number ? `<a href="${esc(safeUrl(c.pr_url) || "#")}" target="_blank" rel="noopener">PR #${esc(c.pr_number)}</a> <span class="muted">${esc({ agent: "agent PR", not_agent: "non-agent PR" }[c.side] || "")}</span>` : `<span class="muted">PR unknown (a direct push, or blame couldn't place the line)</span>`;
+  return `<div class="card span-12 item" id="c${k}" data-pack="${esc(c.id)}">
+    <div class="meta">
+      <span class="mono">${esc(c.repo || "")}</span>
+      <span class="mono">${esc(c.file || "")}:${esc(c.line ?? "")}</span>
+      <b>${esc(c.severity || "")}</b>
+      ${pr}
+      <span class="muted">merge ${esc(String(c.before || "").slice(0, 12))}..${esc(String(c.after || "").slice(0, 12))} · detected ${esc((c.detected_at || "").slice(0, 10))} · ${esc(c.status || "")} · <a href="/ui/packs/${encodeURIComponent(c.id)}">${esc(c.id)}</a></span>
+    </div>
+    <p class="muted">Untrusted repo data below: the finding and the code, shown as written.</p>
+    <h2 data-field="title"></h2>
+    <div class="prose">${c.description_html || ""}</div>
+    <div class="prose muted">${c.recommendation_html || ""}</div>
+    <p class="muted" data-field="pr_title"></p>
+    <p class="muted">Code from ${esc(c.code_from || "nowhere: no mirror, merge range or snippet")}; <span class="mono">&gt;</span> marks the flagged line.</p>
+    <pre class="mono untrusted" data-field="code"></pre>
+    ${c.label ? `<p class="muted">Labelled ${esc(c.label)} by ${esc(c.by || "")} ${c.labelled_at ? UI.ago(c.labelled_at) : ""}${c.note ? `: ${esc(c.note)}` : ""}</p>` : ""}
+    <input type="text" maxlength="500" placeholder="Note (optional)" data-note="${k}" aria-label="Note">
+    <div class="choices" role="group" aria-label="Label">${labels}</div>
+    <span class="muted" data-status="${k}" aria-live="polite"></span>
+  </div>`;
+}
+
+const cardOf = (id) => Array.from(document.querySelectorAll("#items .item")).find((el) => el.dataset.pack === id);
+
+function render() {
+  const hide = document.getElementById("hide-labelled").checked;
+  const notes = {};  // a note typed on another card survives the re-render, keyed by pack, not by position
+  document.querySelectorAll("#items .item").forEach((el) => { notes[el.dataset.pack] = el.querySelector("[data-note]").value; });
+  const left = data.items.filter((c) => !c.label).length;
+  document.getElementById("sub").textContent = `${left} of ${data.items.length} in the sample wait for a label.`;
+  renderSummary();
+  const box = document.getElementById("items");
+  const shown = data.items.map((c, k) => [c, k]).filter(([c]) => !(hide && c.label));
+  box.innerHTML = shown.length ? shown.map(([c, k]) => card(c, k)).join("")
+    : `<div class="card span-12 muted">Nothing waits for a label.</div>`;
+  shown.forEach(([c, k]) => {  // repo text goes in as text, never as markup
+    const el = document.getElementById(`c${k}`);
+    el.querySelector('[data-field="title"]').textContent = c.title || "(no title)";
+    el.querySelector('[data-field="pr_title"]').textContent = c.pr_title ? `PR title: ${c.pr_title}` : "";
+    el.querySelector('[data-field="code"]').textContent = c.code || "(no code)";
+    if (notes[c.id]) el.querySelector("[data-note]").value = notes[c.id];
+  });
+}
+
+async function load() {
+  try {
+    const r = await fetch(`/audit/introduced-labels.json${location.search}`);
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+    data = await r.json();
+    render();
+  } catch (e) {
+    document.getElementById("sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+}
+
+document.getElementById("items").addEventListener("click", async (e) => {
+  const b = e.target.closest("button.choice");
+  if (!b) return;
+  const k = Number(b.dataset.k), c = data.items[k];
+  const note = document.querySelector(`[data-note="${k}"]`).value;
+  const status = document.querySelector(`[data-status="${k}"]`);
+  status.textContent = "Saving…";
+  try {
+    await UI.send("POST", "/audit/introduced-labels", { id: c.id, label: b.dataset.id, note });
+    const mine = cardOf(c.id);
+    if (mine) mine.querySelector("[data-note]").value = "";  // saved with the label: not carried over
+    await load();
+    const el = cardOf(c.id);  // the sample may have moved: find the card by its pack
+    if (el) el.querySelector("[data-status]").textContent = "Saved.";
+  } catch (err) {
+    status.innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  }
+});
+document.getElementById("hide-labelled").addEventListener("change", render);
+load();
+</script>
+</body>
+</html>

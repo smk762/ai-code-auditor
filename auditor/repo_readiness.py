@@ -11,7 +11,9 @@ Runs         ``readme``: a README at the top; ``test_env``: the test-env report 
 Checked      ``tests``: test files exist; ``linter`` and ``type_checker``: configured;
              ``ci_tests`` and ``ci_lint``: CI runs the tests, and a linter or type checker
 Documented   ``agent_doc``: AGENTS.md or CLAUDE.md; ``doc_imports``: its ``@`` imports resolve;
-             ``setup_command`` and ``test_command``: the agent docs say how to set up and test
+             ``setup_command`` and ``test_command``: the agent docs say how to set up and test;
+             ``doc_refs``: the paths, symbols, commands and routes the agent docs name are on dev
+             (``auditor/doc_refs.py``; not counted toward the level yet)
 Guarded      ``suite_rules_ci``: CI runs argus-ci's suite rules; ``deps_pinned``: every Python, npm
              and Terraform project has a lockfile (or fully pinned requirements);
              ``branch_rules``: a workflow checks the branch rules (``main`` follows ``dev``);
@@ -22,7 +24,13 @@ Guarded      ``suite_rules_ci``: CI runs argus-ci's suite rules; ``deps_pinned``
 
 A repo reaches a level when it has reached the one before and at least ``THRESHOLD`` (80%) of the
 level's own checks pass, so each level's checks are what the next one stands on. Below Runs it is
-level 0.
+level 0. A check marked ``scored: false`` is reported and opens its pack, but no level counts it: a
+new check starts that way, so adding it moves no repo's level.
+
+A check with a cadence (``Check.every_days``, a ``config/limits.yaml`` key; 0 is every run) is not read
+again while its last pass is younger than that: the run carries the result forward with its
+``checked_at``. A fail or an unknown is read again on every run, so a fix shows the next night, and a
+run for named repos (``ai-audit readiness --repo``) reads everything.
 
 Anything that can't be read is ``unknown``, never a pass or a fail: a check whose file can't be read,
 a test-env report that is missing, stale or failed for the repo, a reusable workflow or an imported
@@ -55,7 +63,6 @@ import json
 import logging
 import os
 import re
-import subprocess
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -64,117 +71,22 @@ from typing import Any
 
 import yaml
 
+from auditor import doc_refs
 from auditor.fsutil import atomic_write_text
+from auditor.repo_tree import DictTree, Mirrors, MirrorTree, Tree, Unreadable
+from auditor.repo_tree import skipped as _skipped
 from auditor.safe_paths import normalize_rel
 
 logger = logging.getLogger(__name__)
+# The trees a check reads moved to auditor/repo_tree.py; these names are still read from here.
+__all__ = ["DictTree", "MirrorTree", "Mirrors", "Tree", "Unreadable"]
 
 REPORT_NAME = "repo_readiness.json"
 THRESHOLD = 0.8
 MIN_SAMPLE = 20  # below this many packs a rate is shown but marked too few to read
-MAX_FILE_BYTES = 2_000_000
 PASS, FAIL, UNKNOWN = "pass", "fail", "unknown"
 LEVELS: tuple[tuple[int, str], ...] = ((1, "Runs"), (2, "Checked"), (3, "Documented"), (4, "Guarded"))
 LEVEL_NAMES = {0: "None", **dict(LEVELS)}
-# Where the validator and test-env never look, so neither does a check.
-_SKIP_PARTS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", "fixtures", "testdata",
-                         "site-packages", ".tox", "vendor", "third_party"})
-
-
-class Unreadable(Exception):
-    """A file, tree or mirror that can't be read: whatever depended on it is unknown."""
-
-
-# ── trees: a mirror's origin/dev, read-only ───────────────────────────────────
-
-class Tree:
-    """What a check reads: the paths on a ref and their text. ``text`` raises :class:`Unreadable`."""
-
-    sha = ""
-    files: frozenset[str] = frozenset()
-
-    def text(self, path: str) -> str:  # pragma: no cover - interface
-        raise NotImplementedError
-
-    def has(self, path: str) -> bool:
-        return path in self.files
-
-
-class DictTree(Tree):
-    """An in-memory tree (fixtures): a ``None`` value is a file that can't be read."""
-
-    def __init__(self, files: dict[str, str | None], sha: str = "fixture"):
-        self._files = dict(files)
-        self.files = frozenset(files)
-        self.sha = sha
-
-    def text(self, path: str) -> str:
-        t = self._files.get(path)
-        if t is None:
-            raise Unreadable(f"{path}: can't be read")
-        return t
-
-
-class MirrorTree(Tree):
-    """A mirror's ``origin/dev`` through git objects. Only reads: ``rev-parse``, ``ls-tree``, ``cat-file``."""
-
-    def __init__(self, path: Path | None):
-        if path is None or not (path / ".git").exists():
-            raise Unreadable("no mirror for this repo")
-        self.path = path
-        try:
-            self.sha = self._git("rev-parse", "--verify", "-q", "origin/dev^{commit}").decode().strip()
-        except Unreadable as exc:
-            raise Unreadable("the mirror has no origin/dev") from exc
-        listing = self._git("ls-tree", "-r", "-z", "--name-only", self.sha)
-        self.files = frozenset(p.decode("utf-8", errors="surrogateescape") for p in listing.split(b"\0") if p)
-        self._cache: dict[str, str] = {}
-
-    def _git(self, *args: str) -> bytes:
-        try:
-            r = subprocess.run(["git", *args], cwd=self.path, capture_output=True, timeout=60, check=False)
-        except (OSError, subprocess.SubprocessError) as exc:  # a timeout, or no git
-            raise Unreadable(f"git {args[0]}: {exc}"[:300]) from exc
-        if r.returncode != 0:
-            raise Unreadable(f"git {args[0]}: {r.stderr.decode(errors='replace').strip()[:200]}")
-        return r.stdout
-
-    def text(self, path: str) -> str:
-        if path not in self._cache:
-            if path not in self.files:
-                raise Unreadable(f"{path}: not on origin/dev")
-            data = self._git("cat-file", "blob", f"{self.sha}:{path}")
-            if len(data) > MAX_FILE_BYTES:
-                raise Unreadable(f"{path}: over {MAX_FILE_BYTES} bytes")
-            self._cache[path] = data.decode("utf-8-sig", errors="replace")
-        return self._cache[path]
-
-
-class Mirrors:
-    """The other scanned repos, for cross-repo imports and reusable workflows. ``tree`` raises
-    :class:`Unreadable` for a repo with no readable mirror."""
-
-    def __init__(self, paths: dict[str, Path] | None = None, aliases: dict[str, str] | None = None,
-                 trees: dict[str, Tree] | None = None):
-        self.paths = dict(paths or {})
-        self.aliases = dict(aliases or {})
-        self._trees: dict[str, Tree | Unreadable] = dict(trees or {})
-
-    def known(self, name: str) -> bool:
-        """A scanned repo (readable or not), as opposed to one outside the set, such as ``actions``."""
-        return self.aliases.get(name, name) in self.paths or self.aliases.get(name, name) in self._trees
-
-    def tree(self, name: str) -> Tree:
-        name = self.aliases.get(name, name)
-        if name not in self._trees:
-            try:
-                self._trees[name] = MirrorTree(self.paths.get(name))
-            except Unreadable as exc:
-                self._trees[name] = exc
-        got = self._trees[name]
-        if isinstance(got, Unreadable):
-            raise Unreadable(f"{name}: {got}")
-        return got
 
 
 # ── checks ───────────────────────────────────────────────────────────────────
@@ -194,6 +106,7 @@ class Ctx:
     test_env: dict[str, Any] | None  # the whole test-env report, or None when there is none
     ci: CI | None = None  # read once, by the first check that needs it
     ci_status: CiStatus | None = None  # CI's state on a commit (GitHub); None: never read, so unknown
+    carried: dict[str, dict[str, Any]] = field(default_factory=dict)  # check id → a last result still in its cadence
 
 
 @dataclass(frozen=True)
@@ -202,10 +115,8 @@ class Check:
     level: int
     label: str
     fn: Callable[[Tree, Ctx], Result]
-
-
-def _skipped(path: str) -> bool:
-    return any(p in _SKIP_PARTS for p in PurePosixPath(path).parts)
+    every_days: str = ""  # the limits key holding its cadence in days; "": every run
+    scored: bool = True  # whether its level counts it
 
 
 def _own(files: Iterable[str]) -> list[str]:
@@ -886,6 +797,19 @@ def _doc_command(tree: Tree, ctx: Ctx, pattern: re.Pattern[str], what: str) -> R
     return Result(FAIL, f"the agent docs give no {what} command")
 
 
+def check_doc_refs(tree: Tree, ctx: Ctx) -> Result:
+    """What the agent docs name that isn't on dev (``auditor/doc_refs.py``)."""
+    got = doc_refs.assess(tree, ctx.repo, ctx.mirrors)
+    if not got["docs"]:
+        return Result(FAIL, "no AGENTS.md or CLAUDE.md")
+    if got["dead"]:
+        shown = ", ".join(f"{r['doc']}:{r['line']} `{r['text']}`" for r in got["dead"][:4])
+        return Result(FAIL, f"{len(got['dead'])} of {got['judged']} references name nothing on dev: {shown}")
+    if got["unread"]:
+        return Result(UNKNOWN, "; ".join(got["unread"][:3]))
+    return Result(PASS, f"{got['judged']} reference(s) resolve")
+
+
 def check_setup_command(tree: Tree, ctx: Ctx) -> Result:
     return _doc_command(tree, ctx, SETUP_CMD_RE, "setup")
 
@@ -1015,6 +939,8 @@ CHECKS: tuple[Check, ...] = (
     Check("doc_imports", 3, "agent doc imports resolve", check_doc_imports),
     Check("setup_command", 3, "agent docs give a setup command", check_setup_command),
     Check("test_command", 3, "agent docs give a test command", check_test_command),
+    Check("doc_refs", 3, "agent docs name what is on dev", check_doc_refs,
+          every_days="readiness.doc_refs_interval_days", scored=False),
     Check("suite_rules_ci", 4, "suite rules in CI", check_suite_rules_ci),
     Check("deps_pinned", 4, "dependencies pinned", check_deps_pinned),
     Check("branch_rules", 4, "branch rules checked", check_branch_rules),
@@ -1029,6 +955,11 @@ CHECKS: tuple[Check, ...] = (
 def run_checks(tree: Tree, ctx: Ctx) -> list[dict[str, Any]]:
     out = []
     for c in CHECKS:
+        if c.id in ctx.carried:
+            # as it was read, but whether a level counts it is today's code's call, not the old report's
+            kept = {k: v for k, v in ctx.carried[c.id].items() if k != "scored"}
+            out.append(kept if c.scored else {**kept, "scored": False})
+            continue
         try:
             r = c.fn(tree, ctx)
         except Unreadable as exc:
@@ -1036,7 +967,32 @@ def run_checks(tree: Tree, ctx: Ctx) -> list[dict[str, Any]]:
         except Exception as exc:
             logger.warning("readiness check %s crashed on %s", c.id, ctx.repo, exc_info=True)
             r = Result(UNKNOWN, f"check crashed: {type(exc).__name__}: {exc}"[:300])
-        out.append({"id": c.id, "level": c.level, "label": c.label, "status": r.status, "detail": r.detail[:300]})
+        got = {"id": c.id, "level": c.level, "label": c.label, "status": r.status, "detail": r.detail[:300]}
+        if not c.scored:
+            got["scored"] = False
+        if c.every_days:
+            got["checked_at"] = datetime.now(UTC).isoformat()
+        out.append(got)
+    return out
+
+
+def carried_checks(prev: dict[str, Any] | None, now: datetime | None = None) -> dict[str, dict[str, Any]]:
+    """The checks of a repo's last result (*prev*) that passed within their cadence: not read again yet."""
+    from auditor import limits
+
+    now = now or datetime.now(UTC)
+    last = {c.get("id"): c for c in (prev or {}).get("checks") or [] if isinstance(c, dict)}
+    out = {}
+    for c in CHECKS:
+        old = last.get(c.id)
+        if not c.every_days or not old or old.get("status") != PASS:
+            continue
+        try:
+            age = (now - datetime.fromisoformat(str(old.get("checked_at")))).total_seconds() / 86400
+        except (TypeError, ValueError):
+            continue
+        if 0 <= age < limits.number(c.every_days):
+            out[c.id] = old
     return out
 
 
@@ -1046,7 +1002,7 @@ def level_of(checks: list[dict[str, Any]], threshold: float = THRESHOLD) -> dict
     level = 0
     by_level = []
     for n, name in LEVELS:
-        mine = [c for c in checks if c["level"] == n]
+        mine = [c for c in checks if c["level"] == n and c.get("scored", True)]
         p = sum(c["status"] == PASS for c in mine)
         u = sum(c["status"] == UNKNOWN for c in mine)
         total = len(mine) or 1
@@ -1069,7 +1025,7 @@ def assess(repo: str, tree: Tree, ctx: Ctx) -> dict[str, Any]:
     nxt = (lv["at_least"] or 0) + 1
     return {"dev_sha": tree.sha, **lv,
             # what stands between this repo and the next level, and everything else that failed
-            "next_level": [c for c in checks if c["level"] == nxt and c["status"] != PASS],
+            "next_level": [c for c in checks if c["level"] == nxt and c["status"] != PASS and c.get("scored", True)],
             "failing": [c for c in checks if c["status"] == FAIL],
             "checks": checks}
 
@@ -1157,7 +1113,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     if ci_status is None:
         ci_status = github_ci_status(mirrors_path)
     test_env = load_test_env(out)
-    prev = ((load_report(out) or {}).get("repos") or {}) if repos else {}
+    last = (load_report(out) or {}).get("repos") or {}
+    prev = last if repos else {}
     results: dict[str, dict[str, Any]] = {}
     for name in sorted(paths):
         if repos and name not in repos:
@@ -1170,7 +1127,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
             results[name] = {"level": None, "name": "unknown", "at_least": None, "reason": str(exc)[:300],
                              "checks": [], "failing": [], "next_level": []}
             continue
-        results[name] = assess(name, tree, Ctx(name, mirrors, test_env, ci_status=ci_status))
+        carried = {} if repos else carried_checks(last.get(name))
+        results[name] = assess(name, tree, Ctx(name, mirrors, test_env, ci_status=ci_status, carried=carried))
     try:
         outcomes = outcomes_by_repo(load_packs(out))
     except Exception as exc:

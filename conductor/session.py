@@ -404,6 +404,7 @@ def run_rest_session(
         },
         cost_usd_est=state.cost_usd_est,
         next_rest_window=next_window_start_label(rest),
+        scanner_errors=list(state.scanner_errors),
     )
 
     packs = emit_packs_from_worker_results(

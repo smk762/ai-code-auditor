@@ -97,7 +97,7 @@ def test_render_writes_a_canonical_agent_trailer(tmp_path: Path) -> None:
 def test_summary_table(tmp_path: Path) -> None:
     pack(tmp_path, "pack-l-1", cls="path_traversal", ev={"kind": "repro", "repro": {"repro": ["tests/t.py::a"]}})
     md = tr.summary_markdown(tmp_path, ["pack-l-1", "pack-gone-9"])
-    assert "| `pack-l-1` Upload name \\| climbs out | path_traversal | " \
+    assert "| `pack-l-1` `Upload name \\| climbs out` | path_traversal | " \
            "repro (`tests/t.py::a`) | resolved |" in md
     assert "| `pack-gone-9` | | | not found |" in md
     assert "fixes no audit packs" in tr.summary_markdown(tmp_path, [])

@@ -139,8 +139,11 @@ _CLAUDE_VERSION_RE = re.compile(r"^(claude-[a-z]+-\d+)-(\d{1,2})$")
 
 def canonical_model(model: str) -> str:
     """The canonical model segment: slugged, provider dropped, a Claude version dotted (``claude-opus-5-5`` →
-    ``claude-opus-5.5``). A dated snapshot id (``claude-sonnet-4-20250514``) is left as it is."""
-    m = _slug(str(model or "").rsplit("/", 1)[-1])
+    ``claude-opus-5.5``). A dated snapshot id (``claude-sonnet-4-20250514``) is left as it is. Whoever hosts the
+    model, it is one agent (``providers.model_name_of``): ``vertex_ai/claude-opus-5-5`` is ``claude-opus-5.5``."""
+    from auditor.providers import model_name_of
+
+    m = _slug(model_name_of(str(model or "")))
     return _CLAUDE_VERSION_RE.sub(r"\1.\2", m)
 
 
@@ -239,7 +242,8 @@ def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver
 
 def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
     """The visible PR-body section: one row per pack, looked up in the pack store. Packs are named by
-    id, never linked: a PR body is public, and the audit API's base URL is a private host (#128)."""
+    id, never linked: a PR body is public, and the audit API's base URL is a private host (#128). Finding
+    titles and test ids are scanned-repo text, quoted as code spans that can't leave their cell (:func:`_cell`)."""
     ids = list(dict.fromkeys(ids))
     if not ids:
         return "### Audit packs\n\nThis PR fixes no audit packs."
@@ -252,14 +256,25 @@ def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
             continue
         ev = f["evidence"] or "none yet"
         if f["repro"]:
-            ev += " (" + ", ".join(f"`{t}`" for t in f["repro"]) + ")"
+            ev += " (" + ", ".join(_cell(t, 200) for t in f["repro"]) + ")"
         rows.append(f"| {name} {_cell(f['title'])} | {f['class'] or ''} | {ev} | {f['status']} |")
     rows += ["", "<sub>From the commits' `Pack:` trailers (ai-code-auditor #73).</sub>"]
     return "\n".join(rows)
 
 
-def _cell(text: str) -> str:
-    return " ".join(str(text).replace("|", "\\|").split())[:90]
+def _cell(text: str, limit: int = 90) -> str:
+    """Pack-store text (a finding title, a test id) as one code span in one table cell (#311).
+
+    The PR body is pasted by agents and read on GitHub, so it can't hold an untrusted-data block: the text goes in as
+    quoted code instead. It is one line (no fence or heading can start), cut to *limit*, its pipes escaped (so it
+    can't add a cell or a row), and the span's backtick run is longer than any run inside (so the text can't close
+    it early)."""
+    text = " ".join(str(text or "").split())[:limit]
+    if not text:
+        return ""
+    ticks = "`" * (max((len(r) for r in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text[0] == "`" or text[-1] == "`" else ""
+    return f"{ticks}{pad}{text.replace('|', chr(92) + '|')}{pad}{ticks}"
 
 
 def range_pack_ids(repo_path: str | Path, rev_range: str) -> list[str]:
@@ -292,7 +307,9 @@ def agent_for(model: str) -> str:
     """The ``Agent:`` trailer for a pack-loop session on *model* (``claude-sonnet-5-5`` →
     ``claude-code:claude-sonnet-5.5``, ``xai/grok-4.7`` → ``fix-loop:grok-4.7``): autonomy earns and loses levels per
     agent, so each model must sign as itself. Every agent starts at autonomy's ``default`` and moves by the same
-    rules, whatever its provider. Here, not in ``pack_loop``, so ``comparisons`` checks its arms without a cycle."""
-    from auditor.providers import OUTSIDE_TOOL, is_outside
+    rules, whatever its provider. Agents are grouped by the model, not its host (#571): ``vertex_ai/claude-opus-5-5``
+    signs as ``claude-code:claude-opus-5.5``. Here, not in ``pack_loop``, so ``comparisons`` checks its arms without
+    a cycle."""
+    from auditor.providers import OUTSIDE_TOOL, is_outside_maker
 
-    return agent_id(OUTSIDE_TOOL if is_outside(model) else "claude-code", model)
+    return agent_id(OUTSIDE_TOOL if is_outside_maker(model) else "claude-code", model)

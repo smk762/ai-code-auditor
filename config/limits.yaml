@@ -23,6 +23,12 @@ spend:
     xai_usd: 110     # xAI (Grok); was 30, raised 2026-12-10; kept for the rest of December,
                      # re-evaluated in January (#501)
     openai_usd: 10   # OpenAI
+    # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
+    # not Anthropic's). 0 refuses every call: none is used today. Default 0.
+    vertex_usd: 0       # Google Vertex AI
+    bedrock_usd: 0      # AWS Bedrock
+    azure_usd: 0        # Microsoft Azure
+    openrouter_usd: 0   # OpenRouter
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
     pack_loop_usd: 150      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
@@ -187,6 +193,10 @@ readiness:
   # Whether the unattended nightly pack loop may pick readiness packs. They edit CI workflows in scanned repos,
   # so a person or an interactive agent chooses them; they stay on the board and in bundles either way.
   pack_loop_eligible: false
+  # Days a repo's passing `doc_refs` check (agent docs naming code that is gone, auditor/doc_refs.py) stands
+  # before the nightly run reads its docs again. A fail is read again every night, so a fix shows the next
+  # one. 0 = every night. Default 7.
+  doc_refs_interval_days: 7
 
 dedupe:
   # Cross-repo duplicate detection (patterns/): similarity a pair needs, 0-1.

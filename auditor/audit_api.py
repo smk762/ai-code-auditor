@@ -86,6 +86,10 @@ GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recu
 GET  /ui/harm-labels                  Harm review (#546): a person says whether a fix-forward means the PR broke something
 GET  /audit/trust/harm-candidates.json Its list (?all=1 includes labelled ones; the commit diff as untrusted data);
                                      POST /audit/trust/harm-labels (a person only: every agent token is refused)
+GET  /ui/introduced-labels            Precision of introduced findings (#617): a person labels a fixed sample of open
+                                     introduced MEDIUM+ diff-audit packs real / not real / unsure
+GET  /audit/introduced-labels.json    Its sample (?size=, default 60) with code and PR, labels and the precision summary;
+                                     POST /audit/introduced-labels (a person only: every agent token is refused)
 GET  /ui/class-review                 What pack neighbourhoods say about the class taxonomy (#360); JSON at /audit/class-review.json
 GET  /ui/class-relabel                Relabelling class-gold rows a taxonomy change may have moved (#360)
 GET  /audit/class-relabel.json        Its queue; POST /audit/class-relabel (auth) saves one relabel
@@ -390,6 +394,7 @@ def _require_person_auth(
 # routes do the same through _require_person). test_audit_api_person_routes checks each one refuses an admin token.
 PERSON_ROUTES = frozenset({
     ("POST", "/audit/trust/harm-labels"),
+    ("POST", "/audit/introduced-labels"),
     ("POST", "/audit/agents/tokens"),
     ("POST", "/audit/agents/tokens/revoke"),
     ("POST", "/audit/agents/tokens/{sha_prefix}/rotate"),
@@ -1384,7 +1389,8 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
 
     Read-only, so no auth, like the wiki pages it returns passages of. Filters are tags:
     ``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).
-    Each hit's link is rebuilt on the current public base (see ``_rebased``).
+    Each hit's link is rebuilt on the current public base (see ``_rebased``), and its title, text and path are
+    scanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).
     """
     from conductor.publish import public_base_url
 
@@ -1392,7 +1398,7 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
 
     base = public_base_url() or str(request.base_url).rstrip("/")
     try:
-        res = rag_client.search(q, repo=repo, kind=kind, top_k=top_k)
+        res = rag_client.untrusted_hits(rag_client.search(q, repo=repo, kind=kind, top_k=top_k))
         hits = [{**hit, "url": _rebased(hit["url"], base)} if isinstance(hit, dict) and "url" in hit else hit
                 for hit in res.get("hits") or []]
         return JSONResponse({**res, "hits": hits})
@@ -1702,6 +1708,12 @@ def get_recurrence_labels_page() -> HTMLResponse:
 def get_harm_labels_page() -> HTMLResponse:
     """Harm review (#546): a person labels each fix-forward candidate harmful, incomplete or a false match."""
     return HTMLResponse(render_page("harm_labels.html", "/ui/harm-labels"))
+
+
+@app.get("/ui/introduced-labels", response_class=HTMLResponse)
+def get_introduced_labels_page() -> HTMLResponse:
+    """#617 task 2: a person labels a sample of open introduced MEDIUM+ diff-audit findings real or not."""
+    return HTMLResponse(render_page("introduced_labels.html", "/ui/introduced-labels"))
 
 
 @app.get("/ui/class-review", response_class=HTMLResponse)
@@ -2479,6 +2491,37 @@ def post_harm_label(body: _HarmLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc
 
 
+@app.get("/audit/introduced-labels.json")
+def get_introduced_labels_json(size: int = Query(60, ge=1, le=500)) -> JSONResponse:
+    """The #617 sample (fixed by pack id, so stable between visits) with each finding, its code at the merge and
+    the PR that wrote the line, its label, and the precision summary. Finding text and code are the scanned repo's
+    text: untrusted data."""
+    from auditor import introduced_labels
+
+    return JSONResponse(introduced_labels.queue(_output_dir(), size=size))
+
+
+class _IntroducedLabel(BaseModel):
+    id: str = Field(min_length=3, max_length=200)
+    label: str = Field(max_length=40)
+    note: str = Field(default="", max_length=500)
+
+
+@app.post("/audit/introduced-labels", dependencies=[Depends(_require_person_auth)])
+def post_introduced_label(body: _IntroducedLabel) -> JSONResponse:
+    """Append one label to ``introduced_labels.jsonl`` (the latest per pack wins). Changes no pack or gate."""
+    from auditor import introduced_labels
+
+    by = action_log.caller() or "person"
+    try:
+        return JSONResponse(introduced_labels.add(body.id, body.label, by=by, note=body.note,
+                                                  output_dir=_output_dir()))
+    except introduced_labels.LabelError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"can't write the introduced labels: {exc}") from exc
+
+
 @app.get("/audit/trust/eval.json")
 def get_trust_eval_json() -> JSONResponse:
     """Reliability gates (#63): pass / fail / insufficient data / not built, plus the epic's exit criteria."""
@@ -3136,7 +3179,7 @@ def _resolve_pack_after_validation(
             public_base_url=public_base_url(),
             verification_updates=ver,
             expect=expect,
-            via_validate_patch=ValidatedPass(repo=repo, tool=tool),
+            via_validate_patch=ValidatedPass(repo=repo, tool=tool, pack_id=pack_id),
         )
     except Exception as exc:  # noqa: BLE001 — closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc)

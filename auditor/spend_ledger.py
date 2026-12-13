@@ -114,11 +114,13 @@ def bare_model(model: str) -> str:
 
 
 def stored_model(model: str) -> str:
-    """The name a row keeps: the bare model, unless that loses an outside provider its ``<provider>/`` prefix names
-    (``xai/some-model`` stays whole, so its spend still counts toward xAI and not the Anthropic total)."""
+    """The name a row keeps: the bare model, unless dropping its ``<prefix>/`` would change who hosts it
+    (``xai/some-model`` and ``vertex_ai/claude-…`` stay whole, so their spend counts toward xAI and Vertex, never
+    the Anthropic total; so does an unknown host's)."""
     bare = bare_model(model)
     pid = provider_of(model)
-    return model if pid in OUTSIDE_PROVIDERS and provider_of(bare) != pid else bare
+    keep = pid not in ("anthropic", "local") and (pid in OUTSIDE_PROVIDERS or "/" in model)
+    return model if keep and provider_of(bare) != pid else bare
 
 
 def _priced_name(model: str) -> str | None:

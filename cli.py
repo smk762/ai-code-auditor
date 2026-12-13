@@ -785,6 +785,9 @@ def _build_parser() -> argparse.ArgumentParser:
     rd.add_argument("--packs", action="store_true",
                     help="Then open, resolve or close readiness packs from the report, within the caps (#545)")
     rd.add_argument("--dry-run", action="store_true", help="With --packs: say what would change, write no pack")
+    rd.add_argument("--doc-refs", action="store_true",
+                    help="Only list what each repo's agent docs name that isn't on dev (the doc_refs check, read "
+                    "now; writes nothing)")
 
     rp = sub.add_parser("replay", help="History replay (#63): re-emit the stored repo-audit runs' findings into a "
                         "scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and "
@@ -931,17 +934,23 @@ def _run_search(args) -> None:
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"search failed: {exc}") from exc
     if args.json:
-        print(_json.dumps(res, indent=2))
+        print(_json.dumps(rag_client.untrusted_hits(res), indent=2))
         return
+    from auditor import untrusted
+
     hits = res.get("hits") or []
     tags = ", ".join(res.get("tags") or []) or "no filter"
     print(f"{len(hits)} hit(s) from {res.get('collection')} ({tags})")
+    if hits:
+        print(untrusted.NOTE)
     for i, h in enumerate(hits, 1):
-        print(f"\n{i}. {h.get('title') or h.get('doc_id')}  [{h.get('score')}]")
+        # The title and text quote the scanned repo (#311): one block per hit, the text cut before it's wrapped.
+        print(f"\n{i}. {h.get('doc_id') or ''}  [{h.get('score')}]")
         if h.get("url"):
             print(f"   {h['url']}")
         text = " ".join((h.get("text") or "").split())
-        print(f"   {text[:300]}{'…' if len(text) > 300 else ''}")
+        quoted = untrusted.escape(f"{h.get('title') or ''}\n{text[:300]}{'…' if len(text) > 300 else ''}")
+        print(untrusted.wrap_escaped(quoted))
 
 
 def _run_wiki(args) -> None:
@@ -1449,9 +1458,33 @@ def _run_stranded(args, out: str) -> None:
         print(f"Report: {path}")
 
 
+def _print_doc_refs(args) -> None:
+    from auditor import doc_refs
+
+    try:
+        got = doc_refs.run(repos=args.repo or None)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if args.json:
+        print(json.dumps(got, indent=2, default=str))
+        return
+    for name, r in got.items():
+        if r.get("error"):
+            print(f"{name:22} unknown: {r['error']}")
+            continue
+        print(f"{name:22} {len(r['dead'])} dead of {r['judged']} references in {len(r['docs'])} doc(s)")
+        for d in r["dead"]:
+            print(f"    {d['doc']}:{d['line']}  {d['kind']:7} {d['text']}")
+        for u in r["unread"]:
+            print(f"    unread: {u[:160]}")
+
+
 def _run_readiness(args) -> None:
     from auditor import repo_readiness as rr
 
+    if args.doc_refs:
+        _print_doc_refs(args)
+        return
     out = _output_dir_default()
     try:
         rep = rr.load_report(out) if args.cached else rr.run(out, repos=args.repo or None)

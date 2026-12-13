@@ -40,7 +40,7 @@ from typing import Any
 import yaml
 
 from auditor.profile import REPO_ROOT, active, config_path
-from auditor.providers import PROVIDERS
+from auditor.providers import BY_ID, MAKERS
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +48,9 @@ FILENAME = "limits.yaml"
 SHARED = REPO_ROOT / "config" / FILENAME
 
 # Providers with their own cap. Anthropic has none of its own: spend.total_usd is its cap (it mirrors the
-# Console workspace limit, and counts Anthropic and manual entries only).
-OUTSIDE_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != "anthropic")
+# Console workspace limit, and counts Anthropic and manual entries only). A hosted platform (Vertex, Bedrock…) is an
+# outside provider with a cap of its own, 0 unless set: what it serves is its spend, whoever made the model (#571).
+OUTSIDE_PROVIDERS = tuple(p.id for p in BY_ID.values() if p.id != "anthropic")
 
 
 @dataclass(frozen=True)
@@ -83,16 +84,16 @@ PROVIDER_DEFAULT = 10.0
 SPEC: dict[str, tuple[Kind, Any]] = {
     "spend.reset_day": (DAY_OF_MONTH, 1),
     "spend.total_usd": (USD, 190.0),
-    **{f"spend.providers.{p}_usd": (USD, PROVIDER_DEFAULT) for p in OUTSIDE_PROVIDERS},
+    **{f"spend.providers.{p}_usd": (USD, 0.0 if BY_ID[p].hosted else PROVIDER_DEFAULT) for p in OUTSIDE_PROVIDERS},
     **{f"spend.lanes.{lane}_usd": (USD, usd) for lane, usd in LANE_DEFAULTS.items()},
-    **{f"spend.pack_loop_night_usd.{p.id}": (USD, None) for p in PROVIDERS},
+    **{f"spend.pack_loop_night_usd.{p.id}": (USD, None) for p in MAKERS},
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
     # the most a night's `ai-audit compare run --nightly` (a comparison's fixed sample) may spend on Claude sessions,
     # out of spend.pack_loop_night_usd.anthropic, which the nightly loop then has that much less of; None: none
     "spend.compare_night_usd": (USD, None),
     "spend.warn_hours_before": (Kind(False, 0.0, lo_open=True), 36.0),
     "spend.warn_margin_pct": (Kind(False, 0.0, 1000.0), 25.0),
-    **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in PROVIDERS},
+    **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in MAKERS},
     "pack_loop.night_start_hour": (Kind(True, 0, 23), 1),
     "pack_loop.compare_window_minutes": (COUNT, 150),
     "validate.max_concurrent": (COUNT, 3),
@@ -125,6 +126,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "readiness.merge_signal_max_age_hours": (Kind(False, 0.0, lo_open=True), 36.0),
     "readiness.pack_checks_held": (WORDS, ("type_checker", "ci_type_check", "coverage_threshold")),
     "readiness.pack_loop_eligible": (FLAG, False),
+    "readiness.doc_refs_interval_days": (DAYS0, 7.0),
     "pre_merge_review.min_added_lines": (COUNT, 400),
     # the tag route refuses nightly and rc when the trust report it judges harm from is older than this (#641); a day
     # at most: past that the check means nothing
@@ -151,7 +153,7 @@ SHARED_ONLY = ("spend.total_usd", "spend.reset_day", "spend.providers.")
 RETIRED_ENV: dict[str, str] = {
     "AI_AUDIT_BUDGET_TOTAL_USD": "spend.total_usd",
     "AI_AUDIT_BUDGET_RESET_DAY": "spend.reset_day",
-    **{f"AI_AUDIT_BUDGET_{p.upper()}_USD": f"spend.providers.{p}_usd" for p in OUTSIDE_PROVIDERS},
+    **{f"AI_AUDIT_BUDGET_{p.id.upper()}_USD": f"spend.providers.{p.id}_usd" for p in MAKERS if p.id != "anthropic"},
     **{f"AI_AUDIT_BUDGET_{lane.upper()}_USD": f"spend.lanes.{lane}_usd" for lane in LANE_DEFAULTS},
     "AI_AUDIT_PACK_LOOP_BUDGET_USD": "spend.pack_loop_night_usd.anthropic",
     "AI_AUDIT_VALIDATE_MAX_CONCURRENT": "validate.max_concurrent",
@@ -354,12 +356,12 @@ def max_scope_by_model() -> dict[str, str]:
 def pack_loop_night_usd() -> dict[str, float | None]:
     """``spend.pack_loop_night_usd``: the dollars one night of the pack loop may spend on each model provider's
     sessions; None = that provider runs none."""
-    return {p.id: usd(f"spend.pack_loop_night_usd.{p.id}") for p in PROVIDERS}
+    return {p.id: usd(f"spend.pack_loop_night_usd.{p.id}") for p in MAKERS}
 
 
 def night_packs_per_severity() -> dict[str, int]:
     """``pack_loop.night_packs_per_severity``: the packs of one severity each model provider works a night at most."""
-    return {p.id: count(f"pack_loop.night_packs_per_severity.{p.id}") for p in PROVIDERS}
+    return {p.id: count(f"pack_loop.night_packs_per_severity.{p.id}") for p in MAKERS}
 
 
 def lane_caps() -> dict[str, float | None]:

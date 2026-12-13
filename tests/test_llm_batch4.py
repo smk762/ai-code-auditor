@@ -97,7 +97,9 @@ def test_a_local_call_is_recorded_as_free(ledger: None, monkeypatch: pytest.Monk
     assert [r[7] for r in get_ledger().rows_since(0)] == [0.0]
 
 
-@pytest.mark.parametrize("outside", ["xai/grok-x", "openai/gpt-x", "gemini/gemini-x", "grok-4", "mystery-model"])
+@pytest.mark.parametrize("outside", ["xai/grok-x", "openai/gpt-x", "gemini/gemini-x", "grok-4", "mystery-model",
+                                     "vertex_ai/claude-opus-5-5", "bedrock/us.anthropic.claude-opus-5-5-v1:0",
+                                     "somehost/claude-opus-5-5"])
 def test_a_fallback_never_sends_code_to_an_outside_provider(
     ledger: None, monkeypatch: pytest.MonkeyPatch, outside: str
 ) -> None:

@@ -29,7 +29,7 @@ def _validated(out: Path, pid: str, status: str, note: str, evidence: dict | Non
     write_pack(_mk_pack(pid), out)
     update_pack_status(out, pid, "claimed", "agent A")
     update_pack_status(out, pid, status, note, verification_updates={"evidence": evidence} if evidence else None,
-                       via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+                       via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=pid))
 
 
 def test_a_rescan_keeps_the_evidence_exactly(tmp_path: Path) -> None:

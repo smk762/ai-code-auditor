@@ -13,7 +13,6 @@ auditor/impact_analyzer.py: result = subprocess.run(
 auditor/merge_poll.py: payload = json.loads(resp.read().decode("utf-8"))
 auditor/outcome_causes.py: data = json.loads(target.read_text(encoding="utf-8"))
 auditor/recurrence_labels.py: data = json.loads(target.read_text(encoding="utf-8"))
-auditor/repo_readiness.py: self.sha = self._git("rev-parse", "--verify", "-q", "origin/dev^{commit}").decode().strip()
 auditor/repo_resolver.py: out = subprocess.run(["git", "-C", str(repo_path), "log", "-1", "--format=%H%x1f%cI"],
 auditor/repo_resolver.py: result = subprocess.run(
 auditor/repo_resolver.py: result = subprocess.run(args, capture_output=True, text=True, env=git_env,
