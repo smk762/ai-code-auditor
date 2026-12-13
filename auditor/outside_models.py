@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -135,7 +136,9 @@ class OutsideClient:
         self.name = model.split("/", 1)[-1]
         self.pace_s = float(os.getenv("AI_AUDIT_OUTSIDE_PACE_S", "7") if pace_s is None else pace_s)
         self._post = post or requests.post
-        self._cache_path = Path(cache_dir) / f"outside-{self.provider}-{self.name}.json"
+        # a '/' in the name (models/gemini-…) must not point the cache into a subdirectory
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", self.name)
+        self._cache_path = Path(cache_dir) / f"outside-{self.provider}-{safe}.json"
         self._cache: dict[str, str] = self._read_cache()
         self._last = 0.0
         self.sent = self.cached = 0
@@ -225,5 +228,9 @@ class OutsideClient:
         self.sent += 1
         if not text.strip():
             return text  # no answer is not cached: the next run asks again
-        self._save(k, text)
+        try:
+            self._save(k, text)
+        except OSError:
+            # the reply is paid for: a cache that can't be written must not lose it
+            logger.exception("outside model cache %s not written", self._cache_path)
         return text

@@ -322,3 +322,22 @@ def test_budget_check_hold_and_record_name_the_same_model(monkeypatch, tmp_path)
     free = om.OutsideClient("xai/mystery-1", tmp_path / "free", lane="classes", pace_s=0, post=FakePost())
     free.complete("S", "U")
     assert costs[-1] == 0.0 and free.last["cost"] == 0.0
+
+
+def test_a_model_name_with_a_slash_caches_and_a_failed_save_keeps_the_reply(monkeypatch, tmp_path) -> None:
+    """pack 037c70daad: a '/' in the name must not point the cache into a missing directory, and a cache
+    write that fails must not lose a reply already paid for."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    post = FakePost()
+    c = om.OutsideClient("gemini/models/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete("S", "U") == "answer" and len(post.calls) == 1
+    assert c._cache_path.parent == tmp_path
+    again = om.OutsideClient("gemini/models/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert again.complete("S", "U") == "answer" and len(post.calls) == 1
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(om, "atomic_write_text", broken)
+    assert again.complete("S", "other") == "answer" and len(post.calls) == 2
