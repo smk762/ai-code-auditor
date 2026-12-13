@@ -55,3 +55,22 @@ def test_semgrep_ids_stay_distinct_when_several_rules_hit_one_line(monkeypatch: 
     _fake_tool(monkeypatch, {"results": [{**hit, "check_id": "py.rule-a"}, {**hit, "check_id": "py.rule-b"}]})
     ids = [f.id for f in static_tools._run_semgrep("r", ["a.py"])]
     assert ids == ["semgrep:py.rule-a:a.py:9", "semgrep:py.rule-b:a.py:9"]
+
+
+def test_a_checkout_under_a_tests_directory_keeps_its_bandit_findings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-0ba7dfecfb: bandit names files by absolute path, and a ``tests`` directory above the
+    checkout made every file in it a test file, so the scan reported nothing."""
+    from auditor import suite_rules, workaround
+
+    root = "/srv/tests/repo"
+    hit = {"test_id": "B105", "line_number": 3, "issue_severity": "LOW"}
+    _fake_tool(monkeypatch, {"results": [{**hit, "filename": f"{root}/app/settings.py"},
+                                         {**hit, "filename": f"{root}/tests/test_app.py"}]})
+    monkeypatch.setattr(static_tools, "_run_semgrep", lambda *a, **k: [])
+    monkeypatch.setattr(suite_rules, "scan", lambda *a, **k: [])
+    monkeypatch.setattr(workaround, "scan", lambda *a, **k: [])
+    monkeypatch.setattr(static_tools, "drop_vendored", lambda findings, _root: findings)
+    found = static_tools.run_static_checks("repo", root)
+    assert [f.file_path for f in found] == [f"{root}/app/settings.py"]
+    files = static_tools.run_static_checks_on_files("repo", [f"{root}/app/settings.py"], root=root)
+    assert [f.file_path for f in files] == [f"{root}/app/settings.py"]

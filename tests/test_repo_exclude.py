@@ -204,7 +204,7 @@ def test_the_full_repo_audit_drops_static_findings_on_excluded_files(tmp_path: P
 def test_a_diff_audit_never_scans_an_excluded_file(tmp_path: Path, monkeypatch) -> None:
     root = _tree(tmp_path)
     ran: list[list[str]] = []
-    monkeypatch.setattr(static_tools, "_run_bandit", lambda name, files: ran.append(list(files)) or [])
+    monkeypatch.setattr(static_tools, "_run_bandit", lambda name, files, **_: ran.append(list(files)) or [])
     monkeypatch.setattr(static_tools, "_run_semgrep", lambda name, files: [])
     import auditor.suite_rules as sr
     import auditor.workaround as wa

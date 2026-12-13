@@ -126,7 +126,7 @@ def run_static_checks(repo_name: str, repo_path: str) -> list[Finding]:
     from auditor import suite_rules, workaround
 
     findings: list[Finding] = []
-    findings.extend(_run_bandit(repo_name, ["-r", repo_path]))
+    findings.extend(_run_bandit(repo_name, ["-r", repo_path], root=repo_path))
     findings.extend(_run_semgrep(repo_name, [repo_path]))
     findings.extend(suite_rules.scan(repo_name, repo_path))  # the argus-ci catalogue, as CI runs it (#55)
     findings.extend(workaround.scan(repo_name, repo_path))  # comments admitting a workaround (#60)
@@ -178,7 +178,7 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
     if not file_paths:
         return []
     findings: list[Finding] = []
-    findings.extend(_run_bandit(repo_name, list(file_paths)))
+    findings.extend(_run_bandit(repo_name, list(file_paths), root=root))
     findings.extend(_run_semgrep(repo_name, list(file_paths)))
     if root:
         from auditor import suite_rules
@@ -220,15 +220,20 @@ def bandit_left_out() -> dict[str, str]:
     return {t: why for t, why in BANDIT_LEFT_OUT.items() if t not in running}
 
 
-def _is_test_path(path: str) -> bool:
-    """A test file: hard-coded passwords and SQL strings in fixtures are the test's data, not a finding."""
+def _is_test_path(path: str, root: str | None = None) -> bool:
+    """A test file: hard-coded passwords and SQL strings in fixtures are the test's data, not a finding.
+
+    Only the path inside the repo counts: with *root*, an absolute *path* is read relative to it, so a checkout
+    that sits under a ``tests`` directory doesn't make every file in it a test."""
+    if root and os.path.isabs(path):
+        path = os.path.relpath(path, os.path.abspath(root))
     parts = Path(path).parts
     name = parts[-1] if parts else ""
     return (any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_")
             or name.endswith("_test.py") or name == "conftest.py")
 
 
-def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
+def _run_bandit(repo_name: str, target_args: list[str], *, root: str | None = None) -> list[Finding]:
     exe = tool_path("bandit")
     if exe is None:
         return _failed("bandit", repo_name, "not installed")
@@ -268,7 +273,7 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
             source="bandit",
         )
         for issue in payload.get("results", [])
-        if not _is_test_path(str(issue.get("filename", "")))
+        if not _is_test_path(str(issue.get("filename", "")), root)
     ])
 
 
