@@ -71,14 +71,19 @@ def test_the_price_uses_the_ledgers_measured_single_shot_mean_and_says_what_it_a
     assert measured["per_task"]["loop"] == 0.5 and "measured" in measured["sources"]["judge"]
 
 
+# The auditor modules that may name the hunter eval: the module itself, the cost report (a report beside the ranks,
+# never in them) and the secret screen's docstring (it lists the eval's judge among the screen's callers).
+MAY_NAME_IT = {"hunter_eval_stats": "the module", "cost_efficiency": "a report", "secret_screen": "a docstring"}
+
+
 def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
     root = SRC / "auditor"
-    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
-                "trust_metrics", "autonomy", "extraction", "structure_packs", "outcome_causes", "harness_changes",
-                "pack_classes", "repro_fidelity", "audit_api", "work", "mcp_server"):
-        src = (root / f"{mod}.py").read_text(encoding="utf-8")
-        for name in ("hunter_eval", "hunter-eval"):
-            assert name not in src, f"{mod}.py reads the hunter eval: its results are a report, never evidence"
+    naming = {p.stem for p in root.glob("*.py")
+              if any(n in p.read_text(encoding="utf-8") for n in ("hunter_eval", "hunter-eval"))}
+    # every module, so a new one is covered; the allowlist only shrinks (an entry that no longer names it fails)
+    assert naming - set(MAY_NAME_IT) == set(), \
+        f"{sorted(naming - set(MAY_NAME_IT))} read the hunter eval: its results are a report, never evidence"
+    assert set(MAY_NAME_IT) <= naming, f"drop {sorted(set(MAY_NAME_IT) - naming)} from MAY_NAME_IT"
     cli = (SRC / "cli.py").read_text(encoding="utf-8")
     assert "hunter_eval" not in cli and "hunter-eval" not in cli
     for p in (SRC / "conductor").glob("*.py"):  # the conductor may name the script, never read its results
