@@ -3136,7 +3136,7 @@ def _resolve_pack_after_validation(
             public_base_url=public_base_url(),
             verification_updates=ver,
             expect=expect,
-            via_validate_patch=ValidatedPass(repo=repo, tool=tool),
+            via_validate_patch=ValidatedPass(repo=repo, tool=tool, pack_id=pack_id),
         )
     except Exception as exc:  # noqa: BLE001 — closure is best-effort; the validation result stands
         logger.warning("could not set pack %s to %s: %s", pack_id, status, exc)

@@ -446,7 +446,7 @@ def test_refresh_writes_report_and_appends_history(tmp_path: Path, memdb, monkey
     [p] = emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id="run-1")
     update_pack_status(tmp_path, p.work_item_id, "claimed")
     update_pack_status(tmp_path, p.work_item_id, "resolved", LINT,
-                       via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+                       via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=p.work_item_id))
     (tmp_path / tm.PRS_CACHE_NAME).write_text(json.dumps({"prs": [PR]}))
     mirrors = tmp_path / "mirrors.yaml"
     mirrors.write_text("mirrors: []\n")
@@ -469,7 +469,7 @@ def test_emit_links_a_comeback_to_its_resolved_pack(tmp_path: Path, monkeypatch)
     [fixed] = emit_packs_from_findings([f("Pickle loaded with weights_only=False")], output_dir=tmp_path,
                                        kind="nightly", run_id="run-1")
     update_pack_status(tmp_path, fixed.work_item_id, "resolved", PYTEST,
-                       via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+                       via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=fixed.work_item_id))
     [back] = emit_packs_from_findings([f("Pickle loaded with weights_only=False here too", 12)],
                                       output_dir=tmp_path, kind="nightly", run_id="run-2")
     assert back.work_item_id != fixed.work_item_id
@@ -593,7 +593,7 @@ def test_emit_does_not_link_another_hit_of_a_scanner_rule(tmp_path: Path, monkey
     for path in ("q.py", "r.py"):
         [first] = hit(path, 51, "run-1")
         update_pack_status(tmp_path, first.work_item_id, "resolved", PYTEST,
-                           via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+                           via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=first.work_item_id))
         fixed[path] = first.work_item_id
     [elsewhere] = hit("q.py", 400, "run-2")  # another query in the file
     [moved] = hit("r.py", 54, "run-2")       # the resolved one, three lines down

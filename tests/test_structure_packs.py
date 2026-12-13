@@ -121,7 +121,7 @@ def test_sync_closes_unapproved_and_gone_packs_but_never_on_unknown(out: Path) -
 
 def test_sync_leaves_a_resolved_pack_whose_fix_is_not_merged_yet(out: Path) -> None:
     sp.decide(out, CID, "approved", note=NOTE)
-    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=PID))
     sp.sync_packs(out)
     assert _status(out) == "resolved"
 
@@ -178,7 +178,7 @@ def test_endpoints_need_auth_and_map_errors(out: Path, monkeypatch) -> None:
 
 def test_a_cycle_back_after_its_fix_merged_needs_a_fresh_approval(out: Path) -> None:
     sp.decide(out, CID, "approved", note=NOTE)
-    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=PID))
     sp.sync_packs(out)
     assert _open(out) == []  # resolved, not merged yet: still that approval's work
     _report(out, None)
@@ -199,7 +199,7 @@ def test_a_cycle_back_after_its_fix_merged_needs_a_fresh_approval(out: Path) -> 
 
 def test_a_bigger_cycle_than_a_resolved_approval_is_a_new_proposal(out: Path) -> None:
     sp.decide(out, CID, "approved", note=NOTE)
-    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=PID))
     _report(out, RING)
     ring = sp.cycle_id("mono", ["app/a.py", "app/b.py", "app/c.py"])
     row = next(r for r in sp.ui_data(out)["cycles"] if r["id"] == ring)
