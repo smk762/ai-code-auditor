@@ -455,6 +455,24 @@ def test_the_credential_command_flags_an_identity_setting_the_app_doesnt_merge_a
     assert rep["ok"] is False and "reconciliation" in rep["warning"]
 
 
+def test_a_non_mint_failure_is_a_per_repo_row_not_an_aborted_credential_check(tmp_path, monkeypatch) -> None:
+    import http.client
+
+    class Stub:
+        def identity(self) -> str:
+            return "audit-merge[bot]"
+
+        def token(self, slug: str) -> str:
+            if slug == "owner/broken":
+                raise http.client.IncompleteRead(b"partial")  # a body cut short: not a MintError, not an OSError
+            return "tok"
+
+    _app_env(monkeypatch, tmp_path / "app.pem")
+    rep = merge_enforcement.credential(app=Stub(), targets=[("ok", SLUG), ("broken", "owner/broken")])
+    assert [(r["repo"], r["ok"]) for r in rep["repos"]] == [("ok", True), ("broken", False)]
+    assert rep["ok"] is False and rep["identity"] == "audit-merge[bot]"
+
+
 def test_the_credential_command_in_static_mode_mints_nothing(monkeypatch) -> None:
     monkeypatch.setenv(github_auth.MERGE_TOKEN_ENV, "static-" + "s" * 30)
     rep = merge_enforcement.credential(targets=[("demo", SLUG)])

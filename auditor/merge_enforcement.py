@@ -498,6 +498,9 @@ def credential(repos: list[str] | None = None, *, app: Any = None,
     except merge_app.MintError as exc:
         out["note"] = f"the App's JWT doesn't work [{exc.reason}]: {exc}"
         return out
+    except Exception as exc:  # noqa: BLE001 — a transport or parse failure is a note, not an abort: the type only
+        out["note"] = f"the App's identity couldn't be read [{type(exc).__name__}]"
+        return out
     out["identity"] = explicit or derived
     if explicit and explicit.lower() != derived.lower():
         out["warning"] = (f"AI_AUDIT_MERGE_IDENTITY is {explicit} but the App merges as {derived}: the nightly "
@@ -508,6 +511,9 @@ def credential(repos: list[str] | None = None, *, app: Any = None,
             app.token(slug)
         except merge_app.MintError as exc:
             rows.append({"repo": name, "slug": slug, "ok": False, "reason": exc.reason, "detail": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — one repo's failure is its own row; the type only (text may quote a secret)
+            rows.append({"repo": name, "slug": slug, "ok": False, "reason": "unexpected",
+                         "detail": type(exc).__name__})
         else:
             rows.append({"repo": name, "slug": slug, "ok": True, "reason": None,
                          "detail": "a token minted, scoped to this repo"})
