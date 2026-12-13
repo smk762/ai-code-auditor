@@ -49,6 +49,7 @@ KIND_LABEL = {
     "nightly": "Finding", "finding": "Finding", "diff_audit": "Diff review", "architecture": "Architecture",
     "module_cycle": "Module cycle", "private_import": "Private import", "extraction": "Extraction",
     "class_guard": "Class guard", "invariants": "Invariant", "readiness": "Readiness",
+    "rule_fix": "Rule fix",
 }
 # Status → the group the page counts it in. Unknown statuses count as open work.
 GROUP = {"open": "todo", "claimed": "in_flight", "in_progress": "in_flight", "unverified": "unverified",
@@ -222,6 +223,8 @@ KIND_NOTES = {
     "invariants": "Invariant packs ask you to verify or record an ownership or contract fact; the brief says how.",
     "readiness": "Readiness packs ask for a repo-level guard (CI, config or agent docs): a passing validate_patch "
                  "moves one to in_progress, and the nightly readiness check resolves it once it passes on dev.",
+    "rule_fix": "Rule-fix packs ask for a scanner rule (or its exclusion) to be fixed after pack-loop sessions judged its "
+                "findings false positives; the brief lists them. A rule change needs a harness-change record.",
     "diff_audit": "Diff-review packs come from a review of one change; check the finding still applies on dev first.",
 }
 

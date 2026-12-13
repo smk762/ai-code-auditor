@@ -23,6 +23,10 @@ with no merged PR naming it). A pick that fails is skipped without a session: it
 ``preflight`` set and costs nothing, it doesn't count toward ``limit`` or the misses, and the reason goes on the
 pack as ``other`` feedback. The pack itself is untouched: only pack GC closes one.
 
+**Rule holds** (:mod:`auditor.rule_hold`, #639): a session that judges a scanner rule's finding a false positive
+holds that rule's other MEDIUM-and-below packs in that repo for the rest of the night (pre-flight ``rule_held``) and
+lists the pack on the rule's one ``rule_fix`` pack, which a person picks up.
+
 **Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
 tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models' shares (10% each of
@@ -110,6 +114,7 @@ from auditor import (
     pack_feedback,
     pack_preflight,
     risk,
+    rule_hold,
     untrusted,
     work,
 )
@@ -177,7 +182,7 @@ HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/au
                  "*auditor/provider_credit.py", "*auditor/spend_ledger.py", "*auditor/limits.py", "*auditor/risk.py",
                  "*config/limits.yaml", "*config/comparisons.yaml")
 # Kinds whose change is a guard across repos: CLAUDE.md wants a person and a harness-change record.
-PERSON_KINDS = frozenset({"class_guard"})
+PERSON_KINDS = frozenset({"class_guard", "rule_fix"})
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
 REPORT_DIR = "pack_loop"
 PRS_NAME = "prs.json"
@@ -573,7 +578,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             skip(e, f"no working checkout ~/{repo}")
             continue
         if str(e.get("kind") or "") in PERSON_KINDS:
-            skip(e, "a class guard: a new guard across repos needs a harness-change record and a person")
+            skip(e, "a class guard or rule fix: a guard or scanner-rule change needs a harness-change record and a person")
             continue
         if str(e.get("kind") or "") == "readiness" and not ids and not interactive and not limits.flag("readiness.pack_loop_eligible"):
             skip(e, "a readiness pack: it edits the repo's CI, so a person or an interactive agent picks it "
@@ -1413,6 +1418,16 @@ def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
         logger.warning("pack-loop: couldn't record pre-flight feedback on %s: %s", pick.id, exc)
 
 
+def _hold_rule(out: Path, night: str, o: Outcome) -> None:
+    """If *o*'s session judged a scanner rule's finding wrong, hold that rule in that repo tonight and list the
+    pack on the rule's fix pack (:mod:`auditor.rule_hold`). Never stops the loop."""
+    try:
+        rule_hold.after_session(out, night, pack_id=o.pick.id, started_at=o.started_at, status_after=o.status_after,
+                                agent=agent_for(o.model))
+    except Exception:  # noqa: BLE001 — a hold not recorded costs a session, never the run
+        logger.exception("pack-loop: couldn't record a rule hold after %s", o.pick.id)
+
+
 class NotStarted(Exception):
     """Raised by a *worker* of :func:`run` before anything is spent: its provider runs no more sessions in this run,
     for *why* (*code* as in the skips log, e.g. ``month_budget``). The pick is passed over, not worked."""
@@ -1512,7 +1527,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         misses: Counter[str] = Counter()  # sessions in a row without a decision, per provider
         ended: dict[str, str] = {}        # provider → why it runs no more sessions tonight
         plan_limited = False
-        check = holds if holds is not None else pack_preflight.Preflight(out)
+        night = rep.started_at[:10]  # rule holds (auditor/rule_hold.py) last this night
+        check = holds if holds is not None else pack_preflight.Preflight(out, night=night)
         worked: Counter[tuple[str, str]] = Counter()  # sessions per (provider, severity)
         capped: set[str] = set()
         skips: dict[tuple[str, str, str], dict[str, Any]] = {}  # picks a comparison dealt that were passed over
@@ -1593,6 +1609,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 rep.outcomes.append(o)
                 worked[slot] += 1
                 _append(out, o)
+                _hold_rule(out, night, o)
                 if o.limited:
                     plan_limited = True
                     continue  # a usage refusal says nothing about the pack: not counted as a miss
@@ -1706,7 +1723,8 @@ def _tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def render(rep: Report, *, show: int = 15) -> str:
     lines = [f"Pack loop · {len(rep.picks)} packs eligible, {len(rep.skipped)} skipped · stopped: {rep.stopped}"]
     if rep.preflight:
-        lines.append(f"Pre-flight skipped {len(rep.preflight)} (the finding can't hold on dev, no session):")
+        lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, or its "
+                     "rule is held tonight):")
         lines += [f"  {o.pick.severity:8} {o.pick.id}: {o.preflight[:140]}" for o in rep.preflight[:show]]
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")

@@ -88,7 +88,7 @@ def excluded(e: dict[str, Any], cfg: Any = None) -> str:
     if not work.is_work(kind):
         return f"not pack-loop work (kind {kind})"
     if kind in PERSON_KINDS:
-        return "a class guard: a person picks it"
+        return "a class guard or rule fix: a person picks it"
     if kind == "readiness" and not limits.flag("readiness.pack_loop_eligible"):
         return "a readiness pack: the pack loop doesn't pick it (readiness.pack_loop_eligible)"
     sev = str(e.get("severity") or "").upper()
