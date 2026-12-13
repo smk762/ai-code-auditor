@@ -31,7 +31,7 @@ from typing import Any
 
 from auditor.provider_credit import accounts, next_reset
 from auditor.provider_spend import provider_spend
-from auditor.providers import PROVIDERS, free_tier, key_set, provider_of
+from auditor.providers import PROVIDERS, free_tier, key_set, key_source, key_var, provider_of
 from auditor.spend_ledger import OUTSIDE_PROVIDERS, budget_month_start, get_ledger
 
 HTML_PATH = Path(__file__).parent / "static" / "usage_dashboard.html"
@@ -266,7 +266,9 @@ def providers(rows: list[tuple], m_start: date, r_start: date, today: date,
         s = s or {"month": blank(), "range": blank(), "today_calls": 0, "last_used": None,
                   "models": {}, "lanes": {}}
         out.append({
-            "id": p.id, "label": p.label, "key_env": p.key_env, "key_set": key_set(p.id),
+            "id": p.id, "label": p.label, "key_env": key_var(p.id), "key_set": key_set(p.id),
+            # "shared": the suite's key, which other services' calls bill too (auditor/providers.py: own keys)
+            "key_source": key_source(p.id), "own_key_env": p.own_env,
             # Anthropic spends against the total cap; every other provider against its own.
             "cap": total_cap if p.id == "anthropic" else (provider_caps or {}).get(p.id),
             "free_tier": free_tier(p.id),

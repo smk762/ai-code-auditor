@@ -1242,7 +1242,7 @@ def test_a_share_is_held_for_claude_when_the_outside_model_may_not_have_the_pack
     monkeypatch.setattr(model_scope, "opted_in", lambda repo, **kw: True)
     monkeypatch.delenv("XAI_API_KEY")
     monkeypatch.delenv("GEMINI_API_KEY")
-    assert held() == {"XAI_API_KEY isn't set", "GEMINI_API_KEY isn't set"}
+    assert held() == {"AI_AUDIT_XAI_API_KEY isn't set", "AI_AUDIT_GEMINI_API_KEY isn't set"}  # the key to set: own
     monkeypatch.setenv("XAI_API_KEY", "xk")
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
     set_limits({"spend.pack_loop_night_usd.xai": None, "spend.pack_loop_night_usd.gemini": 0})

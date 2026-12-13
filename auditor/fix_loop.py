@@ -57,7 +57,7 @@ from argus_cortex.fs import PathRefused, safe_name
 from auditor import action_log, agent_tokens, http_open, model_scope, pack_feedback, secret_screen, untrusted
 from auditor.fsutil import atomic_write_text
 from auditor.outside_models import ENDPOINTS
-from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, provider_of
+from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import BudgetExceeded, cache_rate_known, cost_usd, get_ledger
 from auditor.validate_circuit import TIMEOUT_MARK
@@ -383,7 +383,7 @@ class Chat:
         provider = provider_of(self.model)
         key = api_key(provider)
         if not key:
-            raise RuntimeError(f"{BY_ID[provider].key_env} is not set")
+            raise RuntimeError(f"{key_var(provider)} is not set")
         ledger = get_ledger()
         ledger.check(self.lane, self.model)
         # committed credentials in the repo's files are replaced in what is sent (auditor/secret_screen.py)
@@ -605,7 +605,7 @@ def _start(model: str, repo: str, agent: str) -> tuple[str, str]:
 def _commit_env() -> dict[str, str]:
     """The environment of the loop's commit, merge and push: this process's, without the provider keys and the
     audit tokens (every ``AI_AUDIT_*`` variable), which git never needs."""
-    secret = {p.key_env for p in BY_ID.values()}
+    secret = {v for p in BY_ID.values() for v in (p.key_env, p.own_env) if v}
     return {**{k: v for k, v in os.environ.items() if k not in secret and not k.startswith("AI_AUDIT_")},
             "TZ": "UTC", "GIT_TERMINAL_PROMPT": "0"}
 

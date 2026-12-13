@@ -1160,7 +1160,8 @@ def _run_eval_classes(args) -> None:
 
             models = om.configured_models()
             if not models:
-                raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS, GEMINI_API_KEY)")
+                raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS; "
+                                 "AI_AUDIT_GEMINI_API_KEY, else the suite's GEMINI_API_KEY)")
             scope = om.PublicScope()
             cache = Path(_output_dir_default()) / "_classes"
             clients = [om.OutsideClient(m, cache, lane=council.LANE) for m in models]
