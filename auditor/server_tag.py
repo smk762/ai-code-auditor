@@ -813,7 +813,11 @@ def decide(repo: str, level: str, *, output_dir: str | Path | None = None, hub: 
             "not_checked": {**NOT_PREVIEWED, **o.notes}, "text": text(o),
             "how": "would_tag true: POST /audit/autonomy/tag {repo, level} (MCP tag_repo, ai-audit tag run) tags it, "
                    "checking every condition again and the not_checked ones too. Otherwise nothing is tagged: the "
-                   "reasons say what a person would change."}
+                   "reasons say what a person would change." + (STALE_HOW if "harm_record_stale" in o.notes else "")}
+
+
+STALE_HOW = (" Now, harm_record_stale is under not_checked: until the trust report is recomputed (the nightly tags' "
+             "unit does it first) the tag route refuses it.")
 
 
 def text(o: Outcome) -> str:

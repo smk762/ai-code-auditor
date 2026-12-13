@@ -333,6 +333,9 @@ def tag_forecast(output_dir: str | Path, *, now: datetime | None = None, **kw: A
             d = server_tag.decide(repo, lv, output_dir=out, now=now, **kw)
             rows.append({"level": lv, "would_tag": d["would_tag"], "tag": d.get("tag"), "sha": d.get("sha"),
                          "text": d["text"], "harm": (d.get("facts") or {}).get("harm"),
+                         # what this answer left to the act, besides NOT_PREVIEWED: a stale trust report (#825)
+                         "not_checked": {k: v for k, v in (d.get("not_checked") or {}).items()
+                                         if k not in server_tag.NOT_PREVIEWED},
                          "codes": [{"code": c, "text": server_tag.CONDITIONS.get(c, c)} for c in d["codes"]],
                          "reasons": list(d["reasons"])})
         repos.append({"repo": repo, "granted": server_tag.levels_for(grants, repo), "levels": rows})

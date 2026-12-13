@@ -282,5 +282,8 @@ def test_a_step_no_tag_or_rank_reads_fails_without_stopping_the_tags(local: Path
     monkeypatch.setattr(autonomy, "refresh_quietly", lambda out: {"error": "policy unreadable"})
     rep = trust_recompute.run(local)
     assert not rep["ok"] and rep["blocking"] == ["autonomy"], rep
-    with pytest.raises(SystemExit, match="failed: .*autonomy"):
+    with pytest.raises(SystemExit) as stopped:
         cli.main()
+    # the exit names the step that stopped the tags, and only it; the others are said apart (#831 review)
+    assert str(stopped.value).endswith("failed: autonomy (this stops the tags)"), stopped.value
+    assert "not blocking the tags: cost_efficiency, comparisons, action_record" in capsys.readouterr().err

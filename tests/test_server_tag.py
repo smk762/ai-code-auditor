@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_trust, profile,
-                     server_merge, server_tag, tag_grants)
+                     server_merge, server_tag, tag_grants, trust_status)
 
 SHARED = "shared-" + "s" * 30
 MERGE_SECRET = "merge-identity-" + "m" * 30
@@ -333,11 +333,15 @@ def test_harm_record_stale_refuses_on_a_report_older_than_the_limit(world) -> No
             note = d["not_checked"]["harm_record_stale"]
             assert said in note and "tag.trust_max_age_hours" in note and "refused until" in note, note
             assert "an admin's command" in note and note in d["text"]
+            assert d["how"].endswith(server_tag.STALE_HOW), d["how"]  # the would_tag is for after the recompute
+            rows = {r["level"]: r for r in trust_status.tag_forecast(world["out"], now=NOW)["repos"][0]["levels"]}
+            assert rows[level]["not_checked"] == {"harm_record_stale": note}, rows[level]  # the trust page's forecast
         o = _refused(world, "nightly", "harm_record_stale")  # the act refuses, with the same age
         assert said in o.reasons[0] and "tag.trust_max_age_hours" in o.reasons[0] and o.notes == {}, o.reasons
     _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=59))
     fresh_again = server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)
     assert "harm_record_stale" not in fresh_again["not_checked"] and "Not checked" not in fresh_again["text"]
+    assert server_tag.STALE_HOW not in fresh_again["how"]
     assert server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)["would_tag"]
     assert _tag(world, "nightly").tagged
 
@@ -765,7 +769,9 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
     # trust_max_age_hours: nothing, or so long the check means nothing (or overflows a timedelta)
     for bad in ("tag: {rc_age_nights: 0}", "tag: {next_version: {demo: v1.2.3}}", "tag: {next_version: {demo: 1.2}}",
                 "tag: {next_version: [1]}", "tag: {other: 1}", "tag: 3", "tag: {trust_max_age_hours: 0}",
-                "tag: {trust_max_age_hours: -1}", "tag: {trust_max_age_hours: 25}", "tag: {trust_max_age_hours: 1e12}",
+                "tag: {trust_max_age_hours: -1}", "tag: {trust_max_age_hours: 25}",
+                "tag: {trust_max_age_hours: 1.0e12}", "tag: {trust_max_age_hours: .nan}",
+                "tag: {trust_max_age_hours: .inf}",
                 "tag: {trust_max_age_hours: true}", "tag: {trust_max_age_hours: soon}"):
         p = tmp_path / "a.yaml"
         p.write_text(re.sub(r"\ntag:\n(  .*\n?)*", "\n", base) + "\n" + bad + "\n")
