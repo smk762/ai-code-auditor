@@ -785,6 +785,9 @@ def _build_parser() -> argparse.ArgumentParser:
     rd.add_argument("--packs", action="store_true",
                     help="Then open, resolve or close readiness packs from the report, within the caps (#545)")
     rd.add_argument("--dry-run", action="store_true", help="With --packs: say what would change, write no pack")
+    rd.add_argument("--doc-refs", action="store_true",
+                    help="Only list what each repo's agent docs name that isn't on dev (the doc_refs check, read "
+                    "now; writes nothing)")
 
     rp = sub.add_parser("replay", help="History replay (#63): re-emit the stored repo-audit runs' findings into a "
                         "scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and "
@@ -1453,9 +1456,33 @@ def _run_stranded(args, out: str) -> None:
         print(f"Report: {path}")
 
 
+def _print_doc_refs(args) -> None:
+    from auditor import doc_refs
+
+    try:
+        got = doc_refs.run(repos=args.repo or None)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if args.json:
+        print(json.dumps(got, indent=2, default=str))
+        return
+    for name, r in got.items():
+        if r.get("error"):
+            print(f"{name:22} unknown: {r['error']}")
+            continue
+        print(f"{name:22} {len(r['dead'])} dead of {r['judged']} references in {len(r['docs'])} doc(s)")
+        for d in r["dead"]:
+            print(f"    {d['doc']}:{d['line']}  {d['kind']:7} {d['text']}")
+        for u in r["unread"]:
+            print(f"    unread: {u[:160]}")
+
+
 def _run_readiness(args) -> None:
     from auditor import repo_readiness as rr
 
+    if args.doc_refs:
+        _print_doc_refs(args)
+        return
     out = _output_dir_default()
     try:
         rep = rr.load_report(out) if args.cached else rr.run(out, repos=args.repo or None)
