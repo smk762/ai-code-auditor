@@ -332,7 +332,7 @@ def test_harm_record_stale_refuses_on_a_report_older_than_the_limit(world) -> No
             assert d["would_tag"] and d["codes"] == [] and d["facts"]["harm_record_stale"] is True, d
             note = d["not_checked"]["harm_record_stale"]
             assert said in note and "tag.trust_max_age_hours" in note and "refused until" in note, note
-            assert "an admin's command" in note and note in d["text"]
+            assert "an admin's command" in note and note in d["text"] and note.endswith("harm since the report")
             assert d["how"].endswith(server_tag.STALE_HOW), d["how"]  # the would_tag is for after the recompute
             rows = {r["level"]: r for r in trust_status.tag_forecast(world["out"], now=NOW)["repos"][0]["levels"]}
             assert rows[level]["not_checked"] == {"harm_record_stale": note}, rows[level]  # the trust page's forecast
@@ -352,11 +352,14 @@ def test_harm_record_stale_a_fresh_report_built_on_an_old_pr_list(world) -> None
     that doesn't say when its list was fetched is refused."""
     _grant(world)
     world["hub"].refs["v0.4.0-rc.1"] = {"commit": OLD_RC, "at": "2026-12-01T03:00:00Z"}
-    for prs_at, said in ((NOW - timedelta(hours=7), "agent PR list"), (None, "agent PR list")):
+    for prs_at, said in ((NOW - timedelta(hours=7), "agent PR list"), (None, "agent PR list"),
+                         (NOW + timedelta(hours=2), "agent PR list")):
         _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=5), prs_at=prs_at)
         for level in ("nightly", "rc"):
             d = server_tag.decide("demo", level, output_dir=world["out"], now=NOW)
             assert d["would_tag"] and said in d["not_checked"]["harm_record_stale"], d  # a preview notes it (#825)
+            # these are the longest notes: whole to their last word, not cut at a reason's length
+            assert d["not_checked"]["harm_record_stale"].endswith("harm since the report"), d["not_checked"]
         assert said in _refused(world, "nightly", "harm_record_stale").reasons[0]
     _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=5),
            prs_at=NOW - timedelta(minutes=6))

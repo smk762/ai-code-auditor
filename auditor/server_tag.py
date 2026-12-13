@@ -450,6 +450,8 @@ def _shown(o: Outcome, events: list[dict[str, Any]], window: str) -> None:
 
 
 FUTURE_SLACK = timedelta(minutes=5)  # a report dated further ahead than this has no age that can be trusted
+# A preview's note is a reason and what the answer stands for instead: longer than a reason, and never cut mid-sentence
+NOTE_MAX = 2 * server_merge.REASON_MAX
 
 
 def _age(report: dict[str, Any], key: str, now: datetime) -> timedelta | None:
@@ -495,7 +497,7 @@ def _fresh(o: Outcome, report: dict[str, Any], now: datetime, cfg: Any = None) -
         o.notes["harm_record_stale"] = server_merge._scrub(
             f"{why}: a tag asked for now is refused until the trust report is recomputed. This answer is for after "
             "that recompute, which the nightly tags' unit runs first (`ai-audit trust recompute`, an admin's "
-            "command), and it doesn't know of harm since the report")[:server_merge.REASON_MAX]
+            "command), and it doesn't know of harm since the report")[:NOTE_MAX]
         return False
     o.refuse("harm_record_stale", f"{why}: `ai-audit trust recompute` (an admin's command; the nightly tags' unit "
                                   "runs it first) refreshes it")
