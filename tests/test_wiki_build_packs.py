@@ -66,6 +66,34 @@ def test_write_repo_ignores_a_malformed_previous_index(tmp_path: Path, previous)
     assert idx["repo"] == "svc" and idx["pages"] == []
 
 
+def test_public_variant_keeps_raw_drafts_and_dropped_claims_out_of_the_export(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    class _Rep:
+        def to_dict(self):
+            return {}
+
+    monkeypatch.setattr(build_mod.citations, "drop_failed_claims",
+                        lambda text, root: ("# Public page\n", ["internal claim that failed citation"]))
+    monkeypatch.setattr(build_mod.citations, "check", lambda md, root: _Rep())
+    monkeypatch.setattr(build_mod.citations, "cited_files", lambda *a, **k: {})
+    monkeypatch.setattr(build_mod.citations, "cited_ranges", lambda *a, **k: {})
+    report = build_mod.BuildReport(repos={"svc": build_mod.RepoResult("svc")})
+    checked = {"cid": SimpleNamespace(ok=True, text="RAW SECRET DRAFT", error="", stop_reason="")}
+    c = {"repo": SimpleNamespace(path=str(tmp_path)), "root": tmp_path,
+         "verify": {"overview": "cid"}, "requested": {"overview"}}
+    assert build_mod._write_repo("svc", c, checked, report, tmp_path, public=True) == ["overview"]
+    public = tmp_path / "wiki" / "_public" / "svc"
+    idx = json.loads((public / "INDEX.json").read_text())
+    page = next(p for p in idx["pages"] if p["slug"] == "overview")
+    blob = (public / "overview.md").read_text()
+    assert "RAW SECRET DRAFT" not in blob and "internal claim" not in blob
+    assert page["dropped_claims"] == [] and page["dropped_claim_count"] == 1
+    assert not (tmp_path / "wiki" / "_raw_public").exists()
+    raw = "".join(p.read_text() for p in (tmp_path / "wiki").rglob("*.md"))
+    assert "RAW SECRET DRAFT" not in raw and "internal claim" not in raw
+
+
 def test_public_build_does_not_scan_notes_for_skipped_repos(tmp_path: Path, monkeypatch) -> None:
     from auditor.config import RepoConfig
     from wiki import notes as notes_mod

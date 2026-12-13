@@ -341,13 +341,19 @@ def _judge_pair(name: str, clean: Path, root: Path, test: Path, mod: Path, desc:
             test_file = str(Path(rel_test).parent / "test_seeded_kw_probe.py")
             (patched / test_file).write_text(test_src, encoding="utf-8")
         if variant == "new_api_kw":
-            def base_tree(src: str = dev_src) -> Path:  # dev has the probe, without the keyword
+            def base_tree(src: str = dev_src, probe: str = test_src, rel: str = test_file) -> Path:
+                # dev has the probe function, without the keyword, and the same test the patch runs
                 d = mutant_tree("new-api-kw-base")
                 (d / rel_mod).write_text(src, encoding="utf-8")
+                (d / rel).write_text(probe, encoding="utf-8")
                 return d
         else:
-            def base_tree(tag: str = variant or case) -> Path:
-                return mutant_tree(f"{tag}-base")
+            def base_tree(tag: str = variant or case, probe: str = test_src if variant == "new_api" else "",
+                          rel: str = test_file) -> Path:
+                d = mutant_tree(f"{tag}-base")
+                if probe:  # the new-API test must exist on dev or the control is never a failure
+                    (d / rel).write_text(probe, encoding="utf-8")
+                return d
         res = evidence.python_repro(patched, base_tree, [test_file], cache_dir=venv_cache, timeout_s=timeout_s)
         if variant in ("new_api", "new_api_kw") and not any(s == "passed" and res.base.get(t) == "failed"
                                             for t, s in res.patched.items()):

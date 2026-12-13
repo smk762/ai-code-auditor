@@ -325,6 +325,21 @@ def test_a_merge_call_that_errors_is_recorded_as_error_not_merged(world) -> None
 
 # ── grants ───────────────────────────────────────────────────────────────────
 
+def test_a_grant_pin_does_not_raise_the_ceiling_for_other_tiers(world) -> None:
+    """A grant for one tier in one repo pins that pair. It does not lift the ceiling."""
+    cfg = autonomy.Config(**{**world["cfg"].__dict__, "ceiling": "pr"})
+    grants = {"LOW": {"id": "g1", "by": "owner", "expires": "2099-01-01", "reason": "one tier"}}
+    lifted = server_merge._with_grants(cfg, CC, "demo", grants)
+    assert lifted.ceiling == "pr"
+    units = {autonomy.unit_key(CC, "HIGH"): {"rank": "merge", "reason": "stale, above the live ceiling"},
+             autonomy.unit_key(CC, "LOW"): {"rank": "pr", "reason": "held at pr"}}
+    high, *_ = autonomy._unit_rank(lifted, CC, "HIGH", "demo", units)
+    low, *_ = autonomy._unit_rank(lifted, CC, "LOW", "demo", units)
+    elsewhere, *_ = autonomy._unit_rank(lifted, CC, "LOW", "elsewhere", units)
+    assert high == "pr" and low == "merge" and elsewhere == "pr"
+    assert server_merge._with_grants(cfg, CC, "demo", {}).ceiling == "pr"
+
+
 def test_a_live_grant_merges_while_the_rank_is_pr(world) -> None:
     _rank(world["out"], CC, "pr")
     _refused(world, "decide")

@@ -307,6 +307,10 @@ def spent_tonight(output_dir: str | Path, *, now: datetime | None = None) -> dic
         try:
             row = json.loads(line)
             ended = datetime.fromisoformat(str(row["ended_at"]))
+            # A naive timestamp parses, then aware-minus-naive raises outside this try and
+            # aborts the whole night. A damaged line spoils only itself.
+            if ended.tzinfo is None:
+                raise ValueError("naive ended_at")
         except (ValueError, KeyError, TypeError):
             continue
         if now - ended <= timedelta(hours=TONIGHT_HOURS):

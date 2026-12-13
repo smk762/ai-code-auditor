@@ -270,6 +270,19 @@ def test_a_forced_session_on_an_arms_pack_is_shown_never_counted(tmp_path, set_c
     assert "forced on this arm's packs, not counted: 2 packs" in comparison_report.render(rep)
 
 
+def test_a_forced_session_stays_out_even_when_its_comparison_name_matches(tmp_path, set_comparisons):
+    """tier forced is excluded from the arm's rows even when the row also names this comparison."""
+    set_comparisons(TRIAL_ONLY)
+    mine = _packs_of(HAIKU_AGENT, 1)
+    _index(tmp_path, [_e(p, status="resolved") for p in mine])
+    _write(tmp_path, [_session(mine[0], pack_loop.HAIKU, tier="forced", route_why="--model", after="resolved")],
+           [_credit(mine[0], HAIKU_AGENT)])
+    (c,) = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})["comparisons"]
+    haiku = next(a for a in c["arms"] if a["agent"] == HAIKU_AGENT)
+    assert haiku["forced_not_counted"] == {"packs": 1, "sessions": 1}
+    assert (haiku["attempted"], haiku["resolved"], haiku["cost"]["usd"]) == (0, 0, None)
+
+
 def test_a_comparison_with_no_session_says_why_from_the_run_logs(tmp_path, set_comparisons):
     """Dealt packs and no session by the deal: one line says which tiers the loop's routed sessions were at and how
     its last run stopped. Gone once a session ran by the deal."""

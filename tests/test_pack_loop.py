@@ -1009,6 +1009,45 @@ def test_a_failed_worktree_add_leaves_no_branch_to_block_the_next_attempt(tmp_pa
     assert wt == blocker and branch == "fix/pack-loop-r-x" and (wt / ".git").exists()
 
 
+def test_branch_worktree_refuses_to_reset_a_local_branch_ahead_of_origin(tmp_path):
+    import subprocess
+
+    def git(cwd, *a):
+        return subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True).stdout
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    who = ("-c", "user.email=t@t", "-c", "user.name=t")  # CI has no git identity
+    git(co, *who, "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "checkout", "-q", "-b", "fix/kept")
+    git(co, *who, "commit", "-q", "--allow-empty", "-m", "pushed")
+    git(co, "push", "-q", "origin", "fix/kept")
+    git(co, *who, "commit", "-q", "--allow-empty", "-m", "only local")
+    tip = git(co, "rev-parse", "fix/kept").strip()
+    git(co, "checkout", "-q", "dev")  # the branch is not checked out, so a reset would be allowed
+    with pytest.raises(RuntimeError, match="not on origin"):
+        pack_loop.branch_worktree(co, "fix/kept")
+    assert git(co, "rev-parse", "fix/kept").strip() == tip
+
+
+def test_a_review_session_for_an_outside_model_uses_claude(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(binary, prompt, cwd, **kw):
+        seen["model"] = kw.get("model")
+        return {"is_error": False, "result": "RESULT: reviewed", "total_cost_usd": 0, "num_turns": 1}
+
+    monkeypatch.setattr(pack_loop, "run_session", fake_run)
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda checkout, branch: tmp_path)
+    r = pack_loop.CiResult(url="u", pack_id="p", repo="r", state="review")
+    out = pack_loop.fix_pr(r, {"branch": "fix/x", "checkout": str(tmp_path), "reviews": 1},
+                           {"headRefName": "fix/x"}, binary="claude", budget_usd=1,
+                           model="xai/grok-4.7", max_fixes=3)
+    assert seen["model"] == pack_loop.MODEL == out.model
+
+
 def test_a_timed_out_session_takes_its_tool_processes_with_it(tmp_path):
     import os
     import sys

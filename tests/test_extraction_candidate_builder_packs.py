@@ -40,6 +40,16 @@ def test_lsh_miss_on_a_large_corpus_skips_the_all_pairs_fallback(monkeypatch: py
     assert calls == [3]
 
 
+def test_same_repo_lsh_pairs_still_fall_back_to_cross_repo_pairs(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    """LSH hits that are all inside one repo must not skip the cross-repo fallback."""
+    src = "def fetch(url, timeout):\n    return session.get(url, timeout=timeout)\n"
+    units = [_unit("a", "r1", src), _unit("a2", "r1", src), _unit("b", "r2", src)]
+    monkeypatch.setattr(ecb, "_candidate_pairs_from_buckets", lambda buckets: {("a", "a2")})
+    set_limits({"dedupe.min_statements": 1, "dedupe.fallback_max": 50})
+    clusters = ecb.detect_duplicate_clusters(units)
+    assert clusters and set(clusters[0]["repos"]) == {"r1", "r2"}
+
+
 # ── parse failures, signatures, churn and domains ───────────────────────────
 
 # built at runtime, so pytest parsing this file to report a failure never trips the patched parser

@@ -34,17 +34,20 @@ def detect_duplicate_clusters(units: list[CodeUnit]) -> list[dict]:
     # Stage 1: LSH prefilter over token shingles.
     signatures = {u.id: _minhash_signature(_shingles(_tokenize(u.raw_text), 3)) for u in candidates}
     buckets = _lsh_buckets(signatures, bands=max(1, lsh_bands), rows=max(1, lsh_rows))
-    pair_ids = _candidate_pairs_from_buckets(buckets)
+    by_id = {u.id: u for u in candidates}
+    # Same-repo pairs are discarded in stage 2. If they are the only LSH hits, the
+    # cross-repo fallback must still run, or a duplicate LSH never bucketed is missed.
+    pair_ids = [(a, b) for a, b in _candidate_pairs_from_buckets(buckets)
+                if (left := by_id.get(a)) and (right := by_id.get(b)) and left.repo != right.repo]
     if not pair_ids:
-        # An empty LSH result means no near-duplicates; only a small corpus is worth an
-        # exhaustive check, since Stage 2 on all pairs is quadratic in the expensive part.
+        # No cross-repo LSH hit. Only a small corpus is worth an exhaustive check,
+        # since Stage 2 on all pairs is quadratic in the expensive part.
         if len(candidates) > limits.count("dedupe.fallback_max"):
             return []
         pair_ids = _all_cross_repo_pairs(candidates)
 
     # Stage 2: AST + embedding + signature compatibility filtering.
     adjacency: dict[str, set[str]] = defaultdict(set)
-    by_id = {u.id: u for u in candidates}
     for left_id, right_id in pair_ids:
         left = by_id.get(left_id)
         right = by_id.get(right_id)

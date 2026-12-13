@@ -300,6 +300,16 @@ def test_spent_tonight_skips_an_amount_that_cant_be_dollars(tmp_path, bad):
     assert comparison_sample.night_budgets(tmp_path, anthropic=10.0, now=NOW)["anthropic"] == 3.0
 
 
+def test_spent_tonight_skips_a_naive_timestamp_and_keeps_the_other_rows(tmp_path):
+    """A naive ended_at parses, then aware-minus-naive used to raise and drop the whole night."""
+    log = tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME
+    log.parent.mkdir()
+    good = json.dumps({"ended_at": NOW.isoformat(), "spent": {"anthropic": 3.5}})
+    naive = json.dumps({"ended_at": "2026-12-10T00:30:00", "spent": {"anthropic": 99}})
+    log.write_text(f"{good}\n{naive}\n{good}\n")
+    assert comparison_sample.spent_tonight(tmp_path, now=NOW) == {"anthropic": 7.0}
+
+
 def test_spent_tonight_counts_a_numeric_string(tmp_path):
     """A numeric string is dollars; only a string float() can't read is skipped."""
     log = tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME

@@ -287,11 +287,14 @@ def _canon(agent: str) -> str:
 
 def _with_grants(cfg: Any, agent: str, repo: str, grants: dict[str, dict[str, Any]]) -> Any:
     """*cfg* with each grant in *grants* (by tier) as the most specific override (this agent, that tier and repo at
-    ``merge``) and the ceiling at ``merge``, for this one decision. Nothing else in the config changes."""
+    ``merge``), for this one decision. The ceiling stays as it is: a pin is honoured above it, and raising it
+    would lift every other tier and repo in the decision. Nothing else in the config changes."""
     pins = tuple({"agent": agent, "tier": tier, "repo": repo, "rank": "merge",
                   "reason": f"merge grant {g['id']} by {g.get('by')} until {g.get('expires')}: {g.get('reason')}"}
                  for tier, g in grants.items())
-    return dataclasses.replace(cfg, ceiling="merge", overrides=(*cfg.overrides, *pins))
+    # Pins are the grant. Raising the config ceiling would lift every other tier and repo
+    # in this decision, including when grants is empty. _unit_rank honours a pin above the ceiling.
+    return dataclasses.replace(cfg, overrides=(*cfg.overrides, *pins))
 
 
 def _grants_for(d: Any, cfg: Any, agent: str, repo: str, output_dir: str | Path | None,
