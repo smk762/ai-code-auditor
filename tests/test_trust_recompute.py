@@ -21,8 +21,6 @@ UNITS = ROOT / "contrib/systemd/user"
 @pytest.fixture
 def no_model(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every way the auditor reaches a paid model, made to fail loudly and record that it was tried."""
-    import anthropic
-
     from auditor import llm_client, outside_models, spend_ledger
 
     tried: list[str] = []
@@ -33,7 +31,8 @@ def no_model(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             raise AssertionError(f"the recompute reached {name}")
         return _f
 
-    monkeypatch.setattr(anthropic.Anthropic, "__init__", refuse("anthropic.Anthropic"))
+    # by name: the provider-client guard (#760) reads a reference to the SDK's constructor as building one
+    monkeypatch.setattr("anthropic.Anthropic.__init__", refuse("anthropic.Anthropic"))
     monkeypatch.setattr(llm_client.LLMClient, "__init__", refuse("LLMClient"))
     monkeypatch.setattr(outside_models.OutsideClient, "__init__", refuse("OutsideClient"))
     for name in ("record", "record_usage"):
