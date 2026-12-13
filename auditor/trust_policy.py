@@ -81,11 +81,10 @@ def _jsonable(v: Any) -> Any:
 
 
 def _autonomy_config_path() -> str:
-    """The file ``autonomy.load_config`` reads, said the way it picks it."""
+    """The file ``autonomy.load_config`` reads."""
     from auditor import autonomy
-    from auditor.profile import config_path
 
-    return os.getenv("AI_AUDIT_AUTONOMY_CONFIG", "").strip() or str(config_path("autonomy.yaml", autonomy.CONFIG_PATH))
+    return str(autonomy.config_file())
 
 
 def _ranks(cfg: Any) -> list[dict[str, Any]]:

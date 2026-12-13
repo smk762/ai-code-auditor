@@ -133,6 +133,8 @@ CONDITIONS: dict[str, str] = {
     "tag_refused": "GitHub accepts the tag (a tag that appeared in between, or a permission or ruleset refusal, is "
                    "refused).",
     "tag_error": "The tag call answers; one that fails is recorded as error (it may or may not have been created).",
+    "policy_untracked": "The tag thresholds load from the checkout's config/autonomy.yaml: an "
+                        "AI_AUDIT_AUTONOMY_CONFIG outside config/ (or the active profile's directory) refuses every tag.",
     "internal_error": "Nothing unexpected happens on the way; anything that does refuses.",
 }
 
@@ -742,10 +744,24 @@ def tag(repo: str, level: str, *, caller: str = "", output_dir: str | Path | Non
     return o
 
 
-def _run(o: Outcome, *, output_dir: str | Path | None, hub: TagHub | None, enforce_hub: Any, cfg: Any,
-         now: datetime) -> None:
+def _policy(o: Outcome, cfg: Any) -> Any:
+    """*cfg*, else the autonomy config the server runs from; None, with *o* refused ``policy_untracked``, when the
+    loader refuses ``AI_AUDIT_AUTONOMY_CONFIG`` (``autonomy.config_file``). The merge route's is ``server_merge._policy``."""
     from auditor import autonomy
 
+    if cfg is not None:
+        return cfg
+    try:
+        return autonomy.load_config()
+    except autonomy.ConfigRefused as exc:
+        o.refuse("policy_untracked", str(exc))
+        return None
+
+
+def _run(o: Outcome, *, output_dir: str | Path | None, hub: TagHub | None, enforce_hub: Any, cfg: Any,
+         now: datetime) -> None:
+    if (cfg := _policy(o, cfg)) is None:
+        return  # no policy to judge by: nothing is minted or read
     if not _gate(o, output_dir, now) or o.codes:
         return  # no grant: nothing is minted or read
     slug = _credential(o)
@@ -755,7 +771,7 @@ def _run(o: Outcome, *, output_dir: str | Path | None, hub: TagHub | None, enfor
     if credential is None:
         return
     hub = hub or GitHubTagHub(credential)
-    _evaluate(o, hub, slug, cfg or autonomy.load_config(), output_dir, now, enforce_hub)
+    _evaluate(o, hub, slug, cfg, output_dir, now, enforce_hub)
     if o.codes:
         return
     try:
@@ -777,19 +793,19 @@ def decide(repo: str, level: str, *, output_dir: str | Path | None = None, hub: 
     """Whether :func:`tag` would tag *repo* at *level* now, and why or why not, by the same steps, on the forge read
     with the read token: nothing minted, created or logged. What only the act checks is ``not_checked``
     (:data:`NOT_PREVIEWED`). Never raises."""
-    from auditor import autonomy, github_auth
+    from auditor import github_auth
 
     now = now or datetime.now(UTC)
     o = Outcome(repo=repo, level=level)
     try:
-        if _gate(o, output_dir, now):
+        if (cfg := _policy(o, cfg)) is not None and _gate(o, output_dir, now):
             slug = _credential(o)
             if slug is not None:
                 if hub is None and not github_auth.github_token():
                     o.refuse("forge_unreadable", "the server has no read token (GITHUB_TOKEN) to read the forge with")
                 else:
-                    _evaluate(o, hub or GitHubTagHub(github_auth.github_token()), slug,
-                              cfg or autonomy.load_config(), output_dir, now, enforce_hub)
+                    _evaluate(o, hub or GitHubTagHub(github_auth.github_token()), slug, cfg, output_dir, now,
+                              enforce_hub)
     except Exception as exc:  # noqa: BLE001 — an answer that can't be worked out says it wouldn't tag
         logger.exception("tag route decide: %s at %s", repo, level)
         o.refuse("internal_error", f"the tag route's answer couldn't be worked out ({type(exc).__name__})")

@@ -99,6 +99,7 @@ RECURRENCE_RULE_MEANING: dict[RecurrenceRule, str] = {
                          "(the re-report was closed as wontfix, or the pack was closed as already handled)",
 }
 CONFIG_PATH = "config/autonomy.yaml"  # the default profile's; a profile reads only its own (auditor/profile.py)
+CONFIG_ENV = "AI_AUDIT_AUTONOMY_CONFIG"
 STATE_NAME = "autonomy.json"
 HISTORY_NAME = "autonomy_history.jsonl"
 # trust_metrics' report and its verified attribution, named here so the import goes one way (trust_metrics reads this
@@ -168,16 +169,48 @@ class Config:
 PROFILE_BASE = Config(default="report", floor="report", ceiling="report")
 
 
-def load_config(path: str | Path | None = None) -> Config:
-    """Read and validate the config (``AI_AUDIT_AUTONOMY_CONFIG``, else ``config/autonomy.yaml``, or in a profile
-    only the profile's ``autonomy.yaml``). A missing file is the defaults (``PROFILE_BASE`` in a profile); a bad
-    one raises ValueError. What the levels left behind is read the way ``limits`` reads a retired variable: ignored
-    or narrowed, never widened, with a warning naming it (:func:`_retired`)."""
+class ConfigRefused(ValueError):
+    """``AI_AUDIT_AUTONOMY_CONFIG`` names a file outside the trees the merge policy may come from (:func:`config_file`)."""
+
+
+# Where the policy may be read from: the checkout's config/ tree (whose autonomy.yaml is a merge-policy path, changed
+# only by a reviewed PR) and, in a profile, the profile's own directory. A module constant, not a variable: tests add
+# a tmp dir by monkeypatching it.
+ALLOWED_ROOTS: tuple[Path, ...] = (Path(__file__).resolve().parents[1] / "config",)
+
+
+def config_file() -> Path:
+    """The file :func:`load_config` reads with no path: ``config/autonomy.yaml`` (in a profile, the profile's
+    ``autonomy.yaml``), or ``AI_AUDIT_AUTONOMY_CONFIG`` when it resolves, symlinks followed, to a file inside
+    :data:`ALLOWED_ROOTS` or the active profile's directory. Any other value raises :class:`ConfigRefused`: the
+    merge, tag and trust decisions then fail closed, never fall back to the default."""
     from auditor.profile import active, config_path
+
+    override = os.getenv(CONFIG_ENV, "").strip()
+    if not override:
+        return config_path("autonomy.yaml", CONFIG_PATH)
+    p = active()
+    roots = [*ALLOWED_ROOTS, *([p.dir] if p is not None else [])]
+    real = Path(override).expanduser().resolve()
+    if any(real.is_relative_to(r.resolve()) for r in roots):
+        return real
+    raise ConfigRefused(
+        f"{CONFIG_ENV}={override} is refused: it resolves to {real}, outside {' and '.join(str(r) for r in roots)}. "
+        f"The merge policy is read only from the checkout's config/ (or the active profile's directory); unset "
+        f"{CONFIG_ENV} to use {CONFIG_PATH}")
+
+
+def load_config(path: str | Path | None = None) -> Config:
+    """Read and validate the config (*path*, else :func:`config_file`: ``config/autonomy.yaml``, in a profile only
+    the profile's ``autonomy.yaml``, or an ``AI_AUDIT_AUTONOMY_CONFIG`` inside those, any other raising
+    :class:`ConfigRefused`). A missing file is the defaults (``PROFILE_BASE`` in a profile); a bad one raises
+    ValueError. What the levels left behind is read the way ``limits`` reads a retired variable: ignored or
+    narrowed, never widened, with a warning naming it (:func:`_retired`)."""
+    from auditor.profile import active
 
     in_profile = active() is not None
     base = PROFILE_BASE if in_profile else Config()
-    path = path or os.getenv("AI_AUDIT_AUTONOMY_CONFIG", "").strip() or config_path("autonomy.yaml", CONFIG_PATH)
+    path = path or config_file()
     try:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     except FileNotFoundError:

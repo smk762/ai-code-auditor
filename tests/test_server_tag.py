@@ -21,6 +21,7 @@ from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforce
 SHARED = "shared-" + "s" * 30
 MERGE_SECRET = "merge-identity-" + "m" * 30
 READ_SECRET = "read-token-" + "r" * 30
+REAL_LOAD_CONFIG = autonomy.load_config  # the fixture replaces it; the policy-file tests need the real loader
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 DEV_TIP = "d" * 40
 AGED = "a" * 40  # what nightly-2026-12-05 tags (4 nights old)
@@ -522,6 +523,18 @@ def test_tag_error_is_recorded_as_error(world) -> None:
     o = _tag(world, "nightly")
     assert o.outcome == "error" and o.codes == ["tag_error"]
     assert json.loads(server_tag.log_path(world["out"]).read_text().splitlines()[-1])["outcome"] == "error"
+
+
+def test_an_untracked_policy_file_refuses_the_tag_and_decide_fails_closed(world, tmp_path: Path, monkeypatch) -> None:
+    _grant(world, "nightly")
+    monkeypatch.setattr(autonomy, "load_config", REAL_LOAD_CONFIG)
+    outside = tmp_path / "elsewhere.yaml"
+    outside.write_text("tag: {rc_age_nights: 1}\n")
+    monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(outside))
+    o = _refused(world, "nightly", "policy_untracked")
+    assert o.codes == ["policy_untracked"] and "AI_AUDIT_AUTONOMY_CONFIG" in o.reasons[0]
+    d = server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)
+    assert d["would_tag"] is False and d["codes"] == ["policy_untracked"], d
 
 
 def test_internal_error_refuses(world, monkeypatch) -> None:

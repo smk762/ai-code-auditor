@@ -177,6 +177,8 @@ In a profile:
   them nothing is sent. Search is refused.
 - The suite-rules catalogue isn't run, and the scan prompt carries only the profile's own `ecosystem.md` roles.
 - Autonomy is `report` (packs, no PRs) until the profile's `autonomy.yaml` raises `default` and `ceiling`.
+  Activation points `AI_AUDIT_AUTONOMY_CONFIG` at that file; outside a profile the variable is honoured only inside
+  the checkout's `config/`, and any other path refuses every merge, tag and trust recompute.
 - Spend is tagged with the profile in the shared ledger. Its lanes are its own, it stops at `budget_usd`, and it
   still counts toward `spend.total_usd` in `config/limits.yaml`. `ai-audit --profile <name> budget` shows it, and the default
   `ai-audit budget` lists every profile's total.

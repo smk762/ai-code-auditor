@@ -121,6 +121,7 @@ def test_dry_run_attaches_no_placeholder_pr_url(monkeypatch: pytest.MonkeyPatch,
 def test_a_unit_at_report_gets_no_pr_and_says_why(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     conf = tmp_path / "autonomy.yaml"
     conf.write_text("overrides:\n  - {repo: a, rank: report, reason: release freeze}\n")
+    monkeypatch.setattr("auditor.autonomy.ALLOWED_ROOTS", (tmp_path,))  # pytest seam: config/ only in production
     monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(conf))
     created = _setup(monkeypatch, tmp_path, [_task("t1", "a", tmp_path)], [_found("t1", "bug in a")],
                      freeze_after_first=False, pr_repos={"a"})

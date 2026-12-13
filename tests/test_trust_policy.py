@@ -231,6 +231,7 @@ def test_the_document_follows_the_config_and_the_records(tmp_path: Path, monkeyp
     cfg.write_text("default: report\nfloor: report\nceiling: pr\nmature_days: 9\nearn: {LOW: 5, MEDIUM: 6, HIGH: 7}\n"
                    "predecessors: {'claude-code:claude-opus-6': 'claude-code:claude-opus-5.5'}\n"
                    "overrides:\n  - {repo: r1, rank: report, reason: freeze for the release}\n")
+    monkeypatch.setattr(autonomy, "ALLOWED_ROOTS", (tmp_path,))  # the pytest seam: config/ only in production
     monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(cfg))
     suspension.suspend(reason="a seeded suspension for the policy page", repo="r2", output_dir=tmp_path)
     (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps(
@@ -270,6 +271,7 @@ def test_the_route_serves_the_document_read_only(client: TestClient) -> None:
 def test_a_bad_autonomy_config_is_an_error_not_an_empty_policy(client: TestClient, tmp_path: Path, monkeypatch) -> None:
     bad = tmp_path / "bad.yaml"
     bad.write_text("default: nonsense\n")
+    monkeypatch.setattr(autonomy, "ALLOWED_ROOTS", (tmp_path,))  # the pytest seam: config/ only in production
     monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(bad))
     r = client.get("/audit/trust/policy.json")
     assert r.status_code == 500 and "autonomy config" in r.json()["detail"]

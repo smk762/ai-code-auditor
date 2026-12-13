@@ -4378,14 +4378,20 @@ def get_autonomy_decide(
 
     sent = {"agent": agent, "class": finding_class, "paths": paths, "title": title}
     ignored = sorted(k for k, v in sent.items() if v)
+    try:
+        cfg = autonomy.load_config()
+    except autonomy.ConfigRefused as exc:  # fail closed: no rank and no merge, said why, never a 500
+        why = str(exc)
+        return JSONResponse({**autonomy.Decision("report", f"fail closed: {why}", "").as_dict(), "derived": None,
+                             "route": {"would_merge": False, "agent": None, "grant": None, "rank": None,
+                                       "codes": ["policy_untracked"], "reasons": [why], "not_checked": {}}})
     if pr is None:
-        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir()), "pr",
+        d = autonomy._capped(autonomy.decide(repo, output_dir=_output_dir(), cfg=cfg), "pr",
                              "fail closed (no pr= given: the server derives the change from the PR)")
         derived: dict[str, Any] | None = None
         route: dict[str, Any] = {"would_merge": False, "agent": None, "grant": None, "rank": None, "codes": [],
                                  "reasons": ["no pr= given: the merge route merges one PR"], "not_checked": {}}
     else:
-        cfg = autonomy.load_config()
         fetch = server_merge.cached_fetch(None)  # one GitHub read of the PR for decide and the route's answer
         d, got = autonomy.decide_pr(repo, pr, output_dir=_output_dir(), cfg=cfg, fetch=fetch)
         derived = got.as_dict()
