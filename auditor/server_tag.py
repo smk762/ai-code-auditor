@@ -461,7 +461,7 @@ def _fresh(o: Outcome, report: dict[str, Any], now: datetime) -> bool:
     if age is not None and -FUTURE_SLACK <= age <= limit:
         return True
     hours = f"{limit.total_seconds() / 3600:g}h"
-    if at is None:
+    if age is None:
         why = "the trust report doesn't say when it was computed (generated_at)"
     elif age < -FUTURE_SLACK:
         why = f"the trust report is dated {report.get('generated_at')}, ahead of now"
