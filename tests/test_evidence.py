@@ -97,6 +97,49 @@ def test_decide(pack, tool, changed, repro, waiver, status, kind) -> None:
         assert d.evidence["repro"]["repro"] == repro.repro and "output_sha256" in d.evidence["repro"]
 
 
+WAIVED = "validate_patch can't read this runner, so the both-trees run was done by hand"
+
+
+@pytest.mark.parametrize("pack,tool,changed,repro,kind", [
+    # one waiver over a multi-pack patch, or one passed to be safe: each pack keeps the evidence its run shows
+    (BUG, "pytest", CODE_AND_TEST, _repro({"t::a": "passed"}, {"t::a": "failed"}), "repro"),
+    (BUG, "lint_only", ["README.md"], None, "non_code"),
+    (CONTRACT, "pytest", ["svc/tests/test_calc.py"], None, "test_only"),
+    (CONTRACT, "pytest", ["svc/app/calc.py"], None, "tests"),
+    # and the waiver still stands in where the run shows nothing
+    (BUG, "pytest", CODE_AND_TEST, _repro({"t::a": "passed"}, {"t::a": "passed"}), "waiver"),
+    (BUG, "pytest", ["svc/tests/test_calc.py"], None, "waiver"),
+    (CONTRACT, "lint_only", ["svc/app/calc.py"], None, "waiver"),
+])
+def test_a_waiver_is_the_last_resort(pack, tool, changed, repro, kind) -> None:
+    d = decide(pack, tool=tool, changed=changed, repro=repro, waiver=WAIVED, tests={"passed": 2})
+    assert (d.status, d.kind) == ("resolved", kind), d.reason
+    if kind == "waiver":
+        assert d.evidence["waiver"] == WAIVED and "waiver_unused" not in d.evidence
+    else:  # not counted as waived, and the text is not lost
+        assert d.evidence["waiver_unused"] == WAIVED and "waiver" not in d.evidence
+        assert d.evidence == {**decide(pack, tool=tool, changed=changed, repro=repro, tests={"passed": 2}).evidence,
+                              "waiver_unused": WAIVED}
+
+
+def test_a_short_waiver_beside_real_evidence_does_not_cost_the_pack_its_resolution() -> None:
+    d = decide(BUG, tool="pytest", changed=CODE_AND_TEST, repro=_repro({"t::a": "passed"}, {"t::a": "failed"}),
+               waiver="too short")
+    assert (d.status, d.kind) == ("resolved", "repro")
+    assert decide(BUG, tool="pytest", changed=["svc/app/calc.py"], repro=None, waiver="too short").status == "unverified"
+
+
+def test_a_waiver_never_gets_a_structure_or_reland_hold_past_its_own_check() -> None:
+    """Judging without the waiver first must not open a way round the two holds that precede it."""
+    cycle = {"kind": "module_cycle", "narrative": {"finding_type": "architecture"}}
+    still = decide(cycle, tool="pytest", changed=["svc/app/calc.py"], repro=None, waiver=WAIVED,
+                   structure={"gone": False, "reason": "a and b are still in a cycle"}, tests={"passed": 2})
+    assert (still.status, still.kind) == ("unverified", "none")
+    relanded = decide(CONTRACT, tool="pytest", changed=["svc/app/calc.py"], repro=None, waiver=WAIVED,
+                      tests={"passed": 2}, relands=[{"sha": "abcdef012345", "subject": "Revert x", "lines": 3}])
+    assert (relanded.status, relanded.kind) == ("unverified", "none")
+
+
 def test_a_test_alone_never_fixes_a_bug_pack_that_cites_code() -> None:  # 7559154a60
     tests = {"passed": 3, "failed": 0}
     d = decide(_pack_at("/m/svc/app/calc.py"), tool="pytest", changed=["svc/tests/test_calc.py"], repro=None,
@@ -565,6 +608,22 @@ def test_endpoint_marks_unverified_without_a_test_and_resolves_with_a_waiver(mon
                    evidence_waiver="add() is exercised only by the GPU pipeline; no unit seam exists")
     assert waived["pack"]["status"] == "resolved" and waived["pack"]["evidence"] == "waiver"
     assert "GPU pipeline" in load_pack(mono["out"], mono["pack"])["verification"]["evidence"]["waiver"]
+    # a waived pack's answer says what it still owes (an issue for the missing test), as the house rules do
+    assert waived["pack"]["follow_up"] == evidence.WAIVER_FOLLOW_UP and "follow_up" not in body["pack"]
+    rules = (Path(evidence.__file__).parent / "house_rules.md").read_text()
+    assert "**Waived for want of a test.**" in rules and "`pack.follow_up`" in rules
+
+
+def test_endpoint_runs_the_repro_beside_a_waiver_and_records_what_it_shows(mono) -> None:
+    """A waiver sent with a fix whose test does fail on dev: the pack is resolved on the repro, not waived."""
+    from auditor.agent_pack import load_pack
+
+    body = _post(patch=FIX + NEW_TEST, pack_id=mono["pack"], evidence_waiver=WAIVER)
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body["pack"]
+    ev = load_pack(mono["out"], mono["pack"])["verification"]["evidence"]
+    assert ev["kind"] == "repro" and ev["waiver_unused"] == WAIVER and "waiver" not in ev
+    assert ev["repro"]["repro"] == ["svc/tests/test_calc.py::test_add"]
+    assert "follow_up" not in body["pack"]  # nothing is owed: the test exists and shows it
 
 
 def test_a_passing_patch_leaves_an_extraction_pack_in_progress(mono) -> None:

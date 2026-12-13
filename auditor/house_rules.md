@@ -67,6 +67,15 @@ gh label create awaiting-evidence --color FBCA04 --force
 gh pr edit <pr> --add-label awaiting-evidence
 ```
 
+**Waived for want of a test.** A waiver is the last resort: `validate_patch` judges the run first and records
+the evidence it shows, so pass one only when the answer says what is missing. When a pack does resolve on a
+waiver and a test could show the fix once something missing were added (a DOM or browser harness, a test for a
+script that has none, a dependency or service the validator's env lacks, a test runner `validate_patch` can't
+read), open an issue for the missing piece, or add the packs to the open one. It goes in the repo when the repo
+lacks it and in the auditor's repo when the validator does. Give the pack ids and what is missing, no finding
+detail, and link the issue from the PR body. Open nothing when no test could ever show it (docs, a decision
+record, real hardware). The answer's `pack.follow_up` says the same on every waived pack.
+
 ## 3. Watch CI to a result
 
 ```bash

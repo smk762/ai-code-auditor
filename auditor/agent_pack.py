@@ -342,7 +342,7 @@ class AgentCodingPack:
         if repro:
             return ("Add or change a test that fails on `dev` and passes with your fix; validate_patch runs it on "
                     "both trees. Without one the pack becomes `unverified`. If no test can exercise the behaviour, "
-                    "pass `evidence_waiver` with the reason.")
+                    "pass `evidence_waiver` with the reason; it counts only when the run shows nothing better.")
         return ("The project's tests (or npm checks) must run and pass; lint alone leaves the pack `unverified`. "
                 "Docs- or config-only changes are exempt.")
 
