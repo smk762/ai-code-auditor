@@ -169,7 +169,7 @@ def test_a_merge_the_mirror_lacks_is_read_from_the_fetch_cache(world, tmp_path: 
     _git(m, "branch", "-q", "-D", "fix")
     _git(m, "reflog", "expire", "--expire=now", "--all")
     _git(m, "gc", "-q", "--prune=now")
-    assert subprocess.run(["git", "-C", str(m), "cat-file", "-e", after], capture_output=True).returncode != 0
+    assert subprocess.run(["git", "-C", str(m), "cat-file", "-e", after], check=False, capture_output=True).returncode != 0
     (c,) = api.get("/audit/introduced-labels.json").json()["items"]
     assert c["code_from"] == f"merge commit {after[:12]}" and c["pr_number"] == 7
 
@@ -181,3 +181,71 @@ def test_nothing_but_the_page_and_its_route_reads_the_labels() -> None:
                      if p.name != "introduced_labels.py" and ("introduced_labels" in (t := p.read_text(encoding="utf-8"))
                                                               or il.LOG_NAME in t))
     assert readers == ["audit_api.py"]
+
+
+def test_a_line_outside_the_file_marks_no_stand_in() -> None:
+    text = "".join(f"x{i}\n" for i in range(1, 21))
+    assert ">   10| x10" in il._excerpt(text, 10)
+    for line in (0, 25):
+        got = il._excerpt(text, line)
+        assert "outside the file's 20 lines" in got and not any(r.startswith(">") for r in got.splitlines())
+
+
+def test_a_lookup_that_failed_is_not_cached_and_a_label_reads_afresh(world, tmp_path: Path, monkeypatch) -> None:
+    _, api = world
+    m = tmp_path / "mirror"
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {})  # the mirror isn't there yet
+    (c,) = api.get("/audit/introduced-labels.json").json()["items"]
+    assert (c["side"], c["pr_number"]) == ("unknown", None)
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
+    r = api.post("/audit/introduced-labels", headers={"X-API-Token": SHARED},
+                 json={"id": "pack-demo-0000000001", "label": "real"})
+    assert (r.json()["side"], r.json()["pr"]) == ("agent", 7), r.text
+    (c,) = api.get("/audit/introduced-labels.json").json()["items"]
+    assert (c["side"], c["pr_number"]) == ("agent", 7)
+
+
+def test_a_big_merged_pr_keeps_its_merge_commit_and_title(tmp_path: Path) -> None:
+    m = tmp_path / "big"
+    m.mkdir()
+    _git(m, "init", "-q", "-b", "dev")
+    _git(m, "commit", "-q", "--allow-empty", "-m", "base")
+    before = _git(m, "rev-parse", "HEAD")
+    _git(m, "checkout", "-qb", "big")
+    (m / "a.py").write_text("x = 1\n")
+    _git(m, "add", ".")
+    _git(m, "commit", "-qm", "add a")
+    for i in range(110):
+        _git(m, "commit", "-q", "--allow-empty", "-m", f"step {i}")
+    _git(m, "checkout", "-q", "dev")
+    _git(m, "merge", "-q", "--no-ff", "big", "-m", "Merge pull request #9 from o/big\n\nThe big PR title")
+    after = _git(m, "rev-parse", "HEAD")
+    got = il._pr_facts(m, before, after, "a.py", 1)
+    assert (got["pr_number"], got["pr_title"]) == (9, "The big PR title")
+
+
+def test_a_range_that_is_not_commit_ids_reaches_no_git(world, monkeypatch) -> None:
+    out, api = world
+    (out / "merge_audits.jsonl").write_text(json.dumps({"run_id": "merge-demo-1", "repo": "demo",
+                                                        "before": "-x", "after": "-y"}) + "\n")
+    seen: list[tuple[str, ...]] = []
+    real = il._git
+    monkeypatch.setattr(il, "_git", lambda d, *a: seen.append(a) or real(d, *a))
+    (c,) = api.get("/audit/introduced-labels.json").json()["items"]
+    assert c["pr_number"] is None and not c["code_from"].startswith("merge commit")
+    assert not any(x.startswith(("-y", "-x")) for a in seen for x in a)
+
+
+def test_a_refreshs_range_is_read_once_per_queue(world, tmp_path: Path, monkeypatch) -> None:
+    from auditor import merge_credit
+
+    out, _ = world
+    m = tmp_path / "mirror"
+    idx = json.loads((out / "agent_packs" / "INDEX.json").read_text())
+    idx["packs"].append(_entry(6, file_path=str(m / "app.py")))
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps(idx))
+    calls = []
+    real = merge_credit.prs_in_range
+    monkeypatch.setattr(merge_credit, "prs_in_range", lambda *a: calls.append(a) or real(*a))
+    items = il.queue(out)["items"]
+    assert len(items) == 2 and {c["pr_number"] for c in items} == {7} and len(calls) == 1

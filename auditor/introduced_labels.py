@@ -34,6 +34,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 from collections import Counter
 from datetime import UTC, datetime
@@ -59,6 +60,7 @@ CONTEXT = 6  # lines of code shown each side of the flagged one
 AGENT, NOT_AGENT, UNKNOWN = "agent", "not_agent", "unknown"
 _TIMEOUT_S = 20
 _CACHE_MAX = 2000
+_HEX = re.compile(r"[0-9a-fA-F]{7,40}")
 _origin_cache: dict[tuple[str, str, str, int], dict[str, Any]] = {}
 
 
@@ -136,7 +138,7 @@ def add(pack_id: str, label: str, *, by: str, note: str = "", output_dir: str | 
     entry = next((e for e in _index(out) if e.get("id") == pack_id), None)
     if entry is None or not qualifies(entry):
         raise LabelError(f"{pack_id!r} is not an introduced MEDIUM+ diff-audit pack")
-    origin = origin_of(entry, out, load_pack(out, pack_id) or {}, mirrors=mirrors)
+    origin = origin_of(entry, out, load_pack(out, pack_id) or {}, mirrors=mirrors, cache=False)
     line = {"at": (now or datetime.now(UTC)).isoformat(), "id": pack_id, "label": label,
             "note": str(note or "")[:NOTE_LIMIT], "by": by, "repo": entry.get("repo") or "",
             "severity": str(entry.get("severity") or "").upper(), "pr": origin.get("pr_number"),
@@ -205,28 +207,44 @@ def _rel_in_mirror(file_path: str, mirror: Path) -> str | None:
 
 
 def _excerpt(text: str, line: int) -> str:
+    """The lines around *line*, which is marked ``>``. A line outside the file marks none and says so, rather
+    than marking a stand-in a person would then judge."""
     lines = text.splitlines()
     if not lines:
         return ""
-    idx = min(max(1, line or 1), len(lines)) - 1
+    inside = 1 <= line <= len(lines)
+    idx = min(max(1, line), len(lines)) - 1
     lo, hi = max(0, idx - CONTEXT), min(len(lines), idx + CONTEXT + 1)
-    return "\n".join(f"{'>' if i == idx else ' '}{i + 1:>5}| {lines[i]}" for i in range(lo, hi))
+    shown = "\n".join(f"{'>' if inside and i == idx else ' '}{i + 1:>5}| {lines[i]}" for i in range(lo, hi))
+    return shown if inside else f"(line {line} is outside the file's {len(lines)} lines: none is marked)\n{shown}"
 
 
-def _pr_facts(mirror: Path, before: str, after: str, path: str, line: int) -> dict[str, Any]:
-    """The PR that wrote *line* of *path* as of *after*, its title and whether it is an agent's."""
+def _pr_facts(mirror: Path, before: str, after: str, path: str, line: int,
+              ranges: dict[tuple[str, str, str], dict[str, int] | None] | None = None) -> dict[str, Any]:
+    """The PR that wrote *line* of *path* as of *after*, its title and whether it is an agent's. *ranges* keeps
+    each range's commit owners across the items of one queue (a refresh's packs share their range)."""
     from auditor import merge_credit
     from auditor.trust_metrics import is_agent_pr
 
-    try:
-        _, owner = merge_credit.prs_in_range(mirror, before, after)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
-        logger.info("no PR range for %s..%s: %s", before[:12], after[:12], exc)
+    key = (str(mirror), before, after)
+    if ranges is None or key not in ranges:
+        try:
+            got: dict[str, int] | None = merge_credit.prs_in_range(mirror, before, after)[1]
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+            logger.info("no PR range for %s..%s: %s", before[:12], after[:12], exc)
+            got = None
+        if ranges is not None:
+            ranges[key] = got
+    owner = ranges[key] if ranges is not None else got
+    if owner is None:
         return {}
     n = owner.get(merge_credit.blame(mirror, after, path, max(line, 1)))
     if n is None:
         return {}
-    shas = [s for s, k in owner.items() if k == n][:100]
+    # prs_in_range lists a merge's branch commits before the merge commit itself (whose body holds the PR title):
+    # keep the merge or squash commit whatever the PR's size
+    mine = [s for s, k in owner.items() if k == n]
+    shas = (mine[-1:] + mine[:-1])[:100]
     try:
         log = _git(mirror, "log", "--no-walk=unsorted", "--format=%s%x00%B%x1e", *shas, "--")
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
@@ -281,36 +299,44 @@ def _merge_rows(out: Path) -> dict[str, dict[str, Any]]:
 
 
 def origin_of(entry: dict[str, Any], output_dir: str | Path, pack: dict[str, Any], *,
-              mirrors: dict[str, Path] | None = None, merges: dict[str, dict[str, Any]] | None = None
+              mirrors: dict[str, Path] | None = None, merges: dict[str, dict[str, Any]] | None = None,
+              cache: bool = True, ranges: dict[tuple[str, str, str], dict[str, int] | None] | None = None
               ) -> dict[str, Any]:
     """The merge range, PR and flagged code of one pack. Reads the repo's mirror only (``git show``, ``blame``,
-    ``log``): never writes it. Code falls back to the pack's own snippet (read at detection) when git can't say."""
+    ``log``): never writes it. Code falls back to the pack's own snippet (read at detection) when git can't say.
+    Only an answer read from the merge commit is cached, so a merge the mirror gets later is read then; a label
+    (``cache=False``) always reads afresh. A range that isn't hex commit ids reaches no git command."""
     from auditor.repo_paths import mirror_paths
 
     run_id = str(entry.get("run_id") or "")
     row = (merges if merges is not None else _merge_rows(Path(output_dir))).get(run_id) or {}
     before, after = str(row.get("before") or ""), str(row.get("after") or "")
-    line = int(entry.get("line") or 0)
+    shas_ok = bool(_HEX.fullmatch(after)) and (not before or bool(_HEX.fullmatch(before)))
+    try:
+        line = int(entry.get("line") or 0)
+    except (TypeError, ValueError):
+        line = 0
     key = (str(entry.get("id") or ""), run_id, after, line)
-    if key in _origin_cache and mirrors is None:
+    cache = cache and mirrors is None
+    if cache and key in _origin_cache:
         return _origin_cache[key]
     mirror = (mirrors if mirrors is not None else mirror_paths()).get(str(entry.get("repo") or ""))
     got: dict[str, Any] = {"before": before, "after": after, "side": UNKNOWN, "pr_number": None, "pr_url": "",
                            "pr_title": "", "code": "", "code_from": ""}
     path = _rel_in_mirror(str(entry.get("file_path") or ""), mirror) if mirror and mirror.exists() else None
-    git_dir = _holding(mirror, after, Path(output_dir)) if mirror and path and before and after else None
+    git_dir = _holding(mirror, after, Path(output_dir)) if mirror and path and before and shas_ok else None
     if mirror and path and git_dir:
         try:
             got["code"] = _excerpt(_git(git_dir, "show", f"{after}:{path}"), line)
             got["code_from"] = f"merge commit {after[:12]}"
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
             pass
-        got.update(_pr_facts(git_dir, before, after, path, line))
+        got.update(_pr_facts(git_dir, before, after, path, line, ranges))
         got["pr_url"] = _pr_url(mirror, got["pr_number"])
     if not got["code"]:
         got["code"] = str(((pack.get("location") or {}).get("code_snippet")) or "")
         got["code_from"] = "the pack (read at detection)" if got["code"] else ""
-    if mirrors is None:
+    if cache and got["code_from"].startswith("merge commit"):
         if len(_origin_cache) >= _CACHE_MAX:
             _origin_cache.clear()
         _origin_cache[key] = got
@@ -332,11 +358,12 @@ def queue(output_dir: str | Path | None = None, *, size: int = SAMPLE, mirrors: 
     picked = sample(pop, min(max(1, size), SAMPLE_MAX))
     labels = load(out)
     merges = _merge_rows(out)
+    ranges: dict[tuple[str, str, str], dict[str, int] | None] = {}
     items = []
     for e in picked:
         pack = load_pack(out, str(e.get("id"))) or {}
         narrative = pack.get("narrative") or {}
-        o = origin_of(e, out, pack, mirrors=mirrors, merges=merges)
+        o = origin_of(e, out, pack, mirrors=mirrors, merges=merges, ranges=ranges)
         lab = labels.get(str(e.get("id"))) or {}
         mirror_path = str(e.get("file_path") or "")
         repo_root = str((pack.get("repo") or {}).get("path") or "")

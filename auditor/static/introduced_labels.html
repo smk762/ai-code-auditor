@@ -48,7 +48,7 @@ function renderSummary() {
 function card(c, k) {
   const labels = data.labels.map((l) => `<button type="button" class="choice${c.label === l.id ? " picked" : ""}" data-k="${k}" data-id="${esc(l.id)}" aria-pressed="${c.label === l.id}">${esc(l.text)}</button>`).join("");
   const pr = c.pr_number ? `<a href="${esc(safeUrl(c.pr_url) || "#")}" target="_blank" rel="noopener">PR #${esc(c.pr_number)}</a> <span class="muted">${esc({ agent: "agent PR", not_agent: "non-agent PR" }[c.side] || "")}</span>` : `<span class="muted">PR unknown (a direct push, or blame couldn't place the line)</span>`;
-  return `<div class="card span-12 item" id="c${k}">
+  return `<div class="card span-12 item" id="c${k}" data-pack="${esc(c.id)}">
     <div class="meta">
       <span class="mono">${esc(c.repo || "")}</span>
       <span class="mono">${esc(c.file || "")}:${esc(c.line ?? "")}</span>
@@ -70,8 +70,12 @@ function card(c, k) {
   </div>`;
 }
 
+const cardOf = (id) => Array.from(document.querySelectorAll("#items .item")).find((el) => el.dataset.pack === id);
+
 function render() {
   const hide = document.getElementById("hide-labelled").checked;
+  const notes = {};  // a note typed on another card survives the re-render, keyed by pack, not by position
+  document.querySelectorAll("#items .item").forEach((el) => { notes[el.dataset.pack] = el.querySelector("[data-note]").value; });
   const left = data.items.filter((c) => !c.label).length;
   document.getElementById("sub").textContent = `${left} of ${data.items.length} in the sample wait for a label.`;
   renderSummary();
@@ -84,6 +88,7 @@ function render() {
     el.querySelector('[data-field="title"]').textContent = c.title || "(no title)";
     el.querySelector('[data-field="pr_title"]').textContent = c.pr_title ? `PR title: ${c.pr_title}` : "";
     el.querySelector('[data-field="code"]').textContent = c.code || "(no code)";
+    if (notes[c.id]) el.querySelector("[data-note]").value = notes[c.id];
   });
 }
 
@@ -107,9 +112,11 @@ document.getElementById("items").addEventListener("click", async (e) => {
   status.textContent = "Saving…";
   try {
     await UI.send("POST", "/audit/introduced-labels", { id: c.id, label: b.dataset.id, note });
+    const mine = cardOf(c.id);
+    if (mine) mine.querySelector("[data-note]").value = "";  // saved with the label: not carried over
     await load();
-    const s = document.querySelector(`[data-status="${k}"]`);
-    if (s) s.textContent = "Saved.";
+    const el = cardOf(c.id);  // the sample may have moved: find the card by its pack
+    if (el) el.querySelector("[data-status]").textContent = "Saved.";
   } catch (err) {
     status.innerHTML = `<span class="err">${esc(err.message)}</span>`;
   }
