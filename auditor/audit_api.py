@@ -3226,7 +3226,8 @@ def _judge_evidence(
         return {"pack": {"id": pid, "updated": False, "reason": why}}
     ch = evidence.classify_changes(changed)
     repro = None
-    if evidence.needs_repro(pack) and ch["code"] and ch["tests"] and not request.evidence_waiver:
+    # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
+    if evidence.needs_repro(pack) and ch["code"] and ch["tests"]:
         cache = repro_cache if repro_cache is not None else {}
         if "repro" not in cache:
             cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
@@ -3286,6 +3287,10 @@ def _judge_evidence(
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
     out["reason"] = d.reason
+    # Only where the pack did resolve on it: not an extraction or readiness pack left in progress, nor a write
+    # that didn't happen.
+    if d.kind == "waiver" and out.get("updated") and out.get("status") == "resolved":
+        out["follow_up"] = evidence.WAIVER_FOLLOW_UP
     return {"pack": out, "evidence": evidence.for_response(d.evidence)}
 
 

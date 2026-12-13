@@ -10,7 +10,8 @@ Evidence kind      Resolves when
 ``repro``          Bug and security packs (and finding packs of unknown type) that change code:
                    the patch adds or changes a test that **fails on the dev tree and passes on
                    the patched tree**. The patch's test files are copied onto a clean dev tree
-                   and run there (pytest; vitest for TS/JS projects whose test script uses it).
+                   and run there (pytest; vitest or ``node --test`` for TS/JS projects whose test script
+                   uses one).
                    A test that can't even be collected on dev (it imports something the patch
                    adds) doesn't count, because it shows a new API, not a fixed bug. Nor does one
                    that fails on dev only for a missing name (ImportError, AttributeError, NameError,
@@ -32,8 +33,10 @@ Evidence kind      Resolves when
                    violation on the dev tree and not on the patched one (``structure.judge``), **and**
                    the tests ran. A waiver stands in for the tests, never for the structure.
 ``waiver``         The caller gave ``evidence_waiver`` with a reason (≥ 20 characters), e.g.
-                   the behaviour needs hardware or a live service. Recorded on the pack and
-                   counted in the trust metrics, so a habit of waiving is visible.
+                   the behaviour needs hardware or a live service, **and nothing above holds**: the
+                   run is judged without the waiver first, and evidence it shows is what is recorded
+                   (the waiver is kept as ``waiver_unused``). Recorded on the pack and counted in the
+                   trust metrics, so a habit of waiving is visible.
 =================  ==========================================================================
 
 Before all of these: a patch that re-lands what a recent revert removed (``auditor/reland.py``) stays
@@ -48,6 +51,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -706,9 +710,204 @@ def _vitest(root: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str
         report.unlink(missing_ok=True)
 
 
+# ── node:test (`node --test`) ────────────────────────────────────────────────
+
+# Options of the project's own `node --test` command that decide whether its test files load at all: kept for
+# the repro run. Everything else (reporters, name patterns, watch, the script's own globs) is dropped: the repro
+# runs the patch's test files, through the reporter below.
+_NODE_VALUE_FLAGS = frozenset({"--import", "--require", "-r", "--loader", "--experimental-loader", "--conditions",
+                               "-C", "--env-file"})
+_NODE_BOOL_FLAGS = frozenset({"--experimental-strip-types", "--experimental-transform-types",
+                              "--experimental-vm-modules", "--experimental-test-module-mocks", "--no-warnings",
+                              "--enable-source-maps", "--test-force-exit"})
+_SHELL_SEPARATORS = frozenset({"&&", "||", ";", "|"})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
+
+# One JSON line per test event. Names can hold anything, so nothing but JSON is written; the error's own name
+# goes in front of its message ("TypeError: x is not a function"), the shape :func:`js_missing_name` reads.
+# ``ft`` is node's failureType: it tells a failure of the test's own from one it only inherits (below).
+_NODE_REPORTER = """\
+export default async function* (source) {
+  for await (const e of source) {
+    if (e.type !== 'test:start' && e.type !== 'test:pass' && e.type !== 'test:fail') continue;
+    const d = e.data || {}, det = d.details || {}, err = det.error || null;
+    const c = err && err.cause && typeof err.cause === 'object' ? err.cause : null;
+    const msg = err ? (c && c.message ? `${c.name || 'Error'}: ${c.message}` : String(err.message || '')) : '';
+    yield JSON.stringify({t: e.type.slice(5), name: String(d.name), nesting: d.nesting | 0, file: d.file || '',
+      skip: d.skip !== undefined, todo: d.todo !== undefined, suite: det.type === 'suite', msg,
+      ft: err ? String(err.failureType || '') : ''}) + '\\n';
+  }
+}
+"""
+
+# Failures a test doesn't cause itself: a parent fails because a subtest did, and a test is cancelled because
+# its suite's ``before`` hook failed. Their own messages ("1 subtest failed") say nothing of why, so each is
+# read with the message of the failure behind it. Without that a subtest or a hook calling what the patch adds
+# hid the missing name, and the parent or the cancelled tests counted as a repro.
+_NODE_FAILED_BY_SUBTEST = "subtestsFailed"
+_NODE_FAILED_BY_PARENT = "cancelledByParent"
+
+
+def node_test_flags(script: str) -> list[str] | None:
+    """The options to keep from a ``node --test`` command in an npm test *script*, or None when the script runs
+    no such command (another runner, or one hidden behind a wrapper script)."""
+    try:
+        tokens = shlex.split(script)
+    except ValueError:
+        return None
+    command: list[str] = []
+    for tok in [*tokens, ";"]:
+        if tok not in _SHELL_SEPARATORS:
+            command.append(tok)
+            continue
+        while command and _ENV_ASSIGN_RE.match(command[0]):
+            command.pop(0)
+        if command[:1] == ["node"] and "--test" in command[1:]:
+            flags: list[str] = []
+            args = iter(command[1:])
+            for a in args:
+                name = a.split("=", 1)[0]
+                if name in _NODE_VALUE_FLAGS:
+                    flags.append(a)
+                    if "=" not in a and (value := next(args, None)) is not None:
+                        flags.append(value)
+                elif a in _NODE_BOOL_FLAGS:
+                    flags.append(a)
+            return flags
+        command = []
+    return None
+
+
+def js_test_runner(script: str) -> str:
+    """``"vitest"``, ``"node:test"`` or ``""``: the runner whose per-test results the repro can read."""
+    if "vitest" in script:
+        return "vitest"
+    return "node:test" if node_test_flags(script) is not None else ""
+
+
+def parse_node_test_events(text: str, root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Outcomes and first failure lines from the reporter's JSON lines, keyed ``<file>::<suite> > <test>``.
+
+    A suite's own pass or fail is left out: it only repeats its tests'. So is the entry node reports for a file
+    that never loaded (named for the file, with no tests under it): such a file gives no results, which is what
+    the caller reports. A skipped or todo test is ``skipped`` whatever it did. A failure the test only inherits
+    (its subtest failed, or its suite's ``before`` hook did and it was cancelled) carries the message of the
+    failure behind it, so a missing name there is still read as one. A line that isn't one of the reporter's is
+    ignored: the run's tests can write to the same file."""
+    root_r = root.resolve()
+    out: dict[str, str] = {}
+    msgs: dict[str, str] = {}
+    stacks: dict[str, tuple[list[str], list[int]]] = {}  # per file: the open tests' names, and their nodes
+    rels: dict[str, str] = {}
+    # Every test and suite seen, by the order it opened: what failed it and where it sits, to trace a failure
+    # it only inherits. Suites and file entries are kept here though they give no outcome.
+    nodes: list[dict[str, Any]] = []
+    failures: list[tuple[str, int]] = []
+    behind: dict[int, str] = {}
+
+    def is_file(name: str, file: str) -> bool:
+        try:
+            return (root_r / name).resolve() == Path(file).resolve()
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop, before Python 3.13
+            return False
+
+    def node(parent: int | None) -> int:
+        nodes.append({"parent": parent, "kids": [], "failed": False, "msg": "", "ft": ""})
+        if parent is not None:
+            nodes[parent]["kids"].append(len(nodes) - 1)
+        return len(nodes) - 1
+
+    def why(i: int) -> str:
+        """The first line of what failed node *i*: its own message, or the one behind an inherited failure.
+        A parent is traced down to a subtest that failed for itself, a cancelled test up to the parent that
+        failed for itself, so neither walk can turn round (nesting bounds both)."""
+        if i not in behind:
+            n = nodes[i]
+            via: list[int] = []
+            if n["ft"] == _NODE_FAILED_BY_SUBTEST:
+                via = [k for k in n["kids"] if nodes[k]["failed"] and nodes[k]["ft"] != _NODE_FAILED_BY_PARENT]
+            elif n["ft"] == _NODE_FAILED_BY_PARENT and n["parent"] is not None:
+                up = nodes[n["parent"]]
+                via = [n["parent"]] if up["failed"] and up["ft"] != _NODE_FAILED_BY_SUBTEST else []
+            behind[i] = next((m for k in via if (m := why(k))), "") or n["msg"]
+        return behind[i]
+
+    for line in text.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("t") not in ("start", "pass", "fail"):
+            continue
+        file, name = e.get("file"), e.get("name")
+        nesting = e.get("nesting")
+        if not (isinstance(file, str) and file and isinstance(name, str) and isinstance(nesting, int)
+                and 0 <= nesting < 64):
+            continue
+        stack, opened = stacks.setdefault(file, ([], []))
+        own = opened[nesting] if len(opened) > nesting and stack[nesting] == name else None
+        del stack[nesting:], opened[nesting:]
+        parent = opened[-1] if nesting and len(opened) == nesting else None
+        if e["t"] == "start":
+            stack.append(name)
+            opened.append(node(parent))
+            continue
+        if own is None:  # an end with no start before it: it still has a place under its parent
+            own = node(parent)
+        status = "skipped" if e.get("skip") or e.get("todo") else "passed" if e["t"] == "pass" else "failed"
+        msg, ft = str(e.get("msg") or "").strip(), e.get("ft")
+        nodes[own].update(failed=status == "failed", msg=msg.splitlines()[0] if msg else "",
+                          ft=ft if isinstance(ft, str) else "")
+        if e.get("suite") is True or is_file(name, file):
+            continue
+        if file not in rels:
+            try:
+                rels[file] = str(Path(file).resolve().relative_to(root_r))
+            except (OSError, ValueError, RuntimeError):
+                rels[file] = file
+        parts = [p for p in stack if not is_file(p, file)]
+        key = f"{rels[file]}::{' > '.join([*parts, name])}"
+        # node:test allows repeated names: keep the worst outcome, as for vitest
+        if _VITEST_RANK[status] > _VITEST_RANK.get(out.get(key, ""), -1):
+            out[key] = status
+        if status == "failed":
+            failures.append((key, own))
+    for key, i in failures:  # after the last line: a cancelled test's parent reports its failure after it
+        if m := why(i):
+            msgs.setdefault(key, m)
+    return out, {k: m for k, m in msgs.items() if out.get(k) == "failed"}
+
+
+def _node_test(root: Path, files: list[str], timeout_s: int, flags: list[str] | None = None,
+               ) -> tuple[dict[str, str], str, dict[str, str]]:
+    """:func:`_vitest` for a project whose tests run with ``node --test``: the patch's test files, run with the
+    project's own loader options (*flags*, :func:`node_test_flags`) and a reporter that writes one JSON line per
+    test. The reporter and its output sit inside the project, the one place the sandboxed run may write."""
+    from auditor.validate_node import _run
+
+    with tempfile.NamedTemporaryFile(suffix=".jsonl", prefix=".ai_audit_node_test.", dir=root, delete=False) as fh:
+        report = Path(fh.name)
+        made = os.fstat(fh.fileno())
+    with tempfile.NamedTemporaryFile("w", suffix=".mjs", prefix=".ai_audit_node_reporter.", dir=root,
+                                     delete=False, encoding="utf-8") as fh:
+        fh.write(_NODE_REPORTER)
+        reporter = Path(fh.name)
+    try:
+        # Absolute paths: a file name from the repo is never read as an option.
+        targets = [str((root / f).resolve()) for f in files]
+        res = _run(["node", *(flags or []), "--test", f"--test-reporter={reporter.resolve().as_uri()}",
+                    f"--test-reporter-destination={report}", *targets], root, timeout_s, tool="node:test")
+        outcomes, msgs = parse_node_test_events(_read_report(report, made), root)
+        return outcomes, res.raw_output, msgs
+    finally:
+        report.unlink(missing_ok=True)
+        reporter.unlink(missing_ok=True)
+
+
 def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, cache_dir: Path,
                timeout_s: int = 120) -> ReproResult:
-    """Same as :func:`python_repro` for TS/JS test files in npm projects whose test script runs vitest."""
+    """Same as :func:`python_repro` for TS/JS test files in npm projects whose test script runs vitest or
+    ``node --test``."""
     from auditor.validate_node import _link_modules, ensure_node_modules, node_root
 
     js_tests = [t for t in tests if _JS_TEST_RE.search(t) and re.search(r"\.(test|spec)\.", t) and (tree / t).is_file()]
@@ -732,6 +931,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             continue
         by_root.setdefault(root, []).append(t)
     base = None
+    runners: set[str] = set()
     for root, files in sorted(by_root.items()):
         label = _inside(root, tree_r) if root != tree_r else "."
         assert label is not None, root  # by_root holds only roots inside the tree
@@ -739,9 +939,18 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             script = str((json.loads((root / "package.json").read_text()).get("scripts") or {}).get("test") or "")
         except (OSError, ValueError):
             script = ""
-        if "vitest" not in script:
-            res.notes.append(f"{label}: its test script isn't vitest, so per-test results aren't read (needs a waiver)")
+        runner = js_test_runner(script)
+        if not runner:
+            res.notes.append(f"{label}: its test script isn't vitest or node --test, so per-test results aren't "
+                             "read (needs a waiver)")
             continue
+        runners.add(runner)  # named even when its run never starts (a failed install): not left as "vitest"
+
+        def run_tests(where: Path, targets: list[str], runner: str = runner, script: str = script,
+                      ) -> tuple[dict[str, str], str, dict[str, str]]:
+            if runner == "vitest":
+                return _vitest(where, targets, timeout_s)
+            return _node_test(where, targets, timeout_s, node_test_flags(script))
         modules, err = ensure_node_modules(root, cache_dir)
         if modules is None:
             res.notes.append(f"{label}: npm ci failed: {err[:200]}")
@@ -756,7 +965,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
                 runnable.append(rel)
         if not runnable:
             continue
-        patched, out_p, _ = _vitest(root, runnable, timeout_s)
+        patched, out_p, _ = run_tests(root, runnable)
         if not patched:
             res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
             res.output += f"\n== patched {label}\n{out_p}"
@@ -772,7 +981,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             res.notes.append(f"{label}: npm ci failed on the dev tree")
             continue
         _link_modules(base_root, base_modules)
-        base_out, out_b, msgs_b = _vitest(base_root, runnable, timeout_s)
+        base_out, out_b, msgs_b = run_tests(base_root, runnable)
         prefix = "" if label == "." else f"{label}/"
         loaded = {k.split("::")[0] for k in base_out}
         if unloaded := sorted(f for f in runnable if f not in loaded and any(k.startswith(f + "::") for k in patched)):
@@ -783,6 +992,8 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
         dev_failures = {k: m for k, m in msgs_b.items() if base_out.get(k) == "failed" and patched.get(k) == "passed"}
         _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root, js=True))
         res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
+    if runners:
+        res.tool = "+".join(sorted(runners))
     return res
 
 
@@ -803,6 +1014,19 @@ class Decision:
     kind: str    # repro | tests | test_only | non_code | structure | waiver | none
     reason: str
     evidence: dict[str, Any]
+
+
+# What a waived resolution still owes (house rules §2). In the validate_patch answer for every pack resolved on a
+# waiver: the agent that wrote the waiver knows whether a test could be added, and the server can't tell from
+# its free text.
+WAIVER_FOLLOW_UP = (
+    "Resolved on a waiver. If a test could show this fix once something missing were added (a DOM or browser "
+    "harness, a test for a script that has none, a dependency or service the validator's env lacks, a test "
+    "runner validate_patch can't read), open an issue for the missing piece, or add these packs to the open one: "
+    "in this repo when the repo lacks it, in the auditor's repo when the validator does. Give pack ids and what "
+    "is missing, no finding detail, and link the issue from the PR body. Open nothing when no test could ever "
+    "show it (docs, a decision record, real hardware)."
+)
 
 
 def tests_ran(tool: str, tests: dict[str, Any] | None = None) -> bool:
@@ -966,6 +1190,14 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
             return done("unverified", "none", f"{verdict.get('reason')}, but "
                         + (_nothing_passed(tests) or "no tests ran (lint only)"))
     if waiver:
+        # A waiver is the last resort: what the run itself shows is stronger and is what gets recorded. A
+        # waiver passed "to be safe", or one waiver over a multi-pack patch, used to label every pack waived,
+        # the test-only and docs-only ones included (about four in ten of the waivers counted on 2026-12-12).
+        shown = decide(pack, tool=tool, changed=changed, repro=repro, base_sha=base_sha, structure=structure,
+                       tests=tests, relands=relands, relands_check=relands_check, reland_reviewed=reland_reviewed)
+        if shown.status == "resolved":
+            shown.evidence["waiver_unused"] = waiver.strip()[:1000]
+            return shown
         if len(waiver.strip()) < MIN_WAIVER_CHARS:
             return done("unverified", "none", f"evidence_waiver needs a reason of at least {MIN_WAIVER_CHARS} characters")
         ev["waiver"] = waiver.strip()[:1000]
