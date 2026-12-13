@@ -640,6 +640,21 @@ def test_a_passing_patch_leaves_an_extraction_pack_in_progress(mono) -> None:
     assert data["status"] == "in_progress" and "until no copy is left" in data["status_note"]
 
 
+def test_a_waived_pack_left_in_progress_is_not_told_it_resolved(mono, monkeypatch) -> None:
+    """``follow_up`` opens "Resolved on a waiver": it goes only to a pack that did resolve on one."""
+    from auditor.agent_pack import write_pack
+    from auditor.extraction import build_pack
+
+    copies = [{"repo": "other", "path": "x.py", "symbol": "add", "state": "left"}]
+    write_pack(build_pack("ext-calc", {"target_repo": "mono", "symbol": "add", "title": "Extract add"}, copies),
+               mono["out"])
+    monkeypatch.setattr(evidence, "decide", lambda *a, **k: evidence.Decision(
+        "resolved", "waiver", "evidence waived", {"kind": "waiver", "waiver": WAIVER}))
+    body = _post(patch=FIX + NEW_TEST, pack_id="pack-ext-calc", evidence_waiver=WAIVER)
+    assert body["pack"]["status"] == "in_progress" and body["pack"]["evidence"] == "waiver", body["pack"]
+    assert "follow_up" not in body["pack"]
+
+
 def test_a_passing_patch_leaves_a_readiness_pack_in_progress(mono) -> None:
     """A readiness pack (#545) is done when its check passes on dev, which only the nightly run sees."""
     from auditor.agent_pack import load_pack, write_pack

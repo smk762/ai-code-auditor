@@ -105,6 +105,32 @@ def test_a_node_test_calling_what_the_patch_adds_proves_nothing(tmp_path: Path, 
 
 
 @needs_node
+@pytest.mark.parametrize("test_src,ids", [
+    # a parent fails on dev only because its subtest does: "1 subtest failed" says nothing of the missing name
+    ("import test from 'node:test';\nimport * as m from '../scripts/slug.mjs';\n"
+     "test('parent', async (t) => { await t.test('shouts', () => { "
+     "if (m.shoutSlug('a') !== 'A') throw new Error('no'); }); });\n", ["parent", "parent > shouts"]),
+    # a suite's before hook fails on dev, and node cancels its tests with a message of their own
+    ("import { describe, it, before } from 'node:test';\nimport * as m from '../scripts/slug.mjs';\n"
+     "describe('s', () => { let v; before(() => { v = m.shoutSlug('a'); });\n"
+     "  it('x', () => { if (v !== 'A') throw new Error('no'); }); it('y', () => {}); });\n", ["s > x", "s > y"]),
+])
+def test_a_failure_inherited_from_a_subtest_or_a_hook_using_new_api_proves_nothing(
+        tmp_path: Path, monkeypatch, test_src: str, ids: list[str]) -> None:
+    """The new-API check reads the failure behind an inherited one: nesting the call, or moving it into a
+    ``before`` hook, must not turn a test of what the patch adds into a repro."""
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {"package.json": PKG, "scripts/slug.mjs": BROKEN})
+    _write(patched, {"package.json": PKG, "tests/shout.test.mjs": test_src,
+                     "scripts/slug.mjs": BROKEN + "export const shoutSlug = (s) => s.toUpperCase();\n"})
+    _no_install(monkeypatch, tmp_path)
+    res = evidence.node_repro(patched, _fresh(base, tmp_path), ["tests/shout.test.mjs"], cache_dir=tmp_path / "nc")
+    keys = ["tests/shout.test.mjs::" + i for i in ids]
+    assert res.patched == dict.fromkeys(keys, "passed") and res.base == dict.fromkeys(keys, "failed")
+    assert res.new_api == dict.fromkeys(keys, "shoutSlug") and res.repro == []
+
+
+@needs_node
 def test_a_test_cannot_forge_another_files_result_by_name(tmp_path: Path, monkeypatch) -> None:
     """Results are keyed by the file node ran, so a test named like another file's test is still its own."""
     _write(tmp_path, {"package.json": PKG, "tests/a.test.mjs":
@@ -144,6 +170,55 @@ def test_node_test_events_are_parsed_defensively(tmp_path: Path) -> None:
     outcomes, msgs = evidence.parse_node_test_events(text, tmp_path)
     assert outcomes == {"t/a.test.mjs::twice": "failed"}  # a repeated name keeps its worst outcome
     assert msgs == {"t/a.test.mjs::twice": "AssertionError: 1 !== 2"}
+
+
+def test_an_inherited_node_test_failure_carries_the_message_behind_it(tmp_path: Path) -> None:
+    """A parent takes its failing subtest's message and a cancelled test its failed parent's, never each
+    other's: a cancelled subtest is not why its parent failed, nor a parent failed by subtests why one was."""
+    f = str(tmp_path / "t" / "a.test.mjs")
+    def ev(t: str, name: str, nesting: int = 0, **k):
+        return json.dumps({"t": t, "file": f, "name": name, "nesting": nesting, **k})
+
+    sub, cancelled = "subtestsFailed", "cancelledByParent"
+    text = "\n".join([
+        ev("start", "p"), ev("start", "todo", 1), ev("fail", "todo", 1, todo=True, msg="Error: not yet"),
+        ev("start", "late", 1), ev("fail", "late", 1, ft=cancelled, msg="was cancelled"),
+        ev("start", "c", 1), ev("fail", "c", 1, ft="testCodeFailure", msg="TypeError: m.f is not a function"),
+        ev("fail", "p", ft=sub, msg="2 subtests failed"),
+        ev("start", "s"), ev("start", "x", 1), ev("fail", "x", 1, ft=cancelled, msg="was cancelled"),
+        ev("fail", "s", suite=True, ft="hookFailed", msg="ReferenceError: g is not defined"),
+        ev("start", "q"), ev("start", "only", 1), ev("fail", "only", 1, ft=cancelled, msg="was cancelled"),
+        ev("fail", "q", ft=sub, msg="1 subtest failed"),
+        ev("fail", "orphan", 5, ft=cancelled, msg="was cancelled"), ev("fail", "alone", ft=sub, msg="none seen"),
+    ])
+    _, msgs = evidence.parse_node_test_events(text, tmp_path)
+    k = "t/a.test.mjs::"
+    assert msgs == {
+        k + "p > late": "was cancelled", k + "p > c": "TypeError: m.f is not a function",
+        k + "p": "TypeError: m.f is not a function",  # not the todo's, not the cancelled subtest's
+        k + "s > x": "ReferenceError: g is not defined",
+        k + "q > only": "was cancelled", k + "q": "1 subtest failed",  # nothing behind either: its own message
+        k + "orphan": "was cancelled", k + "alone": "none seen",
+    }
+
+
+def test_a_test_named_for_a_symlink_loop_does_not_raise(tmp_path: Path) -> None:
+    """The run may write the tree: a name or file that resolves through a link loop raised RuntimeError before
+    Python 3.13, out of the parser and the request."""
+    (tmp_path / "loop").symlink_to("loop")
+    f = str(tmp_path / "t" / "a.test.mjs")
+    text = "\n".join(json.dumps({"t": "pass", "nesting": 0, **k}) for k in (
+        {"file": f, "name": "loop"}, {"file": str(tmp_path / "loop"), "name": "n"}))
+    outcomes, _ = evidence.parse_node_test_events(text, tmp_path)
+    assert outcomes["t/a.test.mjs::loop"] == "passed" and len(outcomes) == 2
+
+
+def test_a_node_test_project_whose_install_fails_is_not_recorded_as_vitest(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path / "p", {"package.json": PKG, "tests/a.test.mjs": "x"})
+    monkeypatch.setattr(evidence.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr("auditor.validate_node.ensure_node_modules", lambda root, cache: (None, "no lockfile"))
+    res = evidence.node_repro(tmp_path / "p", lambda: None, ["tests/a.test.mjs"], cache_dir=tmp_path / "nc")
+    assert not res.ran and res.tool == "node:test" and "npm ci failed" in res.notes[0]
 
 
 def test_a_runner_the_repro_cannot_read_is_noted(tmp_path: Path, monkeypatch) -> None:
