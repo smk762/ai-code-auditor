@@ -848,6 +848,9 @@ def _best_effort_checkout(repo_path: Path, branch: str) -> None:
     """Attempt to check out *branch*; silently ignore failures."""
     if not branch:
         return
+    if branch.startswith("-"):  # update-ref can make such a branch; git checkout would read it as an option
+        log.warning("_best_effort_checkout: not checking out %r, a name git would read as an option", branch)
+        return
     try:
         _git(["checkout", branch], repo_path, check=False)
     except Exception as exc:  # noqa: BLE001 — a best-effort checkout never raises
