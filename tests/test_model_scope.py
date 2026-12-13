@@ -109,6 +109,21 @@ def test_an_outside_model_needs_every_repo_it_sees_to_opt_in(repos) -> None:
         model_scope.check(CLOSED, "gemini/gemini-3.8-flash")
 
 
+HOSTED_CLAUDE = ["vertex_ai/claude-opus-5-5", "bedrock/us.anthropic.claude-opus-5-5-v1:0",
+                 "openrouter/anthropic/claude-opus-5-5", "azure_ai/claude-opus-5-5", "somehost/claude-opus-5-5"]
+
+
+@pytest.mark.parametrize("model", HOSTED_CLAUDE)
+def test_a_claude_model_hosted_outside_anthropic_is_an_outside_model(repos, model: str) -> None:
+    """#571: who hosts the call decides, not who made the model; an unknown host is outside too."""
+    assert model_scope.provider_class(model) == "outside"
+    with pytest.raises(OutsideModelRefused):
+        model_scope.check(CLOSED, model)
+    with pytest.raises(OutsideModelRefused):
+        model_scope.check(None, model)                 # a suite call involves CLOSED too
+    model_scope.check(OPEN, model)                     # a repo that opted in to outside models may send it
+
+
 def test_a_suite_call_is_allowed_only_when_every_repo_opted_in(repos) -> None:
     assert "suite call" in (model_scope.refusal(None, "openai") or "")
     assert model_scope.refusal([], "openai")

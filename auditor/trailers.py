@@ -139,8 +139,11 @@ _CLAUDE_VERSION_RE = re.compile(r"^(claude-[a-z]+-\d+)-(\d{1,2})$")
 
 def canonical_model(model: str) -> str:
     """The canonical model segment: slugged, provider dropped, a Claude version dotted (``claude-opus-5-5`` →
-    ``claude-opus-5.5``). A dated snapshot id (``claude-sonnet-4-20250514``) is left as it is."""
-    m = _slug(str(model or "").rsplit("/", 1)[-1])
+    ``claude-opus-5.5``). A dated snapshot id (``claude-sonnet-4-20250514``) is left as it is. Whoever hosts the
+    model, it is one agent (``providers.model_name_of``): ``vertex_ai/claude-opus-5-5`` is ``claude-opus-5.5``."""
+    from auditor.providers import model_name_of
+
+    m = _slug(model_name_of(str(model or "")))
     return _CLAUDE_VERSION_RE.sub(r"\1.\2", m)
 
 
@@ -292,7 +295,9 @@ def agent_for(model: str) -> str:
     """The ``Agent:`` trailer for a pack-loop session on *model* (``claude-sonnet-5-5`` →
     ``claude-code:claude-sonnet-5.5``, ``xai/grok-4.7`` → ``fix-loop:grok-4.7``): autonomy earns and loses levels per
     agent, so each model must sign as itself. Every agent starts at autonomy's ``default`` and moves by the same
-    rules, whatever its provider. Here, not in ``pack_loop``, so ``comparisons`` checks its arms without a cycle."""
-    from auditor.providers import OUTSIDE_TOOL, is_outside
+    rules, whatever its provider. Agents are grouped by the model, not its host (#571): ``vertex_ai/claude-opus-5-5``
+    signs as ``claude-code:claude-opus-5.5``. Here, not in ``pack_loop``, so ``comparisons`` checks its arms without
+    a cycle."""
+    from auditor.providers import OUTSIDE_TOOL, is_outside_maker
 
-    return agent_id(OUTSIDE_TOOL if is_outside(model) else "claude-code", model)
+    return agent_id(OUTSIDE_TOOL if is_outside_maker(model) else "claude-code", model)

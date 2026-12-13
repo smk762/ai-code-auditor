@@ -160,7 +160,8 @@ def fallbacks_allowed(fallbacks: list[str]) -> list[str]:
 
     The conductor sends repo code, private repos included, and nothing here knows which repo a call
     is about. A main model is chosen on purpose; a fallback runs when nobody is watching, so it must
-    never be the first time code reaches another provider. An unrecognised name is refused too.
+    never be the first time code reaches another provider. Hosted by them, not only made by them: a Claude model
+    behind ``vertex_ai/`` or ``bedrock/`` is refused (``providers.provider_of``), and so is an unrecognised name.
     """
     kept = [fb for fb in fallbacks if provider_of(fb) in ("anthropic", LOCAL)]
     for fb in fallbacks:

@@ -2,8 +2,9 @@
 
 Anthropic and local models always may: an Anthropic call is the deployment's trusted provider, and a local
 model (Ollama, the local-hash embedder, or an OpenAI-compatible server on a loopback or private-network
-address) doesn't leave the operator's network. Any other model (OpenAI, xAI, Gemini, or a name this module
-doesn't recognise) is an outside model. It is refused unless every repo the call involves sets
+address) doesn't leave the operator's network. Any other model (OpenAI, xAI, Gemini, a name this module
+doesn't recognise, or any model behind a hosting prefix: ``vertex_ai/claude-…`` is Google's call, not Anthropic's,
+``providers.provider_of``) is an outside model. It is refused unless every repo the call involves sets
 ``allow_outside_models: true`` in ``config/ecosystem.yaml`` (or the active profile's copy).
 
 - A repo that isn't an enabled entry in that file counts as not opted in, and so does an empty repo name.
@@ -69,7 +70,8 @@ _LOCAL_NETS = tuple(ipaddress.ip_network(n) for n in (
 def provider_class(provider_or_model: str, endpoint: str = "") -> str:
     """``anthropic``, ``local`` or ``outside`` for a scan provider name (``anthropic``, ``ollama``,
     ``openai-compatible``, ``xai``…) or a model id (``anthropic/claude-…``, ``ollama/…``, ``xai/grok-…``).
-    An unrecognised name is ``outside``."""
+    The host decides, not the model's maker (``vertex_ai/claude-…`` is ``outside``); an unrecognised name or
+    ``<prefix>/`` is ``outside``."""
     name = (provider_or_model or "").strip().lower()
     if name == ANTHROPIC or provider_of(name) == ANTHROPIC:
         return ANTHROPIC

@@ -23,6 +23,12 @@ spend:
     xai_usd: 110     # xAI (Grok); was 30, raised 2026-12-10; kept for the rest of December,
                      # re-evaluated in January (#501)
     openai_usd: 10   # OpenAI
+    # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
+    # not Anthropic's). 0 refuses every call: none is used today. Default 0.
+    vertex_usd: 0       # Google Vertex AI
+    bedrock_usd: 0      # AWS Bedrock
+    azure_usd: 0        # Microsoft Azure
+    openrouter_usd: 0   # OpenRouter
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
     pack_loop_usd: 150      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
