@@ -805,7 +805,7 @@ def check_container(name: str, *, runner: Callable[[list[str]], subprocess.Compl
     # with none (an error object, `"checks": []`, a malformed entry) is a failed run, never "nothing to report".
     checks = report.get("checks") if isinstance(report, dict) else None
     out = [Check(f"{name}: {c['name']}", str(c["status"]), str(c.get("detail") or ""), str(c.get("next_step") or ""))
-           for c in checks or [] if isinstance(c, dict) and c.get("name") and c.get("status")]
+           for c in (checks if isinstance(checks, list) else []) if isinstance(c, dict) and c.get("name") and c.get("status")]
     if not isinstance(checks, list) or not out or len(out) != len(checks):
         why = (report.get("error") if isinstance(report, dict) else None) or (proc.stderr or "").strip()[-300:]
         out.append(Check(f"{name}: reachable", "fail",

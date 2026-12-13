@@ -225,7 +225,9 @@ def test_the_container_checks_are_named_for_it_and_an_old_image_says_rebuild() -
     (0, '{"checks": []}'),
     (0, "[]"),
     (0, '{"checks": [{"detail": "no name or status"}]}'),
-], ids=["error_object", "empty_checks", "not_an_object", "malformed_entry"])
+    (0, '{"checks": 5}'),  # pack-ai-code-auditor-0cb293d98f: a non-list raised TypeError out of the run
+    (0, '{"checks": true}'),
+], ids=["error_object", "empty_checks", "not_an_object", "malformed_entry", "checks_a_number", "checks_true"])
 def test_a_container_payload_with_no_usable_checks_fails(code: int, stdout: str) -> None:
     got = watchdog.check_container("audit-api", runner=lambda cmd: subprocess.CompletedProcess(
         cmd, code, stdout=stdout, stderr=""))
