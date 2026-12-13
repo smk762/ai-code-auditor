@@ -267,10 +267,13 @@ FORBIDDEN_ANYWHERE = ("cost_efficiency", "action_record", "agent_usage", "usage_
 
 
 def _imports(path: Path) -> set[str]:
-    """Every auditor module *path* imports, at the top or inside a function."""
+    """Every auditor module *path* (a module in ``auditor/``) imports, at the top or inside a function, absolute or
+    relative (``from . import x``, ``from .x import y``)."""
     out = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "auditor":
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            out |= {node.module.split(".")[0]} if node.module else {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "auditor":
             out |= {a.name for a in node.names} if node.module == "auditor" else {node.module.split(".")[1]}
         elif isinstance(node, ast.Import):
             out |= {a.name.split(".")[1] for a in node.names if a.name.startswith("auditor.")}
