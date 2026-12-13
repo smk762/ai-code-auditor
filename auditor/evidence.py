@@ -725,6 +725,7 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
 
 # One JSON line per test event. Names can hold anything, so nothing but JSON is written; the error's own name
 # goes in front of its message ("TypeError: x is not a function"), the shape :func:`js_missing_name` reads.
+# ``ft`` is node's failureType: it tells a failure of the test's own from one it only inherits (below).
 _NODE_REPORTER = """\
 export default async function* (source) {
   for await (const e of source) {
@@ -733,10 +734,18 @@ export default async function* (source) {
     const c = err && err.cause && typeof err.cause === 'object' ? err.cause : null;
     const msg = err ? (c && c.message ? `${c.name || 'Error'}: ${c.message}` : String(err.message || '')) : '';
     yield JSON.stringify({t: e.type.slice(5), name: String(d.name), nesting: d.nesting | 0, file: d.file || '',
-      skip: d.skip !== undefined, todo: d.todo !== undefined, suite: det.type === 'suite', msg}) + '\\n';
+      skip: d.skip !== undefined, todo: d.todo !== undefined, suite: det.type === 'suite', msg,
+      ft: err ? String(err.failureType || '') : ''}) + '\\n';
   }
 }
 """
+
+# Failures a test doesn't cause itself: a parent fails because a subtest did, and a test is cancelled because
+# its suite's ``before`` hook failed. Their own messages ("1 subtest failed") say nothing of why, so each is
+# read with the message of the failure behind it. Without that a subtest or a hook calling what the patch adds
+# hid the missing name, and the parent or the cancelled tests counted as a repro.
+_NODE_FAILED_BY_SUBTEST = "subtestsFailed"
+_NODE_FAILED_BY_PARENT = "cancelledByParent"
 
 
 def node_test_flags(script: str) -> list[str] | None:
@@ -781,19 +790,47 @@ def parse_node_test_events(text: str, root: Path) -> tuple[dict[str, str], dict[
 
     A suite's own pass or fail is left out: it only repeats its tests'. So is the entry node reports for a file
     that never loaded (named for the file, with no tests under it): such a file gives no results, which is what
-    the caller reports. A skipped or todo test is ``skipped`` whatever it did. A line that isn't one of the
-    reporter's is ignored: the run's tests can write to the same file."""
+    the caller reports. A skipped or todo test is ``skipped`` whatever it did. A failure the test only inherits
+    (its subtest failed, or its suite's ``before`` hook did and it was cancelled) carries the message of the
+    failure behind it, so a missing name there is still read as one. A line that isn't one of the reporter's is
+    ignored: the run's tests can write to the same file."""
     root_r = root.resolve()
     out: dict[str, str] = {}
     msgs: dict[str, str] = {}
-    stacks: dict[str, list[str]] = {}
+    stacks: dict[str, tuple[list[str], list[int]]] = {}  # per file: the open tests' names, and their nodes
     rels: dict[str, str] = {}
+    # Every test and suite seen, by the order it opened: what failed it and where it sits, to trace a failure
+    # it only inherits. Suites and file entries are kept here though they give no outcome.
+    nodes: list[dict[str, Any]] = []
+    failures: list[tuple[str, int]] = []
+    behind: dict[int, str] = {}
 
     def is_file(name: str, file: str) -> bool:
         try:
             return (root_r / name).resolve() == Path(file).resolve()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop, before Python 3.13
             return False
+
+    def node(parent: int | None) -> int:
+        nodes.append({"parent": parent, "kids": [], "failed": False, "msg": "", "ft": ""})
+        if parent is not None:
+            nodes[parent]["kids"].append(len(nodes) - 1)
+        return len(nodes) - 1
+
+    def why(i: int) -> str:
+        """The first line of what failed node *i*: its own message, or the one behind an inherited failure.
+        A parent is traced down to a subtest that failed for itself, a cancelled test up to the parent that
+        failed for itself, so neither walk can turn round (nesting bounds both)."""
+        if i not in behind:
+            n = nodes[i]
+            via: list[int] = []
+            if n["ft"] == _NODE_FAILED_BY_SUBTEST:
+                via = [k for k in n["kids"] if nodes[k]["failed"] and nodes[k]["ft"] != _NODE_FAILED_BY_PARENT]
+            elif n["ft"] == _NODE_FAILED_BY_PARENT and n["parent"] is not None:
+                up = nodes[n["parent"]]
+                via = [n["parent"]] if up["failed"] and up["ft"] != _NODE_FAILED_BY_SUBTEST else []
+            behind[i] = next((m for k in via if (m := why(k))), "") or n["msg"]
+        return behind[i]
 
     for line in text.splitlines():
         try:
@@ -807,27 +844,37 @@ def parse_node_test_events(text: str, root: Path) -> tuple[dict[str, str], dict[
         if not (isinstance(file, str) and file and isinstance(name, str) and isinstance(nesting, int)
                 and 0 <= nesting < 64):
             continue
-        stack = stacks.setdefault(file, [])
-        del stack[nesting:]
+        stack, opened = stacks.setdefault(file, ([], []))
+        own = opened[nesting] if len(opened) > nesting and stack[nesting] == name else None
+        del stack[nesting:], opened[nesting:]
+        parent = opened[-1] if nesting and len(opened) == nesting else None
         if e["t"] == "start":
             stack.append(name)
+            opened.append(node(parent))
             continue
+        if own is None:  # an end with no start before it: it still has a place under its parent
+            own = node(parent)
+        status = "skipped" if e.get("skip") or e.get("todo") else "passed" if e["t"] == "pass" else "failed"
+        msg, ft = str(e.get("msg") or "").strip(), e.get("ft")
+        nodes[own].update(failed=status == "failed", msg=msg.splitlines()[0] if msg else "",
+                          ft=ft if isinstance(ft, str) else "")
         if e.get("suite") is True or is_file(name, file):
             continue
         if file not in rels:
             try:
                 rels[file] = str(Path(file).resolve().relative_to(root_r))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RuntimeError):
                 rels[file] = file
         parts = [p for p in stack if not is_file(p, file)]
         key = f"{rels[file]}::{' > '.join([*parts, name])}"
-        status = "skipped" if e.get("skip") or e.get("todo") else "passed" if e["t"] == "pass" else "failed"
         # node:test allows repeated names: keep the worst outcome, as for vitest
         if _VITEST_RANK[status] > _VITEST_RANK.get(out.get(key, ""), -1):
             out[key] = status
-        msg = str(e.get("msg") or "").strip()
-        if status == "failed" and msg:
-            msgs.setdefault(key, msg.splitlines()[0])
+        if status == "failed":
+            failures.append((key, own))
+    for key, i in failures:  # after the last line: a cancelled test's parent reports its failure after it
+        if m := why(i):
+            msgs.setdefault(key, m)
     return out, {k: m for k, m in msgs.items() if out.get(k) == "failed"}
 
 
@@ -897,6 +944,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             res.notes.append(f"{label}: its test script isn't vitest or node --test, so per-test results aren't "
                              "read (needs a waiver)")
             continue
+        runners.add(runner)  # named even when its run never starts (a failed install): not left as "vitest"
 
         def run_tests(where: Path, targets: list[str], runner: str = runner, script: str = script,
                       ) -> tuple[dict[str, str], str, dict[str, str]]:
@@ -918,7 +966,6 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
         if not runnable:
             continue
         patched, out_p, _ = run_tests(root, runnable)
-        runners.add(runner)
         if not patched:
             res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
             res.output += f"\n== patched {label}\n{out_p}"
