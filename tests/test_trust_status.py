@@ -19,6 +19,7 @@ import pytest
 from auditor import autonomy as au
 from auditor import cost_efficiency, harm_labels, merge_grants, risk, server_merge, suspension, trust_status, ui
 from tests.test_autonomy import CC, NEXT, NOW, _cand, _pr, _units, cfg
+from tests.test_cost_efficiency import _imports
 
 OTHER = "claude-code:claude-sonnet-5.5"
 
@@ -431,8 +432,18 @@ def test_the_trust_status_module_reads_no_rank_rule_of_its_own() -> None:
         assert bad not in src
     # and nothing that ranks reads this module (cost is beside a rank, never in it)
     for mod in ("autonomy", "merge_trust", "trust_metrics", "server_merge", "merge_grants"):
-        other = Path(trust_status.__file__).with_name(f"{mod}.py").read_text(encoding="utf-8")
-        assert not re.search(r"(from auditor(\.\w+)? import[^\n]*\btrust_status\b|import auditor\.trust_status)", other)
+        assert "trust_status" not in _imports(Path(trust_status.__file__).with_name(f"{mod}.py")), mod
+
+
+@pytest.mark.parametrize("line", ["from auditor import trust_status", "from auditor.trust_status import status",
+                                  "import auditor.trust_status as ts", "from auditor import (\n    risk,\n    trust_status,\n)",
+                                  "from . import trust_status", "from .trust_status import status",
+                                  "def f():\n    from auditor.trust_status import status"])
+def test_the_rank_guard_sees_every_way_of_importing_trust_status(tmp_path: Path, line: str) -> None:
+    """pack-ai-code-auditor-0709bb3462: a symbol import, a parenthesised list, an alias, a relative or a deferred
+    import of the module is still an import of it."""
+    (tmp_path / "ranker.py").write_text(line + "\n", encoding="utf-8")
+    assert "trust_status" in _imports(tmp_path / "ranker.py")
 
 
 # ── tagging (#608) ───────────────────────────────────────────────────────────
