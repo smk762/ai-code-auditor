@@ -106,8 +106,8 @@ CONDITIONS: dict[str, str] = {
                        "is green on dev, in a fresh readiness report).",
     "merge_refused": "GitHub accepts the merge pinned to the checked head (a push after the checks is a 409).",
     "merge_error": "The merge call answers; one that fails is recorded as error and settled nightly by merge sha.",
-    "policy_untracked": "The merge policy loads from the checkout's config/autonomy.yaml: an AI_AUDIT_AUTONOMY_CONFIG "
-                        "outside config/ (or the active profile's directory) refuses every merge.",
+    "policy_untracked": "The merge policy loads from the checkout's config/autonomy.yaml (in a profile, the "
+                        "profile's own): an AI_AUDIT_AUTONOMY_CONFIG naming any other file refuses every merge.",
     "internal_error": "Nothing unexpected happens on the way; anything that does refuses.",
 }
 
@@ -539,8 +539,9 @@ def _policy(o: Outcome, cfg: Any) -> Any:
         return cfg
     try:
         return autonomy.load_config()
-    except autonomy.ConfigRefused as exc:
-        o.refuse("policy_untracked", str(exc))
+    except autonomy.ConfigRefused as exc:  # the full text names server paths: the log, not a reason a no-auth read returns
+        logger.warning("%s: %s", __name__, exc)
+        o.refuse("policy_untracked", CONDITIONS["policy_untracked"])
         return None
 
 

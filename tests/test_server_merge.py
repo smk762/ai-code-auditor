@@ -447,6 +447,19 @@ def test_an_untracked_policy_file_refuses_the_merge_and_decide_fails_closed(worl
     assert route["would_merge"] is False and route["codes"] == ["policy_untracked"]
 
 
+def test_decide_on_a_refused_policy_names_no_server_path_and_keeps_ignored(world, tmp_path: Path,
+                                                                           monkeypatch) -> None:
+    """Decide needs no login: a refused policy's answer names no server path, and still lists what it ignored."""
+    monkeypatch.setattr(autonomy, "load_config", REAL_LOAD_CONFIG)
+    monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(tmp_path / "elsewhere.yaml"))
+    r = world["client"].get("/audit/autonomy/decide", params={"repo": "demo", "pr": 7, "class": "x"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["route"]["codes"] == ["policy_untracked"] and body["ignored"]["params"] == ["class"], body
+    text = json.dumps(body)
+    assert str(tmp_path) not in text and str(Path(autonomy.__file__).resolve().parents[1]) not in text, text
+
+
 @pytest.mark.parametrize("bad_pr, exc_name", [("not-a-number", "ValueError"), (None, "TypeError")])
 def test_preview_never_raises_on_non_numeric_pr(tmp_path: Path, bad_pr: object, exc_name: str) -> None:
     route = server_merge.preview("demo", bad_pr, output_dir=tmp_path)  # type: ignore[arg-type]

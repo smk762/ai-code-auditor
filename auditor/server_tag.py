@@ -133,8 +133,8 @@ CONDITIONS: dict[str, str] = {
     "tag_refused": "GitHub accepts the tag (a tag that appeared in between, or a permission or ruleset refusal, is "
                    "refused).",
     "tag_error": "The tag call answers; one that fails is recorded as error (it may or may not have been created).",
-    "policy_untracked": "The tag thresholds load from the checkout's config/autonomy.yaml: an "
-                        "AI_AUDIT_AUTONOMY_CONFIG outside config/ (or the active profile's directory) refuses every tag.",
+    "policy_untracked": "The tag thresholds load from the checkout's config/autonomy.yaml (in a profile, the "
+                        "profile's own): an AI_AUDIT_AUTONOMY_CONFIG naming any other file refuses every tag.",
     "internal_error": "Nothing unexpected happens on the way; anything that does refuses.",
 }
 
@@ -753,8 +753,9 @@ def _policy(o: Outcome, cfg: Any) -> Any:
         return cfg
     try:
         return autonomy.load_config()
-    except autonomy.ConfigRefused as exc:
-        o.refuse("policy_untracked", str(exc))
+    except autonomy.ConfigRefused as exc:  # the full text names server paths: the log, not a reason a no-auth read returns
+        logger.warning("%s: %s", __name__, exc)
+        o.refuse("policy_untracked", CONDITIONS["policy_untracked"])
         return None
 
 

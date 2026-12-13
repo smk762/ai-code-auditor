@@ -358,3 +358,9 @@ def test_the_policy_page_links_the_comparisons_page_and_the_nav_lists_it(client:
     assert 'href="/ui/trust/comparisons"' in text and 'id="comparisons"' in text
     paths = [p for p, _ in ui.NAV_ITEMS]
     assert paths[paths.index("/ui/trust/policy") + 1] == "/ui/trust/comparisons"
+
+
+def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:
+    """Read from the checkout's root since #836, the suite's file is still named config/autonomy.yaml, not a server path."""
+    monkeypatch.delenv("AI_AUDIT_AUTONOMY_CONFIG", raising=False)
+    assert trust_policy._autonomy_config_path() == "config/autonomy.yaml"

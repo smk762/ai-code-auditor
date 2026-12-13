@@ -170,39 +170,49 @@ PROFILE_BASE = Config(default="report", floor="report", ceiling="report")
 
 
 class ConfigRefused(ValueError):
-    """``AI_AUDIT_AUTONOMY_CONFIG`` names a file outside the trees the merge policy may come from (:func:`config_file`)."""
+    """``AI_AUDIT_AUTONOMY_CONFIG`` names a file other than the one the merge policy may come from (:func:`config_file`)."""
 
 
-# Where the policy may be read from: the checkout's config/ tree (whose autonomy.yaml is a merge-policy path, changed
-# only by a reviewed PR) and, in a profile, the profile's own directory. A module constant, not a variable: tests add
-# a tmp dir by monkeypatching it.
+# The directories whose ``autonomy.yaml`` the variable may name: the checkout's config/ (that file is a merge-policy
+# path, changed only by a reviewed PR), found from this module, never from the working directory. In a profile only
+# the profile's own directory counts. A module constant, not a variable: tests add a tmp dir by monkeypatching it.
 ALLOWED_ROOTS: tuple[Path, ...] = (Path(__file__).resolve().parents[1] / "config",)
+POLICY_NAME = "autonomy.yaml"
+
+
+def suite_file() -> Path:
+    """The suite's policy file, ``CONFIG_PATH`` under the checkout this module runs from: never read relative to the
+    working directory, which a caller picks."""
+    return Path(__file__).resolve().parents[1] / CONFIG_PATH
 
 
 def config_file() -> Path:
-    """The file :func:`load_config` reads with no path: ``config/autonomy.yaml`` (in a profile, the profile's
-    ``autonomy.yaml``), or ``AI_AUDIT_AUTONOMY_CONFIG`` when it resolves, symlinks followed, to a file inside
-    :data:`ALLOWED_ROOTS` or the active profile's directory. Any other value raises :class:`ConfigRefused`: the
-    merge, tag and trust decisions then fail closed, never fall back to the default."""
+    """The file :func:`load_config` reads with no path: the suite's ``config/autonomy.yaml`` (in a profile, the
+    profile's ``autonomy.yaml``), or ``AI_AUDIT_AUTONOMY_CONFIG`` when it resolves, symlinks followed, to exactly
+    that file: ``autonomy.yaml`` in one of :data:`ALLOWED_ROOTS`, or in a profile only the profile's own. Any other
+    value (another file in config/, one that doesn't exist there, the suite's file from a profile) raises
+    :class:`ConfigRefused`: the merge, tag and trust decisions then fail closed, never fall back to the default.
+    The path returned is the resolved one, so what was checked is what is opened."""
     from auditor.profile import active, config_path
 
+    p = active()
+    fallback = config_path(POLICY_NAME, suite_file())
     override = os.getenv(CONFIG_ENV, "").strip()
     if not override:
-        return config_path("autonomy.yaml", CONFIG_PATH)
-    p = active()
-    roots = [*ALLOWED_ROOTS, *([p.dir] if p is not None else [])]
+        return fallback
+    # the directory resolved, never the file: a symlinked autonomy.yaml pointing out resolves elsewhere and is refused
+    allowed = [d.resolve() / POLICY_NAME for d in ([p.dir] if p is not None else ALLOWED_ROOTS)]
     real = Path(override).expanduser().resolve()
-    if any(real.is_relative_to(r.resolve()) for r in roots):
+    if real in allowed:  # a missing one reads as unset would: no file, the base
         return real
     raise ConfigRefused(
-        f"{CONFIG_ENV}={override} is refused: it resolves to {real}, outside {' and '.join(str(r) for r in roots)}. "
-        f"The merge policy is read only from the checkout's config/ (or the active profile's directory); unset "
-        f"{CONFIG_ENV} to use {CONFIG_PATH}")
+        f"{CONFIG_ENV}={override} is refused: it resolves to {real}, not {' or '.join(str(a) for a in allowed)}. "
+        f"The merge policy is read only from that file; unset {CONFIG_ENV} to use {fallback}")
 
 
 def load_config(path: str | Path | None = None) -> Config:
     """Read and validate the config (*path*, else :func:`config_file`: ``config/autonomy.yaml``, in a profile only
-    the profile's ``autonomy.yaml``, or an ``AI_AUDIT_AUTONOMY_CONFIG`` inside those, any other raising
+    the profile's ``autonomy.yaml``, or an ``AI_AUDIT_AUTONOMY_CONFIG`` naming that file, any other raising
     :class:`ConfigRefused`). A missing file is the defaults (``PROFILE_BASE`` in a profile); a bad one raises
     ValueError. What the levels left behind is read the way ``limits`` reads a retired variable: ignored or
     narrowed, never widened, with a warning naming it (:func:`_retired`)."""
@@ -378,7 +388,7 @@ def _suite_sensitive(errors: list[str]) -> dict[str, list[str]]:
     """The suite's ``sensitive`` lists, the floor a profile can't remove. Any failure to read it (missing,
     unreadable, broken YAML, not a mapping) goes to *errors*: a profile must not run with the list gone."""
     try:
-        raw = yaml.safe_load(Path(CONFIG_PATH).read_text(encoding="utf-8")) or {}
+        raw = yaml.safe_load(suite_file().read_text(encoding="utf-8")) or {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         errors.append(f"the suite's sensitive list can't be read from {CONFIG_PATH}: {exc}")
         return {}

@@ -74,4 +74,51 @@ def test_a_profile_reads_its_own_autonomy_file_through_the_variable_activation_s
 
 def test_unset_reads_the_default_path(monkeypatch) -> None:
     monkeypatch.delenv(ENV, raising=False)
-    assert au.config_file() == Path(au.CONFIG_PATH)
+    assert au.config_file() == ROOT / au.CONFIG_PATH
+
+
+def test_another_file_in_config_is_refused(tmp_path: Path, monkeypatch) -> None:
+    """Only the checked-in autonomy.yaml: another config file loads with no error as a policy with no sensitive list,
+    and a missing one as the defaults."""
+    for other in (ROOT / "config" / "comparisons.yaml", ROOT / "config" / "no-such-file.yaml", ROOT / "config"):
+        monkeypatch.setenv(ENV, str(other))
+        with pytest.raises(au.ConfigRefused):
+            au.load_config()
+    (tmp_path / "other.yaml").write_text("{}\n")
+    monkeypatch.setattr(au, "ALLOWED_ROOTS", (tmp_path,))
+    monkeypatch.setenv(ENV, str(tmp_path / "other.yaml"))
+    with pytest.raises(au.ConfigRefused):
+        au.load_config()
+
+
+def test_in_a_profile_the_suites_file_is_refused(tmp_path: Path, monkeypatch) -> None:
+    p = activate(monkeypatch, make_profile(tmp_path))
+    os.environ[ENV] = str(ROOT / "config" / "autonomy.yaml")  # the suite's ranks over a profile's report base
+    with pytest.raises(au.ConfigRefused) as got:
+        au.load_config()
+    assert f"to use {p.dir / 'autonomy.yaml'}" in str(got.value)  # the fallback named is the profile's own file
+
+
+def test_the_working_directory_never_picks_the_policy(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "autonomy.yaml").write_text("default: pr\nfloor: pr\nceiling: pr\n")  # no sensitive list
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(ENV, raising=False)
+    suite = au.load_config(ROOT / "config" / "autonomy.yaml")
+    assert suite.sensitive_paths  # the checked-in file has a list to lose
+    assert au.load_config() == suite
+    monkeypatch.setenv(ENV, "config/autonomy.yaml")  # a relative value resolves against the cwd: refused there
+    with pytest.raises(au.ConfigRefused):
+        au.load_config()
+    monkeypatch.delenv(ENV)
+    p = activate(monkeypatch, make_profile(tmp_path / "prof"))
+    (p.dir / "autonomy.yaml").write_text("default: pr\nceiling: pr\n")
+    assert set(suite.sensitive_paths) <= set(au.load_config().sensitive_paths)  # the suite's floor, not the cwd's
+
+
+def test_a_refused_policy_is_never_read_as_the_default_maturity(tmp_path: Path, monkeypatch) -> None:
+    from auditor import trust_metrics
+
+    monkeypatch.setenv(ENV, str(tmp_path / "autonomy.yaml"))
+    with pytest.raises(au.ConfigRefused):
+        trust_metrics.mature_days()
