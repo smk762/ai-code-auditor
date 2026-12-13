@@ -15,7 +15,7 @@
 #            pack again, so changing it starts a new trial; keep it while a trial runs.
 #   start    optional date (YYYY-MM-DD): before it the comparison deals nothing, and its report counts from it.
 #   arms     two or more {agent, model}: agent is the id the server credits (the token's agent, never a trailer);
-#            model is what the pack loop runs it on, and agent must be that model's (pack_loop.agent_for).
+#            model is what the pack loop runs it on, and agent must be what it runs as (pack_loop.session_agent).
 #            With share_pct on every arm, a pack's point in 0-100 (sha256 mod 10000 / 100) falls in an arm's band,
 #            in the order listed, and the rest of the tier falls through (one arm is then allowed: a share). Without
 #            share_pct the arms split the tier evenly: sha256 mod the number of arms indexes the list.

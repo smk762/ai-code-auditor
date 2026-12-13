@@ -162,7 +162,8 @@ def attempted(output_dir: str | Path, name: str) -> dict[str, str]:
     from auditor.pack_loop import agent_for
 
     sessions, _ci, _skips = load_runs(output_dir)
-    return {str((r.get("pick") or {}).get("id")): agent_for(str(r.get("model") or ""))
+    # the agent the row says the session ran as; a row from before it was written, the model's maker's
+    return {str((r.get("pick") or {}).get("id")): str(r.get("agent") or "") or agent_for(str(r.get("model") or ""))
             for r in sessions if r.get("comparison") == name and not r.get("preflight")
             and (r.get("pick") or {}).get("id")}
 
@@ -171,7 +172,7 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
          comps: list[Comparison] | None = None) -> dict[str, Any]:
     """Per arm: the sample, what sessions worked, what is left, and of that what runs now and why not the rest."""
     from auditor import work
-    from auditor.pack_loop import CLAIMED, agent_for, route, select
+    from auditor.pack_loop import CLAIMED, route, select, session_agent
 
     c, comps = _cmp(name, comps)
     if not c.sample:
@@ -215,10 +216,10 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
                 never = True
             elif p.severity not in risk_severities(c.tier):
                 why = (f"re-tiered {p.severity} since the draw: a {c.tier} comparison can't deal it (the loop "
-                       f"routes it to {r.comparison or r.tier}, {agent_for(r.model)})")
+                       f"routes it to {r.comparison or r.tier}, {session_agent(r.model)})")
                 never = True
             else:
-                why = f"the loop routes it elsewhere ({r.comparison or r.tier}, {agent_for(r.model)})"
+                why = f"the loop routes it elsewhere ({r.comparison or r.tier}, {session_agent(r.model)})"
         if why:
             a["blocked"][why] = a["blocked"].get(why, 0) + 1
             if never:
@@ -495,9 +496,9 @@ def _premint(agents: list[str]) -> None:
 
 
 def _lane_summary(agents: list[str], rep: Any) -> dict[str, Any]:
-    from auditor.pack_loop import agent_for
+    from auditor.pack_loop import session_agent
 
-    by_arm = Counter(agent_for(o.model or "") for o in rep.outcomes)
+    by_arm = Counter(o.agent or session_agent(o.model or "") for o in rep.outcomes)
     return {"arms": {a: by_arm.get(a, 0) for a in agents}, "sessions": len(rep.outcomes),
             "spent": round(sum(float(o.cost_usd or 0) for o in rep.outcomes), 4), "stopped": rep.stopped or ""}
 

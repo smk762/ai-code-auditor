@@ -508,6 +508,22 @@ def test_scope_is_checked_by_the_real_rule(monkeypatch) -> None:
     assert agent_tokens.resolve(token) == agent_tokens.Grant("fix-loop:gemini-4-neon", "work")
 
 
+def test_a_claude_model_in_the_fix_loop_gets_a_fix_loop_token_never_claude_codes(monkeypatch) -> None:
+    """The token follows the harness: the fix loop running a Claude-made model mints and uses the ``fix-loop:…``
+    agent's token, which resolves to that agent, not Claude Code's."""
+    from auditor import pack_loop
+
+    monkeypatch.setattr(model_scope, "check", lambda *a, **k: None)
+    hosted = "vertex_ai/claude-opus-5-5"
+    agent = pack_loop.session_agent(hosted)
+    assert agent == "fix-loop:claude-opus-5.5"
+    token, _session = fix_loop._start(hosted, "r", agent)
+    assert agent_tokens.resolve(token) == agent_tokens.Grant("fix-loop:claude-opus-5.5", "work")
+    claude_code = agent_tokens.session_token("claude-code:claude-opus-5.5")
+    assert token != claude_code
+    assert agent_tokens.resolve(claude_code) == agent_tokens.Grant("claude-code:claude-opus-5.5", "work")
+
+
 def test_cached_prompt_tokens_are_charged_at_the_providers_cache_rate(tree: Path, tmp_path: Path, keys,
                                                                       outside_models_allowed) -> None:
     # xAI's own figures for two live replies on 2026-12-09 (cost_in_usd_ticks / 1e10): the ledger's price must match

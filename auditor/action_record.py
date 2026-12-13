@@ -475,7 +475,7 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
         end = _ts(row.get("ended_at")) or (start + timedelta(seconds=dur) if start else None)
         sessions.append(_Session(row=row, kind=kind, sid=str(row.get("session_id") or ""),  # type: ignore[arg-type]
                                  pack_id=str(pick.get("id") or row.get("pack_id") or ""),
-                                 agent=agent_for(model) if model else "", model=model,
+                                 agent=str(row.get("agent") or "") or (agent_for(model) if model else ""), model=model,
                                  billing=str(row.get("billing") or "api"), start=start, end=end,
                                  token_sha=str(row.get("token_sha") or "")))
     by_sid = {s.sid: s for s in sessions if s.sid}
