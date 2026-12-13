@@ -317,6 +317,10 @@ def load_embedder_provider_config(path: str | Path | None = None) -> EmbedderPro
 
 
 def get_secret_from_env(env_name: str) -> str:
+    """The secret in *env_name*; a provider's shared key name reads the auditor's own key first
+    (``providers.key_for_env``)."""
     if not env_name:
         return ""
-    return os.getenv(env_name, "")
+    from auditor.providers import key_for_env
+
+    return key_for_env(env_name)

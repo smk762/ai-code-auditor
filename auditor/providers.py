@@ -12,8 +12,10 @@ out once billing is enabled, or the ledger under-reports what the calls cost.
 ``/etc/argus/suite.env``) are shared by every suite service, so a provider's console and this ledger can't be
 reconciled: other services' calls show in one and not the other. The auditor reads its own key first, under
 ``AI_AUDIT_<shared name>`` (:func:`key_var`; ``AI_AUDIT_GEMINI_API_KEY``), and falls back to the shared one with
-a warning (:func:`key_source` says ``shared``; ``ai-audit budget`` and the watchdog flag it). An ``AI_AUDIT_*``
-variable is also never passed on to git or to an agent session. Anthropic keeps ``ANTHROPIC_API_KEY``: Claude Code and
+a warning (:func:`key_source` says ``shared``; ``ai-audit budget`` and the watchdog flag it). Configs and the
+conductor name the shared variable and read through :func:`key_for_env` / :func:`litellm_key`. No outside
+provider's key, shared or own, reaches the fix loop's git or a Claude pack-loop session (``pack_loop.session_env``,
+``session_settings``). Anthropic keeps ``ANTHROPIC_API_KEY``: Claude Code and
 LiteLLM read that name themselves.
 
 Anthropic and local models may see any repo's code. Others are outside models: they see a repo only
@@ -159,6 +161,21 @@ def key_var(provider: str) -> str:
     if not p:
         return ""
     return p.key_env if key_source(provider) == "shared" or not p.own_env else p.own_env
+
+
+def key_for_env(name: str) -> str:
+    """The key a config names by its shared variable (``api_key_env: XAI_API_KEY``): for a provider with an own key,
+    :func:`api_key` (the own key first, the shared one warned); any other name, that variable as set."""
+    p = next((p for p in PROVIDERS if p.own_env and p.key_env == name), None)
+    return api_key(p.id) if p else os.getenv(name, "").strip()
+
+
+def litellm_key(model: str) -> dict[str, str]:
+    """``{"api_key": ...}`` for a LiteLLM call on *model* when its provider has an own key and a key is set: LiteLLM
+    would otherwise read the shared variable itself. ``{}`` otherwise (Anthropic, local, no key: LiteLLM's own)."""
+    pid = provider_of(model)
+    p = BY_ID.get(pid)
+    return {"api_key": api_key(pid)} if p and p.own_env and key_set(pid) else {}
 
 
 def outside_key_vars() -> frozenset[str]:

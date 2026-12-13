@@ -802,9 +802,12 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
     assert not {"AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN"} & set(env)
     assert shared not in " ".join(cmd) and tok not in " ".join(cmd)  # never on the command line either
     settings = Path(cmd[cmd.index("--settings") + 1])
+    from auditor.providers import outside_key_vars  # blanked as well: a session never calls Gemini or Grok
+
     assert json.loads(settings.read_text())["env"] == {agent_tokens.ENV_VAR: tok, "AI_AUDIT_API_TOKEN": "",
                                                        "AI_AUDIT_AUTH_CODE": "", "AI_AUDIT_AUTH_TOKEN": "",
-                                                       "AI_AUDIT_MERGE_TOKEN": ""}
+                                                       "AI_AUDIT_MERGE_TOKEN": "",
+                                                       **dict.fromkeys(outside_key_vars(), "")}
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
     opus = session(pack_loop.MODEL)[2]

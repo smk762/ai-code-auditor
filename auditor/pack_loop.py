@@ -826,10 +826,12 @@ def session_settings(agent: str) -> tuple[str, Path]:
     """*agent*'s work-scoped session token (:func:`agent_tokens.session_token`) and a 0600 Claude Code settings
     file beside the store that sets it as ``AI_AUDIT_AGENT_TOKEN`` and blanks the shared secrets. The session
     gets it with ``--settings``, which outranks ``~/.claude/settings.json``, so a shared token (or another agent's
-    token) set there never reaches it."""
+    token) set there never reaches it. The outside providers' keys are blanked too, as :func:`session_env` drops
+    them: a launcher that passes only this file still gives its session none."""
     token = agent_tokens.session_token(agent)
     path = agent_tokens.session_store_path().parent / f"{re.sub(r'[^A-Za-z0-9._-]', '_', agent)}.settings.json"
-    env = {agent_tokens.ENV_VAR: token, **dict.fromkeys(SHARED_SECRET_VARS, "")}
+    env = {agent_tokens.ENV_VAR: token, **dict.fromkeys(SHARED_SECRET_VARS, ""),
+           **dict.fromkeys(sorted(outside_key_vars()), "")}
     atomic_write_text(path, json.dumps({"env": env}, indent=1) + "\n", mode=0o600)
     return token, path
 

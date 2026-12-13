@@ -161,10 +161,11 @@ CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
 def _git(cwd: Path, *args: str, env: dict[str, str] | None = None, timeout: int = 300) -> str:
     """Run git in *cwd*, with the checkout's hooks off: a hook is a command, and the model can write the files a
     hook manager runs (``.pre-commit-config.yaml``, ``.husky/``), so the loop's own commit, merge and push must
-    never run one."""
+    never run one. Every call runs without the provider keys and audit tokens (:func:`_commit_env`) unless given
+    an *env*: git never needs them."""
     return subprocess.run(["git", "-C", str(cwd), "-c", f"core.hooksPath={os.devnull}", *args], check=True,
-                          capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout, env=env).stdout
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                          env=_commit_env() if env is None else env).stdout
 
 
 _LINES = re.compile(r"lines (\d+)-(\d+) of \d+\n")
