@@ -13,8 +13,9 @@ a scope rose again. A suspension covers a scope (repo, finding class, agent; ``*
 - ``resume`` needs a reason (20+ characters) and a fresh gate evaluation (it lists gates, and ran within
   ``MAX_GATES_AGE`` and after the suspension) in which no zero-tolerance gate fails, and every gate an
   automatic suspension names passes. A threshold gate failing (a rate past its bar, such as ``gc.reopen_rate``)
-  doesn't hold a resume: it can't suspend anything, it stays red on the trust page, and the ranks still read
-  it. The kill switch is for a broken checker, and it lifts when no checker is broken.
+  doesn't hold a resume: it can't suspend anything, and it stays red on the trust page. Nothing else acts on it
+  (the ranks in ``auditor/autonomy.py`` read harm and recurrence, not gates), so once resumed it is a person's to
+  watch. The kill switch is for a broken checker, and it lifts when no checker is broken.
 
 ``reports/autonomy_suspensions.jsonl`` is the record: one line per suspend or resume, only ever appended. The
 current state is the fold of it.

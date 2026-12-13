@@ -1,5 +1,5 @@
 """The autonomy kill switch (#273): a suspended scope opens nothing and accepts no agent writes; a zero-tolerance
-breach suspends and notifies; resume waits for green gates; the record is append-only."""
+breach suspends and notifies; resume waits for the zero-tolerance gates and the ones that suspended it; the record is append-only."""
 from __future__ import annotations
 
 import inspect
