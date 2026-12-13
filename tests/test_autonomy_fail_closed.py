@@ -75,3 +75,17 @@ def test_a_profile_with_no_autonomy_file_keeps_the_suite_list(tmp_path: Path, mo
     suite_path.unlink()
     with pytest.raises(ValueError, match="sensitive|irreversible"):
         au.load_config(p.dir / "autonomy.yaml")
+
+
+@pytest.mark.parametrize("content", ["- a\n- b\n", "just a string\n", "42\n"])
+def test_pack_facts_non_mapping_pack_is_high(tmp_path: Path, content: str) -> None:
+    (tmp_path / "packs").mkdir(exist_ok=True)
+    from auditor import agent_pack
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(agent_pack, "load_pack", lambda *_a, **_k: __import__("yaml").safe_load(content))
+    try:
+        tiers, titles = au._pack_facts(tmp_path, ["p"])
+    finally:
+        monkey.undo()
+    assert tiers == ["HIGH"] and titles == [""]
