@@ -63,8 +63,9 @@ FETCH_FAILURE_ACTIONS: dict[str, str] = {
     "other": "git fetch failed for another reason: read the fetch's output in the server log (journalctl)",
 }
 _FETCH_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("lock_file", re.compile(r"\.lock\b.*(exists|unable to create)|unable to create .*\.lock|cannot lock ref",
-                             re.IGNORECASE | re.DOTALL)),
+    # only git's own "Unable to create '<path>.lock': File exists": a ref that moved under the fetch or a ref name
+    # conflict also says "cannot lock ref", and there's no lock file to remove there
+    ("lock_file", re.compile(r"unable to create '[^'\n]*\.lock'[^\n]*file exists", re.IGNORECASE)),
     ("no_repo", re.compile(r"repository not found|does not appear to be a git repository|no such remote|"
                            r"repository '.*' does not exist|returned error: 404", re.IGNORECASE)),
     ("auth", re.compile(r"authentication failed|permission denied \(publickey|permission to .* denied|"

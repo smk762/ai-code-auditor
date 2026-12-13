@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,11 @@ STATIC = Path(__file__).resolve().parents[1] / "auditor" / "static" / "night.htm
     ("remote: Repository not found.\nfatal: repository 'https://github.com/o/gone.git/' not found", "no_repo"),
     ("fatal: '/srv/gone.git' does not appear to be a git repository", "no_repo"),
     ("error: some new failure git never printed before", "other"),
+    # "cannot lock ref" without a left lock file: there's nothing to remove
+    ("error: cannot lock ref 'refs/remotes/origin/dev': is at 1111111 but expected 2222222", "other"),
+    ("error: cannot lock ref 'refs/remotes/origin/a/b': 'refs/remotes/origin/a' exists; cannot create "
+     "'refs/remotes/origin/a/b'", "other"),
+    ("error: refs/remotes/origin/x.lock is odd\nwarning: the file exists elsewhere", "other"),
 ])
 def test_each_cause_is_classified_and_maps_to_its_action(output: str, cause: str) -> None:
     assert cm.fetch_failure_cause(output) == cause
@@ -94,13 +100,14 @@ def test_a_failed_fetch_reaches_the_night_page_summary_and_webhook_without_gits_
     monkeypatch.setattr("conductor.webhook.notify_extra_targets", lambda status: sent.append(status) or [])
     with caplog.at_level("WARNING", logger="auditor.pack_loop"):
         rep = _run_with_one_failing_repo(tmp_path, monkeypatch)
-    assert TOKEN in caplog.text  # the full output is in the server log, and only there
+    # git's output is in the server log, and only there, with the URL's credentials taken out
+    assert "Could not resolve host" in caplog.text and TOKEN not in caplog.text
     want = [{"repo": "b", "cause": "network", "packs_skipped": 2, "action": cm.FETCH_FAILURE_ACTIONS["network"]}]
     assert rep.mirror_sync == want
 
     # the run's own summary and LATEST.json
     text = pack_loop.render(rep)
-    assert "mirror sync failed for 1 repo (b), 2 packs skipped" in text and cm.FETCH_FAILURE_ACTIONS["network"] in text
+    assert "mirror sync failed for 1 repo, 2 packs skipped (b)" in text and cm.FETCH_FAILURE_ACTIONS["network"] in text
     _no_secret(text)
     latest = (tmp_path / "out" / "pack_loop" / "LATEST.json").read_text()
     assert json.loads(latest)["mirror_sync"] == want
@@ -109,7 +116,7 @@ def test_a_failed_fetch_reaches_the_night_page_summary_and_webhook_without_gits_
 
     # the webhook: a notice with the one-liner
     assert len(sent) == 1 and sent[0]["severity"] == "notice" and sent[0]["mirror_sync"] == want
-    assert sent[0]["summary_one_liner"] == "Pack loop: mirror sync failed for 1 repo (b), 2 packs skipped"
+    assert sent[0]["summary_one_liner"] == "Pack loop: mirror sync failed for 1 repo, 2 packs skipped (b)"
     assert len(sent[0]["summary_one_liner"]) <= 120
     _no_secret(json.dumps(sent[0]))
 
@@ -164,3 +171,85 @@ def test_night_html_escapes_the_mirror_sync_line() -> None:
     branch = re.search(r'x\.kind === "mirror_sync"\s*\?\s*`([^`]*)`', html)
     assert branch, "the night page has no mirror_sync branch"
     assert all(v.startswith("esc(") for v in re.findall(r"\$\{([^}]*)\}", branch.group(1)))
+
+
+def _mirror_rows(out: Path, run_id: str = "") -> list[tuple]:
+    s = ui_night.night_data(out, run_id)["session"]
+    return [(p["repo"], p["cause"], p["packs_skipped"]) for p in s["problems"] if p["kind"] == "mirror_sync"]
+
+
+def test_a_later_run_rewriting_latest_keeps_the_nights_failure_on_the_page(tmp_path, monkeypatch) -> None:
+    """The day loop, a CI-only run, or the night's loop after its compare run rewrites LATEST.json."""
+    monkeypatch.setattr("conductor.webhook.notify_extra_targets", lambda status: [])
+    rep = _run_with_one_failing_repo(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    day = rep.started_at[:10].replace("-", "")
+    (out / "conductor" / f"rest-{day}T000000-abc123").mkdir(parents=True)
+    later = (datetime.fromisoformat(rep.started_at) + timedelta(hours=1)).isoformat(timespec="seconds")
+    pack_loop.write_latest(out, pack_loop.Report(started_at=later))  # a clean run after it
+    assert _mirror_rows(out) == [("b", "network", 2)]
+
+
+def test_the_work_panel_shows_an_old_reports_mirror_reason_as_its_cause_only(tmp_path) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "LATEST.json").write_text(json.dumps({
+        "started_at": "2026-12-13T02:00:00+00:00",
+        "preflight": [{"pick": {"id": "b0", "repo": "b"},
+                       "preflight": f"mirror_sync: the mirror could not sync, skipped this run (fetch-failed: {STDERR})"},
+                      {"pick": {"id": "c0", "repo": "c"}, "preflight": "held: rule x is held tonight"}]}))
+    panel = pack_loop.status(out)
+    _no_secret(json.dumps(panel))
+    whys = [p["why"] for p in panel["last"]["preflight"]]
+    assert whys == [pack_loop.mirror_sync_reason("network"), "held: rule x is held tonight"]
+
+
+def test_the_notice_goes_once_a_night_and_only_when_a_target_took_it(tmp_path) -> None:
+    out = tmp_path / "out"
+    rows = [{"repo": "b", "cause": "auth", "packs_skipped": 2, "action": cm.FETCH_FAILURE_ACTIONS["auth"]}]
+    rep = pack_loop.Report(started_at="2026-12-13T01:00:00+00:00", mirror_sync=rows)
+    t0 = datetime(2026, 12, 13, 1, tzinfo=UTC)
+    sent: list[dict] = []
+
+    def took(status):
+        sent.append(status)
+        return [{"name": "t", "sent": True}]
+
+    def failed(status):
+        sent.append(status)
+        return [{"name": "t", "sent": False, "error": "HTTP 500"}]
+
+    # nothing took it: not recorded, so the next run tries again
+    assert not pack_loop.notify_mirror_sync(rep, notify=failed, output_dir=out, now=t0)
+    assert not pack_loop.notify_mirror_sync(rep, notify=lambda _s: [], output_dir=out, now=t0)
+    assert pack_loop.notify_mirror_sync(rep, notify=took, output_dir=out, now=t0)
+    # the loop after the compare run, and the day loop: the same repos and causes are not told again
+    assert not pack_loop.notify_mirror_sync(rep, notify=took, output_dir=out, now=t0 + timedelta(minutes=30))
+    assert not pack_loop.notify_mirror_sync(rep, notify=took, output_dir=out, now=t0 + timedelta(hours=14))
+    assert len(sent) == 2
+    # a new cause, or the next night: told
+    other = pack_loop.Report(started_at=rep.started_at, mirror_sync=[{**rows[0], "cause": "network"}])
+    assert pack_loop.notify_mirror_sync(other, notify=took, output_dir=out, now=t0 + timedelta(hours=15))
+    assert pack_loop.notify_mirror_sync(other, notify=took, output_dir=out, now=t0 + timedelta(hours=40))
+    assert len(sent) == 4
+
+
+def test_the_one_liner_keeps_the_pack_count_when_repo_names_are_long() -> None:
+    rows = [{"repo": f"a-rather-long-repository-name-{i}", "cause": "auth", "packs_skipped": 3} for i in range(5)]
+    line = pack_loop.mirror_sync_line(rows)
+    assert len(line) <= 120 and "15 packs skipped" in line
+
+
+def test_the_night_page_reads_an_unknown_or_malformed_row_safely(tmp_path) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "LATEST.json").write_text(json.dumps({
+        "started_at": "2026-12-13T02:00:00+00:00",
+        "mirror_sync": [{"repo": "b", "cause": "a_class_from_a_newer_build", "packs_skipped": 2},
+                        {"repo": "c", "cause": "auth", "packs_skipped": "many"}, "junk", {"cause": "auth"}]}))
+    (out / "pack_loop" / "mirror_sync-2026-12-13.jsonl").write_text("not json\n[1]\n")
+    (out / "conductor" / "rest-20261213T003000-abc123").mkdir(parents=True)
+    assert _mirror_rows(out) == [("b", "other", 2), ("c", "auth", 0)]
+    s = ui_night.night_data(out)["session"]
+    text = next(p["text"] for p in s["problems"] if p["kind"] == "mirror_sync")
+    assert not text.startswith("b:")  # the page's heading already names the repo

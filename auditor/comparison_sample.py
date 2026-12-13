@@ -639,7 +639,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
             merged.mirror_sync = loop.mirror_sync_summary(getattr(synced, "failed", {}),
                                                           ((o.pick.repo, o.preflight) for o in merged.preflight))
             loop.write_latest(out, merged)
-            loop.notify_mirror_sync(merged)
+            loop.publish_mirror_sync(out, merged)
     return {**pl, "budgets": budgets, "lanes": summary, "stopped": stopped, "sessions": row["sessions"],
             "spent": row["spent"]}
 

@@ -61,8 +61,9 @@ Patch validation, the structure scan and the seeded evals read the mirrors in `c
 `origin/<branch>`. `ai-audit rest-run` syncs mirrors first, and the pack loop fetches a repo's mirror (its `origin/*`
 refs and tags only, never its work tree) before its first session of a run. A repo whose fetch fails has its packs
 skipped that run (its PRs' CI fixes still run); the night page, the loop's report and a `notice` to the status
-webhooks name the repo, the cause (a left lock file, credentials, the network, no such repo) and what to do, and
-git's own output stays in the server log. `bash scripts/sync_repo_mirrors.sh` does it by hand.
+webhooks (once a night while the same repos and causes last) name the repo, the cause (a left lock file,
+credentials, the network, no such repo) and what to do, and git's own output stays in the server log, its URL
+credentials taken out. `bash scripts/sync_repo_mirrors.sh` does it by hand.
 A sync fetches every branch and tag (a tag moved upstream moves too); a failed fetch is a failed sync. A mirror
 with a unique local commit is never reset.
 

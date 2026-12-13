@@ -13,7 +13,7 @@ import json
 import logging
 import re
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -107,36 +107,83 @@ def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> lis
     return out
 
 
-def _pack_loop_mirror_sync(output_dir: Path) -> dict[str, Any] | None:
-    """The last pack-loop run's repos skipped for a failed mirror fetch (``pack_loop/LATEST.json``), or None.
-
-    The pack loop runs after the conductor session it follows has wrapped up, so this is read here rather than from
-    the mithrandir record. Repo, cause, count and action only: a reason recorded before the cause was kept may
-    hold git's output, so it is classified again and never shown."""
-    from auditor.pack_loop import MIRROR_SYNC, REPORT_DIR, mirror_sync_summary
-
-    path = output_dir / REPORT_DIR / "LATEST.json"
-    rep = _read_json(path) if path.is_file() else None
-    if not rep:
-        return None
-    rows = rep.get(MIRROR_SYNC)
-    if not isinstance(rows, list):
-        rows = mirror_sync_summary({}, ((str((o.get("pick") or {}).get("repo") or ""), str(o.get("preflight") or ""))
-                                        for o in rep.get("preflight") or [] if isinstance(o, dict)))
+def _mirror_sync_rows(rows: Any) -> list[dict[str, Any]]:
+    """A run's ``mirror_sync`` rows as the page shows them: repo, cause, count and action, from this build's table
+    (a cause it doesn't know reads as ``other``), whatever the file held."""
     from conductor.mirrors import FETCH_FAILURE_ACTIONS
 
-    rows = [{"repo": str(r.get("repo") or ""), "cause": c, "packs_skipped": int(r.get("packs_skipped") or 0),
-             "action": FETCH_FAILURE_ACTIONS[c]}
-            for r in rows if isinstance(r, dict) and (c := str(r.get("cause") or "other")) in FETCH_FAILURE_ACTIONS]
-    return {"started_at": str(rep.get("started_at") or ""), "rows": rows}
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict) or not r.get("repo"):
+            continue
+        cause = str(r.get("cause") or "other")
+        cause = cause if cause in FETCH_FAILURE_ACTIONS else "other"
+        try:
+            n = max(0, int(r.get("packs_skipped") or 0))
+        except (TypeError, ValueError):
+            n = 0
+        out.append({"repo": str(r["repo"]), "cause": cause, "packs_skipped": n, "action": FETCH_FAILURE_ACTIONS[cause]})
+    return out
+
+
+def _at(value: Any) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(value or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
+def _pack_loop_runs(output_dir: Path, start: datetime, end: datetime | None) -> list[tuple[datetime, list[Any]]]:
+    """Each pack-loop run that began in [*start*, *end*) and skipped a repo for a failed mirror fetch: its start and
+    its raw rows. From ``mirror_sync-<date>.jsonl`` (one line per such run), and from ``LATEST.json`` for a run
+    written before that log was kept (its reasons classified again, never shown)."""
+    from auditor.pack_loop import (
+        MIRROR_SYNC,
+        MIRROR_SYNC_LOG,
+        REPORT_DIR,
+        mirror_sync_summary,
+    )
+
+    d = output_dir / REPORT_DIR
+    runs: dict[str, tuple[datetime, list[Any]]] = {}
+    last = (end or datetime.now(UTC)).date()
+    day = start.date()
+    while day <= last:
+        path = d / f"{MIRROR_SYNC_LOG}{day.isoformat()}.jsonl"
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            at = _at(row.get("run_started_at")) if isinstance(row, dict) else None
+            if at is not None and at >= start and (end is None or at < end):
+                runs[str(row["run_started_at"])] = (at, row.get(MIRROR_SYNC))
+        day += timedelta(days=1)
+    path = d / "LATEST.json"
+    rep = _read_json(path) if path.is_file() else None
+    at = _at(rep.get("started_at")) if rep else None
+    if rep and at is not None and at >= start and (end is None or at < end) and str(rep["started_at"]) not in runs:
+        rows = rep.get(MIRROR_SYNC)
+        if not isinstance(rows, list):
+            pre = rep.get("preflight")
+            rows = mirror_sync_summary({}, ((str((o.get("pick") or {}).get("repo") or ""), str(o.get("preflight") or ""))
+                                            for o in (pre if isinstance(pre, list) else [])
+                                            if isinstance(o, dict) and isinstance(o.get("pick") or {}, dict)))
+        runs[str(rep["started_at"])] = (at, rows)
+    return sorted(runs.values(), key=lambda r: r[0])
 
 
 def _mirror_sync_problems(loop: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Each repo the pack loop skipped for a failed mirror fetch: a notice, like a single scanner error."""
     return [{"kind": "mirror_sync", "severity": "notice", "repo": r["repo"], "cause": r["cause"],
              "packs_skipped": r["packs_skipped"], "action": r["action"],
-             "text": f"{r['repo']}: the pack loop's mirror fetch failed ({r['cause']}); "
-                     f"{r['packs_skipped']} pack(s) skipped that run. To do: {r['action']}"}
+             "text": f"the pack loop's mirror fetch failed ({r['cause']}); "
+                     f"{r['packs_skipped']} pack(s) skipped. To do: {r['action']}"}
             for r in (loop or {}).get("rows") or []]
 
 
@@ -198,17 +245,22 @@ def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: d
 
 
 def _loop_of(output_dir: Path, run_dir: Path, end: datetime | None) -> dict[str, Any] | None:
-    """The last pack-loop run, when it began inside this session's night: from the session's start until the next
-    session's (the newest session's night has no end, so a loop run after a night without a session still shows)."""
-    loop = _pack_loop_mirror_sync(output_dir)
+    """The pack-loop runs that began inside this session's night, from the session's start until the next session's
+    (the newest session's night has no end, so a loop run after a night without a session still shows): each repo a
+    failed mirror fetch skipped, its last cause and the packs skipped across those runs. None when there were none."""
     start = _session_start(run_dir.name)
-    try:
-        at = datetime.fromisoformat(loop["started_at"]) if loop and loop["started_at"] else None
-    except ValueError:
+    if start is None:
         return None
-    if at is None or start is None or at.tzinfo is None or at < start or (end is not None and at >= end):
+    runs = _pack_loop_runs(output_dir, start, end)
+    if not runs:
         return None
-    return loop
+    by_repo: dict[str, dict[str, Any]] = {}
+    for _at_, rows in runs:
+        for r in _mirror_sync_rows(rows):
+            seen = by_repo.get(r["repo"])
+            by_repo[r["repo"]] = {**r, "packs_skipped": r["packs_skipped"] + (seen["packs_skipped"] if seen else 0)}
+    return {"started_at": runs[-1][0].isoformat(), "runs": len(runs),
+            "rows": [by_repo[k] for k in sorted(by_repo)]} if by_repo else None
 
 
 def night_data(output_dir: str | Path, run_id: str = "") -> dict[str, Any] | None:
