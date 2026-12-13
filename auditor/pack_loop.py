@@ -1723,7 +1723,8 @@ def _tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def render(rep: Report, *, show: int = 15) -> str:
     lines = [f"Pack loop · {len(rep.picks)} packs eligible, {len(rep.skipped)} skipped · stopped: {rep.stopped}"]
     if rep.preflight:
-        lines.append(f"Pre-flight skipped {len(rep.preflight)} (the finding can't hold on dev, no session):")
+        lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, or its "
+                     "rule is held tonight):")
         lines += [f"  {o.pick.severity:8} {o.pick.id}: {o.preflight[:140]}" for o in rep.preflight[:show]]
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")

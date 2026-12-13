@@ -149,12 +149,16 @@ def scanner_rule(data: dict[str, Any]) -> str:
 
 def feed_back(output_dir: str | Path, pack_id: str, why: str) -> dict[str, Any] | None:
     """Tell the pack's next reader why the loop skipped it, as ``other`` feedback (never a blocking category: the
-    check runs again each night). Not repeated while the last entry already says the same."""
+    check runs again each night). Not repeated while the last entry already says the same; a rule hold names the
+    pack that set it, another one each night, so for it the same rule and repo is the same note."""
     tail = (" Only pack GC closes packs." if why.startswith("rule_excluded") else
             " The hold ends with tonight's run: the next night's pre-flight runs it." if why.startswith("rule_held") else
             " pack GC closes it by its own rules, and a re-report with a new snippet passes the next pre-flight.")
     message = (FEEDBACK_PREFIX + why + ". The pack stays as it is." + tail)[:pack_feedback.MAX_MESSAGE]
     last = (pack_feedback.for_pack(output_dir, pack_id) or [{}])[-1]
-    if last.get("agent") == AGENT and last.get("message") == message:
+    said = str(last.get("message") or "")
+    same = said == message or (why.startswith("rule_held") and " (" in why
+                               and said.startswith(FEEDBACK_PREFIX + why.split(" (", 1)[0] + " ("))
+    if last.get("agent") == AGENT and same:
         return None
     return pack_feedback.record(output_dir, pack_id, category="other", message=message, agent=AGENT)

@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import pack_feedback
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -95,12 +96,9 @@ def _file(output_dir: str | Path, night: str) -> Path:
 
 def holds(output_dir: str | Path, night: str) -> list[dict[str, Any]]:
     """The night's hold rows (each a pack judged wrong: its rule, repo and id)."""
-    try:
-        text = _file(output_dir, night).read_text(encoding="utf-8")
-    except (OSError, ValueError):  # missing, or not UTF-8 (UnicodeDecodeError): no holds read
-        return []
     rows = []
-    for line in text.splitlines():
+    # lenient: a bad byte (an append cut mid-character) spoils its own row, not the night's other holds
+    for line in read_text_lenient(_file(output_dir, night), default="").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
