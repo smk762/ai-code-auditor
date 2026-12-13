@@ -1856,6 +1856,16 @@ def headline(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def prs_cache_fetched_at(output_dir: str | Path) -> str | None:
+    """When the cached agent PR list was fetched from GitHub (``fetched_at``), or None when it doesn't say."""
+    try:
+        data = json.loads((Path(output_dir) / PRS_CACHE_NAME).read_text())
+    except (OSError, ValueError):
+        return None
+    at = data.get("fetched_at") if isinstance(data, dict) else None
+    return str(at) if at else None
+
+
 def load_prs_cache(output_dir: str | Path) -> list[dict[str, Any]] | None:
     try:
         data = json.loads((Path(output_dir) / PRS_CACHE_NAME).read_text())
@@ -1946,9 +1956,14 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     from auditor import repro_fidelity
     from auditor.outcome_causes import load_labels
 
-    return compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed, outcome_labels=load_labels(),
-                   outcome_items=outcome_items, fidelity_labels=repro_fidelity.load_labels(), attribution=attribution,
-                   merge_audits=load_merge_audits(out), came_back_out=came_back_out)
+    report = compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed,
+                     outcome_labels=load_labels(), outcome_items=outcome_items,
+                     fidelity_labels=repro_fidelity.load_labels(), attribution=attribution,
+                     merge_audits=load_merge_audits(out), came_back_out=came_back_out)
+    # when the PR list was fetched, apart from generated_at: a failed GitHub listing above keeps the cached list, and
+    # the tag route judges harm by the older of the two (server_tag._fresh, #641)
+    report["prs_fetched_at"] = prs_cache_fetched_at(out) if prs is not None else None
+    return report
 
 
 class LostInputs(RuntimeError):

@@ -126,8 +126,9 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "readiness.pack_checks_held": (WORDS, ("type_checker", "ci_type_check", "coverage_threshold")),
     "readiness.pack_loop_eligible": (FLAG, False),
     "pre_merge_review.min_added_lines": (COUNT, 400),
-    # the tag route refuses nightly and rc when the trust report it judges harm from is older than this (#641)
-    "tag.trust_max_age_hours": (Kind(False, 0.0, lo_open=True), 1.0),
+    # the tag route refuses nightly and rc when the trust report it judges harm from is older than this (#641); a day
+    # at most: past that the check means nothing
+    "tag.trust_max_age_hours": (Kind(False, 0.0, 24.0, lo_open=True), 1.0),
     "dedupe.ast_min": (FRACTION, 0.72),
     "dedupe.embed_min": (FRACTION, 0.78),
     "dedupe.sig_min": (FRACTION, 0.60),

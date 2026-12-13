@@ -58,7 +58,14 @@ def local(tmp_path: Path, memdb, monkeypatch: pytest.MonkeyPatch) -> Path:
     mirrors = tmp_path / "mirrors.yaml"
     mirrors.write_text("mirrors: []\n")
     monkeypatch.setattr(trust_metrics, "refresh", functools.partial(trust_metrics.refresh, mirrors_path=mirrors))
-    monkeypatch.setattr(merge_poll, "github_token", lambda: "")
+    monkeypatch.setattr(merge_poll, "github_token", lambda: "read-token")
+
+    def listed(out, **kw):  # GitHub answers with no agent PRs
+        (Path(out) / trust_metrics.PRS_CACHE_NAME).write_text(json.dumps(
+            {"fetched_at": datetime.now(UTC).isoformat(), "prs": []}))
+        return []
+
+    monkeypatch.setattr(trust_metrics, "refresh_prs", listed)
     return tmp_path
 
 
@@ -70,6 +77,7 @@ def test_the_recompute_runs_every_step_with_no_model_call_and_is_idempotent(loca
     assert no_model == []
     report = trust_metrics.load_report(local)
     assert report and datetime.fromisoformat(report["generated_at"]) >= before  # what the tag route reads is fresh
+    assert datetime.fromisoformat(report["prs_fetched_at"]) >= before  # and so is the PR list it was built from
     ranks = json.loads((local / autonomy.STATE_NAME).read_text())["units"]
     for name in ("cost_efficiency.json", "comparisons.json"):
         assert (local / name).exists(), name
@@ -106,6 +114,33 @@ def test_a_failed_trust_build_fails_the_run_skips_the_ranks_and_the_tag_refuses(
     # and whatever the timers do, the tag route won't judge harm on the report the failed run left
     o = server_tag.Outcome(repo="demo", level="nightly")
     assert server_tag._fresh(o, kept, datetime.now(UTC)) is False and o.codes == ["harm_record_stale"]
+
+
+def test_a_pr_list_that_cant_be_refetched_fails_the_run_and_keeps_the_report(local: Path, monkeypatch,
+                                                                             no_model: list[str]) -> None:
+    """#641: a report rebuilt on the cached PR list would carry a new generated_at on old PRs, and the tag route's
+    age check would pass it. No token, or a listing that fails: the run fails and the last report stays."""
+    from auditor import merge_poll, server_tag
+
+    old = datetime.now(UTC) - timedelta(hours=6)
+    kept = {"generated_at": old.isoformat(), "prs_fetched_at": old.isoformat(), "by_unit": {}}
+    (local / trust_metrics.REPORT_NAME).write_text(json.dumps(kept))
+    (local / trust_metrics.PRS_CACHE_NAME).write_text(json.dumps({"fetched_at": old.isoformat(), "prs": []}))
+
+    def refused(*a, **k):
+        raise RuntimeError("GitHub GraphQL 403: rate limited")
+
+    monkeypatch.setattr(trust_metrics, "refresh_prs", refused)
+    for token, said in (("read-token", "rate limited"), ("", "GITHUB_TOKEN")):
+        monkeypatch.setattr(merge_poll, "github_token", lambda t=token: t)
+        rep = trust_recompute.run(local)
+        assert not rep["ok"] and rep["failed"][:2] == ["trust_metrics", "autonomy"], rep
+        assert said in rep["steps"]["trust_metrics"]["error"], rep["steps"]["trust_metrics"]
+        assert json.loads((local / trust_metrics.REPORT_NAME).read_text()) == kept
+    # a report someone rebuilt on the old list, with a fresh generated_at, is still stale to the tag route
+    o = server_tag.Outcome(repo="demo", level="nightly")
+    rebuilt = {**kept, "generated_at": datetime.now(UTC).isoformat()}
+    assert server_tag._fresh(o, rebuilt, datetime.now(UTC)) is False and o.codes == ["harm_record_stale"]
 
 
 def test_trust_metrics_switched_off_fails_the_recompute(local: Path, monkeypatch) -> None:

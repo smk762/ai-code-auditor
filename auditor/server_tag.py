@@ -113,8 +113,9 @@ CONDITIONS: dict[str, str] = {
                            "unknown).",
     "no_harm_record": "nightly, rc: the trust report (reports/trust.json, by_unit) can be read, so harm can be "
                       "ruled out.",
-    "harm_record_stale": "nightly, rc: the trust report was computed within tag.trust_max_age_hours (config/limits.yaml, "
-                         "default 1h) of the tag, so a revert or harm since the last recompute isn't missed (#641). "
+    "harm_record_stale": "nightly, rc: the trust report was computed, from an agent PR list fetched from GitHub, within "
+                         "tag.trust_max_age_hours (config/limits.yaml, default 1h) of the tag, so a revert or harm "
+                         "since the last recompute isn't missed (#641). "
                          "`ai-audit trust recompute` refreshes it; the nightly step's unit runs it first.",
     "harm_open": "nightly: no confirmed harm in the repo (a revert, or a fix-forward a person labelled harmful) in the "
                  "last tag.rc_age_nights nights. Packs that came back and fix-forwards waiting for a label are counted "
@@ -448,25 +449,40 @@ def _shown(o: Outcome, events: list[dict[str, Any]], window: str) -> None:
 FUTURE_SLACK = timedelta(minutes=5)  # a report dated further ahead than this has no age that can be trusted
 
 
+def _age(report: dict[str, Any], key: str, now: datetime) -> timedelta | None:
+    at = _when(report.get(key)) if report.get(key) else None
+    return now - at if at else None
+
+
 def _fresh(o: Outcome, report: dict[str, Any], now: datetime) -> bool:
     """The trust report's age against ``tag.trust_max_age_hours`` (#641): harm judged on a report computed hours
-    before the tag would miss a revert since. Refuses ``harm_record_stale`` when it is older, or when it doesn't say
-    when it was computed. ``facts.trust_age_minutes`` records the age read."""
+    before the tag would miss a revert since. The age of the agent PR list it was built from (``prs_fetched_at``)
+    counts too: a build whose GitHub listing failed keeps the cached list under a new ``generated_at``. Refuses
+    ``harm_record_stale`` when either is older, or when the report doesn't say. ``facts.trust_age_minutes`` and
+    ``facts.prs_age_minutes`` record the ages read."""
     from auditor import limits
 
     limit = timedelta(hours=limits.number("tag.trust_max_age_hours"))
-    at = _when(report.get("generated_at")) if report.get("generated_at") else None
-    age = now - at if at else None
+    age, prs_age = _age(report, "generated_at", now), _age(report, "prs_fetched_at", now)
     o.facts["trust_age_minutes"] = round(age.total_seconds() / 60, 1) if age is not None else None
-    if age is not None and -FUTURE_SLACK <= age <= limit:
+    o.facts["prs_age_minutes"] = round(prs_age.total_seconds() / 60, 1) if prs_age is not None else None
+    ok = [a is not None and -FUTURE_SLACK <= a <= limit for a in (age, prs_age)]
+    if all(ok):
         return True
     hours = f"{limit.total_seconds() / 3600:g}h"
     if age is None:
         why = "the trust report doesn't say when it was computed (generated_at)"
     elif age < -FUTURE_SLACK:
         why = f"the trust report is dated {report.get('generated_at')}, ahead of now"
-    else:
+    elif not ok[0]:
         why = f"the trust report was computed {age.total_seconds() / 3600:.1f}h ago ({report.get('generated_at')})"
+    elif prs_age is None:
+        why = "the trust report doesn't say when its agent PR list was fetched from GitHub (prs_fetched_at)"
+    elif prs_age < -FUTURE_SLACK:
+        why = f"the trust report's agent PR list is dated {report.get('prs_fetched_at')}, ahead of now"
+    else:
+        why = (f"the trust report's agent PR list was fetched from GitHub {prs_age.total_seconds() / 3600:.1f}h ago "
+               f"({report.get('prs_fetched_at')})")
     o.refuse("harm_record_stale", f"{why}, over the {hours} limit (tag.trust_max_age_hours), so harm since then "
                                   "can't be ruled out: run `ai-audit trust recompute`")
     return False

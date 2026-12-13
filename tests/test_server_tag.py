@@ -100,9 +100,13 @@ class FakeTagHub:
         return {"ref": f"refs/tags/{name}", "tag_object": "f" * 40}
 
 
-def _trust(out: Path, prs: list[dict], at: datetime | None = NOW - timedelta(minutes=10)) -> None:
-    """The trust report the tag route judges harm from, computed *at* (None: a report that doesn't say when)."""
-    report = {"by_unit": {"cc/LOW": {"prs": prs}}, **({"generated_at": at.isoformat()} if at else {})}
+def _trust(out: Path, prs: list[dict], at: datetime | None = NOW - timedelta(minutes=10),
+           prs_at: datetime | None | str = "at") -> None:
+    """The trust report the tag route judges harm from, computed *at* (None: a report that doesn't say when) from
+    agent PRs listed *prs_at* (by default, when it was computed)."""
+    prs_at = at if prs_at == "at" else prs_at
+    report = {"by_unit": {"cc/LOW": {"prs": prs}}, **({"generated_at": at.isoformat()} if at else {}),
+              **({"prs_fetched_at": prs_at.isoformat()} if isinstance(prs_at, datetime) else {})}
     (out / autonomy.TRUST_REPORT_NAME).write_text(json.dumps(report))
 
 
@@ -333,6 +337,24 @@ def test_harm_record_stale_refuses_on_a_report_older_than_the_limit(world) -> No
     assert _tag(world, "nightly").tagged
 
 
+def test_harm_record_stale_a_fresh_report_built_on_an_old_pr_list(world) -> None:
+    """#641: a trust build whose GitHub listing failed keeps the cached PR list and still stamps generated_at now;
+    the PRs merged (and reverted) since that list are missing from by_unit. The list's own age counts, and a report
+    that doesn't say when its list was fetched is refused."""
+    _grant(world)
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": OLD_RC, "at": "2026-12-01T03:00:00Z"}
+    for prs_at, said in ((NOW - timedelta(hours=7), "agent PR list"), (None, "agent PR list")):
+        _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=5), prs_at=prs_at)
+        for level in ("nightly", "rc"):
+            d = server_tag.decide("demo", level, output_dir=world["out"], now=NOW)
+            assert not d["would_tag"] and d["codes"] == ["harm_record_stale"], d
+            assert said in d["reasons"][0], d["reasons"]
+        _refused(world, "nightly", "harm_record_stale")
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=5),
+           prs_at=NOW - timedelta(minutes=6))
+    assert _tag(world, "nightly").tagged
+
+
 def test_harm_record_stale_follows_the_limit_in_limits_yaml(world, set_limits) -> None:
     from auditor import limits
 
@@ -341,9 +363,10 @@ def test_harm_record_stale_follows_the_limit_in_limits_yaml(world, set_limits) -
     _refused(world, "nightly", "harm_record_stale")
     set_limits({"tag.trust_max_age_hours": 4})
     assert _tag(world, "nightly").tagged
-    set_limits({"tag.trust_max_age_hours": 0})
-    with pytest.raises(limits.LimitsError, match="trust_max_age_hours"):
-        limits.number("tag.trust_max_age_hours")
+    for absurd in (0, -1, 25, 1e12):  # nothing, or so long the check means nothing (or overflows a timedelta)
+        set_limits({"tag.trust_max_age_hours": absurd})
+        with pytest.raises(limits.LimitsError, match="trust_max_age_hours"):
+            limits.number("tag.trust_max_age_hours")
 
 
 BACK = {"pack": "p1", "kind": "regressed", "source": "link", "at": "2026-12-08T09:00:00Z"}

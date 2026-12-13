@@ -164,7 +164,8 @@ pre_merge_review:
 tag:
   # Hours old the trust report (reports/trust.json) may be when the tag route judges harm from it (#641): older, and
   # nightly and rc refuse (harm_record_stale). `ai-audit trust recompute` runs after the pack loop and just before
-  # `ai-audit tag nightly` (their units), so the nightly step reads a report minutes old. Default 1.
+  # `ai-audit tag nightly` (their units), so the nightly step reads a report minutes old. Default 1; more than 0,
+  # at most 24. The age of the agent PR list the report was built from (prs_fetched_at) counts too.
   trust_max_age_hours: 1
 
 class_packs:
