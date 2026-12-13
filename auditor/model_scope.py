@@ -75,7 +75,7 @@ def provider_class(provider_or_model: str, endpoint: str = "") -> str:
     name = (provider_or_model or "").strip().lower()
     if name == ANTHROPIC or provider_of(name) == ANTHROPIC:
         return ANTHROPIC
-    if name in (LOCAL, "local-hash") or name.startswith("ollama") or provider_of(name) == LOCAL:
+    if name in (LOCAL, "local-hash", "ollama", "ollama_chat") or provider_of(name) == LOCAL:
         return LOCAL
     if name == "openai-compatible" and endpoint and _local_endpoint(endpoint):
         return LOCAL

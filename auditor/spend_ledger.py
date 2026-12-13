@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import limits
-from auditor.providers import free_tier, provider_of
+from auditor.providers import free_tier, model_name_of, provider_of
 
 # $ per 1M tokens: (input, output). Cache writes bill at 1.25x input (5-minute TTL) or 2x
 # (1-hour TTL); reads at 0.1x, except the models in CACHE_READ_MULT.
@@ -116,7 +116,7 @@ def bare_model(model: str) -> str:
 def stored_model(model: str) -> str:
     """The name a row keeps: the bare model, unless dropping its ``<prefix>/`` would change who hosts it
     (``xai/some-model`` and ``vertex_ai/claude-…`` stay whole, so their spend counts toward xAI and Vertex, never
-    the Anthropic total; so does an unknown host's)."""
+    the Anthropic total). An unknown host's stays whole too, so the row still names it; the total cap counts it."""
     bare = bare_model(model)
     pid = provider_of(model)
     keep = pid not in ("anthropic", "local") and (pid in OUTSIDE_PROVIDERS or "/" in model)
@@ -124,8 +124,9 @@ def stored_model(model: str) -> str:
 
 
 def _priced_name(model: str) -> str | None:
-    """The PRICES key for *model* (provider prefix and a trailing -YYYYMMDD date dropped), or None."""
-    name = bare_model(model)
+    """The PRICES key for *model* (whoever hosts it: ``providers.model_name_of``, then a trailing -YYYYMMDD date
+    dropped), or None."""
+    name = model_name_of(model)
     if name in PRICES:
         return name
     undated = re.sub(r"-\d{8}$", "", name)

@@ -267,3 +267,8 @@ def test_a_remote_embedder_refuses_code_from_a_repo_that_did_not_opt_in(
 def test_only_loopback_private_and_link_local_literals_are_local(endpoint: str, cls: str) -> None:
     """pack-ai-code-auditor-680349ccde: ``is_private`` also covers addresses that reach public hosts."""
     assert model_scope.provider_class("openai-compatible", endpoint) == cls
+
+
+@pytest.mark.parametrize("model", ["ollamahost/claude-opus-5-5", "ollama-cloud/qwen", "ollamax"])
+def test_a_name_that_only_starts_like_ollama_is_not_local(model: str) -> None:
+    assert model_scope.provider_class(model) == model_scope.OUTSIDE

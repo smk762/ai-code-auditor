@@ -75,8 +75,10 @@ def provider_of(model: str) -> str:
 
     A bare name is its maker's own API (``claude-…`` is ``anthropic``); ``<prefix>/…`` is the provider that prefix
     routes to, whatever model follows (``vertex_ai/claude-…`` is ``vertex``). ``ollama/…`` is ``local``; ``manual``
-    ledger entries are ``manual``. An unknown name, and any unknown ``<prefix>/``, is ``""``: never the bare name's
-    provider, so a model behind a host this module doesn't know is never counted as Anthropic or local.
+    ledger entries are ``manual``. A bare Bedrock id (``us.anthropic.claude-…-v1:0``) is ``bedrock``. An unknown
+    name, and any unknown ``<prefix>/``, is ``""``: never the bare name's provider, so a model behind a host this
+    module doesn't know is never in scope as Anthropic's or local. Its spend has no cap of its own: the total cap
+    counts it, with Anthropic's.
     """
     if model.startswith(LOCAL_HEADS):
         return LOCAL
@@ -85,6 +87,8 @@ def provider_of(model: str) -> str:
     head, sep, _ = model.partition("/")
     if sep:
         return _BY_HEAD.get(head.lower(), "")
+    if _HOSTED_NAME_HEAD.match(model):  # a bare Bedrock id (``us.anthropic.claude-…``): LiteLLM sends it to Bedrock
+        return "bedrock"
     return _maker_by_name(model)
 
 
