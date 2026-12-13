@@ -203,6 +203,20 @@ def test_diff_audit_ttl_and_ask_never_expires() -> None:
     assert ids(r) == {"d": "expired"}
 
 
+def test_security_and_invariants_packs_expire_like_a_diff_review() -> None:
+    """#657: a conductor security pack and an invariants pack (its producer retired, #416, and no file) are one-off
+    reviews nothing re-detects, so they stayed open for good. They close at the TTL, from open only."""
+    m = {"x": FakeMirror({"app/calc.py": CODE})}
+    packs = [pack("s", kind="security"), pack("i", kind="invariants", path="", snip=""),
+             pack("iw", kind="invariants", path="", snip="", status="wontfix"),
+             pack("ic", kind="invariants", path="", snip="", status="claimed"),
+             pack("arch", kind="architecture", path="", snip="")]
+    assert ids(plan(packs, [], m, now=NOW, ttl_days=30)) == {}  # within the TTL
+    r = plan(packs, [], m, now=NOW + timedelta(days=40), ttl_days=30)
+    assert ids(r) == {"s": "expired", "i": "expired"}
+    assert ids(plan(packs, [], {"x": FakeMirror({})}, now=NOW, ttl_days=30)) == {"s": "file_gone"}  # no file for i
+
+
 def test_only_open_finding_packs_are_considered() -> None:
     m = {"x": FakeMirror({})}  # every file gone
     packs = [pack(f"s-{st}", status=st) for st in ("claimed", "in_progress", "unverified", "resolved")]

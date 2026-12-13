@@ -61,7 +61,9 @@ Rule                    Closes an open finding pack when
                         for a file the nightly scanner covers, no nightly scan since the pack was last
                         seen reports it. For files it doesn't cover (docs, config), the change is
                         enough.
-``expired``             (diff_audit packs.) Open for more than ``ttl_days`` since last seen.
+``expired``             (``TTL_KINDS``: diff_audit, security and invariants packs.) Open for more than
+                        ``ttl_days`` since last seen. These are one-off reviews no scan re-detects (#657). Invariants
+                        packs carry no file: TTL is the only rule that closes them, and only from ``open``.
 ``rule_excluded``       (semgrep and bandit packs.) The scanner rule the pack records (``provenance``:
                         :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is dropped
                         (:func:`static_tools.dropped_rules`): a semgrep rule in
@@ -123,7 +125,9 @@ REPORT_NAME = "pack_gc.json"
 HOLD_MIN = 10
 HOLD_SHARE = 0.5
 SCAN_KINDS = frozenset({"nightly"})          # re-detected by the nightly scan itself
-TTL_KINDS = frozenset({"diff_audit"})        # one-off reviews of a diff
+# One-off reviews, never re-detected by a nightly scan: a diff's review; a conductor security mission's finding, often on
+# evidence its model never saw (#657); an invariants pack, whose producer was retired (#416) so nothing re-reports it.
+TTL_KINDS = frozenset({"diff_audit", "security", "invariants"})
 HUMAN_KINDS = frozenset({"ask"})             # filed by a person from chat: never expire
 # Nightly scans in a row that must miss a pack whose file is unchanged (#656). Of 339 runs of misses that ended with
 # the same finding reported again (2026-11-13..12-12), 58% were 3 or longer and 94% were 10 or shorter.
@@ -328,8 +332,10 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
     closures: list[Closure] = []
     skipped: dict[str, str] = {}
     for p in packs:
-        if not p.is_finding or not p.path or (repo and p.repo != repo):
+        if repo and p.repo != repo:
             continue
+        if not (p.is_finding and p.path) and not (p.kind in TTL_KINDS and p.status == "open"):
+            continue  # a non-finding or pathless pack is considered only as an open TTL pack (invariants, #657)
         if not (p.status == "open" and not p.duplicate_of) and p.status != "wontfix":
             continue
         considered[(p.repo, p.status)] += 1
@@ -607,6 +613,14 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
     def close(rule: str, reason: str) -> Closure:
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
+    def expired() -> Closure | None:
+        if p.kind in TTL_KINDS and seen and now - seen > timedelta(days=ttl_days):
+            return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
+        return None
+
+    seen = p.detected_at
+    if not p.path:  # no file to check (an invariants pack): only its TTL closes it
+        return expired()
     if m is not None and m.ok and _file_gone(p, m.files()):
         return close("file_gone", f"{p.path} is not on {m.ref}")
     if p.kind in HUMAN_KINDS:
@@ -623,7 +637,6 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
     if glob := excluded_glob(p, globs):
         return close("path_excluded", f"{p.path} matches {p.repo}'s exclude glob {glob!r} (config/ecosystem.yaml), "
                      "so no scan reads it again")
-    seen = p.detected_at
     # A scan that couldn't review the pack's file says nothing about it (#blind-scans).
     seq = [s for s in seq if s.covers(p.path)]
     later = [s for s in seq if seen and s.at > seen]
@@ -658,9 +671,7 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
         return None
     if why := _code_changed(p, seq, m):
         return close("code_changed", why)
-    if p.kind in TTL_KINDS and seen and now - seen > timedelta(days=ttl_days):
-        return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
-    return None
+    return expired()
 
 
 # ── applying ─────────────────────────────────────────────────────────────────

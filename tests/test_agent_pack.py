@@ -895,3 +895,83 @@ def test_the_status_route_answers_a_bulk_wontfix_with_422(tmp_path: Path, monkey
     assert client.post("/audit/packs/pack-0/status", json=body).status_code == 200
     resp = client.post("/audit/packs/pack-1/status", json=body)
     assert resp.status_code == 422 and "bulk close" in resp.text
+
+
+def test_a_wontfix_note_naming_its_keeper_records_the_duplicate_link(tmp_path: Path):
+    """#657: 144 wontfix notes said "Duplicate of pack-…" and none set governance.duplicate_of, so keeper_closed
+    never saw them. The writer every route goes through records the keeper the note opens with."""
+    from auditor import agent_pack as ap
+
+    for pid in ("pack-keeper", "pack-dup", "pack-other"):
+        write_pack(_mk_pack(pid), tmp_path)
+    rebuild_index(tmp_path)
+    got = ap.update_pack_status(tmp_path, "pack-dup", "wontfix", "Duplicate of pack-keeper: same file, same finding.")
+    assert got["governance"]["duplicate_of"] == "pack-keeper"
+    assert next(e for e in list_packs(tmp_path) if e["id"] == "pack-dup")["duplicate_of"] == "pack-keeper"
+    # a mention that isn't the note's claim links nothing
+    got = ap.update_pack_status(tmp_path, "pack-other", "wontfix",
+                                "Not a duplicate of pack-keeper: the guard at line 40 checks the scheme")
+    assert not got["governance"].get("duplicate_of")
+    assert ap.duplicate_keeper("duplicate of pack-a-1b2c.") == "pack-a-1b2c"
+    assert ap.duplicate_keeper("open: see pack-a") == ""
+
+
+def test_a_duplicate_note_naming_a_missing_keeper_itself_or_a_cycle_is_refused(tmp_path: Path, monkeypatch):
+    from auditor import agent_pack as ap
+
+    for pid in ("pack-a", "pack-b", "pack-c"):
+        write_pack(_mk_pack(pid), tmp_path)
+    rebuild_index(tmp_path)
+    with pytest.raises(ap.DuplicateKeeperRefused, match="no such pack"):
+        ap.update_pack_status(tmp_path, "pack-a", "wontfix", "Duplicate of pack-nope")
+    with pytest.raises(ap.DuplicateKeeperRefused, match="itself"):
+        ap.update_pack_status(tmp_path, "pack-a", "wontfix", "duplicate of pack-a")
+    ap.update_pack_status(tmp_path, "pack-b", "wontfix", "Duplicate of pack-a")
+    ap.update_pack_status(tmp_path, "pack-c", "wontfix", "Duplicate of pack-b")
+    with pytest.raises(ap.DuplicateKeeperRefused, match="cycle"):
+        ap.update_pack_status(tmp_path, "pack-a", "wontfix", "Duplicate of pack-c")
+    assert load_pack(tmp_path, "pack-a")["status"] == "open"  # nothing written
+    client = _client(tmp_path, monkeypatch)
+    resp = client.post("/audit/packs/pack-a/status", json={"status": "wontfix", "note": "Duplicate of pack-zzz"})
+    assert resp.status_code == 422 and "no such pack" in resp.text
+
+
+def test_link_duplicate_notes_backfills_only_on_apply_and_only_once(tmp_path: Path):
+    """The backfill lists what it would link without writing; --apply writes it, and a second run finds nothing."""
+    from auditor import agent_pack as ap
+
+    packs = {"pack-k1": "resolved", "pack-k2": "open", "pack-d1": "wontfix", "pack-d2": "wontfix",
+             "pack-d3": "wontfix", "pack-loop1": "wontfix", "pack-loop2": "wontfix", "pack-plain": "wontfix"}
+    notes = {"pack-d1": "Duplicate of pack-k1: same finding", "pack-d2": "duplicate of pack-k2",
+             "pack-d3": "Duplicate of pack-gone", "pack-loop1": "Duplicate of pack-loop2",
+             "pack-loop2": "Duplicate of pack-loop1", "pack-plain": "false positive: the input is validated"}
+    for pid, st in packs.items():
+        p = _mk_pack(pid, status=st)
+        p.status_note = notes.get(pid, "")
+        write_pack(p, tmp_path, preserve_status=False)
+    rebuild_index(tmp_path)
+    before = (tmp_path / "agent_packs" / "INDEX.json").read_text()
+
+    dry = ap.link_duplicate_notes(tmp_path)
+    assert dry["dry_run"] and dry["planned"] == 3 and dry["linked"] == 0
+    assert {d["id"] for d in dry["links"]} == {"pack-d1", "pack-d2", "pack-loop1"}
+    assert dry["keeper_closed"] == 1 and dry["keeper_status"] == {"open": 1, "resolved": 1, "wontfix": 1}
+    assert dry["skipped"] == {"cycle": 1, "missing_keeper": 1}
+    assert (tmp_path / "agent_packs" / "INDEX.json").read_text() == before  # read-only
+    assert not load_pack(tmp_path, "pack-d1").get("governance", {}).get("duplicate_of")
+
+    done = ap.link_duplicate_notes(tmp_path, apply=True)
+    assert done["linked"] == 3
+    assert load_pack(tmp_path, "pack-d1")["governance"]["duplicate_of"] == "pack-k1"
+    assert load_pack(tmp_path, "pack-d1")["status"] == "wontfix"
+    assert next(e for e in list_packs(tmp_path, limit=100) if e["id"] == "pack-d1")["duplicate_of"] == "pack-k1"
+    again = ap.link_duplicate_notes(tmp_path, apply=True)
+    assert again["planned"] == 0 and again["linked"] == 0
+
+
+def test_the_world_model_is_not_counted_as_open_packs(tmp_path: Path):
+    """#657: the world model packs are context every bundle opens with, always "open": the open count isn't them."""
+    write_pack(_mk_pack("pack-world-x", kind="world_model"), tmp_path)
+    write_pack(_mk_pack("pack-one"), tmp_path)
+    idx = rebuild_index(tmp_path)
+    assert idx["status_counts"] == {"open": 1} and idx["count"] == 2

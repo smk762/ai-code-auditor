@@ -279,6 +279,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Close open packs that repeat another (same file, reworded title) as wontfix 'duplicate of <id>'",
     )
     packs.add_argument(
+        "--link-duplicates",
+        action="store_true",
+        help="Backfill governance.duplicate_of on wontfix packs whose note says 'Duplicate of pack-<id>' (#657), so "
+             "pack GC's keeper_closed sees them. Lists what it would link and changes nothing unless --apply",
+    )
+    packs.add_argument("--apply", action="store_true", help="With --link-duplicates: write the links")
+    packs.add_argument(
         "--gc",
         action="store_true",
         help="Close open finding packs no scan reports any more as obsolete (file gone, missed by the last nightly "
@@ -3226,7 +3233,8 @@ def main() -> None:
         out = cfg.output_dir
         # Reads (bundle, brief, list) and dry runs need no role; anything that writes packs is admin.
         if args.guard or args.exempt or args.set_status or (
-                (args.classes or args.class_recheck or args.classify or args.gc or args.dedupe) and not args.dry_run):
+                (args.classes or args.class_recheck or args.classify or args.gc or args.dedupe) and not args.dry_run) or (
+                args.link_duplicates and args.apply):
             _enforce_cli_role(cfg, token, "admin", "cli:packs")
         if args.bundle:
             from auditor.agent_pack import BUNDLE_STATUSES, build_pack_bundle
@@ -3331,6 +3339,21 @@ def main() -> None:
                 rules = ", ".join(f"{k} {v}" for k, v in sorted(rep["by_rule"].items()))
                 print(f"{verb} {rep['planned'] if args.dry_run else rep['closed']} of {rep['open_considered']} open and "
                       f"{rep['wontfix_considered']} wontfix finding packs as obsolete ({rules or 'none'})")
+        elif args.link_duplicates:
+            from auditor.agent_pack import link_duplicate_notes
+
+            rep = link_duplicate_notes(out, apply=args.apply, public_base_url=public_base_url())
+            if args.json:
+                print(json.dumps(rep, indent=2))
+            else:
+                for reason, rows in rep["skipped_detail"].items():
+                    for r in rows:
+                        print(f"skip {r['id']} ({reason}): {r['why']}")
+                statuses = ", ".join(f"{k} {v}" for k, v in rep["keeper_status"].items()) or "none"
+                verb = "linked" if args.apply else "would link"
+                print(f"{verb} {rep['linked'] if args.apply else rep['planned']} wontfix pack(s) to their keeper "
+                      f"(keepers: {statuses}); {rep['keeper_closed']} have a resolved or obsolete keeper, which "
+                      f"pack GC's keeper_closed then closes; skipped {sum(rep['skipped'].values())}")
         elif args.dedupe:
             from auditor.agent_pack import dedupe_packs
 
@@ -3347,7 +3370,11 @@ def main() -> None:
 
             if not args.pack_id:
                 raise SystemExit("--set-status requires --id PACK_ID")
-            from auditor.agent_pack import BulkWontfixRefused, DirectResolveRefused
+            from auditor.agent_pack import (
+                BulkWontfixRefused,
+                DirectResolveRefused,
+                DuplicateKeeperRefused,
+            )
 
             try:
                 updated = update_pack_status(
@@ -3358,7 +3385,7 @@ def main() -> None:
                     public_base_url=public_base_url(),
                     override_reason=args.override_reason,
                 )
-            except (DirectResolveRefused, BulkWontfixRefused) as exc:
+            except (DirectResolveRefused, BulkWontfixRefused, DuplicateKeeperRefused) as exc:
                 raise SystemExit(str(exc)) from exc
             if updated is None:
                 raise SystemExit(f"Pack not found: {args.pack_id}")

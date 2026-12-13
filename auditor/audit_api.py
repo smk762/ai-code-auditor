@@ -4707,6 +4707,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         CLAIMABLE_STATUSES,
         BulkWontfixRefused,
         DirectResolveRefused,
+        DuplicateKeeperRefused,
         PackStatusConflict,
         refresh_pack_rag,
         update_pack_status,
@@ -4738,6 +4739,9 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except BulkWontfixRefused as exc:
         action_log.refuse("bulk_wontfix_refused")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except DuplicateKeeperRefused as exc:
+        action_log.refuse("duplicate_keeper_refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PackStatusConflict as exc:
         action_log.refuse("pack_held")

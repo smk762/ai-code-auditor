@@ -895,6 +895,8 @@ def _write_index(output_dir: str | Path, entries: list[dict[str, Any]]) -> dict[
     specialist_ids = [e["id"] for e in entries if e.get("layer") != "world_model"]
     by_status: dict[str, int] = {}
     for e in entries:
+        if e.get("layer") == "world_model":  # context every bundle opens with, never work: not an open pack (#657)
+            continue
         st = str(e.get("status") or DEFAULT_PACK_STATUS)
         by_status[st] = by_status.get(st, 0) + 1
     payload = {
@@ -1120,6 +1122,112 @@ class BulkWontfixRefused(ValueError):
     """A ``wontfix`` whose note was already used on many packs lately, without an override reason."""
 
 
+# A wontfix whose note opens with "Duplicate of pack-<id>" records the keeper in ``governance.duplicate_of`` (#657),
+# the same link dedupe_packs writes: pack GC's ``keeper_closed`` and the duplicate counts read only that field.
+_DUPLICATE_NOTE_RE = re.compile(r"\s*duplicate of\s+(pack-[A-Za-z0-9][A-Za-z0-9._-]*)", re.IGNORECASE)
+_DUPLICATE_CHAIN_MAX = 50
+# A duplicate's keeper in one of these is closed: pack GC's ``keeper_closed`` closes the duplicate as well.
+KEEPER_CLOSED_STATUSES = frozenset({"resolved", "obsolete"})
+
+
+class DuplicateKeeperRefused(ValueError):
+    """A wontfix note names a keeper pack that is missing, the pack itself, or a duplicate of the pack."""
+
+
+def duplicate_keeper(note: str) -> str:
+    """The keeper a note names when it opens with "Duplicate of pack-<id>", else ``""``."""
+    m = _DUPLICATE_NOTE_RE.match(note or "")
+    return m.group(1).rstrip(".-") if m else ""
+
+
+def _keeper_problem(pack_id: str, keeper: str, exists: Any, link_of: Any) -> str:
+    """Why *keeper* can't be *pack_id*'s keeper, or ``""``. *exists(id)* says whether a pack exists; *link_of(id)*
+    gives a pack's ``duplicate_of``. A chain of links that leads back to *pack_id* is a cycle."""
+    if keeper == pack_id:
+        return f"the note names {pack_id} as a duplicate of itself"
+    if not exists(keeper):
+        return f"the note names {keeper} as the keeper, and no such pack exists"
+    seen, cur = {keeper}, keeper
+    for _ in range(_DUPLICATE_CHAIN_MAX):
+        cur = link_of(cur)
+        if not cur or cur in seen:
+            break
+        if cur == pack_id:
+            return f"{keeper} is itself a duplicate of {pack_id}: linking them would make a cycle"
+        seen.add(cur)
+    return ""
+
+
+def _stored_duplicate_of(output_dir: str | Path, pack_id: str) -> str:
+    data = load_pack(output_dir, pack_id)
+    return str(((data or {}).get("governance") or {}).get("duplicate_of") or "")
+
+
+def link_duplicate_notes(output_dir: str | Path, *, apply: bool = False,
+                         public_base_url: str = "") -> dict[str, Any]:
+    """Backfill ``governance.duplicate_of`` on wontfix packs whose note says "Duplicate of pack-<id>" (#657).
+
+    Read-only unless *apply*. Idempotent: a pack that already carries a link is not a candidate. A note naming a
+    missing keeper, the pack itself, or a pack that leads back to it is skipped and reported. ``keeper_closed`` counts
+    the linked packs whose keeper is resolved or obsolete: the ones pack GC's ``keeper_closed`` rule then closes.
+    """
+    entries = _index_entries(output_dir) if index_path(output_dir).exists() else []
+    status_of = {str(e.get("id")): str(e.get("status") or DEFAULT_PACK_STATUS) for e in entries}
+    links = {str(e.get("id")): str(e.get("duplicate_of")) for e in entries if e.get("duplicate_of")}
+    planned: list[dict[str, Any]] = []
+    skipped: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for e in entries:
+        pid = str(e.get("id") or "")
+        if str(e.get("status") or "") != "wontfix" or e.get("duplicate_of"):
+            continue
+        data = load_pack(output_dir, pid)
+        if data is None or str(data.get("status") or "") != "wontfix" or (data.get("governance") or {}).get(
+                "duplicate_of"):
+            continue
+        keeper = duplicate_keeper(str(data.get("status_note") or ""))
+        if not keeper:
+            continue
+        why = _keeper_problem(pid, keeper, lambda k: k in status_of or load_pack(output_dir, k) is not None,
+                              links.get)
+        if why:
+            reason = "self" if keeper == pid else "cycle" if "cycle" in why else "missing_keeper"
+            skipped[reason].append({"id": pid, "duplicate_of": keeper, "why": why})
+            continue
+        links[pid] = keeper
+        keeper_status = status_of.get(keeper) or str((load_pack(output_dir, keeper) or {}).get("status") or "")
+        planned.append({"id": pid, "duplicate_of": keeper, "keeper_status": keeper_status})
+    by_keeper_status: dict[str, int] = defaultdict(int)
+    for d in planned:
+        by_keeper_status[d["keeper_status"]] += 1
+    report: dict[str, Any] = {
+        "dry_run": not apply,
+        "planned": len(planned),
+        "keeper_status": dict(sorted(by_keeper_status.items())),
+        "keeper_closed": sum(1 for d in planned if d["keeper_status"] in KEEPER_CLOSED_STATUSES),
+        "skipped": {k: len(v) for k, v in sorted(skipped.items())},
+        "links": planned,
+        "skipped_detail": dict(skipped),
+        "linked": 0,
+    }
+    if not apply or not planned:
+        return report
+    written: list[AgentCodingPack] = []
+    with pack_lock(output_dir):  # re-check each pack under the lock: the index above may be stale by now
+        for d in planned:
+            data = load_pack(output_dir, d["id"])
+            if data is None:
+                continue
+            pack = AgentCodingPack.from_dict(data, fallback_id=d["id"])
+            if pack.status != "wontfix" or pack.governance.get("duplicate_of"):
+                continue
+            pack.governance["duplicate_of"] = d["duplicate_of"]
+            write_pack(pack, output_dir, preserve_status=False)
+            written.append(pack)
+        upsert_index_entries(output_dir, written, public_base_url=public_base_url)
+    report["linked"] = len(written)
+    return report
+
+
 def _wontfix_key(note: str) -> str:
     return hashlib.sha256(" ".join(note.lower().split()).encode()).hexdigest()[:16]
 
@@ -1181,6 +1289,7 @@ def update_pack_status(
         if len(reason) < MIN_OVERRIDE_CHARS:
             raise DirectResolveRefused(f"not resolved: {DIRECT_RESOLVE_REFUSAL}")
         note = OVERRIDE_PREFIX + reason + (f" ({note.strip()})" if note and note.strip() else "")
+    keeper = duplicate_keeper(note) if status == "wontfix" else ""
     bulk_log: list[str] | None = None
     # Locked end to end so two writers on one pack can't interleave, and the index is patched in
     # place: a full rebuild per claim took ~12 s of GIL-bound parsing and queued every other agent.
@@ -1195,6 +1304,10 @@ def update_pack_status(
         current = pack.status or DEFAULT_PACK_STATUS
         if expect is not None and current not in expect:
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
+        if keeper and (why := _keeper_problem(pack_id, keeper, lambda k: load_pack(output_dir, k) is not None,
+                                              lambda k: _stored_duplicate_of(output_dir, k))):
+            raise DuplicateKeeperRefused(f"not wontfix: {why}. Name the pack this one repeats, or write the note "
+                                         "without \"Duplicate of\"")
         keep_status = False
         if status == "resolved" and via_validate_patch is not None and pack.kind == "class_guard":
             # One repo's patch is progress on a class pack, never its end (#771): coverage resolves it. A pack
@@ -1219,6 +1332,8 @@ def update_pack_status(
             bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
         if not keep_status:
             pack.apply_status(status, (note or "")[:2000])
+        if keeper:
+            pack.governance["duplicate_of"] = keeper
         if repair_updates:
             pack.repair.update(repair_updates)
         if verification_updates:
