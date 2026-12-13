@@ -235,3 +235,17 @@ def test_the_owner_is_never_forbidden_even_when_its_rule_lists_it() -> None:
     rule = [{"domain": "schema", "owner": "lib", "forbidden_in": ["lib", "w"]}]
     cluster = [{"domain": "schema", "symbol": "s", "repos": ["lib", "w"], "units": []}]
     assert sorted(v.entities[0] for v in detect_boundary_violations(cluster, rule)) == ["w"]
+
+
+def test_a_request_call_reads_the_url_after_the_verb(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-00476993c1: requests.request("POST", url) took the verb for the URL and missed the edge
+    somnus = tmp_path / "somnus"
+    somnus.mkdir()
+    f = _write(
+        somnus / "proxy.py",
+        'import os, requests, httpx\nIMOGEN_URL = os.getenv("IMOGEN_URL")\nrequests.request("POST", IMOGEN_URL)\n'
+        'httpx.request("GET", url=IMOGEN_URL)\nrequests.get(*["x"])\n',
+    )
+    edges = analyze_call_graph(repo_files={"somnus": [f]}, call_graph_rules=_RULES)
+    (edge,) = [e for e in edges if e.to_service == "imogen"]
+    assert edge.allowed is False and len(edge.evidence) == 2
