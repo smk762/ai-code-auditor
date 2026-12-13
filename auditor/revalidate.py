@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "revalidate.json"
 FINDING_KINDS_EXCLUDED = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness"})
+    "module_cycle", "private_import", "readiness", "rule_fix"})
 _TEST_HINTS = ("test", "tests/", "__tests__", ".spec.", ".test.")
 
 

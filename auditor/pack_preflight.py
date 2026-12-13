@@ -19,6 +19,9 @@ were closed as noise, so packs made before the cut are what is left of it. The r
 rule id quoted in a narrative: an LLM finding *about* an exclusion still runs. ``ask`` packs (filed
 by a person) run whatever their rule.
 
+Then a pick is skipped as ``rule_held`` when a session tonight judged another pack of the same scanner rule in the
+same repo a false positive (:mod:`auditor.rule_hold`, #639: MEDIUM and below, for the rest of the night only).
+
 The landed-after rule matters because a mirror can lag ``dev``: a merge audit reads newer code than the nightly
 sync, and without it a file added since the sync reads as deleted.
 
@@ -41,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_feedback, pack_gc, static_tools
+from auditor import pack_feedback, pack_gc, rule_hold, static_tools
 from auditor.repo_paths import mirror_paths
 from auditor.trust_metrics import load_prs_cache, pack_view
 
@@ -59,6 +62,7 @@ class Preflight:
     _mirrors: dict[str, pack_gc.Mirror] = field(default_factory=dict)
     _fixed: set[str] | None = None
     excluded_rules: frozenset[str] | None = None  # None: static_tools.dropped_rules()
+    night: str = ""  # the run's night (UTC date it started): whose rule holds apply; "" holds nothing
 
     def _mirror(self, repo: str) -> pack_gc.Mirror | None:
         if self.mirror_dirs is None:
@@ -98,6 +102,8 @@ class Preflight:
             source = str((data.get("provenance") or {}).get("source") or "")
             return (f"rule_excluded: {static_tools.dropped_note(source, rule)}, so the scans no longer "
                     "run it; this pack predates the exclusion")
+        if p.kind not in pack_gc.HUMAN_KINDS and (why := rule_hold.held(self.output_dir, self.night, data)):
+            return why
         if not p.path:
             return ""
         m = self._mirror(p.repo)
@@ -145,6 +151,7 @@ def feed_back(output_dir: str | Path, pack_id: str, why: str) -> dict[str, Any] 
     """Tell the pack's next reader why the loop skipped it, as ``other`` feedback (never a blocking category: the
     check runs again each night). Not repeated while the last entry already says the same."""
     tail = (" Only pack GC closes packs." if why.startswith("rule_excluded") else
+            " The hold ends with tonight's run: the next night's pre-flight runs it." if why.startswith("rule_held") else
             " pack GC closes it by its own rules, and a re-report with a new snippet passes the next pre-flight.")
     message = (FEEDBACK_PREFIX + why + ". The pack stays as it is." + tail)[:pack_feedback.MAX_MESSAGE]
     last = (pack_feedback.for_pack(output_dir, pack_id) or [{}])[-1]

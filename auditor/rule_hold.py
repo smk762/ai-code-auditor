@@ -1,0 +1,257 @@
+"""Rule holds (#639): once a pack-loop session judges a scanner rule's finding a false positive, the rule's other
+packs in that repo wait out the night instead of going to paid sessions, and one pack asks for the rule to be fixed.
+
+**Trigger** (:func:`after_session`, called by the loop after every session): the session's pack came from a scanner
+rule, and the session judged it wrong. The rule is the one the pack records (``provenance.source`` ``semgrep``,
+``bandit`` or ``suite``, and the rule id in its ``provenance.finding_id``, ``<source>:<rule>:<path>:<line>``), never
+a rule named in a title, a brief or an agent's feedback text. "Judged wrong" is the pack's status after the session
+(``wontfix``) or ``false_positive`` feedback the session left on its own pack; feedback the session left in another
+category last (``too_big``, ``blocked_by_env``, ...) says the finding may be real, so it doesn't count.
+
+**The hold** is per rule and per repo: a row ``{source, rule, repo, ...}`` in ``pack_loop/rule-holds-<night>.jsonl``,
+where the night is the UTC date the run started (``Report.started_at``). Pre-flight (:mod:`auditor.pack_preflight`)
+skips an ``open`` pack whose recorded rule and repo match a row of its own night's file, with the reason on the pack
+as ``other`` feedback. It expires with the night: the next night's run reads a file named for its own date, which
+has no rows until a session there judges the rule wrong again. A run that starts after midnight UTC is a new night.
+Compare lanes started the same night share the file.
+
+It holds only packs at :data:`HELD_UP_TO` (MEDIUM) and below: #639 doesn't say HIGH and above may wait, so they still
+get their session. A held pack is skipped, never closed or wontfixed: it stays on the board, in bundles and in the
+next night's queue (CLAUDE.md: a scanner miss is a finding about the guard, not a reason to hide its packs).
+
+**The rule-fix pack** (:func:`ensure_fix_pack`): one ``rule_fix`` pack per rule, ``pack-rule-fix-<source>-<rule>``,
+in the repo the rule lives in (:data:`RULE_HOME`: argus-ci's catalogue for a suite rule, this repo's exclusions for
+semgrep and bandit). It names the rule and lists every pack judged a false positive under it. Idempotent: a rule
+that already has its pack gets the new pack id added to it, never a second pack, and its status is left as it is
+(agent feedback never changes a pack's status, :mod:`auditor.pack_feedback`; a person reopens a closed one).
+Changing a rule or an exclusion is a guard change that needs a person and a ``harness-change`` record, so the
+unattended loop never picks this kind (``pack_loop.PERSON_KINDS``).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+from auditor import pack_feedback
+
+logger = logging.getLogger(__name__)
+
+KIND = "rule_fix"
+SCANNER_SOURCES = frozenset({"semgrep", "bandit", "suite"})
+# Where each scanner's rule is fixed or excluded: the pack's repo.
+RULE_HOME = {"suite": "argus-ci", "semgrep": "ai-code-auditor", "bandit": "ai-code-auditor"}
+RULE_WHERE = {"suite": "its rule in argus-ci's `suite-rules/` (with a negative fixture for this case)",
+              "semgrep": "its exclusion or path scope in `config/semgrep_exclude.yaml`",
+              "bandit": "its entry in `static_tools.BANDIT_LEFT_OUT` (or a path scope)"}
+_SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+HELD_UP_TO = "MEDIUM"  # the most severe a held pack may be: HIGH and above still get a session
+REPORT_DIR = "pack_loop"
+PREFIX = "rule-holds-"
+MAX_LISTED = 50
+_LOCK = threading.Lock()
+
+
+def scanner_rule(data: dict[str, Any]) -> tuple[str, str]:
+    """``(source, rule id)`` from the pack's own ``provenance``, or ``("", "")`` when it didn't come from a scanner
+    rule. Only ``finding_id`` names the rule: no title or prose is read."""
+    prov = data.get("provenance")
+    if not isinstance(prov, dict):
+        return "", ""
+    source, fid = str(prov.get("source") or ""), str(prov.get("finding_id") or "")
+    if source not in SCANNER_SOURCES or not fid.startswith(f"{source}:") or fid.count(":") < 2:
+        return "", ""
+    rule = fid.split(":", 2)[1].strip()
+    return (source, rule) if rule else ("", "")
+
+
+def _repo(data: dict[str, Any]) -> str:
+    r = data.get("repo")
+    return str((r.get("name") if isinstance(r, dict) else r) or "")
+
+
+def _severity(data: dict[str, Any]) -> str:
+    p = data.get("priority")
+    return str((p.get("severity") if isinstance(p, dict) else "") or "").upper()
+
+
+def holdable(severity: str) -> bool:
+    """A pack at *severity* may be held: :data:`HELD_UP_TO` or below (an unknown severity counts as MEDIUM)."""
+    return _SEV_RANK.get(severity.upper(), _SEV_RANK["MEDIUM"]) >= _SEV_RANK[HELD_UP_TO]
+
+
+def _file(output_dir: str | Path, night: str) -> Path:
+    return Path(output_dir) / REPORT_DIR / f"{PREFIX}{night}.jsonl"
+
+
+def holds(output_dir: str | Path, night: str) -> list[dict[str, Any]]:
+    """The night's hold rows (each a pack judged wrong: its rule, repo and id)."""
+    try:
+        text = _file(output_dir, night).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    rows = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def held(output_dir: str | Path, night: str, data: dict[str, Any]) -> str:
+    """Why pre-flight holds this pack tonight, or "": its recorded rule and repo match a hold of *night*."""
+    source, rule = scanner_rule(data)
+    if not rule or not night or not holdable(_severity(data)):
+        return ""
+    repo, me = _repo(data), str(data.get("work_item_id") or "")
+    hits = [h for h in holds(output_dir, night) if h.get("source") == source and h.get("rule") == rule
+            and h.get("repo") == repo and h.get("pack_id") != me]
+    if not hits:
+        return ""
+    return (f"rule_held: a session tonight judged {source} rule {rule} a false positive in {repo} "
+            f"({hits[0].get('pack_id')}), so its other packs there wait for the next night; "
+            f"{hits[0].get('fix_pack') or 'a rule-fix pack'} asks for the rule to be fixed")
+
+
+def judged_wrong(output_dir: str | Path, pack_id: str, *, started_at: str, status_after: str) -> str:
+    """Why the session that started at *started_at* judged its pack wrong (``wontfix``, ``false_positive``), or "".
+    Only feedback left on this pack during the session counts, and only its category."""
+    from auditor.pack_preflight import AGENT as PREFLIGHT_AGENT
+    from auditor.work import _ts
+
+    start = _ts(started_at)
+    mine = [f for f in pack_feedback.for_pack(output_dir, pack_id)
+            if f.get("agent") != PREFLIGHT_AGENT and start is not None and (t := _ts(f.get("at"))) and t >= start]
+    last = str(mine[-1].get("category") or "") if mine else ""
+    if last and last != "false_positive":
+        return ""  # the session said why it stopped, and it wasn't that the finding is wrong
+    if last == "false_positive":
+        return "false_positive"
+    return "wontfix" if status_after == "wontfix" else ""
+
+
+def fix_pack_id(source: str, rule: str) -> str:
+    return f"pack-rule-fix-{source}-{rule}"
+
+
+def _build(source: str, rule: str, fps: list[dict[str, str]], base: str) -> Any:
+    from auditor.agent_pack import AgentCodingPack
+    from auditor.contracts import utc_now_iso
+
+    pid = fix_pack_id(source, rule)
+    home = RULE_HOME[source]
+    repos = sorted({f["repo"] for f in fps})
+
+    def link(p: str) -> str:
+        return f"[`{p}`]({base}/audit/packs/{p})" if base else f"`{p}` (`/audit/packs/{p}`)"
+
+    listed = [f"- {link(f['pack_id'])} in {f['repo']} ({f['why']}, {f['at'][:10]})" for f in fps[-MAX_LISTED:]]
+    return AgentCodingPack(
+        work_item_id=pid, kind=KIND,
+        priority={"severity": "MEDIUM", "score": min(1.0, 0.5 + 0.05 * len(fps))},
+        repo={"name": home, "path": "", "base_branch": "dev"},
+        location={"file_path": "", "line": 0, "symbol": rule, "code_snippet": "",
+                  "evidence": json.dumps([f["pack_id"] for f in fps[-MAX_LISTED:]])},
+        narrative={
+            "title": f"Fix {source} rule {rule}: pack-loop sessions judged its findings false positives",
+            "description": "\n".join([
+                f"**Rule:** {source} `{rule}`",
+                "",
+                (f"Pack-loop sessions judged {len(fps)} of this rule's findings false positives (in "
+                f"{', '.join(repos)}). Each night one does, the rule's other packs at MEDIUM and below in that repo "
+                "wait for the next night (pre-flight `rule_held`); they are not closed."),
+                "",
+                "**Judged false positive:**",
+                *listed,
+                "",
+                (f"Fix the rule so it stays silent on these cases, or change {RULE_WHERE[source]}. A miss is a "
+                "finding about the rule: fix it before excluding it, and record the change with "
+                "`ai-audit harness-change add`."),
+            ]),
+            "recommendation": f"Fix {source} rule `{rule}` (or {RULE_WHERE[source]}) so it no longer fires on the "
+                              "cases listed.",
+            "acceptance_criteria": [
+                ("Each listed pack's case is a fixture the rule must stay silent on, or the rule is excluded or "
+                "path-scoped with its reason"),
+                "A harness-change record names the change and the metric that judges it",
+            ],
+            "missing_evidence": "",
+            "finding_type": KIND,
+        },
+        impact={"impacted_repos": repos, "call_path": [], "directly_changed": []},
+        governance={"architecture_rules_hit": [], "related_findings": [f["pack_id"] for f in fps],
+                    "rule_fix": {"source": source, "rule": rule, "false_positives": fps}},
+        verification={"suggested_test_commands": [], "validate_endpoint": ""},
+        repair={"pack_url": f"{base}/audit/packs/{pid}" if base else ""},
+        provenance={"source": "rule_hold", "detected_at": utc_now_iso()},
+    )
+
+
+def ensure_fix_pack(output_dir: str | Path, source: str, rule: str, fp: dict[str, str]) -> tuple[str, str]:
+    """The rule's one fix pack, with *fp* (``pack_id``, ``repo``, ``why``, ``at``) listed. Returns
+    ``(pack id, what happened)``: ``created``, ``updated`` (status kept) or ``unchanged``."""
+    from auditor.agent_pack import (
+        load_pack,
+        pack_lock,
+        upsert_index_entries,
+        write_pack,
+    )
+
+    out = Path(output_dir)
+    pid = fix_pack_id(source, rule)
+    base = os.getenv("AI_AUDIT_PUBLIC_BASE_URL", "").rstrip("/")
+    with pack_lock(out):
+        prev = load_pack(out, pid)
+        fps = list(((prev or {}).get("governance") or {}).get("rule_fix", {}).get("false_positives") or [])
+        known = {f.get("pack_id") for f in fps if isinstance(f, dict)}
+        if prev is not None and fp["pack_id"] in known:
+            return pid, "unchanged"
+        fps = [f for f in fps if isinstance(f, dict)] + [fp]
+        pack = _build(source, rule, fps, base)
+        if prev is None:
+            write_pack(pack, out, preserve_status=False)
+            happened = "created"
+        else:
+            write_pack(pack, out)  # carries the stored status and history over
+            happened = "updated"
+        upsert_index_entries(out, [pack])
+    return pid, happened
+
+
+def record(output_dir: str | Path, night: str, row: dict[str, Any]) -> None:
+    path = _file(output_dir, night)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK, path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def after_session(output_dir: str | Path, night: str, *, pack_id: str, started_at: str,
+                  status_after: str) -> dict[str, Any] | None:
+    """After a session on *pack_id*: if it judged a scanner rule's finding wrong, hold the rule in that repo for
+    *night* and list the pack on the rule's fix pack. Returns the hold row, or None."""
+    from auditor.agent_pack import load_pack
+
+    data = load_pack(output_dir, pack_id)
+    if not isinstance(data, dict):
+        return None
+    source, rule = scanner_rule(data)
+    if not rule:
+        return None
+    why = judged_wrong(output_dir, pack_id, started_at=started_at, status_after=status_after)
+    if not why:
+        return None
+    repo = _repo(data)
+    fp = {"pack_id": pack_id, "repo": repo, "why": why, "at": started_at}
+    fix, happened = ensure_fix_pack(output_dir, source, rule, fp)
+    row = {"night": night, "source": source, "rule": rule, "repo": repo, "pack_id": pack_id, "why": why,
+           "at": started_at, "fix_pack": fix, "fix_pack_was": happened}
+    record(output_dir, night, row)
+    logger.info("pack-loop: %s rule %s held in %s tonight after %s (%s); %s %s", source, rule, repo, pack_id, why,
+                fix, happened)
+    return row
