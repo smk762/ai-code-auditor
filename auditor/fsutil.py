@@ -30,6 +30,21 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8", *, m
         tmp.unlink(missing_ok=True)
 
 
+def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
+    """Append one line to a log such as a ``.jsonl`` history, durably (fsynced before it returns).
+
+    A row an earlier crash cut short is ended first, so it spoils only itself and not the row appended now."""
+    path = Path(path)
+    with path.open("a+b") as fh:
+        if fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                fh.write(b"\n")  # "a" mode: every write lands at the end, whatever the read position
+        fh.write(line.rstrip("\n").encode(encoding) + b"\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def _fsync_path(path: Path) -> None:
     """Flush *path*'s data to disk (fsync works on a read-only descriptor)."""
     fd = os.open(path, os.O_RDONLY)
