@@ -1638,6 +1638,9 @@ def test_a_suspension_of_everything_starts_no_session_not_even_a_ci_fix(tmp_path
     rep = _run(tmp_path, 3, worker=lambda pick, **_k: ran.append(pick.id),
                ci=lambda *_a, **_k: ci_runs.append(1) or [])
     assert ran == [] and ci_runs == [] and rep.stopped.startswith("autonomy suspended (sus-")
+    # the night's report still says why it stopped
+    latest = json.loads((tmp_path / "out" / "pack_loop" / "LATEST.json").read_text())
+    assert latest["stopped"] == rep.stopped
 
 
 def test_a_scoped_suspension_passes_over_only_the_packs_it_covers(tmp_path):
@@ -1656,3 +1659,35 @@ def test_a_scoped_suspension_passes_over_only_the_packs_it_covers(tmp_path):
     finally:
         pl.checkouts = orig
     assert [o.pick.id for o in rep.outcomes] == ["p1"]
+    assert "autonomy suspension (sus-" in rep.stopped  # not read as an empty queue
+
+
+def test_the_ci_pass_starts_no_fix_where_a_scoped_suspension_covers_the_pr(tmp_path):
+    """A suspension of one repo, one agent or one pack class holds that scope's CI fixes too: the run-level check
+    matches only a suspension of every scope."""
+    from auditor import suspension
+
+    out = tmp_path / "out"
+    _index(out, [_e("p-1", finding_class="injection"), _e("p-2", repo="r2"), _e("p-3", repo="r3"),
+                 _e("p-4", repo="r4")])
+    _follow(out, {"u/1": {}, "u/2": {"repo": "r2"}, "u/3": {"repo": "r3", "model": "xai/grok-4.7"},
+                  "u/4": {"repo": "r4"}})
+    suspension.suspend(reason="this class's guard is under review", finding_class="injection", output_dir=out)
+    suspension.suspend(reason="this repo's fixes need a look", repo="r2", output_dir=out)
+    suspension.suspend(reason="this agent's sessions need a look", agent=pack_loop.session_agent("xai/grok-4.7"),
+                       output_dir=out)
+    fixed = []
+
+    def fixer(r, p, v, **_kw):
+        fixed.append(r.url)
+        r.action = "fix"
+        return r
+
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, view=lambda _u: red,
+                            fixer=fixer)
+    assert fixed == ["u/4"]
+    assert {r.url: r.action for r in res} == {"u/1": "suspended", "u/2": "suspended", "u/3": "suspended",
+                                              "u/4": "fix"}
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert saved["u/1"]["fixes"] == 0  # not an attempt
