@@ -1,6 +1,7 @@
 """``ai-audit eval trust`` output and the CLI role gate (``cli._enforce_cli_role``)."""
 from __future__ import annotations
 
+import os
 import json
 import sys
 from types import SimpleNamespace
@@ -87,6 +88,16 @@ def test_repo_run_without_jwt_still_runs_with_auth_off(monkeypatch) -> None:
     ran = _main(monkeypatch, ["repo-run"], auth_mode=False)
     cli.main()
     assert ran == ["repo-run"]
+
+
+def test_repo_run_hands_the_flag_jwt_to_the_pipeline(monkeypatch) -> None:
+    # The pipeline re-checks the admin JWT from AI_AUDIT_AUTH_TOKEN; a token given only as --auth-token must reach it.
+    seen = []
+    monkeypatch.setattr(cli, "enforce_role", lambda tok, role, action: None)
+    ran = _main(monkeypatch, ["repo-run", "--auth-token", "flag-jwt"], auth_mode=True)
+    monkeypatch.setattr(cli, "run_repo_audit", lambda: seen.append(os.environ.get("AI_AUDIT_AUTH_TOKEN")))
+    cli.main()
+    assert ran == [] and seen == ["flag-jwt"]
 
 
 def test_qa_benchmark_without_jwt_is_refused_when_auth_is_on(monkeypatch) -> None:
