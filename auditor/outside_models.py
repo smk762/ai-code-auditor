@@ -92,7 +92,7 @@ class PublicScope:
         self._vis: dict[str, str | None] = {}
         # Raises without a deny-list: fail closed, as the public export does.
         self.denylist = public.load_denylist() if denylist is None else denylist
-        if not self.denylist:
+        if not any(t.strip() for t in self.denylist):  # the gate skips blank entries: they filter nothing
             raise ValueError("outside models need a non-empty opsec deny-list")
         self.private_names = public.private_repo_names({r: self.visibility(r) for r in repos})
 
