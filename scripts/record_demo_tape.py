@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
+from argus_cortex.fs import PathRefused, safe_name
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -73,8 +74,11 @@ def main() -> int:
     mirror = mirror_of(repo)
     repo_url = f"https://github.com/{OWNER}/{repo}"
 
-    packs = [yaml.safe_load((pack_dir / f"{pid}.yaml").read_text(encoding="utf-8"))
-             for pid in run["packs"] if (pack_dir / f"{pid}.yaml").is_file()]
+    try:  # a pack id becomes a file name under the packs dir
+        pack_files = [pack_dir / f"{safe_name(pid, label='pack id')}.yaml" for pid in run["packs"]]
+    except PathRefused as exc:
+        raise SystemExit(f"run.yaml: {exc}; a pack id is a plain name") from None
+    packs = [yaml.safe_load(f.read_text(encoding="utf-8")) for f in pack_files if f.is_file()]
     commits = {}
     for short in short_shas(run):
         sha = git(mirror, "rev-parse", "--verify", f"{short}^{{commit}}").strip()

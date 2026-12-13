@@ -84,6 +84,32 @@ def LOCAL_callers_rel(root: Path, file_path: str) -> Path | None:  # auditor/cal
     return None
 
 
+def LOCAL_citations_confined(root: Path, path: str) -> Path | None:  # wiki/citations.py _confined
+    if Path(path).is_absolute() or ".." in Path(path).parts:
+        return None
+    f = (root / path).resolve()
+    return f if f.is_file() and root.resolve() in f.parents else None
+
+
+def LOCAL_refresh_inside(root: Path, path: str) -> Path | None:  # wiki/refresh.py _inside
+    p = Path(path)
+    if not path or p.is_absolute() or ".." in p.parts:
+        return None
+    full = root / p
+    try:
+        full.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return full
+
+
+def LOCAL_evidence_inside(path: Path, parent: Path) -> str | None:  # auditor/evidence.py _inside
+    try:
+        return str(path.resolve().relative_to(parent.resolve()))
+    except ValueError:
+        return None
+
+
 def _no_parent(p: str) -> str:
     """The lexical rule kept in front of cortex where the caller's own spelling goes on (to git, to a page)."""
     if ".." in Path(p).parts:
@@ -166,14 +192,11 @@ PAIRS: dict[str, tuple[Callable[[Path, str], Any], Callable[[Path, str], Any]]] 
     "diff_auditor._contained_paths": (
         lambda r, p: LOCAL_contained_paths(r, [p]), lambda r, p: [p] if fs.safe_join(r, _no_parent(p)) else []),
     "pack_savings.cited_file": (LOCAL_cited_file, lambda r, p: fs.safe_join(r, p, allow_absolute=True)),
-    # Not moved in this change (wiki), compared with the replacement they would get.
-    "wiki.citations._confined": (
-        _confined, lambda r, p: f if (f := fs.safe_join(r, _no_parent(p))).is_file() else None),
-    "wiki.refresh._inside": (refresh_inside, lambda r, p: fs.safe_join(r, _no_parent(p))),
+    # Moved by the follow-up: the cortex side is the module's own helper, now a wrapper around argus_cortex.fs.
+    "wiki.citations._confined": (LOCAL_citations_confined, _confined),
+    "wiki.refresh._inside": (LOCAL_refresh_inside, refresh_inside),
     "evidence._inside": (
-        lambda r, p: evidence_inside(_abs(r, p), r),
-        lambda r, p: str(Path(os.path.realpath(_abs(r, p))).relative_to(os.path.realpath(r)))
-        if fs.is_within(r, _abs(r, p)) else None),
+        lambda r, p: LOCAL_evidence_inside(_abs(r, p), r), lambda r, p: evidence_inside(_abs(r, p), r)),
     # Kept (KEEP): see GAPS.
     # Guards "refuse a profile inside this repo", so answering "inside" is its refusal.
     "profile._inside": (

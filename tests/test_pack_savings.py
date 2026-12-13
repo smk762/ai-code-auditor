@@ -40,6 +40,24 @@ def test_orientation_counts_resolved_imports_and_lists_broken(tmp_path: Path):
     assert broken == ["../missing/SUITE.md"]
 
 
+def test_orientation_reads_an_import_only_under_the_repos_parent(tmp_path: Path):
+    # #771 (data-path-join): a CLAUDE.md import is read only where it resolves under the dir of sibling checkouts
+    mirrors = tmp_path / "mirrors"
+    repo, sibling, outside = mirrors / "demo", mirrors / "argus-cortex", tmp_path / "outside"
+    for d in (repo, sibling, outside):
+        d.mkdir(parents=True)
+    (mirrors / "argus-core").symlink_to(sibling)  # the suite's alias: a link that stays among the siblings
+    (sibling / "SUITE.md").write_text("s" * 400, encoding="utf-8")
+    (outside / "x.md").write_text("x" * 4000, encoding="utf-8")
+    (repo / "out_link.md").symlink_to(outside / "x.md")
+    refs = ["../../outside/x.md", str(outside / "x.md"), "out_link.md", "~/x.md"]
+    (repo / "CLAUDE.md").write_text("\n".join(["c" * 800, "@../argus-core/SUITE.md", *(f"@{r}" for r in refs)]) + "\n",
+                                   encoding="utf-8")
+    total, broken = pack_savings.orientation(repo)
+    assert total == len((repo / "CLAUDE.md").read_text()) // 4 + 100  # SUITE.md only
+    assert broken == refs
+
+
 def test_refresh_writes_report_and_appends_history(tmp_path: Path):
     out, repo, files = _demo(tmp_path)
     eco = tmp_path / "ecosystem.md"

@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.hashing import sha256_hex
 
 PUBLIC_PAGES = ("overview", "architecture", "interfaces", "integration")  # never "findings"
@@ -338,8 +339,9 @@ def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_pa
                 missing = True  # a page with no title can't be listed: the repo is left out, not the export
                 break
             try:
-                md = (base / entry["file"]).read_text(encoding="utf-8")
-            except (OSError, KeyError, TypeError, UnicodeDecodeError):
+                # the page file must stay inside the repo's wiki dir (links followed), or the repo is left out
+                md = safe_join(base, entry["file"], label="page file").read_text(encoding="utf-8")
+            except (OSError, KeyError, TypeError, UnicodeDecodeError, PathRefused):
                 missing = True  # a listed page that can't be read: the repo is left out, never half-shipped
                 break
             md = _MERMAID.sub("", md)  # diagrams are omitted until they are rendered to SVG at build time

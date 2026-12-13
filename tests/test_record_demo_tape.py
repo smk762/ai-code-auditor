@@ -49,3 +49,15 @@ def test_a_tape_written_outside_the_repo_is_reported(tmp_path: Path, monkeypatch
     assert mod.main() == 0
     assert json.loads(out.read_text()) == {"counts": counts}
     assert f"wrote {out}: 0 packs" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("pid", ["../outside", "ABS", "a/../../outside", ".hidden"])
+def test_a_pack_id_that_is_not_a_plain_name_is_refused_before_any_read(pid: str, tmp_path: Path, monkeypatch) -> None:
+    # #771 (data-path-join): a pack id from run.yaml becomes a file name under the packs dir
+    (tmp_path / "outside.yaml").write_text("id: planted\n")
+    pid = str(tmp_path / "outside") if pid == "ABS" else pid
+    mod = _load(monkeypatch, tmp_path, json.dumps({"repo": "r", "packs": {pid: "abc1234"}}))
+    monkeypatch.setattr(mod, "git", lambda mirror, *args: pytest.fail("looked up a commit for a refused run"))
+    monkeypatch.setattr(sys, "argv", ["record_demo_tape.py", "--reports", str(tmp_path)])
+    with pytest.raises(SystemExit, match="pack id"):
+        mod.main()
