@@ -47,6 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import anthropic  # noqa: E402
+from argus_cortex.fs import PathRefused, safe_name  # noqa: E402
 
 from auditor import secret_screen  # noqa: E402
 from auditor.chunker import extract_code_units  # noqa: E402
@@ -600,8 +601,9 @@ def copy_baseline(baseline_run: Path, run: Path, repo_names: list[str], src_arm:
     for r in old:
         if r["arm"] != src_arm or r["repo"] not in repo_names or "error" in r:
             continue
-        src = baseline_run / "pages" / r["repo"] / src_arm / f"{r['page']}.md"
-        dst = run / "pages" / r["repo"] / dst_arm / f"{r['page']}.md"
+        page = safe_name(r["page"], label="page")  # a run file's value becomes a path segment
+        src = baseline_run / "pages" / r["repo"] / src_arm / f"{page}.md"
+        dst = run / "pages" / r["repo"] / dst_arm / f"{page}.md"
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, dst)
         recs.append({**r, "arm": dst_arm, "citations": check_citations(src.read_text(), repos[r["repo"]])})
@@ -622,7 +624,11 @@ def earlier_pages(run: Path) -> list[dict]:
             continue
         if not isinstance(r, dict) or "error" in r or not {"repo", "arm", "page"} <= r.keys():
             continue
-        if (run / "pages" / r["repo"] / r["arm"] / f"{r['page']}.md").is_file():
+        try:  # each value becomes a path segment: one that isn't a plain name is dropped, like a cut-short line
+            repo, arm, page = (safe_name(r[k], label=k) for k in ("repo", "arm", "page"))
+        except PathRefused:
+            continue
+        if (run / "pages" / repo / arm / f"{page}.md").is_file():
             keep[(r["repo"], r["arm"], r["page"])] = r
     return list(keep.values())
 

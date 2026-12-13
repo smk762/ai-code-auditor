@@ -59,3 +59,17 @@ def test_unknown_repos_and_stray_files_under_pages_are_skipped(we, repo, tmp_pat
     results = we.stage_judge(run, concurrency=1)
     assert [(r["repo"], r["page"]) for r in results] == [("svc", "overview")] and len(judged) == 1
     assert sorted(results[0]["labels"].values()) == ["haiku", "opus"]
+
+
+def test_earlier_pages_drops_a_record_whose_names_leave_the_run(we, tmp_path: Path) -> None:  # noqa: F811
+    # #771 (data-path-join): repo, arm and page from pages.jsonl become path segments under the run's pages dir
+    run = tmp_path / "run"
+    (run / "pages" / "svc" / "opus").mkdir(parents=True)
+    (run / "pages" / "svc" / "opus" / "overview.md").write_text("# ok\n")
+    (tmp_path / "planted.md").write_text("# outside\n")
+    recs = [{"repo": "svc", "arm": "opus", "page": "overview"},
+            {"repo": "svc", "arm": "opus", "page": "../../../planted"},
+            {"repo": "..", "arm": "..", "page": "planted"},
+            {"repo": "svc", "arm": "opus", "page": str(tmp_path / "planted")}]
+    (run / "pages.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+    assert we.earlier_pages(run) == [recs[0]]

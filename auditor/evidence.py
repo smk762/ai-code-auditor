@@ -58,6 +58,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from argus_cortex.fs import is_within
+
 from auditor import netns, validate_cache
 from auditor.proc import child_env, run as proc_run
 
@@ -214,11 +216,11 @@ def for_response(ev: dict[str, Any]) -> dict[str, Any]:
 
 def _inside(path: Path, parent: Path) -> str | None:
     """*path* relative to *parent*, both resolved, or None when it isn't inside (a symlinked tree
-    or an escaping path must become a note, not a ValueError that aborts the whole repro)."""
-    try:
-        return str(path.resolve().relative_to(parent.resolve()))
-    except ValueError:
+    or an escaping path must become a note, not a ValueError that aborts the whole repro). The containment
+    check is ``argus_cortex.fs.is_within`` (#771), which also answers no for a path it can't resolve."""
+    if not is_within(parent, path):
         return None
+    return str(Path(os.path.realpath(path)).relative_to(os.path.realpath(parent)))
 
 
 _PYTEST_RANK = {"skipped": 0, "passed": 1, "failed": 2, "error": 3}

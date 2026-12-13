@@ -86,15 +86,23 @@ def cited_file(pack: dict[str, Any], repo_path: Path | None = None) -> Path | No
 
 
 def orientation(repo_path: Path) -> tuple[int, list[str]]:
-    """Tokens auto-loaded in every session here, and the CLAUDE.md imports that don't resolve."""
+    """Tokens auto-loaded in every session here, and the CLAUDE.md imports that don't resolve.
+
+    An import is read only where it resolves (links followed) under the repo's parent directory, which holds the
+    suite's sibling checkouts (``@../argus-core/SUITE.md``); one that leads anywhere else, or a ``~`` one, counts as
+    broken."""
     total = sum(file_tokens(repo_path / name) for name in ORIENTATION_FILES)
     claude = repo_path / "CLAUDE.md"
     broken: list[str] = []
     if claude.is_file():
+        real = repo_path.resolve()  # where the repo really is: a linked or relative repo path keeps its own imports
         for ref in _IMPORT_RE.findall(claude.read_text(errors="ignore")):
-            target = Path(ref).expanduser()
-            target = target if target.is_absolute() else (repo_path / target)
-            if target.is_file():
+            rel = ref if ref.startswith("/") else f"{real.name}/{ref}"
+            try:
+                target = safe_join(real.parent, rel, allow_absolute=True, label="CLAUDE.md import")
+            except PathRefused:
+                target = None
+            if target is not None and target.is_file():
                 total += file_tokens(target)
             else:
                 broken.append(ref)

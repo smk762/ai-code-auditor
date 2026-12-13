@@ -36,6 +36,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from argus_cortex import fs
+
 from auditor import limits
 from auditor.fsutil import atomic_write_text
 from wiki import pages as pages_mod
@@ -115,17 +117,15 @@ def _ranges_from_history(repo, entry: dict[str, Any], page_dir: Path | None) -> 
 
 
 def _inside(root: Path, path: str) -> Path | None:
-    """``root / path`` when the index-supplied ``path`` is relative, has no ``..`` and resolves
-    under ``root`` (symlinks included); None otherwise, so a crafted citation can't read outside."""
-    p = Path(path)
-    if not path or p.is_absolute() or ".." in p.parts:
+    """``root / path`` resolved, when the index-supplied ``path`` is relative, has no ``..`` and resolves
+    under ``root`` (symlinks included): ``argus_cortex.fs.safe_join`` (#771). None otherwise, so a crafted
+    citation can't read outside."""
+    if ".." in Path(path).parts:
         return None
-    full = root / p
     try:
-        full.resolve().relative_to(root.resolve())
-    except (OSError, ValueError):
+        return fs.safe_join(root, path, label="cited path")
+    except fs.PathRefused:
         return None
-    return full
 
 
 def _read_cited(root: Path, path: str) -> tuple[str | None, str]:

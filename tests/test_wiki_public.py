@@ -543,3 +543,20 @@ def test_both_variants_share_the_cached_repo_context(tmp_path: Path, monkeypatch
         v_int, v_pub = sent[f"v/{page}"]["system"], sent[f"pv/{page}"]["system"]
         assert json.dumps(v_pub[:2], sort_keys=True) == json.dumps(v_int[:2], sort_keys=True)
         assert pages_mod.PUBLIC_RULES in v_pub[-1]["text"] and "cache_control" not in v_pub[-1]
+
+
+@pytest.mark.parametrize("planted", ["../../../outside.md", "ABS", "link.md"])
+def test_export_leaves_out_a_repo_whose_index_names_a_page_outside_its_wiki(wiki: Path, planted: str) -> None:
+    # #771 (data-path-join): INDEX.json's "file" is joined under the repo's wiki dir before it is read
+    secret = wiki.parent / "outside.md"
+    secret.write_text("# Outside the wiki\n")
+    d = wiki / "wiki" / "argus-good"
+    if planted == "link.md":
+        (d / "link.md").symlink_to(secret)
+    idx = json.loads((d / "INDEX.json").read_text())
+    idx["pages"][0]["file"] = str(secret) if planted == "ABS" else planted
+    (d / "INDEX.json").write_text(json.dumps(idx))
+    rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
+    assert "argus-good" not in rep.exported
+    assert rep.skipped["argus-good"].startswith("a listed page could not be read")
+    assert not any("Outside the wiki" in f.read_text() for f in (wiki / "wiki_public").rglob("*") if f.is_file())
