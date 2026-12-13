@@ -19,9 +19,17 @@ as ``other`` feedback. It expires with the night: the next night's run reads a f
 has no rows until a session there judges the rule wrong again. A run that starts after midnight UTC is a new night.
 Compare lanes started the same night share the file.
 
-It holds only packs at :data:`HELD_UP_TO` (MEDIUM) and below: #639 doesn't say HIGH and above may wait, so they still
-get their session. A held pack is skipped, never closed or wontfixed: it stays on the board, in bundles and in the
-next night's queue (CLAUDE.md: a scanner miss is a finding about the guard, not a reason to hide its packs).
+**How severe a held pack may be**: at or below the severity of the pack that was judged, which the row records as
+``severity``, read from the server's copy of that pack (never from the agent's text). A HIGH verdict holds the rule's
+HIGH, MEDIUM and LOW packs there; a MEDIUM one MEDIUM and LOW; a LOW one (perhaps a cheaper model's) only LOW. Several
+verdicts on the rule and repo the same night: the most severe judged pack sets the bar. Whatever was judged,
+:data:`HELD_CEILING` (HIGH) is the most severe a held pack may be: a CRITICAL pack is never held. A row with no known
+severity (one the code before this wrote, or a judged pack without one) holds up to :data:`OLD_CAP` (MEDIUM), as
+before; a candidate pack without a known severity counts as MEDIUM. So a wrong HIGH verdict costs a night: that rule's
+other HIGH packs in that repo wait until the next night's run.
+
+A held pack is skipped, never closed or wontfixed: it stays on the board, in bundles and in the next night's queue
+(CLAUDE.md: a scanner miss is a finding about the guard, not a reason to hide its packs).
 
 **The rule-fix pack** (:func:`ensure_fix_pack`): one ``rule_fix`` pack per rule, ``pack-rule-fix-<source>-<rule>``,
 in the repo the rule lives in (:data:`RULE_HOME`: argus-ci's catalogue for a suite rule, this repo's exclusions for
@@ -55,7 +63,8 @@ RULE_WHERE = {"suite": "its rule in argus-ci's `suite-rules/` (with a negative f
               "bandit": "its entry in `static_tools.BANDIT_LEFT_OUT` (or a path scope)"}
 FIXED = frozenset({"resolved", "unverified", "in_progress"})  # the session fixed the finding after all
 _SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
-HELD_UP_TO = "MEDIUM"  # the most severe a held pack may be: HIGH and above still get a session
+HELD_CEILING = "HIGH"  # the most severe a held pack may ever be, whatever was judged: CRITICAL always gets a session
+OLD_CAP = "MEDIUM"  # the cap of a hold row with no known severity (written before rows recorded one), as before
 REPORT_DIR = "pack_loop"
 PREFIX = "rule-holds-"
 MAX_LISTED = 50
@@ -85,9 +94,19 @@ def _severity(data: dict[str, Any]) -> str:
     return str((p.get("severity") if isinstance(p, dict) else "") or "").upper()
 
 
-def holdable(severity: str) -> bool:
-    """A pack at *severity* may be held: :data:`HELD_UP_TO` or below (an unknown severity counts as MEDIUM)."""
-    return _SEV_RANK.get(severity.upper(), _SEV_RANK["MEDIUM"]) >= _SEV_RANK[HELD_UP_TO]
+def _rank(severity: Any, unknown: str) -> int:
+    return _SEV_RANK.get(str(severity or "").upper(), _SEV_RANK[unknown])
+
+
+def cap(row: dict[str, Any]) -> int:
+    """The rank of the most severe pack *row* holds: its judged pack's ``severity``, never above
+    :data:`HELD_CEILING`; :data:`OLD_CAP` when the row has no known severity."""
+    return max(_rank(row.get("severity"), OLD_CAP), _SEV_RANK[HELD_CEILING])
+
+
+def holdable(severity: str, row: dict[str, Any]) -> bool:
+    """A pack at *severity* is held by *row*: at or below its :func:`cap` (an unknown severity counts as MEDIUM)."""
+    return _rank(severity, "MEDIUM") >= cap(row)
 
 
 def _file(output_dir: str | Path, night: str) -> Path:
@@ -111,16 +130,21 @@ def holds(output_dir: str | Path, night: str) -> list[dict[str, Any]]:
 def held(output_dir: str | Path, night: str, data: dict[str, Any]) -> str:
     """Why pre-flight holds this pack tonight, or "": its recorded rule and repo match a hold of *night*."""
     source, rule = scanner_rule(data)
-    if not rule or not night or not holdable(_severity(data)):
+    if not rule or not night:
         return ""
     repo, me = _repo(data), str(data.get("work_item_id") or "")
     hits = [h for h in holds(output_dir, night) if h.get("source") == source and h.get("rule") == rule
             and h.get("repo") == repo and h.get("pack_id") != me]
     if not hits:
         return ""
+    top = min(hits, key=cap)  # the most severe judged pack sets the bar
+    if not holdable(_severity(data), top):
+        return ""
+    bar = next(s for s, r in _SEV_RANK.items() if r == cap(top))
+    # Whatever follows " (" may change from night to night: pre-flight's one-note check compares what comes before it.
     return (f"rule_held: a session tonight judged {source} rule {rule} a false positive in {repo} "
-            f"({hits[0].get('pack_id')}), so its other packs there wait for the next night; "
-            f"{hits[0].get('fix_pack') or 'a rule-fix pack'} asks for the rule to be fixed")
+            f"({top.get('pack_id')}, judged at {bar}), so its other packs there at {bar} and below wait for the "
+            f"next night; {top.get('fix_pack') or 'a rule-fix pack'} asks for the rule to be fixed")
 
 
 def judged_wrong(output_dir: str | Path, pack_id: str, *, started_at: str, status_after: str, agent: str) -> str:
@@ -166,8 +190,9 @@ def _build(source: str, rule: str, fps: list[dict[str, str]], base: str) -> Any:
                 f"**Rule:** {source} `{rule}`",
                 "",
                 (f"Pack-loop sessions judged {len(fps)} of this rule's findings false positives (in "
-                f"{', '.join(repos)}). Each night one does, the rule's other packs at MEDIUM and below in that repo "
-                "wait for the next night (pre-flight `rule_held`); they are not closed."),
+                f"{', '.join(repos)}). Each night one does, the rule's other packs in that repo at or below the judged "
+                "pack's severity (never CRITICAL) wait for the next night (pre-flight `rule_held`); they are not "
+                "closed."),
                 "",
                 "**Judged false positive:**",
                 *listed,
@@ -264,7 +289,7 @@ def after_session(output_dir: str | Path, night: str, *, pack_id: str, started_a
     except Exception:  # noqa: BLE001 — the hold still saves tonight's sessions; the listing waits for the next one
         logger.exception("pack-loop: couldn't list %s on the %s rule %s fix pack", pack_id, source, rule)
     row = {"night": night, "source": source, "rule": rule, "repo": repo, "pack_id": pack_id, "why": why,
-           "at": started_at, "fix_pack": fix, "fix_pack_was": happened}
+           "severity": _severity(data), "at": started_at, "fix_pack": fix, "fix_pack_was": happened}
     record(output_dir, night, row)
     logger.info("pack-loop: %s rule %s held in %s tonight after %s (%s); %s %s", source, rule, repo, pack_id, why,
                 fix, happened)
