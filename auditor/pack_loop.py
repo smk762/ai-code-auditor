@@ -27,11 +27,11 @@ pack as ``other`` feedback. The pack itself is untouched: only pack GC closes on
 holds that rule's other packs in that repo at or below the judged pack's severity (never CRITICAL) for the rest of
 the night (pre-flight ``rule_held``) and lists the pack on the rule's one ``rule_fix`` pack, which a person picks up.
 
-**Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
+**Model tiers** (:func:`route`): Opus for CRITICAL and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
-tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models' shares (10% each of
-MEDIUM; of LOW, Gemini 10% and Grok 50%), then LOW split between Haiku and Sonnet, so agents can be compared on like
-work; what no comparison deals goes to Sonnet. Each
+tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today Gemini 10% of HIGH, the outside models' shares
+of MEDIUM (10% each) and Grok 50% of LOW, then LOW split between Haiku and Sonnet, so agents can be compared on like
+work; what no comparison deals goes to the tier's model (:data:`TIER_MODEL`: Opus for HIGH, Sonnet below). Each
 session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
 model that opened it. ``--model`` overrides.
 
@@ -120,6 +120,7 @@ from argus_cortex.fs import safe_name
 from auditor import (
     action_log,
     agent_tokens,
+    comparisons,
     http_open,
     limits,
     pack_feedback,
@@ -139,7 +140,8 @@ from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
 
-MODEL = "claude-opus-5-5"  # the most capable: HIGH and above, security packs, and a PR whose model isn't recorded
+# the most capable: CRITICAL, security packs, a HIGH pack no comparison deals, and a PR whose model isn't recorded
+MODEL = "claude-opus-5-5"
 SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
 AGENT = "claude-code:claude-opus-5.5"
@@ -164,12 +166,13 @@ SECURITY_TITLE = risk.SECURITY_TITLE
 # The tiers as data, read by route() and shown on the trust policy page (auditor/trust_policy.py). Order: Opus
 # severities first, then any security pack to Opus, then the tier's comparisons (config/comparisons.yaml), then the
 # tier's model; anything else goes to Opus. The severities are the risk tiers trust ranks are earned in
-# (auditor/risk.py), so the two can't drift.
-OPUS_SEVERITIES = risk.SEVERITIES["HIGH"]
+# (auditor/risk.py), so the two can't drift: Opus always takes risk's HIGH tier less what a HIGH comparison may deal
+# (comparisons.TIER_SEVERITIES), which leaves CRITICAL.
+OPUS_SEVERITIES = tuple(s for s in risk.SEVERITIES["HIGH"] if s not in comparisons.TIER_SEVERITIES["HIGH"])
 SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
 LOW_SEVERITIES = risk.SEVERITIES["LOW"]
 # What a pack of a split tier goes to when no comparison deals it an arm.
-TIER_MODEL = {"MEDIUM": SONNET, "LOW": SONNET}
+TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": SONNET}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
 # case is a full reply), so what a provider has left below it is left unspent tonight.
 OUTSIDE_MIN_SESSION_USD = 0.25
@@ -363,16 +366,14 @@ def security_reason(pick: Pick, *, cfg: Any = None) -> str:
 
 
 def route(pick: Pick) -> Route:
-    """Opus for HIGH and above and for any security pack. The rest by the hash-split comparisons of the pick's tier
+    """Opus for CRITICAL and for any security pack. The rest by the hash-split comparisons of the pick's tier
     (:func:`auditor.comparisons.walk`, holds by :func:`arm_hold`); what none deals goes to the tier's model
     (:data:`TIER_MODEL`). An unknown severity goes to Opus."""
-    from auditor import comparisons
-
     if pick.severity in OPUS_SEVERITIES:
         return Route(MODEL, "opus", pick.severity)
     if sec := security_reason(pick):
         return Route(MODEL, "opus", f"security: {sec}")
-    tier = next((t for t in TIER_MODEL if pick.severity in risk.SEVERITIES[t]), "")
+    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
     got = comparisons.walk(pick.id, tier, hold=lambda arm: arm_hold(arm.model, pick))
@@ -382,7 +383,8 @@ def route(pick: Pick) -> Route:
         return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{held}",
                      got.comparison.name)
     model = TIER_MODEL[tier]
-    return Route(model, "sonnet" if model == SONNET else tier.lower(), pick.severity + held)
+    kind = "opus" if model == MODEL else "sonnet" if model == SONNET else tier.lower()
+    return Route(model, kind, pick.severity + held)
 
 
 @dataclass

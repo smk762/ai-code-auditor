@@ -270,8 +270,14 @@ def test_a_mixed_tier_pr_counts_in_its_highest_tier() -> None:
 def test_one_tier_definition_serves_the_ranks_the_model_routing_and_the_action_record() -> None:
     from auditor import action_record, pack_loop
 
-    assert (pack_loop.LOW_SEVERITIES, pack_loop.SONNET_SEVERITIES, pack_loop.OPUS_SEVERITIES) == tuple(
-        risk.SEVERITIES[t] for t in risk.TIERS)
+    from auditor import comparisons
+
+    # Opus always takes risk's HIGH tier less what a HIGH comparison may deal (CRITICAL); together they are the tier
+    assert (pack_loop.LOW_SEVERITIES, pack_loop.SONNET_SEVERITIES, pack_loop.OPUS_SEVERITIES
+            + comparisons.TIER_SEVERITIES["HIGH"]) == tuple(risk.SEVERITIES[t] for t in risk.TIERS)
+    assert pack_loop.OPUS_SEVERITIES == ("CRITICAL",)
+    assert {t: comparisons.TIER_SEVERITIES[t] for t in ("LOW", "MEDIUM")} == {
+        t: risk.SEVERITIES[t] for t in ("LOW", "MEDIUM")}
     assert action_record.TIERS == risk.TIERS
     for tier, sevs in risk.SEVERITIES.items():
         for sev in sevs:

@@ -765,7 +765,8 @@ def _build_parser() -> argparse.ArgumentParser:
                          "(ai-audit-pack-loop-day.service). Without it, a run outside --nightly gives each outside "
                          "provider its whole spend.pack_loop_night_usd")
     pl.add_argument("--model", default="", help="Run every session on this model instead of routing by severity "
-                    "(Opus for HIGH+ and security packs, Sonnet for MEDIUM, Haiku or Sonnet for LOW)")
+                    "(Opus for CRITICAL and security packs; HIGH, MEDIUM and LOW by config/comparisons.yaml, else Opus "
+                    "for HIGH and Sonnet below)")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
     pl.add_argument("--claim-night", action="store_true",
                     help="The nightly unit's ExecCondition (auditor/night_start.py): exit 0 and record the start if "
