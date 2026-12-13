@@ -1,7 +1,7 @@
 """Hash-split comparisons (#546 task 6): which agent the pack loop gives each pack of a risk tier, declared in one
 place (``config/comparisons.yaml``), so agents can be compared on like work without an exclusive lane.
 
-A **comparison** has a name, a tier (``LOW`` or ``MEDIUM``), a salt, two or more arms (an agent id as the server
+A **comparison** has a name, a tier (``LOW``, ``MEDIUM`` or ``HIGH``), a salt, two or more arms (an agent id as the server
 credits it and the model the pack loop runs it on) and an optional start date. Each pack is dealt to one arm by a
 hash of its id (:func:`deal`), so the arms get comparable work, a pack keeps its arm on every retry and every night,
 and the deal can be checked by anyone with the id (:func:`explain`, ``ai-audit compare assign``,
@@ -14,8 +14,9 @@ and the deal can be checked by anyone with the id (:func:`explain`, ``ai-audit c
 
 ``pack_loop.route`` walks the comparisons of a pick's tier in order: the first that deals it an arm the pick may go
 to (:func:`auditor.pack_loop.arm_hold`) wins; a pack that falls through, or whose arm is held, goes on to the next,
-and one none deals goes to the tier's model. HIGH packs and every security or sensitive pack never reach a
-comparison: the tiers rule sends them to Opus first, and a HIGH comparison is refused on load. This one deal is the
+and one none deals goes to the tier's model. CRITICAL packs and every security or sensitive pack never reach a
+comparison: the tiers rule sends them to Opus first. A ``HIGH`` comparison deals only HIGH packs
+(:data:`TIER_SEVERITIES`), and a HIGH pack none deals goes to Opus (owner's call, 2026-12-13). This one deal is the
 pack loop's only split: the LOW Haiku/Sonnet trial and the outside models' shares (``pack_loop.outside`` in
 config/limits.yaml before this) are comparisons here, with the salts they had, so no pack changed arm.
 
@@ -23,6 +24,10 @@ A comparison may also name a **fixed sample** (``sample: samples/<name>.json``, 
 deal, drawn once by ``ai-audit compare draw`` from packs the loop would pick. The hash still deals every one of them
 (loading checks the file's arms against :func:`deal`, so the file can't move a pack), and a pack outside the sample
 falls through. ``ai-audit compare run`` works what is left of it, each pack once, so an arm stops at its sample size.
+
+An arm may carry a **stop** date: from that day (UTC) it deals nothing new, and a pack the hash gives it goes on
+to the next comparison as if the arm were held. The hash and the sample are unchanged, so the sample file still
+loads and what the arm did before the date is still reported. This is how an arm leaves a running comparison.
 
 Nothing here reads or moves a rank: a comparison informs a person (``auditor/comparison_report.py``).
 """
@@ -43,10 +48,13 @@ logger = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/comparisons.yaml"
 ENV = "AI_AUDIT_COMPARISONS_CONFIG"  # another file, for a test or a trial run
-SPLIT_TIERS = ("LOW", "MEDIUM")  # HIGH goes to Opus by the tiers rule: never split
+SPLIT_TIERS = ("LOW", "MEDIUM", "HIGH")
+# The severities a comparison of each tier deals. HIGH is risk's HIGH tier without CRITICAL: CRITICAL packs go to
+# Opus by the tiers rule (pack_loop.route), never split.
+TIER_SEVERITIES: dict[str, tuple[str, ...]] = {"LOW": ("LOW", "INFO"), "MEDIUM": ("MEDIUM",), "HIGH": ("HIGH",)}
 BAND_POINTS = 10000  # a pack's point in a shares split: sha256 mod this, / 100, in percent
 _NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9.]+)*")
-_ARM_KEYS = {"agent", "model", "share_pct"}
+_ARM_KEYS = {"agent", "model", "share_pct", "stop"}
 _KEYS = {"name", "tier", "salt", "start", "arms", "note", "sample"}
 
 
@@ -59,6 +67,10 @@ class Arm:
     agent: str  # canonical agent id (trailers.parse_agent), as the server credits the arm's validations
     model: str  # what the pack loop runs the arm on (pack_loop.session_agent(model) == agent)
     share_pct: float | None = None
+    stop: date | None = None  # from this day (UTC) the arm deals nothing new: its packs go on to the next comparison
+
+    def stopped(self, today: date) -> bool:
+        return self.stop is not None and today >= self.stop
 
 
 @dataclass(frozen=True)
@@ -111,6 +123,7 @@ class Comparison:
                 "sample_per_arm": {a.agent: sum(1 for _, g in self.sample_ids if g == a.agent)
                                    for a in self.arms} if self.sample else None,
                 "arms": [{"agent": a.agent, "model": a.model, "share_pct": a.share_pct,
+                          "stop": a.stop.isoformat() if a.stop else None,
                           "source": f"{self.source}: comparisons[{self.name}].arms"} for a in self.arms]}
 
 
@@ -148,7 +161,7 @@ def config_file() -> Path:
     return Path(os.getenv(ENV, "").strip() or config_path("comparisons.yaml", CONFIG_PATH))
 
 
-def _date(v: Any, where: str) -> date | None:
+def _date(v: Any, where: str, key: str = "start") -> date | None:
     if v is None or v == "":
         return None
     if isinstance(v, datetime):
@@ -158,7 +171,7 @@ def _date(v: Any, where: str) -> date | None:
     try:
         return date.fromisoformat(str(v))
     except ValueError:
-        raise ComparisonsError(f"{where}: start must be a date (YYYY-MM-DD), got {v!r}") from None
+        raise ComparisonsError(f"{where}: {key} must be a date (YYYY-MM-DD), got {v!r}") from None
 
 
 def _arm(raw: Any, where: str) -> Arm:
@@ -181,7 +194,8 @@ def _arm(raw: Any, where: str) -> Arm:
     share = raw.get("share_pct")
     if share is not None and (isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 100):
         raise ComparisonsError(f"{where}: share_pct must be a percentage, more than 0 and at most 100, got {share!r}")
-    return Arm(agent=agent, model=model, share_pct=None if share is None else float(share))
+    return Arm(agent=agent, model=model, share_pct=None if share is None else float(share),
+               stop=_date(raw.get("stop"), where, "stop"))
 
 
 def _sample(c: Comparison, rel: str, base: Path | None, where: str) -> tuple[tuple[str, str], ...]:
@@ -225,9 +239,6 @@ def _comparison(raw: Any, i: int, source: str, base: Path | None = None) -> Comp
         raise ComparisonsError(f"{where}: name must be lowercase words and digits joined by '-', got {name!r}")
     where = f"{source}: comparisons[{name}]"
     tier = str(raw.get("tier") or "").upper()
-    if tier == "HIGH":
-        raise ComparisonsError(f"{where}: HIGH packs go to Opus by the tiers rule (pack_loop.route) and are never "
-                               "split; a person changes that rule before a HIGH comparison can run")
     if tier not in SPLIT_TIERS:
         raise ComparisonsError(f"{where}: tier must be one of {', '.join(SPLIT_TIERS)}, got {raw.get('tier')!r}")
     arms_raw = raw.get("arms")
@@ -371,7 +382,7 @@ def walk(pack_id: str, tier: str, *, hold: Any = None, today: date | None = None
         if arm is None:
             got.steps.append(Step(c.name, "falls_through", why=f"{how}: past the {c.covers_pct:g}% the arms share"))
             continue
-        held = hold(arm) if hold else ""
+        held = f"the arm stopped on {arm.stop}" if arm.stopped(today) else (hold(arm) if hold else "")
         if held:
             got.steps.append(Step(c.name, "held", arm, f"{how}: {arm.agent}'s, held: {held}"))
             continue

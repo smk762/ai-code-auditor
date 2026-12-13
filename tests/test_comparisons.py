@@ -50,17 +50,23 @@ def _h(salt: str, pid: str) -> int:
 # only widens: every pack Grok had stays Grok's, Gemini's 10% is the same packs, and the new packs come out of the
 # LOW trial's remainder. MEDIUM stays 10% each.
 GROK_SHARE = {"MEDIUM": 10.0, "LOW": 50.0, "INFO": 50.0}
+# Owner's call 2026-12-13: Gemini works MEDIUM and HIGH only. Its LOW arms are stopped, not removed, so its LOW band
+# falls through to the trial and Grok's band (10-60) doesn't move; outside-high deals it 10% of HIGH by its own salt.
+GEMINI_STOPPED = {"LOW", "INFO"}
 
 
 def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
     """The pack loop's split before #546 task 6, copied as the oracle: pack_loop.outside (Gemini and Grok, tier
     sonnet, 10% each, model-id order, salt outside-1), then the LOW trial (salt low-haiku-vs-sonnet-1, mod 2); with
-    Grok's LOW band widened to :data:`GROK_SHARE` on 2026-12-10."""
+    Grok's LOW band widened to :data:`GROK_SHARE` on 2026-12-10; Gemini off LOW and on 10% of HIGH (2026-12-13)."""
+    if severity == "HIGH":
+        high = _h("outside-high", pid) % 10000 / 100 < 10.0
+        return "gemini/gemini-4-neon" if high and outside_may else pack_loop.MODEL
     point = _h("outside-1", pid) % 10000 / 100
     edge = 0.0
     for model, share in (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", GROK_SHARE[severity])):
         lo, edge = edge, edge + share
-        if lo <= point < edge and outside_may:
+        if lo <= point < edge and outside_may and not (model.startswith("gemini/") and severity in GEMINI_STOPPED):
             return model
     if severity == "MEDIUM":
         return pack_loop.SONNET
@@ -80,7 +86,7 @@ def test_the_checked_in_comparisons_deal_every_pack_as_the_old_split_did(monkeyp
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
     set_limits({"spend.pack_loop_night_usd.xai": 5, "spend.pack_loop_night_usd.gemini": 5})
     monkeypatch.setattr(model_scope, "opted_in", lambda repo, **kw: opted_in)
-    for severity in ("MEDIUM", "LOW", "INFO"):
+    for severity in ("HIGH", "MEDIUM", "LOW", "INFO"):
         for i in range(3000):
             pid = f"pack-r-{i:05x}"
             assert pack_loop.route(_p(pid, severity)).model == _old_route_model(pid, severity, opted_in), (severity, pid)
@@ -108,8 +114,10 @@ def test_a_comparison_before_its_start_deals_nothing(set_comparisons):
 
 
 @pytest.mark.parametrize("bad, says", [
-    ("  - {name: x, tier: HIGH, arms: [{agent: 'claude-code:claude-opus-5.5', model: claude-opus-5-5}, "
-     "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}", "never split"),
+    ("  - {name: x, tier: CRITICAL, arms: [{agent: 'claude-code:claude-opus-5.5', model: claude-opus-5-5}, "
+     "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}", "tier must be one of"),
+    ("  - {name: x, tier: LOW, arms: [{agent: 'claude-code:claude-haiku-5.5', model: claude-haiku-5-5, stop: soon}, "
+     "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]}", "stop must be a date"),
     ("  - {name: x, tier: LOW, arms: [{agent: 'fix-loop:grok-4.7', model: xai/grok-4.7, share_pct: 101}]}",
      "percentage"),
     ("  - {name: x, tier: LOW, arms: [{agent: 'fix-loop:grok-4.7', model: xai/grok-4.7, share_pct: 10}, "
@@ -146,12 +154,17 @@ SENSITIVE = ({"finding_class": "injection"}, {"finding_class": "secret_exposure"
              {"title": "Token leak in logs"})
 
 
-def test_a_sensitive_or_high_pack_is_never_dealt_by_any_comparison(tmp_path, set_comparisons):
-    """Whatever the config holds, the tiers rule takes HIGH and every security or sensitive pack to Opus before a
-    comparison sees it, and assign says so."""
-    set_comparisons(TRIAL_ONLY + TRIAL_ONLY.split("\n", 1)[1].replace(TRIAL, "second").replace("LOW", "MEDIUM"))
-    entries = [_e(f"s{i}-{sev}", severity=sev, **kw) for i, kw in enumerate(SENSITIVE) for sev in ("LOW", "MEDIUM")]
-    entries += [_e(f"h-{sev}", severity=sev) for sev in ("HIGH", "CRITICAL", "")]
+HIGH_TOO = (TRIAL_ONLY + TRIAL_ONLY.split("\n", 1)[1].replace(TRIAL, "second").replace("LOW", "MEDIUM")
+            + TRIAL_ONLY.split("\n", 1)[1].replace(TRIAL, "third").replace("LOW", "HIGH"))
+
+
+def test_a_sensitive_or_critical_pack_is_never_dealt_by_any_comparison(tmp_path, set_comparisons):
+    """Whatever the config holds, even a HIGH comparison, the tiers rule takes CRITICAL, an unknown severity and every
+    security or sensitive pack (HIGH ones too) to Opus before a comparison sees it, and assign says so."""
+    set_comparisons(HIGH_TOO)
+    entries = [_e(f"s{i}-{sev}", severity=sev, **kw) for i, kw in enumerate(SENSITIVE)
+               for sev in ("LOW", "MEDIUM", "HIGH")]
+    entries += [_e(f"h-{sev}", severity=sev) for sev in ("CRITICAL", "")]
     _index(tmp_path, entries)
     for e in entries:
         r = pack_loop.route(comparison_report._pick(e))
@@ -160,6 +173,47 @@ def test_a_sensitive_or_high_pack_is_never_dealt_by_any_comparison(tmp_path, set
         assert got["excluded"] and got["comparison"] is None and got["steps"] == [], e
     d = comparison_report.dealt(entries, comparisons.load())
     assert d["arm"] == {} and sum(d["eligible"].values()) == 0
+
+
+def test_a_plain_high_pack_is_dealt_by_a_high_comparison_and_else_goes_to_opus(tmp_path, set_comparisons):
+    """HIGH opened to comparisons (owner, 2026-12-13): a non-security HIGH pack is dealt by the HIGH comparison's
+    hash; with none it goes to Opus, the tier's model, as before."""
+    set_comparisons(HIGH_TOO)
+    third = comparisons.by_name("third")
+    for i in range(40):
+        pid = f"pack-r-{i}"
+        r = pack_loop.route(_p(pid, "HIGH"))
+        assert (r.model, r.comparison) == (third.arms[_h("third", pid) % 2].model, "third"), pid
+    set_comparisons(TRIAL_ONLY)
+    r = pack_loop.route(_p("pack-r-1", "HIGH"))
+    assert (r.model, r.tier, r.comparison) == (pack_loop.MODEL, "opus", "")
+    _index(tmp_path, [_e("pack-r-1", severity="HIGH")])
+    got = comparison_report.assign(tmp_path, "pack-r-1")
+    assert not got["excluded"] and got["model"] == pack_loop.MODEL
+
+
+def test_a_stopped_arm_deals_nothing_from_its_date_and_its_packs_go_on(set_comparisons):
+    """An arm with a stop date leaves a running comparison: before the date it deals as it always did, from the
+    date its packs are held and go on to the next comparison; no other arm's pack moves."""
+    shares = ('comparisons:\n  - name: out\n    tier: LOW\n    arms:\n'
+              '      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 30, stop: 2026-12-13}\n'
+              '      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 30}\n'
+              + TRIAL_ONLY.split("\n", 1)[1])
+    set_comparisons(shares)
+    before, on = datetime(2026, 12, 12).date(), datetime(2026, 12, 13).date()
+    seen = set()
+    for i in range(300):
+        pid = f"pack-{i}"
+        a, b = comparisons.walk(pid, "LOW", today=before), comparisons.walk(pid, "LOW", today=on)
+        if a.arm and a.arm.model.startswith("gemini/"):
+            seen.add("stopped")
+            assert b.comparison.name == TRIAL and b.steps[0].outcome == "held"
+            assert "stopped on 2026-12-13" in b.steps[0].why
+        else:
+            assert (a.comparison.name, a.arm) == (b.comparison.name, b.arm), pid  # nobody else's pack moved
+    assert seen == {"stopped"}
+    shown = comparisons.load()[0].as_dict()["arms"]
+    assert [a["stop"] for a in shown] == ["2026-12-13", None]
 
 
 # ── where a pack falls: function, route, CLI ─────────────────────────────────

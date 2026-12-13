@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from auditor import comparisons
 from auditor.comparisons import Comparison
@@ -63,7 +63,7 @@ def _cmp(name: str, comps: list[Comparison] | None) -> tuple[Comparison, list[Co
 def draw(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | None = None,
          comps: list[Comparison] | None = None) -> dict[str, Any]:
     """The sample file's content for comparison *name*: up to *per_arm* packs per arm. Read-only."""
-    from auditor import autonomy, risk, work
+    from auditor import autonomy, work
     from auditor.comparison_report import _config_hold, excluded
     from auditor.pack_loop import select
     from auditor.providers import is_outside
@@ -80,7 +80,7 @@ def draw(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | Non
     walk_comps = [open_c if x.name == c.name else x for x in comps]
     on = max(now.date(), c.start) if c.start else now.date()
     index = {str(e.get("id")): e for e in work._index_entries(out)}
-    picks, _ = select(out, now=now, severities=list(risk.SEVERITIES[cast("risk.Tier", c.tier)]))
+    picks, _ = select(out, now=now, severities=list(comparisons.TIER_SEVERITIES[c.tier]))
     dropped: Counter[str] = Counter()
     pool: dict[str, list[Any]] = defaultdict(list)
     for p in picks:
@@ -186,7 +186,9 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
     passed = {str(s.get("id")): str(s.get("why") or "") for s in skipped}
     index = {str(e.get("id")): e for e in work._index_entries(out)} if left else {}
     arms: dict[str, dict[str, Any]] = {a.agent: {"model": a.model, "sample": 0, "attempted": 0, "left": 0,
-                                                 "runnable": [], "blocked": {}, "never": {}} for a in c.arms}
+                                                 "runnable": [], "blocked": {}, "never": {},
+                                                 "stopped": a.stop.isoformat() if a.stopped(now.date()) else None}
+                                       for a in c.arms}
     started = c.started(now.date())
     for pid, agent in c.sample_ids:
         a = arms[agent]
@@ -207,7 +209,8 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
                 why = ""
             elif mine := next((part for part in r.why.split("; ") if part.startswith(f"{name}:")), ""):
                 why = "its arm is held: " + mine.split("held: ", 1)[-1]  # e.g. the provider's key isn't in this env
-                never = "already failed" in why  # one fix-loop session a pack: that arm can't have it again
+                # one fix-loop session a pack: that arm can't have it again; a stopped arm takes nothing new
+                never = "already failed" in why or "the arm stopped on" in why
             elif r.tier == "opus":
                 # the tiers rule, which no comparison can override: sensitive work goes to Opus
                 change = ("reclassified as a security or sensitive pack" if r.why.startswith("security")
@@ -230,13 +233,12 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
         a["n_at_most"] = a["sample"] - sum(a["never"].values())  # the arm's honest n: what can still be worked
     return {"comparison": name, "sample": c.sample, "started": started, "arms": arms,
             "runnable": [pid for a in arms.values() for pid in a["runnable"]],
-            "complete": all(a["left"] == 0 for a in arms.values())}
+            "complete": all(a["left"] == 0 or a["stopped"] for a in arms.values())}
 
 
 def risk_severities(tier: str) -> tuple[str, ...]:
-    from auditor import risk
-
-    return tuple(risk.SEVERITIES[cast("risk.Tier", tier)])
+    """The severities a comparison of *tier* deals (HIGH: not CRITICAL, which goes to Opus)."""
+    return comparisons.TIER_SEVERITIES[tier]
 
 
 # select()'s skip reasons that a later night can't undo (the pack's own record, not the night's state)
