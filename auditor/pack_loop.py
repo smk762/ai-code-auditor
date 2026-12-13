@@ -1422,7 +1422,8 @@ def _hold_rule(out: Path, night: str, o: Outcome) -> None:
     """If *o*'s session judged a scanner rule's finding wrong, hold that rule in that repo tonight and list the
     pack on the rule's fix pack (:mod:`auditor.rule_hold`). Never stops the loop."""
     try:
-        rule_hold.after_session(out, night, pack_id=o.pick.id, started_at=o.started_at, status_after=o.status_after)
+        rule_hold.after_session(out, night, pack_id=o.pick.id, started_at=o.started_at, status_after=o.status_after,
+                                agent=agent_for(o.model))
     except Exception:  # noqa: BLE001 — a hold not recorded costs a session, never the run
         logger.exception("pack-loop: couldn't record a rule hold after %s", o.pick.id)
 

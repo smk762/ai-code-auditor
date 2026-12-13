@@ -14,6 +14,8 @@ from auditor import pack_feedback, pack_loop, pack_preflight, rule_hold
 RULE = "urllib-scheme-allowlist"
 NIGHT1, NIGHT2 = "2026-12-08", "2026-12-09"
 FIX = rule_hold.fix_pack_id("suite", RULE)
+MODEL = "claude-opus-5-5"
+AGENT = pack_loop.agent_for(MODEL)  # what the session's own work token resolves to on the feedback route
 
 
 def _pack(out: Path, pid: str, *, repo: str = "r", rule: str = RULE, source: str = "suite",
@@ -70,11 +72,11 @@ def loop(tmp_path, monkeypatch):
             worked.append(pick.id)
             status = "resolved"
             if pick.id in judged:
-                pack_feedback.record(out, pick.id, category="false_positive",
+                pack_feedback.record(out, pick.id, category="false_positive", agent=AGENT,
                                      message="wildcard-cors is the rule that is wrong here, not this one")
                 status = "wontfix"
             _set_status(out, pick.id, status)
-            return pack_loop.Outcome(pick=pick, started_at=started, cost_usd=0.3, status_after=status,
+            return pack_loop.Outcome(pick=pick, started_at=started, model=MODEL, cost_usd=0.3, status_after=status,
                                      result_line="RESULT: gave_up")
 
         rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
@@ -156,17 +158,82 @@ def test_a_pack_not_from_a_scanner_rule_never_holds_anything(loop):
 
 
 def test_what_counts_as_judged_wrong(tmp_path):
+    """Only the session's own ``false_positive`` feedback, left during the session, is a verdict on the rule: a bare
+    wontfix can mean "real but not worth it" (and the briefs ask for one on single harmless instances), and anyone
+    else's feedback on the pack in that window is not the session's verdict."""
     out = tmp_path
     _pack(out, "x")
     start = datetime.now(UTC).isoformat()
-    assert rule_hold.judged_wrong(out, "x", started_at=start, status_after="resolved") == ""
-    assert rule_hold.judged_wrong(out, "x", started_at=start, status_after="wontfix") == "wontfix"
-    pack_feedback.record(out, "x", category="too_big", message="needs a design decision first")
-    assert rule_hold.judged_wrong(out, "x", started_at=start, status_after="wontfix") == ""  # said why: not wrong
-    pack_feedback.record(out, "x", category="false_positive", message="the scheme is checked two lines up")
-    assert rule_hold.judged_wrong(out, "x", started_at=start, status_after="open") == "false_positive"
+
+    def judged(status: str = "wontfix", started: str = start) -> str:
+        return rule_hold.judged_wrong(out, "x", started_at=started, status_after=status, agent=AGENT)
+
+    assert judged("resolved") == ""
+    assert judged("wontfix") == ""  # wontfix alone blames no rule
+    pack_feedback.record(out, "x", category="false_positive", message="someone else thinks the rule is wrong",
+                         agent="claude-code:claude-haiku-5.5")
+    assert judged("wontfix") == ""  # another agent's feedback is not this session's verdict
+    pack_feedback.record(out, "x", category="too_big", message="needs a design decision first", agent=AGENT)
+    assert judged("wontfix") == ""  # said why: not wrong
+    pack_feedback.record(out, "x", category="false_positive", message="the scheme is checked two lines up",
+                         agent=AGENT)
+    assert judged("wontfix") == "false_positive"
+    assert judged("open") == "false_positive"  # feedback, then the claim released
+    pack_feedback.record(out, "x", category="too_big", message="a person or another agent, after the verdict",
+                         agent="claude-code:claude-haiku-5.5")
+    assert judged("wontfix") == "false_positive"  # someone else's later entry doesn't cancel it
+    assert judged("resolved") == ""  # it fixed the finding after all
     later = datetime.now(UTC).isoformat()  # feedback from before the session isn't this session's verdict
-    assert rule_hold.judged_wrong(out, "x", started_at=later, status_after="open") == ""
+    assert judged("open", later) == ""
+    assert rule_hold.judged_wrong(out, "x", started_at=start, status_after="wontfix", agent="") == ""
+
+
+def test_a_hold_is_recorded_even_when_the_rule_fix_pack_cant_be_written(tmp_path, monkeypatch):
+    out = tmp_path
+    _pack(out, "x")
+    start = datetime.now(UTC).isoformat()
+    pack_feedback.record(out, "x", category="false_positive", message="the scheme is checked two lines up",
+                         agent=AGENT)
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rule_hold, "ensure_fix_pack", boom)
+    row = rule_hold.after_session(out, NIGHT1, pack_id="x", started_at=start, status_after="wontfix", agent=AGENT)
+    assert row and row["fix_pack"] == FIX and row["fix_pack_was"] == "failed"
+    assert [h["pack_id"] for h in rule_hold.holds(out, NIGHT1)] == ["x"]
+
+
+def test_a_rule_fix_pack_with_a_malformed_entry_still_takes_new_false_positives(tmp_path):
+    out = tmp_path
+    rule_hold.ensure_fix_pack(out, "suite", RULE, {"pack_id": "a", "repo": "r", "why": "false_positive",
+                                                   "at": "2026-12-08T19:00:00+00:00"})
+    p = out / "agent_packs" / f"{FIX}.yaml"
+    d = yaml.safe_load(p.read_text())
+    d["governance"]["rule_fix"]["false_positives"][0] = {"pack_id": "a"}  # hand-edited: no repo, why or at
+    p.write_text(yaml.safe_dump(d))
+    _, happened = rule_hold.ensure_fix_pack(out, "suite", RULE, {"pack_id": "b", "repo": "r", "why": "false_positive",
+                                                                 "at": "2026-12-09T19:00:00+00:00"})
+    assert happened == "updated"
+    assert yaml.safe_load(p.read_text())["governance"]["related_findings"] == ["a", "b"]
+
+
+@pytest.mark.parametrize("closed", ["obsolete", "wontfix", "resolved"])
+def test_a_closed_rule_fix_pack_keeps_its_status_when_a_new_false_positive_is_listed(tmp_path, closed):
+    out = tmp_path
+    fp = {"pack_id": "a", "repo": "r", "why": "false_positive", "at": "2026-12-08T19:00:00+00:00"}
+    rule_hold.ensure_fix_pack(out, "suite", RULE, fp)
+    _set_status(out, FIX, closed)
+    p = out / "agent_packs" / f"{FIX}.yaml"
+    d = yaml.safe_load(p.read_text())
+    d["status_history"] = [{"status": closed, "note": "a person closed it", "at": "2026-12-08T20:00:00+00:00"}]
+    d["status_note"] = "a person closed it"
+    p.write_text(yaml.safe_dump(d))
+    _, happened = rule_hold.ensure_fix_pack(out, "suite", RULE, {**fp, "pack_id": "b"})
+    d = yaml.safe_load(p.read_text())
+    assert happened == "updated" and d["status"] == closed and d["status_note"] == "a person closed it"
+    assert [h.get("status") for h in d["status_history"]] == [closed]  # no "reported again" reopening
+    assert d["governance"]["related_findings"] == ["a", "b"]
 
 
 @pytest.mark.parametrize("prov, want", [
@@ -176,6 +243,8 @@ def test_what_counts_as_judged_wrong(tmp_path):
     ({"source": "llm", "finding_id": f"suite:{RULE}:a.py:3"}, ("", "")),       # not a scanner's pack
     ({"source": "semgrep", "finding_id": f"suite:{RULE}:a.py:3"}, ("", "")),  # id from another scanner
     ({"source": "semgrep"}, ("", "")),                                         # no recorded rule: never the title
+    ({"source": "semgrep", "finding_id": "semgrep:unknown:a.py:3"}, ("", "")),  # the scanner gave no rule id
+    ({"source": "bandit", "finding_id": "bandit:unknown:a.py:3"}, ("", "")),
 ])
 def test_the_rule_comes_only_from_the_packs_provenance(prov, want):
     assert rule_hold.scanner_rule({"provenance": prov, "narrative": {"title": "python.x.y"}}) == want
