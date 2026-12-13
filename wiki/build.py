@@ -291,6 +291,8 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
         if r is None or not r.ok:
             if r is not None:
                 res.pages_failed[page] = f"check-and-fix: {r.error or r.stop_reason}"
+            else:  # no verification result (its draft failed, or the id is gone): still a failure
+                res.pages_failed.setdefault(page, "check-and-fix: no verification result")
             if page in previous and (d / previous[page]["file"]).is_file():
                 entries[page] = previous[page] | {"stale": True}
             continue

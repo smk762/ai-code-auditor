@@ -111,3 +111,15 @@ def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> 
     fake.messages.batches.results = original  # the model answers in full this time
     rep = build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
     assert "overview" in rep.repos["svc"].pages_written and not rep.repos["svc"].pages_failed
+
+
+def test_requested_page_without_verification_id_is_reported_failed(tmp_path: Path) -> None:
+    d = tmp_path / "wiki" / "_public" / "svc"
+    d.mkdir(parents=True)
+    (d / "INDEX.json").write_text(json.dumps({"pages": [{"slug": "overview", "file": "overview.md"}]}))
+    (d / "overview.md").write_text("# old\n")
+    report = build_mod.BuildReport(repos={"svc": build_mod.RepoResult("svc")})
+    c = {"repo": SimpleNamespace(path=str(tmp_path)), "root": tmp_path, "verify": {},
+         "requested": {"overview"}}
+    build_mod._write_repo("svc", c, {}, report, tmp_path, public=True)
+    assert "overview" in report.repos["svc"].pages_failed
