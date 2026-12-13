@@ -82,7 +82,8 @@ import os
 import re
 import subprocess
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -99,6 +100,7 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "trust.json"
 HISTORY_NAME = "trust_history.jsonl"
+BUILD_LOCK_NAME = ".trust_build.lock"
 PRS_CACHE_NAME = "trust_prs.json"
 ATTRIBUTION_NAME = "trust_pr_attribution.json"
 UNKNOWN_AGENT = "unknown"  # trailers.UNKNOWN_AGENT
@@ -974,20 +976,30 @@ def is_agent_pr(title: str, body: str) -> bool:
 GitLog = Callable[[str, str], list[tuple[str, str, str]]]  # (repo, since_iso) -> [(sha, iso_date, message)]
 
 
-def mirror_git_log(mirror_paths: dict[str, Path]) -> GitLog:
-    """Commits on the mirror's ``origin/dev`` (else HEAD) since a date: (sha, date, full message)."""
+def mirror_git_log(mirror_paths: dict[str, Path], dev_tips: dict[str, tuple[Path, str]] | None = None) -> GitLog:
+    """Commits on the mirror's ``origin/dev`` (else HEAD) since a date: (sha, date, full message). A repo in
+    *dev_tips* is read at the dev tip fetched just now instead (a git dir and a commit, ``trust_recompute``): the
+    mirror's own ``origin/dev`` is as old as the nightly sync and misses a revert since."""
     def log(repo: str, since: str) -> list[tuple[str, str, str]]:
-        path = mirror_paths.get(repo)
-        if not path or not (path / ".git").exists():
-            raise FileNotFoundError(f"no mirror for {repo}")
-        for ref in ("origin/dev", "HEAD"):
-            r = subprocess.run(["git", "log", ref, f"--since={since}", "--format=%H%x1f%cI%x1f%B%x1e"],
-                               cwd=path, capture_output=True, encoding="utf-8", errors="replace",
-                               timeout=30, check=False)
-            if r.returncode == 0:
-                break
+        fmt = [f"--since={since}", "--format=%H%x1f%cI%x1f%B%x1e"]
+        if dev_tips and repo in dev_tips:
+            git_dir, sha = dev_tips[repo]
+            r = subprocess.run(["git", f"--git-dir={git_dir}", "log", sha, *fmt], capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=30, check=False)
+            if r.returncode != 0:  # never the mirror's older dev instead: the caller asked for this tip
+                raise RuntimeError(r.stderr.strip()[:200])
         else:
-            raise RuntimeError(r.stderr.strip()[:200])
+            path = mirror_paths.get(repo)
+            if not path or not (path / ".git").exists():
+                raise FileNotFoundError(f"no mirror for {repo}")
+            for ref in ("origin/dev", "HEAD"):
+                r = subprocess.run(["git", "log", ref, *fmt],
+                                   cwd=path, capture_output=True, encoding="utf-8", errors="replace",
+                                   timeout=30, check=False)
+                if r.returncode == 0:
+                    break
+            else:
+                raise RuntimeError(r.stderr.strip()[:200])
         out = []
         for rec in r.stdout.split("\x1e"):
             parts = rec.strip("\n").split("\x1f", 2)  # the message may itself hold 0x1f
@@ -1896,8 +1908,10 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
           packs_out: list[PackView] | None = None,
           packs_hook: Callable[[list[PackView]], list[PackView]] | None = None,
           attribution_out: dict[str, dict[str, Any]] | None = None,
-          came_back_out: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The trust report. *packs_hook* rewrites the loaded packs first: a what-if (``recurrence_labels.what_if``,
+          came_back_out: dict[str, dict[str, Any]] | None = None,
+          dev_tips: dict[str, tuple[Path, str]] | None = None) -> dict[str, Any]:
+    """The trust report. *dev_tips* are dev tips fetched just now, read for reverts in place of the mirror's
+    (:func:`mirror_git_log`). *packs_hook* rewrites the loaded packs first: a what-if (``recurrence_labels.what_if``,
     #334) builds the report as if some links existed, and never writes it. *attribution_out* gets each PR's
     attribution (:func:`attribute_prs`), for the caller to keep; *came_back_out*, each pack that came back (:func:`compute`)."""
     out = Path(output_dir)
@@ -1928,7 +1942,7 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     if attribution_out is not None:
         attribution_out.update(attribution)
     attach_code_times(scans, paths)
-    git_log = mirror_git_log(paths)
+    git_log = mirror_git_log(paths, dev_tips)
     now_ = now or datetime.now(UTC)
     try:
         commits, merged_by = mirror_pack_commits(paths, since=(now_ - timedelta(days=lookback_days())).isoformat())
@@ -1992,6 +2006,20 @@ def measured_without_scans(row: dict[str, Any]) -> bool:
     """A history row from a build that had no scans: it counts recurrences but has no scan persistence at all.
     Rows are never rewritten, so the three written on 2026-12-05 are left out where history is read instead."""
     return "scan_persistence" in row and row["scan_persistence"] is None and bool(row.get("recurrence_observed"))
+
+
+@contextmanager
+def build_lock(output_dir: str | Path | None = None) -> Iterator[None]:
+    """One trust build at a time over an output dir (``.trust_build.lock`` in it), waiting for the other: the
+    batch review's tail and ``ai-audit trust recompute`` each rewrite the trust report and move ranks on it, and
+    two at once log one rank change twice. Not re-entrant: taken by those two callers, never inside a step."""
+    import fcntl
+
+    out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / BUILD_LOCK_NAME).open("w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield  # closing the file releases the lock, also when the process dies
 
 
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:

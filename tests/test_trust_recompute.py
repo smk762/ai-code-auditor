@@ -165,3 +165,98 @@ def test_the_units_recompute_after_the_pack_loop_and_before_the_tags_failing_clo
     # before the tags: no "-", so a failed recompute fails the unit and `tag nightly` never runs
     assert _lines("ai-audit-tag-nightly.service", "ExecStartPre") == [cmd]
     assert _lines("ai-audit-tag-nightly.service", "ExecStart") == ["%h/ai-code-auditor/.venv/bin/ai-audit tag nightly"]
+
+
+# ── dev fetched for granted repos, and one build at a time (#825) ─────────────
+
+def _git(cwd: Path, *args: str) -> str:
+    import subprocess
+
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin", "HOME": str(cwd)}
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+@pytest.fixture
+def granted(local: Path, monkeypatch: pytest.MonkeyPatch):
+    """A repo with a live tag grant: a bare origin with dev, its mirror cloned at the first commit, and a pusher."""
+    from auditor import tag_grants
+
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_GIT_DIR", str(local / "cache"))
+    remote, mirror, pusher = local / "remote.git", local / "mirror", local / "pusher"
+    for d in (remote, pusher):
+        d.mkdir()
+    _git(remote, "init", "-q", "--bare", "-b", "dev")
+    _git(pusher, "init", "-q", "-b", "dev")
+    _git(pusher, "remote", "add", "origin", str(remote))
+    (pusher / "a.py").write_text("A = 1\n")
+    _git(pusher, "add", "-A")
+    _git(pusher, "commit", "-q", "-m", "Add a (#7)")
+    _git(pusher, "push", "-q", "origin", "dev")
+    _git(local, "clone", "-q", "-b", "dev", str(remote), str(mirror))
+    monkeypatch.setattr(trust_metrics, "mirror_paths", lambda *a, **k: {"demo": mirror})
+    monkeypatch.setattr(tag_grants, "live", lambda *a, **k: [{"id": "g1", "repo": "demo", "level": "nightly"}])
+    return remote, mirror, pusher
+
+
+def test_the_build_reads_a_revert_that_landed_after_the_mirrors_sync_and_writes_no_mirror(granted, local) -> None:
+    remote, mirror, pusher = granted
+    _git(pusher, "revert", "--no-edit", "HEAD")
+    _git(pusher, "push", "-q", "origin", "dev")
+    tip, synced = _git(pusher, "rev-parse", "HEAD"), _git(mirror, "rev-parse", "origin/dev")
+    tips = trust_recompute.dev_tips(local)
+    assert tips["demo"][1] == tip != synced
+    assert _git(mirror, "rev-parse", "origin/dev") == synced  # the mirror is as the nightly sync left it
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    subjects = lambda log: [m.splitlines()[0] for _, _, m in log("demo", since)]  # noqa: E731
+    assert subjects(trust_metrics.mirror_git_log({"demo": mirror})) == ["Add a (#7)"]
+    assert subjects(trust_metrics.mirror_git_log({"demo": mirror}, tips)) == ['Revert "Add a (#7)"', "Add a (#7)"]
+    # and the recompute hands the build those tips
+    seen: dict = {}
+    real = trust_metrics.mirror_git_log
+    trust_metrics.mirror_git_log = lambda paths, dev_tips=None: seen.update(tips=dev_tips) or real(paths, dev_tips)
+    try:
+        assert trust_recompute.run(local)["ok"]
+    finally:
+        trust_metrics.mirror_git_log = real
+    assert seen["tips"]["demo"][1] == tip
+
+
+def test_a_granted_repo_whose_dev_cant_be_fetched_fails_the_run_and_keeps_the_last_report(granted, local) -> None:
+    import shutil
+
+    remote, _mirror, _ = granted
+    kept = {"generated_at": "2026-12-13T03:41:00+00:00", "by_unit": {}, "marker": "the last good report"}
+    (local / trust_metrics.REPORT_NAME).write_text(json.dumps(kept))
+    shutil.rmtree(remote)
+    rep = trust_recompute.run(local)
+    assert not rep["ok"] and rep["failed"][:2] == ["trust_metrics", "autonomy"], rep
+    assert "demo" in rep["steps"]["trust_metrics"]["error"] and "fetched" in rep["steps"]["trust_metrics"]["error"]
+    assert json.loads((local / trust_metrics.REPORT_NAME).read_text()) == kept
+
+
+def test_a_granted_repo_with_no_mirror_fails_the_run(granted, local, monkeypatch) -> None:
+    monkeypatch.setattr(trust_metrics, "mirror_paths", lambda *a, **k: {})
+    rep = trust_recompute.run(local)
+    assert not rep["ok"] and "demo: no mirror" in rep["steps"]["trust_metrics"]["error"]
+
+
+def test_the_recompute_and_the_batch_tail_hold_one_build_lock(local: Path, monkeypatch) -> None:
+    import fcntl
+
+    def held() -> bool:
+        with (local / trust_metrics.BUILD_LOCK_NAME).open("w") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+
+    during: list[bool] = []
+    monkeypatch.setattr(autonomy, "refresh_quietly", lambda out: during.append(held()) or {})
+    assert trust_recompute.run(local)["ok"] and during == [True] and not held()
+    # the batch review's tail takes the same lock around the same five steps
+    tail = (ROOT / "pipelines/nightly_repo_audit.py").read_text()
+    block = tail[tail.index("with build_lock(cfg.output_dir):"):tail.index("# Gates last")]
+    for step in ("refresh_trust", "refresh_cost", "refresh_comparisons", "refresh_autonomy", "refresh_usage_store"):
+        assert "        logger.info(" in block and f"{step}(cfg.output_dir)" in block, step

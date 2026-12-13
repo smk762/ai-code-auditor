@@ -247,23 +247,24 @@ def run() -> None:
     from auditor.merge_enforcement import reconcile_quietly as reconcile_merges
 
     logger.info("merge reconciliation: %s", reconcile_merges(cfg.output_dir))
-    logger.info("trust metrics: %s", refresh_trust(cfg.output_dir))
-    # Cost efficiency (#546): read by nothing that ranks or gates (cost never moves a rank). The API serves this file.
-    from auditor.cost_efficiency import refresh_quietly as refresh_cost
-
-    logger.info("cost efficiency: %s", refresh_cost(cfg.output_dir))
-    # The hash-split comparisons' paired report (#546 task 6): informs a person, moves no rank. The API serves it.
-    from auditor.comparison_report import refresh_quietly as refresh_comparisons
-
-    logger.info("comparisons: %s", refresh_comparisons(cfg.output_dir))
-    # Trust-gated autonomy (#61): each (repo, class) moves at most one level on the fresh metrics.
     from auditor.autonomy import refresh_quietly as refresh_autonomy
-
-    logger.info("autonomy: %s", refresh_autonomy(cfg.output_dir))
-    # The stored action record and per-agent usage (#546): the API serves these files, never builds them.
+    from auditor.comparison_report import refresh_quietly as refresh_comparisons
+    from auditor.cost_efficiency import refresh_quietly as refresh_cost
+    from auditor.trust_metrics import build_lock
     from auditor.usage_store import refresh_quietly as refresh_usage_store
 
-    logger.info("action record: %s", refresh_usage_store(cfg.output_dir))
+    # One trust build at a time: `ai-audit trust recompute` (after the pack loop, before the tags) takes the same
+    # lock over these five, so a rank never moves twice on two builds at once (#825).
+    with build_lock(cfg.output_dir):
+        logger.info("trust metrics: %s", refresh_trust(cfg.output_dir))
+        # Cost efficiency (#546): read by nothing that ranks or gates (cost never moves a rank). The API serves it.
+        logger.info("cost efficiency: %s", refresh_cost(cfg.output_dir))
+        # The hash-split comparisons' paired report (#546 task 6): informs a person, moves no rank. The API serves it.
+        logger.info("comparisons: %s", refresh_comparisons(cfg.output_dir))
+        # Trust-gated autonomy (#61): each (repo, class) moves at most one level on the fresh metrics.
+        logger.info("autonomy: %s", refresh_autonomy(cfg.output_dir))
+        # The stored action record and per-agent usage (#546): the API serves these files, never builds them.
+        logger.info("action record: %s", refresh_usage_store(cfg.output_dir))
     # Gates last: they read the fresh metrics. The seeded-defect eval re-runs when it's a week old (#63).
     from auditor.trust_eval import evaluate_quietly
 
