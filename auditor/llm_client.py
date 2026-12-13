@@ -577,9 +577,12 @@ class LLMClient:
     def build_prompt_blocks(self, unit: CodeUnit, repo_path: str = "", instructions: str | None = None,
                             *, ttl: str | None = None) -> list[dict[str, Any]]:
         """build_prompt() as Anthropic text blocks, with prompt-cache breakpoints after the
-        ecosystem overview (same for every unit) and the repo briefing (same for every unit of
-        a repo). Joined, the blocks are exactly build_prompt(). *ttl* "1h" for batches, whose
-        requests run in no particular order; None is the 5-minute default.
+        ecosystem overview plus the scan instructions (same for every unit) and the repo briefing
+        (same for every unit of a repo). The instructions sit in the shared prefix, ahead of
+        anything that names the unit, so they are read from the cache instead of paid for on
+        every call (#414); the review key hashes their text, not their place, so moving them
+        re-keys nothing. Joined, the blocks are exactly build_prompt(). *ttl* "1h" for batches,
+        whose requests run in no particular order; None is the 5-minute default.
         """
         instructions = self.instructions if instructions is None else instructions
         file_ctx = build_file_briefing(
@@ -590,14 +593,13 @@ class LLMClient:
         )
         return prompt_blocks(
             [
-                (f"{self._ecosystem_overview}\n\n", True),
+                (f"{self._ecosystem_overview}\n\n" + (f"{instructions}\n\n" if instructions else ""), True),
                 (f"{self._repo_briefing}\n\n", True),
                 (
                     (
                         f"---\n{file_ctx}\n"
                         f"File: {unit.file_path}\n"
                         f"Symbol: {unit.symbol}\n\n"
-                        f"{instructions}\n\n"
                         f"```\n{unit.raw_text}\n```"
                     ),
                     False,
