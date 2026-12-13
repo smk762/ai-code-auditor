@@ -20,7 +20,8 @@ spend:
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
     gemini_usd: 30   # Google Gemini
-    xai_usd: 110     # xAI (Grok); was 30, raised 2026-12-10 for a 3-day measurement; re-evaluate after 2026-12-13
+    xai_usd: 0       # xAI (Grok): every API call refused since 2026-12-13 (owner: the API draws on the Grok plan's
+                     # weekly limit, shared with Cursor; Grok works through Cursor only for now). Was 110
     openai_usd: 10   # OpenAI
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
@@ -43,8 +44,8 @@ spend:
   # Default null. An outside provider's sessions also count toward its monthly cap under providers: above.
   pack_loop_night_usd:
     anthropic: 10   # Claude Code sessions
-    xai: 25         # Grok fix-loop sessions (auditor/fix_loop.py); the month cap under providers: still binds. Was 5,
-                    # raised 2026-12-10 for a 3-day measurement; re-evaluate after 2026-12-13 (Grok's LOW share is 50%)
+    xai: null       # Grok fix-loop sessions (auditor/fix_loop.py): none since 2026-12-13 (owner: Grok through Cursor
+                    # only for now), so the packs its comparisons deal go on to Claude. Was 25
     gemini: 5       # Gemini fix-loop sessions: likewise
     openai: null    # no OpenAI model takes packs
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
