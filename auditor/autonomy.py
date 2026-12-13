@@ -114,7 +114,9 @@ RETIRED_KEYS = {"window_prs": "earn", "min_days_at_level": "earn", "thresholds":
                 "unproven_breaks_run": "nothing: unproven packs count toward neither signal"}
 DEFAULT_TOLERANCE = 0.06
 DEFAULT_RC_AGE_NIGHTS = 3
-_TAG_KEYS = ("rc_age_nights", "next_version")
+DEFAULT_TRUST_MAX_AGE_HOURS = 1.0
+MAX_TRUST_MAX_AGE_HOURS = 24.0  # a day at most: past that the check means nothing
+_TAG_KEYS = ("rc_age_nights", "trust_max_age_hours", "next_version")
 _VERSION = re.compile(r"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$")
 # A level-era value (a profile's own autonomy.yaml is laid by its owner, and may be older than ranks) read as the rank
 # that permits no more than it did: draft_pr opened only drafts, which no rank does, so it reads as report.
@@ -160,6 +162,9 @@ class Config:
     # tagging levels (#608, auditor/server_tag.py): how many nights a nightly ages before an rc may tag it, and the
     # next version per repo, set by a person
     tag_rc_age_nights: int = DEFAULT_RC_AGE_NIGHTS
+    # hours old the trust report may be when the tag route judges harm from it (#641, server_tag._fresh). Here and
+    # not in config/limits.yaml: it is a threshold of the tag gate, so a change waits for a person (POLICY_PATHS)
+    tag_trust_max_age_hours: float = DEFAULT_TRUST_MAX_AGE_HOURS
     tag_next_version: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -250,9 +255,11 @@ def load_config(path: str | Path | None = None) -> Config:
 
 
 def _tag(raw: Any, base: Config, errors: list[str]) -> dict[str, Any]:
-    """The ``tag`` section (#608): ``rc_age_nights`` (a positive integer) and ``next_version`` (repo name -> ``X.Y.Z``,
-    plain numbers, no ``v`` and no suffix). Anything else is an error, never guessed at."""
-    out: dict[str, Any] = {"tag_rc_age_nights": base.tag_rc_age_nights, "tag_next_version": dict(base.tag_next_version)}
+    """The ``tag`` section (#608): ``rc_age_nights`` (a positive integer), ``trust_max_age_hours`` (more than 0, at
+    most :data:`MAX_TRUST_MAX_AGE_HOURS`) and ``next_version`` (repo name -> ``X.Y.Z``, plain numbers, no ``v`` and no
+    suffix). Anything else is an error, never guessed at."""
+    out: dict[str, Any] = {"tag_rc_age_nights": base.tag_rc_age_nights, "tag_next_version": dict(base.tag_next_version),
+                           "tag_trust_max_age_hours": base.tag_trust_max_age_hours}
     if raw is None:
         return out
     if not isinstance(raw, dict):
@@ -266,6 +273,11 @@ def _tag(raw: Any, base: Config, errors: list[str]) -> dict[str, Any]:
         errors.append("tag.rc_age_nights: must be a positive integer")
     else:
         out["tag_rc_age_nights"] = age
+    hours = raw.get("trust_max_age_hours", base.tag_trust_max_age_hours)
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 < hours <= MAX_TRUST_MAX_AGE_HOURS:
+        errors.append(f"tag.trust_max_age_hours: must be a number above 0, at most {MAX_TRUST_MAX_AGE_HOURS:g}")
+    else:
+        out["tag_trust_max_age_hours"] = float(hours)
     nv = raw.get("next_version", {})
     if nv is None:
         nv = {}
@@ -870,6 +882,8 @@ POLICY_PATHS: tuple[str, ...] = (
     "auditor/server_merge.py", "auditor/merge_grants.py",
     # the server-side tags (#608): the tag route's gate and the tag grants it honours
     "auditor/server_tag.py", "auditor/tag_grants.py",
+    # the recompute the nightly tags wait on (#641): which of its steps stop the tags, and what it reads dev from
+    "auditor/trust_recompute.py",
     # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
     "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
     "auditor/merge_enforcement.py",
