@@ -328,7 +328,7 @@ def test_the_fixer_reaches_only_the_proxy_and_the_judge_nothing(setup, monkeypat
         assert "ALL" in cmd and "no-new-privileges" in cmd and not any(":/home" in c or ".env" in c for c in cmd)
     up = []
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: up.append((cmd, kw.get("env") or {})) or real(["true"]))
-    monkeypatch.setattr(fr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fr, "wait_running", lambda name: None)  # readiness: tests/test_fixer_eval_run.py
     fr.up(argparse.Namespace(model="m", total_usd=1, run_usd=1, ledger=tmp), "m")
     assert ["docker", "network", "create", "--internal", fr.NET] in [c for c, _ in up]
     [(proxy, env)] = [(c, e) for c, e in up if fr.PROXY in c and "run" in c]
