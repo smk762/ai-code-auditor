@@ -37,6 +37,7 @@ from conductor.rest_window import (
     next_window_start_label,
     should_freeze_launches,
 )
+from conductor.scanner_failures import previous_night_errors
 from conductor.scanners import filter_by_dispositions, load_dispositions, run_scanners
 from conductor.schemas import (
     DecisionNeeded,
@@ -405,6 +406,7 @@ def run_rest_session(
         cost_usd_est=state.cost_usd_est,
         next_rest_window=next_window_start_label(rest),
         scanner_errors=list(state.scanner_errors),
+        previous_scanner_errors=previous_night_errors(out, run_id, rest.timezone),
     )
 
     packs = emit_packs_from_worker_results(
