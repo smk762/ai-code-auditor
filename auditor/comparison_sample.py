@@ -541,6 +541,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     month_left = loop_kw.get("month_left", loop.lane_left)
     ci_pass = ci or loop.ci_pass
     guard = guard or RepoGuard()
+    synced = loop_kw.pop("sync", None) or loop.MirrorSync()  # one sync per repo for the whole run, every lane
     t0 = datetime.now(UTC)
     rep = Report(started_at=t0.isoformat(timespec="seconds"))  # the CI passes; each lane fills its own beside it
     reps = {k: Report(started_at=rep.started_at) for k in by_lane}
@@ -569,7 +570,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
                 budget_usd=float(room or 0.0) if lane == ANTHROPIC else 0.0,
                 per_pack_usd=per_pack, deadline=deadline, ids=ids, report=reps[lane], locked=True,
                 ci=lambda *a, **k: [], recover_map={}, order=guard.order(lane, deadline=deadline, arms=arm_of), latest=False,
-                worker=reserving(loop_kw.get("worker") or loop.work_one, hold), **kw)
+                worker=reserving(loop_kw.get("worker") or loop.work_one, hold), sync=synced, **kw)
             if got is not None:
                 reps[lane] = got
         except BaseException as exc:  # noqa: BLE001 — kept, and raised once every lane has stopped
@@ -582,7 +583,8 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
                 rep.stopped = "another pack loop is running"
             else:
                 rep.recovered = loop.recover(out, api, recover_map if recover_map is not None else loop.checkouts())
-                first = ci_pass(out, binary=binary, per_pack_usd=per_pack, budget_left=left)  # last night's PRs
+                first = ci_pass(out, binary=binary, per_pack_usd=per_pack, budget_left=left,
+                                sync=synced)  # last night's PRs
                 rep.ci += first
                 loop._append_ci(out, first)
                 _premint([a.agent for a in c.arms])
@@ -602,7 +604,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
                     raise errors[0]
                 if any(getattr(o, "pr_url", "") for r in reps.values() for o in r.outcomes):
                     late = ci_pass(out, binary=binary, per_pack_usd=per_pack, budget_left=left,
-                                   wait_s=loop.CI_WAIT_S)  # tonight's PRs, once their checks finish
+                                   wait_s=loop.CI_WAIT_S, sync=synced)  # tonight's PRs, once their checks finish
                     rep.ci += late
                     loop._append_ci(out, late)
     except BaseException as exc:

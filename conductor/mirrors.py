@@ -156,8 +156,13 @@ def checkout_scan_branch(repo: Path, preferred: str = "dev", report: dict[str, s
     """Fetch + checkout preferred branch (dev), falling back to main/master.
 
     An existing local branch is updated with :func:`_update_local_branch`; its outcome goes in
-    ``report["update"]`` when *report* is given."""
-    _git(["fetch", "--all", "--prune"], repo, timeout=NETWORK_TIMEOUT_S)
+    ``report["update"]`` when *report* is given, and a failed fetch's error in ``report["fetch"]``.
+
+    Tags come along whatever commit they name (``--tags``), and a tag moved upstream moves here too (``--force``),
+    so a mirror holds the forge's tags; ``--prune`` drops deleted branches, never tags."""
+    f = _git(["fetch", "--all", "--prune", "--tags", "--force"], repo, timeout=NETWORK_TIMEOUT_S)
+    if f.returncode != 0 and report is not None:
+        report["fetch"] = (f.stderr or f"git fetch exited {f.returncode}").strip()[:300]
     candidates = [preferred, "main", "master"]
     for name in candidates:
         local = name
@@ -233,6 +238,9 @@ def _sync_mirror_item(
             rep: dict[str, str] = {}
             checked = checkout_scan_branch(path, preferred, report=rep)
             update = rep.get("update", "")
+            if rep.get("fetch"):  # origin/* is as old as the last fetch that worked: not synced
+                return MirrorSyncResult(name=name, path=str(path), ok=False, branch=checked, action="fetch-failed",
+                                        error=rep["fetch"])
             return MirrorSyncResult(
                 name=name, path=str(path), ok=True, branch=checked,
                 action=f"fetch+{update}" if update else "fetch",
@@ -352,3 +360,15 @@ def sync_mirrors(
         results.append(_sync_mirror_item(item, preferred=preferred))
     results.extend(ensure_checkout_aliases(cfg))
     return results
+
+
+def sync_repo(name: str, config_path: str | Path | None = None) -> MirrorSyncResult:
+    """Sync the one configured mirror called *name*, as :func:`sync_mirrors` would (its ``default_branch``).
+
+    A name no mirror has comes back failed, never as synced: a caller that needs a fresh mirror can't use one that
+    isn't configured."""
+    cfg = load_mirrors_config(config_path)
+    for item in cfg.get("mirrors") or []:
+        if str(item.get("name") or "") == name:
+            return _sync_mirror_item(item, preferred=str(cfg.get("default_branch") or "dev"))
+    return MirrorSyncResult(name=name, path="", ok=False, action="skip", error="no mirror configured")

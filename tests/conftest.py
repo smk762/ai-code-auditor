@@ -90,6 +90,17 @@ def _no_real_merge_app(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_mirror_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pack loop syncs a repo's mirror before its first session (``pack_loop.MirrorSync``): in a test that would
+    clone from GitHub into the test home. Every test's sync succeeds without git; tests of the sync call the real
+    ``sync_repo`` they imported."""
+    import conductor.mirrors as cm
+
+    monkeypatch.setattr(cm, "sync_repo", lambda name, config_path=None: cm.MirrorSyncResult(
+        name=name, path="", ok=True, action="test"))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests from reading or writing the real review cache under index/."""
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "0")

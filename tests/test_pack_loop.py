@@ -1452,3 +1452,65 @@ def test_transcript_path_never_globs_a_session_id(tmp_path: Path, sid: str) -> N
     (tmp_path / ".claude" / "x.jsonl").write_text("{}\n")
     assert pack_loop.transcript_path(sid_real, home=tmp_path) == proj / f"{sid_real}.jsonl"
     assert pack_loop.transcript_path(sid, home=tmp_path) is None
+
+
+# ── the mirror is synced before a repo's first worktree (owner's rule, 2026-12-13) ──
+
+def test_each_repo_is_synced_once_before_its_first_session_and_a_failed_sync_skips_it(tmp_path, monkeypatch):
+    import conductor.mirrors as cm
+
+    out = tmp_path / "out"
+    _index(out, [_e("a0", score=0.9), _e("b0", repo="b", file_path="/host/b/pkg/m.py", score=0.8),
+                 _e("a1", score=0.7), _e("b1", repo="b", file_path="/host/b/pkg/m.py", score=0.6)])
+    cos = _checkout(tmp_path)
+    (tmp_path / "b" / "pkg").mkdir(parents=True)
+    (tmp_path / "b" / "pyproject.toml").write_text("")
+    cos["b"] = tmp_path / "b"
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: cos)
+    events: list[str] = []
+
+    def sync_repo(name, config_path=None):
+        events.append(f"sync {name}")
+        return cm.MirrorSyncResult(name=name, path="", ok=name == "r", action="fetch-failed" if name != "r" else "ff",
+                                   error="" if name == "r" else "could not read from remote")
+
+    monkeypatch.setattr(cm, "sync_repo", sync_repo)
+
+    def work(pick, **_kw):
+        events.append(f"work {pick.id}")
+        return pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=1.0, status_after="resolved")
+
+    rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
+                        per_pack_usd=5, ci=lambda *_a, **_k: [], worker=work, holds=lambda *_a: "")
+    # one sync per repo per run, before its first session; the repo that couldn't sync runs nothing
+    assert events == ["sync r", "work a0", "sync b", "work a1"]
+    assert [o.pick.id for o in rep.outcomes] == ["a0", "a1"]
+    skipped = {o.pick.id: o.preflight for o in rep.preflight}
+    assert set(skipped) == {"b0", "b1"}
+    assert all("mirror sync failed" in why and "could not read from remote" in why for why in skipped.values())
+    assert not pack_feedback.for_pack(out, "b0")  # a reason about the run, not the pack
+
+
+def test_a_sync_that_raises_is_a_failed_sync(monkeypatch):
+    import conductor.mirrors as cm
+
+    def boom(name, config_path=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cm, "sync_repo", boom)
+    sync = pack_loop.MirrorSync()
+    assert "disk full" in sync("r") and sync.done == {"r": sync("r")}
+
+
+def test_ci_pass_starts_no_fix_session_in_a_repo_whose_mirror_could_not_sync(tmp_path):
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+
+    def fixer(*_a, **_k):
+        raise AssertionError("a fix session started on a stale mirror")
+
+    res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=1, budget_left=lambda *_a: 10, view=lambda _u: red,
+                            fixer=fixer, sleep=lambda _s: None, sync=lambda repo: f"mirror sync failed ({repo})")
+    assert res[0].error == "mirror sync failed (r)" and res[0].action != "fix"
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 0  # not counted as an attempt

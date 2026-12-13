@@ -46,6 +46,11 @@ else's. A pick a comparison dealt that the run passes over (its provider's budge
 stopping first) is written to ``pack_loop/skips-<date>.jsonl`` with why, so a comparison's report shows an uneven
 split instead of hiding it.
 
+**Mirror sync** (:class:`MirrorSync`): before a repo's first session of the run (a pick's, or a PR's in the CI pass),
+its mirror is synced to the forge's ``dev`` by the nightly sync (``conductor.mirrors.sync_repo``), once per repo per
+run, before the pre-flight reads it. A repo whose sync fails runs no session this run; its picks are logged as
+skipped with why (``preflight``), at no cost.
+
 Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev``, with the instructions the
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
 step stops at the open PR instead of watching CI), with a 1-hour prompt cache (:func:`session_env`), under
@@ -645,6 +650,35 @@ def _git(cwd: str | Path, *args: str) -> str:
                           timeout=300).stdout
 
 
+class MirrorSync:
+    """Each repo's mirror synced to the forge's ``dev`` once a run, before the run cuts its first worktree there.
+
+    The worktree itself comes from the working checkout, fetched just before (:func:`make_worktree`); what the mirror
+    holds is what the pre-flight and the brief read. The sync is the nightly one (``conductor.mirrors.sync_repo``,
+    the one writer of a mirror). Calling it with a repo answers ``""`` once its mirror is synced, else why it
+    couldn't be, remembered for the run: a failed sync is never retried into a stale base. Shared by the lanes of a
+    compare run, so it locks."""
+
+    def __init__(self) -> None:
+        self.done: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def __call__(self, repo: str) -> str:
+        from conductor import mirrors
+
+        with self._lock:
+            if repo not in self.done:
+                try:
+                    r = mirrors.sync_repo(repo)
+                    why = "" if r.ok else f"{r.action}: {r.error}"
+                except Exception as exc:  # noqa: BLE001 — a sync that raised is a sync that failed
+                    why = f"{type(exc).__name__}: {exc}"
+                self.done[repo] = f"mirror sync failed, skipped this run ({why})"[:300] if why else ""
+                if why:
+                    logger.warning("pack-loop: %s: %s", repo, self.done[repo])
+            return self.done[repo]
+
+
 def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
     """A fresh worktree beside *checkout*, on a new branch from ``origin/dev`` (house rules §1)."""
     checkout = Path(checkout)
@@ -1221,8 +1255,11 @@ def needs_human(url: str, cwd: Path, why: str) -> None:
 def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[..., float],
             wait_s: int = 0, model: str | None = None, view: Callable[[str], dict[str, Any]] = gh_view,
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
-            max_fixes: int = MAX_CI_FIXES) -> list[CiResult]:
+            max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows; send one fix session to each red or conflicting one.
+
+    A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None): when that
+    fails, the PR gets no session this pass and ``error`` says why.
 
     The fix session runs on *model* if given, else on the model that opened the PR (so a tier's cost includes its
     own CI fixes), else on :data:`MODEL`."""
@@ -1249,6 +1286,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         sleep(60)
     results = []
     paid: dict[str, float] = {}  # provider → this pass's own fix sessions, which budget_left can't see yet
+    synced = sync if sync is not None else MirrorSync()
 
     def room(*provider: str) -> float:
         return budget_left(*provider) - paid.get(provider[0] if provider else ANTHROPIC, 0.0)
@@ -1269,6 +1307,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
+            elif why := synced(r.repo):
+                r.error = why
             else:
                 p[counter] = int(p.get(counter) or 0) + 1
                 r.model = want
@@ -1405,13 +1445,15 @@ def _append_skips(output_dir: Path, run_started: str, skips: list[dict[str, Any]
         fh.write(json.dumps({"run_started_at": run_started, "skips": skips}) + "\n")
 
 
-def skip_preflight(out: Path, rep: Report, pick: Pick, why: str) -> None:
-    """Log a pick the pre-flight skipped (the run log, the report) and say why on the pack, as feedback."""
+def skip_preflight(out: Path, rep: Report, pick: Pick, why: str, *, feedback: bool = True) -> None:
+    """Log a pick the pre-flight skipped (the run log, the report) and, with *feedback*, say why on the pack."""
     logger.info("pack-loop: pre-flight skipped %s: %s", pick.id, why)
     now = datetime.now(UTC).isoformat(timespec="seconds")
     o = Outcome(pick=pick, started_at=now, ended_at=now, preflight=why, status_after=pick.status)
     rep.preflight.append(o)
     _append(out, o)
+    if not feedback:  # a reason about the run (its mirror sync), not the pack
+        return
     try:
         pack_preflight.feed_back(out, pick.id, why)
     except (OSError, ValueError) as exc:  # the run log has the reason; feedback is a courtesy to the next reader
@@ -1465,7 +1507,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
         month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None,
         report: Report | None = None, locked: bool = False,
-        order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True) -> Report:
+        order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True,
+        sync: Callable[[str], str] | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -1485,7 +1528,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     A compare run's **lane** (``auditor/comparison_sample.py``) is one of several runs at once in one process:
     *locked* says the caller holds :func:`run_lock` and has recovered (this run does neither), *order* hands the
     picks out (it is asked for the next only once the last is done, and may hold one back while another lane works
-    its repo), and *latest* False leaves ``LATEST.json`` to the caller. A *worker* may raise :class:`NotStarted`."""
+    its repo), and *latest* False leaves ``LATEST.json`` to the caller. A *worker* may raise :class:`NotStarted`.
+
+    *sync* (a :class:`MirrorSync`, a new one when None) syncs a repo's mirror once a run, before the first session
+    there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no session this run, and each of its
+    picks is logged as skipped with why, at no cost."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -1522,7 +1569,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return per_pack_usd if provider == ANTHROPIC else min(per_pack_usd, left(provider))
 
         # last run's PRs first: a red PR is closer to done than a new pack
-        rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model)
+        synced = sync if sync is not None else MirrorSync()
+        rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, sync=synced)
         _append_ci(out, rep.ci)
         misses: Counter[str] = Counter()  # sessions in a row without a decision, per provider
         ended: dict[str, str] = {}        # provider → why it runs no more sessions tonight
@@ -1594,6 +1642,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
                     passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
                     continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
+                if why := synced(pick.repo):  # before the pre-flight, which reads the mirror
+                    skip_preflight(out, rep, pick, why, feedback=False)
+                    continue  # nothing spent: not a session, not a miss
                 if why := check(pick.id, pick.status):
                     skip_preflight(out, rep, pick, why)
                     continue  # nothing spent: not a session, not a miss
@@ -1635,7 +1686,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                            f"per-severity limit reached ({', '.join(sorted(capped))})" if capped else
                            "no packs left to try")
         if any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
-            late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s)
+            late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s,
+                      sync=synced)
             rep.ci += late
             _append_ci(out, late)
     if latest:

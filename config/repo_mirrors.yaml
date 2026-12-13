@@ -1,5 +1,6 @@
 # Local git mirrors for night conductor — Argus suite + shared deps.
-# Auto-synced at the start of each `ai-audit rest-run` (checkout default_branch).
+# Auto-synced at the start of each `ai-audit rest-run` (checkout default_branch), and per repo by the pack loop
+# before that repo's first session of a run (auditor/pack_loop.py MirrorSync).
 # mithrandir omitted (HTTP status handoff only); argus-docs omitted (generated output).
 
 mirror_root: ~/mirrors

@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from conductor.mirrors import _sync_mirror_item, checkout_scan_branch
+from conductor.mirrors import _sync_mirror_item, checkout_scan_branch, sync_repo
 
 ENV_CFG = ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
 
@@ -122,3 +122,51 @@ def test_fast_forward_blocked_by_local_changes_is_not_a_rewrite(tmp_path: Path) 
     assert (mirror / "base.txt").read_text() == "upstream edit\n"
     assert "backup/" not in _git(mirror, "branch", "--list")
     assert "before fast-forward of dev" in _git(mirror, "stash", "list")
+
+
+def _remote_moves_on(other: Path) -> str:
+    """Upstream gets a new dev commit, a release tag on it, and a tag on a commit no branch holds."""
+    tip = _commit(other, "c.txt", "c\n", "c")
+    _git(other, "tag", "v0.2.0")
+    _git(other, "checkout", "-q", "--detach")
+    _commit(other, "d.txt", "d\n", "off every branch")
+    _git(other, "tag", "orphan-tag")
+    _git(other, "push", "-q", "origin", "dev", "v0.2.0", "orphan-tag")
+    _git(other, "checkout", "-q", "dev")
+    return tip
+
+
+def test_sync_repo_brings_the_named_mirror_to_the_forge_tip_with_its_tags(tmp_path: Path) -> None:
+    """The pack loop's sync before a repo's first worktree: origin/dev at the fresh tip, every tag fetched."""
+    mirror, other = _setup(tmp_path)
+    tip = _remote_moves_on(other)
+    cfg = tmp_path / "repo_mirrors.yaml"
+    cfg.write_text(f"default_branch: dev\nmirrors:\n  - name: m\n    path: {mirror}\n")
+
+    res = sync_repo("m", cfg)
+    assert res.ok and res.action == "fetch+ff"
+    assert _git(mirror, "rev-parse", "origin/dev") == tip == _git(mirror, "rev-parse", "HEAD")
+    assert {"v0.2.0", "orphan-tag"} <= set(_git(mirror, "tag", "--list").split())
+
+    unknown = sync_repo("not-a-mirror", cfg)
+    assert not unknown.ok and unknown.error == "no mirror configured"
+
+
+def test_a_moved_tag_moves_in_the_mirror_too(tmp_path: Path) -> None:
+    mirror, other = _setup(tmp_path)
+    _git(other, "tag", "nightly")
+    _git(other, "push", "-q", "origin", "nightly")
+    assert _sync_mirror_item({"name": "m", "path": str(mirror)}, preferred="dev").ok
+    tip = _commit(other, "c.txt", "c\n", "c")
+    _git(other, "tag", "-f", "nightly")
+    _git(other, "push", "-q", "-f", "origin", "dev", "nightly")
+    res = _sync_mirror_item({"name": "m", "path": str(mirror)}, preferred="dev")
+    assert res.ok, res.error
+    assert _git(mirror, "rev-parse", "nightly^{commit}") == tip
+
+
+def test_a_failed_fetch_is_a_failed_sync_never_a_stale_ok(tmp_path: Path) -> None:
+    mirror, _ = _setup(tmp_path)
+    _git(mirror, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    res = _sync_mirror_item({"name": "m", "path": str(mirror)}, preferred="dev")
+    assert not res.ok and res.action == "fetch-failed" and res.error
