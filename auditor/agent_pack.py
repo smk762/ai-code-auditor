@@ -1096,10 +1096,12 @@ class DirectResolveRefused(ValueError):
 class ValidatedPass:
     """What validate_patch hands the writer after a passing run: the only value that lets ``resolved`` skip the
     override reason. A record, not a flag, so nothing a request carries (a bool, string or dict from JSON) can
-    stand in for it; the API builds one only in ``_resolve_pack_after_validation``."""
+    stand in for it; the API builds one only in ``_resolve_pack_after_validation``. It names the pack it was built
+    for: the writer refuses it for any other pack, so one pack's pass can't resolve another."""
 
     repo: str
     tool: str = ""
+    pack_id: str = field(default="", kw_only=True)
 
 
 # A wontfix is a judgment about one pack's code (#645). On 2026-12-06/07 one note closed 1,709 packs nobody had looked
@@ -1186,6 +1188,9 @@ def update_pack_status(
         data = load_pack(output_dir, pack_id)
         if data is None:
             return None
+        if via_validate_patch is not None and via_validate_patch.pack_id != pack_id:
+            raise DirectResolveRefused(f"not {status}: the validate_patch pass was built for pack "
+                                       f"{via_validate_patch.pack_id or '(none)'!r}, not {pack_id!r}")
         pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
         current = pack.status or DEFAULT_PACK_STATUS
         if expect is not None and current not in expect:

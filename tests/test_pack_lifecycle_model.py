@@ -101,7 +101,7 @@ class PackLifecycle(RuleBasedStateMachine):
     @rule(pid=pack_ids)
     def resolve_by_evidence(self, pid: str) -> None:
         update_pack_status(self.out, pid, "resolved", "validate_patch: proven",
-                           via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+                           via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=pid))
         self._wrote(pid, "resolved")
 
     @rule(pid=pack_ids, reason=notes)

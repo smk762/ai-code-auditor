@@ -55,8 +55,18 @@ def test_an_override_is_recorded_with_its_reason_and_validate_patch_needs_none(t
     assert out["status"] == "resolved" and out["status_note"] == f"{OVERRIDE_PREFIX}{REASON} (from the pack page)"
     _seed(tmp_path, "pack-b")
     out = update_pack_status(tmp_path, "pack-b", "resolved", "validate_patch passed (repo=r, tool=pytest)",
-                             via_validate_patch=auditor.agent_pack.ValidatedPass("r"))
+                             via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id="pack-b"))
     assert out["status_note"] == "validate_patch passed (repo=r, tool=pytest)"
+
+
+def test_a_pass_built_for_another_pack_resolves_nothing(tmp_path: Path) -> None:
+    """A ValidatedPass is evidence for the pack validate_patch ran for, not for any pack a caller names with it."""
+    _seed(tmp_path)
+    _seed(tmp_path, "pack-b")
+    with pytest.raises(DirectResolveRefused, match="pack-b"):
+        update_pack_status(tmp_path, "pack-a", "resolved", "validate_patch passed",
+                           via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id="pack-b"))
+    assert load_pack(tmp_path, "pack-a")["status"] == "open"
 
 
 @pytest.mark.parametrize("claim", [True, 1, "true", {"passed": True}])
