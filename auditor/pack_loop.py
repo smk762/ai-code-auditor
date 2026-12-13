@@ -24,8 +24,8 @@ with no merged PR naming it). A pick that fails is skipped without a session: it
 pack as ``other`` feedback. The pack itself is untouched: only pack GC closes one.
 
 **Rule holds** (:mod:`auditor.rule_hold`, #639): a session that judges a scanner rule's finding a false positive
-holds that rule's other MEDIUM-and-below packs in that repo for the rest of the night (pre-flight ``rule_held``) and
-lists the pack on the rule's one ``rule_fix`` pack, which a person picks up.
+holds that rule's other packs in that repo at or below the judged pack's severity (never CRITICAL) for the rest of
+the night (pre-flight ``rule_held``) and lists the pack on the rule's one ``rule_fix`` pack, which a person picks up.
 
 **Model tiers** (:func:`route`): Opus for HIGH and above and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
