@@ -518,7 +518,9 @@ def test_the_page_shows_tagging_and_loads_the_forecast_apart(client) -> None:
     js = _tagging_script()
     assert "UI.getJSON(t.forecast)" in js, "the GitHub-reading forecast loads on its own, never blocking the page"
     assert "UI.until(g.expires)" in js
-    for field in ("lv.tags", "k.text", "g.reason", "g.by", "g.repo", "r.repo", "m)", "n.note", "e.message"):
+    # a would-tag row shows what its answer left to the act (a stale trust report, #825), not a bare dash
+    assert "Object.entries(x.not_checked || {})" in js and "Object.keys(x.not_checked || {}).length" in js
+    for field in ("lv.tags", "k.text", "g.reason", "g.by", "g.repo", "r.repo", "m)", "n.note", "e.message", "why"):
         assert f"esc({field}" in js, field
-    for code in ("ci_not_green", "dev_not_restricted", "tags_not_restricted", "rc_age"):
+    for code in ("ci_not_green", "dev_not_restricted", "tags_not_restricted", "rc_age", "harm_record_stale"):
         assert code not in js, "the page prints the server's conditions, never its own copy"
