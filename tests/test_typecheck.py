@@ -53,7 +53,6 @@ KNOWN = frozenset({
     "auditor/structure_packs.py",
     "auditor/structure.py",
     "auditor/suite_rules.py",
-    "auditor/suspension.py",
     "auditor/test_env_readiness.py",
     "auditor/timers.py",
     "auditor/topology_public.py",
