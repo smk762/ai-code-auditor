@@ -321,28 +321,37 @@ def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_pa
             report.skipped[name] = "not an argus repo (internal only)"
             continue
         if vis[name] != "public":
-            report.skipped[name] = f"GitHub visibility: {vis[name] or 'lookup failed'}"
+            report.skipped[name] = (f"GitHub visibility: {vis[name]}" if vis[name] else
+                                    "GitHub visibility lookup failed: check the GitHub token and network, then re-run "
+                                    "the export")
             continue
         # the public variant (built from scrubbed inputs) wins over the internal pages
         base = src / "_public" / name if (src / "_public" / name / "INDEX.json").is_file() else src / name
+        # every reason below ends with what to do; a full build rewrites each page's INDEX entry
+        rebuild = f"`ai-audit wiki build --public --repos {name}` (--dry-run first; it is paid)"
         try:
             idx = json.loads((base / "INDEX.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            report.skipped[name] = "no wiki built"
+            report.skipped[name] = f"no wiki built (no readable INDEX.json): build it with {rebuild}"
             continue
-        pages, refused, missing = [], False, False
+        pages, refused, missing = [], False, ""
         for entry in idx.get("pages", []):
             if entry.get("slug") not in PUBLIC_PAGES or entry.get("stale"):
                 continue
             title = entry.get("title")
+            # a page that can't be listed or read leaves the repo out, never the export, and never half-shipped.
+            # Each reason names the page (a public slug) and what to do, never a host path.
             if not isinstance(title, str) or not title.strip():
-                missing = True  # a page with no title can't be listed: the repo is left out, not the export
+                missing = f"the INDEX entry for page '{entry['slug']}' has no title"
                 break
             try:
                 # the page file must stay inside the repo's wiki dir (links followed), or the repo is left out
                 md = safe_join(base, entry["file"], label="page file").read_text(encoding="utf-8")
-            except (OSError, KeyError, TypeError, UnicodeDecodeError, PathRefused):
-                missing = True  # a listed page that can't be read: the repo is left out, never half-shipped
+            except PathRefused:
+                missing = f"the INDEX entry for page '{entry['slug']}' points outside the repo's wiki folder"
+                break
+            except (OSError, KeyError, TypeError, UnicodeDecodeError):
+                missing = f"a listed page could not be read (page '{entry['slug']}')"
                 break
             md = _MERMAID.sub("", md)  # diagrams are omitted until they are rendered to SVG at build time
             hit = gate(md, denylist, private_names) or gate(title, denylist, private_names)
@@ -355,13 +364,16 @@ def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_pa
             pages.append({"slug": entry["slug"], "title": title, "md": md, "html": html,
                           "source_sha": sha, "generated_at": entry.get("generated_at")})
         if missing:
-            report.skipped[name] = "a listed page could not be read or has no title (repo left out whole)"
+            report.skipped[name] = f"{missing} (repo left out whole): rebuild the wiki index for this repo with {rebuild}"
             continue
         if refused:
-            report.skipped[name] = "a page was refused by the opsec gate (repo left out whole)"
+            report.skipped[name] = ("a page was refused by the opsec gate (repo left out whole): see this report's "
+                                    "`refused` entries for the page and match, then fix its source and rebuild with "
+                                    f"{rebuild}")
             continue
         if not pages:
-            report.skipped[name] = "no exportable pages"
+            report.skipped[name] = (f"no exportable pages (none of {', '.join(PUBLIC_PAGES)} is built and not stale): "
+                                    f"rebuild with {rebuild}")
             continue
         staged[name] = {"sha": idx.get("source_sha"), "branch": idx.get("branch"), "built_at": idx.get("built_at"),
                         "github": f"https://github.com/{OWNER}/{name}", "pypi": _pypi_name(repos[name].path),
