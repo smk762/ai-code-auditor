@@ -128,7 +128,25 @@ def up(args: argparse.Namespace, models: str) -> None:
                     f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", "-w", "/src", "--entrypoint", "python", IMAGE,
                     "-m", "auditor.fixer_proxy"], check=True, env={**os.environ, "FIXER_PROXY_KEY": proxy_key()})
     subprocess.run(["docker", "network", "connect", NET, PROXY], check=True)
-    time.sleep(3)
+    wait_running(PROXY)
+
+
+def wait_running(name: str, *, settle_s: float = 3.0, poll_s: float = 0.5) -> None:
+    """Return once container *name* has stayed running for *settle_s*; raise with its last log lines when it
+    exits first. ``docker run -d`` succeeds as soon as the container starts, so a proxy that dies at startup (no
+    key, a bad limits.yaml, an unwritable ledger) would otherwise send every fixer to a dead endpoint."""
+    deadline = time.monotonic() + settle_s
+    while True:
+        r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True,
+                           check=False)
+        if r.returncode != 0 or (r.stdout or "").strip() != "true":
+            logs = subprocess.run(["docker", "logs", "--tail", "20", name], capture_output=True, text=True,
+                                  check=False)
+            raise RuntimeError(f"{name} is not running after start: "
+                               f"{((logs.stderr or "") + (logs.stdout or "")).strip()[-800:] or (r.stderr or "").strip()}")
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(poll_s)
 
 
 def venv_copy(args: argparse.Namespace, task: Task, dest: Path) -> Path:
