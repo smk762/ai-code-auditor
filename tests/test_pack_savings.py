@@ -58,6 +58,21 @@ def test_orientation_reads_an_import_only_under_the_repos_parent(tmp_path: Path)
     assert broken == refs
 
 
+def test_orientation_reads_in_repo_imports_through_a_linked_or_relative_repo_path(tmp_path: Path, monkeypatch):
+    # The repo's own imports resolve against where the repo really is, not the spelling of its configured path.
+    real = tmp_path / "data" / "demo"
+    (real / "docs").mkdir(parents=True)
+    (real / "docs" / "extra.md").write_text("e" * 400, encoding="utf-8")
+    (real / "CLAUDE.md").write_text("c" * 800 + "\n@docs/extra.md\n", encoding="utf-8")
+    (tmp_path / "mirrors").mkdir()
+    linked = tmp_path / "mirrors" / "demo"
+    linked.symlink_to(real, target_is_directory=True)
+    expected = (len((real / "CLAUDE.md").read_text()) // 4 + 100, [])
+    assert pack_savings.orientation(linked) == expected
+    monkeypatch.chdir(real)
+    assert pack_savings.orientation(Path(".")) == expected
+
+
 def test_refresh_writes_report_and_appends_history(tmp_path: Path):
     out, repo, files = _demo(tmp_path)
     eco = tmp_path / "ecosystem.md"

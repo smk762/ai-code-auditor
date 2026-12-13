@@ -95,10 +95,11 @@ def orientation(repo_path: Path) -> tuple[int, list[str]]:
     claude = repo_path / "CLAUDE.md"
     broken: list[str] = []
     if claude.is_file():
+        real = repo_path.resolve()  # where the repo really is: a linked or relative repo path keeps its own imports
         for ref in _IMPORT_RE.findall(claude.read_text(errors="ignore")):
-            rel = ref if ref.startswith("/") else f"{repo_path.name}/{ref}"
+            rel = ref if ref.startswith("/") else f"{real.name}/{ref}"
             try:
-                target = safe_join(repo_path.parent, rel, allow_absolute=True, label="CLAUDE.md import")
+                target = safe_join(real.parent, rel, allow_absolute=True, label="CLAUDE.md import")
             except PathRefused:
                 target = None
             if target is not None and target.is_file():
