@@ -41,6 +41,11 @@ def test_blocks_are_the_same_prompt_with_breakpoints_on_the_shared_prefix(briefi
     assert cached and len(cached) == (2 if briefing else 1)
     assert cached[0]["text"].startswith(c._ecosystem_overview)
     assert "cache_control" not in blocks[-1] and unit.raw_text in blocks[-1]["text"]
+    # #414: the instructions are the same for every unit, so they sit in the first cached block,
+    # ahead of anything that names the unit; the per-unit block carries none of them.
+    assert c.instructions and c.instructions in cached[0]["text"]
+    assert c.instructions not in blocks[-1]["text"]
+    assert all(unit.file_path not in b["text"] and unit.raw_text not in b["text"] for b in cached)
     assert all(b["cache_control"] == {"type": "ephemeral"} for b in cached)
     assert all(b["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
                for b in c.build_prompt_blocks(unit, "/tmp/r", ttl="1h") if "cache_control" in b)
