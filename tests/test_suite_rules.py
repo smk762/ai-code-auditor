@@ -107,8 +107,8 @@ def test_taxonomy_maps_every_suite_guard_rule() -> None:
     tax = fc.taxonomy()
     assert set(tax.static_rules["suite"]) == {"missing-timeout", "predictable-tmp", "request-path-to-fs",
                                               "request-url-outbound", "token-compare", "agpl-import",
-                                              "admin-fail-open", "data-path-join",  # #771: mapped before argus-ci lands the rules
-                                              "urllib-scheme-allowlist"}  # argus-ci v1.2.0
+                                              "admin-fail-open", "data-path-join",
+                                              "urllib-scheme-allowlist"}  # #771; the last three ship in argus-ci v1.2.0
     assert all(tax.get(c).guard != "none" for c in tax.static_rules["suite"].values())
 
 
