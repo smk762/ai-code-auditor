@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from auditor import limits
+from auditor.providers import BY_ID
 from auditor.spend_ledger import BudgetExceeded, SpendLedger
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +45,8 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
     assert v["validate.max_concurrent"] == 8
     assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
     assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
-    assert limits.provider_caps() == {"gemini": 30.0, "xai": 110.0, "openai": 10.0}
+    assert limits.provider_caps() == {"gemini": 30.0, "xai": 110.0, "openai": 10.0,
+                                     "vertex": 0.0, "bedrock": 0.0, "azure": 0.0, "openrouter": 0.0}
 
 
 def test_the_checked_in_file_names_every_key_with_a_comment() -> None:
@@ -69,7 +71,8 @@ def test_a_missing_file_gives_the_code_defaults_never_uncapped(tmp_path: Path, m
         caps = SpendLedger(tmp_path / "spend.db").caps()
     assert caps["total"] == 190.0 and caps["audit"] == 15.0 and caps["recurrence"] == 0.0
     assert all(c is not None for c in caps.values())
-    assert all(c == limits.PROVIDER_DEFAULT for c in SpendLedger(tmp_path / "spend.db").provider_caps().values())
+    pcaps = SpendLedger(tmp_path / "spend.db").provider_caps()
+    assert all(c == (0.0 if BY_ID[p].hosted else limits.PROVIDER_DEFAULT) for p, c in pcaps.items())  # #571
     assert set(limits.pack_loop_night_usd().values()) == {None}  # no night budget: no provider runs a session
     assert "absent.yaml" in caplog.text
 
@@ -113,7 +116,8 @@ def test_an_edit_applies_without_a_restart(tmp_path: Path, monkeypatch) -> None:
 def test_per_provider_caps_reach_the_ledger(tmp_path: Path, monkeypatch) -> None:
     _write(tmp_path, "spend:\n  providers:\n    xai_usd: 0.5\n    gemini_usd: null\n", monkeypatch)
     ledger = SpendLedger(tmp_path / "spend.db")
-    assert ledger.provider_caps() == {"gemini": None, "xai": 0.5, "openai": 10.0}
+    assert ledger.provider_caps() == {"gemini": None, "xai": 0.5, "openai": 10.0,
+                                     "vertex": 0.0, "bedrock": 0.0, "azure": 0.0, "openrouter": 0.0}
     ledger.record("classes", "grok-4.7", 0, 100_000)  # $0.60
     with pytest.raises(BudgetExceeded):
         ledger.check("classes", "grok-4.7")

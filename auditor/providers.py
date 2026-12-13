@@ -11,10 +11,25 @@ out once billing is enabled, or the ledger under-reports what the calls cost.
 Anthropic and local models may see any repo's code. Others are outside models: they see a repo only
 when its entry in ``config/ecosystem.yaml`` sets ``allow_outside_models: true`` (``auditor/model_scope.py``),
 and the outside-model judge (``auditor/outside_models.py``) also needs it public and opsec-clean.
+
+A model id answers two questions, and each has its own function (#571):
+
+- :func:`provider_of` is who **hosts** the call: whose servers see what it is sent and whose account pays for it.
+  Model scope, conductor fallbacks, the spend ledger, its caps and the usage panels ask this. A hosting prefix
+  names its host whatever model follows it: ``vertex_ai/claude-…`` is Google Vertex AI's (``vertex``), not
+  Anthropic's, so it is an outside model and its spend is Vertex's. A ``<prefix>/`` this module doesn't know is
+  no provider at all (``""``): never the bare name's, so an unknown host is outside and never exempt.
+- :func:`model_vendor_of` is who **made** the model, whoever hosts it: agents are grouped by model for trust and
+  promotion (``trailers.agent_for``, ``trailers.canonical_model``), so ``vertex_ai/claude-opus-5-5`` is the same
+  agent as ``claude-opus-5-5``.
+
+A hosted provider (``hosted``) has no bare model names of its own and no fix-loop endpoint: it runs no pack-loop
+session, and its monthly cap defaults to 0 (``auditor/limits.py``), so nothing is spent there until a person sets one.
 """
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,7 +39,9 @@ class Provider:
     id: str
     label: str
     key_env: str
-    prefixes: tuple[str, ...]  # bare model-name prefixes, after any "<provider>/" is dropped
+    prefixes: tuple[str, ...]  # bare model-name prefixes of the models it makes, after any "<prefix>/" is dropped
+    heads: tuple[str, ...] = ()  # the "<prefix>/" routes it hosts; () means its own id
+    hosted: bool = False  # hosts other makers' models (a cloud platform or router), makes none of its own
 
 
 PROVIDERS: tuple[Provider, ...] = (
@@ -32,29 +49,69 @@ PROVIDERS: tuple[Provider, ...] = (
     Provider("gemini", "Google Gemini", "GEMINI_API_KEY", ("gemini",)),
     Provider("xai", "xAI (Grok)", "XAI_API_KEY", ("grok",)),
     Provider("openai", "OpenAI", "OPENAI_API_KEY", ("gpt", "o1", "o3", "o4")),
+    # Hosting prefixes (LiteLLM's provider names) for platforms that serve other makers' models.
+    Provider("vertex", "Google Vertex AI", "VERTEXAI_PROJECT", (), ("vertex_ai", "vertex_ai_beta", "vertex"), True),
+    Provider("bedrock", "AWS Bedrock", "AWS_BEARER_TOKEN_BEDROCK", (), ("bedrock",), True),
+    Provider("azure", "Microsoft Azure", "AZURE_API_KEY", (), ("azure", "azure_ai", "azure_text"), True),
+    Provider("openrouter", "OpenRouter", "OPENROUTER_API_KEY", (), ("openrouter",), True),
 )
 BY_ID = {p.id: p for p in PROVIDERS}
+# Providers that make models (and run pack-loop sessions): every one but the hosted platforms.
+MAKERS: tuple[Provider, ...] = tuple(p for p in PROVIDERS if not p.hosted)
+_BY_HEAD = {h: p.id for p in PROVIDERS for h in (p.heads or (p.id,))}
 LOCAL = "local"
+LOCAL_HEADS = ("ollama/", "ollama_chat/")
 # Ledger rows the dashboard can't attribute to a model (record_manual's evals, baselines).
 MANUAL = "manual"
 
+# A Bedrock id names its maker and a region before the model (``us.anthropic.claude-…-v1:0``); a Vertex id may pin
+# a snapshot with ``@`` (``claude-…@20250514``). Neither is part of the model's own name.
+_HOSTED_NAME_HEAD = re.compile(r"^(?:[a-z]{2,6}(?:-[a-z]+)?\.)?(?:anthropic|openai|xai|google|meta|amazon|mistral)\.")
+_HOSTED_NAME_TAIL = re.compile(r"(?:@[\w.-]+|-v\d+:\d+)$")
+
 
 def provider_of(model: str) -> str:
-    """Provider id for a model name, with or without a ``<provider>/`` prefix.
+    """Who hosts *model*: the provider whose servers see the call and whose account pays for it.
 
-    ``ollama/…`` is ``local``; ``manual`` ledger entries are ``manual``; an unknown name is ``""``.
+    A bare name is its maker's own API (``claude-…`` is ``anthropic``); ``<prefix>/…`` is the provider that prefix
+    routes to, whatever model follows (``vertex_ai/claude-…`` is ``vertex``). ``ollama/…`` is ``local``; ``manual``
+    ledger entries are ``manual``. An unknown name, and any unknown ``<prefix>/``, is ``""``: never the bare name's
+    provider, so a model behind a host this module doesn't know is never counted as Anthropic or local.
     """
-    if model.startswith(("ollama/", "ollama_chat/")):
+    if model.startswith(LOCAL_HEADS):
         return LOCAL
     if model == MANUAL:
         return MANUAL
-    head, _, bare = model.partition("/")
-    if bare and head in BY_ID:
-        return head
-    name = bare or head
-    if head == "anthropic":
-        return "anthropic"
-    for p in PROVIDERS:
+    head, sep, _ = model.partition("/")
+    if sep:
+        return _BY_HEAD.get(head.lower(), "")
+    return _maker_by_name(model)
+
+
+def model_name_of(model: str) -> str:
+    """The model's own name, whoever hosts it: the last ``/`` segment, without a Bedrock region and maker
+    (``us.anthropic.``) or a hosted snapshot suffix (``@20250514``, ``-v1:0``)."""
+    name = str(model or "").rsplit("/", 1)[-1]
+    return _HOSTED_NAME_TAIL.sub("", _HOSTED_NAME_HEAD.sub("", name))
+
+
+def model_vendor_of(model: str) -> str:
+    """Who made *model*, whichever provider hosts it (``vertex_ai/claude-…`` and ``claude-…`` are both
+    ``anthropic``). For grouping agents by model (trust, promotion, model tiers), never for scope or spend:
+    those ask :func:`provider_of`. ``local``, ``manual`` and ``""`` as :func:`provider_of` has them."""
+    if model.startswith(LOCAL_HEADS):
+        return LOCAL
+    if model == MANUAL:
+        return MANUAL
+    if got := _maker_by_name(model_name_of(model)):
+        return got
+    head, sep, _ = model.partition("/")
+    host = _BY_HEAD.get(head.lower(), "") if sep else ""
+    return host if host and not BY_ID[host].hosted else ""  # ``xai/some-model``: its maker's own route
+
+
+def _maker_by_name(name: str) -> str:
+    for p in MAKERS:
         if name.startswith(p.prefixes):
             return p.id
     return ""
@@ -102,6 +159,16 @@ OUTSIDE_TOOL = "fix-loop"  # the tool part of an outside session's agent id: aud
 
 
 def is_outside(model: str) -> bool:
-    """Whether *model* is an outside provider's (its pack-loop sessions run in :mod:`auditor.fix_loop`, not Claude
-    Code)."""
-    return provider_of(model) in {p.id for p in PROVIDERS if p.id != "anthropic"}
+    """Whether *model* is hosted outside Anthropic and this host: an outside provider's, or behind a ``<prefix>/``
+    this module doesn't know. Its pack-loop sessions run in :mod:`auditor.fix_loop`, not Claude Code, and need the
+    repo's opt-in. Hosting decides, not the maker: ``vertex_ai/claude-…`` is outside."""
+    pid = provider_of(model)
+    if pid:
+        return pid not in ("anthropic", LOCAL, MANUAL)
+    return "/" in model
+
+
+def is_outside_maker(model: str) -> bool:
+    """Whether *model* was made by an outside provider, whoever hosts it: the agent-grouping question
+    (``trailers.agent_for``), so ``vertex_ai/claude-…`` signs as the same agent as ``claude-…``."""
+    return model_vendor_of(model) in {p.id for p in MAKERS if p.id != "anthropic"}
