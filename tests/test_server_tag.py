@@ -302,6 +302,14 @@ def test_ci_not_green(world, ci) -> None:
     _refused(world, "nightly", "ci_not_green")
 
 
+def test_a_nightly_without_devs_tip_is_refused(world) -> None:
+    # pack-ai-code-auditor-fb25eecd2b: an empty tip skipped the CI check and tagged an empty sha
+    _grant(world)
+    world["hub"].branches["dev"] = ""
+    o = _refused(world, "nightly", "forge_unreadable")
+    assert not o.sha
+
+
 @pytest.mark.parametrize("status", [merge_enforcement.OPEN, merge_enforcement.UNKNOWN])
 def test_dev_not_restricted(world, status: str) -> None:
     _grant(world)

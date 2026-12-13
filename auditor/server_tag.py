@@ -532,6 +532,8 @@ def _nightly(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pat
     if existing is not None and any(t["name"] == o.tag for t in existing):
         o.refuse("already_tagged", f"{o.tag} exists already: one nightly a day")
     tip = _read(o, f"{DEV}'s tip", lambda: hub.branch_tip(slug, DEV))
+    if tip is not None and not tip:  # None: _read refused already. An empty answer is no commit: unknown never passes
+        o.refuse("forge_unreadable", f"GitHub: {DEV}'s tip couldn't be read: no commit")
     if tip:
         o.sha = tip
         try:
