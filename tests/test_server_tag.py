@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_trust, profile,
-                     server_merge, server_tag, tag_grants)
+                     server_merge, server_tag, tag_grants, trust_status)
 
 SHARED = "shared-" + "s" * 30
 MERGE_SECRET = "merge-identity-" + "m" * 30
@@ -328,12 +328,21 @@ def test_harm_record_stale_refuses_on_a_report_older_than_the_limit(world) -> No
                      (NOW + timedelta(hours=2), "ahead of now")):
         _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=at)
         for level in ("nightly", "rc"):
+            # a preview answers for after the recompute the nightly unit runs first, and says so (#825)
             d = server_tag.decide("demo", level, output_dir=world["out"], now=NOW)
-            assert not d["would_tag"] and d["codes"] == ["harm_record_stale"], d
-            assert said in d["reasons"][0] and "tag.trust_max_age_hours" in d["reasons"][0], d["reasons"]
-            assert "ai-audit trust recompute" in d["text"]
-        _refused(world, "nightly", "harm_record_stale")
+            assert d["would_tag"] and d["codes"] == [] and d["facts"]["harm_record_stale"] is True, d
+            note = d["not_checked"]["harm_record_stale"]
+            assert said in note and "tag.trust_max_age_hours" in note and "refused until" in note, note
+            assert "an admin's command" in note and note in d["text"] and note.endswith("harm since the report")
+            assert d["how"].endswith(server_tag.STALE_HOW), d["how"]  # the would_tag is for after the recompute
+            rows = {r["level"]: r for r in trust_status.tag_forecast(world["out"], now=NOW)["repos"][0]["levels"]}
+            assert rows[level]["not_checked"] == {"harm_record_stale": note}, rows[level]  # the trust page's forecast
+        o = _refused(world, "nightly", "harm_record_stale")  # the act refuses, with the same age
+        assert said in o.reasons[0] and "tag.trust_max_age_hours" in o.reasons[0] and o.notes == {}, o.reasons
     _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=59))
+    fresh_again = server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)
+    assert "harm_record_stale" not in fresh_again["not_checked"] and "Not checked" not in fresh_again["text"]
+    assert server_tag.STALE_HOW not in fresh_again["how"]
     assert server_tag.decide("demo", "nightly", output_dir=world["out"], now=NOW)["would_tag"]
     assert _tag(world, "nightly").tagged
 
@@ -344,30 +353,35 @@ def test_harm_record_stale_a_fresh_report_built_on_an_old_pr_list(world) -> None
     that doesn't say when its list was fetched is refused."""
     _grant(world)
     world["hub"].refs["v0.4.0-rc.1"] = {"commit": OLD_RC, "at": "2026-12-01T03:00:00Z"}
-    for prs_at, said in ((NOW - timedelta(hours=7), "agent PR list"), (None, "agent PR list")):
+    for prs_at, said in ((NOW - timedelta(hours=7), "agent PR list"), (None, "agent PR list"),
+                         (NOW + timedelta(hours=2), "agent PR list")):
         _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=5), prs_at=prs_at)
         for level in ("nightly", "rc"):
             d = server_tag.decide("demo", level, output_dir=world["out"], now=NOW)
-            assert not d["would_tag"] and d["codes"] == ["harm_record_stale"], d
-            assert said in d["reasons"][0], d["reasons"]
-        _refused(world, "nightly", "harm_record_stale")
+            assert d["would_tag"] and said in d["not_checked"]["harm_record_stale"], d  # a preview notes it (#825)
+            # these are the longest notes: whole to their last word, not cut at a reason's length
+            assert d["not_checked"]["harm_record_stale"].endswith("harm since the report"), d["not_checked"]
+        assert said in _refused(world, "nightly", "harm_record_stale").reasons[0]
     _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(minutes=5),
            prs_at=NOW - timedelta(minutes=6))
     assert _tag(world, "nightly").tagged
 
 
-def test_harm_record_stale_follows_the_limit_in_limits_yaml(world, set_limits) -> None:
+def test_harm_record_stale_follows_the_limit_in_the_merge_policy(world) -> None:
+    """The limit is a threshold of the tag gate: it lives in config/autonomy.yaml, a merge-policy path, as does the
+    recompute the tags wait on, so neither changes without a person (#825)."""
     from auditor import limits
 
     _grant(world)
     _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(hours=3))
     _refused(world, "nightly", "harm_record_stale")
-    set_limits({"tag.trust_max_age_hours": 4})
+    world["cfg"] = autonomy.Config(**{**world["cfg"].__dict__, "tag_trust_max_age_hours": 4.0})
     assert _tag(world, "nightly").tagged
-    for absurd in (0, -1, 25, 1e12):  # nothing, or so long the check means nothing (or overflows a timedelta)
-        set_limits({"tag.trust_max_age_hours": absurd})
-        with pytest.raises(limits.LimitsError, match="trust_max_age_hours"):
-            limits.number("tag.trust_max_age_hours")
+    assert "tag.trust_max_age_hours" not in limits.SPEC
+    root = Path(__file__).resolve().parents[1]
+    assert "trust_max_age_hours" not in (root / "config/limits.yaml").read_text()
+    for path in ("config/autonomy.yaml", "auditor/trust_recompute.py", "auditor/server_tag.py"):
+        assert autonomy.policy_reason([path]), path
 
 
 BACK = {"pack": "p1", "kind": "regressed", "source": "link", "at": "2026-12-08T09:00:00Z"}
@@ -767,12 +781,20 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
     base = (Path(__file__).resolve().parents[1] / "config" / "autonomy.yaml").read_text()
     cfg = autonomy.load_config()
     assert cfg.tag_rc_age_nights >= 1 and all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in cfg.tag_next_version.values())
+    assert cfg.tag_trust_max_age_hours == autonomy.DEFAULT_TRUST_MAX_AGE_HOURS == 1.0
+    # trust_max_age_hours: nothing, or so long the check means nothing (or overflows a timedelta)
     for bad in ("tag: {rc_age_nights: 0}", "tag: {next_version: {demo: v1.2.3}}", "tag: {next_version: {demo: 1.2}}",
-                "tag: {next_version: [1]}", "tag: {other: 1}", "tag: 3"):
+                "tag: {next_version: [1]}", "tag: {other: 1}", "tag: 3", "tag: {trust_max_age_hours: 0}",
+                "tag: {trust_max_age_hours: -1}", "tag: {trust_max_age_hours: 25}",
+                "tag: {trust_max_age_hours: 1.0e12}", "tag: {trust_max_age_hours: .nan}",
+                "tag: {trust_max_age_hours: .inf}",
+                "tag: {trust_max_age_hours: true}", "tag: {trust_max_age_hours: soon}"):
         p = tmp_path / "a.yaml"
         p.write_text(re.sub(r"\ntag:\n(  .*\n?)*", "\n", base) + "\n" + bad + "\n")
         with pytest.raises(ValueError, match="tag"):
             autonomy.load_config(p)
+    p.write_text(re.sub(r"\ntag:\n(  .*\n?)*", "\n", base) + "\ntag: {trust_max_age_hours: 4}\n")
+    assert autonomy.load_config(p).tag_trust_max_age_hours == 4.0
 
 
 def test_the_policy_page_lists_the_tag_route_and_grants(world) -> None:

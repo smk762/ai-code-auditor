@@ -3621,8 +3621,11 @@ def main() -> None:
         else:
             for name, got in rep["steps"].items():
                 print(f"{name:16} {'FAILED ' if name in rep['failed'] else ''}{json.dumps(got, default=str)[:300]}")
-        if rep["failed"]:
-            raise SystemExit(f"ai-audit trust recompute: failed: {', '.join(rep['failed'])}")
+        other = [s for s in rep["failed"] if s not in rep["blocking"]]
+        if other:  # read by no tag and no rank: said, and the tags go on
+            print(f"ai-audit trust recompute: failed, not blocking the tags: {', '.join(other)}", file=sys.stderr)
+        if rep["blocking"] or not rep["ok"]:
+            raise SystemExit(f"ai-audit trust recompute: failed: {', '.join(rep['blocking'])} (this stops the tags)")
     elif args.command == "trust":
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":

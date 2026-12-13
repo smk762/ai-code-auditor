@@ -20,7 +20,8 @@ rule id quoted in a narrative: an LLM finding *about* an exclusion still runs. `
 by a person) run whatever their rule.
 
 Then a pick is skipped as ``rule_held`` when a session tonight judged another pack of the same scanner rule in the
-same repo a false positive (:mod:`auditor.rule_hold`, #639: MEDIUM and below, for the rest of the night only).
+same repo a false positive (:mod:`auditor.rule_hold`, #639: at or below the judged pack's severity, never CRITICAL, for
+the rest of the night only).
 
 The landed-after rule matters because a mirror can lag ``dev``: a merge audit reads newer code than the nightly
 sync, and without it a file added since the sync reads as deleted.

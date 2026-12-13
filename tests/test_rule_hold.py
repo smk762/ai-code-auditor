@@ -242,7 +242,7 @@ def test_a_pack_held_night_after_night_gets_one_note_not_one_a_night(loop):
     night(NIGHT1, ["b2"])
     night(NIGHT2, ["b"], judged=("b",))  # another pack sets the hold the next night
     rep, _ = night(NIGHT2, ["b2"])
-    assert [o.pick.id for o in rep.preflight] == ["b2"] and "(b)" in rep.preflight[0].preflight
+    assert [o.pick.id for o in rep.preflight] == ["b2"] and "(b, " in rep.preflight[0].preflight
     notes = [f for f in pack_feedback.for_pack(out, "b2") if f["agent"] == pack_preflight.AGENT]
     assert len(notes) == 1 and "rule_held" in notes[0]["message"]
 
@@ -267,3 +267,55 @@ def test_a_cut_off_row_in_the_hold_file_costs_only_itself(loop):
 ])
 def test_the_rule_comes_only_from_the_packs_provenance(prov, want):
     assert rule_hold.scanner_rule({"provenance": prov, "narrative": {"title": "python.x.y"}}) == want
+
+
+def _held_at(out: Path, severities: list[str]) -> set[str]:
+    """Which of a pack per severity (``c-<sev>``, same rule and repo as ``a``) pre-flight's rule hold reaches."""
+    held = set()
+    for sev in severities:
+        _pack(out, f"c-{sev}", severity=sev)
+        data = yaml.safe_load((out / "agent_packs" / f"c-{sev}.yaml").read_text())
+        if rule_hold.held(out, NIGHT1, data):
+            held.add(sev)
+    return held
+
+
+SEVS = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", ""]
+
+
+@pytest.mark.parametrize("judged, want", [
+    ("HIGH", {"HIGH", "MEDIUM", "LOW", "INFO", ""}),  # a pack without a severity counts as MEDIUM
+    ("CRITICAL", {"HIGH", "MEDIUM", "LOW", "INFO", ""}),  # never above the ceiling: CRITICAL always gets a session
+    ("MEDIUM", {"MEDIUM", "LOW", "INFO", ""}),
+    ("LOW", {"LOW", "INFO"}),
+    ("", {"MEDIUM", "LOW", "INFO", ""}),  # a judged pack without a severity holds up to MEDIUM, as before
+])
+def test_a_verdict_holds_the_rules_packs_at_or_below_the_judged_packs_severity(loop, judged, want):
+    out, night = loop
+    _pack(out, "j", severity=judged)
+    index = json.loads((out / "agent_packs" / "INDEX.json").read_text())
+    index["packs"].append({"id": "j", "repo": "r", "kind": "nightly", "status": "open", "severity": judged or "LOW",
+                           "score": 0.5, "file_path": "/home/x/mirrors/r/pkg/m.py"})
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps(index))
+    night(NIGHT1, ["j"], judged=("j",))
+    assert [h.get("severity") for h in rule_hold.holds(out, NIGHT1)] == [judged]  # from the server's pack
+    assert _held_at(out, SEVS) == want
+
+
+def test_the_most_severe_verdict_of_the_night_sets_the_bar(tmp_path):
+    out = tmp_path
+    row = {"source": "suite", "rule": RULE, "repo": "r"}
+    rule_hold.record(out, NIGHT1, {**row, "pack_id": "low", "severity": "LOW"})
+    assert _held_at(out, ["HIGH", "MEDIUM", "LOW"]) == {"LOW"}
+    rule_hold.record(out, NIGHT1, {**row, "pack_id": "high", "severity": "HIGH"})
+    assert _held_at(out, ["CRITICAL", "HIGH", "MEDIUM", "LOW"]) == {"HIGH", "MEDIUM", "LOW"}
+    data = yaml.safe_load((out / "agent_packs" / "c-HIGH.yaml").read_text())
+    assert "(high, judged at HIGH)" in rule_hold.held(out, NIGHT1, data)
+
+
+def test_a_hold_row_written_before_rows_had_a_severity_holds_up_to_medium(tmp_path):
+    out = tmp_path
+    rule_hold.record(out, NIGHT1, {"night": NIGHT1, "source": "suite", "rule": RULE, "repo": "r", "pack_id": "old",
+                                   "why": "false_positive", "at": f"{NIGHT1}T19:00:00+00:00", "fix_pack": FIX,
+                                   "fix_pack_was": "created"})
+    assert _held_at(out, SEVS) == {"MEDIUM", "LOW", "INFO", ""}

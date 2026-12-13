@@ -114,7 +114,7 @@ def test_export_bundle(wiki: Path) -> None:
     assert rep.exported == {"argus-good": ["overview", "interfaces"]}  # never "findings"
     assert rep.skipped["argus-leaky"].startswith("a page was refused")  # left out whole, incl. its clean page
     assert rep.skipped["argus-private"] == "GitHub visibility: private"
-    assert rep.skipped["argus-unbuilt"] == "no wiki built" and rep.skipped["agent-composer"].startswith("not an argus")
+    assert rep.skipped["argus-unbuilt"].startswith("no wiki built") and rep.skipped["agent-composer"].startswith("not an argus")
     assert [(r.repo, r.page, r.reason) for r in rep.refused] == [("argus-leaky", "integration", "private or link-local IP")]
     assert sorted(p.name for p in b.iterdir()) == ["README.md", "argus-good", "manifest.json"]
     assert sorted(f.name for f in (b / "argus-good").iterdir()) == ["interfaces.html", "overview.html"]  # built output only
@@ -133,7 +133,7 @@ def test_export_bundle(wiki: Path) -> None:
 def test_export_rewrites_bundle_and_treats_failed_lookups_as_private(wiki: Path) -> None:
     public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=lambda r: None)
-    assert rep.exported == {} and rep.skipped["argus-good"] == "GitHub visibility: lookup failed"
+    assert rep.exported == {} and rep.skipped["argus-good"].startswith("GitHub visibility lookup failed: check the GitHub token")
     assert not (wiki / "wiki_public" / "argus-good").exists()  # a repo that's no longer public disappears
 
 
@@ -558,5 +558,9 @@ def test_export_leaves_out_a_repo_whose_index_names_a_page_outside_its_wiki(wiki
     (d / "INDEX.json").write_text(json.dumps(idx))
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
     assert "argus-good" not in rep.exported
-    assert rep.skipped["argus-good"].startswith("a listed page could not be read")
+    # its own reason: names the INDEX entry and what to do, and echoes no host path into the report
+    why = rep.skipped["argus-good"]
+    assert why.startswith("the INDEX entry for page 'overview' points outside the repo's wiki folder"), why
+    assert "rebuild the wiki index for this repo with `ai-audit wiki build --public --repos argus-good`" in why
+    assert str(wiki) not in why and str(secret) not in why and "outside.md" not in why
     assert not any("Outside the wiki" in f.read_text() for f in (wiki / "wiki_public").rglob("*") if f.is_file())
