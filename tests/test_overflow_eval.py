@@ -153,6 +153,30 @@ def test_a_call_that_fails_early_does_not_report_the_previous_calls_metadata(tmp
     assert "budget" in second["error"] and "cost" not in second and "input_tokens" not in second
 
 
+def test_a_model_that_cannot_start_is_an_error_result_and_the_others_still_run(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-0f6eeb12fa: the client was built outside the per-prompt try, so one model's setup
+    failure escaped pool.map and the whole run, the other models' results included, was lost."""
+    oe = _load(monkeypatch)
+
+    class FakeClient:
+        def __init__(self, model, *a, **kw):
+            if model == "broken":
+                raise ValueError("no key for broken")
+            self.last = {}
+
+        def complete(self, system, user, **kw):
+            self.last = {"cached": True}
+            return "[]"
+
+    monkeypatch.setattr(oe, "OutsideClient", FakeClient)
+    prompts = {"u1": {"prompt": "p1", "unit": {}}, "u2": {"prompt": "p2", "unit": {}}}
+    monkeypatch.setattr(oe, "_parse_findings_json", lambda text, unit: [])
+    monkeypatch.setattr(oe, "_unit", lambda d: None)
+    res = oe.run_outside(tmp_path, prompts, ["ok", "broken"], pace_s=0)
+    assert res[("ok", "u1")]["parse_ok"] and res[("ok", "u2")]["parse_ok"]
+    assert [res[("broken", u)]["error"] for u in prompts] == ["ValueError: no key for broken"] * 2
+
+
 def test_malformed_judge_json_is_a_failed_judgement_and_is_retried(tmp_path: Path, monkeypatch) -> None:
     # a reply that parses but is not an object with list-valued findings and missed_issues used to be
     # written, then crash aggregation, and be reloaded and crash again on every rerun

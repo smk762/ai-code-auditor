@@ -149,7 +149,13 @@ def run_outside(out: Path, prompts: dict[str, dict], models: list[str], pace_s: 
     lock = threading.Lock()
 
     def one_model(model: str) -> None:
-        client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
+        try:
+            client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
+        except Exception as exc:  # noqa: BLE001 — a model that can't start is a result too; the others' stand
+            error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            with lock:
+                results.update({(model, uid): {"error": error, "parse_ok": False, "findings": []} for uid in prompts})
+            return
         for i, (uid, p) in enumerate(prompts.items(), 1):
             r: dict[str, Any]
             client.last = {}  # a call that fails before it sets last must not report the previous call's
