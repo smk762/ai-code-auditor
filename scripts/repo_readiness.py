@@ -5,6 +5,11 @@
     python scripts/repo_readiness.py --snapshot-dir /tmp/snap --llm      # + Sonnet README-vs-code review
     python scripts/repo_readiness.py --repos argus-cortex,argus-lens --llm
 
+--repos is a comma list; each name is stripped. A requested name that is not an
+enabled configured repo (typo, or disabled), or a list that names no repo, stops the
+run with exit 1 before any snapshot or model call, so a typo never pays for a
+partial audit that looks complete.
+
 Never touches working trees: each repo is `git fetch`ed (remote refs only) and origin/<branch>
 is exported with `git archive` into --snapshot-dir. Writes reports/repo_readiness/<run>/:
 <repo>.json (all findings), issues/<repo>.md (draft issue body), summary.md.
@@ -398,6 +403,33 @@ def _new_run_dir(base: Path) -> Path:
         return run
 
 
+def _select_repos(spec: str, configured) -> tuple[list, list[tuple[str, str]]]:
+    """Enabled repos named by ``--repos``, and requested names that matched none.
+
+    ``all`` (after strip) is every enabled repo. A comma list is stripped, so
+    ``"a, b"`` is ``a`` and ``b`` rather than ``" b"``, which matches nothing and
+    used to be dropped. A typo or a disabled repo is ``(name, "unknown"|"disabled")``;
+    a list naming nothing at all is ``("", "empty")``. main() refuses either before any work.
+    """
+    enabled = [r for r in configured if r.enabled]
+    if spec.strip() == "all":
+        return enabled, []
+    wanted = list(dict.fromkeys(part.strip() for part in spec.split(",") if part.strip()))
+    if not wanted:
+        return [], [("", "empty")]
+    by_name = {r.name: r for r in configured}
+    enabled_names = {r.name for r in enabled}
+    repos = [r for r in enabled if r.name in set(wanted)]
+    missing: list[tuple[str, str]] = []
+    for name in wanted:
+        if name in enabled_names:
+            continue
+        repo = by_name.get(name)
+        why = "disabled" if repo is not None and not repo.enabled else "unknown"
+        missing.append((name, why))
+    return repos, missing
+
+
 def main() -> int:
     global MODEL, EFFORT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -411,8 +443,13 @@ def main() -> int:
     args = ap.parse_args()
     MODEL, EFFORT = args.model, args.effort
 
-    repos = [r for r in load_ecosystem_config().repos if r.enabled
-             and (args.repos == "all" or r.name in args.repos.split(","))]
+    repos, missing = _select_repos(args.repos, load_ecosystem_config().repos)
+    if missing:  # before any snapshot or paid call: a rerun with the right name would pay for the rest again
+        for name, why in missing:
+            label = {"disabled": "disabled", "empty": "--repos names no repo"}.get(why, "not a configured repo")
+            print(f"  ! {name}: {label}" if name else f"  ! {label}", file=sys.stderr, flush=True)
+        print("  nothing audited: fix --repos and rerun", file=sys.stderr, flush=True)
+        return 1
     vis = json.loads(Path(args.visibility).read_text()) if args.visibility else {}
     run = _new_run_dir(ROOT / "reports" / "repo_readiness")
     snapdir = Path(args.snapshot_dir)
