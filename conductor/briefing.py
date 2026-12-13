@@ -52,6 +52,12 @@ def render_speakable_markdown(status: MithrandirStatus) -> str:
         f"and {pr_count} draft pull request{'s' if pr_count != 1 else ''}."
     )
 
+    if status.scanner_errors:
+        # Counted, not read out: the error text can hold paths and repo-derived strings.
+        n = len(status.scanner_errors)
+        parts.append(f"The static scan is incomplete: {n} scanner run{'s' if n != 1 else ''} failed, "
+                     "so no scanner hits is not a clean result.")
+
     if status.draft_prs:
         named = []
         for pr in status.draft_prs[:2]:

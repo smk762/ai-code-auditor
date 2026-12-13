@@ -80,7 +80,8 @@ function render(d) {
   document.getElementById("kpis").innerHTML = [
     tile("Missions", `${int(ok)}<span class="muted"> / ${int(s.missions_total)}</span>`, `completed · ${mcounts(c)}`),
     tile("Findings", int(s.confirmed ?? s.findings_reported),
-      s.confirmed != null ? `confirmed · ${int(s.dismissed)} dismissed · ${int(s.manual_review)} for manual review` : "reported by missions"),
+      (s.confirmed != null ? `confirmed · ${int(s.dismissed)} dismissed · ${int(s.manual_review)} for manual review` : "reported by missions") +
+      ((s.scanner_errors || []).length ? ` · <span class="status warn" title="${esc(s.scanner_errors.join("\n"))}">${UI.plural(s.scanner_errors.length, "scanner error")}: static scan incomplete</span>` : "")),
     tile("Draft PRs", int(prs), (s.decisions_needed ? `<span class="status warn">${UI.plural(s.decisions_needed, "decision")} needed</span>` : "no decisions needed") +
       (s.autonomy_held.length ? ` · <span title="${esc(s.autonomy_held.map((h) => `${h.scope}: ${h.reason}`).join("\n"))}">${int(s.autonomy_held.length)} held at rank report</span>` : "") +
       ((s.unverified_held || []).length ? ` · <span title="${esc(s.unverified_held.map((h) => `${h.repo}: ${h.title}`).join("\n"))}">${int(s.unverified_held.length)} unverified (pack only)</span>` : "")),
@@ -89,8 +90,10 @@ function render(d) {
 
   document.getElementById("problems").innerHTML = s.problems.length ? s.problems.map((x) => x.kind === "decision"
       ? `<li class="decision"><b>Decision${x.repo ? ` · ${esc(x.repo)}` : ""}:</b> ${esc(x.text)}<div class="ids">${esc(x.id || "")}</div></li>`
+      : x.kind === "scanner"
+      ? `<li class="decision"><b>Static scan incomplete:</b> ${esc(x.text)}</li>`
       : `<li>${esc(x.text)}<div class="ids">${UI.plural(x.missions.length, "mission")}: ${esc(x.missions.join(", "))}</div></li>`).join("")
-    : `<li class="muted clear">Nothing — every mission completed and no decisions are pending.</li>`;
+    : `<li class="muted clear">Nothing — every mission completed, every scanner ran and no decisions are pending.</li>`;
 
   const top = s.top_findings.length ? s.top_findings
     : s.missions.flatMap((m) => m.findings.map((f) => ({ ...f, repo: m.repo }))).sort((a, b) => UI.SEVERITIES.indexOf(String(a.severity).toUpperCase()) - UI.SEVERITIES.indexOf(String(b.severity).toUpperCase())).slice(0, 8);
