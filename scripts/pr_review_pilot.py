@@ -257,7 +257,11 @@ def cmd_run(a: argparse.Namespace) -> int:
     out = Path(a.out)
     plan = json.loads((out / "plan.json").read_text())["prs"]
     results_path = out / f"results-{a.level}.jsonl"
-    done = {json.loads(x)["number"] for x in results_path.read_text().splitlines()} if results_path.exists() else set()
+    done = {
+        row["number"]
+        for x in (results_path.read_text().splitlines() if results_path.exists() else ())
+        if x.strip() and not (row := json.loads(x)).get("is_error")
+    }
     todo = [p for p in plan if p["number"] not in done][: a.limit or None]
     lines = sum(p["additions"] for p in todo)
     print(f"{len(todo)} PR(s) to review at {a.level} ({lines} added lines), {a.model}, billing={a.billing}; "
@@ -302,7 +306,12 @@ def cmd_run(a: argparse.Namespace) -> int:
 def cmd_score(a: argparse.Namespace) -> int:
     out = Path(a.out)
     plan = {p["number"]: p for p in json.loads((out / "plan.json").read_text())["prs"]}
-    rows = [json.loads(x) for x in (out / f"results-{a.level}.jsonl").read_text().splitlines()]
+    # Keep the latest row per PR so a successful retry supersedes an earlier error row.
+    rows = list({
+        (row := json.loads(x))["number"]: row
+        for x in (out / f"results-{a.level}.jsonl").read_text().splitlines()
+        if x.strip()
+    }.values())
     skipped = [r for r in rows if r.get("skipped")]
     rows = [r for r in rows if not r.get("skipped")]
     ok = [r for r in rows if not r["is_error"] and r["findings"] is not None]
