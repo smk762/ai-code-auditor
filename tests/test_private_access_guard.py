@@ -1,10 +1,11 @@
-"""Tests reach first-party code through its public surface; private access only shrinks.
+"""Tests reach first-party code through its public surface; private access never grows.
 
 A test that imports, calls or patches a ``_private`` name breaks when that code is refactored even though nothing a
 user, route or CLI sees changed, and it proves less than a test through the entry point would. This check counts
 every private access under ``tests/`` (conftest and helpers too, fixtures aside), by file and symbol, and fails when
-a count rises above ``tests/private_access_baseline.json`` (the state when the check landed) or a baselined use is
-gone without the baseline coming down with it, so the baseline only shrinks.
+a count rises above ``tests/private_access_baseline.json``. The baseline is a ceiling: a change that removes private
+access passes as it is (validate_patch runs this on dev plus the patch, so a pack's patch needn't carry a baseline
+edit), and ``python -m tests.test_private_access_guard --lower`` tightens it, never raising a count or adding one.
 
 What counts, read from the AST (an aliased import is the same name), for a name in a first-party package (the
 ``packages.find`` include list in ``pyproject.toml``, plus ``scripts``):
@@ -20,20 +21,22 @@ What counts, read from the AST (an aliased import is the same name), for a name 
 Dunders don't count, nor do a test file's own private names. ``importlib`` and ``getattr`` with a computed name are
 not followed: review catches those.
 
-``SEAMS`` are the exception: private functions that run an outside program, git, the network or a paid model.
-Patching one is how a test fakes the outside world, so a patch of a seam doesn't count (calling one directly still
-does). Each entry says what it stands in for; an entry that is gone, public or no longer patched fails.
+Seams are the exception: private functions that run an outside program, git, the network or a paid model, found from
+the source (:func:`seams`: a function whose own body calls an ``_OUTSIDE_PREFIXES`` name), plus ``EXTRA_SEAMS``,
+thin wrappers around one. Patching one is how a test fakes the outside world, so a patch of a seam
+doesn't count, nor does reading it in a file that patches it (a spy calling through to the real one). Calling one
+directly still counts.
 
 When this fails on a new test: reach the code through a route (``TestClient``), the CLI, a public function or a
 config env var (``AI_AUDIT_OUTPUT_DIR`` rather than patching ``audit_api._output_dir``). Renaming a private
-function public only to pass this check is not a fix. When it fails because you removed private access, lower the
-baseline with ``python -m tests.test_private_access_guard --lower``; that command never raises a count or adds one.
-Renaming or splitting a test file is the one hand edit: move its entries to the new name in the JSON, so no symbol's
-total across files rises.
+function public only to pass this check is not a fix, nor is adding to the baseline or to ``EXTRA_SEAMS`` a function
+that runs nothing outside. Renaming or splitting a test file is the one hand edit: move its entries to the new name in
+the JSON, so no symbol's total across files rises.
 """
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import sys
 import tomllib
@@ -45,41 +48,88 @@ TESTS = REPO / "tests"
 BASELINE = TESTS / "private_access_baseline.json"
 FIXTURES = TESTS / "fixtures" / "private_access_guard"
 
-# Private functions a test may patch: each runs something outside the process. Only remove an entry, or add one
-# that wraps an outside program, git, the network or a model call, saying which.
-SEAMS: dict[str, str] = {
-    "auditor.validator._run_project_tests": "runs the project's test suite in a subprocess",
-    "auditor.validator._exec": "runs a validator command in a subprocess",
-    "auditor.validator._find_python_runner": "probes interpreters in a subprocess",
-    "auditor.pack_loop._run_group": "runs an agent session's process group",
-    "auditor.pack_loop._git": "git",
-    "auditor.static_tools._run_tool": "runs a scanner binary",
+# Thin wrappers the source rule doesn't find (it counts only a direct call: following calls further also exempts
+# orchestrators full of logic), each with what it stands in for. Only add a wrapper whose job is the outside call;
+# an entry the rule finds, or that is gone, public or no longer patched, fails.
+EXTRA_SEAMS: dict[str, str] = {
+    "auditor.validator._run_project_tests": "runs the project's test suite, through _exec",
+    "auditor.validator._exec": "runs a validator command, through auditor.proc",
     "auditor.static_tools._run_semgrep": "semgrep, through _run_tool",
     "auditor.static_tools._run_bandit": "bandit, through _run_tool",
-    "auditor.validate_node._run": "runs node tooling in a subprocess",
     "auditor.validate_node._syntax_check": "node --check, through _run",
-    "auditor.validate_base._git": "git",
-    "auditor.git_ops._git": "git",
-    "auditor.merge_hook._git_rev": "git",
-    "auditor.merge_hook._is_ancestor": "git",
-    "auditor.stranded._dirty": "git status in a subprocess",
-    "auditor.introduced_labels._git": "git",
-    "auditor.repo_resolver._run_git": "git",
-    "auditor.repo_resolver._clone_with_branch_fallback": "git clone over the network",
-    "auditor.test_env_readiness._in_api_image": "docker",
-    "auditor.evidence._vitest": "runs vitest",
-    "auditor.evidence._pytest": "runs pytest in a subprocess",
-    "auditor.suite_rules._run": "runs a suite rule's command in a subprocess",
-    "conductor.draft_pr._gh_available": "the gh CLI",
-    "conductor.draft_pr._git_out": "git",
-    "conductor.scanners._run_in_group": "runs a scanner's process group",
-    "conductor.mirrors._git": "git",
-    "conductor.llm._requests_completion": "an HTTP model call",
-    "conductor.webhook._post": "an HTTP post",
-    "patterns.extraction_candidate_builder._count_git_changes": "git",
-    "patterns.extraction_candidate_builder._git_contributors": "git",
-    "wiki.ask._anthropic": "a paid Anthropic call",
+    "auditor.merge_hook._git_rev": "git rev-parse, through validate_base._verify",
+    "auditor.merge_hook._is_ancestor": "git merge-base, through validate_base._git",
+    "auditor.evidence._vitest": "runs vitest, through _run",
+    "auditor.evidence._pytest": "runs pytest, through _pytest_run",
 }
+
+# A private function is a seam when it calls one of these itself.
+_OUTSIDE_PREFIXES = ("subprocess.", "requests.", "httpx.", "urllib.request.", "socket.", "anthropic.", "openai.",
+                     "litellm.", "google.genai.", "google.generativeai.", "os.system", "os.popen", "os.exec",
+                     "os.spawn", "shutil.which")
+
+
+def _resolve(func: ast.AST, mod: str, cls: str | None, defs: set[str], names: dict[str, str]) -> str | None:
+    """The dotted name a call's function resolves to, as far as imports and ``self``/``cls`` say."""
+    chain: list[str] = []
+    while isinstance(func, ast.Attribute):
+        chain.insert(0, func.attr)
+        func = func.value
+    if not isinstance(func, ast.Name):
+        return None
+    head = func.id
+    if head in {"self", "cls"} and cls and chain:
+        return ".".join([mod, cls, *chain])
+    if head in names:
+        return ".".join([names[head], *chain])
+    if head in defs:
+        return ".".join([mod, head, *chain])
+    return None
+
+
+@functools.cache
+def seams() -> frozenset[str]:
+    """Private first-party functions that call an outside program, git, the network or a model themselves: a call
+    to an ``_OUTSIDE_PREFIXES`` name in the function's own body (nested functions included)."""
+    calls: dict[str, set[str]] = {}
+    for top in sorted(first_party()):
+        root = REPO / top
+        files = [root.with_suffix(".py")] if root.with_suffix(".py").is_file() else sorted(root.rglob("*.py"))
+        for path in files:
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            rel = path.relative_to(REPO).with_suffix("")
+            mod = ".".join(rel.parts[:-1] if rel.name == "__init__" else rel.parts)
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            names: dict[str, str] = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for a in node.names:
+                        names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+                elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                    for a in node.names:
+                        names[a.asname or a.name] = f"{node.module}.{a.name}"
+            defs = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+            units: list[tuple[str, str | None, ast.AST]] = []
+            for n in tree.body:
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    units.append((f"{mod}.{n.name}", None, n))
+                elif isinstance(n, ast.ClassDef):
+                    units += [(f"{mod}.{n.name}.{m.name}", n.name, m) for m in n.body
+                              if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            for qual, cls, fn in units:
+                calls[qual] = {t for c in ast.walk(fn) if isinstance(c, ast.Call)
+                               if (t := _resolve(c.func, mod, cls, defs, names))}
+    outside = {q for q, ts in calls.items() if any(t.startswith(_OUTSIDE_PREFIXES) for t in ts)}
+    return frozenset(q for q in outside if _private(q.rsplit(".", 1)[1]))
+
+
+def is_seam(sym: str) -> bool:
+    return sym in EXTRA_SEAMS or sym in seams()
+
 
 _PATCH_CALLS = {"setattr", "delattr", "patch", "object", "dict", "multiple"}
 
@@ -172,8 +222,11 @@ def accesses(source: str, packages: set[str]) -> list[tuple[str, str]]:
 
 
 def counted(source: str, packages: set[str]) -> Counter[str]:
-    """The accesses that count against the baseline: everything but a patch of a seam."""
-    return Counter(sym for kind, sym in accesses(source, packages) if not (kind == "patch" and sym in SEAMS))
+    """The accesses that count against the baseline: everything but a patch of a seam, and a read of a seam the
+    same file patches (a spy keeps the real one to call through to)."""
+    found = accesses(source, packages)
+    patched = {sym for kind, sym in found if kind == "patch" and is_seam(sym)}
+    return Counter(sym for kind, sym in found if sym not in patched)
 
 
 def scanned() -> list[Path]:
@@ -201,33 +254,43 @@ def test_no_test_adds_private_access() -> None:
            for f, syms in current().items() for sym, n in syms.items() if n > base.get(f, {}).get(sym, 0)]
     assert not new, (
         "New private access in tests (see this module's docstring): reach it through a route, the CLI, a public "
-        "function or a config env var; a patch of an outside-program wrapper belongs in SEAMS with a reason.\n  "
+        "function or a config env var. A patched wrapper of an outside program the source rules miss belongs in "
+        "EXTRA_SEAMS with a reason.\n  "
         + "\n  ".join(new))
 
 
-def test_the_baseline_only_shrinks() -> None:
-    now = current()
-    stale = [f"{f}: {sym} baseline {n}, now {now.get(f, {}).get(sym, 0)}"
-             for f, syms in _baseline().items() for sym, n in syms.items() if now.get(f, {}).get(sym, 0) < n]
-    assert not stale, ("Private access went down: lower the baseline with "
-                       "`python -m tests.test_private_access_guard --lower`.\n  " + "\n  ".join(stale))
+def test_seams_are_found_from_the_source() -> None:
+    found = seams()
+    assert {"auditor.fix_loop._git", "auditor.static_tools._run_tool", "auditor.validate_node._run",
+            "conductor.webhook._post", "wiki.ask._anthropic"} <= found
+    # pure functions, and orchestrators that reach the outside only through other functions, are not seams
+    assert not {"auditor.validator._is_boilerplate", "auditor.audit_api._output_dir", "auditor.evidence._owner_has",
+                "auditor.validator._test_python_projects", "auditor.ui_topology._build"} & found
+    assert all(_private(q.rsplit(".", 1)[1]) for q in found)
 
 
-def test_every_seam_exists_and_is_private() -> None:
+def test_every_extra_seam_is_needed_and_still_patched() -> None:
     import importlib
 
-    for sym, why in SEAMS.items():
-        mod, _, name = sym.rpartition(".")
-        assert _private(name) and why, sym
-        assert callable(getattr(importlib.import_module(mod), name, None)), f"{sym} is gone: drop it from SEAMS"
-
-
-def test_every_seam_is_still_patched_somewhere() -> None:
     packages = first_party()
     patched = {sym for p in scanned() for kind, sym in accesses(p.read_text(encoding="utf-8"), packages)
                if kind == "patch"}
-    unused = sorted(set(SEAMS) - patched)
-    assert not unused, f"No test patches these any more: drop them from SEAMS: {unused}"
+    for sym, why in EXTRA_SEAMS.items():
+        mod, _, name = sym.rpartition(".")
+        assert _private(name) and why, sym
+        assert callable(getattr(importlib.import_module(mod), name, None)), f"{sym} is gone: drop it"
+        assert sym not in seams(), f"{sym} is found from the source: drop it from EXTRA_SEAMS"
+        assert sym in patched, f"No test patches {sym} any more: drop it from EXTRA_SEAMS"
+
+
+def test_a_spy_on_a_seam_counts_nothing_and_a_direct_call_still_counts() -> None:
+    spy = ("from auditor import fix_loop\n"
+           "def test_x(monkeypatch):\n"
+           "    real = fix_loop._git\n"
+           "    monkeypatch.setattr(fix_loop, '_git', lambda *a, **k: real(*a, **k))\n")
+    assert counted(spy, first_party()) == Counter()
+    direct = "from auditor import fix_loop\ndef test_x():\n    fix_loop._git('.', 'status')\n"
+    assert counted(direct, first_party()) == Counter({"auditor.fix_loop._git": 1})
 
 
 def test_the_flagged_fixture_is_caught_in_every_form() -> None:
