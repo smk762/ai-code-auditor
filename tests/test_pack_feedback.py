@@ -198,3 +198,41 @@ def test_root_examples_rank_the_places_packs_copy_and_count_agent_introduced_one
         ("r", "lib/http.py", ["p1", "p2", "p3"], 2, ["10", "12", "22"])]
     text = pack_feedback.render_patterns(pack_feedback.patterns(tmp_path))
     assert "3 packs (2 agent-introduced)  r  lib/http.py  lines 10, 12, 22" in text
+
+
+def test_a_root_example_never_hides_the_verdict_before_it(tmp_path: Path) -> None:
+    """The brief asks for a root example fixed or not, so it often comes after the verdict that stopped the agent:
+    readers of the pack's latest feedback must still see that verdict."""
+    from auditor import rule_hold
+
+    root = {"category": "root_example", "message": MSG, "copied_from": "lib/x.py:10"}
+    pack_feedback.record(tmp_path, "p-blocked", category="blocked_on_repo", message="the fix lives in argus-core")
+    pack_feedback.record(tmp_path, "p-blocked", **root)
+    assert (pack_feedback.blocked_on_repo(tmp_path, "p-blocked") or {}).get("category") == "blocked_on_repo"
+
+    pack_feedback.record(tmp_path, "p-wrong", category="false_positive", message=MSG, agent="claude-code:opus")
+    pack_feedback.record(tmp_path, "p-wrong", agent="claude-code:opus", **root)
+    assert rule_hold.judged_wrong(tmp_path, "p-wrong", started_at="2000-01-01T00:00:00+00:00",
+                                  status_after="wontfix", agent="claude-code:opus") == "false_positive"
+
+
+def test_a_root_example_is_never_a_reason_to_stop() -> None:
+    from auditor import fix_loop, work
+
+    give_up = next(t for t in fix_loop.PACK_TOOLS if t["function"]["name"] == "give_up")
+    assert "root_example" not in give_up["function"]["parameters"]["properties"]["category"]["enum"]
+    check, fix = work.pack_steps("https://api", "r")[1:3]
+    assert "root_example" not in check and '"root_example"' in fix and '"copied_from"' in fix
+
+
+def test_root_example_lines_sort_as_numbers_and_unknown_packs_are_left_out(tmp_path: Path) -> None:
+    import json
+
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": [{"id": f"p{i}", "repo": "r"} for i in range(4)]}))
+    for i, line in enumerate(["100", "9", "22-30", "5"]):
+        pack_feedback.record(tmp_path, f"p{i}", category="root_example", message=MSG, copied_from=f"a.py:{line}")
+    for pid in ("gone-1", "gone-2"):  # no longer in the index: their repo is unknown
+        pack_feedback.record(tmp_path, pid, category="root_example", message=MSG, copied_from="b.py:1")
+    got = pack_feedback.patterns(tmp_path)["root_examples"]
+    assert [(r["path"], r["lines"]) for r in got] == [("a.py", ["5", "9", "22-30", "100"])]

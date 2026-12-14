@@ -156,7 +156,7 @@ def judged_wrong(output_dir: str | Path, pack_id: str, *, started_at: str, statu
     start = _ts(started_at)
     if not agent or agent == PREFLIGHT_AGENT or start is None or status_after in FIXED:
         return ""
-    mine = [f for f in pack_feedback.for_pack(output_dir, pack_id)
+    mine = [f for f in pack_feedback.verdicts(pack_feedback.for_pack(output_dir, pack_id))
             if f.get("agent") == agent and (t := _ts(f.get("at"))) and t >= start]
     return "false_positive" if mine and mine[-1].get("category") == "false_positive" else ""
 

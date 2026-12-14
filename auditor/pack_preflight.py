@@ -156,7 +156,7 @@ def feed_back(output_dir: str | Path, pack_id: str, why: str) -> dict[str, Any] 
             " The hold ends with tonight's run: the next night's pre-flight runs it." if why.startswith("rule_held") else
             " pack GC closes it by its own rules, and a re-report with a new snippet passes the next pre-flight.")
     message = (FEEDBACK_PREFIX + why + ". The pack stays as it is." + tail)[:pack_feedback.MAX_MESSAGE]
-    last = (pack_feedback.for_pack(output_dir, pack_id) or [{}])[-1]
+    last = (pack_feedback.verdicts(pack_feedback.for_pack(output_dir, pack_id)) or [{}])[-1]
     said = str(last.get("message") or "")
     same = said == message or (why.startswith("rule_held") and " (" in why
                                and said.startswith(FEEDBACK_PREFIX + why.split(" (", 1)[0] + " ("))
