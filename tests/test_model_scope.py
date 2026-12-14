@@ -272,3 +272,15 @@ def test_only_loopback_private_and_link_local_literals_are_local(endpoint: str, 
 @pytest.mark.parametrize("model", ["ollamahost/claude-opus-5-5", "ollama-cloud/qwen", "ollamax"])
 def test_a_name_that_only_starts_like_ollama_is_not_local(model: str) -> None:
     assert model_scope.provider_class(model) == model_scope.OUTSIDE
+
+
+@pytest.mark.parametrize("name,endpoint,cls", [
+    ("ollama", "https://ollama.com/api/chat", "outside"), ("ollama_chat", "https://api.ollama.com", "outside"),
+    ("ollama/qwen", "http://8.8.8.8:11434", "outside"), ("ollama", "http://[2001:4860::8888]:11434", "outside"),
+    ("ollama", "http://gpu-node:11434/api/generate", "local"), ("ollama", "http://127.0.0.1:11434", "local"),
+    ("ollama", "http://10.0.0.7:11434", "local"), ("ollama", "", "local"),
+])
+def test_ollama_on_a_public_address_or_ollamas_cloud_is_outside(name: str, endpoint: str, cls: str) -> None:
+    """pack-ai-code-auditor-b30e23a497: lease-node hostnames stay local; a public IP literal or Ollama's own
+    hosted API is off the operator's network."""
+    assert model_scope.provider_class(name, endpoint) == cls

@@ -1,8 +1,8 @@
 """Which repos' code or findings a non-Anthropic model may see.
 
 Anthropic and local models always may: an Anthropic call is the deployment's trusted provider, and a local
-model (Ollama, the local-hash embedder, or an OpenAI-compatible server on a loopback or private-network
-address) doesn't leave the operator's network. Any other model (OpenAI, xAI, Gemini, a name this module
+model (Ollama, unless aimed at its hosted API or a public IP address; the local-hash embedder; or an
+OpenAI-compatible server on a loopback or private-network address) doesn't leave the operator's network. Any other model (OpenAI, xAI, Gemini, a name this module
 doesn't recognise, or any model behind a hosting prefix: ``vertex_ai/claude-…`` is Google's call, not Anthropic's,
 ``providers.provider_of``) is an outside model. It is refused unless every repo the call involves sets
 ``allow_outside_models: true`` in ``config/ecosystem.yaml`` (or the active profile's copy).
@@ -59,6 +59,22 @@ def _local_endpoint(endpoint: str) -> bool:
     return any(ip in net for net in _LOCAL_NETS)
 
 
+_OLLAMA_CLOUD = "ollama.com"
+
+
+def _public_ollama_endpoint(endpoint: str) -> bool:
+    """Whether an Ollama *endpoint* is surely off the operator's network: Ollama's hosted API or a public IP
+    literal. A bare hostname stays local: GPU lease nodes are addressed by name."""
+    host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
+    if host == _OLLAMA_CLOUD or host.endswith("." + _OLLAMA_CLOUD):
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return not _local_endpoint(endpoint)
+
+
 _LOCAL_NETS = tuple(ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "::1/128",                                # loopback
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",          # RFC 1918
@@ -76,7 +92,7 @@ def provider_class(provider_or_model: str, endpoint: str = "") -> str:
     if name == ANTHROPIC or provider_of(name) == ANTHROPIC:
         return ANTHROPIC
     if name in (LOCAL, "local-hash", "ollama", "ollama_chat") or provider_of(name) == LOCAL:
-        return LOCAL
+        return OUTSIDE if endpoint and _public_ollama_endpoint(endpoint) else LOCAL
     if name == "openai-compatible" and endpoint and _local_endpoint(endpoint):
         return LOCAL
     return OUTSIDE
