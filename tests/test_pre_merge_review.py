@@ -38,7 +38,8 @@ def test_a_sensitive_or_big_feature_pr_is_red_until_reviewed(paths, additions, w
 
 @pytest.mark.parametrize("pr", [
     _pr(additions=5000, body="Fix\n\nPack: pack-ai-code-auditor-abc"),  # an agent pack PR carries evidence
-    _pr(additions=5000, body="## Audit packs\n- x"),
+    # the pr-summary table quotes the pack id; the heading alone does not (see the negative test below)
+    _pr(additions=5000, body="## Audit packs\n\n| `pack-ai-code-auditor-abc` x | bug | repro | open |"),
     _pr(additions=5000, bot=True),  # dependabot
     _pr(additions=5000, base="main"),  # the release PR has its own review (§5)
 ])
@@ -46,12 +47,27 @@ def test_pack_bot_and_release_prs_are_exempt(pr):
     assert pmr.check(pr, ["auditor/x.py"], [], min_lines=400).ok
 
 
+@pytest.mark.parametrize("body", [
+    "## Audit packs\n- x",  # a heading and no pack id: author-controlled, not evidence
+    "### Audit packs\n\n<!-- template -->",  # .github/pull_request_template.md
+    "Fix\n\nPack:",
+    "Fix\n\nPack: not-a-pack-id",
+])
+def test_a_body_without_a_pack_id_does_not_exempt_a_big_pr(body):
+    """The size floor waives only for a structured pack id, not for the PR template's heading."""
+    assert not pmr.is_pack_pr(body)
+    assert not pmr.check(_pr(additions=5000, body=body), ["auditor/x.py"], [], min_lines=400).ok
+
+
 @pytest.mark.parametrize("paths,why", [
     (["alembic/versions/0042_x.py"], "sensitive"),
     (["auditor/agent_tokens.py"], "merge policy"),
     ([".github/workflows/tests.yml"], "CI workflow"),
 ])
-@pytest.mark.parametrize("body", ["Fix\n\nPack: pack-ai-code-auditor-abc", "## Audit packs\n- x"])
+@pytest.mark.parametrize("body", [
+    "Fix\n\nPack: pack-ai-code-auditor-abc",
+    "## Audit packs\n\n| `pack-ai-code-auditor-abc` x | bug | repro | open |",
+])
 def test_a_pack_marker_in_the_body_doesnt_waive_the_sensitive_gates(paths, why, body):
     # The PR body is the author's free text: it may waive only the size floor, never these.
     r = pmr.check(_pr(additions=10, body=body), paths, [], min_lines=400)
@@ -89,7 +105,9 @@ def test_the_workflow_runs_devs_checker_and_the_house_rules_say_how_to_pass():
 def test_a_pr_that_only_mentions_audit_packs_is_not_exempt(body):
     """pack-ai-code-auditor-442e4c6b45: "Audit packs" anywhere in the body exempted a big feature PR."""
     assert not pmr.check(_pr(additions=5000, body=body), ["auditor/x.py"], [], min_lines=400).ok
-    assert pmr.is_pack_pr("Fix\r\n\r\n### Audit packs\r\n\r\n| Pack |")
+    assert not pmr.is_pack_pr("Fix\r\n\r\n### Audit packs\r\n\r\n| Pack |")
+    assert pmr.is_pack_pr("Fix\r\n\r\nPack: pack-ai-code-auditor-abc\r")
+    assert pmr.is_pack_pr("Fix\r\n\r\n### Audit packs\r\n\r\n| `pack-ai-code-auditor-abc` x |")
 
 
 def test_a_pack_prs_finding_title_in_its_body_still_trips_the_deletion_gate():
