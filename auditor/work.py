@@ -251,13 +251,15 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
         "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
         "Check it against the current code. If it is wrong or blocked, say why with "
-        f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.CATEGORIES)}>\", "
+        f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.STOP_CATEGORIES)}>\", "
         "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
         "fix lives in another repo: name it), then set status \"wontfix\" (wrong) or back to \"open\" "
         "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
         "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
         "the API refuses it, because a pack resolves only with evidence.",
-        "Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all.",
+        "Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all. If the flagged code "
+        "copies a pattern from elsewhere in the repo, fixed or not, send the same feedback call with \"category\": "
+        "\"root_example\" and \"copied_from\": \"<path>:<line>\" of the original, so the root gets fixed, not each copy.",
         f"Validate: POST {base}/audit/validate_patch "
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
         "file isn't named for the cited module. A pass with evidence "

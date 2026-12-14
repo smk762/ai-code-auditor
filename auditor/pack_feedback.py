@@ -29,6 +29,11 @@ from auditor.agent_pack import pack_file_path
 Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
                    "already_fixed", "harness_problem", "root_example", "other"]
 CATEGORIES: tuple[str, ...] = get_args(Category)
+# A report, not a verdict on the pack: the brief asks for it fixed or not, so it may follow a real verdict and must
+# never hide one from a reader of "the pack's latest feedback" (:func:`verdicts`).
+REPORT_ONLY = frozenset({"root_example"})
+# What an agent may stop on: every category but a report.
+STOP_CATEGORIES: tuple[str, ...] = tuple(c for c in CATEGORIES if c not in REPORT_ONLY)
 CATEGORY_HINTS = {
     "false_positive": "the finding is wrong: the code is fine as it is",
     "cant_reproduce": "no test could make the described failure happen on dev",
@@ -122,6 +127,11 @@ def for_pack(output_dir: str | Path, pack_id: str) -> list[dict[str, Any]]:
     """Every entry on *pack_id*, oldest first ([] when it has none)."""
     path = _path(output_dir, pack_id)
     return _read(path) if path.exists() else []
+
+
+def verdicts(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*entries* without the :data:`REPORT_ONLY` ones: what to read when "the latest feedback" means a verdict."""
+    return [e for e in entries if e.get("category") not in REPORT_ONLY]
 
 
 def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> str:
@@ -261,7 +271,9 @@ def _root_examples(rows: list[dict[str, Any]], packs: list[dict[str, Any]]) -> l
             latest[(str(e.get("pack_id") or ""), _file_of(src))] = {**e, "copied_from": src}
     roots: dict[tuple[str, str], dict[str, Any]] = {}
     for (pid, path), e in latest.items():
-        p = by_id.get(pid, {})
+        p = by_id.get(pid)
+        if p is None:  # gone from the index (GC, a stale index): its repo is unknown, and "" would merge repos
+            continue
         repo = str(p.get("repo") or "")
         r = roots.setdefault((repo, path), {"repo": repo, "path": path, "packs": [], "introduced": 0, "lines": set()})
         r["packs"].append(pid)
@@ -269,8 +281,8 @@ def _root_examples(rows: list[dict[str, Any]], packs: list[dict[str, Any]]) -> l
         if ":" in e["copied_from"]:
             r["lines"].add(e["copied_from"].split(":", 1)[1])
         r["latest"], r["at"] = str(e.get("message") or "")[:300], e.get("at")
-    out = [{**r, "packs": sorted(r["packs"]), "lines": sorted(r["lines"])} for r in roots.values()
-           if len(r["packs"]) >= ROOT_MIN]
+    out = [{**r, "packs": sorted(r["packs"]), "lines": sorted(r["lines"], key=lambda n: int(n.split("-", 1)[0]))}
+           for r in roots.values() if len(r["packs"]) >= ROOT_MIN]
     return sorted(out, key=lambda r: (-len(r["packs"]), -r["introduced"], r["repo"], r["path"]))
 
 
@@ -291,6 +303,6 @@ def render_patterns(p: dict[str, Any]) -> str:
 def blocked_on_repo(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
     """The pack's latest feedback when it says the fix lives in another repo, else None. The hand-off reads it
     to stop handing the pack out again (#346); it is still never evidence, and never changes the pack."""
-    entries = for_pack(output_dir, pack_id)
+    entries = verdicts(for_pack(output_dir, pack_id))
     last = entries[-1] if entries else None
     return last if last and last.get("category") == "blocked_on_repo" else None

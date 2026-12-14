@@ -79,8 +79,8 @@ _TRUNCATION_MARK = "\n…[truncated]"
 # Structural packs (#154). "Prefer minimal patches" is wrong for them: the smallest patch for a cycle
 # is another lazy import, which hides it.
 STRUCTURE_KINDS = frozenset({"module_cycle", "private_import"})
-# Packs that aren't a copy of someone's code: a guard task, context, or a module-structure change.
-ROOTLESS_KINDS = STRUCTURE_KINDS | {"class_guard", "world_model"}
+# Packs that aren't a copy of someone's code: guard and person tasks, context, structure, CI readiness.
+ROOTLESS_KINDS = _NO_TITLE_MATCH_KINDS
 # Asked on every finding pack's brief: a pack is one copy, and the example it copied makes the next one.
 ROOT_EXAMPLE_ASK = ("Copied code? If the flagged code copies a pattern from elsewhere in the repo, fixed or not, say so "
                     "in this pack's feedback: category `root_example`, `copied_from` the `path:line` of the original, "
