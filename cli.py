@@ -389,7 +389,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them",
     )
     aut.add_argument("action", nargs="?", choices=["suspend", "resume", "suspensions"],
-                     help="Kill switch (#273): suspend a scope, resume one on green gates, or list active ones")
+                     help="Kill switch (#273): suspend a scope, resume one once its zero-tolerance gates pass, or list active ones")
     aut.add_argument("--scope", default="*/*/*", help="suspend: repo/class/agent, * for any (default: everything)")
     aut.add_argument("--id", default="", help="resume: the suspension id (sus-…)")
     aut.add_argument("--reason", default="", help="suspend/resume: why (20+ characters)")
