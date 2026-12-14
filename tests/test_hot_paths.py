@@ -111,7 +111,7 @@ def test_topology_prefilter_admits_whatever_a_service_pattern_matches(pattern: s
 def test_topology_rebuilds_outside_the_api_process(monkeypatch, tmp_path: Path) -> None:
     calls = {}
     monkeypatch.setattr("auditor.ui_topology.topology_data", lambda out, **kw: calls.update(kw) or {})
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     assert TestClient(audit_api.app).get("/audit/topology/map.json").status_code == 200
     assert calls == {"isolate": True}
 
@@ -233,7 +233,7 @@ def test_action_records_and_agent_usage_are_served_never_built_in_the_api_proces
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     rebuild_index(tmp_path)
     usage_store.refresh(tmp_path)
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
 
     def built(*_a, **_k):
         raise AssertionError("built in the API process")

@@ -183,7 +183,7 @@ def mono(tmp_path: Path, monkeypatch):
         repos = [_RepoCfg()]
 
     monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: _Cfg.output_dir)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(_Cfg.output_dir))
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)

@@ -184,7 +184,7 @@ def test_the_trust_page_shows_spend_against_gain(tmp_path: Path, ledger: Path, m
     c = _add(tmp_path, spend_usd=3.0, expected_effect=0.2)
     hc.observe(tmp_path, c["id"], after={"value": 1.0, "n": 4, "min_n": 20})
     _add(tmp_path, change="unpriced")
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(audit_api.app)
     body = client.get("/audit/trust/harness-changes.json").json()
     priced, unpriced = body["changes"][1], body["changes"][0]

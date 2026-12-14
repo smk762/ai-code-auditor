@@ -27,7 +27,7 @@ TOKEN = "tok-" + "s" * 28
 def api(tmp_path: Path, monkeypatch) -> TestClient:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     rebuild_index(tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
     return TestClient(audit_api.app, raise_server_exceptions=False)
 

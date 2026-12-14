@@ -168,7 +168,7 @@ def test_every_status_writer_refreshes_the_pack_doc(fake, tmp_path, monkeypatch)
 
     agent_pack.write_pack(_mk_pack("pack-a", repo="argus-cortex"), tmp_path)
     agent_pack.ingest_packs_to_rag([_mk_pack("pack-a")], output_dir=tmp_path)
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     res = _resolve_pack_after_validation("pack-a", repo="argus-cortex", tool="pytest")
     assert res["updated"] is True
     assert fake.deleted_ids == ["agent-pack::pack-a"]

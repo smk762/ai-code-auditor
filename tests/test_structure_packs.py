@@ -158,7 +158,7 @@ def test_nightly_sync_needs_a_scan_that_finished() -> None:
 
 
 def test_endpoints_need_auth_and_map_errors(out: Path, monkeypatch) -> None:
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
     client, auth = TestClient(app), {"X-API-Token": "s3cret"}
     url = f"/audit/cycles/{CID}/decision"

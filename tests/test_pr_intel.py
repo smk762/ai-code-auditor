@@ -290,7 +290,7 @@ def test_wrapup_cache_respects_kill_switch(tmp_path: Path, monkeypatch: pytest.M
 def test_api_dashboard_and_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
     assert client.get("/audit/prs.json").status_code == 404
     page = client.get("/audit/prs")

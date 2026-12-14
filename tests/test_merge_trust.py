@@ -329,7 +329,7 @@ def _resolved_pack(tmp_path: Path) -> None:
 @pytest.mark.parametrize("token_agent", [CC, ""])
 def test_validate_patch_records_the_tokens_agent_never_the_requests(tmp_path: Path, monkeypatch,
                                                                     token_agent: str) -> None:
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     _resolved_pack(tmp_path)
     req = audit_api._ValidatePatchRequest(repo="demo", patch=FIX, pack_id="pack-demo-1", agent="spoofed:x")
     _, tok = action_log.new_request()
@@ -345,7 +345,7 @@ def test_validate_patch_records_the_tokens_agent_never_the_requests(tmp_path: Pa
 
 
 def test_a_run_that_resolved_nothing_is_not_recorded(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     _resolved_pack(tmp_path)
     req = audit_api._ValidatePatchRequest(repo="demo", patch=FIX, pack_id="pack-demo-1")
     for response, status in (({"passed": True}, "unverified"), ({"passed": False}, "resolved")):

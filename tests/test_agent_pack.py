@@ -128,7 +128,7 @@ def test_emit_from_worker_and_api(tmp_path: Path, monkeypatch):
     )
     assert pack_id == expected
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
     listed = client.get("/audit/packs", params={"repo": "argus-cortex", "q": "Suspicious"})
     assert listed.status_code == 200

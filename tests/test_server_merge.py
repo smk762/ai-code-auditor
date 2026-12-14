@@ -71,7 +71,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     w = {"hub": hub, "diff": FIX, "title": "Fix x", "draft": False, "head": HEAD, "out": tmp_path,
          "signal": repo_readiness.MergeSignal(True, "CI runs the tests and is green on dev")}
     hub.world = w
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
     monkeypatch.setenv("GITHUB_TOKEN", READ_SECRET)

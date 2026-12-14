@@ -326,7 +326,7 @@ def test_no_trust_or_autonomy_code_reads_cost() -> None:
 
 @pytest.fixture
 def api(tmp_path: Path, monkeypatch) -> TestClient:
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "missing.db"))
     return TestClient(audit_api.app, raise_server_exceptions=False)
 

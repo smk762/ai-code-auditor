@@ -66,7 +66,7 @@ def world(tmp_path: Path, monkeypatch):
         "narrative": {"title": HOSTILE, "description": f"**bold** {HOSTILE}", "recommendation": "Use `ast`."}}))
     (out / "merge_audits.jsonl").write_text(json.dumps({"run_id": "merge-demo-1", "repo": "demo",
                                                         "before": before, "after": after}) + "\n")
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
     il._origin_cache.clear()

@@ -318,7 +318,7 @@ def client(tmp_path, monkeypatch: pytest.MonkeyPatch):
 
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     return TestClient(app)
 
 
