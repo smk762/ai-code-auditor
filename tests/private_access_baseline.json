@@ -6,7 +6,6 @@
   "auditor.limits._cache": 2,
   "auditor.profile._APPLIED": 1,
   "auditor.retry._BREAKERS": 1,
-  "auditor.static_tools._run_tool": 1,
   "auditor.ui._db_session": 1
  },
  "test_action_log.py": {
@@ -200,8 +199,7 @@
   "auditor.evidence._pytest": 4
  },
  "test_evidence_packs.py": {
-  "auditor.evidence._read_report": 2,
-  "auditor.evidence._vitest": 2
+  "auditor.evidence._read_report": 2
  },
  "test_evidence_skips.py": {
   "auditor.audit_api._ValidatePatchRequest": 1
@@ -220,7 +218,6 @@
  },
  "test_failure_summary.py": {
   "auditor.audit_api._failed_attempt_reason": 1,
-  "auditor.validator._lint_files": 1,
   "auditor.validator._test_python_projects": 1
  },
  "test_finding_class_llm.py": {
@@ -247,13 +244,11 @@
  "test_git_ops_batch4.py": {
   "auditor.git_ops._c_unquote": 1,
   "auditor.git_ops._extract_filenames_from_patch": 1,
-  "auditor.git_ops._git": 1,
   "auditor.git_ops._valid_push_name": 1
  },
  "test_git_ops_packs.py": {
   "auditor.git_ops._best_effort_checkout": 1,
   "auditor.git_ops._extract_filenames_from_patch": 1,
-  "auditor.git_ops._git": 2,
   "auditor.git_ops._is_local_path_remote": 1,
   "auditor.git_ops._pick_free_branch_name": 1
  },
@@ -295,7 +290,6 @@
  },
  "test_introduced_labels.py": {
   "auditor.introduced_labels._excerpt": 2,
-  "auditor.introduced_labels._git": 1,
   "auditor.introduced_labels._origin_cache": 1,
   "auditor.introduced_labels._pr_facts": 1
  },
@@ -340,13 +334,10 @@
   "auditor.merge_enforcement._app_rows": 1
  },
  "test_merge_hook_batch4.py": {
-  "auditor.merge_hook._ZERO_SHA": 2,
-  "auditor.merge_hook._git_rev": 1
+  "auditor.merge_hook._ZERO_SHA": 2
  },
  "test_merge_hook_batch5.py": {
   "auditor.merge_hook._ZERO_SHA": 1,
-  "auditor.merge_hook._git_rev": 1,
-  "auditor.merge_hook._is_ancestor": 2,
   "auditor.merge_hook._is_root_commit": 1,
   "auditor.static_tools._record": 1,
   "auditor.static_tools._warn_files": 1
@@ -366,7 +357,6 @@
   "conductor.mirrors._sync_mirror_item": 1
  },
  "test_mirrors_packs.py": {
-  "conductor.mirrors._git": 1,
   "conductor.mirrors._sync_mirror_item": 7
  },
  "test_netns.py": {
@@ -427,8 +417,7 @@
  },
  "test_path_traversal_packs.py": {
   "auditor.fix_loop._write_trace": 2,
-  "auditor.guard_seeded._plantable": 3,
-  "auditor.validator._lint_files": 1
+  "auditor.guard_seeded._plantable": 3
  },
  "test_pr_intel.py": {
   "conductor.wrapup._cached_pr_brief": 1
@@ -552,7 +541,6 @@
  },
  "test_static_tools_packs.py": {
   "auditor.static_tools._run_bandit": 1,
-  "auditor.static_tools._run_semgrep": 1,
   "auditor.static_tools._semgrep_to_severity": 1
  },
  "test_stranded.py": {
@@ -576,7 +564,6 @@
   "auditor.test_env_readiness._report_stamp": 1
  },
  "test_test_env_readiness_batch5.py": {
-  "auditor.test_env_readiness._in_api_image": 2,
   "auditor.test_env_readiness._report_stamp": 1
  },
  "test_test_python.py": {
@@ -675,16 +662,14 @@
   "auditor.usage_dashboard._next_reset": 1
  },
  "test_validate_base.py": {
-  "auditor.validate_base._fetchable_url": 2,
-  "auditor.validate_base._git": 3
+  "auditor.validate_base._fetchable_url": 2
  },
  "test_validate_base_batch5.py": {
   "auditor.validate_base._git": 1
  },
  "test_validate_base_cache.py": {
   "auditor.validator._against_base": 3,
-  "auditor.validator._failed_ids": 1,
-  "auditor.validator._run_project_tests": 1
+  "auditor.validator._failed_ids": 1
  },
  "test_validate_cache.py": {
   "auditor.evidence._pytest_run": 2,
@@ -720,7 +705,6 @@
   "auditor.test_env_readiness._collect": 2,
   "auditor.validate_node._run": 2,
   "auditor.validate_node._syntax_check": 1,
-  "auditor.validator._lint_files": 1,
   "auditor.validator._run_project_tests": 3
  },
  "test_validate_node.py": {
@@ -742,7 +726,6 @@
  },
  "test_validator_batch4.py": {
   "auditor.validator._is_boilerplate": 7,
-  "auditor.validator._lint_files": 1,
   "auditor.validator._requirement_lines": 1
  },
  "test_validator_batch5.py": {
@@ -751,22 +734,16 @@
  "test_validator_packs.py": {
   "auditor.validator._OUTPUT_LIMIT": 1,
   "auditor.validator._against_base": 6,
-  "auditor.validator._exec": 2,
   "auditor.validator._failed_ids": 2,
   "auditor.validator._failure_lines": 1,
   "auditor.validator._is_writable": 1,
-  "auditor.validator._lint_files": 3,
   "auditor.validator._node_runner_supports_pass_with_no_tests": 1,
   "auditor.validator._npm_summary": 1,
   "auditor.validator._reported_failures": 1,
-  "auditor.validator._requirement_lines": 2,
-  "auditor.validator._run_project_tests": 3
+  "auditor.validator._requirement_lines": 2
  },
  "test_validator_skips.py": {
-  "auditor.evidence._vitest": 1,
   "auditor.validate_node._link_modules": 1,
-  "auditor.validator._lint_files": 1,
-  "auditor.validator._run_lint_only_python": 3,
   "auditor.validator._run_python": 1
  },
  "test_watchdog.py": {
