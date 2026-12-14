@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from auditor import agent_tokens, validate_circuit, validator
 from auditor.contracts import ValidationResult
-from tests.test_evidence import FIX, NEW_TEST, _git, host_python, mono  # noqa: F401  (fixtures)
+from tests.test_evidence import FIX, NEW_TEST, _git
 
 SHA, OTHER = "a" * 40, "b" * 40
 
@@ -81,7 +81,7 @@ def _timing_out(monkeypatch) -> list:
     return runs
 
 
-def test_the_route_opens_the_circuit_refuses_fast_and_closes_on_a_new_commit(mono, monkeypatch,  # noqa: F811
+def test_the_route_opens_the_circuit_refuses_fast_and_closes_on_a_new_commit(mono, monkeypatch,
                                                                              set_limits) -> None:
     from auditor.audit_api import app
 
@@ -118,7 +118,7 @@ def test_the_route_opens_the_circuit_refuses_fast_and_closes_on_a_new_commit(mon
     assert again["base_sha"] != refused["base_sha"]
 
 
-def test_only_a_person_clears_it_through_the_api(mono, monkeypatch) -> None:  # noqa: F811
+def test_only_a_person_clears_it_through_the_api(mono, monkeypatch) -> None:
     from auditor.audit_api import app
 
     validate_circuit.record(mono["out"], "mono", SHA, timed_out_run=True, timeout_s=1200)
@@ -134,7 +134,7 @@ def test_only_a_person_clears_it_through_the_api(mono, monkeypatch) -> None:  # 
 
 
 @pytest.mark.parametrize("asked,ran", [(None, 1200), (300, 300), (99999, 1200)])
-def test_the_route_clamps_to_the_configured_limit(mono, monkeypatch, asked, ran) -> None:  # noqa: F811
+def test_the_route_clamps_to_the_configured_limit(mono, monkeypatch, asked, ran) -> None:
     from auditor.audit_api import app
 
     runs = _timing_out(monkeypatch)

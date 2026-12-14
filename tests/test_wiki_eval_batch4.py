@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tests.test_wiki_eval_packs import repo, we  # noqa: F401  (fixtures)
 
 
 def _judge_call(judged: list):
@@ -14,14 +13,14 @@ def _judge_call(judged: list):
     return call
 
 
-def _two_arms(run: Path, repo_name: str, we) -> None:  # noqa: F811
+def _two_arms(run: Path, repo_name: str, we) -> None:
     for arm in ("haiku", "opus"):
         d = run / "pages" / repo_name / arm
         d.mkdir(parents=True, exist_ok=True)
         (d / "overview.md").write_text("# overview\n")
 
 
-def test_pages_jsonl_ends_with_a_newline_so_appends_stay_parseable(we, repo, tmp_path: Path, monkeypatch) -> None:  # noqa: F811
+def test_pages_jsonl_ends_with_a_newline_so_appends_stay_parseable(we, repo, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(we, "load_notes", lambda repo: [{"path": "app.py"}])
     monkeypatch.setattr(we, "repo_context", lambda repo, notes: "ctx")
     monkeypatch.setattr(we, "structure_block", lambda repo: "struct")
@@ -37,7 +36,7 @@ def test_pages_jsonl_ends_with_a_newline_so_appends_stay_parseable(we, repo, tmp
     assert len(recs) == len(we.PAGES) + 1
 
 
-def test_judgements_jsonl_ends_with_a_newline(we, repo, tmp_path: Path, monkeypatch) -> None:  # noqa: F811
+def test_judgements_jsonl_ends_with_a_newline(we, repo, tmp_path: Path, monkeypatch) -> None:
     run = tmp_path / "run"
     _two_arms(run, "svc", we)
     monkeypatch.setattr(we, "full_source", lambda repo: "src")
@@ -47,7 +46,7 @@ def test_judgements_jsonl_ends_with_a_newline(we, repo, tmp_path: Path, monkeypa
     assert text.endswith("\n") and len(text.splitlines()) == len(results) == 1
 
 
-def test_unknown_repos_and_stray_files_under_pages_are_skipped(we, repo, tmp_path: Path, monkeypatch) -> None:  # noqa: F811
+def test_unknown_repos_and_stray_files_under_pages_are_skipped(we, repo, tmp_path: Path, monkeypatch) -> None:
     run = tmp_path / "run"
     _two_arms(run, "svc", we)
     _two_arms(run, "renamed-repo", we)  # no longer in the registry
@@ -61,7 +60,7 @@ def test_unknown_repos_and_stray_files_under_pages_are_skipped(we, repo, tmp_pat
     assert sorted(results[0]["labels"].values()) == ["haiku", "opus"]
 
 
-def test_earlier_pages_drops_a_record_whose_names_leave_the_run(we, tmp_path: Path) -> None:  # noqa: F811
+def test_earlier_pages_drops_a_record_whose_names_leave_the_run(we, tmp_path: Path) -> None:
     # #771 (data-path-join): repo, arm and page from pages.jsonl become path segments under the run's pages dir
     run = tmp_path / "run"
     (run / "pages" / "svc" / "opus").mkdir(parents=True)

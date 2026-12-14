@@ -42,17 +42,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import anthropic
+
+from auditor import secret_screen
+from auditor.config import load_ecosystem_config
+from auditor.repo_resolver import resolve_repo_path
+from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
+from auditor.safe_paths import extract_tar
+from auditor.spend_ledger import get_ledger
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import anthropic  # noqa: E402
-
-from auditor import secret_screen  # noqa: E402
-from auditor.config import load_ecosystem_config  # noqa: E402
-from auditor.repo_resolver import resolve_repo_path  # noqa: E402
-from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS  # noqa: E402
-from auditor.safe_paths import extract_tar  # noqa: E402
-from auditor.spend_ledger import get_ledger  # noqa: E402
 
 LANE, NOTE = "wiki", "baseline: repo readiness audit"
 MODEL, EFFORT = "claude-sonnet-5-5", "high"

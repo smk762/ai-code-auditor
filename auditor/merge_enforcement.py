@@ -699,8 +699,8 @@ def reconcile_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[s
     """Pipeline tail: never raises."""
     try:
         rep = reconcile(output_dir, **kw)
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: the error is in the result
-        logger.warning("merge reconciliation failed: %s", exc)
+    except Exception as exc:  # pipeline tail: the error is in the result
+        logger.warning("merge reconciliation failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
     return {"merged": rep["merged"], "by_route": rep["by_route"], "flagged": len(rep["flagged"]),
             "errors": rep["errors"], "lookups": rep["lookups"]}

@@ -132,7 +132,7 @@ class Preflight:
     def __call__(self, pack_id: str, status: str) -> str:
         try:
             return self.why_skip(pack_id, status)
-        except Exception:  # noqa: BLE001 — a pre-flight that can't decide must never stop the loop: run the session
+        except Exception:  # a pre-flight that can't decide must never stop the loop: run the session
             logger.exception("pack-loop pre-flight failed for %s; running the session", pack_id)
             return ""
 

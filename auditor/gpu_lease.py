@@ -336,7 +336,7 @@ def ollama_lease(model: str, *, kind: str, caller: str, endpoint: str,
             url = endpoint_for(handle, endpoint)
         except GpuLeaseUnavailable:
             raise
-        except Exception as exc:  # noqa: BLE001 - an unresolvable grant is unusable, not a reason to run unleased
+        except Exception as exc:  # an unresolvable grant is unusable, not a reason to run unleased
             raise GpuLeaseUnavailable(f"GPU lease {handle.lease_id} on node {handle.node!r} unusable: {exc}") from exc
         state = {"broker": "granted", "fallback": "fallback"}.get(via, "local")
         detail = "GPU broker unreachable; cortex fallback, no gating" if state == "fallback" else ""

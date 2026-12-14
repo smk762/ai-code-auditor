@@ -606,7 +606,7 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
             model=(s.model if s else model_of_agent(agent) if caller.startswith("agent:") else None),
             action_type=atype, **facts, outcome=outcome, success=success, error_class=err, tokens_in=None,
             tokens_out=None, usd=None, cost_basis=None,
-            billing=(s.billing if s and s.billing in BILLINGS else "unknown"),  # type: ignore[arg-type]
+            billing=(s.billing if s and s.billing in BILLINGS else "unknown"),
             duration_ms=int(r.get("ms") or 0), request_id=rid or None,
             session_id=(s.sid or None) if s else (str(r.get("session") or "") or None),
             origin=str(r.get("origin") or "") or None, source="action_log"))

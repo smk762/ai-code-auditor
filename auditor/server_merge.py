@@ -438,14 +438,14 @@ def merge(repo: str, pr: int, *, agent: str, output_dir: str | Path | None = Non
     o = Outcome(repo=repo, pr=int(pr), agent=_canon(agent))
     try:
         _run(o, repo, int(pr), output_dir=output_dir, hub=hub, fetch=fetch, cfg=cfg, now=now)
-    except Exception as exc:  # noqa: BLE001 — fail closed: an unexpected error refuses, with its type
+    except Exception as exc:  # fail closed: an unexpected error refuses, with its type
         logger.exception("merge route: %s#%s", repo, pr)
         if o.outcome != "error":
             o.outcome = "refused"
         o.refuse("internal_error", f"the merge route hit an internal error ({type(exc).__name__}): nothing merged")
     try:
         _record(o, output_dir, now)
-    except Exception as exc:  # noqa: BLE001 — never let a record failure escape after a possible merge
+    except Exception as exc:  # never let a record failure escape after a possible merge
         logger.exception("merge route: could not record %s#%s", repo, pr)
         o.note_record_error(f"could not record call ({type(exc).__name__}): {exc}")
     return o
@@ -562,7 +562,7 @@ def preview(repo: str, pr: int, *, output_dir: str | Path | None = None, cfg: An
             _decide(o, repo, o.pr, output_dir=output_dir, cfg=cfg, fetch=cached_fetch(fetch), now=now, as_credited=True)
             if "pr_unreadable" not in o.codes:
                 _signal(o, repo, output_dir, now)
-    except Exception as exc:  # noqa: BLE001 — a preview that can't be worked out says it wouldn't merge
+    except Exception as exc:  # a preview that can't be worked out says it wouldn't merge
         logger.exception("merge route preview: %s#%s", repo, pr)
         o.refuse("internal_error", f"the merge route's answer couldn't be worked out ({type(exc).__name__})")
     return {"would_merge": not o.codes, "agent": o.agent or None, "grant": o.grant, "rank": o.rank or None,
@@ -625,7 +625,7 @@ def _record(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:
     req_id: str | None = None
     try:
         req_id = action_log.request_id() or None
-    except Exception:  # noqa: BLE001 — never block recording the merge log on a missing request id
+    except Exception:  # never block recording the merge log on a missing request id
         logger.exception("merge route: could not read request id for %s#%s", o.repo, o.pr)
     p: Path | None = None
     try:
@@ -636,14 +636,14 @@ def _record(o: Outcome, output_dir: str | Path | None, now: datetime) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, sort_keys=True, default=str) + "\n")
-    except Exception as exc:  # noqa: BLE001 — log and surface on Outcome instead of escaping after a merge
+    except Exception as exc:  # log and surface on Outcome instead of escaping after a merge
         logger.exception("merge route: could not append to %s", p or output_dir)
         o.note_record_error(f"could not append merge log ({type(exc).__name__}): {exc}")
     try:
         action_log.note(repo=o.repo, pr=o.pr, head=o.head[:40] or None, outcome=o.outcome, codes=o.codes,
                         credited=o.credited or None, grant=o.grant, merge_sha=o.merge_sha or None,
                         rank=o.rank or None, record_error=bool(o.record_error) or None)
-    except Exception as exc:  # noqa: BLE001 — log and surface on Outcome instead of escaping after a merge
+    except Exception as exc:  # log and surface on Outcome instead of escaping after a merge
         logger.exception("merge route: could not note action log for %s#%s", o.repo, o.pr)
         o.note_record_error(f"could not note action log ({type(exc).__name__}): {exc}")
 

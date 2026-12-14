@@ -191,7 +191,7 @@ def refresh_quietly(output_dir: str | Path, packs: list[Any], **kw: Any) -> None
     """:func:`refresh`, for the trust refresh: the work page's trend failing never fails the trust report."""
     try:
         refresh(output_dir, packs, **kw)
-    except Exception:  # noqa: BLE001 — the trend is a page's chart; the trust report it rides with must still be written
+    except Exception:  # the trend is a page's chart; the trust report it rides with must still be written
         logger.exception("work trend refresh failed")
 
 

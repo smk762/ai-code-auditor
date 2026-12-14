@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.test_wiki import FakeClient, ecosystem  # noqa: F401 — fixture
+from tests.test_wiki import FakeClient
 from wiki import build as build_mod
 from wiki.batch import Runner
 
@@ -119,7 +119,7 @@ def test_public_build_does_not_scan_notes_for_skipped_repos(tmp_path: Path, monk
     assert rep.repos["voluptas"].skipped == "not a public argus repo"
 
 
-def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> None:  # noqa: F811
+def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> None:
     """A draft that stopped at max_tokens was stored and served from the store on every rerun, so the page
     failed until someone cleared the store by hand."""
     fake = FakeClient()

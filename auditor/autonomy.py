@@ -869,8 +869,8 @@ def refresh_quietly(output_dir: str | Path) -> dict[str, Any]:
     """Pipeline tail: never fails the run. A bad config keeps yesterday's ranks and says why."""
     try:
         state = refresh(output_dir)
-    except Exception as exc:  # noqa: BLE001 — the ranks stay as they were; the log says why
-        logger.warning("autonomy refresh failed: %s", exc)
+    except Exception as exc:  # the ranks stay as they were; the log says why
+        logger.warning("autonomy refresh failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
     return {"units": len(state["units"]), "ranks": dict(Counter(u["rank"] for u in state["units"].values()))}
 

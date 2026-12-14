@@ -21,8 +21,8 @@ from urllib.parse import quote, urlparse
 
 from auditor import http_open
 from auditor.config import _bool_env
-from auditor.github_auth import github_token  # noqa: F401 — callers import it from here too
-from auditor.merge_state import (  # noqa: F401 — callers import the state helpers from here too
+from auditor.github_auth import github_token  # callers import it from here too
+from auditor.merge_state import (  # callers import the state helpers from here too
     StateUnreadable,
     attempts_of,
     batch_waiting,

@@ -20,7 +20,7 @@ from auditor.untrusted import block
 from conductor.draft_pr import annotate_pr_review, fetch_pr_diff
 from conductor.missions import WorkerTask, extract_json_object, parse_worker_json
 from conductor.schemas import CodeReviewSummary, DraftPr
-from conductor.workers import run_worker  # noqa: F401 — used via run_worker below
+from conductor.workers import run_worker
 
 logger = logging.getLogger(__name__)
 

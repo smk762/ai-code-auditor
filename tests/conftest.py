@@ -21,7 +21,22 @@ os.environ["ARGUS_ENV_FILE"] = "off"
 # Property tests (hypothesis): CI runs a fixed set of examples, so a red run is the same run on a re-try and a
 # green one doesn't hide a flake behind luck; a local run explores new ones. HYPOTHESIS_PROFILE=deep hunts
 # (thousands of examples per test) when a parser or the pack lifecycle changes.
-from hypothesis import settings as _hyp  # noqa: E402
+from hypothesis import settings as _hyp
+
+# Fixtures other test modules share, registered once here rather than imported into each module that uses them: an
+# imported fixture is a name the test's parameter then shadows (ruff F401 + F811, a waiver per test). A module that
+# needs one just names it as a parameter. A new shared fixture goes in this list (tests/test_waiver_ratchet.py).
+pytest_plugins = (
+    "tests.test_evidence",  # host_python, mono
+    "tests.test_finding_embeddings",  # pg_env
+    "tests.test_llm_cache",  # cache_env
+    "tests.test_merge_hook_batch5",  # world
+    "tests.test_wiki",  # ecosystem
+    "tests.test_wiki_eval_packs",  # we, repo
+    "tests.test_wiki_public",  # wiki
+    "tests.test_wiki_rag_packs",  # fake
+    "tests.test_wiki_refresh",  # eco
+)
 
 _hyp.register_profile("ci", derandomize=True, deadline=None, print_blob=True, database=None)
 _hyp.register_profile("dev", deadline=None)

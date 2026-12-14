@@ -28,19 +28,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import anthropic
+
+import model_eval as me
+from auditor.chunker import extract_code_units
+from auditor.config import ModelProviderConfig, load_ecosystem_config
+from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.llm_client import AUDIT_INSTRUCTIONS_V2, LLMClient, _parse_findings_json
+from auditor.repo_resolver import resolve_scan_root
+from auditor.repo_scanner import scan_repo
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
-
-import anthropic  # noqa: E402
-
-import model_eval as me  # noqa: E402
-from auditor.chunker import extract_code_units  # noqa: E402
-from auditor.config import ModelProviderConfig, load_ecosystem_config  # noqa: E402
-from auditor.ecosystem_briefing import build_repo_briefing  # noqa: E402
-from auditor.llm_client import AUDIT_INSTRUCTIONS_V2, LLMClient, _parse_findings_json  # noqa: E402
-from auditor.repo_resolver import resolve_scan_root  # noqa: E402
-from auditor.repo_scanner import scan_repo  # noqa: E402
 
 HAIKU_V2 = me.Arm("haiku-v2", "claude-haiku-5-5", "low")
 VERIFIER = me.Arm("verifier", "claude-opus-5-5", "medium")
