@@ -438,10 +438,7 @@ class LLMClient:
         ledger = get_ledger()
         ledger.check(lane)
         msg = self.anthropic_client().messages.create(**self.request_params(prompt))
-        try:
-            ledger.record_usage(lane, self.model, msg.usage, note=self._note)
-        except Exception:  # never fail a paid call over bookkeeping
-            logger.exception("spend ledger record failed")
+        ledger.record_usage_or_refuse(lane, self.model, msg.usage, note=self._note)
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"Anthropic refusal: {getattr(msg, 'stop_details', None)}")
         return "".join(b.text for b in msg.content if b.type == "text")
