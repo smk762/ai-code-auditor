@@ -435,9 +435,12 @@ def merge(repo: str, pr: int, *, agent: str, output_dir: str | Path | None = Non
           now: datetime | None = None) -> Outcome:
     """Merge PR *pr* of *repo* for the agent *agent* (the caller's token's), or refuse why. Records every call."""
     now = now or datetime.now(UTC)
-    o = Outcome(repo=repo, pr=int(pr), agent=_canon(agent))
+    # Coerce pr inside the guard. A non-numeric pr used to raise here, before the try, so the call was neither
+    # refused nor recorded. pr=0 stands in until int(pr) succeeds; a failed coercion still refuses and is recorded.
+    o = Outcome(repo=repo, pr=0, agent=_canon(agent))
     try:
-        _run(o, repo, int(pr), output_dir=output_dir, hub=hub, fetch=fetch, cfg=cfg, now=now)
+        o.pr = int(pr)
+        _run(o, repo, o.pr, output_dir=output_dir, hub=hub, fetch=fetch, cfg=cfg, now=now)
     except Exception as exc:  # noqa: BLE001 — fail closed: an unexpected error refuses, with its type
         logger.exception("merge route: %s#%s", repo, pr)
         if o.outcome != "error":
