@@ -77,7 +77,7 @@ def eco(tmp_path: Path, monkeypatch) -> Path:
         "nodes": [{"name": "argus-forge", "role": "worker", "violation_count": 1}],
         "edges": [{"from": "argus-forge", "to": "argus-quarry", "kind": "call_graph_violation"},
                   {"from": "*", "to": "argus-quarry", "kind": "allowed_policy_only"}]}))
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     return out
 
 

@@ -60,7 +60,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     p = _mk_pack("pack-a", kind="nightly")
     write_pack(p, tmp_path)
     rebuild_index(tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
     return TestClient(audit_api.app, raise_server_exceptions=False)
 

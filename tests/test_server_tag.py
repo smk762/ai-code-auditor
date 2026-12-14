@@ -122,7 +122,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     thing."""
     hub = FakeTagHub()
     w = {"hub": hub, "out": tmp_path, "dev": merge_enforcement.RESTRICTED, "tags": merge_enforcement.RESTRICTED}
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
     monkeypatch.setenv("GITHUB_TOKEN", READ_SECRET)

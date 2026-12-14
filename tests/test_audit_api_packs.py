@@ -422,7 +422,7 @@ def test_each_diff_audit_gets_its_own_run_id(monkeypatch: pytest.MonkeyPatch, tm
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
     monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     impact = SimpleNamespace(directly_changed=set(), transitively_affected=set())
     monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: SimpleNamespace(
@@ -449,7 +449,7 @@ def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.Mo
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
     monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     changed = str(tmp_path / "x.py")
     result = SimpleNamespace(

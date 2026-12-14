@@ -294,7 +294,7 @@ def test_the_report_route_serves_the_last_run(tmp_path: Path, monkeypatch) -> No
 
     from auditor import audit_api
 
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(audit_api.app)
     assert client.get("/audit/watchdog.json").status_code == 404
     watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path)

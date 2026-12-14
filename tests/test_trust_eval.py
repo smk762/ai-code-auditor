@@ -220,7 +220,7 @@ def test_api_serves_the_eval(tmp_path: Path, monkeypatch) -> None:
 
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
     assert client.get("/audit/trust/eval.json").status_code == 404
     trust_eval.evaluate(tmp_path)

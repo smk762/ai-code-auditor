@@ -282,7 +282,7 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP) == page["prompt"]
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h")
     c = TestClient(audit_api.app)
     assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1", "loop": 1}).json()["prompt"] == loop["prompt"]
@@ -293,7 +293,7 @@ def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: P
     from auditor import audit_api
 
     write_index(tmp_path, [entry("f1")])
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h:8765")
     c = TestClient(audit_api.app)
     assert c.get("/ui/work").status_code == 200

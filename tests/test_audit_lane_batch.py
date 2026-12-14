@@ -298,7 +298,7 @@ def test_audit_diff_answers_pending_only_when_asked_for_background(monkeypatch: 
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
     monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     changed = str(tmp_path / "x.py")
     seen: list[bool] = []

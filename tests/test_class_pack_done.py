@@ -166,7 +166,7 @@ def test_the_api_reports_the_status_a_class_pack_got(tmp_path: Path, monkeypatch
     from auditor import audit_api
 
     three_repos(tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(audit_api, "_load_pack_for_repo", lambda pid, repo: (load_pack(tmp_path, pid), ""))
     monkeypatch.setattr("auditor.agent_pack.refresh_pack_rag", lambda *a, **k: None)
     out = audit_api._resolve_pack_after_validation(PID, repo="r1", tool="pytest")

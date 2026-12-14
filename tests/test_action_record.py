@@ -225,7 +225,7 @@ def test_before_the_run_log_kept_the_token_a_session_joins_by_its_pack() -> None
 def api(tmp_path: Path, monkeypatch) -> TestClient:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     rebuild_index(tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", TOKEN)
     monkeypatch.setattr(usage_store, "refresh_isolated", lambda out: usage_store.refresh(out))
     return TestClient(audit_api.app, raise_server_exceptions=False)

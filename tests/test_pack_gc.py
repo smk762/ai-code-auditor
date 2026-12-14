@@ -564,7 +564,7 @@ def test_api_is_dry_run_by_default_and_needs_auth(live, monkeypatch) -> None:
 
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(live["out"]))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(live["out"]))
     monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
     client = TestClient(app)
@@ -583,7 +583,7 @@ def test_gc_is_refused_when_no_auth_is_configured(live, monkeypatch) -> None:
 
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(live["out"]))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(live["out"]))
     monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {"x": live["mirrors"].parent / "mirror" / "x"})
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     monkeypatch.delenv("AI_AUDIT_AUTH_OPEN", raising=False)  # a token gone missing: fail closed

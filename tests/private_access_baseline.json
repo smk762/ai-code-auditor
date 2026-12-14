@@ -1,0 +1,792 @@
+{
+ "test_action_log.py": {
+  "auditor.action_log._fact": 1,
+  "auditor.audit_api._validate_slots": 2,
+  "auditor.mcp_server._explain": 2
+ },
+ "test_action_record.py": {
+  "auditor.pack_loop._append_ci": 1,
+  "auditor.pack_loop._load_prs": 1
+ },
+ "test_agent_composer_role.py": {
+  "ecosystem.arch_contracts._forbids": 1
+ },
+ "test_agent_pack.py": {
+  "auditor.agent_pack._WONTFIX_NOTES": 1,
+  "auditor.ecosystem_briefing._get_repo_roles": 1
+ },
+ "test_agent_pack_batch4.py": {
+  "auditor.agent_pack._index_lock_depth": 1
+ },
+ "test_agent_pack_batch5.py": {
+  "auditor.agent_pack._consolidates": 1
+ },
+ "test_agent_pack_packs.py": {
+  "auditor.agent_pack._read_pack_yaml": 1
+ },
+ "test_agent_tokens.py": {
+  "auditor.audit_api._record_attempts": 1
+ },
+ "test_api_auth_sweep.py": {
+  "auditor.audit_api._require_mutating_auth": 1
+ },
+ "test_audit_api_batch4.py": {
+  "auditor.audit_api._cancel_event": 3,
+  "auditor.audit_api._db_finish_run_cancelled": 1,
+  "auditor.audit_api._db_get_run": 1,
+  "auditor.audit_api._load_pack_for_repo": 1,
+  "auditor.audit_api._resolve_pack_after_validation": 2,
+  "auditor.audit_api._run_pipeline": 1,
+  "auditor.audit_api._wiki_regen_claimed": 1,
+  "auditor.audit_api._wiki_regen_lock": 1
+ },
+ "test_audit_api_batch5.py": {
+  "auditor.audit_api._export_clean_tree": 2,
+  "auditor.audit_api._lazy_clean_tree": 2
+ },
+ "test_audit_api_packs.py": {
+  "auditor.audit_api._active_process": 1,
+  "auditor.audit_api._active_run_id": 4,
+  "auditor.audit_api._cancel_event": 5,
+  "auditor.audit_api._check_mutating_auth": 3,
+  "auditor.audit_api._db_claim_pending_run": 3,
+  "auditor.audit_api._db_finish_run_cancelled": 1,
+  "auditor.audit_api._db_get_run": 3,
+  "auditor.audit_api._db_insert_pending": 1,
+  "auditor.audit_api._db_list_runs": 1,
+  "auditor.audit_api._patch_paths": 2,
+  "auditor.audit_api._run_pipeline": 3
+ },
+ "test_audit_api_person_routes.py": {
+  "auditor.audit_api._require_person": 1,
+  "auditor.audit_api._require_person_auth": 1
+ },
+ "test_audit_lane_batch.py": {
+  "auditor.diff_auditor._batch_queue": 6,
+  "auditor.diff_auditor._submit": 3,
+  "auditor.merge_poll._retry_pending": 2
+ },
+ "test_autonomy_fail_closed.py": {
+  "auditor.autonomy._pack_facts": 2
+ },
+ "test_autonomy_suspension.py": {
+  "auditor.suspension._check_fresh": 1
+ },
+ "test_batch_review_batch4.py": {
+  "auditor.batch_review._harvest": 3
+ },
+ "test_brand_batch4.py": {
+  "auditor.brand._safe": 3
+ },
+ "test_brand_packs.py": {
+  "auditor.brand._mirror_dir": 1,
+  "auditor.brand._safe": 6
+ },
+ "test_chunker_batch4.py": {
+  "auditor.llm_client._heuristic_findings": 1
+ },
+ "test_class_pack_done.py": {
+  "auditor.audit_api._load_pack_for_repo": 1,
+  "auditor.audit_api._resolve_pack_after_validation": 1,
+  "auditor.class_packs._scans_by_repo": 1
+ },
+ "test_class_packs.py": {
+  "auditor.class_packs._scans_by_repo": 1,
+  "auditor.ui_repos._class_meta": 1
+ },
+ "test_class_packs_batch5.py": {
+  "auditor.class_packs._scans_by_repo": 1
+ },
+ "test_class_packs_packs.py": {
+  "auditor.class_packs._export": 2,
+  "auditor.class_packs._selected": 2
+ },
+ "test_cli_batch5.py": {
+  "auditor.trust_policy._overrides": 1
+ },
+ "test_code_review_batch4.py": {
+  "conductor.code_review._declared_verdict": 3
+ },
+ "test_comparison_lanes.py": {
+  "auditor.pack_loop._append": 1
+ },
+ "test_comparison_sample.py": {
+  "auditor.clear_packs._sampled": 1,
+  "auditor.comparison_sample._premint": 1
+ },
+ "test_comparisons.py": {
+  "auditor.comparison_report._pick": 1
+ },
+ "test_conductor_rotation.py": {
+  "conductor.session._refresh_pr_intel": 1
+ },
+ "test_confined_install.py": {
+  "auditor.netns._SELF": 3,
+  "auditor.netns._run_probe": 1,
+  "auditor.validator._run_go": 2,
+  "auditor.validator._run_rust": 2,
+  "auditor.validator._test_python_projects": 1
+ },
+ "test_copilot_batch4.py": {
+  "copilot.context_orchestrator._NOTES_MAX_BYTES": 2,
+  "copilot.context_orchestrator._trim_notes": 2
+ },
+ "test_copilot_packs.py": {
+  "copilot.context_orchestrator._estimate_tokens": 2
+ },
+ "test_cortex_fs_oracle.py": {
+  "auditor.evidence._inside": 1,
+  "auditor.profile._inside": 1,
+  "wiki.citations._confined": 1,
+  "wiki.refresh._inside": 1
+ },
+ "test_cost_efficiency.py": {
+  "auditor.audit_api._cost_refresh_lock": 2,
+  "auditor.cost_efficiency._randomised": 1
+ },
+ "test_decisions_batch5.py": {
+  "auditor.agent_pack._index_lock_depth": 1
+ },
+ "test_diff_auditor_packs.py": {
+  "auditor.diff_auditor._filter_units_to_hunks": 5,
+  "auditor.diff_auditor._hunk_identifiers": 1,
+  "auditor.diff_auditor._match_path": 2
+ },
+ "test_doc_refs.py": {
+  "auditor.repo_readiness._mirrors_config": 1
+ },
+ "test_draft_pr_batch5.py": {
+  "conductor.draft_pr._delete_pushed_branch": 1
+ },
+ "test_draft_pr_packs.py": {
+  "auditor.git_ops._is_local_path_remote": 2
+ },
+ "test_ecosystem_audit_batch4.py": {
+  "pipelines.ecosystem_audit._scan_and_extract": 2
+ },
+ "test_ecosystem_audit_packs.py": {
+  "pipelines.ecosystem_audit._scan_and_extract": 1
+ },
+ "test_ecosystem_briefing_batch4.py": {
+  "auditor.ecosystem_briefing._discover_repo_endpoints": 1
+ },
+ "test_ecosystem_briefing_packs.py": {
+  "auditor.ecosystem_briefing._ECOSYSTEM_MD": 1,
+  "auditor.ecosystem_briefing._SECURITY_NOTES": 1,
+  "auditor.ecosystem_briefing._get_repo_roles": 4,
+  "auditor.ecosystem_briefing._load_repo_roles": 1
+ },
+ "test_embedding_index_packs.py": {
+  "semantic.embedding_index._replace_atomically": 2
+ },
+ "test_eval_seeded.py": {
+  "auditor.eval_seeded._judge_pair": 1
+ },
+ "test_evidence.py": {
+  "auditor.evidence._copy_into": 3,
+  "auditor.evidence._owner_has": 9
+ },
+ "test_evidence_batch4.py": {
+  "auditor.evidence._pytest": 4
+ },
+ "test_evidence_packs.py": {
+  "auditor.evidence._read_report": 2,
+  "auditor.evidence._vitest": 2
+ },
+ "test_evidence_skips.py": {
+  "auditor.audit_api._ValidatePatchRequest": 1
+ },
+ "test_extraction_batch5.py": {
+  "auditor.extraction._agent_touches": 2
+ },
+ "test_extraction_candidate_builder_packs.py": {
+  "patterns.extraction_candidate_builder._all_cross_repo_pairs": 2,
+  "patterns.extraction_candidate_builder._candidate_pairs_from_buckets": 3,
+  "patterns.extraction_candidate_builder._extract_signature": 5,
+  "patterns.extraction_candidate_builder._infer_domain": 1,
+  "patterns.extraction_candidate_builder._is_trivial_wrapper": 4,
+  "patterns.extraction_candidate_builder._lsh_buckets": 1,
+  "patterns.extraction_candidate_builder._normalized_ast_repr": 4
+ },
+ "test_failure_summary.py": {
+  "auditor.audit_api._failed_attempt_reason": 1,
+  "auditor.validator._lint_files": 1,
+  "auditor.validator._test_python_projects": 1
+ },
+ "test_finding_class_llm.py": {
+  "auditor.finding_class_llm._item": 2
+ },
+ "test_finding_class_review.py": {
+  "auditor.finding_class_review._append": 13,
+  "auditor.finding_class_review._choices": 1,
+  "auditor.finding_class_review._parse": 4
+ },
+ "test_finding_embeddings.py": {
+  "auditor.finding_embeddings._profile": 4,
+  "auditor.finding_embeddings._timescale_loadable": 1
+ },
+ "test_fix_loop.py": {
+  "auditor.fix_loop._commit_env": 1,
+  "auditor.fix_loop._one_line": 3,
+  "auditor.fix_loop._start": 2
+ },
+ "test_fixer_eval.py": {
+  "auditor.fixer_eval._hidden": 1,
+  "auditor.validator._VERSION_STUB": 1
+ },
+ "test_git_ops_batch4.py": {
+  "auditor.git_ops._c_unquote": 1,
+  "auditor.git_ops._extract_filenames_from_patch": 1,
+  "auditor.git_ops._git": 1,
+  "auditor.git_ops._valid_push_name": 1
+ },
+ "test_git_ops_packs.py": {
+  "auditor.git_ops._best_effort_checkout": 1,
+  "auditor.git_ops._extract_filenames_from_patch": 1,
+  "auditor.git_ops._git": 2,
+  "auditor.git_ops._is_local_path_remote": 1,
+  "auditor.git_ops._pick_free_branch_name": 1
+ },
+ "test_gpu_lease.py": {
+  "auditor.gpu_lease._coordinator": 2,
+  "auditor.gpu_lease._footprints": 1
+ },
+ "test_gpu_lease_batch5.py": {
+  "auditor.gpu_lease._footprints": 1
+ },
+ "test_guard_seeded_batch5.py": {
+  "auditor.guard_seeded._TRACER": 1,
+  "auditor.guard_seeded._check_seed": 3
+ },
+ "test_history_replay.py": {
+  "auditor.history_replay._read_only": 2
+ },
+ "test_hot_paths.py": {
+  "auditor.agent_pack._load_yaml": 4,
+  "auditor.audit_api._retry_after_s": 2,
+  "auditor.audit_api._slow_requests": 1,
+  "auditor.audit_api._validate_refusals": 1,
+  "auditor.audit_api._validate_slots": 1,
+  "auditor.ui_topology._ANY_SERVICE_RE": 1,
+  "auditor.ui_topology._SERVICE_RE": 2,
+  "auditor.ui_topology._scan": 1,
+  "auditor.ui_topology._scoped": 2
+ },
+ "test_house_rules.py": {
+  "auditor.work._handoff": 4
+ },
+ "test_image_tools.py": {
+  "auditor.static_tools._run_bandit": 2,
+  "auditor.static_tools._run_semgrep": 3
+ },
+ "test_impact_analyzer_packs.py": {
+  "auditor.impact_analyzer._build_import_graph": 2,
+  "auditor.impact_analyzer._graph_cache": 2
+ },
+ "test_introduced_labels.py": {
+  "auditor.introduced_labels._excerpt": 2,
+  "auditor.introduced_labels._git": 1,
+  "auditor.introduced_labels._origin_cache": 1,
+  "auditor.introduced_labels._pr_facts": 1
+ },
+ "test_limits.py": {
+  "auditor.limits._cache": 4,
+  "auditor.limits._flatten": 1,
+  "auditor.limits._warned": 1
+ },
+ "test_linchpin.py": {
+  "auditor.linchpin._and": 1
+ },
+ "test_llm_client.py": {
+  "auditor.llm_client._heuristic_findings": 1,
+  "auditor.llm_client._parse_findings_json": 1
+ },
+ "test_llm_client_batch4.py": {
+  "auditor.llm_client._HEURISTIC_RULES": 1,
+  "auditor.llm_client._anthropic_base_url": 1,
+  "auditor.llm_client._extract_json_array": 1,
+  "auditor.llm_client._heuristic_findings": 2,
+  "auditor.llm_client._parse_findings_json": 1
+ },
+ "test_llm_client_batch5.py": {
+  "auditor.llm_client._extract_json_array": 1
+ },
+ "test_llm_client_packs.py": {
+  "auditor.llm_client._heuristic_findings": 1,
+  "auditor.llm_client._parse_findings_json": 1
+ },
+ "test_llm_health.py": {
+  "auditor.llm_client._anthropic_base_url": 1
+ },
+ "test_locks_batch4.py": {
+  "auditor.locks._renew_until_stopped": 1
+ },
+ "test_mcp_server.py": {
+  "auditor.mcp_server._State": 1,
+  "auditor.mcp_server._call": 1
+ },
+ "test_merge_app.py": {
+  "auditor.merge_app._date": 1,
+  "auditor.merge_enforcement._app_rows": 1
+ },
+ "test_merge_hook_batch4.py": {
+  "auditor.merge_hook._ZERO_SHA": 2,
+  "auditor.merge_hook._git_rev": 1
+ },
+ "test_merge_hook_batch5.py": {
+  "auditor.merge_hook._ZERO_SHA": 1,
+  "auditor.merge_hook._git_rev": 1,
+  "auditor.merge_hook._is_ancestor": 2,
+  "auditor.merge_hook._is_root_commit": 1,
+  "auditor.static_tools._record": 1,
+  "auditor.static_tools._warn_files": 1
+ },
+ "test_merge_hook_packs.py": {
+  "auditor.merge_hook._ZERO_SHA": 1
+ },
+ "test_merge_pre_existing_rows.py": {
+  "auditor.merge_hook._append_report_rows": 1,
+  "auditor.trust_metrics._parse_ts": 1
+ },
+ "test_merge_trust.py": {
+  "auditor.audit_api._ValidatePatchRequest": 2,
+  "auditor.audit_api._record_validated_change": 2
+ },
+ "test_mirror_sync.py": {
+  "conductor.mirrors._sync_mirror_item": 1
+ },
+ "test_mirrors_packs.py": {
+  "conductor.mirrors._git": 1,
+  "conductor.mirrors._sync_mirror_item": 7
+ },
+ "test_netns.py": {
+  "auditor.netns._fail": 1,
+  "auditor.netns._landlock": 1,
+  "auditor.netns._never_readable": 4,
+  "auditor.netns._probe_fs": 1
+ },
+ "test_night_start.py": {
+  "auditor.revalidate._run": 1,
+  "auditor.timers._started_by": 3
+ },
+ "test_nightly_repo_audit_batch4.py": {
+  "auditor.static_tools._failed": 1,
+  "auditor.static_tools._warn_files": 1
+ },
+ "test_node_test_repro.py": {
+  "auditor.evidence._node_test": 1
+ },
+ "test_own_provider_keys.py": {
+  "auditor.fix_loop._commit_env": 1,
+  "auditor.fix_loop._git": 1,
+  "auditor.providers._warned": 1
+ },
+ "test_pack_awareness.py": {
+  "auditor.pack_awareness._ignored": 6,
+  "auditor.work._handoff": 1
+ },
+ "test_pack_awareness_batch4.py": {
+  "auditor.pack_awareness._install_guard_hook": 1,
+  "auditor.pack_awareness._splice_pr": 1,
+  "auditor.pack_awareness._splice_section": 1
+ },
+ "test_pack_classes.py": {
+  "auditor.finding_class_llm._INSTRUCTIONS": 4,
+  "auditor.pack_classes._kept": 3,
+  "auditor.pack_classes._load_cache": 3,
+  "auditor.pack_classes._row": 2,
+  "auditor.pack_classes._save_cache": 2
+ },
+ "test_pack_feedback.py": {
+  "auditor.pack_feedback._rule_of": 1
+ },
+ "test_pack_gc_batch5.py": {
+  "auditor.pack_gc._file_gone": 1
+ },
+ "test_pack_lifecycle_model.py": {
+  "auditor.agent_pack._STATUS_HISTORY_MAX": 1
+ },
+ "test_pack_loop.py": {
+  "auditor.pack_loop._attempts_failed": 2,
+  "auditor.pack_loop._harness_path": 2,
+  "auditor.pack_loop._load_prs": 2,
+  "auditor.pack_loop._outside_sessions": 1
+ },
+ "test_parser_properties.py": {
+  "auditor.llm_client._parse_findings_json": 1
+ },
+ "test_path_traversal_packs.py": {
+  "auditor.fix_loop._write_trace": 2,
+  "auditor.guard_seeded._plantable": 3,
+  "auditor.validator._lint_files": 1
+ },
+ "test_pr_intel.py": {
+  "conductor.wrapup._cached_pr_brief": 1
+ },
+ "test_pr_intel_batch4.py": {
+  "auditor.pr_intel._node_to_intel": 1
+ },
+ "test_pr_intel_packs.py": {
+  "auditor.pr_intel._is_release": 2
+ },
+ "test_proc_batch5.py": {
+  "auditor.proc._DRAIN_TIMEOUT_S": 1
+ },
+ "test_profile.py": {
+  "auditor.audit_api._output_dir": 2,
+  "auditor.profile._APPLIED": 1,
+  "auditor.profile._CLEARED": 1,
+  "auditor.profile._STATE_FILES": 1
+ },
+ "test_prompt_retention.py": {
+  "auditor.prompt_retention._relative": 2
+ },
+ "test_prose_rules.py": {
+  "auditor.prose_rules._prose_rules": 1
+ },
+ "test_rag_retire.py": {
+  "auditor.audit_api._resolve_pack_after_validation": 1
+ },
+ "test_recurrence_labels.py": {
+  "auditor.agent_pack._index_entries": 1,
+  "auditor.recurrence_labels._matcher_links": 4
+ },
+ "test_reland.py": {
+  "auditor.reland._REVERT_RE": 1
+ },
+ "test_repo_readiness.py": {
+  "auditor.repo_readiness._requirements_pinned": 1,
+  "auditor.repo_readiness._resolve_import": 2,
+  "auditor.ui_repos._readiness_by_repo": 1
+ },
+ "test_repo_resolver_batch4.py": {
+  "auditor.repo_resolver._ASKPASS_BODY": 1,
+  "auditor.repo_resolver._ASKPASS_PATH": 1,
+  "auditor.repo_resolver._askpass_script": 7,
+  "auditor.repo_resolver._run_git": 1
+ },
+ "test_repo_resolver_batch5.py": {
+  "auditor.repo_resolver._cache_dir": 2
+ },
+ "test_repo_resolver_cache_entry.py": {
+  "auditor.repo_resolver._cache_dir": 1,
+  "auditor.repo_resolver._materialize_remote_repo": 2
+ },
+ "test_repo_resolver_packs.py": {
+  "auditor.repo_resolver._clone_with_branch_fallback": 4,
+  "auditor.repo_resolver._ensure_git_ok": 2,
+  "auditor.repo_resolver._git_env_with_token": 2,
+  "auditor.repo_resolver._materialize_remote_repo": 4
+ },
+ "test_repo_sets.py": {
+  "auditor.ecosystem_briefing._load_repo_roles": 1
+ },
+ "test_repro_fidelity.py": {
+  "auditor.repro_fidelity._git_show": 4
+ },
+ "test_repro_test_source.py": {
+  "auditor.evidence._test_file_of": 4
+ },
+ "test_rest_window.py": {
+  "conductor.rest_window._now": 1
+ },
+ "test_runtime_packs.py": {
+  "auditor.runtime._safe_log_path": 5
+ },
+ "test_scanners_batch4.py": {
+  "conductor.scanners._run_in_group": 2
+ },
+ "test_secret_screen.py": {
+  "auditor.secret_screen._patterns": 2,
+  "auditor.secret_screen._screen": 1,
+  "wiki.ask._anthropic": 1
+ },
+ "test_semgrep_exclude.py": {
+  "auditor.static_tools._run_semgrep": 4
+ },
+ "test_server_merge.py": {
+  "auditor.autonomy._unit_rank": 3,
+  "auditor.merge_grants._AT_SKEW": 2,
+  "auditor.server_merge._pinned": 1,
+  "auditor.server_merge._record": 1,
+  "auditor.server_merge._with_grants": 2
+ },
+ "test_server_tag.py": {
+  "auditor.server_tag._evaluate": 1
+ },
+ "test_service_topology.py": {
+  "auditor.service_topology._render_svg": 1
+ },
+ "test_service_topology_batch4.py": {
+  "auditor.service_topology._WILDCARD_PHANTOM_ID": 1,
+  "auditor.service_topology._render_svg": 1
+ },
+ "test_session_packs.py": {
+  "conductor.session._autonomy": 1,
+  "conductor.session._refresh_pr_intel": 1
+ },
+ "test_spend_forecast.py": {
+  "auditor.limits._cache": 2,
+  "auditor.spend_forecast._top_lanes": 3
+ },
+ "test_spend_ledger_request_key.py": {
+  "auditor.batch_review._harvest": 2,
+  "wiki.batch.Runner._store": 3
+ },
+ "test_static_tools_batch4.py": {
+  "auditor.static_tools._run_semgrep": 3
+ },
+ "test_static_tools_failures.py": {
+  "auditor.static_tools._run_bandit": 6,
+  "auditor.static_tools._run_semgrep": 7
+ },
+ "test_static_tools_packs.py": {
+  "auditor.static_tools._run_bandit": 1,
+  "auditor.static_tools._run_semgrep": 1,
+  "auditor.static_tools._semgrep_to_severity": 1
+ },
+ "test_stranded.py": {
+  "auditor.stranded._dirty": 3,
+  "auditor.stranded._touched_since": 4
+ },
+ "test_stranded_probe_failure.py": {
+  "auditor.stranded._merged": 1,
+  "auditor.stranded._touched_since": 1
+ },
+ "test_structural_evidence.py": {
+  "auditor.agent_pack._NO_TITLE_MATCH_KINDS": 1
+ },
+ "test_structure.py": {
+  "auditor.structure._MAX_CUT_STEPS": 1,
+  "auditor.structure._components": 1,
+  "auditor.structure._cuts": 3,
+  "auditor.structure._read_regular": 2
+ },
+ "test_test_env_interpreter.py": {
+  "auditor.test_env_readiness._report_stamp": 1
+ },
+ "test_test_env_readiness_batch5.py": {
+  "auditor.test_env_readiness._in_api_image": 2,
+  "auditor.test_env_readiness._report_stamp": 1
+ },
+ "test_test_python.py": {
+  "auditor.validator._declared_deps": 2
+ },
+ "test_timers.py": {
+  "auditor.spend_forecast._epoch": 1,
+  "auditor.timers._stats": 3
+ },
+ "test_trust_eval.py": {
+  "auditor.eval_seeded._kill": 1,
+  "auditor.trust_eval._read_jsonl": 2
+ },
+ "test_trust_metrics.py": {
+  "auditor.trust_metrics._parse_ts": 1,
+  "auditor.trust_metrics._search_page": 2,
+  "auditor.ui._db_session": 2
+ },
+ "test_trust_metrics_batch4.py": {
+  "auditor.trust_metrics._reflog_commit_time": 1
+ },
+ "test_trust_metrics_packs.py": {
+  "auditor.ui._db_session": 1
+ },
+ "test_trust_policy.py": {
+  "auditor.trust_policy._autonomy_config_path": 1,
+  "auditor.trust_policy._jsonable": 2,
+  "auditor.trust_policy._model_tiers": 1
+ },
+ "test_trust_recompute.py": {
+  "auditor.server_tag._fresh": 2
+ },
+ "test_ui.py": {
+  "auditor.ui._db_session": 1
+ },
+ "test_ui_arch_batch5.py": {
+  "auditor.ui_arch._candidates": 3
+ },
+ "test_ui_mcp_cells.py": {
+  "auditor.ui_mcp._cell": 1
+ },
+ "test_ui_night_arch.py": {
+  "auditor.audit_api._repo_paths": 2
+ },
+ "test_ui_night_batch4.py": {
+  "auditor.ui_night._problems": 3
+ },
+ "test_ui_repos.py": {
+  "auditor.ui._db_session": 1,
+  "auditor.ui_repos._commit_time": 1,
+  "auditor.ui_repos._github_slugs": 2,
+  "auditor.ui_repos._github_work": 1,
+  "auditor.ui_repos._violations_by_repo": 3
+ },
+ "test_ui_repos_batch4.py": {
+  "auditor.ui_repos._github_slugs": 2
+ },
+ "test_ui_runs.py": {
+  "auditor.ui_runs._baseline": 1,
+  "auditor.ui_runs._delta": 2,
+  "auditor.ui_runs._display_path": 2,
+  "auditor.ui_runs._pack_lookup": 3
+ },
+ "test_ui_topology.py": {
+  "auditor.ui_topology._badges": 3,
+  "auditor.ui_topology._build": 2,
+  "auditor.ui_topology._cache": 1,
+  "auditor.ui_topology._facets": 6,
+  "auditor.ui_topology._head": 1
+ },
+ "test_ui_topology_batch4.py": {
+  "auditor.ui_topology._build": 3,
+  "auditor.ui_topology._build_isolated": 1,
+  "auditor.ui_topology._reap": 2
+ },
+ "test_ui_wiki.py": {
+  "auditor.ui_wiki._behind": 6
+ },
+ "test_ui_wiki_batch4.py": {
+  "auditor.ui_wiki._behind": 2
+ },
+ "test_ui_wiki_paths.py": {
+  "auditor.ui_wiki._poll": 1,
+  "auditor.ui_wiki._repo_configs": 1
+ },
+ "test_undecodable_input_guard.py": {
+  "auditor.pack_awareness._install_guard_hook": 1,
+  "auditor.profile._yaml": 1,
+  "auditor.work._read_history": 1
+ },
+ "test_untrusted_content.py": {
+  "auditor.agent_pack._world_brief_md": 1,
+  "auditor.pre_merge_review._PACK_PR_RE": 1
+ },
+ "test_usage_dashboard.py": {
+  "auditor.usage_dashboard._next_reset": 1
+ },
+ "test_validate_base.py": {
+  "auditor.validate_base._fetchable_url": 2,
+  "auditor.validate_base._git": 3
+ },
+ "test_validate_base_batch5.py": {
+  "auditor.validate_base._git": 1
+ },
+ "test_validate_base_cache.py": {
+  "auditor.validator._against_base": 3,
+  "auditor.validator._failed_ids": 1,
+  "auditor.validator._run_project_tests": 1
+ },
+ "test_validate_cache.py": {
+  "auditor.evidence._pytest_run": 2,
+  "auditor.validate_cache._last_used": 2,
+  "auditor.validate_cache._remove": 2,
+  "auditor.validate_cache._size": 2,
+  "auditor.validate_node._env_gap_is_the_cause": 1,
+  "auditor.validate_node._run": 2,
+  "auditor.validator._run_project_tests": 2
+ },
+ "test_validate_cache_batch4.py": {
+  "auditor.validate_cache._remove": 2
+ },
+ "test_validate_child_env.py": {
+  "auditor.evidence._pytest": 1,
+  "auditor.validate_node._env": 1,
+  "auditor.validator._exec": 1,
+  "auditor.validator._run_project_tests": 1
+ },
+ "test_validate_circuit.py": {
+  "auditor.validator._against_base": 1
+ },
+ "test_validate_fs.py": {
+  "auditor.netns._SELF": 6,
+  "auditor.netns._run_probe": 1,
+  "auditor.validator._run_project_tests": 1
+ },
+ "test_validate_network.py": {
+  "auditor.evidence._pytest": 1,
+  "auditor.evidence._pytest_run": 3,
+  "auditor.netns._SELF": 2,
+  "auditor.netns._run_probe": 5,
+  "auditor.test_env_readiness._collect": 2,
+  "auditor.validate_node._run": 2,
+  "auditor.validate_node._syntax_check": 1,
+  "auditor.validator._lint_files": 1,
+  "auditor.validator._run_project_tests": 3
+ },
+ "test_validate_node.py": {
+  "auditor.validate_node._env": 1
+ },
+ "test_validate_node_packs.py": {
+  "auditor.validate_node._OUTPUT_LIMIT": 2,
+  "auditor.validate_node._against_base": 1,
+  "auditor.validate_node._env_gap_is_the_cause": 2,
+  "auditor.validate_node._link_modules": 3,
+  "auditor.validate_node._run": 1,
+  "auditor.validate_node._run_on_base": 1,
+  "auditor.validate_node._syntax_check": 2
+ },
+ "test_validate_patch_tree.py": {
+  "auditor.validator._declared_deps": 4,
+  "auditor.validator._has_project": 1,
+  "auditor.validator._requirement_lines": 1
+ },
+ "test_validator_batch4.py": {
+  "auditor.validator._is_boilerplate": 7,
+  "auditor.validator._lint_files": 1,
+  "auditor.validator._requirement_lines": 1
+ },
+ "test_validator_batch5.py": {
+  "auditor.validator._requirement_lines": 2
+ },
+ "test_validator_packs.py": {
+  "auditor.validator._OUTPUT_LIMIT": 1,
+  "auditor.validator._against_base": 6,
+  "auditor.validator._exec": 2,
+  "auditor.validator._failed_ids": 2,
+  "auditor.validator._failure_lines": 1,
+  "auditor.validator._is_writable": 1,
+  "auditor.validator._lint_files": 3,
+  "auditor.validator._node_runner_supports_pass_with_no_tests": 1,
+  "auditor.validator._npm_summary": 1,
+  "auditor.validator._reported_failures": 1,
+  "auditor.validator._requirement_lines": 2,
+  "auditor.validator._run_project_tests": 3
+ },
+ "test_validator_skips.py": {
+  "auditor.evidence._vitest": 1,
+  "auditor.validate_node._link_modules": 1,
+  "auditor.validator._lint_files": 1,
+  "auditor.validator._run_lint_only_python": 3,
+  "auditor.validator._run_python": 1
+ },
+ "test_watchdog.py": {
+  "auditor.limits._cache": 2
+ },
+ "test_wiki_build_batch4.py": {
+  "wiki.build._write_repo": 3
+ },
+ "test_wiki_build_packs.py": {
+  "wiki.build._write_repo": 3,
+  "wiki.build._write_top_index": 3
+ },
+ "test_wiki_findings_packs.py": {
+  "auditor.ui_arch._violations": 2,
+  "auditor.ui_repos._pack_entries": 2,
+  "wiki.findings._esc": 1,
+  "wiki.findings._findings": 1
+ },
+ "test_wiki_public.py": {
+  "wiki.public._pypi_name": 3
+ },
+ "test_wiki_refresh.py": {
+  "wiki.refresh._lock": 2,
+  "wiki.refresh._text_at": 2
+ },
+ "test_wiki_refresh_packs.py": {
+  "wiki.refresh._lock": 2
+ },
+ "test_work.py": {
+  "auditor.mcp_server._explain": 1,
+  "auditor.work._handoff": 3
+ }
+}

@@ -151,7 +151,7 @@ def test_report_and_endpoint(tmp_path: Path, monkeypatch) -> None:
 
     from auditor import audit_api
 
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     body = TestClient(audit_api.app).get("/audit/trust/harness-changes.json").json()
     assert len(body["changes"]) == 2
 

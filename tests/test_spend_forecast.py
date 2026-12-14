@@ -301,7 +301,7 @@ def test_the_watchdog_runs_it_and_the_route_and_page_show_it(tmp_path: Path, lim
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(db))
     (tmp_path / "timers.json").write_text(json.dumps(_snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
                                                                at=datetime.now(UTC).timestamp())))
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     body = TestClient(audit_api.app).get("/audit/usage/forecast.json").json()
     assert body["problems"] == [] and "caps" in body and body["warn_hours_before"] == 36
     page = (ROOT / "auditor/static/usage_dashboard.html").read_text(encoding="utf-8")

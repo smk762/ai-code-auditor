@@ -136,7 +136,7 @@ def test_records_are_bounded_and_kept_out_of_git(tmp_path: Path) -> None:
 
 
 def test_the_endpoint_serves_the_newest_record(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(audit_api.app)
     assert client.get("/audit/dropped-findings.json").status_code == 404
     rec = dropped_findings.Record(run_id="run-9")

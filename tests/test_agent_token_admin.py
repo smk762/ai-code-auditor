@@ -24,7 +24,7 @@ OPUS, HAIKU = "claude-code:claude-opus-5.5", "claude-code:claude-haiku-5.5"
 
 @pytest.fixture
 def api(tmp_path: Path, monkeypatch) -> TestClient:
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     return TestClient(audit_api.app, raise_server_exceptions=False)
 
