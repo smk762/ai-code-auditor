@@ -1,5 +1,5 @@
 """The autonomy kill switch (#273): a suspended scope opens nothing and accepts no agent writes; a zero-tolerance
-breach suspends and notifies; resume waits for green gates; the record is append-only."""
+breach suspends and notifies; resume waits for the zero-tolerance gates and the ones that suspended it; the record is append-only."""
 from __future__ import annotations
 
 import inspect
@@ -60,7 +60,7 @@ def api(tmp_path: Path, monkeypatch) -> TestClient:
     p = _mk_pack("pack-a", kind="nightly")
     write_pack(p, tmp_path)
     rebuild_index(tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
     return TestClient(audit_api.app, raise_server_exceptions=False)
 
@@ -108,8 +108,8 @@ def test_resume_is_refused_while_the_gates_are_red(tmp_path: Path) -> None:
                                   notify=lambda _r: None)
     with pytest.raises(suspension.ResumeRefused, match="reason"):
         suspension.resume(row["id"], reason="ok", gates_report=_green(), output_dir=tmp_path)
-    still_red = _report(_gate("evidence.seeded_false_proof", "pass"), _gate("evidence.lint_only", "fail", "<=", 0.05))
-    with pytest.raises(suspension.ResumeRefused, match="still failing"):
+    still_red = _report(_gate("evidence.seeded_false_proof", "pass"), _gate("rules.fixtures", "fail", ">=", 1.0))
+    with pytest.raises(suspension.ResumeRefused, match="still failing.*rules.fixtures"):
         suspension.resume(row["id"], reason=REASON, gates_report=still_red, output_dir=tmp_path)
     unproven = _report(_gate("evidence.seeded_false_proof", "insufficient"), _gate("evidence.lint_only", "pass", "<=", 0.05))
     with pytest.raises(suspension.ResumeRefused, match="haven't passed"):
@@ -117,6 +117,18 @@ def test_resume_is_refused_while_the_gates_are_red(tmp_path: Path) -> None:
     assert suspension.active(tmp_path)
     suspension.resume(row["id"], reason=REASON, gates_report=_green(), output_dir=tmp_path)
     assert suspension.active(tmp_path) == []
+
+
+def test_a_threshold_gate_past_its_bar_does_not_hold_a_resume(tmp_path: Path) -> None:
+    """sus-382acadadf (2026-12-13): a broken semgrep failed rules.fixtures and suspended everything. Once fixed, the
+    resume was still refused because gc.reopen_rate (a rate with a 10% bar, which can't suspend anything) was red
+    from closures an old, since-fixed GC rule made. What can suspend is what holds a resume."""
+    row = suspension.auto_suspend({"gates": [_gate("rules.fixtures", "fail", ">=", 1.0)]}, output_dir=tmp_path,
+                                  notify=lambda _r: None)
+    cured = _report(_gate("rules.fixtures", "pass", ">=", 1.0), _gate("gc.reopen_rate", "fail", "<=", 0.10))
+    suspension.resume(row["id"], reason=REASON, gates_report=cured, output_dir=tmp_path)
+    assert suspension.active(tmp_path) == []
+    assert suspension.zero_tolerance_breaches(cured) == []  # and the threshold gate could not have suspended
 
 
 def test_the_record_is_append_only(tmp_path: Path) -> None:

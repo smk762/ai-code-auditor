@@ -224,3 +224,22 @@ def test_fetch_branch_tip_encodes_branch_in_url(branch: str, path: str):
     with patch.object(merge_poll.http_open, "urlopen", side_effect=fake_open):
         assert merge_poll.fetch_branch_tip("o/r", branch) == "c" * 40
     assert seen == [f"https://api.github.com/repos/o/r/git/ref/{path}"]
+
+
+@pytest.mark.parametrize("payload", [[{"ref": "refs/heads/feature", "object": {"sha": "c" * 40}}],
+                                     {"ref": "refs/heads/feature", "object": {"sha": "c" * 40}}])
+def test_a_prefix_match_is_a_missing_branch_not_another_branchs_tip(payload):
+    """pack-ai-code-auditor-0a823cb3e8: a ref list or another branch's ref for ``feat`` is ``feat`` missing (the 404
+    path and its hint), never a malformed answer and never feature's tip."""
+    import io
+    import json as _json
+
+    from auditor import merge_poll
+
+    def fake_open(req, timeout=None):
+        return io.BytesIO(_json.dumps(payload).encode())
+
+    with patch.object(merge_poll.http_open, "urlopen", side_effect=fake_open):
+        with pytest.raises(RuntimeError) as exc:
+            merge_poll.fetch_branch_tip("o/r", "feat")
+    assert "404" in str(exc.value) and "No SHA" not in str(exc.value)

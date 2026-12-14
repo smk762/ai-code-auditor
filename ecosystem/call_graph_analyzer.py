@@ -198,7 +198,7 @@ def _find_service_calls(
         if caller.id.lower() not in HTTP_CLIENT_MODULES:
             continue
 
-        url_node = _url_arg(node)
+        url_node = _url_arg(node, method)
         if url_node is None:
             continue
 
@@ -216,10 +216,14 @@ def _find_service_calls(
     return results
 
 
-def _url_arg(call: ast.Call) -> ast.expr | None:
-    """Extract the URL argument from an HTTP client call node."""
-    if call.args:
-        return call.args[0]
+def _url_arg(call: ast.Call, method: str = "") -> ast.expr | None:
+    """The URL argument of an HTTP client call node: the first positional argument, or the second for
+    ``request(method, url)``, else the ``url`` keyword. None when that position is ``*args`` (not a URL)."""
+    pos = 1 if method == "request" else 0  # requests/httpx.request take the verb first
+    if len(call.args) > pos:
+        if any(isinstance(a, ast.Starred) for a in call.args[: pos + 1]):
+            return None  # *args: no telling which value is the URL
+        return call.args[pos]
     for kw in call.keywords:
         if kw.arg == "url":
             return kw.value

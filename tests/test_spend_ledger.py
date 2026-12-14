@@ -297,3 +297,24 @@ def test_a_column_another_process_added_first_does_not_crash_the_start(ledger_en
 
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: Stale(real(*a, **kw)))
     SpendLedger(ledger_env)
+
+
+def test_a_paid_call_the_ledger_cant_record_stops_later_calls(ledger_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-0048e93daa: a failed record cost 0.0 and the cap stopped seeing the spend
+    from conductor import llm
+
+    led = SpendLedger(ledger_env)
+    monkeypatch.setattr(llm, "get_ledger", lambda: led)
+
+    def broken(*a: Any, **k: Any) -> float:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(led, "record", broken)
+    reply = SimpleNamespace(usage={"input_tokens": 1000, "output_tokens": 100})
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **k: reply))
+    resp, cost = llm.tool_turn(client, model="claude-opus-5-5", system="s", messages=[], tools=[], lane="hunt")
+    assert resp is reply and cost == 0.0  # the paid call itself still returns
+    with pytest.raises(BudgetExceeded, match="couldn't record"):
+        led.check("hunt")
+    with pytest.raises(BudgetExceeded):  # the next turn is refused before it is sent
+        llm.tool_turn(client, model="claude-opus-5-5", system="s", messages=[], tools=[], lane="hunt")

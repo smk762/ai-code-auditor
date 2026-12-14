@@ -45,4 +45,9 @@ def test_suite_file_is_still_an_env_file():
     env_files = yaml.safe_load(COMPOSE.read_text())["x-auditor-base"]["env_file"]
     paths = [f["path"] if isinstance(f, dict) else f for f in env_files]
     assert "/etc/argus/suite.env" in paths and ".env" in paths
+    # the person's own suite file too, after the host-wide one (it wins a clash, as env_loader reads it first)
+    # and before .env (a checkout's .env still wins over both)
+    user = "${HOME}/.config/argus/suite.env"
+    assert paths.index("/etc/argus/suite.env") < paths.index(user) < paths.index(".env")
+    assert all(f.get("required") is False for f in env_files if isinstance(f, dict))
     assert paths.index("/etc/argus/suite.env") < paths.index(".env"), "a checkout's .env must override the suite file"

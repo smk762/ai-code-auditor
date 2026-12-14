@@ -19,7 +19,7 @@ SHARED = "shared-" + "t" * 25
 def api(tmp_path: Path, monkeypatch) -> TestClient:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     rebuild_index(tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     return TestClient(audit_api.app, raise_server_exceptions=False)
 
@@ -154,7 +154,7 @@ def test_a_session_token_is_work_scoped_kept_0600_reused_and_replaced_once_dead(
 
 def test_agent_tokens_alone_turn_auth_on(tmp_path: Path, monkeypatch) -> None:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     c = TestClient(audit_api.app)
     assert c.post("/audit/packs/pack-a/status", json={"status": "claimed"}).status_code == 200  # no auth configured

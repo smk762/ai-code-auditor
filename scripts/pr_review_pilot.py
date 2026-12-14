@@ -89,7 +89,7 @@ def load_diff_packs(packs_dir: Path) -> list[dict[str, Any]]:
     out = []
     for f in packs_dir.glob("pack-*.yaml"):
         text = f.read_text(errors="replace")
-        if "kind: diff_audit" not in text or f"name: {REPO}\n" not in text:
+        if "diff_audit" not in text or REPO not in text:  # a cheap skip only: the parsed fields below decide
             continue
         p = yaml.safe_load(text) or {}
         loc, prov = p.get("location") or {}, p.get("provenance") or {}

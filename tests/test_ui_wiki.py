@@ -63,7 +63,7 @@ def wiki(tmp_path: Path, monkeypatch) -> Path:
                                                           "repos": {"svc": {}, "gone": {}}}))
     (out / "merge_poll_state.json").write_text(json.dumps({"repos": {
         "svc": {"sha": tip, "slug": "o/svc"}}}))
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     return out
 
 

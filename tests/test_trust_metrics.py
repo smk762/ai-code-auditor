@@ -490,7 +490,7 @@ def test_api_serves_report_history_and_page(tmp_path: Path, memdb, monkeypatch) 
 
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
     assert client.get("/audit/trust.json").status_code == 404
     assert client.get("/audit/trust.json?history=1").json() == {"history": []}
@@ -512,7 +512,7 @@ def test_refresh_endpoint_requires_auth(tmp_path: Path, monkeypatch) -> None:
     from auditor.audit_api import app
 
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     assert TestClient(app).post("/audit/trust/refresh").status_code in (401, 403)
 
 

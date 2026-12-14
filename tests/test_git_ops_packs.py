@@ -296,3 +296,12 @@ def test_a_path_inside_a_scan_source_is_refused(tmp_path: Path, monkeypatch: pyt
         git_ops.refuse_scan_source(tmp_path / "mirror" / "pkg" / ".." / "pkg")
     assert _run(repo, "for-each-ref") == before
     git_ops.refuse_scan_source(tmp_path / "mirror-other")  # a sibling sharing the prefix is not inside
+
+
+def test_a_branch_named_like_an_option_is_never_passed_to_checkout(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-0d4ecf5e6f: restoring the original branch ran `git checkout <name>`, and a branch
+    update-ref made as "--orphan=x" was read as that option, moving HEAD to a new orphan branch."""
+    repo = _init(tmp_path / "r")
+    _run(repo, "update-ref", "refs/heads/--orphan=x", "HEAD")
+    git_ops._best_effort_checkout(repo, "--orphan=x")
+    assert _run(repo, "symbolic-ref", "HEAD").strip() == "refs/heads/main"

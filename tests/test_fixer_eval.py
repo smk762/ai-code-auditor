@@ -328,7 +328,7 @@ def test_the_fixer_reaches_only_the_proxy_and_the_judge_nothing(setup, monkeypat
         assert "ALL" in cmd and "no-new-privileges" in cmd and not any(":/home" in c or ".env" in c for c in cmd)
     up = []
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: up.append((cmd, kw.get("env") or {})) or real(["true"]))
-    monkeypatch.setattr(fr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fr, "wait_running", lambda name: None)  # readiness: tests/test_fixer_eval_run.py
     fr.up(argparse.Namespace(model="m", total_usd=1, run_usd=1, ledger=tmp), "m")
     assert ["docker", "network", "create", "--internal", fr.NET] in [c for c, _ in up]
     [(proxy, env)] = [(c, e) for c, e in up if fr.PROXY in c and "run" in c]
@@ -477,6 +477,21 @@ def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     assert "diff --git a/pkg/café.py b/pkg/café.py" in patch and str(tmp_path) not in patch, patch
     fe.apply_patch(base, patch)
     assert (base / "pkg/café.py").read_text(encoding="utf-8") == "x = 2\n"
+
+
+@pytest.mark.parametrize("name", ['say "hi".py', "back\\slash.py", "tab\there.py"])
+def test_a_path_git_still_quotes_is_named_by_its_repo_path(tmp_path, name):
+    """pack-ai-code-auditor-0b44e5595d: with core.quotePath off git still C-quotes a name holding a quote,
+    backslash or control character, so the header kept the scratch paths."""
+    base, tree = tmp_path / "b", tmp_path / "t"
+    for d in (base, tree):
+        (d / "pkg").mkdir(parents=True)
+    (base / "pkg" / name).write_text("x = 1\n")
+    (tree / "pkg" / name).write_text("x = 2\n")
+    patch = fe.diff_trees(base, tree)
+    assert str(tmp_path) not in patch, patch
+    fe.apply_patch(base, patch)
+    assert (base / "pkg" / name).read_text() == "x = 2\n"
 
 
 def test_two_correct_fixes_differ_in_quality_and_quality_never_decides_correct(setup):

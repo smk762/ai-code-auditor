@@ -61,6 +61,7 @@ SKIP_TEXT = {
     "severity_cap": "the provider worked its per-severity packs that night",
     "provider_failing": "the provider's sessions kept ending without a decision",
     "plan_limited": "the Claude plan refused sessions that night",
+    "suspended": "an autonomy suspension covered the arm's repo, class or agent",
     "not_reached": "the run stopped (limit, deadline, budgets) before reaching it",
 }
 BUDGET_SKIPS = frozenset({"no_budget", "night_budget", "month_budget", "severity_cap"})

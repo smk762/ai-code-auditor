@@ -171,7 +171,7 @@ def test_a_shared_token_call_is_never_credited_to_the_agent_it_names() -> None:
 def test_through_the_api_each_token_counts_for_its_own_caller(tmp_path: Path, monkeypatch) -> None:
     write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
     rebuild_index(tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     api = TestClient(audit_api.app, raise_server_exceptions=False)
     opus, sonnet = agent_tokens.add(OPUS, "work"), agent_tokens.add(SONNET, "work")

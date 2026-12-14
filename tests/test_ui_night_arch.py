@@ -173,7 +173,7 @@ def test_pages_and_json(client: TestClient, nights: Path) -> None:
 def test_decision_endpoints_need_auth_and_write_the_pack(client: TestClient, arch: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(arch / "rules" / "extraction_decisions.json"))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(arch))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(arch))
     monkeypatch.setattr("auditor.audit_api._repo_paths", dict)
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
     auth = {"X-API-Token": "s3cret"}
@@ -197,7 +197,7 @@ def test_decision_endpoints_need_auth_and_write_the_pack(client: TestClient, arc
 def test_an_unwritable_decisions_file_is_a_503(client: TestClient, arch: Path, monkeypatch) -> None:
     # The 500 of 2026-11-21: the rules folder wasn't writable in the container.
     monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", "/proc/nope/extraction_decisions.json")
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(arch))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(arch))
     monkeypatch.setattr("auditor.audit_api._repo_paths", dict)
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
     r = client.post("/audit/extraction/ext-retr-001/decision", json={"status": "dismissed"},

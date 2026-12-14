@@ -40,6 +40,7 @@ def test_the_timeout_reaches_the_check_in_the_api_image(monkeypatch) -> None:  #
     monkeypatch.setattr(ter.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(
         returncode=0, stdout="", stderr=""))
     monkeypatch.setattr(ter, "load_report", lambda _o: {"python": "2.7.18", "repos": {}, "stale_interpreter": ""})
+    monkeypatch.setattr(ter, "_report_stamp", lambda _p, n=iter((1, 2)): next(n), raising=False)  # wrote a report
     ter.run(ter.REPO_ROOT / "reports", timeout_s=42)
     [cmd] = calls
     assert cmd[cmd.index("--timeout") + 1] == "42"
@@ -74,3 +75,31 @@ def test_cli_passes_the_timeout(monkeypatch) -> None:
     cli.main()
     assert seen["timeout_s"] == 17
     json.dumps(seen)
+
+
+def _api_image_run(monkeypatch, tmp_path: Path, write: bool) -> Path:
+    out = tmp_path / "reports"
+    out.mkdir()
+    monkeypatch.setattr(ter, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(ter, "validator_python", lambda: "")
+    (out / ter.REPORT_NAME).write_text(json.dumps({"python": "3.12.1", "repos": {"old": {}}}))
+
+    def fake_run(cmd, **kw):
+        if write:  # as the check writes it: a new file renamed into place
+            ter.atomic_write_text(out / ter.REPORT_NAME, json.dumps({"python": "3.12.1", "repos": {"new": {}}}))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ter.subprocess, "run", fake_run)
+    return out
+
+
+def test_an_api_image_run_that_wrote_no_report_is_refused(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-00fde83bd0: exit 0 with an earlier run's report left in place returned that report
+    out = _api_image_run(monkeypatch, tmp_path, write=False)
+    with pytest.raises(ter.InterpreterMismatch, match="wrote no new"):
+        ter._in_api_image(out, None, 1)
+
+
+def test_an_api_image_run_returns_the_report_it_wrote(tmp_path: Path, monkeypatch) -> None:
+    out = _api_image_run(monkeypatch, tmp_path, write=True)
+    assert set(ter._in_api_image(out, None, 1)["repos"]) == {"new"}

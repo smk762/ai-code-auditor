@@ -107,7 +107,7 @@ def test_refresh_quietly_respects_toggle_and_swallows_errors(tmp_path: Path, mon
 
 def test_api_serves_report_and_history(tmp_path: Path, monkeypatch):
     out, repo, files = _demo(tmp_path)
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     client = TestClient(app)
     assert client.get("/audit/pack-savings.json").status_code == 404
 

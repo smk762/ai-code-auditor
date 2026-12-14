@@ -56,7 +56,7 @@ def built(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
         auth_code_env = "AI_AUDIT_AUTH_CODE"
 
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit.example")
     return out, repo
 

@@ -405,12 +405,22 @@ def _app_rows(rows: list[dict[str, Any]], app: Any) -> dict[str, Any]:
         ident = app.identity()
     except merge_app.MintError as exc:
         ident, problem = "", f"[{exc.reason}] {exc}"
+    except Exception as exc:  # noqa: BLE001 — a transport or parse failure is a problem, not an abort: the type only
+        ident, problem = "", f"the App's identity couldn't be read [{type(exc).__name__}]"
     else:
         problem = ""
     app_id = app.app_id_number()
     app_slug = ident.removesuffix("[bot]")
+
+    def installed_on(slug: str) -> bool | None:
+        try:
+            return app.installed_on(slug)
+        except Exception as exc:  # noqa: BLE001 — one repo unread is None (couldn't be read), not an aborted check
+            logger.warning("merge enforcement: App installation on %s unread: %s", slug, type(exc).__name__)
+            return None
+
     with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="merge-check-app") as ex:
-        installed = list(ex.map(lambda r: app.installed_on(r["slug"]), rows))
+        installed = list(ex.map(lambda r: installed_on(r["slug"]), rows))
     for r, inst in zip(rows, installed, strict=True):
         r["app_installed"] = inst
         r["app_bypass"] = app_bypass(r, app_id, app_slug)
@@ -498,6 +508,9 @@ def credential(repos: list[str] | None = None, *, app: Any = None,
     except merge_app.MintError as exc:
         out["note"] = f"the App's JWT doesn't work [{exc.reason}]: {exc}"
         return out
+    except Exception as exc:  # noqa: BLE001 — a transport or parse failure is a note, not an abort: the type only
+        out["note"] = f"the App's identity couldn't be read [{type(exc).__name__}]"
+        return out
     out["identity"] = explicit or derived
     if explicit and explicit.lower() != derived.lower():
         out["warning"] = (f"AI_AUDIT_MERGE_IDENTITY is {explicit} but the App merges as {derived}: the nightly "
@@ -508,6 +521,10 @@ def credential(repos: list[str] | None = None, *, app: Any = None,
             app.token(slug)
         except merge_app.MintError as exc:
             rows.append({"repo": name, "slug": slug, "ok": False, "reason": exc.reason, "detail": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — one repo's failure is its own row; the type only (text may quote a secret)
+            logger.warning("merge credential: minting for %s failed unexpectedly: %s", slug, type(exc).__name__)
+            rows.append({"repo": name, "slug": slug, "ok": False, "reason": "unexpected",
+                         "detail": f"the mint failed unexpectedly [{type(exc).__name__}]"})
         else:
             rows.append({"repo": name, "slug": slug, "ok": True, "reason": None,
                          "detail": "a token minted, scoped to this repo"})

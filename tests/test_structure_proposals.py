@@ -103,7 +103,7 @@ def test_an_unreadable_proposals_file_never_blocks_a_decision(out: Path) -> None
 
 
 def test_the_endpoint_needs_auth_and_maps_errors(out: Path, monkeypatch) -> None:
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
     client, auth, url = TestClient(app), {"X-API-Token": "s3cret"}, f"/audit/cycles/{CID}/proposal"
     body = _proposal(out)
@@ -116,7 +116,7 @@ def test_the_endpoint_needs_auth_and_maps_errors(out: Path, monkeypatch) -> None
 
 
 def test_the_read_endpoints_say_where_each_proposal_stands(out: Path, monkeypatch) -> None:
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     client, url = TestClient(app), f"/audit/cycles/{CID}/proposal"
     got = client.get(url).json()  # nothing proposed yet: still what an agent needs to write one
     assert got["proposal"] is None and got["proposal_state"] == "none"

@@ -122,7 +122,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     thing."""
     hub = FakeTagHub()
     w = {"hub": hub, "out": tmp_path, "dev": merge_enforcement.RESTRICTED, "tags": merge_enforcement.RESTRICTED}
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
     monkeypatch.setenv("GITHUB_TOKEN", READ_SECRET)
@@ -300,6 +300,14 @@ def test_ci_not_green(world, ci) -> None:
     _grant(world)
     world["hub"].ci = ci
     _refused(world, "nightly", "ci_not_green")
+
+
+def test_a_nightly_without_devs_tip_is_refused(world) -> None:
+    # pack-ai-code-auditor-fb25eecd2b: an empty tip skipped the CI check and tagged an empty sha
+    _grant(world)
+    world["hub"].branches["dev"] = ""
+    o = _refused(world, "nightly", "forge_unreadable")
+    assert not o.sha
 
 
 @pytest.mark.parametrize("status", [merge_enforcement.OPEN, merge_enforcement.UNKNOWN])

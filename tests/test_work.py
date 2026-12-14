@@ -186,20 +186,23 @@ def test_the_token_command_reads_the_first_suite_file_that_has_the_models_line(t
 
 
 def test_every_agent_surface_names_the_suite_file_token() -> None:
-    """The hand-off, the awareness block other repos get, AGENTS.md and the MCP 401 all say where the token is."""
+    """The hand-off, the awareness block other repos get, AGENTS.md and the MCP 401 all say where the token is: each
+    as an agent reads it (the MCP 401 rendered, not its source), so naming a constant never stands in for its value."""
+    import httpx
+
     from auditor import agent_tokens, mcp_server, pack_awareness
 
     root = Path(__file__).resolve().parents[1]
     surfaces = {
         "awareness (served flow)": pack_awareness.render_flow("r", "http://h"),
         "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
-        "mcp": Path(mcp_server.__file__).read_text(encoding="utf-8"),
+        "mcp 401": mcp_server._explain(httpx.Response(401, json={"detail": "no token"})),
     }
     for name, text in surfaces.items():
-        assert "/etc/argus/suite.env" in text or "agent_tokens.SUITE_FILE" in text, name
-        assert all(v in text for v in agent_tokens.SUITE_TOKEN_VARS) or "SUITE_TOKEN_VARS" in text, name
+        assert agent_tokens.SUITE_FILE in text, name
+        assert all(v in text for v in agent_tokens.SUITE_TOKEN_VARS), name
         # A non-Claude agent (Grok in Cursor) must find its own line's name, not only the Claude ones.
-        assert agent_tokens.SUITE_OTHER_EXAMPLE in text or "SUITE_OTHER_NOTE" in text, name
+        assert agent_tokens.SUITE_OTHER_EXAMPLE in text, name
 
 
 def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not(tmp_path: Path) -> None:
@@ -279,7 +282,7 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP) == page["prompt"]
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h")
     c = TestClient(audit_api.app)
     assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1", "loop": 1}).json()["prompt"] == loop["prompt"]
@@ -290,7 +293,7 @@ def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: P
     from auditor import audit_api
 
     write_index(tmp_path, [entry("f1")])
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h:8765")
     c = TestClient(audit_api.app)
     assert c.get("/ui/work").status_code == 200

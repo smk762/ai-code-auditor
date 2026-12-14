@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -56,7 +57,10 @@ _BUILDING = {"building": True}
 
 def _replace_atomically(path: Path, write: Callable[[str], None]) -> None:
     """``write`` a temp file beside ``path``, then move it into place: a reader sees the old file or the new."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    # a fresh name per call, created exclusively: two writers in one process never share a temp file
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(name)
     try:
         write(str(tmp))
         os.replace(tmp, path)

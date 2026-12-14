@@ -127,7 +127,7 @@ def test_dry_run_prices_without_writing(eco) -> None:
 
 def test_regenerate_endpoint(client: TestClient, eco, monkeypatch) -> None:
     out, _repo = eco
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     started = []
     monkeypatch.setattr("wiki.refresh.refresh", lambda o, repos, force=False: started.append((repos, force)))
     assert client.post("/audit/wiki/nope/regenerate").status_code == 404
@@ -477,7 +477,7 @@ def test_a_paused_refresh_spends_nothing_unless_a_person_overrides_it(eco, set_l
     assert rec["paused"].startswith("paused on purpose") and rec["cost_usd"] == 0 and not rec["plan"]
     assert not fake.batches_created and get_ledger().remaining("wiki") == left
     assert not (out / "wiki").exists()  # no lock, no record, no page: the timer's run touched nothing
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     r = client.post("/audit/wiki/svc/regenerate")
     assert r.status_code == 409 and "paused" in r.json()["detail"]
     assert client.get("/audit/wiki/refresh").json()["paused"].startswith("paused on purpose")

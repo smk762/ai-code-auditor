@@ -428,5 +428,28 @@ def test_ensure_schema_without_permission_to_read_preload_libraries_skips_timesc
     conn = _NoSettingsConn()
     out = fe.ensure_schema(conn)
     assert out == {"available": True, "timescale": False}
-    assert conn.savepoints == 1
+    assert conn.savepoints >= 1  # the settings probe runs in one (creating an extension may take another)
     assert not any("timescaledb" in s and "CREATE EXTENSION" in s for s in conn.sql)
+
+
+class _NoCreateConn(_NoSettingsConn):
+    """A role that may read settings but not create an untrusted extension (no superuser)."""
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        if sql.startswith("CREATE EXTENSION"):
+            self.sql.append(sql)
+            raise sa.exc.ProgrammingError(sql, {}, Exception("permission denied to create extension"))
+        if sql.startswith("SHOW shared_preload_libraries"):
+            self.sql.append(sql)
+            return type("R", (), {"scalar": lambda self: "timescaledb"})()
+        return super().execute(stmt, params)
+
+
+def test_ensure_schema_without_permission_to_create_vector_reports_unavailable() -> None:
+    """pack-ai-code-auditor-008c9f4147: pgvector listed but not creatable by this role raised (and could abort the
+    migration) instead of answering "unavailable" as the contract says."""
+    conn = _NoCreateConn()
+    out = fe.ensure_schema(conn)
+    assert out["available"] is False and "may not create it" in out["reason"]
+    assert conn.savepoints == 1 and not any("CREATE TABLE" in s for s in conn.sql)

@@ -539,7 +539,10 @@ def _reason_changed(p: PackView, m: Mirror | None) -> str:
     for f in (f for f in cited_files(note, files, p.path) if landed(f)):
         old, new = m.lines_at(f, at), m.lines(f)
         if old is None or new is None:
-            why.append(f"{f} (its text at the decision is unreadable)")
+            # any change counts only where the note cites lines or names a code name the file has: a bare file
+            # citation ("controls.py builds it") counts for nothing, readable or not
+            if lines.get(f) or _name_spans(new or [], names):
+                why.append(f"{f} (its text at the decision is unreadable)")
             continue
         changed = changed_spans(old, new)
         hit = [f"{f}:{lo}" + (f"-{hi}" if hi != lo else "") for lo, hi in lines.get(f, [])

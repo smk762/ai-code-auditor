@@ -38,7 +38,7 @@ import requests
 
 from auditor import model_scope, secret_screen
 from auditor.fsutil import atomic_write_text
-from auditor.providers import BY_ID, api_key, billed_tokens, free_tier, provider_of
+from auditor.providers import api_key, billed_tokens, free_tier, key_var, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import cost_usd, get_ledger
 
@@ -63,7 +63,7 @@ def configured_models() -> list[str]:
         if provider not in ENDPOINTS:
             logger.warning("outside model %r skipped: no endpoint for provider %r", m, provider)
         elif not api_key(provider):
-            logger.info("outside model %r skipped: %s is not set", m, BY_ID[provider].key_env)
+            logger.info("outside model %r skipped: %s is not set", m, key_var(provider))
         else:
             out.append(m)
     return out
@@ -183,7 +183,7 @@ class OutsideClient:
             return self._cache[k]
         key = api_key(self.provider)
         if not key:
-            raise RuntimeError(f"{BY_ID[self.provider].key_env} is not set")
+            raise RuntimeError(f"{key_var(self.provider)} is not set")
         paid = not free_tier(self.provider)
         if paid:
             get_ledger().check(self.lane, self.model)

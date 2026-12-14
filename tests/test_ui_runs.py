@@ -369,7 +369,7 @@ def test_report_page_renders_markdown_and_refuses_other_paths(
 
     out = tmp_path / "out"  # the decoy sits beside it, inside this test's own tmp_path
     out.mkdir()
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     (out / "security_report.md").write_text("# Security\n\n<script>x</script>\n\n| a |\n|:-:|\n| 1 |\n")
     (tmp_path / "secret.md").write_text("# nope")
     (out / "sub").mkdir()

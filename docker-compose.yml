@@ -9,10 +9,13 @@ x-auditor-base: &auditor-base
   security_opt:
     - seccomp=./docker/seccomp-userns.json
   user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
-  # .env, then the Argus suite file (auditor/env_loader.py): compose lets a later file win, so the suite file
-  # is listed first and a checkout's .env overrides it, as on the host.
+  # The Argus suite file, then .env (auditor/env_loader.py): compose lets a later file win, so a checkout's .env
+  # overrides the suite file, as on the host. The person's own suite file comes after the host-wide one, so it wins
+  # a clash, as env_loader reads it first; compose reads both on the host, so ${HOME} is the person running it.
   env_file:
     - path: /etc/argus/suite.env
+      required: false
+    - path: ${HOME}/.config/argus/suite.env
       required: false
     - .env
   volumes:
@@ -45,12 +48,12 @@ x-auditor-base: &auditor-base
     - ${HOME}/.config/ai-code-auditor/agents:${HOME}/.config/ai-code-auditor/agents
     # The merge route's GitHub App key (auditor/merge_app.py), read-only, at the same path as on the host so the one
     # AI_AUDIT_MERGE_APP_KEY_FILE in .env works for the API, the nightly reconciliation and the host CLI. Set it in
-    # this checkout's .env (compose interpolates from .env, never from /etc/argus/suite.env), outside the system
+    # this checkout's .env (compose interpolates from .env, never from a suite file), outside the system
     # directories a confined validate_patch run may read (/etc, /opt, /usr...: the route refuses a key there), e.g.
     # under ~/.config/ai-code-auditor/. Unset, /dev/null is mounted at a placeholder and nothing reads it.
     - ${AI_AUDIT_MERGE_APP_KEY_FILE:-/dev/null}:${AI_AUDIT_MERGE_APP_KEY_FILE:-/run/ai-audit-no-merge-app-key}:ro
   # Only values compose computes go here. `environment:` beats env_file, and `${KEY}` is interpolated from the
-  # shell and this directory's .env alone, never from /etc/argus/suite.env: a `KEY=${KEY}` pass-through for a key
+  # shell and this directory's .env alone, never from a suite file: a `KEY=${KEY}` pass-through for a key
   # only the suite file holds would override it with an empty value. The env_files above supply the rest.
   environment:
     # Match the host clock so ledger/dashboard hours line up with the systemd timers.

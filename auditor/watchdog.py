@@ -68,7 +68,7 @@ REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
-          "merges", "night")
+          "merges", "night", "keys")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -281,7 +281,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
     Manual entries and ``baseline:`` one-offs count toward the month's spend, as the caps count them, but not
     toward the burn, a jump or activity (``provider_credit``'s rule). Read-only on the ledger."""
     from auditor import provider_credit
-    from auditor.providers import BY_ID, PROVIDERS
+    from auditor.providers import BY_ID, PROVIDERS, key_var
     from auditor.spend_ledger import DEFAULT_PATH, budget_month_start
 
     now = time.time() if now is None else now
@@ -352,7 +352,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
         out.append(Check(f"spend:{q.key}:stopped", "fail",
                          f"{label} spent on {q.days} days of the week up to {q.since}, nothing since (its longest "
                          f"silence that week was {q.usual / 3600:.0f}h)",
-                         f"Check {p.key_env if p else 'its key'} and the provider's console: a revoked key, spent "
+                         f"Check {key_var(q.key) if p else 'its key'} and the provider's console: a revoked key, spent "
                          "credit or a billing stop looks like this. Then the lanes that call it (ai-audit budget)"))
 
     factor = limits.number("watchdog.jump_factor")
@@ -723,9 +723,12 @@ def check_poll(*, state_path: Path | None = None, now: float | None = None) -> l
     hours = _int_env("AI_AUDIT_WATCHDOG_POLL_ERROR_H", 24)
     repos = dict(_state(state_path).get("repos") or {})
     failing = {r: e for r, e in repos.items() if e.get("error")}
-    long = sorted(r for r, e in failing.items() if (_age_s(e.get("failing_since", ""), now) or 0) >= hours * 3600)
+    # a failure whose start can't be read (state from before failing_since, or a bad stamp) may be weeks old: it fails
+    ages = {r: _age_s(e.get("failing_since", ""), now) for r, e in failing.items()}
+    long = sorted(r for r, age in ages.items() if age is None or age >= hours * 3600)
     if long:
-        detail = "; ".join(f"{r}: {str(failing[r]['error'])[:200]}" for r in long)
+        detail = "; ".join(f"{r}{' (failing since: unknown)' if ages[r] is None else ''}: "
+                           f"{str(failing[r]['error'])[:200]}" for r in long)
         return [Check("poll", "fail", f"{len(long)} repo(s) unreadable by the merge poll for over {hours}h: {detail}",
                       "A 404 on every branch is a GITHUB_TOKEN that can't see the repo: grant it the repo, or "
                       "drop the repo from config/repo_mirrors.yaml")]
@@ -805,7 +808,7 @@ def check_container(name: str, *, runner: Callable[[list[str]], subprocess.Compl
     # with none (an error object, `"checks": []`, a malformed entry) is a failed run, never "nothing to report".
     checks = report.get("checks") if isinstance(report, dict) else None
     out = [Check(f"{name}: {c['name']}", str(c["status"]), str(c.get("detail") or ""), str(c.get("next_step") or ""))
-           for c in checks or [] if isinstance(c, dict) and c.get("name") and c.get("status")]
+           for c in (checks if isinstance(checks, list) else []) if isinstance(c, dict) and c.get("name") and c.get("status")]
     if not isinstance(checks, list) or not out or len(out) != len(checks):
         why = (report.get("error") if isinstance(report, dict) else None) or (proc.stderr or "").strip()[-300:]
         out.append(Check(f"{name}: reachable", "fail",
@@ -873,6 +876,25 @@ def check_night(*, output_dir: str | Path | None = None, now: datetime | None = 
 
 # ── running and alerting ───────────────────────────────────────────────────
 
+def check_keys() -> list[Check]:
+    """An outside provider whose calls go on the suite's shared key (auditor/providers.py: own keys): its console
+    then counts other services' calls, so it can't be reconciled with the spend ledger. A notice, sent once."""
+    from auditor.providers import PROVIDERS, key_source
+
+    out: list[Check] = []
+    for p in PROVIDERS:
+        if not p.own_env:
+            continue
+        src = key_source(p.id)
+        if src == "shared":
+            out.append(Check(f"keys:{p.id}", "warn", f"{p.label} calls go on the suite's shared {p.key_env}",
+                             f"Create a key for the auditor alone in the provider's console and set {p.own_env} "
+                             "(the Argus suite file or .env)", alert_key="shared"))
+        elif src == "own":
+            out.append(Check(f"keys:{p.id}", "ok", f"{p.label}: the auditor's own {p.own_env}"))
+    return out
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -886,6 +908,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "forecast": check_forecast,
     "merges": check_merges,
     "night": check_night,
+    "keys": check_keys,
 }
 
 
