@@ -344,9 +344,14 @@ def step_judge(args: argparse.Namespace) -> int:
         with ThreadPoolExecutor(6) as pool:
             list(pool.map(judge, list(prompts)))
     finally:
+        # `judgements` holds only units stored this run. Rewriting from that alone drops paid judgements
+        # the pool had not reached — an interrupt still runs this finally — and the next run pays again.
         with (out / "judgements.jsonl").open("w") as fh:
             for uid, r in judgements.items():
                 fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), "shown": shown.get(uid), **r}) + "\n")
+            for uid, d in done.items():
+                if uid not in judgements:
+                    fh.write(json.dumps({"unit": uid, **d}) + "\n")
 
     verdicts: dict[str, Counter] = {a: Counter() for a in arms}
     found: dict[str, set] = defaultdict(set)

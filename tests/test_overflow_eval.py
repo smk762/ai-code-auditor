@@ -1,6 +1,7 @@
 """scripts/overflow_eval.py: what is written beside a public prompt is as clean as the prompt (no model calls)."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -243,3 +244,71 @@ def test_a_judgement_is_not_reused_for_other_findings_under_the_same_labels(tmp_
     raw("a missing lock")
     oe.step_judge(SimpleNamespace(judge=str(out)))
     assert len(judged) == 4 and all("a missing lock" in c for c in judged[2:])
+
+
+def test_an_interrupted_judge_keeps_paid_judgements_not_yet_reached(tmp_path: Path, monkeypatch) -> None:
+    # the finally rewrite used to keep only units stored this run, so a cached judgement the pool had
+    # not reached was dropped and the next run paid for it again
+    oe = _load(monkeypatch)
+    out = _judge_dir(tmp_path)
+    shown = hashlib.sha256(json.dumps([], sort_keys=True).encode()).hexdigest()
+    paid = {
+        "u1": {"judgement": {"findings": [], "missed_issues": []}, "cost": 1.25, "labels": {}, "shown": "stale"},
+        "u2": {"judgement": {"findings": [{"id": "F1", "verdict": "real"}], "missed_issues": []},
+               "cost": 2.5, "labels": {}, "shown": shown, "note": "paid"},
+    }
+    (out / "judgements.jsonl").write_text("".join(
+        json.dumps({"unit": uid, **row}) + "\n" for uid, row in paid.items()))
+
+    real_pool = oe.ThreadPoolExecutor
+    state = {"n": 0}
+
+    class PartialPool:
+        def __init__(self, n):
+            self._inner = real_pool(n)
+            state["n"] += 1
+            self._which = state["n"]
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def map(self, fn, items):
+            if self._which == 1:  # baselines finish; the judge pool is what gets interrupted
+                return self._inner.map(fn, items)
+            fn(list(items)[0])  # u1 is re-judged; u2 is never reached
+            raise KeyboardInterrupt
+
+    judge_calls: list[str] = []
+
+    def call(client, arm, content, max_tokens, schema=None):
+        if schema is not None:
+            judge_calls.append(content)
+        return {"text": JUDGED if schema else "[]", "cost": 0.01}
+
+    monkeypatch.setattr(oe, "ThreadPoolExecutor", PartialPool)
+    monkeypatch.setattr(oe.me, "call", call)
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=lambda **kw: None))
+    try:
+        oe.step_judge(SimpleNamespace(judge=str(out)))
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("expected the judge pool to be interrupted")
+
+    lines = (out / "judgements.jsonl").read_text().splitlines()
+    judged = {j["unit"]: j for j in map(json.loads, lines)}
+    assert len(lines) == len(judged) == 2
+    assert judged["u2"]["cost"] == 2.5 and judged["u2"]["note"] == "paid"
+    assert judged["u2"]["shown"] == shown and judged["u2"]["labels"] == {}
+    assert judged["u2"]["judgement"]["findings"][0]["verdict"] == "real"
+    assert any("review u1" in c for c in judge_calls)
+    assert not any("review u2" in c for c in judge_calls)
+
+    monkeypatch.setattr(oe, "ThreadPoolExecutor", real_pool)
+    judge_calls.clear()
+    assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
+    assert not any("review u2" in c for c in judge_calls)  # shown survived, so the paid judgement is reused
