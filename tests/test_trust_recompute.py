@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 UNITS = ROOT / "contrib/systemd/user"
 
 
-@pytest.fixture
-def no_model(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _install_no_model(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every way the auditor reaches a paid model, made to fail loudly and record that it was tried."""
     from auditor import llm_client, outside_models, spend_ledger
+    from conductor import llm as conductor_llm
 
     tried: list[str] = []
 
@@ -37,14 +37,15 @@ def no_model(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(outside_models.OutsideClient, "__init__", refuse("OutsideClient"))
     for name in ("record", "record_usage"):
         monkeypatch.setattr(spend_ledger.SpendLedger, name, refuse(f"SpendLedger.{name}"))
-    try:
-        from conductor import llm as conductor_llm
-    except ImportError:  # pragma: no cover
-        conductor_llm = None
     for name in ("completion", "tool_turn"):
-        if conductor_llm is not None and hasattr(conductor_llm, name):
-            monkeypatch.setattr(conductor_llm, name, refuse(f"conductor.llm.{name}"))
+        monkeypatch.setattr(conductor_llm, name, refuse(f"conductor.llm.{name}"))
     return tried
+
+
+@pytest.fixture
+def no_model(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every way the auditor reaches a paid model, made to fail loudly and record that it was tried."""
+    return _install_no_model(monkeypatch)
 
 
 @pytest.fixture
@@ -152,6 +153,35 @@ def test_the_recompute_imports_no_model_client() -> None:
     src = (ROOT / "auditor/trust_recompute.py").read_text()
     for name in ("llm_client", "outside_models", "anthropic", "fix_loop", "pack_loop", "conductor"):
         assert name not in src.split('"""', 2)[2], name
+
+
+def test_no_model_fails_loudly_when_conductor_guard_target_is_missing() -> None:
+    import conductor
+    from conductor import llm as conductor_llm
+
+    with pytest.MonkeyPatch.context() as outer:
+        outer.setitem(sys.modules, "conductor", None)
+        with pytest.MonkeyPatch.context() as inner, pytest.raises(ImportError):
+            _install_no_model(inner)
+
+    with pytest.MonkeyPatch.context() as outer:
+        outer.delattr(conductor, "llm", raising=False)
+        outer.setitem(sys.modules, "conductor.llm", None)
+        with pytest.MonkeyPatch.context() as inner, pytest.raises(ImportError):
+            _install_no_model(inner)
+
+    for missing in ("completion", "tool_turn"):
+        with pytest.MonkeyPatch.context() as outer:
+            outer.delattr(conductor_llm, missing)
+            with pytest.MonkeyPatch.context() as inner, pytest.raises(AttributeError):
+                _install_no_model(inner)
+
+    with pytest.MonkeyPatch.context() as mp:
+        tried = _install_no_model(mp)
+        for name in ("completion", "tool_turn"):
+            with pytest.raises(AssertionError, match=rf"conductor\.llm\.{name}"):
+                getattr(conductor_llm, name)()
+        assert tried == ["conductor.llm.completion", "conductor.llm.tool_turn"]
 
 
 def _lines(unit: str, key: str) -> list[str]:
