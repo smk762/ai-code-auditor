@@ -55,6 +55,7 @@ from auditor.config import load_ecosystem_config  # noqa: E402
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root  # noqa: E402
 from auditor.repo_scanner import scan_repo  # noqa: E402
 from auditor.spend_ledger import get_ledger  # noqa: E402
+from wiki.pages import readme_file  # noqa: E402
 
 LANE = "wiki"
 NOTE = "baseline: wiki eval"
@@ -463,8 +464,7 @@ def load_notes(repo) -> list[dict]:
 # ---------------------------------------------------------------- stage 2: pages
 
 def repo_context(repo, notes: list[dict]) -> str:
-    base = resolve_repo_path(repo)
-    readme = next(iter(sorted(base.glob("README*"))), None)
+    readme = readme_file(resolve_repo_path(repo))  # never a link out of the repo (pack-ai-code-auditor-001dea4d3c)
     eco = (ROOT / "ecosystem" / "ecosystem.md").read_text(encoding="utf-8")
     parts = [f"# Repository: {repo.name}\n",
              "## Ecosystem topology (shared doc)\n", eco]

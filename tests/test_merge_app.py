@@ -455,6 +455,62 @@ def test_the_credential_command_flags_an_identity_setting_the_app_doesnt_merge_a
     assert rep["ok"] is False and "reconciliation" in rep["warning"]
 
 
+def test_a_non_mint_failure_is_a_per_repo_row_not_an_aborted_credential_check(tmp_path, monkeypatch) -> None:
+    import http.client
+
+    class Stub:
+        def identity(self) -> str:
+            return "audit-merge[bot]"
+
+        def token(self, slug: str) -> str:
+            if slug == "owner/broken":
+                raise http.client.IncompleteRead(b"partial")  # a body cut short: not a MintError, not an OSError
+            return "tok"
+
+    _app_env(monkeypatch, tmp_path / "app.pem")
+    monkeypatch.delenv(github_auth.MERGE_IDENTITY_ENV, raising=False)
+    rep = merge_enforcement.credential(app=Stub(), targets=[("ok", SLUG), ("broken", "owner/broken")])
+    assert [(r["repo"], r["ok"]) for r in rep["repos"]] == [("ok", True), ("broken", False)]
+    assert rep["ok"] is False and rep["identity"] == "audit-merge[bot]"
+    assert "IncompleteRead" in rep["repos"][1]["detail"]
+
+
+def test_a_non_mint_identity_failure_is_a_note_not_an_aborted_credential_check(tmp_path, monkeypatch) -> None:
+    import http.client
+
+    class Stub:
+        def identity(self) -> str:
+            raise http.client.IncompleteRead(b"partial")
+
+        def token(self, slug: str) -> str:  # pragma: no cover — never reached
+            raise AssertionError("minted after the identity failed")
+
+    _app_env(monkeypatch, tmp_path / "app.pem")
+    rep = merge_enforcement.credential(app=Stub(), targets=[("ok", SLUG)])
+    assert rep["ok"] is False and rep["repos"] == [] and "IncompleteRead" in rep["note"]
+
+
+def test_a_non_mint_failure_in_the_check_leaves_the_app_rows_unread_not_an_abort() -> None:
+    import http.client
+
+    class Stub:
+        def identity(self) -> str:
+            raise http.client.IncompleteRead(b"partial")
+
+        def app_id_number(self) -> int | None:
+            return None
+
+        def installed_on(self, slug: str) -> bool | None:
+            if slug == "owner/broken":
+                raise http.client.IncompleteRead(b"partial")
+            return True
+
+    rows = [{"repo": "ok", "slug": SLUG}, {"repo": "broken", "slug": "owner/broken"}]
+    info = merge_enforcement._app_rows(rows, Stub())
+    assert [r["app_installed"] for r in rows] == [True, None]
+    assert info["identity"] is None and "IncompleteRead" in info["problem"]
+
+
 def test_the_credential_command_in_static_mode_mints_nothing(monkeypatch) -> None:
     monkeypatch.setenv(github_auth.MERGE_TOKEN_ENV, "static-" + "s" * 30)
     rep = merge_enforcement.credential(targets=[("demo", SLUG)])

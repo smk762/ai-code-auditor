@@ -102,3 +102,24 @@ def test_auth_mode_on_refuses_a_nightly_run_without_an_admin_jwt(tmp_path: Path,
     monkeypatch.setattr(nightly, "write_run_metadata", lambda meta, output_dir: None)
     with pytest.raises(PermissionError, match="admin JWT"):
         nightly.run()
+
+
+def test_auth_mode_on_refuses_a_run_without_an_admin_jwt(tmp_path: Path, monkeypatch) -> None:
+    """With auth_mode on, an unset AI_AUDIT_AUTH_TOKEN must not skip the admin role check (pipeline:repo-run)."""
+    def past_auth(*a, **k):
+        raise AssertionError("the run started without an admin JWT")
+
+    noop = lambda *a, **k: None  # noqa: E731
+    cfg = SimpleNamespace(log_level="INFO", log_file_path=None, output_dir=str(tmp_path), repos=[], auth_mode=True,
+                          auth_code_env="X")
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(nightly, "load_ecosystem_config", lambda: cfg)
+    monkeypatch.setattr(nightly, "setup_logging", noop)
+    monkeypatch.setattr(nightly, "LLMClient", lambda *a, **k: SimpleNamespace(health_check=past_auth))
+    monkeypatch.setattr(nightly, "get_settings", lambda: SimpleNamespace(llm_healthcheck_required=False))
+    monkeypatch.setattr(nightly, "require_auth", noop)  # the auth code is right
+    monkeypatch.setattr(nightly, "record_run_start", past_auth)
+    for name in ("record_run_finish", "write_run_metadata", "archive_reports"):
+        monkeypatch.setattr(nightly, name, noop)
+    with pytest.raises(PermissionError, match="admin JWT"):  # was: the run went ahead
+        nightly.run()

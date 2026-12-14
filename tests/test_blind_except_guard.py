@@ -143,12 +143,15 @@ def _comments(source: str) -> dict[int, str]:
 
 def findings(path: Path) -> list[str]:
     """``file:line`` for each blind except without a ``# noqa: BLE001``, and each such noqa with no reason."""
-    source = path.read_text(encoding="utf-8")
-    lines = source.splitlines()
+    return _scan(path.read_text(encoding="utf-8"), path, path.relative_to(REPO))
+
+
+def _scan(source: str, path: Path, rel: Path) -> list[str]:
+    # split on "\n" only: splitlines() also breaks on \f, \v, \x85, \u2028 ..., which ast and tokenize don't
+    lines = source.split("\n")
     tree = ast.parse(source, filename=str(path))
     imported = _imported(tree)
     comments = _comments(source)
-    rel = path.relative_to(REPO)
     out: list[str] = []
     for node in ast.walk(tree):
         # ruff reports (and reads the noqa) on the line of the broad name, as here
@@ -160,6 +163,13 @@ def findings(path: Path) -> list[str]:
         if _NOQA_BLE.search(comment) and not _reasoned_noqa(comment, "BLE001") and not _reason_below(lines, i):
             out.append(f"{rel}:{i} BLE001 noqa without a reason")
     return out
+
+
+def test_line_numbers_survive_exotic_line_breaks() -> None:
+    src = ("x = '\x0c\u2028'\n"
+           "try:\n    pass\nexcept Exception:  # noqa: BLE001\n"
+           "    # a long enough reason sits on the line below the marker\n    pass\n")
+    assert _scan(src, Path("t.py"), Path("t.py")) == []
 
 
 def test_fires_on_the_blind_fixture() -> None:

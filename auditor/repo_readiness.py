@@ -901,10 +901,14 @@ def check_deps_pinned(tree: Tree, ctx: Ctx) -> Result:
         n += 1
         if not locked(d, node_locks):
             unpinned.append(f"{d}/ (npm)" if d != "." else "./ (npm)")
-    if any(f.endswith(".tf") for f in files):
+    # each Terraform root needs its own lock (or one above it); a module (under a modules/ dir) is locked by its root
+    tf_locks = dirs_with({".terraform.lock.hcl"})
+    for d in sorted({str(PurePosixPath(f).parent) for f in files if f.endswith(".tf")}):
+        if "modules" in PurePosixPath(d).parts:
+            continue
         n += 1
-        if not any(PurePosixPath(f).name == ".terraform.lock.hcl" for f in files):
-            unpinned.append("terraform (no .terraform.lock.hcl)")
+        if not locked(d, tf_locks):
+            unpinned.append(f"{d}/ (terraform)" if d != "." else "./ (terraform)")
     if unpinned:
         return Result(FAIL, "no lockfile or pinned requirements: " + ", ".join(unpinned[:5]))
     if unread:

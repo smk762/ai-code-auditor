@@ -341,6 +341,10 @@ def test_wontfix_reopens_only_when_the_code_its_reason_rests_on_changed() -> Non
     unreadable["x"]._old = {"app/controls.py": None}
     r = plan([decided("w", lines)], [], unreadable, now=NOW)
     assert ids(r) == reopened and "unreadable" in r["closures"][0].reason
+    # pack-ai-code-auditor-0a56108096: unreadable history doesn't make a bare file citation count
+    assert ids(plan([decided("w", bare)], [], unreadable, now=NOW)) == {}
+    unreadable["x"]._text["app/controls.py"] = ["def x200():", "    pass"]  # a name the note gives, in the file now
+    assert ids(plan([decided("w", "Already handled: `x200` in controls.py")], [], unreadable, now=NOW)) == reopened
 
     # The finding's own code is the scanner's to judge (a re-detection merges into the pack), never a reason to
     # reopen: a change to its own snippet lines, its own file cited with lines or not, reopens nothing.

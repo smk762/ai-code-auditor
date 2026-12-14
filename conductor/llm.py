@@ -15,7 +15,7 @@ from typing import Any
 import yaml
 
 from auditor import model_scope, secret_screen
-from auditor.providers import LOCAL, provider_of
+from auditor.providers import LOCAL, key_for_env, litellm_key, provider_of
 from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, get_ledger
 
 logger = logging.getLogger(__name__)
@@ -114,6 +114,7 @@ def completion(
             messages=messages,
             max_tokens=max_tokens,
             **extra,
+            **litellm_key(chosen),  # the auditor's own key, else LiteLLM reads the suite's shared one itself
         )
     except Exception as exc:
         # Only a failed model call reaches the fallbacks: once a call has succeeded (and
@@ -140,6 +141,7 @@ def completion(
                     messages=messages,
                     max_tokens=max_tokens,
                     **({"temperature": fb_temperature} if fb_temperature is not None else {}),
+                    **litellm_key(fb),
                 )
             except Exception as fb_exc:  # noqa: BLE001 — try the next fallback; the primary's error is raised last
                 logger.warning("fallback model %s failed too: %s", fb, fb_exc)
@@ -250,10 +252,7 @@ def _requests_completion(
             # Surface the API's error message (e.g. unknown model, rejected param).
             raise RuntimeError(f"Anthropic API {resp.status_code}: {resp.text[:300]}")
         data = resp.json()
-        try:
-            get_ledger().record_usage(lane, name, data.get("usage") or {}, note=note)
-        except Exception:  # noqa: BLE001 — never fail a paid call over bookkeeping
-            logger.exception("spend ledger record failed")
+        get_ledger().record_usage_or_refuse(lane, name, data.get("usage") or {}, note=note)
         if data.get("stop_reason") == "refusal":
             raise RuntimeError(f"Anthropic refusal: {data.get('stop_details')}")
         parts = data.get("content") or []
@@ -263,11 +262,11 @@ def _requests_completion(
 
     # OpenAI-compatible (openai/, xai/, etc.)
     if model.startswith("openai/") or model.startswith("gpt"):
-        key = os.getenv("OPENAI_API_KEY", "")
+        key = key_for_env("OPENAI_API_KEY")
         base = "https://api.openai.com/v1/chat/completions"
         name = model.split("/", 1)[-1] if "/" in model else model
     elif model.startswith("xai/") or model.startswith("grok"):
-        key = os.getenv("XAI_API_KEY", "")
+        key = key_for_env("XAI_API_KEY")
         base = "https://api.x.ai/v1/chat/completions"
         name = model.split("/", 1)[-1]
     else:
@@ -302,15 +301,12 @@ def _requests_completion(
         raise RuntimeError(f"{model} API {resp.status_code}: {resp.text[:300]}") from exc
     data = resp.json()
     usage = data.get("usage") or {}
-    try:
-        # OpenAI-style usage names; the ledger reads Anthropic names.
-        get_ledger().record_usage(
-            lane, name,
-            {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)},
-            note=note,
-        )
-    except Exception:  # noqa: BLE001 — never fail a paid call over bookkeeping
-        logger.exception("spend ledger record failed")
+    # OpenAI-style usage names; the ledger reads Anthropic names.
+    get_ledger().record_usage_or_refuse(
+        lane, name,
+        {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)},
+        note=note,
+    )
     return str(data["choices"][0]["message"]["content"] or "")
 
 
@@ -359,9 +355,5 @@ def tool_turn(
     if effort:
         kwargs["output_config"] = {"effort": effort}
     resp = client.messages.create(**kwargs)
-    try:
-        cost = ledger.record_usage(lane, name, getattr(resp, "usage", None) or {}, note=note)
-    except Exception:  # noqa: BLE001 — never fail a paid call over bookkeeping
-        logger.exception("spend ledger record failed")
-        cost = 0.0
+    cost = ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)
     return resp, cost

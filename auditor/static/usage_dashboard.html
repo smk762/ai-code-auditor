@@ -375,6 +375,8 @@ function providerPanels() {
     const badges = [
       p.free_tier ? `<span class="badge">free tier</span>` : "",
       p.key_set ? "" : `<span class="status warn">${esc(p.key_env)} not set</span>`,
+      p.key_source === "shared" && p.own_key_env
+        ? `<span class="status warn" title="Other suite services bill the same key">shared key: set ${esc(p.own_key_env)}</span>` : "",
     ].join(" ");
     const models = p.models.length ? p.models.map((m) =>
       `<tr><td>${esc(m.model)}</td><td class="num">${int(m.calls)}</td><td class="num">${int(m.input_tokens)}</td>

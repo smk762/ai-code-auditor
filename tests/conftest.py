@@ -53,6 +53,17 @@ def _validator_python_is_this_one(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_outside_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No outside provider's key, shared or the auditor's own (``AI_AUDIT_GEMINI_API_KEY``…), from the shell or
+    .env reaches a test: a "no key" test would find one, and a real paid call could go out. A test about a key
+    sets it itself."""
+    from auditor.providers import outside_key_vars
+
+    for var in outside_key_vars():
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _not_an_agent_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests run as a person's shell whoever runs them: an agent session's ``AI_AUDIT_AGENT_TOKEN`` would make the
     CLI refuse every person-only action (cli.PERSON_ONLY). A test about an agent session sets it itself."""

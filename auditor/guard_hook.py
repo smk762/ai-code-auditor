@@ -78,7 +78,7 @@ def proven_rules(out: Path) -> list[dict[str, Any]]:
 
     from auditor.agent_pack import packs_dir
 
-    rules: dict[tuple[str, ...], dict[str, Any]] = {}
+    rules: dict[tuple[str, ...], dict[str, Any]] = {}  # one run per selection, naming every class that proved it
     for f in sorted(packs_dir(out).glob("pack-class-*.yaml")):
         try:
             data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
@@ -92,7 +92,9 @@ def proven_rules(out: Path) -> list[dict[str, Any]]:
             rule = rec.get("rule")
             if isinstance(rule, dict) and rule.get("tool") == "ruff" and isinstance(rule.get("select"), list):
                 sel = tuple(sorted(str(c) for c in rule["select"]))
-                rules.setdefault(sel, {"tool": "ruff", "select": list(sel), "class": cls})
+                got = rules.setdefault(sel, {"tool": "ruff", "select": list(sel), "class": cls})
+                if cls not in got["class"].split(", "):
+                    got["class"] += f", {cls}"
     return list(rules.values())
 
 

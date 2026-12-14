@@ -58,7 +58,7 @@ from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feed
                      untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.outside_models import ENDPOINTS
-from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, provider_of
+from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import BudgetExceeded, cache_rate_known, cost_usd, get_ledger
 from auditor.validate_circuit import TIMEOUT_MARK
@@ -162,10 +162,11 @@ CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
 def _git(cwd: Path, *args: str, env: dict[str, str] | None = None, timeout: int = 300) -> str:
     """Run git in *cwd*, with the checkout's hooks off: a hook is a command, and the model can write the files a
     hook manager runs (``.pre-commit-config.yaml``, ``.husky/``), so the loop's own commit, merge and push must
-    never run one."""
+    never run one. Every call runs without the provider keys and audit tokens (:func:`_commit_env`) unless given
+    an *env*: git never needs them."""
     return subprocess.run(["git", "-C", str(cwd), "-c", f"core.hooksPath={os.devnull}", *args], check=True,
-                          capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout, env=env).stdout
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                          env=_commit_env() if env is None else env).stdout
 
 
 _LINES = re.compile(r"lines (\d+)-(\d+) of \d+\n")
@@ -384,7 +385,7 @@ class Chat:
         provider = provider_of(self.model)
         key = api_key(provider)
         if not key:
-            raise RuntimeError(f"{BY_ID[provider].key_env} is not set")
+            raise RuntimeError(f"{key_var(provider)} is not set")
         ledger = get_ledger()
         ledger.check(self.lane, self.model)
         # committed credentials in the repo's files are replaced in what is sent (auditor/secret_screen.py)
@@ -606,7 +607,7 @@ def _start(model: str, repo: str, agent: str) -> tuple[str, str]:
 def _commit_env() -> dict[str, str]:
     """The environment of the loop's commit, merge and push: this process's, without the provider keys and the
     audit tokens (every ``AI_AUDIT_*`` variable), which git never needs."""
-    secret = {p.key_env for p in BY_ID.values()}
+    secret = {v for p in BY_ID.values() for v in (p.key_env, p.own_env) if v}
     return {**{k: v for k, v in os.environ.items() if k not in secret and not k.startswith("AI_AUDIT_")},
             "TZ": "UTC", "GIT_TERMINAL_PROMPT": "0"}
 

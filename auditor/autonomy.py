@@ -1052,6 +1052,8 @@ def _pack_facts(output_dir: str | Path | None, pack_ids: Sequence[str]) -> tuple
             pk = load_pack(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", pid) or {}
         except (OSError, ValueError, yaml.YAMLError):
             pk = {}
+        if not isinstance(pk, dict):
+            pk = {}
         prio, nar = pk.get("priority"), pk.get("narrative")
         tiers.append(risk.tier_of(str(prio.get("severity") or "") if isinstance(prio, dict) else ""))
         titles.append(str(nar.get("title") or "") if isinstance(nar, dict) else "")

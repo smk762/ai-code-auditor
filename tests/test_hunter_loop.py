@@ -295,6 +295,12 @@ def test_bughunt_loops_security_stays_single_shot_and_the_flag_switches_a_hunter
     monkeypatch.setattr(workers, "completion", lambda *a, **k: seen.append("single") or '{"status":"COMPLETED"}')
     monkeypatch.setattr(hunter_loop, "run_tool_loop",
                         lambda task, **k: seen.append("loop") or workers.WorkerResult(task.id, "COMPLETED", ""))
+    # through run_worker with the real gate and config: bughunt loops and security stays single-shot
+    monkeypatch.chdir(root)
+    workers.run_worker(_task(repo))
+    workers.run_worker(_task(repo, "security"))
+    assert seen == ["loop", "single"]
+    seen.clear()
     monkeypatch.setattr(hunter_loop, "loop_enabled", lambda m, *a: False)
     workers.run_worker(_task(repo))
     monkeypatch.setattr(hunter_loop, "loop_enabled", lambda m, *a: True)

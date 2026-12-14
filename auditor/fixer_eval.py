@@ -298,6 +298,16 @@ def changed_files(base: Path, tree: Path) -> list[str]:
     return _changed(before, drop_stubs(before, _snapshot(tree)))
 
 
+_C_ESCAPES = {"\"": "\\\"", "\\": "\\\\", "\a": "\\a", "\b": "\\b", "\t": "\\t", "\n": "\\n",
+              "\v": "\\v", "\f": "\\f", "\r": "\\r"}
+
+
+def _c_quoted(path: str) -> str:
+    """*path* as git writes it inside a quoted header name with core.quotePath off (without the quotes)."""
+    return "".join(_C_ESCAPES.get(ch) or (f"\\{ord(ch):03o}" if ord(ch) < 0x20 or ord(ch) == 0x7F else ch)
+                   for ch in path)
+
+
 def diff_trees(base: Path, tree: Path) -> str:
     """The fixer's change as one patch: what differs, ignoring caches, envs and checker stubs. A file either tree
     reaches only through a symlink (the file, or a directory above it) is absent from that tree, never read."""
@@ -324,6 +334,8 @@ def diff_trees(base: Path, tree: Path) -> str:
             for side in ("a", "b"):
                 for path in (a, b):
                     line = line.replace(f"{side}{path}", f"{side}/{rel}")
+                    # git still C-quotes a path holding a quote, backslash or control character
+                    line = line.replace(f'"{side}{_c_quoted(str(path))}"', f'"{side}/{_c_quoted(rel)}"')
             lines[i] = line
         out.append("".join(lines))
     return "".join(out)

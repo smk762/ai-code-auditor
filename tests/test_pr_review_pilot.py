@@ -209,3 +209,16 @@ def test_score_counts_a_recorded_skip_apart_from_errors(tmp_path, capsys):
     summary = json.loads(capsys.readouterr().out)
     assert summary["skipped"] == 1 and summary["skipped_prs"] == [1]
     assert summary["reviewed"] == 1 and summary["errors"] == 0
+
+
+def test_load_diff_packs_reads_a_pack_however_its_yaml_is_written(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-02293457bf: CRLF line endings, a quoted name or the name on the last line are the same
+    pack to the parsed YAML, so the raw-text skip must not drop them; another repo's pack still drops."""
+    body = ("kind: diff_audit\nlocation:\n  file_path: a.py\n  line: 3\n"
+            f"repo:\n  path: /m\n  name: {pilot.REPO}\n")
+    (tmp_path / "pack-crlf.yaml").write_bytes(body.replace("\n", "\r\n").encode())
+    (tmp_path / "pack-quoted.yaml").write_text(body.replace(f"name: {pilot.REPO}", f'name: "{pilot.REPO}"'))
+    (tmp_path / "pack-eof.yaml").write_text(body.rstrip("\n"))
+    (tmp_path / "pack-other.yaml").write_text(body.replace(f"name: {pilot.REPO}", "name: another-repo"))
+    got = sorted(p["id"] for p in pilot.load_diff_packs(tmp_path))
+    assert got == ["pack-crlf", "pack-eof", "pack-quoted"]

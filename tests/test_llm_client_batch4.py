@@ -95,7 +95,8 @@ def test_anthropic_sdk_uses_the_configured_key_and_endpoint(monkeypatch: pytest.
 
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=FakeAnthropic))
     monkeypatch.setenv("GATEWAY_KEY", "k-test")
-    ledger = SimpleNamespace(check=lambda lane: None, record_usage=lambda *a, **k: 0.0)
+    ledger = SimpleNamespace(check=lambda lane: None, record_usage=lambda *a, **k: 0.0,
+                             record_usage_or_refuse=lambda *a, **k: 0.0)
     monkeypatch.setattr(lc, "get_ledger", lambda: ledger)
     c = lc.LLMClient(provider_config=ModelProviderConfig(
         provider="anthropic", model="claude-x", endpoint="https://gateway.example/v1/messages",

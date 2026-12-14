@@ -206,3 +206,22 @@ def test_a_check_that_cannot_start_with_no_base_to_compare_is_unvalidated(tmp_pa
                                                base_tree=base_tree, timeout_s=60)
     assert any("test can't start here" in u for u in out.unvalidated), (out.unvalidated, out.notes)
     assert not any("can't run here, skipped" in n for n in out.notes), out.notes
+
+
+def test_the_new_errors_header_survives_a_full_length_output(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-0619bca650: the output is already at the limit when the patch's new errors are named
+    above it; the header (what the patch broke) is kept and the old output's head gives way."""
+    from collections import Counter
+
+    from auditor.contracts import ValidationResult
+
+    full = "x" * validate_node._OUTPUT_LIMIT
+    res = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["lint"], raw_output=full)
+    base = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["lint"], raw_output="b")
+    monkeypatch.setattr(validate_node, "_run_on_base", lambda *a: (tmp_path, base))
+    monkeypatch.setattr(validate_node, "error_ids",
+                        lambda _s, out, _r: Counter({"a.ts TS2322": 1} if out == full else {}))
+    got = validate_node._against_base("lint", ["npm", "run", "lint"], tmp_path, tmp_path, lambda: tmp_path,
+                                      tmp_path, 30, res, ".", [])
+    assert got.raw_output.startswith("new lint errors from this patch: a.ts TS2322\n")
+    assert len(got.raw_output) == validate_node._OUTPUT_LIMIT and got.raw_output.endswith("x")

@@ -225,7 +225,9 @@ def test_the_container_checks_are_named_for_it_and_an_old_image_says_rebuild() -
     (0, '{"checks": []}'),
     (0, "[]"),
     (0, '{"checks": [{"detail": "no name or status"}]}'),
-], ids=["error_object", "empty_checks", "not_an_object", "malformed_entry"])
+    (0, '{"checks": 5}'),  # pack-ai-code-auditor-0cb293d98f: a non-list raised TypeError out of the run
+    (0, '{"checks": true}'),
+], ids=["error_object", "empty_checks", "not_an_object", "malformed_entry", "checks_a_number", "checks_true"])
 def test_a_container_payload_with_no_usable_checks_fails(code: int, stdout: str) -> None:
     got = watchdog.check_container("audit-api", runner=lambda cmd: subprocess.CompletedProcess(
         cmd, code, stdout=stdout, stderr=""))
@@ -518,3 +520,12 @@ def test_an_open_timeout_circuit_fails_the_watchdog_once_per_commit(tmp_path) ->
     [c] = watchdog.check_circuits(output_dir=tmp_path)
     assert c.status == "fail" and c.name == "circuits:r" and "aaaaaaaaaaaa" in c.detail
     assert c.alert_key == "r@" + "a" * 40 and "circuits/clear" in c.next_step
+
+
+def test_a_poll_failure_of_unknown_age_fails_rather_than_waits(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-084f6e5c42: an error with no readable failing_since may be weeks old, so it is a fail."""
+    state = tmp_path / "poll.json"
+    for since in ({}, {"failing_since": "not a time"}):
+        state.write_text(json.dumps({"repos": {"argus-x": {"error": "GitHub 404", **since}}}))
+        [got] = watchdog.check_poll(state_path=state, now=1e9)
+        assert got.status == "fail" and "argus-x (failing since: unknown)" in got.detail

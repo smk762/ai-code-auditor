@@ -41,12 +41,26 @@ def test_the_lock_was_made_from_this_pyproject() -> None:
 
 
 def test_every_locked_version_satisfies_pyproject() -> None:
-    versions = {canonicalize_name(p["name"]): Version(p["version"]) for p in LOCK["package"] if "version" in p}
-    bad = []
-    for name, _extras, spec in _declared():
-        if name in versions and not Requirement(f"x{spec}").specifier.contains(versions[name], prereleases=True):
-            bad.append(f"{name} {versions[name]} outside {spec}")
-    assert not bad, bad
+    assert not _outside_pyproject(LOCK["package"], _declared())
+
+
+def _outside_pyproject(packages: list[dict], declared: set[tuple[str, str, str]]) -> list[str]:
+    """Each locked version of a declared package outside its specifier: every entry, since a lock forked by
+    markers holds one name at more than one version."""
+    versions: dict[str, list[Version]] = {}
+    for p in packages:
+        if "version" in p:
+            versions.setdefault(canonicalize_name(p["name"]), []).append(Version(p["version"]))
+    return [f"{name} {v} outside {spec}" for name, _extras, spec in sorted(declared)
+            for v in versions.get(name, []) if not Requirement(f"x{spec}").specifier.contains(v, prereleases=True)]
+
+
+def test_every_locked_entry_of_a_name_is_checked_not_only_the_last() -> None:
+    """pack-ai-code-auditor-049d70cac8: a second, out-of-range entry of a name is caught whichever comes last."""
+    declared = {("requests", "", ">=2.30")}
+    for packages in ([{"name": "requests", "version": "2.10.0"}, {"name": "requests", "version": "2.32.0"}],
+                     [{"name": "Requests", "version": "2.32.0"}, {"name": "requests", "version": "2.10.0"}]):
+        assert _outside_pyproject(packages, declared) == ["requests 2.10.0 outside >=2.30"]
 
 
 def test_ruff_is_one_version_everywhere() -> None:

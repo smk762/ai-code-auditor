@@ -145,4 +145,19 @@ def line(a: dict[str, Any]) -> str:
     if ro is not None:
         tail = (f"; WARNING runs out ~{ro['date']}, before the {a['resets']} reset" if ro["warn"]
                 else f"; runs out ~{ro['date']}")
-    return f"  {a['id']:10s} {budget} · {credit}{tail}"
+    return f"  {a['id']:10s} {budget} · {credit}{tail}{key_note(a['id'])}"
+
+
+def key_note(provider: str) -> str:
+    """What ``ai-audit budget`` says of the key a provider's calls go on: a warning while it is the suite's shared
+    one (another service's calls bill the same key), nothing for a provider without an own key."""
+    from auditor.providers import BY_ID, key_source
+
+    p = BY_ID.get(provider)
+    if not p or not p.own_env:
+        return ""
+    src = key_source(provider)
+    if src == "shared":
+        return (f"; WARNING key shared with the suite ({p.key_env}): its console counts other services' calls "
+                f"too; set {p.own_env}")
+    return " · own key" if src == "own" else ""

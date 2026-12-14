@@ -338,3 +338,9 @@ def test_a_rerun_keeps_the_earlier_paid_pages_and_drafts_only_what_failed(we, re
     recs = [json.loads(line) for line in (run / "pages.jsonl").read_text().splitlines() if line.strip()]
     assert len(results) == len(recs) == len(we.PAGES) and not [r for r in recs if "error" in r]
     assert sorted(r["cost"] for r in recs) == [0.25] + [0.5] * (len(we.PAGES) - 1), "earlier paid pages kept"
+
+
+def test_a_readme_link_out_of_the_repo_never_reaches_the_context(we, repo, tmp_path: Path) -> None:
+    # pack-ai-code-auditor-001dea4d3c: README.md -> a host file was read into the prompt
+    (Path(repo.path) / "README.md").symlink_to(tmp_path / "secret.txt")
+    assert "TOP SECRET" not in we.repo_context(repo, [])

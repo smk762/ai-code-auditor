@@ -438,10 +438,7 @@ class LLMClient:
         ledger = get_ledger()
         ledger.check(lane)
         msg = self.anthropic_client().messages.create(**self.request_params(prompt))
-        try:
-            ledger.record_usage(lane, self.model, msg.usage, note=self._note)
-        except Exception:  # never fail a paid call over bookkeeping
-            logger.exception("spend ledger record failed")
+        ledger.record_usage_or_refuse(lane, self.model, msg.usage, note=self._note)
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"Anthropic refusal: {getattr(msg, 'stop_details', None)}")
         return "".join(b.text for b in msg.content if b.type == "text")
@@ -554,8 +551,11 @@ class LLMClient:
         key_env = self.provider_config.api_key_env or (
             "ANTHROPIC_API_KEY" if self.provider == "anthropic" else ""
         )
-        if key_env and not os.getenv(key_env):
-            return False, f"{key_env} is not set"
+        if key_env and not get_secret_from_env(key_env):
+            from auditor.providers import BY_ID
+
+            own = next((p.own_env for p in BY_ID.values() if p.own_env and p.key_env == key_env), "")
+            return False, f"{own or key_env} is not set" + (f" (nor the shared {key_env})" if own else "")
         if self.provider == "anthropic":
             # Token counting is free, and goes through the same base URL and key as a generate call: a wrong
             # endpoint or a dead key fails here instead of on every unit (every merge refresh 404'd 2026-12-03..05).
