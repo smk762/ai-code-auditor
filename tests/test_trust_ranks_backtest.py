@@ -23,6 +23,21 @@ def test_the_bound_is_clopper_pearson_for_0_or_1_failures() -> None:
         assert bt.bound(n, "pack") == pytest.approx(interval(1, n)[1], abs=1e-4)  # two strikes: 1 in n can hold
 
 
+def test_binom_cdf_does_not_overflow_for_large_n() -> None:
+    """math.comb(n, n//2) exceeds the float range near n ≈ 1030; the product used to raise OverflowError."""
+    from auditor.binomial import betainc
+
+    n, k, p = 1100, 550, 0.5
+    # P(X <= k) = 1 - I_p(k+1, n-k). The central term alone used to overflow before this sum could finish.
+    assert bt._binom_cdf(k, n, p) == pytest.approx(1.0 - betainc(k + 1, n - k, p), abs=1e-9)
+    assert bt._binom_cdf(k, n, 0.0) == 1.0
+    assert bt._binom_cdf(k, n, 1.0) == 0.0
+    assert bt._binom_cdf(n, n, 1.0) == 1.0
+    # the bound only asks for the k = 0 and k = 1 tails; those must stay accurate once n is large
+    assert bt._binom_cdf(0, n, 0.01) == pytest.approx((1 - 0.01) ** n, rel=1e-9)
+    assert bt._binom_cdf(1, n, 0.01) == pytest.approx((1 - 0.01) ** n * (1 + n * 0.01 / 0.99), rel=1e-9)
+
+
 def _obs(rate: float, per_week: float = 100.0) -> object:
     return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=1000, failures=int(rate * 1000),
                        reverted=0, rate=rate, lags=[0.0])
