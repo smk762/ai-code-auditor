@@ -43,6 +43,7 @@ and :func:`screen_text` is the screen stored text goes through (task 3).
 """
 from __future__ import annotations
 
+import dataclasses
 import functools
 import logging
 import re
@@ -333,7 +334,13 @@ def _walk(value: Any, hits: list[Hit]) -> Any:
         # a key is text too (a tool input or params dict can be keyed by a path or a token): screened like a value
         return {(k if k in _FIELDS or not isinstance(k, str) else _walk(k, hits)):
                 (v if k in _FIELDS else _walk(v, hits)) for k, v in value.items()}
-    return value  # an SDK object (a model's own earlier reply) is sent as it is
+    # An SDK object (a pydantic model, as a model's earlier reply comes back) or a dataclass carried into a later
+    # turn can hold text the model echoed from the repo: sent as the dict of its fields, screened like any dict.
+    if callable(getattr(value, "model_dump", None)):
+        return _walk(value.model_dump(exclude_none=True), hits)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return _walk({f.name: getattr(value, f.name) for f in dataclasses.fields(value)}, hits)
+    return value  # a number, a bool, None
 
 
 def screen_request(value: Any, *, where: str = "") -> Any:

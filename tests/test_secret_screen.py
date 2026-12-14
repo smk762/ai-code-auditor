@@ -765,3 +765,26 @@ def test_a_dry_run_prefetch_and_a_refused_wiki_batch_need_no_screen_and_leave_no
     with pytest.raises(secret_screen.ScreenUnavailable):
         runner.run("t", [req])
     assert fake.batches_created == [] and runner._load_state()["batches"] == {}
+
+
+def test_a_reply_object_carried_into_the_next_turn_is_screened() -> None:
+    # An SDK reply (a pydantic model, as the Anthropic SDK returns) or a dataclass sent back in a later turn can carry
+    # text the model echoed from the repo: its string fields are screened like a dict's, its signed thinking is not.
+    import dataclasses
+
+    import pydantic
+
+    class TextBlock(pydantic.BaseModel):
+        type: str = "text"
+        text: str
+        citations: list[Any] | None = None
+
+    @dataclasses.dataclass
+    class Note:
+        text: str
+
+    msg = [{"role": "assistant", "content": [TextBlock(text=f"key {AWS_ID}"), Note(f"token {GITHUB}")]}]
+    out = secret_screen.screen_request(msg)
+    assert _leaks([out]) == []
+    assert out[0]["content"][0] == {"type": "text", "text": out[0]["content"][0]["text"]}
+    assert secret_screen.screen_request(SimpleNamespace(n=1)).n == 1  # an object without fields goes as it is
