@@ -2,9 +2,9 @@
 
 A test that imports, calls or patches a ``_private`` name breaks when that code is refactored even though nothing a
 user, route or CLI sees changed, and it proves less than a test through the entry point would. This check counts
-every private access in ``tests/test_*.py``, by file and symbol, and fails when a count rises above
-``tests/private_access_baseline.json`` (the state when the check landed) or a baselined use is gone without the
-baseline coming down with it, so the baseline only shrinks.
+every private access under ``tests/`` (conftest and helpers too, fixtures aside), by file and symbol, and fails when
+a count rises above ``tests/private_access_baseline.json`` (the state when the check landed) or a baselined use is
+gone without the baseline coming down with it, so the baseline only shrinks.
 
 What counts, read from the AST (an aliased import is the same name), for a name in a first-party package (the
 ``packages.find`` include list in ``pyproject.toml``, plus ``scripts``):
@@ -13,19 +13,23 @@ What counts, read from the AST (an aliased import is the same name), for a name 
 * ``x._y`` where ``x`` names a first-party module or object (``from auditor import x``, ``import auditor.x as x``,
   ``from auditor.x import Cls`` then ``Cls._y``), read, called or assigned, and ``getattr(x, "_y")``;
 * a patch: ``monkeypatch.setattr("auditor.x._y", ...)``, ``monkeypatch.setattr(x, "_y", ...)``,
-  ``mock.patch("auditor.x._y")``, ``mock.patch.object(x, "_y")``.
+  ``mock.patch("auditor.x._y")``, ``mock.patch.object(x, "_y")``, ``patch.dict``, ``patch.multiple(x, _y=...)``,
+  positional or by keyword; a string target counts up to its first private name (``"auditor.x._y.z"`` is
+  ``auditor.x._y``).
 
 Dunders don't count, nor do a test file's own private names. ``importlib`` and ``getattr`` with a computed name are
 not followed: review catches those.
 
 ``SEAMS`` are the exception: private functions that run an outside program, git, the network or a paid model.
 Patching one is how a test fakes the outside world, so a patch of a seam doesn't count (calling one directly still
-does). Each entry says what it stands in for; ``test_every_seam_exists_and_is_private`` drops stale ones.
+does). Each entry says what it stands in for; an entry that is gone, public or no longer patched fails.
 
 When this fails on a new test: reach the code through a route (``TestClient``), the CLI, a public function or a
 config env var (``AI_AUDIT_OUTPUT_DIR`` rather than patching ``audit_api._output_dir``). Renaming a private
 function public only to pass this check is not a fix. When it fails because you removed private access, lower the
 baseline with ``python -m tests.test_private_access_guard --lower``; that command never raises a count or adds one.
+Renaming or splitting a test file is the one hand edit: move its entries to the new name in the JSON, so no symbol's
+total across files rises.
 """
 from __future__ import annotations
 
@@ -77,7 +81,22 @@ SEAMS: dict[str, str] = {
     "wiki.ask._anthropic": "a paid Anthropic call",
 }
 
-_PATCH_CALLS = {"setattr", "delattr", "patch", "object"}
+_PATCH_CALLS = {"setattr", "delattr", "patch", "object", "dict", "multiple"}
+
+
+def _is_str(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def _private_prefix(dotted: str, packages: set[str]) -> str | None:
+    """``auditor.x._y.z`` -> ``auditor.x._y``: the path up to its first private name, for a first-party path."""
+    parts = dotted.split(".")
+    if parts[0] not in packages:
+        return None
+    for i, part in enumerate(parts[1:], 1):
+        if _private(part):
+            return ".".join(parts[: i + 1])
+    return None
 
 
 def first_party() -> set[str]:
@@ -121,22 +140,30 @@ def accesses(source: str, packages: set[str]) -> list[tuple[str, str]]:
                     else:
                         names[a.name.split(".")[0]] = a.name.split(".")[0]
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not node.args:
+        if not isinstance(node, ast.Call):
             continue
         fn = node.func
         fname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
-        first = node.args[0]
-        if fname in _PATCH_CALLS and isinstance(first, ast.Constant) and isinstance(first.value, str):
-            mod, _, attr = first.value.rpartition(".")
-            if ours(mod) and _private(attr):
-                found.append(("patch", first.value))
+        kw = {k.arg: k.value for k in node.keywords if k.arg}
+        target_node = node.args[0] if node.args else kw.get("target", kw.get("in_dict"))
+        attr_node = node.args[1] if len(node.args) >= 2 else kw.get("attribute", kw.get("name"))
+        if target_node is None:
             continue
-        if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str) \
-                and _private(node.args[1].value) and (target := _dotted(first, names)):
+        if fname in _PATCH_CALLS and _is_str(target_node):
+            if sym := _private_prefix(target_node.value, packages):
+                found.append(("patch", sym))
+            elif fname == "multiple" and ours(target_node.value):
+                found += [("patch", f"{target_node.value}.{k}") for k in kw if _private(k)]
+            continue
+        if (target := _dotted(target_node, names)) is None:
+            continue
+        if fname == "multiple":
+            found += [("patch", f"{target}.{k}") for k in kw if _private(k)]
+        elif attr_node is not None and _is_str(attr_node) and _private(attr_node.value):
             if fname in _PATCH_CALLS:
-                found.append(("patch", f"{target}.{node.args[1].value}"))
+                found.append(("patch", f"{target}.{attr_node.value}"))
             elif fname in {"getattr", "hasattr"}:
-                found.append(("read", f"{target}.{node.args[1].value}"))
+                found.append(("read", f"{target}.{attr_node.value}"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and _private(node.attr):
             if (target := _dotted(node.value, names)) is not None:
@@ -149,12 +176,18 @@ def counted(source: str, packages: set[str]) -> Counter[str]:
     return Counter(sym for kind, sym in accesses(source, packages) if not (kind == "patch" and sym in SEAMS))
 
 
+def scanned() -> list[Path]:
+    """Every Python file under ``tests/`` (conftest and helpers too, so a fixture can't hide access), but fixtures."""
+    return sorted(p for p in TESTS.rglob("*.py")
+                  if not {"fixtures", "__pycache__"} & set(p.relative_to(TESTS).parts))
+
+
 def current() -> dict[str, dict[str, int]]:
     packages = first_party()
     out: dict[str, dict[str, int]] = {}
-    for path in sorted(TESTS.glob("test_*.py")):
+    for path in scanned():
         if c := counted(path.read_text(encoding="utf-8"), packages):
-            out[path.name] = dict(sorted(c.items()))
+            out[path.relative_to(TESTS).as_posix()] = dict(sorted(c.items()))
     return out
 
 
@@ -189,6 +222,14 @@ def test_every_seam_exists_and_is_private() -> None:
         assert callable(getattr(importlib.import_module(mod), name, None)), f"{sym} is gone: drop it from SEAMS"
 
 
+def test_every_seam_is_still_patched_somewhere() -> None:
+    packages = first_party()
+    patched = {sym for p in scanned() for kind, sym in accesses(p.read_text(encoding="utf-8"), packages)
+               if kind == "patch"}
+    unused = sorted(set(SEAMS) - patched)
+    assert not unused, f"No test patches these any more: drop them from SEAMS: {unused}"
+
+
 def test_the_flagged_fixture_is_caught_in_every_form() -> None:
     found = accesses((FIXTURES / "flagged.py").read_text(encoding="utf-8"), first_party())
     assert sorted(found) == sorted([
@@ -202,6 +243,12 @@ def test_the_flagged_fixture_is_caught_in_every_form() -> None:
         ("patch", "auditor.limits._cache"),
         ("patch", "auditor.work._handoff"),
         ("patch", "auditor.validator._run_project_tests"),
+        ("patch", "auditor.audit_api._cancel_event"),
+        ("patch", "auditor.work._handoff"),
+        ("patch", "auditor.work._rate"),
+        ("patch", "auditor.limits._defaults"),
+        ("patch", "auditor.limits._warned"),
+        ("patch", "auditor.limits._ttl"),
     ])
     # The seam patch is found but doesn't count; calling the seam would.
     assert "auditor.validator._run_project_tests" not in counted(

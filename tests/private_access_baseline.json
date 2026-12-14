@@ -1,4 +1,14 @@
 {
+ "conftest.py": {
+  "auditor.comparisons._cache": 1,
+  "auditor.gpu_lease._coordinator": 1,
+  "auditor.gpu_lease._coordinator_error": 1,
+  "auditor.limits._cache": 2,
+  "auditor.profile._APPLIED": 1,
+  "auditor.retry._BREAKERS": 1,
+  "auditor.static_tools._run_tool": 1,
+  "auditor.ui._db_session": 1
+ },
  "test_action_log.py": {
   "auditor.action_log._fact": 1,
   "auditor.audit_api._validate_slots": 2,
