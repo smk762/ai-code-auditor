@@ -127,9 +127,11 @@ from auditor import (
     pack_preflight,
     risk,
     rule_hold,
+    suspension,
     untrusted,
     work,
 )
+from auditor.autonomy import UNCLASSIFIED
 from auditor.fsutil import atomic_write_text
 from auditor.providers import OUTSIDE_TOOL, is_outside, key_var, outside_key_vars, provider_of
 from auditor.git_ops import redact_secrets
@@ -454,7 +456,7 @@ class CiResult:
     pack_id: str
     repo: str
     state: str  # green | pending | red | review | conflict | merged | closed | unknown
-    action: str = "none"  # none | fix | review | needs_human
+    action: str = "none"  # none | fix | review | needs_human | suspended
     started_at: str = ""
     model: str = ""
     agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
@@ -1460,6 +1462,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             break
         sleep(60)
     results = []
+    classes = {str(e.get("id")): str(e.get("finding_class") or "") for e in work._index_entries(out)}
     paid: dict[str, float] = {}  # provider → this pass's own fix sessions, which budget_left can't see yet
     synced = sync if sync is not None else MirrorSync()
 
@@ -1480,6 +1483,11 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                        if state == "review" else f"still {state} after {p.get(counter)} fix sessions")
                 needs_human(url, Path(str(p.get("checkout"))), why)
                 p["needs_human"] = True
+            elif sus := suspension.covering(
+                    r.repo, classes.get(r.pack_id) or UNCLASSIFIED,
+                    agent_for(want, CLAUDE_CODE_TOOL if state == "review" else harness_for(want)), output_dir=out):
+                # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
+                r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
             else:
@@ -1613,7 +1621,7 @@ MAX_SKIP_IDS = 1000  # pack ids kept per (comparison, arm, reason) and run; "n" 
 def _append_skips(output_dir: Path, run_started: str, skips: list[dict[str, Any]]) -> None:
     """One line per run to ``skips-<date>.jsonl``: per comparison, arm and reason, the picks a comparison dealt that
     the run passed over (``n``, and up to :data:`MAX_SKIP_IDS` of their ids), with the reason (``no_budget``, ``night_budget``, ``month_budget``, ``severity_cap``, ``provider_failing``,
-    ``plan_limited``, ``not_reached``). Read by ``auditor/comparison_report.py``. Its own file, so the session
+    ``plan_limited``, ``suspended``, ``not_reached``). Read by ``auditor/comparison_report.py``. Its own file, so the session
     tallies of ``<date>.jsonl`` don't change."""
     if not skips:
         return
@@ -1727,6 +1735,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
+        # The kill switch (#273): a suspension of every scope starts nothing, CI fixes included. Every write a
+        # session made would be refused (423) after its model had already been paid for. The run still goes
+        # through to its end, so each pick is passed over as suspended and LATEST.json says why the night stopped.
+        if halted := suspension.covering(output_dir=out):
+            rep.stopped = f"autonomy suspended ({halted['id']}): {halted['reason']}"
+            logger.warning("pack-loop: %s; no sessions", rep.stopped)
 
         # each provider's own budget for the night: Anthropic's is budget_usd, an outside one's comes from
         # provider_budgets (None or 0: it runs no session)
@@ -1749,8 +1763,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
         # last run's PRs first: a red PR is closer to done than a new pack
         synced = sync if sync is not None else MirrorSync()
-        rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, sync=synced)
-        _append_ci(out, rep.ci)
+        if not halted:
+            rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, sync=synced)
+            _append_ci(out, rep.ci)
         misses: Counter[str] = Counter()  # sessions in a row without a decision, per provider
         ended: dict[str, str] = {}        # provider → why it runs no more sessions tonight
         plan_limited = False
@@ -1760,6 +1775,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         capped: set[str] = set()
         skips: dict[tuple[str, str, str], dict[str, Any]] = {}  # picks a comparison dealt that were passed over
         ended_code: dict[str, str] = {}
+        suspended: set[str] = set()  # the suspensions that passed over a pick tonight
 
         def passed_over(pick: Pick, r: Route | None, code: str, why: str) -> None:
             if r is None or not r.comparison:
@@ -1790,6 +1806,13 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     passed_over(pick, r, ended_code.get(provider, "no_budget"),
                                 ended.get(provider, f"no night budget for {provider}"))
                     continue
+                agent = session_agent(model or (r.model if r else MODEL))
+                if sus := suspension.covering(pick.repo, pick.finding_class or UNCLASSIFIED, agent, output_dir=out):
+                    # a suspension of this repo, class or agent: autonomy.decide answers report for its scope
+                    logger.info("pack-loop: %s suspended for %s (%s)", pick.id, agent, sus["id"])
+                    suspended.add(str(sus["id"]))
+                    passed_over(pick, r, "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}")
+                    continue  # nothing spent: not a session, not a miss
                 cap = (per_severity or {}).get(provider)
                 if cap is not None and worked[slot] >= cap:
                     capped.add(f"{provider} {pick.severity or 'unknown'}")
@@ -1868,7 +1891,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             rep.stopped = ("CI pass only" if ci_only else "; ".join(whys) if whys else
                            f"per-severity limit reached ({', '.join(sorted(capped))})" if capped else
                            "no packs left to try")
-        if any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
+            if suspended:
+                rep.stopped += f"; passed over under autonomy suspension ({', '.join(sorted(suspended))})"
+        if not halted and any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
             late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s,
                       sync=synced)
             rep.ci += late
