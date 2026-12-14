@@ -7,6 +7,11 @@ this module (``tests/test_pack_feedback.py`` holds that line).
 
 Each pack's feedback is one append-only JSONL file under ``<output>/pack_feedback/``, named like the
 pack's own file, so reading one pack's feedback costs the same however many packs there are.
+
+``copied_from`` traces a mistake to the example it copied: an agent that finds the flagged code imitates a pattern
+elsewhere in the repo names that place (``path`` or ``path:line``, category ``root_example``). :func:`patterns` ranks
+the places several packs name, so a person fixes or bans the root instead of each copy, and counts how many of those
+packs were introduced by an agent's own PR (the diff audit's ``introduced`` packs): those are the examples agents copy.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ from auditor import untrusted
 from auditor.agent_pack import pack_file_path
 
 Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
-                   "already_fixed", "harness_problem", "other"]
+                   "already_fixed", "harness_problem", "root_example", "other"]
 CATEGORIES: tuple[str, ...] = get_args(Category)
 CATEGORY_HINTS = {
     "false_positive": "the finding is wrong: the code is fine as it is",
@@ -34,6 +39,8 @@ CATEGORY_HINTS = {
     "already_fixed": "dev already has the fix, and validate_patch can't prove it from the fixing commit",
     "harness_problem": "our tools or instructions got in the way: a tool that failed without an error, a missing file or "
                        "credential, instructions that contradict each other (say which)",
+    "root_example": "the flagged code copies a pattern from elsewhere in the repo: name it in copied_from (path:line), "
+                    "whether or not you fixed this copy",
     "other": "anything else",
 }
 DIR_NAME = "pack_feedback"
@@ -41,6 +48,11 @@ MIN_MESSAGE = 10
 MAX_MESSAGE = 2000
 MAX_AGENT = 100
 BRIEF_LIMIT = 5
+MAX_COPIED_FROM = 300
+ROOT_MIN = 2             # packs naming one place before it is a root worth fixing: each report is a person-sized lead
+# A repo-relative path, optionally :line or :start-end. No scheme, no leading "/", no "..": it names a file in the
+# scanned repo and is shown outside an untrusted block, so it can't carry a sentence.
+_COPIED_FROM = re.compile(r"(?!/)(?!(?:.*/)?\.\.(?:/|:|$))[\w.@+-]+(?:/[\w.@+-]+)*(?::\d{1,7}(?:-\d{1,7})?)?")
 
 _LOCK = threading.Lock()
 # What an agent id may show outside a block: `<tool>:<model>` characters, never a sentence to read as advice.
@@ -51,8 +63,23 @@ def _path(output_dir: str | Path, pack_id: str) -> Path:
     return Path(output_dir) / DIR_NAME / f"{pack_file_path(output_dir, pack_id).stem}.jsonl"
 
 
-def record(output_dir: str | Path, pack_id: str, *, category: str, message: str, agent: str = "") -> dict[str, Any]:
-    """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category or message.
+def clean_copied_from(value: str) -> str:
+    """*value* as a repo-relative ``path[:line[-line]]``, or ``ValueError``; "" stays ""."""
+    value = value.strip().removeprefix("./")
+    if value and (len(value) > MAX_COPIED_FROM or not _COPIED_FROM.fullmatch(value)):
+        raise ValueError("copied_from must be a repo-relative path, optionally :line or :start-end "
+                         "(no leading /, no ..)")
+    return value
+
+
+def _file_of(copied_from: str) -> str:
+    return copied_from.split(":", 1)[0]
+
+
+def record(output_dir: str | Path, pack_id: str, *, category: str, message: str, agent: str = "",
+           copied_from: str = "") -> dict[str, Any]:
+    """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category, message or
+    *copied_from*, and on ``root_example`` without a *copied_from*.
 
     The caller checks the pack exists; this never reads or writes the pack itself."""
     if category not in CATEGORIES:
@@ -60,6 +87,9 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     message = message.strip()
     if not MIN_MESSAGE <= len(message) <= MAX_MESSAGE:
         raise ValueError(f"message must be {MIN_MESSAGE}-{MAX_MESSAGE} characters: say what you saw and tried")
+    copied_from = clean_copied_from(copied_from)
+    if category == "root_example" and not copied_from:
+        raise ValueError("root_example needs copied_from: the path (and line) of the pattern this code copies")
     entry = {
         "pack_id": pack_id,
         "category": category,
@@ -67,6 +97,8 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
         "agent": agent.strip()[:MAX_AGENT],
         "at": datetime.now(timezone.utc).isoformat(),
     }
+    if copied_from:
+        entry["copied_from"] = copied_from
     path = _path(output_dir, pack_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK, path.open("a", encoding="utf-8") as fh:
@@ -109,7 +141,12 @@ def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> st
         category = e.get("category") if e.get("category") in CATEGORIES else "other"
         at = re.sub(r"[^0-9-]", "", str(e.get("at", ""))[:10])
         text = " ".join(str(e.get("message", "")).split())
-        lines += [f"- **{category}**{who}, {at}:", "", untrusted.block(text), ""]
+        try:
+            src = clean_copied_from(str(e.get("copied_from") or ""))
+        except ValueError:
+            src = ""  # a hand-edited line: drop it rather than show it outside the block
+        copied = f", copies `{src}`" if src else ""
+        lines += [f"- **{category}**{who}, {at}{copied}:", "", untrusted.block(text), ""]
     return "\n".join(lines) + "\n"
 
 
@@ -159,7 +196,9 @@ def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str
 
     ``noisy_rules``: scanner rules agents keep calling wrong, with how their packs ended and whether it is
     ``active``: not on the scans' exclusion lists, with a pack new in the last :data:`RULE_ACTIVE_DAYS` days. ``blocked``: per
-    category and repo, recent reports from agents that were stopped, with the latest message of each."""
+    category and repo, recent reports from agents that were stopped, with the latest message of each.
+    ``root_examples``: per repo and file, the places at least :data:`ROOT_MIN` packs say their code copies, with how
+    many of those packs an agent's own PR introduced; most-copied first, agent-introduced breaking ties."""
     from auditor.agent_pack import index_path
     from auditor.static_tools import dropped_rules
 
@@ -205,7 +244,34 @@ def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str
     stuck = [{**b, "packs": len(b["packs"])} for b in blocked.values()
              if len(b["packs"]) >= PATTERN_MIN or b["category"] == "harness_problem"]
     return {"noisy_rules": sorted(noisy, key=lambda r: (-r["active"], -r["false_positive"])),
-            "blocked": sorted(stuck, key=lambda b: -b["packs"])}
+            "blocked": sorted(stuck, key=lambda b: -b["packs"]),
+            "root_examples": _root_examples(rows, packs)}
+
+
+def _root_examples(rows: list[dict[str, Any]], packs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The files packs say they copy (see :func:`patterns`). A pack counts once per file, at its latest report."""
+    by_id = {str(p.get("id") or ""): p for p in packs}
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    for e in sorted(rows, key=lambda e: str(e.get("at", ""))):
+        try:
+            src = clean_copied_from(str(e.get("copied_from") or ""))
+        except ValueError:
+            continue
+        if src:
+            latest[(str(e.get("pack_id") or ""), _file_of(src))] = {**e, "copied_from": src}
+    roots: dict[tuple[str, str], dict[str, Any]] = {}
+    for (pid, path), e in latest.items():
+        p = by_id.get(pid, {})
+        repo = str(p.get("repo") or "")
+        r = roots.setdefault((repo, path), {"repo": repo, "path": path, "packs": [], "introduced": 0, "lines": set()})
+        r["packs"].append(pid)
+        r["introduced"] += p.get("kind") == "diff_audit" and p.get("diff_origin") == "introduced"
+        if ":" in e["copied_from"]:
+            r["lines"].add(e["copied_from"].split(":", 1)[1])
+        r["latest"], r["at"] = str(e.get("message") or "")[:300], e.get("at")
+    out = [{**r, "packs": sorted(r["packs"]), "lines": sorted(r["lines"])} for r in roots.values()
+           if len(r["packs"]) >= ROOT_MIN]
+    return sorted(out, key=lambda r: (-len(r["packs"]), -r["introduced"], r["repo"], r["path"]))
 
 
 def render_patterns(p: dict[str, Any]) -> str:
@@ -215,6 +281,10 @@ def render_patterns(p: dict[str, Any]) -> str:
     lines += ["", f"Agents stopped, last {RECENT_DAYS} days:"]
     lines += [f"  {b['packs']:>4} packs  {b['category']}  {b['repo'] or '?'}: {' '.join(b['latest'].split())[:140]}"
               for b in p["blocked"]] or ["  none"]
+    lines += ["", f"Root examples: places {ROOT_MIN}+ packs say their code copies (fix or ban the root, not each copy):"]
+    lines += [f"  {len(r['packs']):>4} packs ({r['introduced']} agent-introduced)  {r['repo'] or '?'}  {r['path']}"
+              + (f"  lines {', '.join(r['lines'][:5])}" if r["lines"] else "")
+              for r in p.get("root_examples") or []] or ["  none"]
     return "\n".join(lines)
 
 
