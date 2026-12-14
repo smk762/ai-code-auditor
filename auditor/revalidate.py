@@ -313,13 +313,18 @@ def reserve(output_dir: str | Path, *, limit: int, retry_days: float) -> list[st
 
 
 def _pending(output_dir: str | Path, now: datetime | None = None) -> list[str] | None:
-    """The reserved batch (possibly empty), or None when nothing is reserved or the reservation is stale."""
+    """The reserved batch (possibly empty), or None when nothing is reserved or the reservation is stale.
+
+    A naive *now* is UTC (:func:`_ts`), so it can be subtracted from an aware ``at`` instead of raising.
+    """
     try:
         doc = json.loads((Path(output_dir) / PENDING_NAME).read_text(encoding="utf-8"))
         at = datetime.fromisoformat(str(doc["at"]))
+        # outside this try, aware-minus-naive raises TypeError and escapes instead of returning None
+        clock = _ts(now) if now is not None else datetime.now(UTC)
+        if clock is None or at.tzinfo is None or clock - at > timedelta(hours=PENDING_HOURS):
+            return None
     except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if at.tzinfo is None or (now or datetime.now(UTC)) - at > timedelta(hours=PENDING_HOURS):
         return None
     return [str(i) for i in doc.get("ids") or []]
 
