@@ -483,3 +483,48 @@ def test_session_feedback_window_closes_at_the_next_session_on_the_pack() -> Non
     by = {x.id: x for x in _work(recs, loop, _index(p="open"), fb)}
     assert by["session:s1"].cause == "blocked: blocked_on_repo"
     assert by["session:s2"].cause == "blocked: blocked_by_env"
+
+
+def test_ci_fix_records_do_not_inherit_loop_session_run_log_cost() -> None:
+    """pack-ai-code-auditor-205d2dd932: CI fix records must keep their own cost and never inherit a pack-loop
+    session's run-log cost, correction entry, plan estimate, or routing metadata — and a run-log cost is attributed
+    at most once per loop run."""
+    sess_api = _session(1, pid="p1", after="resolved", usd=0.71)
+    ci_by_sid = _rec(id="ci_fix:s1", at=sess_api.at, action_type="ci_fix", source="ci_log", session_id="s1",
+                     pack_id="p1", repo="r", tier="MEDIUM", model=OPUS, outcome="pushed", success=True,
+                     usd=0.15, cost_basis="ledger", billing="api")
+    ci_by_start = _rec(id="ci_fix:start", at=sess_api.at, action_type="ci_fix", source="ci_log", session_id=None,
+                       pack_id="p1", repo="r", tier="MEDIUM", model=OPUS, outcome="pushed", success=True,
+                       usd=0.20, cost_basis="ledger", billing="api")
+    dup_sess = _rec(id="session:s1-dup", at=sess_api.at, action_type="session", source="ledger", session_id="s1",
+                    pack_id="p1", repo="r", tier="MEDIUM", model=OPUS, outcome="resolved", success=True,
+                    usd=0.05, cost_basis="ledger", billing="api")
+    sess_plan = _session(2, pid="p2", after="resolved", usd=None, billing="plan")
+    ci_plan = _rec(id="ci_fix:s2", at=sess_plan.at, action_type="ci_fix", source="ci_log", session_id="s2",
+                   pack_id="p2", repo="r", tier="MEDIUM", model=OPUS, outcome="pushed", success=True,
+                   usd=None, cost_basis=None, billing="plan")
+
+    loop = [{**_row(1, pid="p1", cost=0.9, tier="opus"), "started_at": sess_api.at, "comparison": TRIAL},
+            {**_row(2, pid="p2", cost=1.7, billing="plan"), "started_at": sess_plan.at}]
+    index = _index(p1="resolved", p2="resolved")
+
+    # Place CI records before sessions to ensure they neither steal nor duplicate run-log attribution.
+    work, corr = cost_efficiency.collect(
+        [ci_by_sid, ci_by_start, sess_api, dup_sess, ci_plan, sess_plan],
+        loop_runs=loop, index=index, feedback={},
+    )
+    by = {w.id: w for w in work}
+
+    assert (by["session:s1"].usd, by["session:s1"].cost_basis) == (0.9, "run_log")
+    assert (by["session:s1"].route_tier, by["session:s1"].comparison) == ("opus", TRIAL)
+    assert (by["ci_fix:s1"].usd, by["ci_fix:s1"].cost_basis) == (0.15, "ledger")
+    assert (by["ci_fix:s1"].route_tier, by["ci_fix:s1"].comparison) == ("", "")
+    assert (by["ci_fix:start"].usd, by["ci_fix:start"].cost_basis) == (0.20, "ledger")
+    assert (by["session:s1-dup"].usd, by["session:s1-dup"].cost_basis) == (0.05, "ledger")
+    assert corr == [{"session_id": "s1", "pack_id": "p1", "at": sess_api.at,
+                     "ledger_usd": 0.71, "run_log_usd": 0.9}]
+
+    assert by["session:s2"].usd_estimate == 1.7
+    assert by["ci_fix:s2"].usd_estimate is None
+    assert sum(w.usd or 0 for w in work) == pytest.approx(0.9 + 0.15 + 0.20 + 0.05)
+
