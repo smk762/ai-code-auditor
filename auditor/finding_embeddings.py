@@ -239,6 +239,18 @@ def _timescale_loadable(conn: Connection) -> bool:
     return "timescaledb" in preload
 
 
+def _create_extension(conn: Connection, ext: str) -> bool:
+    """``CREATE EXTENSION IF NOT EXISTS ext``; False when this role may not (pgvector and timescaledb aren't trusted
+    extensions). A savepoint keeps the refusal from aborting the caller's transaction (the Alembic migration's)."""
+    try:
+        with conn.begin_nested():
+            conn.execute(text(f"CREATE EXTENSION IF NOT EXISTS {ext}"))
+    except DBAPIError as exc:
+        logger.info("finding embeddings: cannot create the %s extension: %s", ext, exc)
+        return False
+    return True
+
+
 def ensure_schema(conn: Connection) -> dict[str, Any]:
     """Create the extension, table and indexes if they can be; idempotent. Shared by the Alembic migration and
     ``ai-audit embeddings init`` (for a Postgres that gains pgvector after the migration ran without it).
@@ -249,10 +261,11 @@ def ensure_schema(conn: Connection) -> dict[str, Any]:
     if not extension_available(conn, "vector"):
         return {"available": False, "reason": "the vector extension is not installed on this Postgres "
                                               "(use a pgvector image, e.g. timescale/timescaledb-ha)"}
-    conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-    timescale = _timescale_loadable(conn)
-    if timescale:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
+    if not _create_extension(conn, "vector"):
+        return {"available": False, "reason": "the vector extension is available but this role may not create it "
+                                              "(pgvector isn't a trusted extension: a superuser runs "
+                                              "CREATE EXTENSION vector once)"}
+    timescale = _timescale_loadable(conn) and _create_extension(conn, "timescaledb")
     conn.execute(text(f"""
         CREATE TABLE IF NOT EXISTS {TABLE} (
             pack_id        varchar(160) NOT NULL,
