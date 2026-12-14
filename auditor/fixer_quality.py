@@ -45,13 +45,43 @@ def _lines(data: bytes | None) -> list[str] | None:
     return data.decode("utf-8", "replace").splitlines()
 
 
+# ``SequenceMatcher(..., autojunk=False)`` is exact, but quadratic on repeated lines
+# (generated code, large JSON, long blank runs). Exact diffs stay at or under
+# ``_EXACT_DIFF_LINES`` a side, where that worst case is still cheap. Larger sides use
+# the default junk heuristic. Past ``_MAX_DIFF_LINES`` we do not align at all.
+_EXACT_DIFF_LINES = 800
+_MAX_DIFF_LINES = 2_000
+_BOUNDED_COUNT = _MAX_DIFF_LINES
+
+
+def _bounded_line_counts(a: list[str], b: list[str]) -> tuple[int, int]:
+    """(added, removed) without aligning. Each figure is capped at ``_BOUNDED_COUNT``.
+
+    Matching lines cancel regardless of order. That is linear in the lines already held, so an
+    oversized file cannot force the quadratic matcher or an unbounded quality figure."""
+    if a == b:
+        return 0, 0
+    ca, cb = Counter(a), Counter(b)
+    added = min(sum((cb - ca).values()), _BOUNDED_COUNT)
+    removed = min(sum((ca - cb).values()), _BOUNDED_COUNT)
+    return added, removed
+
+
 def line_counts(old: bytes | None, new: bytes | None) -> tuple[int, int]:
-    """(added, removed) lines from *old* to *new*; a missing side is an empty file, a binary one counts 0."""
+    """(added, removed) lines from *old* to *new*; a missing side is an empty file, a binary one counts 0.
+
+    A side longer than ``_MAX_DIFF_LINES`` is not aligned — ``autojunk=False`` is quadratic on repeated
+    lines — and contributes a capped count instead. Sides past ``_EXACT_DIFF_LINES`` still align, but
+    with the default junk heuristic."""
     a, b = _lines(old), _lines(new)
     if a is None or b is None:
         return 0, 0
+    if len(a) > _MAX_DIFF_LINES or len(b) > _MAX_DIFF_LINES:
+        return _bounded_line_counts(a, b)
     added = removed = 0
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+    # Default autojunk once either side leaves the exact-diff budget: popular lines stay junk.
+    autojunk = len(a) > _EXACT_DIFF_LINES or len(b) > _EXACT_DIFF_LINES
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=autojunk).get_opcodes():
         if tag in ("replace", "delete"):
             removed += i2 - i1
         if tag in ("replace", "insert"):
