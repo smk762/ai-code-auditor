@@ -786,14 +786,23 @@ def comparable_table(comp: dict[tuple[str | None, str | None, str | None], list[
     return sorted(out, key=lambda r: (str(r["model"]), str(r["tier"]), BUCKETS.index(r["bucket"])))
 
 
+def _utc(at: datetime) -> datetime:
+    """*at* as UTC. A naive datetime is UTC, the same rule as :func:`_when`."""
+    return at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
+
+
 def preflight_skips(loop_runs: list[dict[str, Any]], since: datetime, until: datetime) -> list[dict[str, Any]]:
-    """Picks the pre-flight skipped without a session ($0, :mod:`auditor.pack_preflight`), by reason."""
+    """Picks the pre-flight skipped without a session ($0, :mod:`auditor.pack_preflight`), by reason.
+
+    ``started_at`` is parsed and compared as a UTC time against ``[since, until)``. A row whose timestamp does not
+    parse is skipped, not matched by its string form."""
     by: dict[str, int] = defaultdict(int)
+    start, end = _utc(since), _utc(until)
     for row in loop_runs:
         if not row.get("preflight"):
             continue
-        at = str(row.get("started_at") or "")
-        if since.isoformat() <= at < until.isoformat():
+        at = _when(row.get("started_at"))
+        if at is not None and start <= _utc(at) < end:
             by[str(row["preflight"]).split(":", 1)[0][:80]] += 1
     return [{"reason": k, "skipped": v} for k, v in sorted(by.items(), key=lambda x: -x[1])]
 

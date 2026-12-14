@@ -470,6 +470,54 @@ def test_comparables_counts_a_bucketless_or_tierless_session_once_per_key() -> N
     assert comp[(OPUS, None, None)] == [1.0, 1.0]
 
 
+def test_preflight_skip_window_compares_times_not_timestamp_strings() -> None:
+    """pack-ai-code-auditor-348781b967: started_at is a time, not a string, so a different offset, a Z suffix, a
+    missing offset or a shorter fractional second falls on the right side of [since, until), and a timestamp that
+    does not parse is skipped."""
+    since = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+    until = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    rows = [
+        {"preflight": "in: utc", "started_at": "2026-12-08T11:00:00+00:00"},
+        {"preflight": "out: early", "started_at": "2026-12-08T09:00:00+00:00"},
+        {"preflight": "out: until", "started_at": "2026-12-08T12:00:00+00:00"},
+        # 11:30+02:00 is 09:30 UTC (before the window); string order puts the +02:00 form inside it.
+        {"preflight": "out: offset", "started_at": "2026-12-08T11:30:00+02:00"},
+        # 13:00+02:00 is 11:00 UTC (inside); string order puts it after until.isoformat().
+        {"preflight": "in: offset", "started_at": "2026-12-08T13:00:00+02:00"},
+        # exactly since, no offset: a prefix of since.isoformat(), so string order drops it.
+        {"preflight": "in: naive", "started_at": "2026-12-08T10:00:00"},
+        # exactly until, no offset: a prefix of until.isoformat(), so string order keeps it.
+        {"preflight": "out: naive-until", "started_at": "2026-12-08T12:00:00"},
+        {"preflight": "in: z", "started_at": "2026-12-08T11:00:00Z"},
+        # unparseable, but lexicographically inside the window strings.
+        {"preflight": "bad: skip", "started_at": "2026-12-08T11:00:00+99:99"},
+        {"started_at": "2026-12-08T11:00:00+00:00"},
+    ]
+    got = {r["reason"]: r["skipped"] for r in cost_efficiency.preflight_skips(rows, since, until)}
+    assert got == {"in": 4}
+
+    # same instant as a fractional since, written with fewer digits: string order drops it. 10:00:00Z is before
+    # that since; "Z" sorts after ".", so string order keeps it.
+    frac = cost_efficiency.preflight_skips(
+        [{"preflight": "in: frac", "started_at": "2026-12-08T10:00:00.1+00:00"},
+         {"preflight": "out: z-before", "started_at": "2026-12-08T10:00:00Z"}],
+        datetime(2026, 12, 8, 10, 0, 0, 100000, tzinfo=UTC), until)
+    assert frac == [{"reason": "in", "skipped": 1}]
+
+    # bounds themselves carry +02:00 (12:00+02:00 == 10:00 UTC). 11:00Z is inside; string order drops it.
+    shifted = cost_efficiency.preflight_skips(
+        [{"preflight": "in: bound", "started_at": "2026-12-08T11:00:00Z"}],
+        datetime.fromisoformat("2026-12-08T12:00:00+02:00"),
+        datetime.fromisoformat("2026-12-08T14:00:00+02:00"))
+    assert shifted == [{"reason": "in", "skipped": 1}]
+
+    # a naive bound is UTC, and must not raise against an aware started_at.
+    naive = cost_efficiency.preflight_skips(
+        [{"preflight": "in: naive-bound", "started_at": "2026-12-08T11:00:00+00:00"}],
+        datetime(2026, 12, 8, 10, 0), datetime(2026, 12, 8, 12, 0))
+    assert naive == [{"reason": "in", "skipped": 1}]
+
+
 def test_session_feedback_window_closes_at_the_next_session_on_the_pack() -> None:
     """pack-ai-code-auditor-a51a533cf7: feedback given after a later session isn't credited to an earlier one, and
     timestamps compare as times, not strings."""
