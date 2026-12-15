@@ -2,8 +2,13 @@ name: Tests
 
 on:
   push:
-    branches: ["**"]
+    branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
   pull_request:
+
+# One run per PR or branch: a newer push cancels a PR's older run; dev and main runs always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
