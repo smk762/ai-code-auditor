@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import random
 import sys
@@ -56,6 +57,8 @@ from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import get_ledger
 from wiki.pages import ECOSYSTEM_DOC
 from wiki.public import scrubber_for
+
+logger = logging.getLogger(__name__)
 
 LANE = "eval"
 BASELINE = me.Arm("claude-haiku-v2", "claude-haiku-5-5", "low")  # the production scan model
@@ -151,7 +154,8 @@ def run_outside(out: Path, prompts: dict[str, dict], models: list[str], pace_s: 
     def one_model(model: str) -> None:
         try:
             client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
-        except Exception as exc:  # noqa: BLE001 — a model that can't start is a result too; the others' stand
+        except Exception as exc:  # a model that can't start is a result too; the others' stand
+            logger.exception("%s could not start; its units are recorded as errors", model)
             error = f"{type(exc).__name__}: {str(exc)[:200]}"
             with lock:
                 results.update({(model, uid): {"error": error, "parse_ok": False, "findings": []} for uid in prompts})
