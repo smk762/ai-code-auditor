@@ -8,8 +8,8 @@ inlined it three times, each with its own waiver for the catch-all. This check r
   (``except Exception``, ``BaseException`` or bare) that doesn't re-raise, anywhere in first-party code but the
   helper's home and ``ALLOWED``;
 * an inlined section on a page module (``auditor/ui*.py``, ``wiki/*.py``): a catch-all that doesn't re-raise and
-  either falls back (assigns, or returns a value) while recording the error (a log call, an ``append``/``extend``,
-  a ``+=``), or says the section is ``unavailable``.
+  falls back (assigns, or returns a value) while recording the error (a log call, an ``append``/``extend``,
+  a ``+=``). A string that only says ``unavailable`` is neither a fallback nor a record.
 
 ``ALLOWED`` names each function that holds a look-alike which isn't a page section (a retry, a fail-closed read, one
 repo's isolation in a wiki build), with how many and why. A count above it fails, and so does one below it or an
@@ -67,9 +67,8 @@ def _falls_back_and_records(h: ast.ExceptHandler) -> bool:
                or any(isinstance(s, ast.Return) and s.value is not None for s in h.body))
     records = any(isinstance(n, ast.AugAssign) or (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                                                    and n.func.attr in _LOG | {"append", "extend"}) for n in nodes)
-    unavailable = any(isinstance(n, ast.Constant) and isinstance(n.value, str) and "unavailable" in n.value.lower()
-                      for n in nodes)
-    return (default and records) or unavailable
+    # "unavailable" in a message is not a substitute: a re-raise or a bare mention records nothing and assigns no default.
+    return default and records
 
 
 def _innermost(mod: ast.Module) -> dict[int, str]:
@@ -193,8 +192,32 @@ def test_the_flagged_forms_are_caught() -> None:
     assert copies(INLINED, "wiki/findings.py") == ["build"]
     assert copies(INLINED, "auditor/ui_night.py") == ["build"]
     assert copies(LOGGED_DEFAULT, "auditor/ui_repos.py") == ["build"]  # no "unavailable": the fallback is enough
-    assert copies(LOG_ONLY, "auditor/ui_night.py") == ["build"]  # the wording catches a log-only one
+    assert copies(LOG_ONLY, "auditor/ui_night.py") == []  # a log that only says "unavailable" assigns no default
     assert copies(INLINED.replace("        packs = None\n", "        raise\n"), "wiki/findings.py") == []
+
+
+WORD_ONLY = '''
+def build():
+    try:
+        return load()
+    except OSError:
+        raise RuntimeError("backend unavailable")
+'''
+
+SILENT_WORD = '''
+def build():
+    try:
+        return load()
+    except Exception:
+        "section unavailable"
+'''
+
+
+def test_unavailable_wording_alone_is_not_a_fallback_or_a_record() -> None:
+    handler = next(n for n in ast.walk(ast.parse(WORD_ONLY)) if isinstance(n, ast.ExceptHandler))
+    assert not _falls_back_and_records(handler)
+    assert copies(SILENT_WORD, "wiki/findings.py") == []
+    assert copies(WORD_ONLY, "wiki/findings.py") == []
 
 
 def test_the_clean_form_and_a_non_page_module_pass() -> None:
