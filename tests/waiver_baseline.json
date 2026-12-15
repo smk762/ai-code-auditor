@@ -392,9 +392,6 @@
  "tests/test_semantic_search_off.py": {
   "type: ignore": 1
  },
- "tests/test_server_merge.py": {
-  "type: ignore": 2
- },
  "tests/test_server_tag.py": {
   "type: ignore": 1
  },

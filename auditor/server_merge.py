@@ -430,14 +430,27 @@ def _message(o: Outcome, title: str) -> str:
             f"checked head {o.head}.")
 
 
+def _pr_number(pr: object) -> int:
+    """*pr* as a PR number (a whole number of at least 1), or ValueError/TypeError: a bool, a fractional float or a
+    number below 1 never stands for another PR."""
+    if isinstance(pr, bool) or not isinstance(pr, int | float | str) or (isinstance(pr, float) and not pr.is_integer()):
+        raise TypeError(f"a PR number is a whole number, not {type(pr).__name__}")
+    n = int(pr)
+    if n < 1:
+        raise ValueError("a PR number is at least 1")
+    return n
+
+
 def merge(repo: str, pr: int, *, agent: str, output_dir: str | Path | None = None, hub: MergeHub | None = None,
           fetch: Callable[[str, int], dict[str, Any]] | None = None, cfg: Any = None,
           now: datetime | None = None) -> Outcome:
     """Merge PR *pr* of *repo* for the agent *agent* (the caller's token's), or refuse why. Records every call."""
     now = now or datetime.now(UTC)
-    o = Outcome(repo=repo, pr=int(pr), agent=_canon(agent))
+    # pr is coerced inside the guard so a bad one refuses and is recorded; pr=0 stands in until it is a PR number.
+    o = Outcome(repo=repo, pr=0, agent=_canon(agent))
     try:
-        _run(o, repo, int(pr), output_dir=output_dir, hub=hub, fetch=fetch, cfg=cfg, now=now)
+        o.pr = _pr_number(pr)
+        _run(o, repo, o.pr, output_dir=output_dir, hub=hub, fetch=fetch, cfg=cfg, now=now)
     except Exception as exc:  # fail closed: an unexpected error refuses, with its type
         logger.exception("merge route: %s#%s", repo, pr)
         if o.outcome != "error":

@@ -125,3 +125,38 @@ def test_a_pack_prs_finding_title_in_its_body_still_trips_the_deletion_gate():
     assert pmr.check(_pr(additions=10, body=calm, title=title), ["app/sessions.py"], [], min_lines=400).ok
     # a feature PR's prose is not a finding's title: code spans there don't trip it
     assert pmr.check(_pr(additions=10, body="Renames `delete` to `remove`"), ["auditor/x.py"], [], min_lines=400).ok
+
+
+def test_untrusted_marker_text_cannot_spoof_a_completed_review():
+    """An unanchored marker matched outsider text inside a trusted comment, and a contributor's own comment.
+
+    The marker counts only as that comment's own first line, and only after that comment's own author is a
+    trusted association or the bot account. A quote, a code span or a later line is someone else's text."""
+    pr = _pr(additions=900)
+    planted = pmr.MARKER.format(sha=HEAD, level="max")
+    quoted = {"author_association": "OWNER", "user": {"login": "owner", "type": "User"},
+              "body": f"quoting the author:\n\n> {planted}\n\nnot a review"}
+    buried = {"author_association": "MEMBER", "user": {"login": "member", "type": "User"},
+              "body": f"see `{planted}` — we have not reviewed this head"}
+    later_line = {"author_association": "COLLABORATOR", "user": {"login": "collab", "type": "User"},
+                  "body": f"notes from the author\n{planted}\n"}
+    contributor = {"author_association": "CONTRIBUTOR", "user": {"login": "contributor", "type": "User"},
+                   "body": planted + "\nPre-merge review: 0"}
+    outsider = {"author_association": "NONE", "user": {"login": "outsider", "type": "User"},
+                "body": planted + "\n"}
+    bot = {"author_association": "NONE", "user": {"login": "audit[bot]", "type": "Bot"},
+           "body": pmr.MARKER.format(sha=HEAD, level="xhigh") + "\nPre-merge review: 1"}
+    bot_quoted = {"author_association": "NONE", "user": {"login": "audit[bot]", "type": "Bot"},
+                  "body": f"> {planted}\n"}
+    assert pmr.review_marker(HEAD, [quoted]) == ""
+    assert not pmr.check(pr, ["a.py"], [quoted], min_lines=400).ok
+    assert pmr.review_marker(HEAD, [buried]) == ""
+    assert pmr.review_marker(HEAD, [later_line]) == ""
+    assert pmr.review_marker(HEAD, [contributor]) == ""
+    assert pmr.review_marker(HEAD, [outsider]) == ""
+    assert pmr.review_marker(HEAD, [bot_quoted]) == ""
+    # the bot account may record the review even when GitHub reports no association
+    assert pmr.review_marker(HEAD, [bot]) == "xhigh"
+    assert pmr.check(pr, ["a.py"], [bot], min_lines=400).ok
+    # a trusted author's own first line still counts, and is not overridden by an outsider after it
+    assert pmr.review_marker(HEAD, [_marker(level="high"), contributor]) == "high"
