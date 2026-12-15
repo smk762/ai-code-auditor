@@ -88,7 +88,7 @@ def build_payload(status: dict[str, Any] | None, artifact_url: str | None = None
     The full LATEST envelope when there is one, plus ``summary`` and ``link`` so a consumer of the argus status
     envelope (argus-scout's webhook source) reads it without a mapping. Mithrandir ignores both.
     """
-    json_url, _ = latest_urls()
+    json_url, md_url = latest_urls()
     if status:
         payload = dict(status)
         payload.setdefault("artifact_url", artifact_url or json_url)
@@ -102,6 +102,8 @@ def build_payload(status: dict[str, Any] | None, artifact_url: str | None = None
         "source": "ai-code-auditor",
         "artifact_url": artifact_url or json_url,
         "public_base_url": public_base_url(),
+        "summary": "Auditor rest",
+        "link": md_url,
     }
 
 
