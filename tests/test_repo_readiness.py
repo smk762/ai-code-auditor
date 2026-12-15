@@ -594,3 +594,47 @@ def test_a_zero_coverage_floor_on_the_command_line_is_no_threshold() -> None:
                        ("--cov-fail-under=70", PASS), ("--fail-under=0", FAIL)):
         files = {"a.py": "", ".github/workflows/ci.yml": f"jobs:\n  t:\n    steps:\n      - run: pytest --cov=a {flag}\n"}
         assert _run_one("coverage_threshold", files, TEST_ENV_READY).status == want, flag
+
+
+def test_a_composite_actions_inputs_are_strings() -> None:
+    """``lint: false`` reaches a composite action as the string 'false', which ``if: inputs.lint`` reads as true."""
+    act = ("inputs:\n  lint:\n    default: 'true'\nruns:\n  using: composite\n  steps:\n    - if: inputs.lint\n"
+           "      shell: bash\n      run: ruff check .\n")
+    trees = {"argus-ci": DictTree({"lint/action.yml": act}), "argus-cortex": CORTEX}
+    files = {"a.py": "", ".github/workflows/ci.yml":
+             "jobs:\n  j:\n    steps:\n      - uses: smk762/argus-ci/lint@v1\n        with:\n          lint: false\n"}
+    assert rr.check_ci_lint(DictTree(files), ctx(trees=trees)).status == PASS
+    assert not rr._gate_off("!!inputs.x", {"x": True})
+    num = {"on": {"workflow_call": {"inputs": {"n": {"type": "number"}}}}}
+    assert rr._gate_off("inputs.n", rr._input_values(num, {"n": "0"}))
+
+
+def test_a_repos_own_reusable_workflow_is_read_by_its_callers_inputs() -> None:
+    """A copy of python-ci.yml in the repo, called with its defaults, runs no type check and no coverage floor."""
+    files = {"src/a.py": "", "tests/test_a.py": "", ".github/workflows/_py.yml": PYTHON_CI,
+             ".github/workflows/ci.yml": "on: push\njobs:\n  a:\n    uses: ./.github/workflows/_py.yml\n"}
+    assert rr.check_ci_type_check(DictTree(files), ctx()).status == FAIL
+    assert rr.check_coverage_threshold(DictTree(files), ctx()).status == FAIL
+    # Called by nothing here (another repo calls it): read with no inputs known, so every step counts.
+    del files[".github/workflows/ci.yml"]
+    assert rr.check_ci_type_check(DictTree(files), ctx()).status == PASS
+
+
+def test_a_zero_vitest_threshold_is_no_threshold() -> None:
+    files = {"a.ts": "", ".github/workflows/ci.yml":
+             "jobs:\n  t:\n    steps:\n      - run: npx vitest --coverage.thresholds.lines=0\n"}
+    assert rr.check_coverage_threshold(DictTree(files), ctx()).status == FAIL
+
+
+def test_an_action_the_repos_own_reusable_workflow_uses_is_still_read() -> None:
+    """Reading a called-only workflow through its caller must not cost a level: before #932 it was read as a
+    top-level workflow, so an action an action of it uses was read too."""
+    files = {"a.py": "",
+             ".github/workflows/ci.yml": "on: push\njobs:\n  c:\n    uses: ./.github/workflows/_py.yml\n",
+             ".github/workflows/_py.yml": "on: workflow_call\njobs:\n  j:\n    steps:\n"
+                                          "      - uses: ./.github/actions/lint\n",
+             ".github/actions/lint/action.yml": "runs:\n  using: composite\n  steps:\n"
+                                                "    - uses: ./.github/actions/ruff\n",
+             ".github/actions/ruff/action.yml": "runs:\n  using: composite\n  steps:\n"
+                                                "    - run: ruff check .\n      shell: bash\n"}
+    assert rr.check_ci_lint(DictTree(files), ctx()).status == PASS

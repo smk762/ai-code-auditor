@@ -316,17 +316,34 @@ def _declared_inputs(doc: dict[str, Any]) -> dict[str, Any]:
     return got if isinstance(got, dict) else {}
 
 
+def _called_only(doc: dict[str, Any]) -> bool:
+    """Whether a workflow's only trigger is ``workflow_call``."""
+    on = doc.get("on", doc.get(True))
+    keys = [on] if isinstance(on, str) else list(on) if isinstance(on, (list, dict)) else []
+    return keys == ["workflow_call"]
+
+
 def _input_values(doc: dict[str, Any], given: Any) -> dict[str, Any]:
-    """Each declared input's value: the caller's, else its default. An expression the caller passes is unknown."""
+    """Each declared input's value: the caller's, else its default. An expression the caller passes is unknown.
+    A value takes its input's type, as GitHub gives it: a composite action's inputs (no type) and a string input
+    are strings, so ``lint: false`` reads as the truthy ``'false'``."""
     given = given if isinstance(given, dict) else {}
     out: dict[str, Any] = {}
     for name, spec in _declared_inputs(doc).items():
         spec = spec if isinstance(spec, dict) else {}
         v = given[name] if name in given else spec.get("default")
+        kind = spec.get("type")
         if isinstance(v, str) and "${{" in v:
             v = _UNKNOWN
-        elif spec.get("type") == "boolean" and isinstance(v, str) and v.lower() in ("true", "false"):
+        elif kind == "boolean" and isinstance(v, str) and v.lower() in ("true", "false"):
             v = v.lower() == "true"
+        elif kind == "number" and isinstance(v, str):
+            try:
+                v = float(v) if v.strip() else 0.0
+            except ValueError:
+                pass
+        elif kind in (None, "string") and v is not None and not isinstance(v, str):
+            v = _shell_value(v)
         out[str(name)] = v
     return out
 
@@ -359,9 +376,10 @@ def _gate_off(cond: Any, inputs: dict[str, Any] | None) -> bool:
     if "||" in expr:
         return False
     for term in (t.strip() for t in expr.split("&&")):
-        neg = term.startswith("!") and not term.startswith("!=")
+        bangs = len(term) - len(term.lstrip("!"))
+        neg = bangs % 2 == 1  # ``!!inputs.X`` is ``inputs.X``
         name, op, lit = term.lstrip("!").strip(), "", None
-        if not neg and (cmp := re.match(r"^(inputs\.[\w-]+)\s*(==|!=)\s*(.+)$", term)):
+        if not bangs and (cmp := re.match(r"^(inputs\.[\w-]+)\s*(==|!=)\s*(.+)$", term)):
             name, op = cmp.group(1), cmp.group(2)
             lm = _LITERAL_RE.match(cmp.group(3).strip())
             if not lm:
@@ -438,7 +456,10 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
             ci.unread.append(f"uses {ref}: {exc}")
             return
         if got is not None:
-            walk(got[0], got[1], level + 1, with_)
+            # The repo's own reusable workflow is read in place of its caller, as it was before callers' inputs
+            # were read (#932), so it costs no level: an action it uses is still read.
+            own = ref.startswith("./") and re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", got[1])
+            walk(got[0], got[1], level if own else level + 1, with_)
 
     def walk(src: Tree, path: str, level: int, with_: dict[str, Any] | None = None) -> None:
         # The same workflow called with other inputs runs other steps.
@@ -480,6 +501,7 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
             if isinstance(st.get("uses"), str):
                 follow(st["uses"], src, level, given(st.get("with"), inputs))
 
+    called: list[str] = []
     for f in sorted(tree.files):
         if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", f):
             try:
@@ -494,6 +516,14 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
                 ci.invalid.append(f"{f}: invalid YAML ({str(exc).splitlines()[0][:80]})")
                 doc = None
             ci.workflows.append((f, str(doc.get("name") or "") if isinstance(doc, dict) else ""))
+            if isinstance(doc, dict) and _called_only(doc):
+                called.append(f)
+            else:
+                walk(tree, f, 0)
+    # A workflow that runs only when called: read it as its own workflows call it, with their inputs. Only one
+    # nothing here calls (another repo's call, which this can't see) is read with no inputs known.
+    for f in called:
+        if not any(k[:2] == (id(tree), f) for k in seen):
             walk(tree, f, 0)
     ci.commands += _recipes(tree, ci.commands, ci.unread)
     return ci
@@ -638,7 +668,8 @@ COV_FLAG_RE = re.compile(r"(--cov-fail-under|--fail-under(?:-lines|-regions|-fun
 COV_RUN_RE = re.compile(r"(--cov\b|\bcoverage\s+(?:run|report|xml|json|lcov)\b|--coverage\b|\bc8\b|\bnyc\b"
                         r"|\btarpaulin\b|\bllvm-cov\b|-coverprofile\b)")
 # The value a command-line threshold names: 0 fails nothing, so it is no threshold.
-_COV_VALUE_RE = re.compile(r"(?:=|\s+)['\"]?(\d+(?:\.\d+)?)['\"]?(?!\S)")
+# vitest names a metric after the flag: --coverage.thresholds.lines=0.
+_COV_VALUE_RE = re.compile(r"(?:\.\w+)*(?:=|\s+)['\"]?(\d+(?:\.\d+)?)['\"]?(?!\S)")
 _FAIL_UNDER_RE = re.compile(r"^\s*fail_under\s*=\s*['\"]?(\d+(?:\.\d+)?)", re.MULTILINE)
 _ADDOPTS_COV_RE = re.compile(r"--cov-fail-under[= ]\s*['\"]?(\d+)")
 _JS_THRESHOLD_RE = re.compile(r"\b(coverageThreshold|thresholds|check-coverage|checkCoverage)\b")
