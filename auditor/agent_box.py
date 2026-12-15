@@ -20,8 +20,10 @@ admin bypass, a CLAUDE.md known gap), the LAN and whatever MCP header ``~/.claud
 
 The agent App's settings: ``AI_AUDIT_AGENT_APP_ID``, ``AI_AUDIT_AGENT_APP_KEY_FILE`` and optionally
 ``AI_AUDIT_AGENT_APP_INSTALLATION_ID``, minted by ``merge_app.AppTokens`` (same rules: the key is a file outside
-what a validate_patch run can read). An installation token lasts an hour: a session that pushes after that fails
-its push (a spike limit; a host-side credential broker would lift it).
+what a validate_patch run can read). Each session gets a freshly minted installation token, never a cached one,
+so it has the whole hour: a session that pushes after that fails its push (a spike limit; a host-side credential
+broker would lift it). The agent App is compared with the merge route's App (``AI_AUDIT_MERGE_APP_ID``, which must be
+set on the pack-loop host too) by every ID GitHub knows the agent App by, numeric and client ID.
 
 What the box doesn't change: the session's JSON result and transcript are read back from what the box wrote, as
 from a host session today; the CI pass and its fix sessions still run on the host. Turn it on with
@@ -29,6 +31,7 @@ from a host session today; the CI pass and its fix sessions still run on the hos
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
@@ -137,35 +140,54 @@ def egress_hosts(cfg: BoxConfig, environ: Mapping[str, str] | None = None) -> li
 
 # ── the agent App ────────────────────────────────────────────────────────────
 
-def app_settings(environ: Mapping[str, str] | None = None) -> merge_app.AppSettings:
+def _app_ids(settings: merge_app.AppSettings) -> set[str]:
+    try:
+        return merge_app.tokens_for(settings).ids()
+    except merge_app.MintError as exc:
+        raise BoxRefused(f"couldn't read the agent App's IDs to compare with the merge route's App: {exc}") from None
+
+
+def app_settings(environ: Mapping[str, str] | None = None, *,
+                 resolve: Callable[[merge_app.AppSettings], set[str]] = _app_ids) -> merge_app.AppSettings:
+    """The agent App's settings, refused unless it is provably not the merge route's App: the merge App's ID
+    (numeric or client ID) must be set, and must be none of the IDs GitHub gives the agent App (*resolve*)."""
     env = os.environ if environ is None else environ
     app_id, key = (env.get(APP_ID_ENV) or "").strip(), (env.get(APP_KEY_FILE_ENV) or "").strip()
     if not (app_id and key):
         raise BoxRefused(f"the agent GitHub App isn't set up: set {APP_ID_ENV} and {APP_KEY_FILE_ENV} "
                          "(docs: auditor/agent_box.py)")
-    merge_ids = {(os.environ.get(merge_app.APP_ID_ENV) or "").strip()} - {""}
-    if app_id in merge_ids:
+    merge_id = (env.get(merge_app.APP_ID_ENV) or "").strip()
+    if not merge_id:
+        raise BoxRefused(f"{merge_app.APP_ID_ENV} is unset here: the box refuses an agent App it can't tell apart "
+                         "from the merge route's App, so set the merge App's ID on this host too")
+    settings = merge_app.AppSettings(app_id, key, (env.get(APP_INSTALLATION_ENV) or "").strip())
+    if merge_id == app_id or merge_id in resolve(settings):
         raise BoxRefused("the agent App must not be the merge route's App: a session could then merge")
-    return merge_app.AppSettings(app_id, key, (env.get(APP_INSTALLATION_ENV) or "").strip())
+    return settings
 
 
 def push_token(slug: str, settings: merge_app.AppSettings | None = None) -> str:
-    """An agent-App installation token for the one repository *slug*, with :data:`PERMISSIONS`."""
+    """A newly minted agent-App installation token for the one repository *slug*, with :data:`PERMISSIONS`.
+    It is dropped from the cache at once, so the next session on *slug* gets its own full hour, not this one's rest."""
     assert not set(FORBIDDEN_PERMISSIONS) & set(PERMISSIONS)
-    try:
-        return merge_app.tokens_for(settings or app_settings()).token(slug, PERMISSIONS)
-    except merge_app.MintError as exc:
-        raise BoxRefused(f"couldn't mint the agent App's token for {slug}: {exc}") from None
-
-
-def bot_identity(settings: merge_app.AppSettings | None = None) -> tuple[str, str]:
-    """``(name, email)`` for the box's commits: the App's bot login and its noreply address."""
     tokens = merge_app.tokens_for(settings or app_settings())
     try:
-        login = tokens.identity()
+        tok = tokens.token(slug, PERMISSIONS)
+    except merge_app.MintError as exc:
+        raise BoxRefused(f"couldn't mint the agent App's token for {slug}: {exc}") from None
+    tokens.invalidate(slug, tok)
+    return tok
+
+
+def bot_identity(slug: str, settings: merge_app.AppSettings | None = None) -> tuple[str, str]:
+    """``(name, email)`` for the box's commits: the App's bot login and the noreply address GitHub links to it,
+    ``<user id>+<login>@users.noreply.github.com`` (the bot user's id, read with a read-only token for *slug*)."""
+    tokens = merge_app.tokens_for(settings or app_settings())
+    try:
+        login, uid = tokens.identity(), tokens.bot_user_id(slug)
     except merge_app.MintError as exc:
         raise BoxRefused(f"couldn't read the agent App's identity: {exc}") from None
-    return login, f"{login}@users.noreply.github.com"
+    return login, f"{uid}+{login}@users.noreply.github.com"
 
 
 # ── the network and the proxy ────────────────────────────────────────────────
@@ -184,34 +206,42 @@ def egress_digest(hosts: list[str], subnet: str) -> str:
 
 def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run, build: bool = True) -> None:
     """The box network (``--internal``: no route out), both images, and the proxy on it with *hosts* allowed.
-    A proxy whose allowlist or subnet differs from *hosts* is replaced."""
+    A proxy whose allowlist or subnet differs from *hosts* is replaced. Concurrent lanes take turns (a lock under
+    the box root), so one lane never replaces the proxy another has just made current, nor races it for its name."""
     try:
-        if _docker(["network", "inspect", cfg.network], run=run, check=False).returncode != 0:
-            _docker(["network", "create", "--internal", "--label", f"{LABEL}=1", cfg.network], run=run)
-        net = json.loads(_docker(["network", "inspect", cfg.network], run=run).stdout)[0]
-        if not net.get("Internal"):
-            raise BoxRefused(f"docker network {cfg.network} exists but isn't --internal: remove it and run again")
-        subnet = net["IPAM"]["Config"][0]["Subnet"]
-        for image, dockerfile in ((cfg.image, "Dockerfile"), (cfg.proxy_image, "proxy.Dockerfile")):
-            if _docker(["image", "inspect", image], run=run, check=False).returncode != 0:
-                if not build:
-                    raise BoxRefused(f"image {image} is missing: run `ai-audit agent-box setup`")
-                _docker(["build", "-q", "-t", image, "-f", str(DOCKER_DIR / dockerfile), str(DOCKER_DIR)], run=run,
-                        timeout=1800)
-        want = egress_digest(hosts, subnet)
-        got = _docker(["inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"" + LABEL + ".egress\"}}",
-                       cfg.proxy], run=run, check=False)
-        if got.returncode == 0 and got.stdout.split() == ["true", want]:
-            return
-        _docker(["rm", "-f", cfg.proxy], run=run, check=False)
-        _docker(["run", "-d", "--name", cfg.proxy, "--restart", "unless-stopped", "--network", "bridge",
-                 "--label", f"{LABEL}=1", "--label", f"{LABEL}.egress={want}", "--read-only", "--tmpfs", BOX_TMP,
-                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                 "-e", f"BOX_EGRESS={','.join(hosts)}", "-e", f"BOX_ALLOW={subnet}", cfg.proxy_image], run=run)
-        _docker(["network", "connect", cfg.network, cfg.proxy], run=run)
+        cfg.root_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(cfg.root_path / ".infra.lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _ensure_infra(cfg, hosts, run=run, build=build)
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
         raise BoxRefused(f"the box network or proxy couldn't be set up: {type(exc).__name__}: {detail}"[:400]) from None
+
+
+def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, build: bool) -> None:
+    if _docker(["network", "inspect", cfg.network], run=run, check=False).returncode != 0:
+        _docker(["network", "create", "--internal", "--label", f"{LABEL}=1", cfg.network], run=run)
+    net = json.loads(_docker(["network", "inspect", cfg.network], run=run).stdout)[0]
+    if not net.get("Internal"):
+        raise BoxRefused(f"docker network {cfg.network} exists but isn't --internal: remove it and run again")
+    subnet = net["IPAM"]["Config"][0]["Subnet"]
+    for image, dockerfile in ((cfg.image, "Dockerfile"), (cfg.proxy_image, "proxy.Dockerfile")):
+        if _docker(["image", "inspect", image], run=run, check=False).returncode != 0:
+            if not build:
+                raise BoxRefused(f"image {image} is missing: run `ai-audit agent-box setup`")
+            _docker(["build", "-q", "-t", image, "-f", str(DOCKER_DIR / dockerfile), str(DOCKER_DIR)], run=run,
+                    timeout=1800)
+    want = egress_digest(hosts, subnet)
+    got = _docker(["inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"" + LABEL + ".egress\"}}",
+                   cfg.proxy], run=run, check=False)
+    if got.returncode == 0 and got.stdout.split() == ["true", want]:
+        return
+    _docker(["rm", "-f", cfg.proxy], run=run, check=False)
+    _docker(["run", "-d", "--name", cfg.proxy, "--restart", "unless-stopped", "--network", "bridge",
+             "--label", f"{LABEL}=1", "--label", f"{LABEL}.egress={want}", "--read-only", "--tmpfs", BOX_TMP,
+             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+             "-e", f"BOX_EGRESS={','.join(hosts)}", "-e", f"BOX_ALLOW={subnet}", cfg.proxy_image], run=run)
+    _docker(["network", "connect", cfg.network, cfg.proxy], run=run)
 
 
 # ── one session's box ────────────────────────────────────────────────────────
@@ -319,11 +349,16 @@ def command(box: Box, cfg: BoxConfig, claude_args: list[str], env_names: list[st
 
 
 def transcript(box: Box, session_id: str) -> Path | None:
-    """The session's transcript in the box's state dir (``CLAUDE_CONFIG_DIR``), or None."""
+    """The session's transcript in the box's state dir (``CLAUDE_CONFIG_DIR``), or None. The session wrote that
+    dir: a hit that resolves outside it (a symlinked file or project dir) is someone else's file, never read."""
     if not session_id or not _SESSION_ID.fullmatch(session_id):
         return None
-    hits = [p for p in (box.state / "projects").glob(f"*/{session_id}.jsonl") if not p.is_symlink()]
-    return hits[0] if hits else None
+    base = box.state.resolve()
+    for p in (box.state / "projects").glob(f"*/{session_id}.jsonl"):
+        real = p.resolve()
+        if not p.is_symlink() and real.is_relative_to(base) and real.is_file():
+            return real
+    return None
 
 
 def pr_for(slug: str, branch: str) -> str:
@@ -351,7 +386,22 @@ def discard(box: Box, *, run: Runner = subprocess.run) -> None:
     shutil.rmtree(box.dir, ignore_errors=True)
 
 
+KEPT = "KEPT"  # in the box dir, outside every mount: the host wrote it, so the session can't fake or remove it
+
+
+def keep(box: Box, why: str, *, run: Runner = subprocess.run) -> None:
+    """A session that ran but opened no PR: its container goes, its clone stays for a person (or :func:`sweep`
+    after :data:`KEPT_AGE_S`). The host still never runs git in it."""
+    stop(box, run=run)
+    try:
+        (box.dir / KEPT).write_text(f"{datetime.now(UTC).isoformat(timespec='seconds')} {why}\n", encoding="utf-8")
+    except OSError:
+        logger.warning("agent-box: couldn't mark %s kept", box.dir)
+    logger.warning("agent-box: kept %s (no PR: %s)", box.dir, why)
+
+
 SWEEP_AGE_S = 6 * 3600  # past any session's timeout: a younger dir may be a box another lane is preparing
+KEPT_AGE_S = 7 * 86400  # a kept box (no PR) waits this long for a person
 
 
 def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = None) -> list[str]:
@@ -374,26 +424,42 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
     root = cfg.root_path
     if root.is_dir():
         for d in root.iterdir():
-            if (d.is_dir() and not d.is_symlink() and d.name not in running
-                    and now - d.stat().st_mtime > SWEEP_AGE_S):
+            try:
+                if not d.is_dir() or d.is_symlink() or d.name in running:
+                    continue
+                kept = d / KEPT
+                age = now - (kept.stat().st_mtime if kept.is_file() else d.stat().st_mtime)
+                if age <= (KEPT_AGE_S if kept.is_file() else SWEEP_AGE_S):
+                    if kept.is_file():
+                        logger.info("agent-box: %s is kept (no PR); remove it once looked at", d)
+                    continue
                 _docker(["rm", "-f", f"argus-box-{d.name}"], run=run, check=False, timeout=60)
                 shutil.rmtree(d, ignore_errors=True)
                 removed.append(d.name)
+            except (subprocess.SubprocessError, OSError) as exc:
+                logger.warning("agent-box: sweep skipped %s: %s", d.name, type(exc).__name__)
     return removed
 
 
 def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> dict[str, Any]:
     """What a box can reach: each allowed host through the proxy, and a refused one, a direct route and a LAN
     address, which must all fail. ``ok`` only when the allowed answer and the rest don't."""
-    def probe(url: str, proxy: bool) -> bool:
-        env = ["-e", f"HTTPS_PROXY=http://{cfg.proxy}:{PROXY_PORT}"] if proxy else []
-        r = _docker(["run", "--rm", "--network", cfg.network, "--cap-drop", "ALL", "--security-opt",
-                     "no-new-privileges", *env, cfg.image, "curl", "-sS", "-m", "10", "-o", "/dev/null", url],
-                    run=run, check=False, timeout=60)
+    def probe(url: str, proxy: bool, *, fail: bool = False) -> bool:
+        p = f"http://{cfg.proxy}:{PROXY_PORT}"
+        env = ["-e", f"HTTPS_PROXY={p}", "-e", f"HTTP_PROXY={p}"] if proxy else []
+        try:
+            r = _docker(["run", "--rm", "--network", cfg.network, "--cap-drop", "ALL", "--security-opt",
+                         "no-new-privileges", *env, cfg.image, "curl", "-sS", *(["-f"] if fail else []), "-m", "10",
+                         "-o", "/dev/null", url], run=run, check=False, timeout=60)
+        except (subprocess.SubprocessError, OSError) as exc:
+            logger.warning("agent-box: smoke probe %s failed to run: %s", url, type(exc).__name__)
+            return False  # unknown: never counts as reached, and a refused probe that didn't run isn't proof
         return r.returncode == 0
 
     reach = {h: probe(f"https://{h}/", True) for h in hosts if h not in ("api.anthropic.com",)}
     refused = {"example.com via proxy": probe("https://example.com/", True),
                "github.com direct": probe("https://github.com/", False),
+               # the proxy's refusal of a plain request is an HTTP 403, hence -f
+               "plain http to an allowed host via proxy": probe("http://github.com/", True, fail=True),
                "LAN gateway via proxy": probe("https://192.168.1.1/", True)}
     return {"reach": reach, "refused": refused, "ok": all(reach.values()) and not any(refused.values())}

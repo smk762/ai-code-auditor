@@ -1351,13 +1351,20 @@ def _run_agent_box(args) -> None:
         if args.action == "check":
             got["smoke"] = agent_box.smoke(cfg, hosts)
             settings = agent_box.app_settings()
-            got["identity"] = agent_box.bot_identity(settings)[0]
             if args.repo:
                 from auditor.merge_trust import github_slug
 
                 slug = github_slug(args.repo) or args.repo
+                got["identity"] = " ".join(agent_box.bot_identity(slug, settings))
                 agent_box.push_token(slug, settings)
                 got["token"] = f"minted for {slug}"
+            else:
+                from auditor import merge_app
+
+                try:
+                    got["identity"] = merge_app.tokens_for(settings).identity()
+                except merge_app.MintError as exc:
+                    raise agent_box.BoxRefused(f"couldn't read the agent App's identity: {exc}") from None
     except agent_box.BoxRefused as exc:
         got["refused"] = str(exc)
     ok = "refused" not in got and (args.action == "setup" or got.get("smoke", {}).get("ok"))

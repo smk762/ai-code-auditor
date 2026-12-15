@@ -863,7 +863,7 @@ def make_box(pick: Pick) -> agent_box.Box:
     if not slug:
         raise agent_box.BoxRefused(f"{pick.repo} has no GitHub mirror to push to")
     branch = BRANCH_PREFIX + safe_name(pick.id.removeprefix("pack-")[:60], label="pack id")
-    return agent_box.prepare(pick.checkout, pick.id, slug, branch, cfg, identity=agent_box.bot_identity())
+    return agent_box.prepare(pick.checkout, pick.id, slug, branch, cfg, identity=agent_box.bot_identity(slug))
 
 
 def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
@@ -1012,7 +1012,7 @@ def session_settings(agent: str) -> tuple[str, Path]:
     return token, path
 
 
-def _box_command(box: agent_box.Box, binary: str, args: list[str], *, token: str,
+def box_command(box: agent_box.Box, binary: str, args: list[str], *, token: str,
                  billing: str) -> tuple[list[str], dict[str, str]]:
     """The ``docker run`` for a boxed session and the docker client's env: the host's PATH and docker settings,
     plus the box's own variables, which ``-e NAME`` passes on by name (:mod:`auditor.agent_box`)."""
@@ -1035,6 +1035,9 @@ def _box_command(box: agent_box.Box, binary: str, args: list[str], *, token: str
     argv = agent_box.command(box, cfg, [*args, "--settings", settings_path, "--mcp-config", mcp_path,
                                         "--strict-mcp-config"], sorted(benv), claude_bin=claude_bin)
     host = {k: v for k, v in os.environ.items() if k in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT")}
+    # benv's HOME is the box's: without this the client would look for its config (the current context, so the
+    # daemon ensure_infra used) under /home/agent and fall back to the default socket
+    host.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
     return argv, {**host, **benv}
 
 
@@ -1063,10 +1066,10 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
         cmd, env = [binary, *args, "--settings", str(settings)], session_env(billing=billing, agent_token=token)
     else:
         try:
-            cmd, env = _box_command(box, binary, args, token=token, billing=billing)
+            cmd, env = box_command(box, binary, args, token=token, billing=billing)
         except agent_box.BoxRefused as exc:
             return {**_unpriced(f"agent box: {exc}"[:500], ran=False, budget_usd=budget_usd, model=model, note=note,
-                                billing=billing, agent=agent), **sha}
+                                billing=billing, agent=agent), **sha, "box_refused": True}
     try:
         proc = _run_group(cmd, cwd=box.dir if box else cwd, timeout_s=timeout_s, env=env)
     except subprocess.TimeoutExpired:
@@ -1284,6 +1287,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
     t0 = time.monotonic()
     box: agent_box.Box | None = None
+    box_ran = False  # the boxed session started: a clone it may have committed to
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     try:
         if pick.stale_claim:
@@ -1294,7 +1298,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.error = "hand-off skipped it: " + "; ".join(s.get("why", "") for s in hand.get("skipped") or [])[:300]
             return o
         handed = True
-        if not outside and agent_box.wanted():
+        if not outside and o.billing == "api" and agent_box.wanted():  # plan billing can't run boxed
             box = make_box(pick)
             wt, branch = box.work, box.branch
             o.box, o.branch = box.name, branch
@@ -1318,6 +1322,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 prompt = BOX_NOTE.format(branch=branch) + prompt
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
                               billing=o.billing, **({"box": box} if box is not None else {}))
+            box_ran = box is not None and not res.get("box_refused")
         o.pr_url = agent_box.pr_for(box.slug, branch) if box is not None else pr_for(wt, branch)
         o.limited = o.billing == "plan" and usage_limited(res)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
@@ -1352,7 +1357,10 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 freed = False
         if o.worktree and not o.pr_url and freed:
             remove_if_empty(pick.checkout, Path(o.worktree), o.branch)
-        if box is not None:  # the PR (if any) is on GitHub; the clone is the session's and never read again
+        if box is not None and box_ran and not o.pr_url:  # work with no PR: kept for a person, like a worktree
+            agent_box.keep(box, o.error[:200] or o.result_line[:200] or "no PR found")
+            o.error = (o.error + "; " if o.error else "") + f"agent box kept at {box.dir} (no PR)"
+        elif box is not None:  # the PR (if any) is on GitHub; the clone is the session's and never read again
             agent_box.discard(box)
         o.status_after = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
         o.duration_s = round(time.monotonic() - t0, 1)

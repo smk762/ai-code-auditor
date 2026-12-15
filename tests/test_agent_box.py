@@ -1,6 +1,7 @@
 """The agent box (auditor/agent_box.py): what a boxed pack-loop session can hold and reach."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -99,13 +100,73 @@ def test_the_agent_app_can_push_and_open_prs_but_never_administer_or_touch_workf
 
 
 def test_the_agent_app_must_be_set_and_must_not_be_the_merge_app(monkeypatch):
+    monkeypatch.delenv(merge_app.APP_ID_ENV, raising=False)
+    agent = {agent_box.APP_ID_ENV: "7", agent_box.APP_KEY_FILE_ENV: "/k.pem"}
+
+    def ids(_settings):  # GitHub's GET /app for the agent App: numeric id 7, client ID Iv23agent
+        return {"7", "Iv23agent"}
+
     with pytest.raises(agent_box.BoxRefused, match="isn't set up"):
-        agent_box.app_settings({})
-    monkeypatch.setenv(merge_app.APP_ID_ENV, "42")
-    with pytest.raises(agent_box.BoxRefused, match="merge route"):
-        agent_box.app_settings({agent_box.APP_ID_ENV: "42", agent_box.APP_KEY_FILE_ENV: "/k.pem"})
-    got = agent_box.app_settings({agent_box.APP_ID_ENV: "7", agent_box.APP_KEY_FILE_ENV: "/k.pem"})
+        agent_box.app_settings({}, resolve=ids)
+    with pytest.raises(agent_box.BoxRefused, match="unset here"):  # nothing to compare with: refused, not passed
+        agent_box.app_settings(agent, resolve=ids)
+    for merge_id in ("7", "Iv23agent"):  # the same App, by either of its IDs
+        with pytest.raises(agent_box.BoxRefused, match="merge route"):
+            agent_box.app_settings({**agent, merge_app.APP_ID_ENV: merge_id}, resolve=ids)
+    monkeypatch.setenv(merge_app.APP_ID_ENV, "7")  # the host env isn't consulted when an env is given
+    got = agent_box.app_settings({**agent, merge_app.APP_ID_ENV: "42"}, resolve=ids)
     assert (got.app_id, got.key_file) == ("7", "/k.pem")
+
+
+class FakeHub:
+    def __init__(self):
+        self.mints = 0
+
+    def request(self, method, path, *, bearer, body=None):
+        if path == "/app":
+            return 200, {"id": 7, "client_id": "Iv23agent", "slug": "argus-agent"}, None
+        if path.endswith("/installation"):
+            return 200, {"id": 99}, None
+        if path.endswith("/access_tokens"):
+            self.mints += 1
+            return 201, {"token": f"ghs_{self.mints}", "expires_at": "2099-01-01T00:00:00Z"}, None
+        if path == "/users/argus-agent%5Bbot%5D":
+            return 200, {"id": 123456}, None
+        return 404, {}, None
+
+
+@pytest.fixture
+def agent_tokens(tmp_path, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_FS", "isolate")  # conftest's `allow` would refuse every key file
+    key = tmp_path / "agent-app.pem"
+    key.write_bytes(rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    key.chmod(0o600)
+    settings = merge_app.AppSettings("7", str(key))
+    tokens = merge_app.AppTokens(settings, hub=FakeHub())
+    monkeypatch.setattr(merge_app, "tokens_for", lambda _s: tokens)
+    return settings, tokens
+
+
+def test_the_agent_apps_ids_are_what_github_answers(agent_tokens):
+    _settings, tokens = agent_tokens
+    assert tokens.ids() == {"7", "Iv23agent"}
+
+
+def test_every_session_gets_a_newly_minted_push_token(agent_tokens):
+    settings, tokens = agent_tokens
+    first = agent_box.push_token("o/r", settings)
+    assert agent_box.push_token("o/r", settings) != first  # never the rest of an earlier session's hour
+    assert tokens.hub.mints == 2
+
+
+def test_box_commits_use_the_noreply_address_github_links_to_the_bot(agent_tokens):
+    settings, _ = agent_tokens
+    assert agent_box.bot_identity("o/r", settings) == (
+        "argus-agent[bot]", "123456+argus-agent[bot]@users.noreply.github.com")
 
 
 def test_egress_is_the_config_and_the_audit_apis_https_host_only():
@@ -140,25 +201,27 @@ class FakeDocker:
         return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
 
 
-def test_the_box_network_is_internal_and_the_proxy_gets_its_allowlist():
+def test_the_box_network_is_internal_and_the_proxy_gets_its_allowlist(tmp_path):
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
     d = FakeDocker()
-    agent_box.ensure_infra(CFG, ["github.com"], run=d)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert ["network", "create", "--internal", "--label", f"{agent_box.LABEL}=1", CFG.network] in d.calls
     (run,) = [c for c in d.calls if c[0] == "run"]
     assert "BOX_EGRESS=github.com" in run and "BOX_ALLOW=10.9.0.0/24" in run
     assert ["network", "connect", CFG.network, CFG.proxy] in d.calls
 
 
-def test_a_network_with_a_route_out_is_refused_and_a_current_proxy_is_kept():
+def test_a_network_with_a_route_out_is_refused_and_a_current_proxy_is_kept(tmp_path):
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
     with pytest.raises(agent_box.BoxRefused, match="internal"):
-        agent_box.ensure_infra(CFG, ["github.com"], run=FakeDocker(network={"Internal": False, "IPAM": {
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network={"Internal": False, "IPAM": {
             "Config": [{"Subnet": "10.9.0.0/24"}]}}))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     d = FakeDocker(network=net, proxy=f"true {agent_box.egress_digest(['github.com'], '10.9.0.0/24')}")
-    agent_box.ensure_infra(CFG, ["github.com"], run=d)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert not [c for c in d.calls if c[0] in ("run", "rm")]
     d = FakeDocker(network=net, proxy="true stale")  # the allowlist changed: the proxy is replaced
-    agent_box.ensure_infra(CFG, ["github.com"], run=d)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert ["rm", "-f", CFG.proxy] in d.calls and [c for c in d.calls if c[0] == "run"]
 
 
@@ -178,12 +241,40 @@ def test_sweep_removes_old_leftover_boxes_only(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["live", "young"]
 
 
+def test_sweep_leaves_a_kept_box_for_a_person_and_survives_a_hung_docker(tmp_path):
+    cfg = agent_box.BoxConfig(root=str(tmp_path))
+    old = time.time() - agent_box.SWEEP_AGE_S - 60
+    for n in ("kept", "stuck"):
+        (tmp_path / n).mkdir()
+    (tmp_path / "kept" / agent_box.KEPT).write_text("no PR\n")
+    for p in (tmp_path / "kept" / agent_box.KEPT, tmp_path / "kept", tmp_path / "stuck"):
+        os.utime(p, (old, old))
+
+    def run(argv, **kw):
+        if argv[1] == "rm":
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout", 0))
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    assert agent_box.sweep(cfg, run=run) == []  # the hung rm is skipped, not raised into the loop
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kept", "stuck"]
+
+
 def test_a_transcript_is_found_in_the_box_state_only_for_an_id_shaped_session(tmp_path):
     box = agent_box.Box(name="n", dir=tmp_path, branch="b", slug="o/r")
     (box.state / "projects" / "-work").mkdir(parents=True)
     (box.state / "projects" / "-work" / "abcdef12-3456.jsonl").write_text("{}\n")
     assert agent_box.transcript(box, "abcdef12-3456") is not None
     assert agent_box.transcript(box, "*") is None and agent_box.transcript(box, "../x") is None
+
+
+def test_a_transcript_outside_the_box_state_is_never_read(tmp_path):
+    host = tmp_path / "host-projects" / "-home-x"
+    host.mkdir(parents=True)
+    (host / "abcdef12-9999.jsonl").write_text("{}\n")
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="b", slug="o/r")
+    (box.state / "projects").mkdir(parents=True)
+    (box.state / "projects" / "-work").symlink_to(host)  # a session pointing its project dir at a host one
+    assert agent_box.transcript(box, "abcdef12-9999") is None
 
 
 def test_wanted_follows_the_env_then_the_config():
@@ -229,6 +320,68 @@ def test_a_boxed_session_never_makes_a_worktree_or_runs_git_in_the_clone(tmp_pat
     assert seen["box"] is box and seen["cwd"] == box.work and "agent box" in seen["prompt"]
     assert (o.box, o.worktree, o.pr_url) == ("n", "", "https://github.com/o/r/pull/1")
     assert discarded == [box]
+
+
+def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api"):
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-x", slug="o/r")
+    box.dir.mkdir()
+    calls: dict = {"discard": [], "keep": [], "worktree": []}
+
+    class FakeApi:
+        base = "http://x"
+
+        def handoff(self, _repo, pid):
+            return {"ids": [pid], "prompt": "do it"}
+
+        def release(self, *_a, **_k):
+            return {}
+
+    def session(_bin, _prompt, _cwd, *, budget_usd, model, note="", billing="api", box=None):
+        return {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked", "session_id": "abcdef12"}
+
+    def worktree(checkout, pid):
+        calls["worktree"].append(pid)
+        return tmp_path / "wt", "fix/pack-loop-x"
+
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    monkeypatch.setattr(pack_loop, "billing_for", lambda _pid: billing)
+    monkeypatch.setattr(pack_loop, "make_box", lambda _p: box)
+    monkeypatch.setattr(pack_loop, "make_worktree", worktree)
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a, **_k: None)
+    monkeypatch.setattr(pack_loop, "run_session", session)
+    monkeypatch.setattr(agent_box, "pr_for", lambda slug, branch: pr_url)
+    monkeypatch.setattr(agent_box, "discard", lambda b: calls["discard"].append(b))
+    monkeypatch.setattr(agent_box, "stop", lambda b, **_k: None)
+    import auditor.agent_pack as ap
+    monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "open"})
+    pick = pack_loop.Pick(id="pack-r-x", repo="r", severity="MEDIUM", score=1, status="open", checkout="/x/r",
+                          title="Off-by-one in the page count")
+    o = pack_loop.work_one(pick, api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
+    return o, box, calls
+
+
+def test_a_boxed_session_that_opened_no_pr_keeps_its_clone(tmp_path, monkeypatch):
+    o, box, calls = _boxed_pick(tmp_path, monkeypatch)
+    assert calls["discard"] == [] and box.dir.is_dir() and (box.dir / agent_box.KEPT).is_file()
+    assert "kept" in o.error and str(box.dir) in o.error
+
+
+def test_a_plan_billed_pick_runs_on_the_host_even_with_the_box_on(tmp_path, monkeypatch):
+    o, _box, calls = _boxed_pick(tmp_path, monkeypatch, billing="plan")
+    assert calls["worktree"] == ["pack-r-x"] and o.box == "" and calls["discard"] == []
+
+
+def test_the_boxed_docker_client_keeps_the_hosts_docker_config(tmp_path, monkeypatch):
+    box = agent_box.Box(name="n", dir=tmp_path, branch="b", slug="o/r")
+    box.cfg.mkdir()
+    monkeypatch.delenv("DOCKER_CONFIG", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-x")
+    monkeypatch.setenv(agent_box.BASE_URL_VAR, "https://h.dev")
+    monkeypatch.setattr(agent_box, "push_token", lambda _slug: "ghs_x")
+    _argv, env = pack_loop.box_command(box, "sh", ["-p", "x"], token="aat_x", billing="api")
+    assert env["HOME"] == agent_box.BOX_HOME  # the box's, passed on by name
+    assert env["DOCKER_CONFIG"] == str(Path.home() / ".docker")  # the client still finds the host's context
 
 
 def test_a_boxed_session_refuses_plan_billing_and_starts_nothing(tmp_path, monkeypatch):
