@@ -1088,7 +1088,10 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
         row["mature"] = bool(merged and now - merged >= timedelta(days=window_days))
         try:
             commits = git_log(pr["repo"], (merged - timedelta(days=1)).isoformat()) if git_log and merged else None
-        except Exception as exc:  # a missing mirror leaves the PR unobserved
+        except FileNotFoundError as exc:  # no mirror for the repo: expected, the PR is unobserved
+            logger.info("no follow-up data for %s#%s: %s", pr.get("repo"), pr.get("number"), exc)
+            commits = None
+        except Exception as exc:  # anything else leaves the PR unobserved too, with its traceback
             logger.info("no follow-up data for %s#%s: %s", pr.get("repo"), pr.get("number"), exc, exc_info=True)
             commits = None
         if commits is None:

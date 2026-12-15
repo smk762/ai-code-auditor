@@ -71,8 +71,9 @@ class EmbedderProviderConfig:
     api_key_env: str = ""
 
 
-# What loading a config file raises when it is unreadable (OSError), not YAML (YAMLError), or holds no usable entry
-# (ValueError, a missing key): the errors a caller that can go without the config catches. Anything else is a bug.
+# What loading a config file raises when it is unreadable (OSError), not YAML (YAMLError), wrongly shaped or without
+# a usable entry (ValueError, a missing key): the errors a caller that can go without the config catches. Anything
+# else is a bug.
 CONFIG_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, KeyError, yaml.YAMLError)
 
 
@@ -128,6 +129,16 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
     """The repo set: ``config/ecosystem.yaml``, or the active profile's (``auditor.profile.config_path``)."""
     path = path or config_path("ecosystem.yaml")
     raw = _read_yaml(path)
+    # A wrongly shaped file is a config error (ValueError), never a TypeError or AttributeError from the reads
+    # below: callers that can go without the config catch CONFIG_ERRORS, which a code bug must not match.
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path} must be a mapping at the top level, got {type(raw).__name__}")
+    items = raw.get("repos") or []  # a bare `repos:` is None
+    if not isinstance(items, list):
+        raise ValueError(f"{path}: repos must be a list, got {type(items).__name__}")
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+            raise ValueError(f"{path}: each entry in repos[] must be a mapping with a name, got {item!r}"[:300])
     repos = [
         RepoConfig(
             name=item["name"],
@@ -142,7 +153,7 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
             allow_outside_models=_yaml_bool(item.get("allow_outside_models"),
                                             f"repos[{item.get('name')}].allow_outside_models", False),
         )
-        for item in raw.get("repos") or []  # a bare `repos:` is None
+        for item in items
     ]
     enabled = [r for r in repos if r.enabled]
     if not enabled:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
 import subprocess
 from datetime import datetime, timezone
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from auditor import ui
+
+logger = logging.getLogger(__name__)
 
 CITE = re.compile(r"\[([\w./@+-]+?\.\w+):L(\d+)(?:-L?(\d+))?\]")
 _FENCE = re.compile(r"^\s*(```|~~~)")
@@ -152,12 +155,16 @@ def wiki_repos(output_dir: str | Path) -> dict[str, Any]:
 def _missing_reason(cfg: Any) -> str:
     """Why an enabled repo has no wiki: usually it has no code the generator reads."""
     from auditor.repo_resolver import RESOLVE_ERRORS
-    from wiki.sources import source_files
 
     try:
+        from wiki.sources import source_files
+
         if not source_files(cfg):
             return "no Python, JS or TS source to document (the generator reads only those)"
-    except RESOLVE_ERRORS:  # e.g. mirror missing
+    except RESOLVE_ERRORS:  # e.g. mirror missing: expected
+        return "mirror not available"
+    except Exception:  # anything else is one repo's problem, never the whole wiki index's
+        logger.warning("wiki index: %s: can't scan its mirror", getattr(cfg, "name", cfg), exc_info=True)
         return "mirror not available"
     return "not built yet"
 

@@ -87,6 +87,22 @@ def test_wiki_repos_freshness_and_missing_reasons(wiki: Path) -> None:
     assert reasons["ci"].startswith("no Python, JS or TS source") and reasons["other"] == "not built yet"
 
 
+def test_one_repos_unexpected_scan_error_leaves_the_others_listed(wiki: Path, monkeypatch) -> None:
+    import wiki.sources as sources
+
+    real = sources.source_files
+
+    def scan(cfg):
+        if cfg.name == "other":
+            raise TypeError("a bug while scanning one mirror")
+        return real(cfg)
+
+    monkeypatch.setattr(sources, "source_files", scan)
+    reasons = {m["repo"]: m["reason"] for m in ui_wiki.wiki_repos(wiki)["missing"]}
+    assert reasons["other"] == "mirror not available"
+    assert reasons["ci"].startswith("no Python, JS or TS source")
+
+
 def test_behind_states(tmp_path: Path) -> None:
     assert ui_wiki._behind(None, "a", "a") == {"behind": False, "commits": 0, "tip_sha": "a"}
     assert ui_wiki._behind(None, "a", None)["behind"] is None

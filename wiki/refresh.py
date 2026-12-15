@@ -41,6 +41,7 @@ from argus_cortex import fs
 
 from auditor import limits
 from auditor.fsutil import atomic_write_text
+from auditor.repo_resolver import RESOLVE_ERRORS
 from wiki import pages as pages_mod
 from wiki.citations import range_hash
 from wiki.sources import content_hash, read_text
@@ -327,7 +328,11 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
             if not source_files(repo):
                 result.skipped[repo.name] = "no Python/JS/TS source"
                 continue
-        except Exception as exc:  # a missing mirror skips just this repo
+        except RESOLVE_ERRORS as exc:  # a missing or unreadable mirror: expected, skips just this repo
+            logger.warning("wiki refresh: can't scan %s: %s", repo.name, exc)
+            result.skipped[repo.name] = f"cannot scan: {type(exc).__name__}"
+            continue
+        except Exception as exc:  # anything else is a bug; it still skips just this repo
             logger.warning("wiki refresh: can't scan %s: %s", repo.name, exc, exc_info=True)
             result.skipped[repo.name] = f"cannot scan: {type(exc).__name__}"
             continue
