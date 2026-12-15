@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from auditor.fsutil import atomic_write_text
 from conductor.schemas import MithrandirStatus, validate_status_dict
 
 logger = logging.getLogger(__name__)
@@ -72,12 +73,7 @@ def latest_urls(base: str | None = None) -> tuple[str, str]:
 
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.replace(path)
+    atomic_write_text(path, text)
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:

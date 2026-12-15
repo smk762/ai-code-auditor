@@ -18,8 +18,6 @@ import fcntl
 import hashlib
 import json
 import logging
-import os
-import tempfile
 import time
 import uuid
 from collections.abc import Iterator
@@ -29,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import secret_screen
+from auditor.fsutil import atomic_write_text
 from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
 
 logger = logging.getLogger(__name__)
@@ -149,15 +148,7 @@ def _usage_dict(usage: Any) -> dict[str, Any]:
 def _write_atomic(path: Path, text: str) -> None:
     """Write via a temp file unique to this writer, then replace: concurrent writers never share
     (or steal) a temp path, and a reader never sees a truncated file."""
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    os.close(fd)
-    tmp = Path(name)
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    atomic_write_text(path, text)
 
 
 class StateUnreadable(RuntimeError):

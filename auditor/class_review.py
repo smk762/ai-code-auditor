@@ -23,13 +23,13 @@ Evidence only: nothing here writes a class onto a pack, a class pack or a guard.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.hashing import sha256_hex
 from sqlalchemy import text
 
 from auditor import finding_embeddings as fe
@@ -84,7 +84,7 @@ def active_packs(output_dir: str | Path, *, repo: str = "") -> list[dict[str, An
 
 
 def _sha(identity: str, t: str) -> str:
-    return hashlib.sha256(f"{identity}\n{t}".encode()).hexdigest()[:24]
+    return sha256_hex(f"{identity}\n{t}".encode())[:24]
 
 
 def vectors(output_dir: str | Path, packs: list[dict[str, Any]], *, embedder: fe.Embedder | None = None,
