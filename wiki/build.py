@@ -18,7 +18,7 @@ from typing import Any
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor.fsutil import atomic_write_text
-from auditor.repo_resolver import resolve_scan_root
+from auditor.repo_resolver import RESOLVE_ERRORS, resolve_scan_root
 from auditor.spend_ledger import BudgetExceeded, get_ledger
 from auditor.textio import LENIENT_TEXT
 from wiki import citations, notes as notes_mod, pages as pages_mod
@@ -144,7 +144,11 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
             continue
         try:
             jobs, cached, oversize = notes_mod.scan_notes(repo, out)
-        except Exception as exc:  # e.g. mirror missing; other repos go on
+        except RESOLVE_ERRORS as exc:  # e.g. mirror missing or unreadable: expected; other repos go on
+            logger.warning("wiki build: can't scan %s: %s", repo.name, exc)
+            res.skipped = f"cannot scan: {type(exc).__name__}: {exc}"[:300]
+            continue
+        except Exception as exc:  # anything else is a bug; other repos still go on
             logger.warning("wiki build: can't scan %s: %s", repo.name, exc, exc_info=True)
             res.skipped = f"cannot scan: {type(exc).__name__}: {exc}"[:300]
             continue

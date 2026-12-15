@@ -171,6 +171,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -3821,7 +3822,7 @@ def repos_status() -> JSONResponse:
     """
     from auditor.diff_auditor import git_ref_arg
     from auditor.git_ops import get_current_branch, is_working_tree_clean, is_in_conflict_state
-    from auditor.repo_resolver import resolve_repo_path, select_branch
+    from auditor.repo_resolver import RESOLVE_ERRORS, resolve_repo_path, select_branch
 
     cfg = load_ecosystem_config()
     results = []
@@ -3846,7 +3847,12 @@ def repos_status() -> JSONResponse:
 
         try:
             repo_path = resolve_repo_path(repo)
-        except Exception as exc:  # one repo's path error goes in its row, not the whole list
+        except RESOLVE_ERRORS as exc:  # a missing or refused checkout: expected, its row says so
+            entry["diff_error"] = f"path error: {exc}"
+            entry["path_missing"] = True
+            results.append(entry)
+            continue
+        except Exception as exc:  # anything else is a bug, still kept to its row, not the whole list
             logger.warning("repos status: %s: path error: %s", repo.name, exc, exc_info=True)
             entry["diff_error"] = f"path error: {exc}"
             entry["path_missing"] = True
@@ -4874,7 +4880,10 @@ def get_similar_packs(
                          before=when(before), after=when(after), max_distance=max_distance, k=k)
     except HTTPException:
         raise
-    except Exception as exc:  # a DB without the feature, or down, is "unavailable", never a 500 page
+    except SQLAlchemyError as exc:  # the DB down: expected, "unavailable" (no pgvector reads as unavailable already)
+        logger.warning("similar packs for %s: %s", pack_id, exc)
+        res = {"available": False, "matches": [], "reason": type(exc).__name__}
+    except Exception as exc:  # anything else is a bug, and still "unavailable", never a 500 page
         logger.warning("similar packs for %s: %s", pack_id, exc, exc_info=True)
         res = {"available": False, "matches": [], "reason": type(exc).__name__}
     if res.get("matches"):
@@ -4893,7 +4902,10 @@ def get_area_recurrence_json(repo: str = Query("", max_length=200)) -> JSONRespo
     g = area_recurrence.gate(_output_dir())
     try:
         res = area_recurrence.scan(repo=repo)
-    except Exception as exc:  # a DB without the feature, or down, is "unavailable", never a 500
+    except SQLAlchemyError as exc:  # the DB down: expected, "unavailable" (no pgvector reads as unavailable already)
+        logger.warning("area recurrence scan: %s", exc)
+        res = {"available": False, "pairs": [], "reason": type(exc).__name__}
+    except Exception as exc:  # anything else is a bug, and still "unavailable", never a 500
         logger.warning("area recurrence scan: %s", exc, exc_info=True)
         res = {"available": False, "pairs": [], "reason": type(exc).__name__}
     return JSONResponse(res | {"gate": g, "curve": area_recurrence.curve(_output_dir())})
