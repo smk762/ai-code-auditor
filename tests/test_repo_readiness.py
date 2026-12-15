@@ -525,3 +525,72 @@ def test_this_repo_passes_the_checks_that_failed_it_falsely() -> None:
     for check in (rr.check_linter, rr.check_ci_type_check, rr.check_deps_pinned, rr.check_ci_tests):
         got = check(tree, c)
         assert got.status == PASS, (check.__name__, got)
+
+
+# ── a reusable workflow's steps run only as its caller's inputs say (#932) ────
+
+PYTHON_CI = (Path(__file__).parent / "fixtures/readiness/python-ci.yml").read_text(encoding="utf-8")
+
+
+def _python_ci_caller(files: dict, **with_: object) -> tuple[DictTree, rr.Ctx]:
+    """A repo of *files* whose CI calls a copy of argus-ci's python-ci.yml, passing *with_*: its tree and ctx."""
+    w = "".join(f"      {k}: {json.dumps(v)}\n" for k, v in with_.items())
+    files[".github/workflows/ci.yml"] = ("jobs:\n  ci:\n    uses: smk762/argus-ci/.github/workflows/python-ci.yml@v1\n"
+                                         + ("    with:\n" + w if w else ""))
+    return DictTree(files), ctx(trees={"argus-ci": DictTree({".github/workflows/python-ci.yml": PYTHON_CI}),
+                                       "argus-cortex": CORTEX})
+
+
+@pytest.mark.parametrize(("with_", "want"), [
+    ({}, FAIL),                                    # cov-fail-under defaults to 0: coverage off
+    ({"cov-fail-under": 0}, FAIL),
+    ({"cov-fail-under": 80}, PASS),
+    ({"cov-fail-under": "${{ vars.FLOOR }}"}, PASS),  # not known here: the step may run with a floor
+])
+def test_python_ci_counts_a_coverage_floor_only_when_its_caller_sets_one(with_: dict, want: str) -> None:
+    """argus-curator set no cov-fail-under and read `pass: CI runs with --cov-fail-under`: the step names the flag
+    whatever the input is, and gates it in shell on the input being non-zero."""
+    files = {"src/a.py": "", "tests/test_a.py": ""}
+    r = rr.check_coverage_threshold(*_python_ci_caller(files, **with_))
+    assert r.status == want, r.detail
+
+
+@pytest.mark.parametrize(("with_", "want"), [
+    ({}, FAIL),                     # typecheck defaults to false: its steps don't run
+    ({"typecheck": False}, FAIL),
+    ({"typecheck": True}, PASS),    # argus-ci's mypy runner, typecheck/check.py
+])
+def test_python_ci_runs_its_type_check_only_when_its_caller_turns_it_on(with_: dict, want: str) -> None:
+    """argus-cortex (typecheck: true) read unknown: the step runs `.venv/bin/python "$check" check`, never `mypy`."""
+    files = {"src/a.py": "", "tests/test_a.py": ""}
+    r = rr.check_ci_type_check(*_python_ci_caller(files, **with_))
+    assert r.status == want, r.detail
+
+
+def test_a_step_gated_on_an_input_counts_by_the_callers_value_else_the_default() -> None:
+    called = ("on:\n  workflow_call:\n    inputs:\n      lint:\n        type: boolean\n        default: true\n"
+              "      mode:\n        type: string\n        default: ''\njobs:\n  j:\n    if: inputs.mode != 'off'\n"
+              "    steps:\n      - if: inputs.lint\n        run: ruff check .\n"
+              "      - if: ${{ !inputs.lint }}\n        run: echo no lint\n")
+    trees = {"argus-ci": DictTree({".github/workflows/w.yml": called}), "argus-cortex": CORTEX}
+
+    def lint(w: str) -> str:
+        files = {"a.py": "", ".github/workflows/ci.yml":
+                 "jobs:\n  c:\n    uses: smk762/argus-ci/.github/workflows/w.yml@v1\n" + w}
+        return rr.check_ci_lint(DictTree(files), ctx(trees=trees)).status
+
+    assert lint("") == PASS                                   # the default turns it on
+    assert lint("    with:\n      lint: false\n") == FAIL     # the caller turns it off
+    assert lint("    with:\n      mode: 'off'\n") == FAIL     # the whole job is off
+    assert lint("    with:\n      lint: ${{ github.event_name == 'push' }}\n") == PASS  # unknown: may run
+    # The repo's own workflow: its inputs aren't known (workflow_dispatch), so nothing is skipped.
+    own = {"a.py": "", ".github/workflows/ci.yml": "on: push\njobs:\n  j:\n    steps:\n"
+           "      - if: inputs.lint\n        run: ruff check .\n"}
+    assert rr.check_ci_lint(DictTree(own), ctx()).status == PASS
+
+
+def test_a_zero_coverage_floor_on_the_command_line_is_no_threshold() -> None:
+    for flag, want in (("--cov-fail-under=0", FAIL), ("--cov-fail-under 0", FAIL), ("--cov-fail-under='0.0'", FAIL),
+                       ("--cov-fail-under=70", PASS), ("--fail-under=0", FAIL)):
+        files = {"a.py": "", ".github/workflows/ci.yml": f"jobs:\n  t:\n    steps:\n      - run: pytest --cov=a {flag}\n"}
+        assert _run_one("coverage_threshold", files, TEST_ENV_READY).status == want, flag
