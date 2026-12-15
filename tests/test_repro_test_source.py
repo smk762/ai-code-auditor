@@ -9,7 +9,7 @@ from auditor import evidence, repro_fidelity
 from auditor import trust_metrics as tm
 from auditor.agent_pack import AgentCodingPack, load_pack, record_validation_attempt, write_pack
 from tests.test_agent_pack import _mk_pack
-from tests.test_evidence import FIX, NEW_TEST, _post, host_python, mono  # noqa: F401  (fixtures)
+from tests.test_evidence import FIX, NEW_TEST, _post
 
 MARK = "UNIQUE_TEST_SOURCE_MARK"
 
@@ -67,7 +67,7 @@ def test_decide_keeps_the_changed_paths_classified_and_capped() -> None:
 
 # ── through validate_patch ───────────────────────────────────────────────────
 
-def test_a_repro_resolution_stores_the_test_it_ran_and_the_response_leaves_it_out(mono) -> None:  # noqa: F811
+def test_a_repro_resolution_stores_the_test_it_ran_and_the_response_leaves_it_out(mono) -> None:
     body = _post(patch=FIX + NEW_TEST, pack_id=mono["pack"])
     assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro"
     assert "repro_sources" not in body["evidence"]  # the agent wrote the test; it doesn't need it back
@@ -77,13 +77,13 @@ def test_a_repro_resolution_stores_the_test_it_ran_and_the_response_leaves_it_ou
     assert ev["changed_paths"] == {"tests": ["svc/tests/test_calc.py"], "non_code": [], "code": ["svc/app/calc.py"]}
 
 
-def test_a_decision_that_is_not_repro_stores_no_source(mono) -> None:  # noqa: F811
+def test_a_decision_that_is_not_repro_stores_no_source(mono) -> None:
     _post(patch=FIX, pack_id=mono["pack"])  # no test: unverified
     ev = load_pack(mono["out"], mono["pack"])["verification"]["evidence"]
     assert ev["kind"] == "none" and "repro_sources" not in ev
 
 
-def test_the_attempt_history_does_not_grow_with_the_source(mono) -> None:  # noqa: F811
+def test_the_attempt_history_does_not_grow_with_the_source(mono) -> None:
     _post(patch=FIX + NEW_TEST, pack_id=mono["pack"])
     [attempt] = load_pack(mono["out"], mono["pack"])["verification"]["attempts"]
     assert attempt["evidence"] == "repro" and "def test_add" not in str(attempt)

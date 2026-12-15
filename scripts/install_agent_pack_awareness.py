@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor.pack_awareness import (  # noqa: E402
+from auditor.pack_awareness import (
     BASE_URL_VAR,
     DEFAULT_API_BASE,
     base_url_source,

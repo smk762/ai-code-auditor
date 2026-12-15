@@ -72,6 +72,11 @@ HOOK_MATCHER = "Edit|Write|MultiEdit"
 HOOK_TIMEOUT_S = 60
 
 
+def _listed_models() -> str:
+    """LISTED_MODELS as the flow names them: what each is, its agent id and its suite file line."""
+    return "; ".join(f"{name} (`{aid}`, line `{var}`)" for name, aid, var in agent_tokens.LISTED_MODELS)
+
+
 def _body(repo: str, api_base: str) -> str:
     base = api_base.rstrip("/")
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
@@ -80,6 +85,8 @@ The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Cl
 beside your agent token) or else the Argus suite file `~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings`
 says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`. In
 neither place? Ask the user; don't guess, and don't open settings or env files to find it.
+
+**Which models.** {agent_tokens.LISTED_ONLY} The listed models: {_listed_models()}.
 
 1. **Bundle (one call):** `GET {base}/audit/packs/bundle?repo={repo}`
    (world model + ranked specialist packs + token-capped `briefs_markdown`;
@@ -90,13 +97,9 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
    (send `X-API-Token: $AI_AUDIT_AGENT_TOKEN`, your own agent token, from your environment; the shared
    people-and-CLI token is not for agents. It must be the token of the model you are running as: the answer's
    `attribution.agent` names who is credited. If it is empty or credits another model, read only your model's
-   line from the Argus suite file (your own first, then `/etc/argus/suite.env`):
-   `{agent_tokens.SUITE_TOKEN_COMMAND}`
-   (`AUDIT_WORK_SONNET`, `AUDIT_WORK_HAIKU` or `AUDIT_WORK_FABLE` on those models;
-   {agent_tokens.SUITE_OTHER_NOTE});
-   never print it or source the whole file. If that fails or you get a 401, stop and say so,
-   never work under another model's token, and ask the user for an agent token (`ai-audit agent-token add --agent <tool>:<model> --scope work`);
-   don't open settings or env files to find it.
+   line from the Argus suite file (your own first, then `/etc/argus/suite.env`), with `AUDIT_WORK_OPUS` replaced by
+   the line the list above gives your model: `{agent_tokens.SUITE_TOKEN_COMMAND}`;
+   never print it or source the whole file. {agent_tokens.TOKEN_ASK}
    Send it only to an `https://` base or to localhost, never over plain `http://` to another host).
 3. **Fix:** `ai-audit repair --pack-id <id>` (agent-composer repair loop; fetches the pack for you;
    HTTP: `POST http://127.0.0.1:9150/api/repair/run` `{{"pack_id":"<id>","mode":"review"}}`),
@@ -120,6 +123,8 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
 **Stuck?** If the pack is wrong, can't be reproduced, or you're blocked, say so before moving on:
 `POST {base}/audit/packs/<id>/feedback` `{{"category":"false_positive|cant_reproduce|blocked_by_env|blocked_on_repo|too_big|unclear|already_fixed|harness_problem|other","message":"<what you saw and tried>","agent":"<tool>:<model>"}}`.
 It never changes the pack's status (release your claim separately); the next agent sees it in the brief.
+**Copied code?** If the flagged code copies a pattern from elsewhere in the repo, fixed or not, send the same call with
+`"category":"root_example"` and `"copied_from":"<path>:<line>"` of the original, so the root gets fixed, not each copy.
 
 **Guard tasks:** a `pack-class-<class>` pack eliminates a whole class of finding with one guard
 (a lint rule or a shared helper). When the bundle offers one, prefer it over fixing its children

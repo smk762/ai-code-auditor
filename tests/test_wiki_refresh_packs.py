@@ -6,13 +6,13 @@ import json
 import threading
 from datetime import datetime, timedelta, timezone
 
-from tests.test_wiki_refresh import _commit, eco, reply  # noqa: F401 — eco is a fixture
+from tests.test_wiki_refresh import _commit, reply
 from tests.test_wiki import FakeClient
 from wiki import refresh as rf
 from wiki.batch import Runner
 
 
-def test_naive_built_at_does_not_crash_the_plan(eco) -> None:  # noqa: F811
+def test_naive_built_at_does_not_crash_the_plan(eco) -> None:
     out, repo = eco
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
     (repo / "README.md").write_text("# svc\n")
@@ -37,7 +37,7 @@ def test_a_status_probe_never_refuses_a_starting_refresh(tmp_path) -> None:
     assert not rf.is_running(out)
 
 
-def test_internal_pages_off_the_site_wait_the_internal_interval(eco, monkeypatch, set_limits) -> None:  # noqa: F811
+def test_internal_pages_off_the_site_wait_the_internal_interval(eco, monkeypatch, set_limits) -> None:
     out, repo = eco
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
     (repo / "README.md").write_text("# svc\n")

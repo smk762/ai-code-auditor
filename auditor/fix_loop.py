@@ -150,7 +150,7 @@ PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
                   {"summary": _SUMMARY, "pack_tests": {"type": "array", "items": {"type": "string"}, "description":
                       "the test ids or test files in your changes that prove the fix"}}, ["summary"]),
               _fn("give_up", "Stop without a fix, and say why.",
-                  {"category": {"type": "string", "enum": list(pack_feedback.CATEGORIES)},
+                  {"category": {"type": "string", "enum": list(pack_feedback.STOP_CATEGORIES)},
                    "message": {"type": "string", "description": "what you saw and tried"}}, ["category", "message"])]
 CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
             _fn("done", "The fix is complete: the loop commits and pushes it.", {"summary": _SUMMARY}, ["summary"]),

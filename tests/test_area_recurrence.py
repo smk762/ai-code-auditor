@@ -7,7 +7,7 @@ from pathlib import Path
 from auditor import area_recurrence as ar
 from auditor import recurrence_labels as rl
 from auditor.agent_pack import rebuild_index
-from tests.test_finding_embeddings import FAKE, _pack, pg, pg_env  # noqa: F401 - pg_env is a fixture
+from tests.test_finding_embeddings import FAKE, _pack, pg
 from tests.test_recurrence_labels import _item, _queue
 
 
@@ -58,7 +58,7 @@ def test_a_match_is_flagged_only_in_the_same_file_close_resolved_before_and_whil
 
 
 @pg
-def test_scan_finds_active_packs_with_a_close_earlier_resolved_pack_in_the_same_file(pg_env) -> None:  # noqa: F811
+def test_scan_finds_active_packs_with_a_close_earlier_resolved_pack_in_the_same_file(pg_env) -> None:
     from auditor import finding_embeddings as fe
 
     engine, out, _profile, _ = pg_env
@@ -104,7 +104,7 @@ def test_the_brief_line_goes_to_the_note_arm_only_while_the_gate_passes_and_quot
 
 
 @pg
-def test_outcome_counts_areas_that_came_back_after_an_area_recurrence_was_resolved(pg_env) -> None:  # noqa: F811
+def test_outcome_counts_areas_that_came_back_after_an_area_recurrence_was_resolved(pg_env) -> None:
     from auditor import finding_embeddings as fe
 
     engine, out, _profile, _ = pg_env
@@ -125,7 +125,7 @@ def test_outcome_counts_areas_that_came_back_after_an_area_recurrence_was_resolv
 
 
 @pg
-def test_outcome_judges_a_pack_by_the_row_that_qualified_it(pg_env) -> None:  # noqa: F811
+def test_outcome_judges_a_pack_by_the_row_that_qualified_it(pg_env) -> None:
     # pack-ai-code-auditor-3a27be6d69: `a` took each pack's newest row, whatever its status or embedder. A later
     # row that isn't resolved (resolved_at NULL) made every comparison NULL, so came_back was silently false.
     import sqlalchemy as sa

@@ -23,7 +23,7 @@ merge policy (``autonomy.POLICY_PATHS``).
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -69,7 +69,7 @@ def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None
     if not (by or "").strip():
         raise GrantError("a revocation names the person who made it (by)")
     now = now or datetime.now(UTC)
-    if not any(g["id"] == grant_id for g in live(output_dir, now=now)):
+    if not merge_grants.revocable(merge_grants._read(output_dir, LOG_NAME), grant_id, now):
         raise GrantError(f"no live tag grant {grant_id!r}")
     row = {"action": "revoke", "id": "tgr-" + uuid.uuid4().hex[:10], "grant": grant_id,
            "at": now.isoformat(timespec="seconds"), "reason": reason.strip(), "by": by.strip(),
@@ -79,8 +79,9 @@ def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None
 
 
 def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
-    """Tag grants not revoked and not expired, oldest first. A line without an id, a readable expiry within
-    ``MAX_DAYS`` of its date, one repo or a known level grants nothing."""
+    """Tag grants not revoked and live by their dates (:func:`merge_grants.in_window`: not expired, at most
+    ``MAX_DAYS`` long, and not dated ahead of this host's clock), oldest first. A line without an id, one repo or a
+    known level grants nothing."""
     now = now or datetime.now(UTC)
     grants: dict[str, dict[str, Any]] = {}
     for row in merge_grants._read(output_dir, LOG_NAME):
@@ -90,8 +91,7 @@ def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -
             grants.pop(str(row.get("grant")), None)
     out = []
     for g in grants.values():
-        exp, at = merge_grants._when(g.get("expires")), merge_grants._when(g.get("at"))
-        if exp is None or at is None or exp <= now or exp - at > timedelta(days=merge_grants.MAX_DAYS):
+        if not merge_grants.in_window(g, now):
             continue
         repo = g.get("repo")
         if not isinstance(repo, str) or not repo or repo == merge_grants.ANY or not is_level(g.get("level")):

@@ -104,11 +104,31 @@ SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH
 SUITE_FILE = "/etc/argus/suite.env"  # the host-wide copy; a person's own comes first
 USER_SUITE_FILE = '"${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env"'  # as the shell command names it
 SUITE_TOKEN_VARS = ("AUDIT_WORK_OPUS", "AUDIT_WORK_SONNET", "AUDIT_WORK_HAIKU", "AUDIT_WORK_FABLE")
-# Any other tool or model keeps its token under the name suite_var gives it, the line `agent-token add --suite-line`
-# prints. Without this, a Grok session read only the Claude names, found none for itself and stopped.
-SUITE_OTHER_EXAMPLE = "AUDIT_WORK_CURSOR_GROK_4_7"  # suite_var("cursor:grok-4.7", "work"); a test holds them equal
-SUITE_OTHER_NOTE = ("on any other tool or model, AUDIT_WORK_<TOOL>_<MODEL>, the line `ai-audit agent-token add "
-                    "--suite-line` prints (" + SUITE_OTHER_EXAMPLE + " for Grok 4.7 in Cursor)")
+# The models that may work packs: what each is, its agent id, and the suite file line that holds its token
+# (suite_var of the id; a test holds them equal). An agent running as any other model stops and asks the user to
+# switch; it never asks for a token of its own (a Cursor session on cursor:composer did, since nothing named which
+# models were meant). To list a model, a person adds it here and issues its token with `agent-token add --suite-line`.
+LISTED_MODELS: tuple[tuple[str, str, str], ...] = (
+    ("Claude Opus 5.5 in Claude Code", "claude-code:claude-opus-5.5", "AUDIT_WORK_OPUS"),
+    ("Claude Sonnet 5.5 in Claude Code", "claude-code:claude-sonnet-5.5", "AUDIT_WORK_SONNET"),
+    ("Claude Haiku 5.5 in Claude Code", "claude-code:claude-haiku-5.5", "AUDIT_WORK_HAIKU"),
+    ("Claude Fable 5.2 in Claude Code", "claude-code:claude-fable-5.2", "AUDIT_WORK_FABLE"),
+    ("Grok 4.7 in Cursor", "cursor:grok-4.7", "AUDIT_WORK_CURSOR_GROK_4_7"),
+    ("Gemini 4 Neon in Antigravity", "antigravity:gemini-4-neon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_NEON"),
+    ("Gemini 4 Carbon in Antigravity", "antigravity:gemini-4-carbon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_CARBON"),
+)
+SUITE_OTHER_EXAMPLE = "AUDIT_WORK_CURSOR_GROK_4_7"  # a non-Claude line, so a Grok session finds its own name
+SUITE_OTHER_NOTE = ("the listed models, each with its agent id and line: "
+                    + "; ".join(f"{name} ({aid}): {var}" for name, aid, var in LISTED_MODELS))
+LISTED_ONLY = (
+    "Only the listed models may work packs. If you are running as any other model, in any tool, stop before claiming "
+    "anything and tell the user to switch this session to one of the listed models: don't ask for a token for your "
+    "model, and never use a listed model's token.")
+# What a listed model whose token is missing or refused asks for: its own listed id, never one of its choosing.
+ISSUE_OWN = ("The user issues yours with `ai-audit agent-token add --agent <your listed agent id> --scope work "
+             "--suite-line`; don't open .env or settings files to find it.")
+TOKEN_ASK = ("If you are a listed model and that fails (no line for you) or you still get a 401, stop and say so: "
+             "never work under another model's token or the shared one. " + ISSUE_OWN)
 
 
 def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (USER_SUITE_FILE, SUITE_FILE)) -> str:
@@ -121,15 +141,13 @@ def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (
 
 SUITE_TOKEN_COMMAND = suite_token_command()
 SUITE_TOKEN_STEP = (
-    "Use the work token of the model you are running as. Say which model that is, then check the token you hold: "
-    "every claim and validate_patch answer names the agent it credits (`attribution.agent`), which must be your own "
-    "tool and model. If AI_AUDIT_AGENT_TOKEN is empty or credits another model, load your model's line from the Argus "
-    "suite file (your own ~/.config/argus/suite.env first, then " + SUITE_FILE + "), reading only that one line and "
-    "never printing it: `" + SUITE_TOKEN_COMMAND + "` "
-    "(AUDIT_WORK_SONNET, AUDIT_WORK_HAIKU or AUDIT_WORK_FABLE on those models; " + SUITE_OTHER_NOTE + "). Don't source the whole file: it also "
-    "holds the shared token and provider keys. If that fails (no token for your model) or you still get a 401, stop "
-    "and say so: never work under another model's token or the shared one. Ask the user for a token "
-    "(`ai-audit agent-token add --agent <tool>:<model> --scope work`); don't search .env or settings files for it."
+    "Use the work token of the model you are running as. Say which model that is. " + LISTED_ONLY + " Then check "
+    "the token you hold: every claim and validate_patch answer names the agent it credits (`attribution.agent`), which "
+    "must be your own tool and model. If AI_AUDIT_AGENT_TOKEN is empty or credits another model, load your model's "
+    "line from the Argus suite file (your own ~/.config/argus/suite.env first, then " + SUITE_FILE + "), reading only "
+    "that one line and never printing it: `" + SUITE_TOKEN_COMMAND + "`, with AUDIT_WORK_OPUS replaced by your line ("
+    + SUITE_OTHER_NOTE + "). Don't source the whole file: it also holds the shared token and provider keys. "
+    + TOKEN_ASK
 )
 
 # What a ``work`` token may call. Every other write route needs ``admin``.
@@ -468,7 +486,8 @@ def listing(*, now: datetime | None = None) -> list[dict[str, Any]]:
 
 def suite_var(agent: str, scope: str) -> str:
     """The Argus suite file variable a machine keeps this token in: ``AUDIT_WORK_<MODEL>`` (OPUS, SONNET, HAIKU, FABLE)
-    for a Claude Code work token, which is what agents read (SUITE_TOKEN_STEP); a suggested name otherwise."""
+    for a Claude Code work token, ``AUDIT_<SCOPE>_<TOOL>_<MODEL>`` otherwise: LISTED_MODELS names the lines agents
+    read (SUITE_TOKEN_STEP)."""
     tool, _, model = agent.partition(":")
     if tool == "claude-code" and scope == "work":
         for var in SUITE_TOKEN_VARS:

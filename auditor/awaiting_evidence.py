@@ -283,8 +283,8 @@ def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
         r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
                 limit=limits.count("nightly.awaiting_evidence_prs"))
         return dict(r["counts"])
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
-        logger.warning("awaiting-evidence pass failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never raises, the error is in the result
+        logger.warning("awaiting-evidence pass failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

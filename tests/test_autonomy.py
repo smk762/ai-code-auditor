@@ -493,18 +493,42 @@ def test_a_profiles_level_era_file_still_loads_and_stays_report_only(tmp_path: P
     assert d.rank == "report" and not d.may_open_pr
 
 
-@pytest.mark.parametrize("raw", [{"ceiling": "yolo"}, {"default": "merge", "ceiling": "pr"}, {"floor": "merge"},
-                                 {"earn": {"LOW": 0}}, {"earn": {"LOW": True}}, {"earn": {"URGENT": 5}},
-                                 {"mature_days": True}, {"mature_days": -1}, {"effectiveness": {"signal": "scan"}},
-                                 {"effectiveness": {"tolerance": 1.5}}, {"effectiveness": {"tolerance": {"URGENT": .1}}},
-                                 {"effectiveness": {"window": 10, "min_sample": 20}},
-                                 {"effectiveness": {"windows": 10}}, {"sensitive": {"title_patterns": ["("]}},
-                                 {"sensitive": {"globs": ["*x*"]}},
-                                 {"overrides": [{"agent": "Cursor Agent", "rank": "report", "reason": "r"}]},
-                                 {"overrides": [{"tier": "URGENT", "rank": "report", "reason": "r"}]},
-                                 {"overrides": [{"level": "sometimes", "reason": "r"}]}])
-def test_a_bad_config_is_refused(raw: dict) -> None:
-    with pytest.raises(ValueError):
+def test_a_minimal_valid_config_loads_without_error() -> None:
+    assert _load({}) == au.Config()
+    c = _load({"floor": "report", "default": "pr", "ceiling": "merge", "mature_days": 0, "earn": {"LOW": 1},
+               "effectiveness": {"signal": "linked", "window": 20, "min_sample": 20, "tolerance": 0.1},
+               "sensitive": {"title_patterns": [r"\bdrop\b"]},
+               "overrides": [{"agent": CUR, "tier": "LOW", "rank": "report", "reason": "r"}]})
+    assert (c.floor, c.default, c.ceiling, c.mature_days, c.earn["LOW"]) == ("report", "pr", "merge", 0, 1)
+    assert (c.effectiveness_signal, c.effectiveness_window, c.effectiveness_min_sample) == ("linked", 20, 20)
+    assert c.effectiveness_tolerance["LOW"] == 0.1 and len(c.sensitive_titles) == 1
+    assert c.overrides == ({"agent": CUR, "tier": "LOW", "repo": "*", "rank": "report", "reason": "r"},)
+
+
+@pytest.mark.parametrize(("raw", "match"), [
+    ({"ceiling": "yolo"}, r"ceiling: 'yolo' is not one of"),
+    ({"default": "merge", "ceiling": "pr"}, r"need floor <= default <= ceiling"),
+    ({"floor": "merge"}, r"need floor <= default <= ceiling"),
+    ({"earn": {"LOW": 0}}, r"earn\.LOW: must be a positive integer"),
+    ({"earn": {"LOW": True}}, r"earn\.LOW: must be a positive integer"),
+    ({"earn": {"URGENT": 5}}, r"earn: unknown tier 'URGENT'"),
+    ({"mature_days": True}, r"mature_days: must be a non-negative integer"),
+    ({"mature_days": -1}, r"mature_days: must be a non-negative integer"),
+    ({"effectiveness": {"signal": "scan"}}, r"effectiveness\.signal: 'scan' is not one of"),
+    ({"effectiveness": {"tolerance": 1.5}}, r"effectiveness\.tolerance\.LOW: must be a rate between 0 and 1"),
+    ({"effectiveness": {"tolerance": {"URGENT": .1}}}, r"effectiveness\.tolerance: unknown tier 'URGENT'"),
+    ({"effectiveness": {"window": 10, "min_sample": 20}}, r"effectiveness\.min_sample: can't exceed the window"),
+    ({"effectiveness": {"windows": 10}}, r"effectiveness\.windows: unknown key"),
+    ({"sensitive": {"title_patterns": ["("]}}, r"sensitive\.title_patterns: '\('"),
+    ({"sensitive": {"globs": ["*x*"]}}, r"sensitive\.globs: unknown key"),
+    ({"overrides": [{"agent": "Cursor Agent", "rank": "report", "reason": "r"}]},
+     r"overrides\[0\]: agent 'Cursor Agent' is not a canonical agent id"),
+    ({"overrides": [{"tier": "URGENT", "rank": "report", "reason": "r"}]},
+     r"overrides\[0\]: tier 'URGENT' is not one of"),
+    ({"overrides": [{"level": "sometimes", "reason": "r"}]}, r"overrides\[0\]: needs a rank"),
+])
+def test_a_bad_config_is_refused(raw: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
         _load(raw)
 
 

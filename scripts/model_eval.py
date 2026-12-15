@@ -63,19 +63,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import anthropic
+
+from auditor import prompt_gate, prompt_retention, secret_screen
+from auditor.chunker import extract_code_units
+from auditor.config import ModelProviderConfig, load_ecosystem_config
+from auditor.contracts import CodeUnit
+from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json
+from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
+from auditor.repo_scanner import scan_repo
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import anthropic  # noqa: E402
-
-from auditor import prompt_gate, prompt_retention, secret_screen  # noqa: E402
-from auditor.chunker import extract_code_units  # noqa: E402
-from auditor.config import ModelProviderConfig, load_ecosystem_config  # noqa: E402
-from auditor.contracts import CodeUnit  # noqa: E402
-from auditor.ecosystem_briefing import build_repo_briefing  # noqa: E402
-from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json  # noqa: E402
-from auditor.repo_resolver import resolve_repo_path, resolve_scan_root  # noqa: E402
-from auditor.repo_scanner import scan_repo  # noqa: E402
 
 # $ per 1M tokens (input, output) — Anthropic first-party rates.
 PRICES = {

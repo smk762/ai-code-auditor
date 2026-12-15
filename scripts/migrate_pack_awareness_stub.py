@@ -29,13 +29,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import check_pack_awareness as drift  # noqa: E402
+import check_pack_awareness as drift
 
-from auditor.pack_awareness import (  # noqa: E402
+from auditor.pack_awareness import (
     AGENTS_RELPATH,
     FLOW_ROUTE,
     MARKER_START,
@@ -45,6 +44,8 @@ from auditor.pack_awareness import (  # noqa: E402
     render_agents_section,
     render_rule,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
 
 BRANCH = "chore/agent-flow-stub"
 TITLE = "Fetch the agent-pack flow from the audit API instead of committing it"

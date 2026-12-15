@@ -74,7 +74,8 @@ def test_safe_join_never_returns_a_path_outside_its_root(tmp_path: Path, rel: st
         got = safe_join(root, rel)
     except ValueError:
         return
-    assert got.is_relative_to(root.resolve())
+    # is_relative_to is lexical: root/../x and root/link/x still start with the root, yet resolve outside it.
+    assert got.resolve().is_relative_to(root.resolve())
 
 
 MEMBER_NAMES = st.one_of(rel_paths.filter(bool), rel_paths.map(lambda p: "/" + p), st.just("../escape"))

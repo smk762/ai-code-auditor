@@ -252,6 +252,24 @@ def test_a_remote_embedder_refuses_code_from_a_repo_that_did_not_opt_in(
     assert len(sent) == 1
 
 
+def test_a_remote_embedder_refuses_a_query_once_an_indexed_repo_opts_out(
+        repos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-0bbcd898eb: search embedded the query remotely with no opt-in check, so a repo
+    that opted out after the build still had queries about it (code pasted in, say) sent out."""
+    cfg = EmbedderProviderConfig(provider="openai-compatible", model="m", dim=4,
+                                 endpoint="https://api.openai.com/v1/embeddings")
+    index = EmbeddingIndex(path=str(tmp_path / "idx.faiss"), provider_config=cfg)
+    sent: list[str] = []
+    monkeypatch.setattr(index, "_remote_openai_embedding", lambda text: sent.append(text) or [1.0, 0, 0, 0])
+    index.rebuild([_unit(OPEN)])
+    assert index.search("where is the token checked?", top_k=1)
+    assert len(sent) == 2
+    repos({OPEN: None, CLOSED: None})  # OPEN opts out
+    with pytest.raises(OutsideModelRefused, match=OPEN):
+        index.search("def check(token): ...", top_k=1)
+    assert len(sent) == 2
+
+
 @pytest.mark.parametrize("endpoint,cls", [
     ("http://0.0.0.0:11434", "local"),                       # unspecified bind address (counted as local before)
     ("http://[::]:11434/v1", "local"),                       # IPv6 unspecified, the same bind address
@@ -272,3 +290,15 @@ def test_only_loopback_private_and_link_local_literals_are_local(endpoint: str, 
 @pytest.mark.parametrize("model", ["ollamahost/claude-opus-5-5", "ollama-cloud/qwen", "ollamax"])
 def test_a_name_that_only_starts_like_ollama_is_not_local(model: str) -> None:
     assert model_scope.provider_class(model) == model_scope.OUTSIDE
+
+
+@pytest.mark.parametrize("name,endpoint,cls", [
+    ("ollama", "https://ollama.com/api/chat", "outside"), ("ollama_chat", "https://api.ollama.com", "outside"),
+    ("ollama/qwen", "http://8.8.8.8:11434", "outside"), ("ollama", "http://[2001:4860::8888]:11434", "outside"),
+    ("ollama", "http://gpu-node:11434/api/generate", "local"), ("ollama", "http://127.0.0.1:11434", "local"),
+    ("ollama", "http://10.0.0.7:11434", "local"), ("ollama", "", "local"),
+])
+def test_ollama_on_a_public_address_or_ollamas_cloud_is_outside(name: str, endpoint: str, cls: str) -> None:
+    """pack-ai-code-auditor-b30e23a497: lease-node hostnames stay local; a public IP literal or Ollama's own
+    hosted API is off the operator's network."""
+    assert model_scope.provider_class(name, endpoint) == cls

@@ -80,7 +80,10 @@ def test_a_lane_that_stops_is_flagged_until_it_spends_again(tmp_path: Path, monk
     assert gone.status == "ok" and "no longer watched" in gone.detail
     (tmp_path / "again").mkdir()
     spent_again = _ledger(tmp_path / "again", [*rows, (stop + 3 * DAY, "audit")])
-    assert [c.name for c in watchdog.check_lanes(ledger_path=spent_again, now=stop + 3.2 * DAY)] == ["lanes"]
+    # pack-ai-code-auditor-0e78205333: the one aggregate "lanes" check, and ok (it is also how a missing or
+    # unreadable ledger reports, as warn or fail)
+    assert [(c.name, c.status) for c in watchdog.check_lanes(ledger_path=spent_again, now=stop + 3.2 * DAY)] == [
+        ("lanes", "ok")]
 
 
 def test_a_nightly_lane_that_skips_a_night_is_not_flagged_but_two_quiet_days_past_its_usual_gap_are(
@@ -482,6 +485,22 @@ def test_a_model_only_an_agent_id_names_is_a_notice_too(tmp_path: Path, lim, mon
     from auditor.spend_ledger import is_priced
 
     assert not is_priced("grok-4")
+
+
+def test_an_unreadable_action_log_still_returns_token_store_models(monkeypatch, caplog) -> None:
+    """A source that can't be read yields nothing; the token store still counts (agent_models)."""
+    from auditor import action_log, agent_tokens
+
+    agent_tokens.add("grok-cli:grok-4", "work")
+
+    def boom(*_a, **_k):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(action_log, "read", boom)
+    with caplog.at_level(logging.INFO, logger="auditor.watchdog"):
+        got = watchdog.agent_models(NOW)
+    assert got == [("agent token grok-cli:grok-4", "grok-4")]
+    assert "prices: action log unreadable" in caplog.text
 
 
 def test_a_price_change_is_reminded_only_within_its_notice_window(tmp_path: Path, lim) -> None:

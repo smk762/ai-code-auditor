@@ -304,6 +304,6 @@ def sync_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, A
         from conductor.publish import public_base_url
 
         return sync_packs(output_dir, public_base_url=public_base_url(), **kw)
-    except Exception as exc:  # noqa: BLE001 — a housekeeping failure must not fail the audit; logged with its trace
+    except Exception as exc:  # a housekeeping failure must not fail the audit; logged with its trace
         logger.exception("readiness packs failed")
         return {"error": str(exc)[:300]}

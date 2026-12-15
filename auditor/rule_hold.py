@@ -156,7 +156,7 @@ def judged_wrong(output_dir: str | Path, pack_id: str, *, started_at: str, statu
     start = _ts(started_at)
     if not agent or agent == PREFLIGHT_AGENT or start is None or status_after in FIXED:
         return ""
-    mine = [f for f in pack_feedback.for_pack(output_dir, pack_id)
+    mine = [f for f in pack_feedback.verdicts(pack_feedback.for_pack(output_dir, pack_id))
             if f.get("agent") == agent and (t := _ts(f.get("at"))) and t >= start]
     return "false_positive" if mine and mine[-1].get("category") == "false_positive" else ""
 
@@ -286,7 +286,7 @@ def after_session(output_dir: str | Path, night: str, *, pack_id: str, started_a
     fix, happened = fix_pack_id(source, rule), "failed"
     try:
         fix, happened = ensure_fix_pack(output_dir, source, rule, fp)
-    except Exception:  # noqa: BLE001 — the hold still saves tonight's sessions; the listing waits for the next one
+    except Exception:  # the hold still saves tonight's sessions; the listing waits for the next one
         logger.exception("pack-loop: couldn't list %s on the %s rule %s fix pack", pack_id, source, rule)
     row = {"night": night, "source": source, "rule": rule, "repo": repo, "pack_id": pack_id, "why": why,
            "severity": _severity(data), "at": started_at, "fix_pack": fix, "fix_pack_was": happened}
