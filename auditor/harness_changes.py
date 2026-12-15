@@ -485,6 +485,6 @@ def observe_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     """Pipeline tail, after the gates it reads: :func:`observe_due`. Never raises."""
     try:
         return observe_due(output_dir)
-    except Exception as exc:  # noqa: BLE001 — the change log is bookkeeping, never fatal
-        logger.warning("harness change observations failed: %s", exc)
+    except Exception as exc:  # the change log is bookkeeping, never fatal
+        logger.warning("harness change observations failed: %s", exc, exc_info=True)
         return {"error": str(exc)}

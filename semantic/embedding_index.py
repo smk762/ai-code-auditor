@@ -15,8 +15,8 @@ from auditor.contracts import CodeUnit
 from auditor.retry import with_retries
 
 try:
-    import faiss  # type: ignore
-    import numpy as np  # type: ignore
+    import faiss
+    import numpy as np
 except ImportError:
     faiss = None
     np = None

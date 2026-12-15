@@ -290,7 +290,7 @@ class SpendLedger:
         spend the ledger couldn't record never runs on past a cap. Returns the cost, 0.0 when unrecorded."""
         try:
             return self.record_usage(lane, model, usage, note=note)
-        except Exception as exc:  # noqa: BLE001 — any failure leaves the spend unrecorded
+        except Exception as exc:  # any failure leaves the spend unrecorded
             logger.exception("spend ledger record failed (%s/%s): refusing further paid calls", lane, model)
             self._unrecorded = f"{lane}/{model}: {type(exc).__name__}"
             return 0.0

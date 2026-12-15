@@ -286,7 +286,7 @@ def after_session(output_dir: str | Path, night: str, *, pack_id: str, started_a
     fix, happened = fix_pack_id(source, rule), "failed"
     try:
         fix, happened = ensure_fix_pack(output_dir, source, rule, fp)
-    except Exception:  # noqa: BLE001 — the hold still saves tonight's sessions; the listing waits for the next one
+    except Exception:  # the hold still saves tonight's sessions; the listing waits for the next one
         logger.exception("pack-loop: couldn't list %s on the %s rule %s fix pack", pack_id, source, rule)
     row = {"night": night, "source": source, "rule": rule, "repo": repo, "pack_id": pack_id, "why": why,
            "severity": _severity(data), "at": started_at, "fix_pack": fix, "fix_pack_was": happened}

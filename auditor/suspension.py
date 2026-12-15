@@ -203,7 +203,7 @@ def auto_suspend(gates_report: dict[str, Any], *, output_dir: str | Path | None 
                   gates=new, output_dir=output_dir)
     try:
         (notify or _notify)(row)
-    except Exception:  # noqa: BLE001 — the suspension stands; a failed notice must not undo or stop it
+    except Exception:  # the suspension stands; a failed notice must not undo or stop it
         logger.exception("autonomy suspension %s: notifying failed", row["id"])
     return row
 
@@ -222,6 +222,6 @@ def auto_suspend_quietly(output_dir: str | Path) -> str:
         rep = json.loads((_out(output_dir) / "trust_eval.json").read_text())
         row = auto_suspend(rep, output_dir=output_dir)
         return f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach"
-    except Exception as exc:  # noqa: BLE001 — reported, never fatal to the nightly run
+    except Exception as exc:  # reported, never fatal to the nightly run
         logger.exception("autonomy auto-suspend failed")
         return f"failed: {exc}"

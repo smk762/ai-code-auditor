@@ -753,7 +753,7 @@ def tag(repo: str, level: str, *, caller: str = "", output_dir: str | Path | Non
     o = Outcome(repo=repo, level=level, caller=caller)
     try:
         _run(o, output_dir=output_dir, hub=hub, enforce_hub=enforce_hub, cfg=cfg, now=now)
-    except Exception as exc:  # noqa: BLE001 — fail closed: an unexpected error refuses, with its type
+    except Exception as exc:  # fail closed: an unexpected error refuses, with its type
         logger.exception("tag route: %s at %s", repo, level)
         if o.outcome != "error":
             o.outcome = "refused"
@@ -826,7 +826,7 @@ def decide(repo: str, level: str, *, output_dir: str | Path | None = None, hub: 
                 else:
                     _evaluate(o, hub or GitHubTagHub(github_auth.github_token()), slug, cfg, output_dir, now,
                               enforce_hub)
-    except Exception as exc:  # noqa: BLE001 — an answer that can't be worked out says it wouldn't tag
+    except Exception as exc:  # an answer that can't be worked out says it wouldn't tag
         logger.exception("tag route decide: %s at %s", repo, level)
         o.refuse("internal_error", f"the tag route's answer couldn't be worked out ({type(exc).__name__})")
     return {"would_tag": not o.codes, **{k: v for k, v in o.as_dict().items() if k not in ("tagged", "outcome",

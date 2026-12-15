@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from auditor.config import RepoConfig
-from tests.test_wiki_public import VIS, _bare, wiki  # noqa: F401  (fixture)
+from tests.test_wiki_public import VIS, _bare
 from wiki import public
 
 
@@ -37,7 +37,7 @@ def test_list_items_naming_a_private_repo_are_dropped() -> None:
     assert "argus-good" in doc
 
 
-def test_a_disabled_private_repo_is_still_refused(wiki: Path, monkeypatch) -> None:  # noqa: F811
+def test_a_disabled_private_repo_is_still_refused(wiki: Path, monkeypatch) -> None:
     (wiki / "wiki" / "argus-good" / "interfaces.md").write_text("# Interfaces\n\nTalks to argus-secret.\n")
     asked: list[str] = []
 
@@ -74,7 +74,7 @@ def test_public_inputs_know_disabled_private_repos(tmp_path: Path, monkeypatch) 
     assert vis["argus-secret"] == "private" and "argus-secret" not in doc and "argus-secret" not in scrub("x argus-secret")
 
 
-def test_publish_gates_against_disabled_private_repos(wiki: Path, tmp_path: Path, monkeypatch) -> None:  # noqa: F811
+def test_publish_gates_against_disabled_private_repos(wiki: Path, tmp_path: Path, monkeypatch) -> None:
     from wiki import publish as pub
 
     deny = wiki.parent / "deny.txt"
@@ -94,7 +94,7 @@ def test_publish_gates_against_disabled_private_repos(wiki: Path, tmp_path: Path
                     visibility={"argus-good": "public", "argus-secret": "private"}.get)
 
 
-def test_a_missing_page_file_skips_that_repo_only(wiki: Path, monkeypatch) -> None:  # noqa: F811
+def test_a_missing_page_file_skips_that_repo_only(wiki: Path, monkeypatch) -> None:
     (wiki / "wiki" / "argus-leaky" / "integration.md").unlink()  # still listed in its INDEX.json
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
     assert rep.exported == {"argus-good": ["overview", "interfaces"]}
@@ -102,7 +102,7 @@ def test_a_missing_page_file_skips_that_repo_only(wiki: Path, monkeypatch) -> No
     assert not (wiki / "wiki_public" / "argus-leaky").exists()
 
 
-def test_publish_refuses_a_checkout_of_another_repo(wiki: Path, tmp_path: Path) -> None:  # noqa: F811
+def test_publish_refuses_a_checkout_of_another_repo(wiki: Path, tmp_path: Path) -> None:
     from wiki import publish as pub
 
     deny = wiki.parent / "deny.txt"

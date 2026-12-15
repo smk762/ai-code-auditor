@@ -940,8 +940,8 @@ def refresh_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     """Pipeline tail (after the trust metrics): never fail the caller over a report."""
     try:
         return headline(refresh(output_dir))
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over a report
-        logger.warning("cost efficiency refresh failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller over a report
+        logger.warning("cost efficiency refresh failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

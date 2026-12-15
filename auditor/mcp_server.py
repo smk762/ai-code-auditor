@@ -103,7 +103,7 @@ def _tool(risk: Risk) -> Callable[[Callable[..., Awaitable[Any]]], Callable[...,
                 return await fn(*args, **kwargs)
             except ModelFacingError:
                 raise
-            except Exception:  # noqa: BLE001 — a tool boundary: logged whole here, never shown to the model
+            except Exception:  # a tool boundary: logged whole here, never shown to the model
                 logger.exception("MCP tool %s failed", fn.__name__)
                 raise ModelFacingError(f"ai-code-auditor hit an internal error running {fn.__name__}; the "
                                        "audit-api log has the details. Retry once, then tell the user.") from None
@@ -363,7 +363,7 @@ async def clear_packs_prompt(
             "severity": severity, "count": count, "repo": repo, "format": "text"})).text
     except ModelFacingError:
         raise
-    except Exception:  # noqa: BLE001 — a prompt boundary: logged whole here, never shown to the model
+    except Exception:  # a prompt boundary: logged whole here, never shown to the model
         logger.exception("MCP prompt clear_packs failed")
         raise ModelFacingError("ai-code-auditor hit an internal error building clear_packs; the audit-api log has "
                                "the details.") from None

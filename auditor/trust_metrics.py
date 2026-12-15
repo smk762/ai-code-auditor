@@ -1959,7 +1959,7 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         try:
             fidelity_items += repro_fidelity.queue_items(packs, mirrors=paths,
                                                          commits=repro_fidelity.fix_commits(commits))
-        except Exception as exc:  # noqa: BLE001 — the labelling queue is a side output: never the report
+        except Exception as exc:  # the labelling queue is a side output: never the report
             logger.warning("repro fidelity queue failed: %s", exc, exc_info=True)
     try:
         since = now_ - timedelta(days=lookback_days())
@@ -2073,8 +2073,8 @@ def refresh_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str
 
         kw.setdefault("refresh_github", bool(github_token()))
         return refresh(output_dir, **kw)["headline"]
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the metric
-        logger.warning("trust metrics refresh failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller over the metric
+        logger.warning("trust metrics refresh failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

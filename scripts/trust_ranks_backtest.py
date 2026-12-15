@@ -48,12 +48,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import risk  # noqa: E402
-from auditor import trust_metrics as tm  # noqa: E402
+from auditor import risk
+from auditor import trust_metrics as tm
+
+ROOT = Path(__file__).resolve().parents[1]
 
 MATURE_DAYS = 7
 EXPOSED_DAYS = 2  # a rate counts units merged this long ago: most recurrences show within a day

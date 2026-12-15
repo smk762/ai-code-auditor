@@ -8,6 +8,7 @@ import re
 import urllib.error
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -310,7 +311,7 @@ def test_a_push_between_decide_and_the_github_read_is_refused(world) -> None:
 
 
 def test_a_push_after_the_checks_fails_the_pinned_merge_closed(world) -> None:
-    world["hub"].merge_error = urllib.error.HTTPError("u", 409, "Head branch was modified", {}, None)  # type: ignore[arg-type]
+    world["hub"].merge_error = urllib.error.HTTPError("u", 409, "Head branch was modified", cast(Any, {}), None)
     status, body = _merge(world)
     assert status == 409 and body["merged"] is False and "merge_refused" in body["codes"]
     assert [m["sha"] for m in world["hub"].merges] == [HEAD]  # the call carried the checked sha
@@ -462,7 +463,7 @@ def test_decide_on_a_refused_policy_names_no_server_path_and_keeps_ignored(world
 
 @pytest.mark.parametrize("bad_pr, exc_name", [("not-a-number", "ValueError"), (None, "TypeError")])
 def test_preview_never_raises_on_non_numeric_pr(tmp_path: Path, bad_pr: object, exc_name: str) -> None:
-    route = server_merge.preview("demo", bad_pr, output_dir=tmp_path)  # type: ignore[arg-type]
+    route = server_merge.preview("demo", cast(Any, bad_pr), output_dir=tmp_path)
     assert route["would_merge"] is False
     assert route["codes"] == ["internal_error"]
     assert exc_name in route["reasons"][0]
@@ -476,7 +477,7 @@ def test_preview_never_raises_on_non_numeric_pr(tmp_path: Path, bad_pr: object, 
 def test_merge_records_a_refusal_instead_of_raising_on_a_non_numeric_pr(tmp_path: Path, bad_pr: object,
                                                                         exc_name: str) -> None:
     """A non-numeric pr is coerced inside the guard: the call refuses and is recorded, it does not raise."""
-    o = server_merge.merge("demo", bad_pr, agent=CC, output_dir=tmp_path)  # type: ignore[arg-type]
+    o = server_merge.merge("demo", cast(Any, bad_pr), agent=CC, output_dir=tmp_path)
     assert o.merged is False and o.outcome == "refused" and o.codes == ["internal_error"], o.as_dict()
     assert exc_name in o.reasons[0]
     rows = server_merge.read_log(tmp_path)

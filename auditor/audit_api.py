@@ -418,7 +418,7 @@ def _path_repo(request: Request) -> str:
 
     try:
         return str(((load_pack(_output_dir(), str(pid)) or {}).get("repo") or {}).get("name") or "")
-    except Exception:  # noqa: BLE001 — an unreadable pack is the route's error to give; here the repo is unknown
+    except Exception:  # an unreadable pack is the route's error to give; here the repo is unknown
         logger.info("suspension check: could not read pack %s's repo", pid, exc_info=True)
         return ""
 
@@ -529,7 +529,7 @@ _cancel_event = threading.Event()
 def _output_dir() -> str:
     try:
         return load_ecosystem_config().output_dir
-    except Exception:  # noqa: BLE001 — any config error falls back to the default reports dir
+    except Exception:  # any config error falls back to the default reports dir
         from auditor.profile import active
 
         if active() is not None:

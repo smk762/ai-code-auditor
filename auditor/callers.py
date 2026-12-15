@@ -212,7 +212,7 @@ def pack_callers(root: str | Path, file_path: str, line: int, symbol: str = "") 
     try:
         sym = symbol or enclosing_symbol(root, file_path, line)
         return find_references(root, sym) if sym else {}
-    except Exception:  # noqa: BLE001 — context only: a pack is written with or without it
+    except Exception:  # context only: a pack is written with or without it
         logger.warning("callers of %s:%s not listed", file_path, line, exc_info=True)
         return {}
 
