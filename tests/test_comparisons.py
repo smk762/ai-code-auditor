@@ -406,7 +406,7 @@ def test_later_outcomes_use_the_ranks_definitions(tmp_path, set_comparisons):
     _index(tmp_path, [_e(p, status="resolved") for p in mine])
     _write(tmp_path, [_session(p, pack_loop.SONNET, after="resolved") for p in mine],
            [_credit(p, SONNET_AGENT) for p in mine])
-    pr = lambda url, pid, **kw: {"url": url, "attribution": "verified", "merged_at": "2026-11-20T00:00:00+00:00",  # noqa: E731
+    pr = lambda url, pid, **kw: {"url": url, "attribution": "verified", "merged_at": "2026-11-20T00:00:00+00:00",
                                  "pack_tiers": {pid: "LOW"}, **kw}
     trust = {"by_unit": {f"{SONNET_AGENT}/LOW": {"prs": [
         pr("u0", mine[0], reverts=["abc123"]),

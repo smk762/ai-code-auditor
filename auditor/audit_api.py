@@ -1152,7 +1152,7 @@ def get_work_handoff(
     repo: str = Query(default="", max_length=200, description="omit to hand over ids from several repos, one part each"),
     ids: str = Query(..., min_length=1, max_length=40000,
                      description="comma-separated pack ids; the 25 most severe per repo are handed over"),
-    format: Literal["json", "text"] = Query(default="json"),  # noqa: A002 — query-parameter name
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
     loop: bool = Query(default=False, description="the pack loop's variant: its last step stops at the open PR"),
 ):
     """Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.
@@ -1180,7 +1180,7 @@ def get_work_clear_packs(
     severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
     count: str = Query(default="", max_length=10, description="packs to take; empty or all: until none is left"),
     repo: str = Query(default="", max_length=200, description="omit: the agent takes it from its own checkout"),
-    format: Literal["json", "text"] = Query(default="json"),  # noqa: A002 — query-parameter name
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
 ):
     """The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt
     ``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes
@@ -1913,7 +1913,7 @@ def get_findings_json(
     repo: str = Query(default=""),
     severity: str = Query(default="", description="comma-separated, e.g. CRITICAL,HIGH"),
     source: str = Query(default=""),
-    type: str = Query(default=""),  # noqa: A002
+    type: str = Query(default=""),
     q: str = Query(default="", description="substring of title or file path"),
     change: Literal["all", "new", "fixed"] = Query(default="all"),
     pack_status: str = Query(default="", description="comma-separated pack statuses; 'none' = no pack"),
@@ -2739,7 +2739,7 @@ def _retry_after_s(now: float) -> int:
         steps = len(_validate_refusals) // _REFUSALS_PER_STEP
         _validate_refusals.append(now)
     wait = min(VALIDATE_RETRY_AFTER_S * (1 + steps), VALIDATE_RETRY_AFTER_MAX_S)
-    return wait + random.randint(0, wait // 3)  # noqa: S311 — spacing, not a secret
+    return wait + random.randint(0, wait // 3)  # spacing retries, not a secret
 
 
 def _validation_slot():

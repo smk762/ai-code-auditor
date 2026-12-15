@@ -6,8 +6,6 @@ import sys
 import time
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor.archive import archive_reports
@@ -49,6 +47,9 @@ from patterns.pattern_miner import mine_patterns
 from patterns.pattern_proposer import propose_extraction_candidates, propose_patterns
 from patterns.pattern_scorer import score_pattern_prevalence
 from semantic.embedding_index import EmbeddingIndex
+
+logger = logging.getLogger(__name__)
+
 
 def _write_ecosystem_report(
     output_dir: str,

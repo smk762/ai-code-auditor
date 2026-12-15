@@ -36,7 +36,7 @@ def _fake_litellm(monkeypatch: pytest.MonkeyPatch, primary: str, calls: list[dic
         )
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
         conductor=primary, workers=primary, pr_review=primary,
@@ -98,7 +98,7 @@ def test_a_billed_primary_call_never_reaches_the_fallbacks(
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="fb"))], usage=None)
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
         conductor="anthropic/claude-opus-5-5", workers="x", pr_review="x", fallbacks=["openai/gpt-x"],
@@ -164,7 +164,7 @@ def test_litellm_path_maps_effort_for_openai_reasoning(ledger_env: Path, monkeyp
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))], usage=None)
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     cl.completion([{"role": "user", "content": "hi"}], model="openai/o3", effort="medium", temperature=0.2)
     assert calls[0]["reasoning_effort"] == "medium" and "temperature" not in calls[0]

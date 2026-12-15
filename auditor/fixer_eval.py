@@ -39,18 +39,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-import yaml
-
 from argus_cortex.fs import safe_join
 
-from auditor import fixer_quality
+from auditor import fixer_quality, yamlio
 from auditor.evidence import _pytest, is_test_file
 from auditor.fsutil import atomic_write_text
 from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
-_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _SHA = re.compile(r"[0-9a-f]{40}")
 # every tree has this name: the venv cache key starts with it, so one warmed env serves every run
 TREE = "repo"
@@ -117,7 +114,7 @@ def candidates(packs_dir: Path, repo: str, cited_root: Path | None = None) -> tu
     out: Counter = Counter()
     owners: Counter = Counter()
     for f in sorted(packs_dir.glob(f"pack-{repo}-*.yaml")):
-        pack = yaml.load(f.read_text(encoding="utf-8"), Loader=_LOADER) or {}
+        pack = yamlio.safe_load(f.read_text(encoding="utf-8")) or {}
         ev = (pack.get("verification") or {}).get("evidence") or {}
         if pack.get("status") != "resolved" or ev.get("kind") != "repro" or (pack.get("repo") or {}).get("name") != repo:
             continue

@@ -246,13 +246,13 @@ def _normalized_ast_repr(unit: CodeUnit) -> str:
         return ""
 
     class Canonicalizer(ast.NodeTransformer):
-        def visit_Name(self, node: ast.Name):  # noqa: N802
+        def visit_Name(self, node: ast.Name):
             return ast.copy_location(ast.Name(id="VAR", ctx=node.ctx), node)
 
-        def visit_Constant(self, node: ast.Constant):  # noqa: N802
+        def visit_Constant(self, node: ast.Constant):
             return ast.copy_location(ast.Constant(value="CONST"), node)
 
-        def visit_arg(self, node: ast.arg):  # noqa: N802
+        def visit_arg(self, node: ast.arg):
             return ast.copy_location(ast.arg(arg="ARG", annotation=None), node)
 
     try:

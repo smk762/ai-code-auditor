@@ -141,14 +141,14 @@ def test_causes_change_no_status_headline_or_gate(monkeypatch) -> None:
     other_causes = tm.compute(packs, [], None, None, now=now)
     assert [(p.id, p.status, dict(p.evidence)) for p in packs] == before
     assert with_causes["outcome_causes"]["total"] == 2
-    strip = lambda r: {k: v for k, v in r.items() if k != "outcome_causes"}  # noqa: E731
+    strip = lambda r: {k: v for k, v in r.items() if k != "outcome_causes"}
     assert strip(with_causes) == strip(other_causes)  # headline and every metric the gates read are unchanged
 
 
 # ── the blind labelling queue (/ui/outcome-labels) ───────────────────────────
 
 def _queue(tmp_path: Path) -> list[dict]:
-    w = lambda text: {"kind": "waiver", "waiver": text}  # noqa: E731
+    w = lambda text: {"kind": "waiver", "waiver": text}
     packs = [view(f"t{i}", "resolved", w("Test-only change: the test was too weak to fail.")) for i in range(4)]
     packs += [view("e1", "resolved", w("The validator env lacks the deps (ImportError at collection).")),
               view("u1", "unverified", note="validate_patch passed, unverified (repo=x, tool=lint_only): only lint ran")]

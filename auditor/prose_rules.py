@@ -920,7 +920,7 @@ def _parse_answers(text: str) -> list[dict[str, Any]]:
     data = json.loads(m.group(0))
     answers = data.get("answers") if isinstance(data, dict) else None
     if not isinstance(answers, list):
-        raise ValueError("no answers list")  # noqa: TRY004 - unreadable like bad JSON: the caller catches ValueError
+        raise ValueError("no answers list")  # unreadable like bad JSON: the caller catches ValueError
     return [a for a in answers if isinstance(a, dict)]
 
 

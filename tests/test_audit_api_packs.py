@@ -96,7 +96,7 @@ def test_claim_never_overwrites_a_cancel_that_lands_mid_claim(monkeypatch: pytes
                     assert _status(run_id) == "cancelled"  # committed before the claim's statement
                 return real_execute(*a, **kw)
 
-            s.execute = execute  # type: ignore[method-assign]
+            s.execute = execute
             yield s
 
     monkeypatch.setattr(audit_api, "db_session", racing_session)

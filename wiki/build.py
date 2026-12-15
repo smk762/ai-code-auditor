@@ -124,7 +124,7 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
         raise ValueError(f"unknown or disabled repos: {', '.join(unknown)}")
     repos = [enabled[n] for n in (repo_names or sorted(enabled))]
     report = BuildReport(dry_run=dry_run)
-    scrub = lambda s: s  # noqa: E731
+    scrub = lambda s: s
     eco_text = None
     if public:
         from wiki.public import public_inputs
