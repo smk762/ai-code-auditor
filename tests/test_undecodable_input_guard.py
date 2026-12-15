@@ -96,10 +96,10 @@ def _covers(handler: ast.ExceptHandler) -> bool:
 def _walk(node: ast.AST, in_try: bool, covered: bool, out: list[ast.Call]) -> None:
     """Collect strict decodes in a try body that no enclosing try (in this scope) covers."""
     if isinstance(node, ast.Try) or type(node).__name__ == "TryStar":
-        here = covered or any(_covers(h) for h in node.handlers)  # type: ignore[attr-defined]
-        for stmt in node.body:  # type: ignore[attr-defined]
+        here = covered or any(_covers(h) for h in node.handlers)
+        for stmt in node.body:
             _walk(stmt, True, here, out)
-        for part in (*node.handlers, *node.orelse, *node.finalbody):  # type: ignore[attr-defined]
+        for part in (*node.handlers, *node.orelse, *node.finalbody):
             _walk(part, in_try, covered, out)
         return
     if isinstance(node, _SCOPES):

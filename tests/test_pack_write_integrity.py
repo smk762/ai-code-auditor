@@ -47,7 +47,7 @@ def test_gc_never_overwrites_a_claim_that_lands_mid_apply(tmp_path: Path, monkey
     gc.join(5)
     assert not gc.is_alive(), "GC hung"
     if "error" in outcome:
-        raise outcome["error"]  # type: ignore[misc]
+        raise outcome["error"]
     assert outcome["closed"] == 1  # GC really wrote its closure (a no-op apply can't pass)...
     final = real_load(tmp_path, "pack-a")
     assert final["status"] == "claimed"  # ...and the claim landed after it; without the lock: obsolete

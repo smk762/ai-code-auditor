@@ -95,7 +95,7 @@ def test_no_worker_is_planned_that_sees_no_code(tmp_path):
         assert {t.mission for t in tasks} == ({"security", "bughunt"} if hits else {"bughunt"})
     for gone in ("invariants", "pr_fix"):
         with pytest.raises(KeyError):
-            system_for(gone)  # type: ignore[arg-type]
+            system_for(gone)
 
 
 # ── code excerpts for the security worker (argus-cull#154) ──────────────────

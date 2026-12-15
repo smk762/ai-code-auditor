@@ -32,11 +32,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import finding_class_review as review
+from auditor import finding_class_review as review, yamlio
 from auditor.finding_class import Taxonomy, eval_dir, taxonomy
 from auditor.finding_class_llm import EXTRA_LABELS, LANE
 
@@ -82,7 +80,7 @@ def pack_context(pack_id: str, packs_dir: Path) -> dict[str, str]:
         return {}
     if not p.exists():
         return {}
-    d = yaml.load(p.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+    d = yamlio.safe_load(p.read_text(encoding="utf-8")) or {}
     loc, nar = d.get("location") or {}, d.get("narrative") or {}
     snippet = "\n".join(str(loc.get("code_snippet") or "").splitlines()[:SNIPPET_LINES])
     return {"repo": str((d.get("repo") or {}).get("name") or ""),

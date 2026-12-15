@@ -52,6 +52,7 @@ from typing import Any
 
 import yaml
 
+from auditor import yamlio
 from auditor.contracts import Finding
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import rel_path
@@ -219,11 +220,10 @@ def hash_id(row: dict[str, Any], run_id: str) -> str:
 
 def load_real_packs(output_dir: str | Path) -> list[dict[str, Any]]:
     """Every real pack YAML, read only."""
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     out = []
     for path in sorted((Path(output_dir) / "agent_packs").glob("*.yaml")):
         try:
-            data = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)  # noqa: S506 — a safe loader
+            data = yamlio.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             logger.warning("skip unreadable pack %s: %s", path.name, exc)
             continue

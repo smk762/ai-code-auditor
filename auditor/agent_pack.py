@@ -24,12 +24,7 @@ from urllib.parse import quote
 import yaml
 from argus_cortex.fs import PathRefused, safe_join
 
-try:  # libyaml's C loader parses packs several times faster than the pure-Python one
-    from yaml import CSafeLoader as _YamlLoader
-except ImportError:  # pragma: no cover — PyYAML built without libyaml
-    from yaml import SafeLoader as _YamlLoader  # type: ignore[assignment]  # same interface
-
-from auditor import action_log, rule_fixes, untrusted, workaround
+from auditor import action_log, rule_fixes, untrusted, workaround, yamlio
 from auditor.callers import brief_lines as callers_brief_lines, compact_line as callers_compact_line, pack_callers
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
@@ -683,7 +678,7 @@ def build_pack_from_worker_finding(
 
 
 def _load_yaml(text: str) -> Any:
-    return yaml.load(text, Loader=_YamlLoader)  # noqa: S506 — a safe loader
+    return yamlio.safe_load(text)
 
 
 def _read_pack_yaml(path: Path) -> dict[str, Any] | None:

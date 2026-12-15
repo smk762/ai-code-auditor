@@ -29,7 +29,7 @@ def _sample_status(
     return MithrandirStatus(
         run_id="rest-test-001",
         generated_at=datetime.now(timezone.utc).isoformat(),
-        ended_reason=ended_reason,  # type: ignore[arg-type]
+        ended_reason=ended_reason,
         summary_one_liner="Rest session complete: 2 confirmed, 1 draft PR.",
         speakable=True,
         latest_url=f"{base}/reports/mithrandir/LATEST.json",

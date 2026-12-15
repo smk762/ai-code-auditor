@@ -341,7 +341,7 @@ def findings_data(
     repo: str = "",
     severity: str = "",
     source: str = "",
-    type: str = "",  # noqa: A002 — query-parameter name
+    type: str = "",  # query-parameter name
     q: str = "",
     change: str = "all",
     pack_status: str = "",

@@ -402,7 +402,7 @@ def _fake_litellm(monkeypatch: pytest.MonkeyPatch, sent: list[Any]) -> None:
                                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
 
 

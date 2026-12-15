@@ -23,7 +23,7 @@ def test_provider_configs_default_when_files_absent(tmp_path: Path, monkeypatch:
 def test_remote_repo_resolution_uses_cache_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
 
-    def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
+    def fake_run(cmd, **kwargs):
         calls.append((cmd, kwargs))
         class Result:
             returncode = 0

@@ -7,7 +7,7 @@ from conductor.missions import WorkerTask
 
 
 def _task(mission: str = "bughunt") -> WorkerTask:
-    return WorkerTask(id="t-1", mission=mission, title="t", repo="r", repo_path="/x", prompt="p")  # type: ignore[arg-type]
+    return WorkerTask(id="t-1", mission=mission, title="t", repo="r", repo_path="/x", prompt="p")
 
 
 def test_bad_model_config_is_a_failed_result(monkeypatch):
