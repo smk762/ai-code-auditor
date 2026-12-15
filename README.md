@@ -404,6 +404,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | [docs/mcp.md](docs/mcp.md) | The MCP server: the agent pack loop as tools, and how to connect a client |
 | [docs/repair-quickstart.md](docs/repair-quickstart.md) | Generating, applying and pushing a repair patch |
 | [docs/spec.md](docs/spec.md) | The product spec: what each part does today |
+| [docs/statecharts.md](docs/statecharts.md) | The pack lifecycle and the merge and tag decisions as diagrams, generated from the code |
 
 ## Development
 
