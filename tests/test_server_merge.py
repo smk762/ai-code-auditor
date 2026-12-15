@@ -1178,3 +1178,15 @@ def test_record_failure_on_bad_output_dir_does_not_escape_on_refusal(caplog) -> 
     assert o.record_error and o.as_dict()["record_error"] == o.record_error
     assert any("could not append" in r.message for r in caplog.records)
 
+
+
+def test_a_missing_policy_file_answers_decide_fail_closed_never_a_500(world, tmp_path: Path, monkeypatch) -> None:
+    """Outside a profile a missing autonomy.yaml is refused (the sensitive list lives there): the no-login decide
+    route still answers 200 with no rank to merge on, and the merge route refuses."""
+    monkeypatch.setattr(autonomy, "load_config", REAL_LOAD_CONFIG)
+    monkeypatch.setattr(autonomy, "ALLOWED_ROOTS", (tmp_path,))
+    monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(tmp_path / "autonomy.yaml"))  # allowed, and not there
+    r = world["client"].get("/audit/autonomy/decide", params={"repo": "demo", "pr": 7})
+    assert r.status_code == 200, r.text
+    assert r.json()["may_merge"] is False and r.json()["route"]["codes"] == ["policy_untracked"], r.json()
+    assert server_merge.preview("demo", 7, output_dir=tmp_path)["would_merge"] is False

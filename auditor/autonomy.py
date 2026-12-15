@@ -175,7 +175,8 @@ PROFILE_BASE = Config(default="report", floor="report", ceiling="report")
 
 
 class ConfigRefused(ValueError):
-    """``AI_AUDIT_AUTONOMY_CONFIG`` names a file other than the one the merge policy may come from (:func:`config_file`)."""
+    """``AI_AUDIT_AUTONOMY_CONFIG`` names a file other than the one the merge policy may come from (:func:`config_file`),
+    or, outside a profile, that file is missing: either way no policy is read, and the routes fail closed."""
 
 
 # The directories whose ``autonomy.yaml`` the variable may name: the checkout's config/ (that file is a merge-policy
@@ -208,7 +209,7 @@ def config_file() -> Path:
     # the directory resolved, never the file: a symlinked autonomy.yaml pointing out resolves elsewhere and is refused
     allowed = [d.resolve() / POLICY_NAME for d in ([p.dir] if p is not None else ALLOWED_ROOTS)]
     real = Path(override).expanduser().resolve()
-    if real in allowed:  # a missing one reads as unset would: no file, the base
+    if real in allowed:  # a missing one is read as unset would be: refused outside a profile, the base in one
         return real
     raise ConfigRefused(
         f"{CONFIG_ENV}={override} is refused: it resolves to {real}, not {' or '.join(str(a) for a in allowed)}. "
@@ -218,8 +219,8 @@ def config_file() -> Path:
 def load_config(path: str | Path | None = None) -> Config:
     """Read and validate the config (*path*, else :func:`config_file`: ``config/autonomy.yaml``, in a profile only
     the profile's ``autonomy.yaml``, or an ``AI_AUDIT_AUTONOMY_CONFIG`` naming that file, any other raising
-    :class:`ConfigRefused`). A missing file is the defaults (``PROFILE_BASE`` in a profile); a bad one raises
-    ValueError. What the levels left behind is read the way ``limits`` reads a retired variable: ignored or
+    :class:`ConfigRefused`). A missing file raises :class:`ConfigRefused`, except in a profile, where it is
+    ``PROFILE_BASE`` with the suite's sensitive lists; a bad one raises ValueError. What the levels left behind is read the way ``limits`` reads a retired variable: ignored or
     narrowed, never widened, with a warning naming it (:func:`_retired`)."""
     from auditor.profile import active
 
@@ -230,7 +231,9 @@ def load_config(path: str | Path | None = None) -> Config:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
         if not in_profile:
-            return base
+            # The suite's file holds the sensitive list itself: without it the defaults would merge an auth path on a
+            # grant. Fail closed, as a profile does when the suite's list can't be read.
+            raise ConfigRefused(f"{path}: missing: the sensitive list lives there, so nothing is decided without it") from None
         raw = {}  # a profile with no autonomy.yaml still keeps the suite's sensitive lists, below
     except (yaml.YAMLError, OSError) as exc:  # broken YAML, a directory, unreadable: a bad config
         raise ValueError(f"{path}: {exc}") from exc
