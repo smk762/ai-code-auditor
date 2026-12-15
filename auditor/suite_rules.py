@@ -162,6 +162,27 @@ def scan(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, 
     return scan_or_none(repo_name, repo_root, paths, cdir=cdir) or []
 
 
+def raw_hits(repo_name: str, repo_root: str | Path, *, cdir: Path | None = None) -> list[dict[str, Any]] | None:
+    """Every rule's hits in *repo_root*, convention rules included, as ``check.py scan --json`` gives them (dicts with
+    a str ``rule`` and an in-repo ``path``); None when the scan couldn't run. For reports that count convention
+    hits (``auditor.shared_helpers``); findings come from ``scan``."""
+    cdir = cdir or catalogue_dir()
+    if cdir is None:
+        return None
+    root = Path(repo_root)
+    try:
+        r = _run(cdir, ["scan", "--root", str(root), "--json"])
+        data = json.loads(r.stdout or "{}") if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        logger.warning("suite rules scan of %s failed: %s", repo_name, exc)
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("hits"), list):
+        logger.warning("suite rules scan of %s gave no hit list", repo_name)
+        return None
+    return [h for h in data["hits"] if isinstance(h, dict) and isinstance(h.get("rule"), str)
+            and isinstance(h.get("path"), str) and _in_repo(root, h["path"])]
+
+
 def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
                  cdir: Path | None = None) -> list[Finding] | None:
     """Like ``scan``, but None when the scan couldn't run, so a caller can tell that from no hits."""
