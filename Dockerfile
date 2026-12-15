@@ -3,7 +3,7 @@
 # it too, sharing index/llm_review_cache.db with the host's nightly scan: the review key tokenises Python, and
 # 3.11 tokenises f-strings differently from 3.12+ (#557), so CI's pinned version, never below 3.12
 # (tests/test_review_key_python.py).
-ARG PYTHON_VERSION=3.12
+ARG PYTHON_VERSION=3.13
 
 # GDAL, PDAL and PROJ: without them validate_patch skips every argus-atlas and argus-survey test that
 # runs a geo tool (docker/geo/geo.yml). Pinned by exact URL and md5; the datum grids by sha256.
