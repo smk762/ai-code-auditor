@@ -3,7 +3,7 @@
 # it too, sharing index/llm_review_cache.db with the host's nightly scan: the review key tokenises Python, and
 # 3.11 tokenises f-strings differently from 3.12+ (#557), so CI's pinned version, never below 3.12
 # (tests/test_review_key_python.py).
-ARG PYTHON_VERSION=3.12
+ARG PYTHON_VERSION=3.13
 
 # GDAL, PDAL and PROJ: without them validate_patch skips every argus-atlas and argus-survey test that
 # runs a geo tool (docker/geo/geo.yml). Pinned by exact URL and md5; the datum grids by sha256.
@@ -31,7 +31,7 @@ RUN MAMBA_ROOT_PREFIX=/opt/mamba micromamba create -y -q -p /opt/geo -f /tmp/geo
 # The digest decides the image and Docker ignores the tag beside it, so the tag is written out, not
 # ${PYTHON_VERSION}, and tests/test_test_env_interpreter.py holds it to ARG PYTHON_VERSION: change the ARG, this
 # tag and the digest together (scripts/check_pinned_refs.py wants the digest).
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 ARG PYTHON_VERSION
 ENV AI_AUDIT_VALIDATOR_PYTHON=${PYTHON_VERSION}
 
