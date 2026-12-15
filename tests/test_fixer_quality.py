@@ -18,6 +18,43 @@ def test_line_counts_added_removed_and_binary():
     assert fq.line_counts(b"\0\1", b"\0\2") == (0, 0)
 
 
+def test_oversized_line_counts_skip_quadratic_matcher_and_cap(monkeypatch):
+    """A side past the line cap must not run SequenceMatcher; the figure stays capped."""
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("SequenceMatcher ran on an oversized diff")
+
+    monkeypatch.setattr(fq.difflib, "SequenceMatcher", refuse)
+    n = 20_000
+    repeated = b"repeated\n" * n
+    assert fq.line_counts(repeated, repeated) == (0, 0)
+    assert fq.line_counts(repeated, repeated + b"tail\n") == (1, 0)
+    added, removed = fq.line_counts(None, b"z\n" * n)
+    assert removed == 0 and 0 < added < n
+    old = b"".join(f"a{i}\n".encode() for i in range(n))
+    new = b"".join(f"b{i}\n".encode() for i in range(n))
+    assert fq.line_counts(old, new) == (added, added) and added < n
+
+
+def test_diffs_past_the_exact_budget_use_default_autojunk(monkeypatch):
+    """Repeated lines past the exact budget use difflib's junk heuristic, not autojunk=False."""
+    seen = []
+
+    class _Spy:
+        def __init__(self, isjunk=None, a="", b="", autojunk=True):
+            seen.append(autojunk)
+
+        def get_opcodes(self):
+            return [("equal", 0, 0, 0, 0)]
+
+    monkeypatch.setattr(fq.difflib, "SequenceMatcher", _Spy)
+    # 1_000 lines is past the exact-diff budget (and past difflib's 200-line junk threshold) but under
+    # the hard cap, so this still aligns — with the default heuristic, not autojunk=False.
+    n = 1_000
+    blob = b"repeated\n" * n
+    assert fq.line_counts(blob, blob) == (0, 0)
+    assert seen == [True]
+
+
 def test_size_scope_and_the_reference_ratio():
     before = {"src/a.py": b"x = 1\n", "README.md": b"r\n", "tests/test_a.py": b"def test_a():\n    pass\n"}
     after = {**before, "src/a.py": b"x = 2\n", "README.md": b"r\ns\n", "tests/test_a.py": b"def test_a():\n    assert 1\n"}
