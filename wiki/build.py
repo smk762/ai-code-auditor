@@ -270,12 +270,14 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
     d = wiki_dir(out) / "_public" / name if public else wiki_dir(out) / name
     d.mkdir(parents=True, exist_ok=True)
     try:
-        prev_pages = json.loads((d / "INDEX.json").read_text(encoding="utf-8")).get("pages", [])
+        prev_idx = json.loads((d / "INDEX.json").read_text(encoding="utf-8"))
+        prev_pages = prev_idx.get("pages", []) if isinstance(prev_idx, dict) else []
         # only entries naming a slug and a file can be reused; a malformed index counts as none
         previous = {p["slug"]: p for p in prev_pages
                     if isinstance(p, dict) and isinstance(p.get("slug"), str) and isinstance(p.get("file"), str)}
+        prev_attempted = prev_idx.get("attempted_at") if isinstance(prev_idx, dict) else None
     except (OSError, ValueError, AttributeError, TypeError):
-        previous = {}
+        previous, prev_attempted = {}, None
     base = Path(repo.path) if "://" not in (repo.path or "") else root
     sha, branch = _git(base, "rev-parse", "HEAD"), _git(base, "rev-parse", "--abbrev-ref", "HEAD")
     entries: dict[str, dict[str, Any]] = {}
@@ -326,8 +328,15 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
                                   "generated_at": utc_now_iso(), "source_sha": sha, "generator": "data",
                                   "citations": citations.check(fmd, root).to_dict(), "cited_files": {}}
     order = list(pages_mod.PAGES) + [FINDINGS_SLUG]
+    # every page this build tried, including one that failed and left no entry: a retry waits out the interval
+    attempted = {k: v for k, v in (prev_attempted or {}).items()
+                 if isinstance(k, str) and isinstance(v, str)} if isinstance(prev_attempted, dict) else {}
+    tried = utc_now_iso()
+    for page in c.get("requested", set(pages_mod.PAGES)):
+        attempted[page] = tried
     index = {
-        "repo": name, "branch": branch, "source_sha": sha, "built_at": utc_now_iso(), "variant": "public" if public else "internal",
+        "repo": name, "branch": branch, "source_sha": sha, "built_at": tried, "attempted_at": attempted,
+        "variant": "public" if public else "internal",
         "models": {"notes": notes_mod.NOTES_MODEL, "pages": pages_mod.PAGE_MODEL, "effort": pages_mod.PAGE_EFFORT},
         "notes": {"cached": res.notes_cached, "written": res.notes_written, "failed": res.notes_failed,
                   "oversize_skipped": res.oversize},
