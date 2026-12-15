@@ -150,13 +150,27 @@ def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None
     if not (by or "").strip():
         raise GrantError("a revocation names the person who made it (by)")
     now = now or datetime.now(UTC)
-    if not any(g["id"] == grant_id for g in live(output_dir, now=now)):
+    if not revocable(_read(output_dir), grant_id, now):
         raise GrantError(f"no live grant {grant_id!r}")
     row = {"action": "revoke", "id": "mgr-" + uuid.uuid4().hex[:10], "grant": grant_id,
            "at": now.isoformat(timespec="seconds"), "reason": reason.strip(), "by": by.strip(),
            "recorded_by": recorded_by or "cli"}
     _append(output_dir, row)
     return row
+
+
+def revocable(rows: Iterable[Mapping[str, Any]], grant_id: str, now: datetime) -> bool:
+    """Whether *grant_id* is a grant in *rows* not yet revoked and not expired. Wider than :func:`live` on purpose:
+    a grant dated ahead of this host's clock isn't live yet but will be, so a person must be able to end it now."""
+    found = False
+    for row in rows:
+        if row.get("action") == "grant" and str(row.get("id")) == grant_id:
+            found = True
+            exp = _when(row.get("expires"))
+            found = exp is None or exp > now  # an unreadable expiry grants nothing, but revoking it is harmless
+        elif row.get("action") == "revoke" and str(row.get("grant")) == grant_id:
+            found = False
+    return found
 
 
 def in_window(g: Mapping[str, Any], now: datetime) -> bool:
