@@ -22,8 +22,8 @@ DOC = ROOT / "docs" / "statecharts.md"
 # What each status means, for the legend.
 MEANING = {
     "open": "Waiting for an agent.",
-    "claimed": "An agent holds it. A second claim is refused.",
-    "in_progress": "The holder is fixing it. A second claim is refused.",
+    "claimed": "An agent holds it. Another claim is refused; only a forced claim (the holder's own) takes it.",
+    "in_progress": "The holder is fixing it. Another claim is refused; only a forced claim (the holder's own) takes it.",
     "unverified": "validate_patch passed, but without the evidence the pack needs (a test that fails without the fix).",
     "resolved": "Fixed, proven by validate_patch, or closed by a person's override with a reason.",
     "wontfix": "Judged not a defect here, with a note saying why.",
@@ -86,7 +86,7 @@ def lifecycle() -> str:
         sources = [s for s in PACK_STATUSES if s in CLAIMABLE_STATUSES] if frm == "CLAIMABLE" else [frm]
         lines += [f"    {s} --> {to} : {how}" for s in sources]
     held = [s for s in PACK_STATUSES if s not in CLAIMABLE_STATUSES]
-    lines += [f"    note right of {held[-1]}", f"        {' and '.join(held)} are held, so a claim is refused",
+    lines += [f"    note right of {held[-1]}", f"        {' and '.join(held)} are held: a claim is refused unless forced",
               "    end note"]
     lines += ["    note left of resolved",
               f"        a person can resolve from any status, with a reason of {MIN_OVERRIDE_CHARS}+ characters",
