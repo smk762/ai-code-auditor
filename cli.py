@@ -1741,6 +1741,9 @@ def _run_awaiting_evidence(args: argparse.Namespace) -> None:
     if args.json:
         print(json.dumps(rep, indent=2))
         return
+    if rep.get("skipped"):
+        print(f"awaiting-evidence skipped: {rep['skipped']}")
+        return
     print(f"{len(rep['outcomes'])} awaiting-evidence PRs: "
           + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
     for o in rep["outcomes"]:

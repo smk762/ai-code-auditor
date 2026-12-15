@@ -94,7 +94,7 @@ import yaml
 
 from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
-from auditor.repo_paths import anchored, mirror_paths, rel_path
+from auditor.repo_paths import anchored, mirror_paths, rel_path, suite_repos
 
 logger = logging.getLogger(__name__)
 
@@ -1271,9 +1271,12 @@ def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], ow
                     now: datetime | None = None) -> list[dict[str, Any]]:
     """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`), searched per repo and month so no
     query reaches GitHub's 1000-result cap. ``base`` is the branch each merged into: a PR into anything but dev
-    didn't ship its fix (``dev_landings`` reads that from ancestry, not from this)."""
+    didn't ship its fix (``dev_landings`` reads that from ancestry, not from this). *repos* None searches every repo
+    under *owner*; an empty set searches none: no repos is never every repo (#921)."""
     found: dict[str, dict[str, Any]] = {}
-    scopes = [f"repo:{owner}/{r}" for r in sorted(repos)] if repos else [f"user:{owner}"]
+    if repos is not None and not repos:
+        return []
+    scopes = [f"repo:{owner}/{r}" for r in sorted(repos)] if repos is not None else [f"user:{owner}"]
     queries = [f'{scope} is:pr is:merged merged:{month} {terms}'
                for scope in scopes for month in _months(start, now or datetime.now(UTC))
                for terms in ('"ai-code-auditor" in:title,body', '"pack-" in:body')]
@@ -1897,7 +1900,7 @@ def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "
     tok = token or github_token()
     if not tok:
         raise RuntimeError("GITHUB_TOKEN (or GH_TOKEN) is required to list agent PRs")
-    repos = set(mirror_paths(mirrors_path)) or None
+    repos = suite_repos(mirrors_path)  # raises: an unreadable config must not widen the fetch to every repo (#921)
     prs = fetch_agent_prs(github_graphql(tok), owner, repos=repos)
     path = Path(output_dir) / PRS_CACHE_NAME
     atomic_write_text(path, json.dumps({"fetched_at": datetime.now(UTC).isoformat(), "prs": prs}, indent=1))
