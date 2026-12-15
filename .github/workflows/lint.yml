@@ -2,8 +2,14 @@ name: Lint
 
 on:
   push:
-    branches: ["**"]
+    branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
   pull_request:
+
+# One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it
+# never queues: in a shared group a pending run is cancelled by the next one even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
