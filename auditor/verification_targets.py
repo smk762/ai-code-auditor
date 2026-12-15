@@ -69,7 +69,7 @@ from auditor import vendored
 from auditor.callers import is_test_path
 from auditor.fsutil import atomic_write_text
 from auditor.reland import generated_head, generated_path
-from auditor.repo_paths import excluded, mirror_paths
+from auditor.repo_paths import excluded, mirror_paths, suite_repos
 from auditor.repo_tree import MirrorTree, Tree, Unreadable, skipped
 
 logger = logging.getLogger(__name__)
@@ -187,7 +187,7 @@ class Unit:
 def _python_units(text: str) -> list[Unit] | None:
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):  # too deep or too big is unparsed, never fatal
         return None
     out: list[Unit] = []
     for node in tree.body:
@@ -202,20 +202,25 @@ def _python_units(text: str) -> list[Unit] | None:
 
 _NOT_NAMES = frozenset({"if", "for", "while", "switch", "catch", "return", "function", "with", "else", "do",
                         "sizeof", "defined", "elif", "match", "loop", "new", "typeof", "await", "yield"})
+# Each definition pattern ends at the "(" of its parameter list (the arrow form at its "=>"): the body's "{" is
+# found after the balanced parameters and any return type (``_body_open``), never inside them.
 _DEFS = {
     "typescript": (
-        re.compile(r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*(?P<name>[A-Za-z_$][\w$]*)\s*[<(]",
-                   re.MULTILINE),
+        re.compile(r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*(?P<name>[A-Za-z_$][\w$]*)\s*"
+                   r"(?:<[^>\n]*>)?\s*(?P<paren>\()", re.MULTILINE),
         re.compile(r"^[ \t]*(?:export\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*"
-                   r"(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=\n]+)?=>|[A-Za-z_$][\w$]*\s*=>)", re.MULTILINE),
+                   r"(?:async\s+)?(?:function\b[^(\n]*(?P<paren>\()|\([^)]*\)\s*(?::[^=\n]+)?=>|[A-Za-z_$][\w$]*\s*=>)",
+                   re.MULTILINE),
         re.compile(r"^[ \t]*(?:(?:public|private|protected|static|async|override|readonly|get|set)\s+)*"
-                   r"(?P<name>[A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\s*\([^;\n]*\)\s*(?::[^{;\n]*)?\{[ \t]*$", re.MULTILINE),
+                   r"(?P<name>[A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\s*(?P<paren>\()", re.MULTILINE),
     ),
     "rust": (re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe|extern\s+\"[^\"]*\")\s+)*"
-                        r"fn\s+(?P<name>\w+)", re.MULTILINE),),
-    "go": (re.compile(r"^func\s*(?:\(\s*\w*\s*\*?\s*(?P<owner>\w+)[^)]*\)\s*)?(?P<name>\w+)\s*[\[(]", re.MULTILINE),),
-    "c": (re.compile(r"^(?:[A-Za-z_][\w:<>,~]*[ \t*&]+)+(?P<name>[A-Za-z_]\w*(?:::~?\w+)?)\s*\([^;{]*\)\s*"
-                     r"(?:const\s*)?(?:noexcept\s*)?(?:override\s*)?\{?[ \t]*$", re.MULTILINE),),
+                        r"fn\s+(?P<name>\w+)\s*(?:<[^\n]*?>)?\s*(?P<paren>\()", re.MULTILINE),),
+    "go": (re.compile(r"^func\s*(?:\(\s*(?:\w+\s+)?\*?\s*(?P<owner>\w+)[^)]*\)\s*)?(?P<name>\w+)\s*"
+                      r"(?:\[[^\]\n]*\]\s*)?(?P<paren>\()", re.MULTILINE),),
+    # indented too, after an access specifier: a C++ method inside its class or namespace
+    "c": (re.compile(r"^[ \t]*(?:(?:public|private|protected)[ \t]*:[ \t]*)?(?:[A-Za-z_][\w:<>,~]*[ \t*&]+)+"
+                     r"(?P<name>[A-Za-z_]\w*(?:::~?\w+)?)[ \t]*(?P<paren>\()", re.MULTILINE),),
 }
 _DEFS["javascript"] = _DEFS["typescript"]
 _DEFS["cpp"] = _DEFS["c"]
@@ -223,7 +228,7 @@ _OWNERS = {
     "typescript": re.compile(r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+(?P<name>[A-Za-z_$][\w$]*)",
                              re.MULTILINE),
     "rust": re.compile(r"^[ \t]*impl(?:<[^>\n]*>)?\s+(?:[\w:]+(?:<[^>\n]*>)?\s+for\s+)?(?P<name>\w+)", re.MULTILINE),
-    "cpp": re.compile(r"^[ \t]*(?:class|struct)\s+(?P<name>\w+)[^;{\n]*\{?[ \t]*$", re.MULTILINE),
+    "cpp": re.compile(r"^[ \t]*(?:class|struct)\s+(?P<name>\w+)(?=[^;\n]*(?:\{|$))", re.MULTILINE),
 }
 _OWNERS["javascript"] = _OWNERS["typescript"]
 
@@ -253,6 +258,75 @@ def _block_end(bare: str, at: int, *, within_lines: int = 3) -> int | None:
     return None
 
 
+_CLOSE = {"(": ")", "[": "]", "{": "}"}
+
+
+def _skip_group(bare: str, i: int) -> int | None:
+    """The offset just past the bracket closing the one at *i*, or None when they don't balance."""
+    stack: list[str] = []
+    for j in range(i, len(bare)):
+        c = bare[j]
+        if c in _CLOSE:
+            stack.append(_CLOSE[c])
+        elif c in ")]}":
+            if not stack or stack.pop() != c:
+                return None
+            if not stack:
+                return j + 1
+    return None
+
+
+def _body_open(bare: str, paren: int, *, within_lines: int = 3) -> int | None:
+    """The offset of the body's ``{`` for the parameter list opening at *paren*: past the balanced parameters
+    (a destructured ``{ a, b }`` or a Go ``interface{}`` in them is no body) and any return type (Go
+    ``interface{}``/``struct{...}``, generics, a tuple). None for a declaration (a ``;`` first) or no ``{`` within
+    *within_lines* lines."""
+    j = _skip_group(bare, paren)
+    angle, lines, n = 0, 0, len(bare)
+    while j is not None and j < n:
+        c = bare[j]
+        nxt = bare[j + 1:j + 2]
+        if c == "\n":
+            lines += 1
+            if lines > within_lines:
+                return None
+        elif c == ";":
+            return None
+        elif c in "-=" and nxt == ">":  # -> and =>, never an angle bracket
+            j += 2
+            continue
+        elif c == "<":
+            angle += 1
+        elif c == ">" and angle:
+            angle -= 1
+        elif c in "([" or (c == "{" and (angle or re.search(r"\b(?:interface|struct)\s*$", bare[max(0, j - 24):j]))):
+            j = _skip_group(bare, j)
+            continue
+        elif c == "{":
+            return j
+        j += 1
+    return None
+
+
+def _arrow_open(bare: str, at: int) -> int | None:
+    """An arrow function's body ``{`` right after its ``=>``; None for an expression body."""
+    m = re.compile(r"\s*\{").match(bare, at)
+    return m.end() - 1 if m else None
+
+
+def _block_close(bare: str, open_at: int) -> int | None:
+    """The offset just past the ``}`` matching the ``{`` at *open_at* (braces only), or None."""
+    depth = 0
+    for j in range(open_at, len(bare)):
+        if bare[j] == "{":
+            depth += 1
+        elif bare[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return None
+
+
 def _brace_units(bare: str, lang: str) -> list[Unit]:
     nls = [i for i, c in enumerate(bare) if c == "\n"]
 
@@ -272,7 +346,8 @@ def _brace_units(bare: str, lang: str) -> list[Unit]:
         name = m.group("name")
         if start < upto or name in _NOT_NAMES:
             continue
-        end = _block_end(bare, m.end())
+        open_at = _body_open(bare, m.start("paren")) if m.group("paren") else _arrow_open(bare, m.end())
+        end = _block_close(bare, open_at) if open_at is not None else None
         if end is None:
             continue
         owner = (m.groupdict().get("owner") or "") if lang == "go" else next(
@@ -295,7 +370,7 @@ def units(text: str, lang: str) -> tuple[list[Unit], str, str] | None:
     for u in found:
         u.code = "\n".join(code_lines[u.start - 1:u.end])
         u.bare = "\n".join(bare_lines[u.start - 1:u.end])
-    return [u for u in found if u.lines >= MIN_UNIT_LINES], code, bare
+    return found, code, bare
 
 
 # ── signals ──────────────────────────────────────────────────────────────────
@@ -383,14 +458,15 @@ MONEY_WORDS = frozenset({"amount", "amounts", "price", "prices", "pricing", "bal
 EXPIRY_WORDS = frozenset({"expires", "expiry", "expiration", "expired", "expire", "ttl", "revoked", "revocation"})
 SYNC_WORDS = frozenset({"watermark", "watermarks", "checkpoint", "checkpoints", "synced", "highwater"})
 SYNC_STRONG_WORDS = frozenset({"lamport", "crdt", "crdts", "reconcile", "reconciler", "reconciliation", "reconciles"})
-_SQL_LOCK = re.compile(r"\bFOR\s+UPDATE\b|\bSKIP\s+LOCKED\b|advisory_?(?:x_?)?lock|advisoryLock|compare_?and_?swap|"
+_SQL_LOCK = re.compile(r"\bFOR\s+UPDATE\b|\bSKIP\s+LOCKED\b|advisory_(?:xact_)?(?:un)?lock(?:_shared)?|advisoryX?Lock|compare_?and_?swap|"
                        r"compareAndSwap|CompareAndSwap|\bIf-Match\b", re.IGNORECASE)
-_ARITH = re.compile(r"[\w)\]]\s*(?:[-+*/]|\*\*)=?\s*[\w(]")
+_ARITH = re.compile(r"(?<!\[)[\w)\]](?:[ \t]+(?:\*\*|[-+*/])=?[ \t]+|(?:\*\*|[-+*/])=?)[\w(]")
 _ROUND = re.compile(r"\b(?:round|Decimal|quantize|BigInt|toFixed|Math\.(?:round|floor|ceil)|ceil|floor)\b")
 _FLOAT = re.compile(r"\b(?:float|parseFloat|f64|f32|float64|float32|double)\b")
 _NOW = re.compile(r"\b(?:now|utcnow|time\.time|Date\.now|Instant::now|SystemTime::now|time\.Now|monotonic|"
                   r"clock|today)\b")
-_COMPARE = re.compile(r"[<>]=?")
+# A comparison spaced as one: never ->, =>, <-, a generic's <T>
+_COMPARE = re.compile(r"[ \t](?:<=?|>=?)[ \t]")
 
 
 def ident_hits(text: str, words: frozenset[str], *, own: str = "") -> list[tuple[str, int]]:
@@ -417,6 +493,12 @@ def _manages(ident: str) -> bool:
 def _sync_cursor(ident: str) -> bool:
     w = _name_words(ident)
     return "cursor" in w and bool({"next", "last", "page", "resume", "sync"} & set(w))
+
+
+def _line_around(text: str, off: int) -> str:
+    """The whole line of *text* that holds offset *off*."""
+    end = text.find("\n", off)
+    return text[text.rfind("\n", 0, off) + 1:end if end != -1 else len(text)]
 
 
 def _line_at(text: str, off: int, base: int) -> int:
@@ -495,8 +577,8 @@ def unit_signals(u: Unit, lang: str, *, tables: dict[str, int], enums: dict[str,
         if _FLOAT.search(b):
             detail += " in floating point"
         out.append(Signal("money_arithmetic", MONEY, 3 if len(money) >= 4 else 2, base + money_lines[0][0], detail))
-    exp = ident_hits(b, EXPIRY_WORDS, own=u.name)
-    if exp and _NOW.search(b) and _COMPARE.search(b):
+    exp = [(w, o) for w, o in ident_hits(b, EXPIRY_WORDS, own=u.name) if _COMPARE.search(_line_around(b, o))]
+    if exp and _NOW.search(b):
         out.append(Signal("expiry_check", EXPIRY, 2, _line_at(b, exp[0][1], base),
                           f"compares `{exp[0][0]}` with the clock"))
     ss = ident_hits(b, SYNC_STRONG_WORDS, own=u.name)
@@ -681,8 +763,11 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
     got = units(text, lang)
     if got is None:
         return None
-    us, code, _bare = got
-    tables = {m.group("name"): code.count("\n", 0, m.start()) + 1 for m in _TABLE.finditer(code)}
+    every, code, _bare = got
+    us = [u for u in every if u.lines >= MIN_UNIT_LINES]
+    # a transition table is module- or class-level: a local named transitions inside a function is just a list
+    tables = {m.group("name"): line for m in _TABLE.finditer(code)
+              if not any(u.start <= (line := code.count("\n", 0, m.start()) + 1) <= u.end for u in every)}
     enums = {next(g for g in m.groups() if g): code.count("\n", 0, m.start()) + 1 for m in _ENUM.finditer(code)}
     out: list[Candidate] = []
     referenced: set[str] = set()
@@ -803,8 +888,10 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
         repos: list[str] | None = None, top: int = TOP_N, write: bool = True,
         excludes: dict[str, tuple[str, ...]] | None = None) -> dict[str, Any]:
     """Read every mirror's ``origin/dev`` (or *repos*'; the others keep their last result) and write the report.
-    A mirror that can't be read is ``unknown`` with the reason, never a repo with no targets."""
+    A mirror that can't be read is ``unknown`` with the reason, never a repo with no targets; a mirror set that can't
+    be read raises :class:`MirrorsUnreadable` and writes nothing, so the last report stands."""
     out = _output_dir(output_dir)
+    suite_repos(mirrors_path)  # MirrorsUnreadable: refuse, and keep the last report, rather than write none
     paths = mirror_paths(mirrors_path)
     if unknown := sorted(set(repos or ()) - set(paths)):
         raise ValueError(f"no mirror configured for: {', '.join(unknown)}")
