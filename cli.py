@@ -1768,6 +1768,11 @@ def _run_awaiting_evidence(args: argparse.Namespace) -> None:
     rep = awaiting_evidence.run(out, limit=args.limit, timeout_s=args.timeout, dry_run=args.dry_run)
     if args.json:
         print(json.dumps(rep, indent=2))
+    elif rep.get("skipped"):
+        print(f"awaiting-evidence skipped: {rep['skipped']}")
+    if rep.get("skipped"):
+        raise SystemExit(1)  # nothing was validated: a caller checking the exit code must see that
+    if args.json:
         return
     print(f"{len(rep['outcomes'])} awaiting-evidence PRs: "
           + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
