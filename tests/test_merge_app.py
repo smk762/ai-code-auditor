@@ -63,7 +63,8 @@ class FakeApp:
         if path.startswith("/app/installations/"):
             if self.mint:
                 return (*self.mint, date)
-            if not any(f"owner/{r}" in self.installed for r in body["repositories"]):
+            # GitHub 422s the whole mint if any named repository is not on the installation, not only if none are.
+            if not all(f"owner/{r}" in self.installed for r in body["repositories"]):
                 return 422, {"message": "There is at least one repository that does not exist or is not accessible "
                                         "to the parent installation."}, date
             tok = f"ghs_minted{len(self.minted):02d}" + "t" * 30
@@ -121,6 +122,21 @@ def test_each_repo_gets_its_own_token_and_its_installation_is_looked_up_once(app
     app["tokens"].token(SLUG)
     assert [c[1] for c in app["fake"].calls if c[1].endswith("/installation")] == [
         "/repos/owner/demo/installation", "/repos/owner/other/installation"]
+
+
+def test_a_mixed_repository_list_is_refused_like_github(app) -> None:
+    # One installed and one inaccessible repo is a 422 from GitHub, not a minted token.
+    fake = app["fake"]
+    for repos in (["demo", "missing"], ["missing", "other"]):
+        status, body, _date = fake.request(
+            "POST", "/app/installations/4242/access_tokens", bearer="jwt",
+            body={"repositories": repos, "permissions": merge_app.PERMISSIONS})
+        assert status == 422 and "not accessible" in body["message"]
+    assert fake.minted == []
+    status, body, _date = fake.request(
+        "POST", "/app/installations/4242/access_tokens", bearer="jwt",
+        body={"repositories": ["demo", "other"], "permissions": merge_app.PERMISSIONS})
+    assert status == 201 and body["token"] == fake.minted[-1]
 
 
 def test_a_set_installation_id_skips_the_lookup(app) -> None:
