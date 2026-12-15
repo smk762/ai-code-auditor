@@ -26,8 +26,10 @@ broker would lift it). The agent App is compared with the merge route's App (``A
 set on the pack-loop host too) by every ID GitHub knows the agent App by, numeric and client ID.
 
 What the box doesn't change: the session's JSON result and transcript are read back from what the box wrote, as
-from a host session today; the CI pass and its fix sessions still run on the host. Turn it on with
-``enabled: true`` in ``config/agent_box.yaml`` or ``AI_AUDIT_AGENT_BOX=1`` (``ai-audit pack-loop --box``).
+from a host session today. The CI pass's fix and review sessions on a PR run in a box too, cloned from the PR's
+branch (``prepare(start=...)``, #954); a PR a box opened never gets a host session: the fix loop (Grok, Gemini) and
+plan billing can't run boxed, so such a PR goes to a person. Turn it on with ``enabled: true`` in
+``config/agent_box.yaml`` or ``AI_AUDIT_AGENT_BOX=1`` (``ai-audit pack-loop --box``).
 """
 from __future__ import annotations
 
@@ -291,9 +293,13 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: BoxConfig, *,
-            identity: tuple[str, str]) -> Box:
+            identity: tuple[str, str], start: str = "") -> Box:
     """A fresh clone of *checkout*'s ``origin/dev`` on *branch*, in a new box dir, its remote the forge's https
-    URL. Every git call on it happens here, before the box runs: after that it is the session's, untrusted."""
+    URL; with *start* (a PR's branch, for a CI fix or review session), *branch* starts from ``origin/<start>``
+    instead, and ``origin/dev`` is there too for a merge. Every git call on it happens here, before the box runs:
+    after that it is the session's, untrusted."""
+    if start and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,200}", start) or ".." in start):
+        raise BoxRefused(f"{start!r} isn't a plain branch name")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", slug):
         raise BoxRefused(f"{slug!r} isn't an owner/name GitHub slug")
     checkout = Path(checkout)
@@ -307,8 +313,15 @@ def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: Box
         d.mkdir(mode=0o700)
     _git(checkout, "fetch", "-q", "origin")
     _git(box.work, "init", "-q")
-    _git(box.work, "fetch", "-q", "--no-tags", str(checkout.resolve()), "+refs/remotes/origin/dev:refs/remotes/origin/dev")
-    _git(box.work, "checkout", "-q", "-b", branch, "refs/remotes/origin/dev")
+    refs = ["+refs/remotes/origin/dev:refs/remotes/origin/dev"]
+    if start:
+        _git(checkout, "fetch", "-q", "origin", start)
+        refs.append(f"+refs/remotes/origin/{start}:refs/remotes/origin/{start}")
+    _git(box.work, "fetch", "-q", "--no-tags", str(checkout.resolve()), *refs)
+    _git(box.work, "checkout", "-q", "-b", branch, f"refs/remotes/origin/{start or 'dev'}")
+    if start:  # `git push` from the PR branch updates the PR, with no -u needed
+        _git(box.work, "config", f"branch.{branch}.remote", "origin")
+        _git(box.work, "config", f"branch.{branch}.merge", f"refs/heads/{start}")
     _git(box.work, "remote", "add", "origin", f"https://github.com/{slug}.git")
     _git(box.work, "config", "user.name", identity[0])
     _git(box.work, "config", "user.email", identity[1])
