@@ -236,7 +236,7 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     # The page can't import the list: it points at the served flow, quoted (zsh globs an unquoted `?`) and for a
     # repo the route knows, and keeps every clause of the rule.
     assert agent_tokens.LISTED_ONLY.split(". ", 1)[1].replace("model's token.", "model's token") in page
-    assert "curl -s '${base}/audit/agent-flow?repo=${encodeURIComponent(c.decision.target_repo || c.repo)}'" in page
+    assert "curl -s '${base}/audit/agent-flow?repo=${encodeURIComponent(flowRepo)}'" in page
     assert "<tool>:<model> --scope" not in page
 
 
