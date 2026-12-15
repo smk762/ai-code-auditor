@@ -117,10 +117,17 @@ def _url_names(parsed: ast.Module) -> set[str]:
 
 def scan(files: list[Path], root: Path) -> dict[str, list[str]]:
     """``{relative path: ["line: what", ...]}`` for each file that builds a provider client. Under ``tests/`` only
-    an SDK client counts: a URL there is an endpoint handed to the gateway under test, whose posts are faked."""
-    parsed = {p: ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files}
-    url_names = {f"{_module(p, root)}.{n}" for p, t in parsed.items() for n in _url_names(t)}
+    an SDK client counts: a URL there is an endpoint handed to the gateway under test, whose posts are faked.
+    A file that cannot be read as UTF-8 or parsed is an ``unparsed: <error>`` entry; the rest are still scanned."""
+    parsed: dict[Path, ast.AST] = {}
     out: dict[str, list[str]] = {}
+    for path in files:
+        try:
+            parsed[path] = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (OSError, SyntaxError, ValueError) as exc:
+            # UnicodeDecodeError is a ValueError; a null byte in otherwise valid UTF-8 is too.
+            out[path.relative_to(root).as_posix()] = [f"unparsed: {type(exc).__name__}"]
+    url_names = {f"{_module(p, root)}.{n}" for p, t in parsed.items() for n in _url_names(t)}
     for path, t in parsed.items():
         aliases: dict[str, str] = {}
         hits: list[str] = []
@@ -212,3 +219,14 @@ def test_a_stale_entry_fails(tmp_path: Path) -> None:
     files = sorted(tmp_path.glob("*.py"))
     allowed = {"gone.py": "deleted since", "moved.py": "now on the gateway", "still.py": "builds one"}
     assert stale(allowed, scan(files, tmp_path), tmp_path) == ["gone.py", "moved.py"]
+
+
+def test_one_unparsable_file_does_not_abort_the_scan(tmp_path: Path) -> None:
+    """A SyntaxError or non-UTF-8 file is recorded and does not hide clients built in the other files."""
+    (tmp_path / "client.py").write_text("import anthropic\nanthropic.Anthropic()\n", encoding="utf-8")
+    (tmp_path / "broken.py").write_text("def oops(\n", encoding="utf-8")
+    (tmp_path / "binary.py").write_bytes(b"\xff\xfe not utf-8")
+    found = scan(sorted(tmp_path.glob("*.py")), tmp_path)
+    assert found["client.py"] == ["2: anthropic.Anthropic"]
+    assert found["broken.py"] == ["unparsed: SyntaxError"]
+    assert found["binary.py"] == ["unparsed: UnicodeDecodeError"]
