@@ -186,20 +186,27 @@ def test_the_token_command_reads_the_first_suite_file_that_has_the_models_line(t
     assert agent_tokens.SUITE_TOKEN_COMMAND in (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text()
 
 
-def test_every_agent_surface_names_the_suite_file_token() -> None:
-    """The hand-off, the awareness block other repos get, AGENTS.md and the MCP 401 all say where the token is: each
-    as an agent reads it (the MCP 401 rendered, not its source), so naming a constant never stands in for its value."""
+def _agent_surfaces() -> dict[str, str]:
+    """Each surface that hands agents the loop, as an agent reads it (the MCP 401 rendered, not its source)."""
     import httpx
 
-    from auditor import agent_tokens, mcp_server, pack_awareness
+    from auditor import mcp_server, pack_awareness
 
     root = Path(__file__).resolve().parents[1]
-    surfaces = {
+    return {
+        "hand-off": work.api_note("http://h"),
         "awareness (served flow)": pack_awareness.render_flow("r", "http://h"),
         "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
         "mcp 401": mcp_server._explain(httpx.Response(401, json={"detail": "no token"})),
     }
-    for name, text in surfaces.items():
+
+
+def test_every_agent_surface_names_the_suite_file_token() -> None:
+    """The hand-off, the awareness block other repos get, AGENTS.md and the MCP 401 all say where the token is, so
+    naming a constant never stands in for its value."""
+    from auditor import agent_tokens
+
+    for name, text in _agent_surfaces().items():
         assert agent_tokens.SUITE_FILE in text, name
         assert all(v in text for v in agent_tokens.SUITE_TOKEN_VARS), name
         # A non-Claude agent (Grok in Cursor) must find its own line's name, not only the Claude ones.
@@ -210,18 +217,10 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     """A Cursor session on its own model (cursor:composer) asked the user for a token, since every surface said to ask
     for `<tool>:<model>`. Each surface now lists the models that may work packs, tells any other model to stop and
     ask the user to switch, and asks a token only for a listed agent id."""
-    import httpx
-
-    from auditor import agent_tokens, mcp_server, pack_awareness
+    from auditor import agent_tokens
 
     root = Path(__file__).resolve().parents[1]
-    surfaces = {
-        "hand-off": work.api_note("http://h"),
-        "awareness (served flow)": pack_awareness.render_flow("r", "http://h"),
-        "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
-        "mcp 401": mcp_server._explain(httpx.Response(401, json={"detail": "no token"})),
-    }
-    for name, text in surfaces.items():
+    for name, text in _agent_surfaces().items():
         flat = " ".join(text.split())  # AGENTS.md and the flow wrap lines
         assert agent_tokens.LISTED_ONLY in flat, name
         for _, aid, var in agent_tokens.LISTED_MODELS:
