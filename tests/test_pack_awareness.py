@@ -210,7 +210,7 @@ def test_the_block_never_points_agents_at_a_credentials_file():
     prompt-injected read (pack-argus-safelight-c8944c09ee)."""
     text = pa.render_flow("argus-x", pa.DEFAULT_API_BASE)
     assert "settings.json" not in text
-    assert "don't open settings or env files to find it" in text  # the base URL
+    assert "don't open any other settings or env file to find it" in text  # the base URL
     # the token: not "env files" there, since its one line is read from the suite file just before
     assert "don't open .env or settings files to find it" in text
     # The one exception, at the user's request (2026-12-07): the agent's own token is one line of the Argus suite
@@ -429,3 +429,13 @@ def test_the_route_serves_the_flow_for_an_enabled_repo_only(monkeypatch) -> None
     assert r.text == pa.render_flow("argus-x")
     for name in ("off", "nope", "argus-x`\n# planted"):
         assert client.get("/audit/agent-flow", params={"repo": name}).status_code == 404, name
+
+
+def test_the_flow_states_one_rule_for_the_suite_file_not_two_that_contradict():
+    """pack-ai-code-auditor-84450e5ae4: the base URL paragraph said "don't open settings or env files", then step 2
+    told the same agent to read its token from the suite file. One rule now: the suite file only by one named line,
+    with sed, and no other settings or env file."""
+    flat = " ".join(pa.render_flow("argus-x", pa.DEFAULT_API_BASE).split())
+    assert "don't open settings or env files to find it" not in flat
+    assert "sed -n 's/^AI_AUDIT_PUBLIC_BASE_URL=//p'" in flat
+    assert "only by one named line" in flat and "never open, print or source it whole" in flat
