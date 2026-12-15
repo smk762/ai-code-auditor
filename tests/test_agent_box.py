@@ -458,3 +458,116 @@ def test_a_boxed_session_refuses_plan_billing_and_starts_nothing(tmp_path, monke
     monkeypatch.setattr(pack_loop, "_run_group", started)
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="plan", box=box)
     assert res["is_error"] and "plan billing" in res["result"]
+
+
+# ── CI-fix and review sessions on a box-opened PR (#954) ─────────────────────
+
+def test_a_pr_box_clones_the_pr_branch_and_pushes_back_to_it(tmp_path, checkout):
+    _git(checkout, "checkout", "-q", "-b", "fix/pack-loop-r-abc")
+    _git(checkout, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "the fix")
+    _git(checkout, "push", "-q", "origin", "fix/pack-loop-r-abc")
+    cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
+    box = agent_box.prepare(checkout, "pack-r-abc", "o/r", "fix/pack-loop-r-abc", cfg, identity=("n", "e"),
+                            start="fix/pack-loop-r-abc")
+    assert _git(box.work, "log", "-1", "--format=%s").strip() == "the fix"
+    assert _git(box.work, "rev-parse", "refs/remotes/origin/dev") == _git(checkout, "rev-parse", "origin/dev")
+    assert _git(box.work, "rev-parse", "--abbrev-ref", "@{upstream}").strip() == "origin/fix/pack-loop-r-abc"
+    for bad in ("-x", "a..b", "../etc"):
+        with pytest.raises(agent_box.BoxRefused):
+            agent_box.prepare(checkout, "pack-r-abc", "o/r", "b", cfg, identity=("n", "e"), start=bad)
+
+
+def _no_host(monkeypatch):
+    def no(*_a, **_k):
+        raise AssertionError("a host worktree for a box-opened PR")
+
+    monkeypatch.setattr(pack_loop, "branch_worktree", no)
+    monkeypatch.setattr(pack_loop, "_git", no)
+
+
+def _red(tmp_path, *, box="b1", state="red"):
+    r = pack_loop.CiResult(url="https://github.com/o/r/pull/1", pack_id="pack-r-x", repo="r", state=state)
+    p = {"branch": "fix/pack-loop-r-x", "checkout": str(tmp_path / "co"), "fixes": 1, "reviews": 1, "box": box}
+    return r, p
+
+
+def test_a_box_opened_prs_ci_fix_runs_in_a_box_on_its_branch(tmp_path, monkeypatch):
+    _no_host(monkeypatch)
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-r-x", slug="o/r")
+    made, seen, gone = [], {}, []
+    monkeypatch.setattr(pack_loop, "make_pr_box", lambda repo, co, pid, branch: made.append(branch) or box)
+    monkeypatch.setattr(pack_loop, "failure_detail", lambda _v, cwd: seen.setdefault("logs_cwd", cwd) and "")
+
+    def session(_bin, prompt, cwd, *, box=None, **_kw):
+        seen.update(prompt=prompt, cwd=cwd, box=box)
+        return {"total_cost_usd": 0.1, "num_turns": 1, "result": "RESULT: pushed", "session_id": "abcdef12"}
+
+    monkeypatch.setattr(pack_loop, "run_session", session)
+    monkeypatch.setattr(agent_box, "discard", lambda b: gone.append(b))
+    r, p = _red(tmp_path)
+    r = pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
+    assert made == ["fix/pack-loop-r-x"] and seen["box"] is box and seen["cwd"] == box.work
+    assert seen["logs_cwd"] == tmp_path / "co"  # CI logs are read on the host, never from the clone
+    assert "agent box" in seen["prompt"] and (r.box, r.error) == ("n", "") and gone == [box]
+
+
+@pytest.mark.parametrize("why, env, model, state", [
+    ("box is off", {agent_box.ENV_VAR: "0"}, pack_loop.SONNET, "red"),
+    ("plan billing", {pack_loop.BILLING_VAR: "plan"}, pack_loop.SONNET, "red"),
+    ("fix loop", {}, "grok-4-2", "red"),
+])
+def test_a_box_opened_pr_never_gets_a_host_session(tmp_path, monkeypatch, why, env, model, state):
+    _no_host(monkeypatch)
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+
+    def no(*_a, **_k):
+        raise AssertionError("a session ran")
+
+    monkeypatch.setattr(pack_loop, "run_session", no)
+    monkeypatch.setattr(pack_loop, "make_pr_box", no)
+    import auditor.fix_loop as fl
+    monkeypatch.setattr(fl, "run_ci_fix", no)
+    r, p = _red(tmp_path, state=state)
+    r = pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=model, max_fixes=3)
+    assert r.result_line.startswith("RESULT: cant_fix") and why in r.result_line and r.cost_usd == 0
+
+
+def test_a_failed_box_session_keeps_its_box_and_a_refused_one_does_not(tmp_path, monkeypatch):
+    _no_host(monkeypatch)
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-r-x", slug="o/r")
+    monkeypatch.setattr(pack_loop, "make_pr_box", lambda *_a: box)
+    monkeypatch.setattr(pack_loop, "failure_detail", lambda *_a: "")
+    fate: list = []
+    monkeypatch.setattr(agent_box, "keep", lambda b, why: fate.append("keep"))
+    monkeypatch.setattr(agent_box, "discard", lambda b: fate.append("discard"))
+    for res, want in (({"is_error": True, "result": "push failed"}, "keep"),
+                      ({"is_error": True, "result": "agent box: no key", "box_refused": True}, "discard")):
+        monkeypatch.setattr(pack_loop, "run_session", lambda *_a, res=res, **_k: res)
+        r, p = _red(tmp_path)
+        pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
+        assert fate.pop() == want
+
+
+def test_the_ci_pass_knows_which_prs_a_box_opened(tmp_path):
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "2026-12-15.jsonl").write_text(json.dumps(
+        {"pick": {"id": "p1", "repo": "r", "checkout": "/x/r"}, "branch": "b", "pr_url": "u/9", "box": "p1-box"}) + "\n")
+    got = {}
+
+    def fixer(r, p, v, **_kw):
+        got.update(p)
+        return r
+
+    red = {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "pytest", "status": "COMPLETED",
+                                                   "conclusion": "FAILURE", "detailsUrl": "x"}]}
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_a: 10, view=lambda _u: red, fixer=fixer,
+                      sync=lambda _r: "ok")
+    assert got["box"] == "p1-box"

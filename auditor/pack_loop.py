@@ -465,6 +465,7 @@ class CiResult:
     agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
     effort: str = ""
     billing: str = "api"
+    box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
     cost_usd: float = 0.0
     turns: int = 0
@@ -864,6 +865,20 @@ def make_box(pick: Pick) -> agent_box.Box:
         raise agent_box.BoxRefused(f"{pick.repo} has no GitHub mirror to push to")
     branch = BRANCH_PREFIX + safe_name(pick.id.removeprefix("pack-")[:60], label="pack id")
     return agent_box.prepare(pick.checkout, pick.id, slug, branch, cfg, identity=agent_box.bot_identity(slug))
+
+
+def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_box.Box:
+    """A box on a PR's own *branch*, for its CI fix or review session (#954): a fresh clone of ``origin/<branch>``,
+    pushing back to it."""
+    from auditor.merge_trust import github_slug
+
+    cfg = agent_box.load_config()
+    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), build=False)
+    slug = github_slug(repo)
+    if not slug:
+        raise agent_box.BoxRefused(f"{repo} has no GitHub mirror to push to")
+    return agent_box.prepare(checkout, pack_id, slug, branch, cfg, identity=agent_box.bot_identity(slug),
+                             start=branch)
 
 
 def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
@@ -1466,7 +1481,7 @@ def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
                 pick = row.get("pick") or {}
                 prs[url] = {"pack_id": pick.get("id"), "repo": pick.get("repo"), "checkout": pick.get("checkout"),
                             "branch": row.get("branch"), "model": row.get("model") or "", "fixes": 0, "state": "",
-                            "needs_human": False}
+                            "needs_human": False, "box": row.get("box") or ""}
     return prs
 
 
@@ -1618,19 +1633,10 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     r.action = "fix"
     r.started_at = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.monotonic()
+    box: agent_box.Box | None = None
+    ran = False  # a session ran in the box: only then can it hold work worth keeping
     try:
         branch = plain_branch(str(p.get("branch") or v.get("headRefName") or ""))
-        wt = branch_worktree(str(p.get("checkout")), branch)
-        if r.state == "review":
-            r.action = "review"
-            prompt = REVIEW.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
-                                   attempt=p["reviews"], max_reviews=MAX_REVIEWS)
-            detail = ""
-        else:
-            problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
-            detail = "" if r.state == "conflict" else failure_detail(v, wt)
-            prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
-                                   max_fixes=max_fixes, problem=problem, detail=detail)
         # The review is a Claude Code skill. ci_pass already asks for MODEL; a direct call
         # with an outside model must not hand that id to the Claude Code binary.
         if r.state == "review" and is_outside(model):
@@ -1638,9 +1644,36 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         r.model = model
         harness = CLAUDE_CODE_TOOL if r.state == "review" else harness_for(model)
         outside = harness == OUTSIDE_TOOL
+        r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
+        boxable = not outside and r.billing == "api"
+        if p.get("box") and not (boxable and agent_box.wanted()):
+            # a box opened it: its next session runs in a box too, or not at all (#954). cant_fix sends it to a
+            # person (ci_pass labels it needs-human) and costs nothing.
+            why = ("the fix loop can't run in the agent box yet" if outside else
+                   "plan billing can't run in the agent box" if not boxable else "the agent box is off")
+            r.result_line = f"RESULT: cant_fix a box opened this PR and {why}, so no session runs on the host"
+            r.duration_s = round(time.monotonic() - t0, 1)
+            return r
+        if boxable and agent_box.wanted():
+            box = make_pr_box(r.repo, str(p.get("checkout")), r.pack_id, branch)
+            r.box, wt = box.name, box.work
+        else:
+            wt = branch_worktree(str(p.get("checkout")), branch)
+        logs_cwd = Path(str(p.get("checkout"))) if box is not None else wt  # gh on the host, never in the clone
+        if r.state == "review":
+            r.action = "review"
+            prompt = REVIEW.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
+                                   attempt=p["reviews"], max_reviews=MAX_REVIEWS)
+            detail = ""
+        else:
+            problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
+            detail = "" if r.state == "conflict" else failure_detail(v, logs_cwd)
+            prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
+                                   max_fixes=max_fixes, problem=problem, detail=detail)
+        if box is not None:
+            prompt = BOX_NOTE.format(branch=branch) + prompt
         r.agent = agent_for(model, harness)
         r.effort = "" if outside else EFFORT
-        r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
         if outside:
             from auditor import fix_loop
 
@@ -1650,7 +1683,9 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                                       output_dir=output_dir)
         else:
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model,
-                              note=f"{'review' if r.state == 'review' else 'ci-fix'}:{r.pack_id}", billing=r.billing)
+                              note=f"{'review' if r.state == 'review' else 'ci-fix'}:{r.pack_id}", billing=r.billing,
+                              **({"box": box} if box is not None else {}))
+            ran = not res.get("box_refused")
         r.limited = r.billing == "plan" and usage_limited(res)
         r.cost_usd = float(res.get("total_cost_usd") or 0)
         r.turns = int(res.get("num_turns") or 0)
@@ -1661,11 +1696,18 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             r.tokens, r.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
         else:
             r.tokens = session_tokens(res)
-            r.tools, r.breaches = session_metrics(transcript_path(r.session_id))
+            path = agent_box.transcript(box, r.session_id) if box is not None else transcript_path(r.session_id)
+            r.tools, r.breaches = session_metrics(path)
         if res.get("is_error"):
             r.error = str(res.get("result") or "")[:500]
-    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+    except (subprocess.SubprocessError, OSError, ValueError, agent_box.BoxRefused) as exc:
         r.error = f"{type(exc).__name__}: {exc}"[:500]
+    finally:
+        if box is not None and ran and r.error:  # what it did may not be pushed: kept for a person, as for a pack
+            agent_box.keep(box, r.error[:200])
+            r.error += f"; agent box kept at {box.dir} ({agent_box.KEPT_HOW})"
+        elif box is not None:  # its work is on the PR branch on GitHub; the clone is never read again
+            agent_box.discard(box)
     r.duration_s = round(time.monotonic() - t0, 1)
     return r
 
