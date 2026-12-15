@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
 from dataclasses import dataclass
@@ -213,6 +214,7 @@ class AppTokens:
         self._installations: dict[str, str] = {}
         self._identity = ""
         self._app_id: int | None = None
+        self._bot_user_id: int | None = None
 
     # ── the App's JWT ──
     def _jwt(self) -> str:
@@ -301,6 +303,29 @@ class AppTokens:
             if self._app_id is not None:
                 return self._app_id
         return int(self.settings.app_id) if self.settings.app_id.isdigit() else None
+
+    def bot_user_id(self, slug: str) -> int:
+        """The numeric id of the App's bot user (``GET /users/<slug>[bot]``, which an App JWT can't call: asked with a
+        read-only installation token for *slug*); cached. Its noreply address ``<id>+<login>@…`` is the one GitHub
+        links commits to."""
+        with self._lock:
+            if self._bot_user_id is None:
+                login = self.identity()
+                code, got, _ = self.hub.request("GET", f"/users/{urllib.parse.quote(login)}",
+                                                bearer=self.token(slug, {"metadata": "read"}))
+                uid = str(got.get("id") or "") if code == 200 and isinstance(got, dict) else ""
+                if not uid.isdigit():
+                    raise MintError("github_error", f"GET /users/{login}: HTTP {code}: {_message(got)}")
+                self._bot_user_id = int(uid)
+            return self._bot_user_id
+
+    def ids(self) -> set[str]:
+        """Every ID GitHub knows the App by: its numeric id and client ID from ``GET /app``, and the setting. Raises
+        :class:`MintError` when ``GET /app`` doesn't answer them, so a comparison never passes on a guess."""
+        code, got = self._app_call("GET", "/app")
+        if code != 200 or not isinstance(got, dict) or not str(got.get("id", "")).isdigit():
+            raise MintError("github_error", f"GET /app: HTTP {code}: {_message(got)}")
+        return {self.settings.app_id, str(got["id"]), *([str(got["client_id"])] if got.get("client_id") else [])}
 
     # ── tokens ──
     def token(self, slug: str, permissions: dict[str, str] | None = None) -> str:

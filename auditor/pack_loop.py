@@ -98,6 +98,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -119,6 +120,7 @@ from argus_cortex.fs import safe_name
 
 from auditor import (
     action_log,
+    agent_box,
     agent_tokens,
     comparisons,
     http_open,
@@ -414,6 +416,7 @@ class Outcome:
     error: str = ""
     worktree: str = ""
     branch: str = ""
+    box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     session_id: str = ""
     token_sha: str = ""  # the session token's sha256 prefix, as the action log writes it: joins its requests
     tokens: dict[str, int] = field(default_factory=dict)  # session_tokens(): what it used, on any billing
@@ -842,6 +845,27 @@ def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] |
     return True
 
 
+BOX_NOTE = """You are in an agent box: a throwaway container with a fresh clone (not a worktree) on branch {branch}. It
+reaches only GitHub, the package indexes and the audit API over HTTPS. gh and git push are signed in as the agent
+App: push with `git push -u origin {branch}`. Nothing outside this clone is here.
+
+"""
+
+
+def make_box(pick: Pick) -> agent_box.Box:
+    """A box for *pick* (:mod:`auditor.agent_box`): the network and proxy up, then a fresh clone on the branch
+    :func:`make_worktree` would have made. Raises ``BoxRefused`` (an ``OSError``-free refusal) with the reason."""
+    from auditor.merge_trust import github_slug
+
+    cfg = agent_box.load_config()
+    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), build=False)
+    slug = github_slug(pick.repo)
+    if not slug:
+        raise agent_box.BoxRefused(f"{pick.repo} has no GitHub mirror to push to")
+    branch = BRANCH_PREFIX + safe_name(pick.id.removeprefix("pack-")[:60], label="pack id")
+    return agent_box.prepare(pick.checkout, pick.id, slug, branch, cfg, identity=agent_box.bot_identity(slug))
+
+
 def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
     """A fresh worktree beside *checkout*, on a new branch from ``origin/dev`` (house rules §1)."""
     checkout = Path(checkout)
@@ -988,8 +1012,38 @@ def session_settings(agent: str) -> tuple[str, Path]:
     return token, path
 
 
+def box_command(box: agent_box.Box, binary: str, args: list[str], *, token: str,
+                 billing: str) -> tuple[list[str], dict[str, str]]:
+    """The ``docker run`` for a boxed session and the docker client's env: the host's PATH and docker settings,
+    plus the box's own variables, which ``-e NAME`` passes on by name (:mod:`auditor.agent_box`)."""
+    if billing != "api":
+        raise agent_box.BoxRefused("plan billing would need the owner's claude.ai login in the box: box sessions "
+                                   "bill the API key")
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        raise agent_box.BoxRefused("ANTHROPIC_API_KEY is unset: a box session bills the API key")
+    base = os.getenv(agent_box.BASE_URL_VAR, "").strip()
+    claude_bin = shutil.which(binary)
+    if not claude_bin:
+        raise agent_box.BoxRefused(f"{binary!r} isn't on PATH: the box mounts the host's claude binary")
+    cfg = agent_box.load_config()
+    gh_token = agent_box.push_token(box.slug)
+    settings_path, mcp_path = agent_box.write_session_files(box, agent_token=token, base_url=base,
+                                                            blank=tuple(SHARED_SECRET_VARS))
+    benv = agent_box.box_env(cfg, gh_token=gh_token, agent_token=token, api_key=api_key, base_url=base,
+                             extra={CACHE_TTL_VAR: os.getenv(CACHE_TTL_VAR) or CACHE_TTL})
+    argv = agent_box.command(box, cfg, [*args, "--settings", settings_path, "--mcp-config", mcp_path,
+                                        "--strict-mcp-config"], sorted(benv), claude_bin=claude_bin)
+    host = {k: v for k, v in os.environ.items() if k in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT")}
+    # benv's HOME is the box's: without this the client would look for its config (the current context, so the
+    # daemon ensure_infra used) under /home/agent and fall back to the default socket
+    host.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
+    return argv, {**host, **benv}
+
+
 def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model: str = MODEL,
-                timeout_s: int = 5400, note: str = "", billing: str = "api") -> dict[str, Any]:
+                timeout_s: int = 5400, note: str = "", billing: str = "api",
+                box: agent_box.Box | None = None) -> dict[str, Any]:
     """One headless Claude Code session; its JSON result (``total_cost_usd``, ``num_turns``, ``result`` …).
     On *billing* "api" its cost goes in the ledger's ``pack_loop`` lane under *note*; a "plan" session's
     ``total_cost_usd`` is Claude Code's estimate of plan usage, not money, so it stays in the run log only.
@@ -1006,13 +1060,24 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
                          budget_usd=budget_usd, model=model, note=note, billing=billing, agent=agent)
     # the prefix the action log writes for the session's requests (never the token): the action record joins them
     sha = {"token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]}
-    cmd = [binary, "-p", prompt, "--output-format", "json", "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
-           "--max-budget-usd", f"{budget_usd:.2f}", "--settings", str(settings)]
+    args = ["-p", prompt, "--output-format", "json", "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
+            "--max-budget-usd", f"{budget_usd:.2f}"]
+    if box is None:
+        cmd, env = [binary, *args, "--settings", str(settings)], session_env(billing=billing, agent_token=token)
+    else:
+        try:
+            cmd, env = box_command(box, binary, args, token=token, billing=billing)
+        except agent_box.BoxRefused as exc:
+            return {**_unpriced(f"agent box: {exc}"[:500], ran=False, budget_usd=budget_usd, model=model, note=note,
+                                billing=billing, agent=agent), **sha, "box_refused": True}
     try:
-        proc = _run_group(cmd, cwd=cwd, timeout_s=timeout_s, env=session_env(billing=billing, agent_token=token))
+        proc = _run_group(cmd, cwd=box.dir if box else cwd, timeout_s=timeout_s, env=env)
     except subprocess.TimeoutExpired:
         return {**_unpriced(f"session timed out after {timeout_s}s", ran=True, budget_usd=budget_usd, model=model,
                             note=note, billing=billing, agent=agent), **sha}
+    finally:
+        if box is not None:
+            agent_box.stop(box)  # a killed docker client leaves its container running
     try:
         res = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -1222,6 +1287,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 agent=agent_for(r.model, harness), tier=r.tier,
                 route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
     t0 = time.monotonic()
+    box: agent_box.Box | None = None
+    box_ran = False  # the boxed session started: a clone it may have committed to
     handed = False  # the hand-off claimed the pack: from here on, every way out frees it unless a PR holds it
     try:
         if pick.stale_claim:
@@ -1232,8 +1299,13 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.error = "hand-off skipped it: " + "; ".join(s.get("why", "") for s in hand.get("skipped") or [])[:300]
             return o
         handed = True
-        wt, branch = make_worktree(pick.checkout, pick.id)
-        o.worktree, o.branch = str(wt), branch
+        if not outside and o.billing == "api" and agent_box.wanted():  # plan billing can't run boxed
+            box = make_box(pick)
+            wt, branch = box.work, box.branch
+            o.box, o.branch = box.name, branch
+        else:
+            wt, branch = make_worktree(pick.checkout, pick.id)
+            o.worktree, o.branch = str(wt), branch
         if outside:
             from auditor import fix_loop
 
@@ -1247,9 +1319,13 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
                                      max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
                 str(hand.get("prompt") or "")
+            if box is not None:
+                prompt = BOX_NOTE.format(branch=branch) + prompt
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
-                              billing=o.billing)
-        o.pr_url = pr_for(wt, branch)
+                              billing=o.billing, **({"box": box} if box is not None else {}))
+            box_ran = box is not None and not res.get("box_refused")
+        o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
+                    if box is not None else pr_for(wt, branch))
         o.limited = o.billing == "plan" and usage_limited(res)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
@@ -1261,11 +1337,12 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.tokens, o.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
         else:
             o.tokens = session_tokens(res)
-            o.tools, o.breaches = session_metrics(transcript_path(o.session_id))
+            path = agent_box.transcript(box, o.session_id) if box is not None else transcript_path(o.session_id)
+            o.tools, o.breaches = session_metrics(path)
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
             o.error = str(res.get("result") or "")[:500]
-    except (urllib.error.URLError, subprocess.SubprocessError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, subprocess.SubprocessError, OSError, ValueError, agent_box.BoxRefused) as exc:
         o.error = f"{type(exc).__name__}: {exc}"[:500]
     finally:
         freed = True
@@ -1282,6 +1359,12 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 freed = False
         if o.worktree and not o.pr_url and freed:
             remove_if_empty(pick.checkout, Path(o.worktree), o.branch)
+        if box is not None and box_ran and not o.pr_url:  # work with no PR: kept for a person, like a worktree
+            agent_box.keep(box, o.error[:200] or o.result_line[:200] or "no PR found")
+            o.error = (o.error + "; " if o.error else "") + \
+                f"agent box kept at {box.dir} (no PR; {agent_box.KEPT_HOW})"
+        elif box is not None:  # the PR (if any) is on GitHub; the clone is the session's and never read again
+            agent_box.discard(box)
         o.status_after = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
         o.duration_s = round(time.monotonic() - t0, 1)
         o.ended_at = datetime.now(UTC).isoformat(timespec="seconds")
@@ -1736,6 +1819,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
+            if agent_box.wanted() and (swept := agent_box.sweep(agent_box.load_config())):
+                logger.info("pack-loop: removed %d leftover agent box(es): %s", len(swept), ", ".join(swept))
         # The kill switch (#273): a suspension of every scope starts nothing, CI fixes included. Every write a
         # session made would be refused (423) after its model had already been paid for. The run still goes
         # through to its end, so each pick is passed over as suspended and LATEST.json says why the night stopped.

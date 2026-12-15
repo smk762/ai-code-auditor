@@ -775,9 +775,19 @@ def _build_parser() -> argparse.ArgumentParser:
                     "(Opus for CRITICAL and security packs; HIGH, MEDIUM and LOW by config/comparisons.yaml, else Opus "
                     "for HIGH and Sonnet below)")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
+    pl.add_argument("--box", action=argparse.BooleanOptionalAction, default=None,
+                    help="Run Claude sessions in the agent box (auditor/agent_box.py), or not; default "
+                         "config/agent_box.yaml's enabled")
     pl.add_argument("--claim-night", action="store_true",
                     help="The nightly unit's ExecCondition (auditor/night_start.py): exit 0 and record the start if "
                          "the nightly loop hasn't started yet tonight, else exit 1 so systemd skips the unit")
+
+    ab = sub.add_parser("agent-box", help="The agent box pack-loop sessions run in (auditor/agent_box.py): setup "
+                        "builds the images, network and egress proxy; check also proves what a box can reach and "
+                        "mints the agent App's token for a repo (no LLM)")
+    ab.add_argument("action", choices=["setup", "check"])
+    ab.add_argument("--repo", default="", help="With check: mint the agent App's token for this repo's GitHub slug")
+    ab.add_argument("--json", action="store_true", help="Print the result as JSON")
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
                         "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
@@ -1344,6 +1354,41 @@ def _run_test_env(args) -> None:
     print(f"\n{rep['summary']['by_status']}")
 
 
+def _run_agent_box(args) -> None:
+    from auditor import agent_box
+
+    cfg = agent_box.load_config()
+    got: dict = {"enabled": agent_box.wanted(cfg)}
+    try:
+        hosts = agent_box.egress_hosts(cfg)
+        agent_box.ensure_infra(cfg, hosts)
+        got["egress"] = hosts
+        if args.action == "check":
+            got["smoke"] = agent_box.smoke(cfg, hosts)
+            settings = agent_box.app_settings()
+            if args.repo:
+                from auditor.merge_trust import github_slug
+
+                slug = github_slug(args.repo) or args.repo
+                got["identity"] = " ".join(agent_box.bot_identity(slug, settings))
+                agent_box.push_token(slug, settings)
+                got["token"] = f"minted for {slug}"
+            else:
+                from auditor import merge_app
+
+                try:
+                    got["identity"] = merge_app.tokens_for(settings).identity()
+                except merge_app.MintError as exc:
+                    raise agent_box.BoxRefused(f"couldn't read the agent App's identity: {exc}") from None
+    except agent_box.BoxRefused as exc:
+        got["refused"] = str(exc)
+    ok = "refused" not in got and (args.action == "setup" or got.get("smoke", {}).get("ok"))
+    got["ok"] = bool(ok)
+    print(json.dumps(got, indent=1) if args.json else "\n".join(f"{k}: {v}" for k, v in got.items()))
+    if not ok:
+        sys.exit(1)
+
+
 def _run_pack_loop(args, out: str) -> None:
     from dataclasses import asdict
     from datetime import datetime
@@ -1352,6 +1397,8 @@ def _run_pack_loop(args, out: str) -> None:
     from auditor import pack_loop
     from conductor.publish import public_base_url
 
+    if getattr(args, "box", None) is not None:
+        os.environ["AI_AUDIT_AGENT_BOX"] = "1" if args.box else "0"
     if getattr(args, "claim_night", False):
         _claim_night(out)
         return
@@ -3822,6 +3869,8 @@ def main() -> None:
         print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
     elif args.command == "watchdog":
         _run_watchdog(args, _output_dir_default())
+    elif args.command == "agent-box":
+        _run_agent_box(args)
     elif args.command == "prose-rules":
         _run_prose_rules(args)
     elif args.command == "verification-targets":
