@@ -313,8 +313,8 @@ class AppTokens:
                 login = self.identity()
                 code, got, _ = self.hub.request("GET", f"/users/{urllib.parse.quote(login)}",
                                                 bearer=self.token(slug, {"metadata": "read"}))
-                uid = got.get("id") if code == 200 and isinstance(got, dict) else None
-                if not str(uid or "").isdigit():
+                uid = str(got.get("id") or "") if code == 200 and isinstance(got, dict) else ""
+                if not uid.isdigit():
                     raise MintError("github_error", f"GET /users/{login}: HTTP {code}: {_message(got)}")
                 self._bot_user_id = int(uid)
             return self._bot_user_id
