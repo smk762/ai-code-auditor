@@ -402,8 +402,7 @@
   "noqa: BLE001": 1
  },
  "tests/test_trust_recompute.py": {
-  "noqa: E731": 1,
-  "pragma: no cover": 1
+  "noqa: E731": 1
  },
  "tests/test_undecodable_input_guard.py": {
   "type: ignore": 3
