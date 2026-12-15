@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from argus_cortex.numeric import clamp01
+
 
 WEIGHTS = {
     "similarity_score": 0.30,
@@ -9,10 +11,6 @@ WEIGHTS = {
     "dependency_impact_score": 0.10,
     "extraction_risk_score": -0.15,
 }
-
-
-def clamp01(value: float) -> float:
-    return max(0.0, min(1.0, value))
 
 
 def compute_extraction_score(breakdown: dict[str, float]) -> float:

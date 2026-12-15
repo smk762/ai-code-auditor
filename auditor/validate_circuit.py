@@ -25,6 +25,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.timestamps import utc_now_iso
+
 from auditor import limits
 from auditor.fsutil import atomic_write_text
 
@@ -70,10 +72,6 @@ def _load(path: Path) -> dict[str, Any]:
 
 def _save(path: Path, state: dict[str, Any]) -> None:
     atomic_write_text(path, json.dumps(state, indent=1, sort_keys=True))
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _repo(state: dict[str, Any], repo: str) -> dict[str, dict[str, Any]]:
@@ -148,7 +146,7 @@ def clear(output_dir: str | Path, repo: str, *, by: str) -> list[dict[str, Any]]
         if repo in state:
             state.pop(repo)
             _save(path, state)
-    at = _now()
+    at = utc_now_iso()
     return [{**e, "sha": sha, "cleared_by": by, "cleared_at": at} for sha, e in removed.items()]
 
 

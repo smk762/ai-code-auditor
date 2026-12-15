@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -251,15 +253,14 @@ def test_one_bad_note_is_counted_not_fatal(we, repo, tmp_path: Path, monkeypatch
 def test_an_interrupted_note_write_leaves_no_cached_file(we, repo, tmp_path: Path, monkeypatch) -> None:
     good = json.dumps({"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []})
     notes = _notes_env(we, repo, tmp_path, monkeypatch, lambda *a, **k: _note_reply(good))
-    real_write = Path.write_text
+    real_fsync = os.fsync
 
-    def half_write(self, text, *a, **k):
-        if self.suffix in (".json", ".tmp") and "notes" in self.parts:
-            real_write(self, text[: len(text) // 2])
+    def full_disk(fd):  # the temp file holds data, the rename hasn't happened
+        if stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(28, "No space left on device")
-        return real_write(self, text, *a, **k)
+        real_fsync(fd)
 
-    monkeypatch.setattr(Path, "write_text", half_write)
+    monkeypatch.setattr(os, "fsync", full_disk)
     stats = we.stage_notes(["svc"], concurrency=1)
     assert stats["errors"] == 3
     assert not (notes / "svc").exists() or list((notes / "svc").iterdir()) == []

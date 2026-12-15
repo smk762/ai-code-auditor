@@ -51,6 +51,7 @@ from argus_cortex.fs import PathRefused, safe_name
 from auditor import secret_screen
 from auditor.chunker import extract_code_units
 from auditor.config import load_ecosystem_config
+from auditor.fsutil import atomic_write_text
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import get_ledger
@@ -340,12 +341,7 @@ def _write_atomic(path: Path, text: str) -> None:
     """Write via a temp file and rename, so an interrupted write never leaves a truncated note that
     later runs would count as cached."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(text)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    atomic_write_text(path, text)
 
 
 def stage_notes(repo_names: list[str], concurrency: int) -> dict:
