@@ -50,6 +50,7 @@ from semantic.embedding_index import EmbeddingIndex
 
 logger = logging.getLogger(__name__)
 
+
 def _write_ecosystem_report(
     output_dir: str,
     unit_count: int,

@@ -58,6 +58,7 @@ jobs:
         run: ruff check . --select E402 --exclude tests/fixtures
 
       # Unsafe YAML load (#923): YAML is read through auditor.yamlio.safe_load, the one place that picks libyaml's
-      # CSafeLoader; tests/test_yaml_loader_guard.py refuses a loader picked anywhere else.
+      # CSafeLoader; tests/test_yaml_loader_guard.py refuses a loader picked anywhere else (a yaml.load or
+      # yaml.load_all call, a Loader= argument, a PyYAML loader class or yaml.cyaml).
       - name: Run ruff (safe YAML load)
         run: ruff check . --select S506 --exclude tests/fixtures

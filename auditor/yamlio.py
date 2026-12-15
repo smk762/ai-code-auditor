@@ -2,8 +2,9 @@
 
 ``CSafeLoader`` parses the ~2k pack files several times faster than the pure-Python ``SafeLoader`` and builds the
 same plain objects (no tags that construct arbitrary Python), so a reader that wants speed gets it here instead of
-picking a loader itself. ``tests/test_yaml_loader_guard.py`` refuses a ``CSafeLoader`` named anywhere else, and the
-lint workflow's S506 step refuses a ``yaml.load`` with an unsafe or unrecognised loader.
+picking a loader itself. ``tests/test_yaml_loader_guard.py`` refuses a loader picked anywhere else (a ``yaml.load`` or
+``yaml.load_all`` call, a ``Loader=`` argument, a PyYAML loader class or ``yaml.cyaml``), and the lint workflow's S506
+step refuses a ``yaml.load`` with an unsafe or unrecognised loader.
 """
 
 from __future__ import annotations

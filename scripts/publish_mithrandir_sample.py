@@ -10,7 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor.env_loader import load_env_file
+# first: importing auditor.config loads .env and the profile, before anything binds the findings DB
+from auditor.config import load_env_file
 from conductor.publish import latest_urls
 from conductor.schemas import FindingsSummary, MithrandirStatus, RestWindowInfo
 from conductor.wrapup import wrap_up

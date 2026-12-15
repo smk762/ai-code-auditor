@@ -2717,7 +2717,7 @@ def _retry_after_s(now: float) -> int:
         steps = len(_validate_refusals) // _REFUSALS_PER_STEP
         _validate_refusals.append(now)
     wait = min(VALIDATE_RETRY_AFTER_S * (1 + steps), VALIDATE_RETRY_AFTER_MAX_S)
-    return wait + random.randint(0, wait // 3)
+    return wait + random.randint(0, wait // 3)  # spacing retries, not a secret
 
 
 def _validation_slot():
