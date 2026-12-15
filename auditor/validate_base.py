@@ -208,7 +208,7 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
     remote_ref = f"refs/remotes/origin/{branch}"
 
     try:
-        lock = open(root / f".{key}.lock", "w")  # noqa: SIM115 — closed by the with below
+        lock = open(root / f".{key}.lock", "w")  # closed by the with below
     except OSError as exc:  # an existing but unwritable cache dir (read-only, wrong owner, full)
         return _mirror_base(top, prefix, branch, f"cache dir {root} unusable: {exc}")
     with lock:
@@ -350,20 +350,33 @@ def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
     attach_head(base, dest)
 
 
+def _link_target(p: Path) -> Path:
+    """Where *p* resolves, raising on a link loop. Since 3.13 a non-strict ``resolve()`` hands a loop back
+    unresolved, inside the tree it sits in, so the loop is found strictly; a dangling link (a target the tree
+    lacks, such as a build output) still resolves lexically, as it did before."""
+    try:
+        return p.resolve(strict=True)
+    except FileNotFoundError:
+        return p.resolve()
+
+
 def _drop_escaping_links(dest: Path) -> None:
     """Remove every symlink under *dest* whose target resolves outside it (or can't be resolved)."""
     root = dest.resolve()
-    for dirpath, dirnames, filenames in os.walk(dest):  # doesn't descend into linked dirs
-        for name in [*dirnames, *filenames]:
+    out: list[Path] = []  # every link is judged before any goes: removing one half of a loop leaves the
+    for dirpath, dirnames, filenames in os.walk(dest):  # other dangling, which would then be kept
+        for name in [*dirnames, *filenames]:  # (os.walk doesn't descend into linked dirs)
             p = Path(dirpath) / name
             if not p.is_symlink():
                 continue
             try:
-                inside = p.resolve().is_relative_to(root)
-            except (OSError, RuntimeError):  # a link loop
+                inside = _link_target(p).is_relative_to(root)
+            except (OSError, RuntimeError):  # a link loop (RuntimeError before 3.13)
                 inside = False
             if not inside:
-                p.unlink()
+                out.append(p)
+    for p in out:
+        p.unlink()
 
 
 _HEAD_COMMIT_ENV = {"GIT_AUTHOR_NAME": "validate_patch", "GIT_AUTHOR_EMAIL": "validate_patch@invalid",

@@ -36,3 +36,33 @@ def test_append_line_ends_a_row_cut_short_before_appending(tmp_path: Path) -> No
     log.write_bytes(log.read_bytes() + b'{"b": ')  # a crash mid-append
     fsutil.append_line(log, '{"c": 3}\n')
     assert log.read_text().splitlines() == ['{"a": 1}', '{"b": ', '{"c": 3}']
+
+
+def test_a_new_file_gets_the_mode_a_plain_open_gives_it(tmp_path: Path) -> None:
+    """cortex's write_atomic leaves a new file 0o600 unless told otherwise; reports, packs and wiki pages written
+    through atomic_write_text are read by other processes, so they keep 0o666 less the umask (#771)."""
+    old = os.umask(0o022)
+    try:
+        fsutil.atomic_write_text(tmp_path / "report.json", "{}")
+        os.umask(0o027)
+        fsutil.atomic_write_text(tmp_path / "narrow.json", "{}")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((tmp_path / "report.json").stat().st_mode) == 0o644
+    assert stat.S_IMODE((tmp_path / "narrow.json").stat().st_mode) == 0o640
+
+
+def test_an_explicit_mode_is_never_widened_while_written(tmp_path: Path, monkeypatch) -> None:
+    seen: list[int] = []
+    real_replace = os.replace
+
+    def replace(src, dst):
+        seen.append(stat.S_IMODE(os.stat(src).st_mode))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(fsutil.os, "replace", replace)
+    target = tmp_path / "token"
+    fsutil.atomic_write_text(target, "secret", mode=0o600)
+    assert seen == [0o600]
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert target.read_text() == "secret"

@@ -298,8 +298,8 @@ def refresh_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     try:
         s = refresh(output_dir=output_dir)["summary"]
         return {"session_saving": s["session_saving"], "median_saving_vs_targeted": s["median_saving_vs_targeted"]}
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the metric
-        logger.warning("pack savings refresh failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller over the metric
+        logger.warning("pack savings refresh failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

@@ -49,7 +49,7 @@ def test_batch_mode_restores_cache_only_after_the_repo_pass(tmp_path: Path, monk
         seen["pack_classes"] = os.environ.get("AI_AUDIT_LLM_CACHE_ONLY")
         return {}
 
-    noop = lambda *a, **k: None  # noqa: E731
+    noop = lambda *a, **k: None
     monkeypatch.setattr(nightly, "load_ecosystem_config", lambda: cfg)
     monkeypatch.setattr(nightly, "setup_logging", noop)
     monkeypatch.setattr(nightly, "LLMClient", lambda *a, **k: SimpleNamespace(health_check=lambda: (True, "")))
@@ -109,7 +109,7 @@ def test_auth_mode_on_refuses_a_run_without_an_admin_jwt(tmp_path: Path, monkeyp
     def past_auth(*a, **k):
         raise AssertionError("the run started without an admin JWT")
 
-    noop = lambda *a, **k: None  # noqa: E731
+    noop = lambda *a, **k: None
     cfg = SimpleNamespace(log_level="INFO", log_file_path=None, output_dir=str(tmp_path), repos=[], auth_mode=True,
                           auth_code_env="X")
     monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)

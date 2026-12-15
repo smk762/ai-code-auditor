@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import fixer_eval_run as fr  # noqa: E402
+import fixer_eval_run as fr
 
 
 def _docker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, running: str) -> list[list[str]]:

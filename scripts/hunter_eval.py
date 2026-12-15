@@ -33,14 +33,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from auditor import hunter_eval_stats as stats  # noqa: E402
-from conductor.hunter_loop import LANE, LoopBudget  # noqa: E402
-from conductor.hunter_tools import RepoReader, ToolError  # noqa: E402
-from conductor.missions import WorkerTask, bughunt_task, security_task  # noqa: E402
+from auditor import hunter_eval_stats as stats
+from conductor.hunter_loop import LANE, LoopBudget
+from conductor.hunter_tools import RepoReader, ToolError
+from conductor.missions import WorkerTask, bughunt_task, security_task
+
+ROOT = Path(__file__).resolve().parents[1]
 
 NOTE = "hunter_eval"
 EXCERPT_LINES = 30  # lines either side of a cited line shown to the judge

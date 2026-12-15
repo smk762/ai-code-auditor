@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import os
 import tarfile
+import tempfile
 from pathlib import Path, PurePosixPath
 
 from argus_cortex import fs
@@ -49,24 +50,46 @@ def _member_filter(drop_escaping_links: bool):
 
 def extract_tar(tar: tarfile.TarFile, dest: str | Path, *, drop_escaping_links: bool = False) -> None:
     """Unpack every member of *tar* under *dest* through the ``data`` filter (see the module doc). Every refusal
-    is a ``tarfile.TarError``. tarfile itself raises ``KeyError`` for a link to a member the archive doesn't hold
-    and ``RecursionError`` for a link to itself (a member ``.`` linking to ``.``): both become ``ExtractError``.
+    is a ``tarfile.TarError`` and leaves *dest* unchanged: members are unpacked into a temporary directory and
+    moved into *dest* only after every check passes. tarfile itself raises ``KeyError`` for a link to a member
+    the archive doesn't hold and ``RecursionError`` for a link to itself (a member ``.`` linking to ``.``): both
+    become ``ExtractError``.
 
     The filter is only as good as the interpreter's tarfile: CPython 3.13.5 (Debian trixie's) let a hard link to
-    an escaping symlink through as a copy of that symlink. So every link left in *dest* is checked afterwards, and
-    one that leads out is removed: left out with ``drop_escaping_links``, else an ``ExtractError``. All three
-    were found by ``tests/test_parser_properties.py`` (#527)."""
-    try:
+    an escaping symlink through as a copy of that symlink. So every link left in the temporary tree is checked
+    afterwards, and one that leads out is removed: left out with ``drop_escaping_links``, else an ``ExtractError``
+    and *dest* is left untouched. All three were found by ``tests/test_parser_properties.py`` (#527)."""
+    dest = Path(dest)
+    # Same filesystem as dest, so the commit below is a rename and keeps links and hard links.
+    parent = dest.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent) as tmp:
+        stage = Path(tmp) / "stage"
         try:
-            tar.extractall(dest, filter=_member_filter(drop_escaping_links))  # noqa: S202 data_filter on every member
-        except KeyError as exc:
-            raise tarfile.ExtractError(f"a link to a member the archive doesn't hold: {exc}") from exc
-        except RecursionError as exc:
-            raise tarfile.ExtractError("a link that leads back to itself") from exc
-    finally:
-        escaped = _remove_escaping_links(Path(dest))
-    if escaped and not drop_escaping_links:
-        raise tarfile.ExtractError(f"links that lead out of the tree: {', '.join(escaped[:5])}")
+            try:
+                tar.extractall(stage, filter=_member_filter(drop_escaping_links))  # noqa: S202 data_filter on every member
+            except KeyError as exc:
+                raise tarfile.ExtractError(f"a link to a member the archive doesn't hold: {exc}") from exc
+            except RecursionError as exc:
+                raise tarfile.ExtractError("a link that leads back to itself") from exc
+        finally:
+            escaped = _remove_escaping_links(stage)
+        if escaped and not drop_escaping_links:
+            raise tarfile.ExtractError(f"links that lead out of the tree: {', '.join(escaped[:5])}")
+        _commit_extracted(stage, dest)
+
+
+def _commit_extracted(stage: Path, dest: Path) -> None:
+    """Move a checked tree into *dest*. A missing *dest* is that tree renamed; an existing one keeps its inode
+    and receives the members (callers mkdir an empty *dest* before unpacking)."""
+    if not stage.is_dir():
+        dest.mkdir(parents=True, exist_ok=True)
+        return
+    if not dest.exists():
+        stage.rename(dest)
+        return
+    for child in list(stage.iterdir()):
+        child.rename(dest / child.name)
 
 
 def _remove_escaping_links(dest: Path) -> list[str]:

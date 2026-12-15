@@ -15,8 +15,8 @@ from auditor.contracts import CodeUnit
 from auditor.retry import with_retries
 
 try:
-    import faiss  # type: ignore
-    import numpy as np  # type: ignore
+    import faiss
+    import numpy as np
 except ImportError:
     faiss = None
     np = None
@@ -164,6 +164,11 @@ class EmbeddingIndex:
             return []
 
         self._check_embedder()
+        if self._uses_remote():
+            # The query is about the indexed repos (and may quote their code): the same opt-in as rebuild,
+            # checked now, so a repo that opted out since the build stops reaching the remote embedder.
+            model_scope.check({str(r.get("repo") or "") for r in records}, self.provider_config.provider,
+                              endpoint=self.provider_config.endpoint)
         q_vec = self._embed_text(query)
         if faiss is not None and np is not None and self.path.exists() and not self.vectors_path.exists():
             try:

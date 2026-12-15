@@ -13,7 +13,7 @@ import pytest
 import auditor.batch_review as br
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit
-from tests.test_llm_cache import _FakeBatches, cache_env  # noqa: F401 — cache_env is a fixture
+from tests.test_llm_cache import _FakeBatches
 
 H = 3600
 
@@ -55,7 +55,7 @@ def test_a_path_starting_with_at_is_a_file_not_a_commit_time(repo: Path) -> None
 
 
 def test_a_churning_file_waits_then_is_reviewed_after_max_defer_days(
-        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("AI_AUDIT_LLM_MODEL", "claude-haiku-5-5")
     files = [repo / "noisy.py", repo / "once.py"]
@@ -87,7 +87,7 @@ def test_a_churning_file_waits_then_is_reviewed_after_max_defer_days(
 
 
 def test_deferral_can_be_turned_off_and_a_dry_run_writes_no_state(
-        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("AI_AUDIT_LLM_MODEL", "claude-haiku-5-5")
     f = repo / "noisy.py"
@@ -107,7 +107,7 @@ def test_deferral_can_be_turned_off_and_a_dry_run_writes_no_state(
 
 
 def test_deferral_state_of_repos_not_scanned_tonight_is_kept(
-        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Only repos scanned tonight may drop entries: another repo's (not in this run, disabled, or unreadable) keep their
     # first-deferral date, or their MAX_DEFER_DAYS clock would restart.
     monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
@@ -143,7 +143,7 @@ def test_deferral_state_of_repos_not_scanned_tonight_is_kept(
 
 
 def test_an_overdue_file_the_budget_cuts_keeps_its_first_date(
-        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # pack-ai-code-auditor-ec25139a80: a churning file past MAX_DEFER_DAYS left the state before the budget fit, so
     # when the budget cut its units it went unreviewed and its next night restarted the MAX_DEFER_DAYS clock.
     monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")

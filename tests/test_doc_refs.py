@@ -34,7 +34,7 @@ REPO = {
 def _assess(doc: str, files: dict[str, str | None] | None = None, *, others: dict[str, DictTree] | None = None,
             history: tuple[str, ...] = (), name: str = "AGENTS.md") -> dict:
     tree = DictTree({**REPO, **(files or {}), name: doc})
-    tree.history = set(history)  # type: ignore[attr-defined]
+    tree.history = set(history)
     return dr.assess(tree, "demo", Mirrors(trees=dict(others or {})))
 
 
@@ -70,7 +70,7 @@ def test_a_reference_resolves_until_what_it_names_is_gone(doc: str, loss: dict, 
     assert _dead(doc, files=files) == []
     kept = {k: v for k, v in {**REPO, **files, **loss}.items() if v is not None}
     tree = DictTree({**kept, "AGENTS.md": doc})
-    tree.history = {k for k, v in loss.items() if v is None}  # type: ignore[attr-defined]
+    tree.history = {k for k, v in loss.items() if v is None}
     got = dr.assess(tree, "demo", Mirrors())
     assert [r["text"] for r in got["dead"]] == [dead]
     assert got["dead"][0]["doc"] == "AGENTS.md" and got["dead"][0]["line"] >= 1
@@ -161,7 +161,7 @@ def test_a_path_into_another_repo_is_read_in_its_mirror_and_is_unknown_when_that
         assert rr.check_doc_refs(tree, Ctx("demo", mirrors, None)).status == UNKNOWN
     # What a readable one has still resolves, and what was deleted here is dead, whatever can't be read.
     tree = DictTree({**REPO, "CLAUDE.md": "Read `auditor/SUITE.md` and `auditor/old.py`.\n"})
-    tree.history = {"auditor/old.py"}  # type: ignore[attr-defined]
+    tree.history = {"auditor/old.py"}
     both = Mirrors({"argus-gone": Path("/nonexistent")}, trees={"argus-core": DictTree({"auditor/SUITE.md": ""})})
     got = dr.assess(tree, "demo", both)
     assert [r["text"] for r in got["dead"]] == ["auditor/old.py"] and got["unread"] == [] and got["judged"] == 2

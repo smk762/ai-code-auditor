@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tests.test_wiki import FakeClient, ecosystem  # noqa: F401 — fixture
+from tests.test_wiki import FakeClient
 from wiki import build as build_mod
 from wiki.batch import Runner
 
@@ -19,13 +21,14 @@ def test_top_index_survives_a_write_that_dies_halfway(tmp_path: Path, monkeypatc
     build_mod._write_top_index(tmp_path)
     before = (root / "INDEX.json").read_text()
 
-    real = Path.write_text
+    real_fsync = os.fsync
 
-    def dies_halfway(self, data, *a, **kw):  # a crash / full disk mid-write
-        real(self, data[: len(data) // 2], *a, **kw)
-        raise OSError("No space left on device")
+    def full_disk(fd):  # a crash / full disk once the temp file holds data, before the rename
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("No space left on device")
+        real_fsync(fd)
 
-    monkeypatch.setattr(Path, "write_text", dies_halfway)
+    monkeypatch.setattr(os, "fsync", full_disk)
     with pytest.raises(OSError):
         build_mod._write_top_index(tmp_path)
     monkeypatch.undo()
@@ -119,7 +122,7 @@ def test_public_build_does_not_scan_notes_for_skipped_repos(tmp_path: Path, monk
     assert rep.repos["voluptas"].skipped == "not a public argus repo"
 
 
-def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> None:  # noqa: F811
+def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> None:
     """A draft that stopped at max_tokens was stored and served from the store on every rerun, so the page
     failed until someone cleared the store by hand."""
     fake = FakeClient()

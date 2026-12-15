@@ -151,7 +151,7 @@ def source_of_test(text: str, test_id: str) -> str | None:
                      and n.name == name), None)
         if node is None:
             return None
-        body = node.body  # type: ignore[attr-defined]
+        body = node.body
     seg = ast.get_source_segment(text, node) if node is not None else None
     return seg[:SOURCE_LIMIT] if seg else None
 

@@ -483,12 +483,15 @@ def agent_models(now: float) -> list[tuple[str, str]]:
         logger.info("prices: token store unreadable: %s", exc)
     since = datetime.fromtimestamp(now - 30 * DAY, timezone.utc).isoformat(timespec="seconds")
     seen: set[str] = set()
-    for row in action_log.read():
-        caller = str(row.get("caller") or "")
-        if caller.startswith("agent:") and str(row.get("at") or "") >= since and caller not in seen:
-            seen.add(caller)
-            if m := model_of_agent(caller.removeprefix("agent:")):
-                out.append((f"requests by {caller.removeprefix('agent:')}", m))
+    try:
+        for row in action_log.read():
+            caller = str(row.get("caller") or "")
+            if caller.startswith("agent:") and str(row.get("at") or "") >= since and caller not in seen:
+                seen.add(caller)
+                if m := model_of_agent(caller.removeprefix("agent:")):
+                    out.append((f"requests by {caller.removeprefix('agent:')}", m))
+    except Exception as exc:  # noqa: BLE001 — the other sources still count
+        logger.info("prices: action log unreadable: %s", exc)
     return out
 
 
@@ -917,7 +920,7 @@ def run_checks(only: list[str] | tuple[str, ...] = CHECKS, *, container: str = "
     for key in only:
         try:
             out.extend(RUNNERS[key]())
-        except Exception as exc:  # noqa: BLE001 — one broken check is a failure to report, not a stopped watchdog
+        except Exception as exc:  # one broken check is a failure to report, not a stopped watchdog
             logger.exception("watchdog check %s crashed", key)
             out.append(Check(key, "fail", f"the check crashed: {type(exc).__name__}: {str(exc)[:300]}",
                              "Run ai-audit watchdog by hand to see the traceback"))
@@ -981,7 +984,7 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
                     return notify_extra_targets(status=status)
             notify({"type": "watchdog", "source": "ai-code-auditor", "summary": "\n".join([summary, *lines]),
                     "summary_one_liner": summary})
-        except Exception:  # noqa: BLE001 — the report is still written; the next run sends it again
+        except Exception:  # the report is still written; the next run sends it again
             logger.exception("watchdog alert failed")
             return {"sent": [], "recovered": [], "notices": []}
     for c in new:

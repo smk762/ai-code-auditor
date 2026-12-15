@@ -13,7 +13,7 @@ import pytest
 
 from auditor import netns, tripwire, validator
 from auditor.validator import validate_patch_tree
-from tests.test_evidence import FIX, _post, host_python, mono  # noqa: F401  (fixtures)
+from tests.test_evidence import FIX, _post
 from tests.test_tripwire import _pack, _test_file
 
 
@@ -72,13 +72,13 @@ def _validate(tmp_path: Path, tree: Path):
 
 # ── end to end: real Landlock ────────────────────────────────────────────────
 
-def test_a_patchs_test_cannot_read_outside_its_tree(tmp_path, host_python, confines):  # noqa: F811
+def test_a_patchs_test_cannot_read_outside_its_tree(tmp_path, host_python, confines):
     tree, _ = _tree(tmp_path)
     r = _validate(tmp_path, tree)
     assert r.passed and r.tool == "pytest" and r.tests.get("passed") == 1, r.raw_output
 
 
-def test_the_same_test_fails_unconfined(tmp_path, host_python, monkeypatch):  # noqa: F811
+def test_the_same_test_fails_unconfined(tmp_path, host_python, monkeypatch):
     """The control: the test above can tell confinement from its absence."""
     monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)
     tree, _ = _tree(tmp_path)
@@ -86,7 +86,7 @@ def test_the_same_test_fails_unconfined(tmp_path, host_python, monkeypatch):  # 
     assert not r.passed and "DID NOT RAISE" in r.raw_output, r.raw_output
 
 
-def test_a_secret_on_disk_never_reaches_the_endpoint_response(mono, tmp_path, confines) -> None:  # noqa: F811
+def test_a_secret_on_disk_never_reaches_the_endpoint_response(mono, tmp_path, confines) -> None:
     secret = "host-secret-0123456789abcdef"
     leak = tmp_path / "dotenv"
     leak.write_text(f"GITHUB_TOKEN={secret}\n")
@@ -95,7 +95,7 @@ def test_a_secret_on_disk_never_reaches_the_endpoint_response(mono, tmp_path, co
     assert secret not in str(body) and _pack(mono)["status"] == "open"
 
 
-def test_a_clean_patch_still_resolves_confined(mono, confines) -> None:  # noqa: F811
+def test_a_clean_patch_still_resolves_confined(mono, confines) -> None:
     """The suite run and the repro runs on dev both run confined, and the pack resolves on them."""
     body = _post(patch=FIX + _test_file('assert os.environ["HOME"].endswith("/home")'), pack_id=mono["pack"])
     assert body["passed"] and body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body

@@ -350,10 +350,10 @@ def test_similar_finds_an_earlier_resolved_issue_in_another_file_and_filters_in_
     # another profile's rows are invisible, and a pack with no row says so
     other = fe._profile()
     try:
-        fe._profile = lambda: "someone-else"  # type: ignore[assignment]
+        fe._profile = lambda: "someone-else"
         assert fe.similar("new", engine=engine)["embedded"] is False
     finally:
-        fe._profile = lambda: other  # type: ignore[assignment]
+        fe._profile = lambda: other
 
 
 @pg

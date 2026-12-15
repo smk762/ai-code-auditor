@@ -103,8 +103,41 @@ def test_failed_pages_are_retried(eco) -> None:
     idx = json.loads(p.read_text())
     idx["pages"][1]["stale"] = True
     p.write_text(json.dumps(idx))
+    # inside the interval a retry waits; it does not rebuild the repo every night
+    assert rf.plan(out).skipped["svc/internal"].startswith("built 0d ago")
+    _age_index(out, 8)
     plan = rf.plan(out)
     assert plan.items[0].pages == [idx["pages"][1]["slug"]] and "last build failed" in plan.items[0].reasons.values()
+
+
+def test_a_failed_page_retry_waits_out_the_interval(eco) -> None:
+    """A page that never succeeds must not rebuild the repo every run.
+
+    A page missing after a recorded attempt waits out ``min_interval()``. A page that was never
+    attempted still skips the gate.
+    """
+    out, _repo = eco
+    rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
+    p = out / "wiki" / "svc" / "INDEX.json"
+    idx = json.loads(p.read_text())
+    missing = next(e for e in idx["pages"] if e["slug"] != "findings")
+    slug = missing["slug"]
+    idx["pages"] = [e for e in idx["pages"] if e["slug"] != slug]
+    idx["attempted_at"] = {slug: idx["built_at"]}
+    p.write_text(json.dumps(idx))
+    # attempted and still missing: a retry, so the weekly gate holds even though the page is incomplete
+    assert rf.plan(out).skipped["svc/internal"].startswith("built 0d ago")
+    _age_index(out, 8)
+    plan = rf.plan(out)
+    assert slug in plan.items[0].pages and plan.items[0].reasons[slug] == "no page yet"
+
+    # no attempt stamp: never attempted, so it is planned even inside the interval
+    idx = json.loads(p.read_text())
+    idx.pop("attempted_at", None)
+    idx["built_at"] = datetime.now(timezone.utc).isoformat()
+    p.write_text(json.dumps(idx))
+    plan = rf.plan(out)
+    assert slug in plan.items[0].pages and plan.items[0].reasons[slug] == "no page yet"
 
 
 def test_one_refresh_at_a_time(eco) -> None:
@@ -276,7 +309,8 @@ def test_failed_page_retry_also_rebuilds_stale_pages(eco) -> None:
     (repo / "other.py").write_text(OTHER.replace("return 2", "return 20"))  # interfaces cites it
     _commit(repo, "other")
 
-    # built today, so the weekly gate would hold back the stale page on its own
+    # past the interval, so the retry is due (inside it the weekly gate holds the stale page back)
+    _age_index(out, 8)
     item, = rf.plan(out).items
     assert item.pages == ["interfaces", "overview"]
     assert item.reasons == {"overview": "last build failed", "interfaces": "cited code changed in substance: 1 of 1 cited ranges (100%, over 0%): other.py L1-L2"}

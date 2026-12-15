@@ -83,7 +83,7 @@ def write_service_topology(
             output_dir=output_dir,
             run_metadata=run_metadata,
         )
-    except Exception as exc:  # noqa: BLE001 — fail-soft by contract
+    except Exception as exc:  # fail-soft by contract
         logger.warning("Service topology render failed: %s", exc, exc_info=True)
         return None
 

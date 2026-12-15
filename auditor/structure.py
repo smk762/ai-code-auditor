@@ -721,8 +721,8 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
     """Pipeline tail: never fail the caller."""
     try:
         return run(output_dir, **kw)["summary"]
-    except Exception as exc:  # noqa: BLE001 — reported, not fatal
-        logger.warning("structure scan failed: %s", exc)
+    except Exception as exc:  # reported, not fatal
+        logger.warning("structure scan failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

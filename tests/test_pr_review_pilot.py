@@ -222,3 +222,85 @@ def test_load_diff_packs_reads_a_pack_however_its_yaml_is_written(tmp_path: Path
     (tmp_path / "pack-other.yaml").write_text(body.replace(f"name: {pilot.REPO}", "name: another-repo"))
     got = sorted(p["id"] for p in pilot.load_diff_packs(tmp_path))
     assert got == ["pack-crlf", "pack-eof", "pack-quoted"]
+
+
+def test_run_retries_errored_sessions_on_resume_and_score_uses_latest_row(tmp_path, monkeypatch, capsys):
+    """pack-ai-code-auditor-2e55157d0b: errored sessions are not marked done so resume retries them, while
+    completed and skipped PRs stay done and score supersedes the earlier error row with the retry."""
+    import argparse
+    import json
+
+    from auditor import pack_loop
+
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    _git(mirror, "init", "-q", "-b", "dev")
+    (mirror / "a").write_text("1\n")
+    _git(mirror, "add", "a")
+    _git(mirror, "commit", "-q", "-m", "base")
+    _git(mirror, "checkout", "-q", "-b", "feat")
+    (mirror / "a").write_text("2\n")
+    _git(mirror, "commit", "-q", "-am", "feat")
+    head = _git(mirror, "rev-parse", "HEAD")
+    _git(mirror, "checkout", "-q", "dev")
+    _git(mirror, "merge", "-q", "--squash", "feat")
+    _git(mirror, "commit", "-q", "-m", "squash")
+    squash = _git(mirror, "rev-parse", "HEAD")
+
+    out = tmp_path / "out"
+    out.mkdir()
+    oracle = [{"id": "pack-1", "file": "a.py", "line": 10, "severity": "HIGH", "status": "resolved", "source": "llm"}]
+    pr = {"title": "t", "mergedAt": "2026-12-01T00:00:00Z", "merge": squash, "additions": 1}
+    plan = [
+        {**pr, "number": 1, "head": head, "oracle": oracle},
+        {**pr, "number": 2, "head": head, "oracle": []},
+        {**pr, "number": 3, "oracle": []},  # squash without head -> recorded skip
+    ]
+    (out / "plan.json").write_text(json.dumps({"prs": plan}))
+
+    calls = []
+    responses = {
+        1: [
+            {"is_error": True, "total_cost_usd": 0.5, "num_turns": 1, "result": "timeout"},
+            {"is_error": False, "total_cost_usd": 0.4, "num_turns": 2,
+             "result": '```json\n[{"file": "a.py", "line": 10, "severity": "HIGH", "summary": "bug"}]\n```'},
+        ],
+        2: [
+            {"is_error": False, "total_cost_usd": 0.2, "num_turns": 1, "result": "```json\n[]\n```"},
+        ],
+    }
+
+    def fake_run_session(binary, prompt, cwd, **kw):
+        pr_num = int(kw["note"].split(":")[1])
+        calls.append(pr_num)
+        return responses[pr_num].pop(0)
+
+    monkeypatch.setattr(pack_loop, "run_session", fake_run_session)
+    monkeypatch.setattr(pack_loop, "session_tokens", lambda res: 0)
+    run_args = argparse.Namespace(out=str(out), level="high", limit=0, model="m", billing="plan", cap=1.0,
+                                  dry_run=False, mirror=str(mirror), binary="claude", timeout_s=1)
+
+    # First run: PR 1 errors, PR 2 succeeds, PR 3 is skipped.
+    assert pilot.cmd_run(run_args) == 0
+    assert calls == [1, 2]
+
+    # Resume: only errored PR 1 is retried; PR 2 (ok) and PR 3 (skipped) are not re-run.
+    calls.clear()
+    assert pilot.cmd_run(run_args) == 0
+    assert calls == [1]
+
+    # Third run: all PRs are done (ok or skipped).
+    calls.clear()
+    assert pilot.cmd_run(run_args) == 0
+    assert calls == []
+
+    # Score sees the successful retry for PR 1 and does not count the superseded error row.
+    capsys.readouterr()
+    score_args = argparse.Namespace(out=str(out), level="high", min_severity="MEDIUM")
+    assert pilot.cmd_score(score_args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["reviewed"] == 2
+    assert summary["errors"] == 0
+    assert summary["skipped"] == 1
+    assert summary["caught"] == 1
+

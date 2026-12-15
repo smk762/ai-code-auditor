@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from auditor import evidence, reland
-from tests.test_evidence import FIX, NEW_TEST, _post, host_python, mono  # noqa: F401  (fixtures)
+from tests.test_evidence import FIX, NEW_TEST, _post
 
 PACK = {"kind": "finding", "narrative": {"finding_type": "maintainability"}}
 REWORK = [f"    rule_{i} = build_rule(name='rule_{i}', guard=True)" for i in range(30)]
@@ -169,7 +169,7 @@ EXTRA = EXTRA_SRC.splitlines()
 EXTRA_LINES = sum(1 for line in EXTRA if len(line.replace(" ", "")) >= 12)  # what the rule counts
 
 
-def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mono, tmp_path) -> None:  # noqa: F811
+def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mono, tmp_path) -> None:
     from auditor.agent_pack import load_pack
 
     repo = tmp_path / "mono"
@@ -193,7 +193,7 @@ def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mo
     assert reviewed["pack"]["status"] == "resolved" and reviewed["pack"]["evidence"] == "repro", reviewed["pack"]
 
 
-def test_endpoint_keeps_the_reland_guard_with_the_evidence_bar_off(mono, tmp_path, monkeypatch) -> None:  # noqa: F811
+def test_endpoint_keeps_the_reland_guard_with_the_evidence_bar_off(mono, tmp_path, monkeypatch) -> None:
     # AI_AUDIT_EVIDENCE_BAR=0 skips the evidence, not the guard: a person's revert still stands (audit_api).
     from auditor.agent_pack import load_pack
 

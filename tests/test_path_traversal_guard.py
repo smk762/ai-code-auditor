@@ -161,6 +161,42 @@ def test_extract_tar_can_drop_escaping_links_but_not_escaping_files(tmp_path: Pa
         extract_tar(tar, tmp_path / "out2", drop_escaping_links=True)
 
 
+def test_extract_tar_leaves_dest_unchanged_when_it_refuses(tmp_path: Path, monkeypatch) -> None:
+    """A refused archive must not leave the members it already wrote. The post-check used to unlink only the
+    escaping links and then raise, so a caller that caught the error and reused dest kept the rest of the tree."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "kept.txt").write_text("prior")
+    planted = _tar(tarfile.TarInfo("planted.txt"), _link("up", "../../etc/passwd"))
+    with planted as tar, pytest.raises(tarfile.TarError):
+        extract_tar(tar, dest)
+    assert [p.name for p in dest.iterdir()] == ["kept.txt"]
+    assert (dest / "kept.txt").read_text() == "prior"
+    missing = tmp_path / "missing"
+    with _tar(tarfile.TarInfo("planted.txt"), _link("up", "../../etc/passwd")) as tar, pytest.raises(tarfile.TarError):
+        extract_tar(tar, missing)
+    assert not missing.exists()
+
+    # A data filter that lets the link through (CPython 3.13.5 did, for a hard link to an escaping symlink)
+    # still writes every earlier member before the post-check raises ExtractError.
+    real = tarfile.data_filter
+
+    def allow_escaping_links(member, path):
+        try:
+            return real(member, path)
+        except tarfile.FilterError:
+            if member.issym() or member.islnk():
+                return member
+            raise
+
+    monkeypatch.setattr(tarfile, "data_filter", allow_escaping_links)
+    with _tar(tarfile.TarInfo("planted.txt"), _link("up", "../../etc/passwd")) as tar:
+        with pytest.raises(tarfile.ExtractError):
+            extract_tar(tar, dest)
+    assert [p.name for p in dest.iterdir()] == ["kept.txt"]
+    assert not os.path.lexists(dest / "up")
+
+
 @pytest.mark.parametrize(("path", "want"), [("a/./b/../c", "a/c"), (".", ""), ("a/..", ""), ("x", "x")])
 def test_normalize_rel_collapses_inside_the_root(path: str, want: str) -> None:
     assert normalize_rel(path) == want

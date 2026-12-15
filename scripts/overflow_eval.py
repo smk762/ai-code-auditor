@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import random
 import sys
@@ -39,9 +40,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+# the scripts dir first, so the repo root ends up at sys.path[0] (ROOT below reads it back)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import model_eval as me
 
@@ -56,6 +57,9 @@ from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import get_ledger
 from wiki.pages import ECOSYSTEM_DOC
 from wiki.public import scrubber_for
+
+ROOT = Path(sys.path[0])
+logger = logging.getLogger(__name__)
 
 LANE = "eval"
 BASELINE = me.Arm("claude-haiku-v2", "claude-haiku-5-5", "low")  # the production scan model
@@ -149,7 +153,14 @@ def run_outside(out: Path, prompts: dict[str, dict], models: list[str], pace_s: 
     lock = threading.Lock()
 
     def one_model(model: str) -> None:
-        client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
+        try:
+            client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
+        except Exception as exc:  # a model that can't start is a result too; the others' stand
+            logger.warning("overflow eval: %s can't start", model, exc_info=True)
+            error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            with lock:
+                results.update({(model, uid): {"error": error, "parse_ok": False, "findings": []} for uid in prompts})
+            return
         for i, (uid, p) in enumerate(prompts.items(), 1):
             r: dict[str, Any]
             client.last = {}  # a call that fails before it sets last must not report the previous call's
@@ -344,9 +355,14 @@ def step_judge(args: argparse.Namespace) -> int:
         with ThreadPoolExecutor(6) as pool:
             list(pool.map(judge, list(prompts)))
     finally:
+        # `judgements` holds only units stored this run. Rewriting from that alone drops paid judgements
+        # the pool had not reached — an interrupt still runs this finally — and the next run pays again.
         with (out / "judgements.jsonl").open("w") as fh:
             for uid, r in judgements.items():
                 fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), "shown": shown.get(uid), **r}) + "\n")
+            for uid, d in done.items():
+                if uid not in judgements:
+                    fh.write(json.dumps({"unit": uid, **d}) + "\n")
 
     verdicts: dict[str, Counter] = {a: Counter() for a in arms}
     found: dict[str, set] = defaultdict(set)
