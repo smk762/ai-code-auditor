@@ -771,6 +771,7 @@ def test_a_reply_object_carried_into_the_next_turn_is_screened() -> None:
     # An SDK reply (a pydantic model, as the Anthropic SDK returns) or a dataclass sent back in a later turn can carry
     # text the model echoed from the repo: its string fields are screened like a dict's, its signed thinking is not.
     import dataclasses
+    from unittest.mock import MagicMock
 
     import pydantic
 
@@ -779,12 +780,35 @@ def test_a_reply_object_carried_into_the_next_turn_is_screened() -> None:
         text: str
         citations: list[Any] | None = None
 
+    class ThinkingBlock(pydantic.BaseModel):
+        type: str = "thinking"
+        thinking: str
+        signature: str
+
+    class Fallback(pydantic.BaseModel):  # a field whose API name is a Python keyword, as the SDK declares it
+        type: str = "fallback"
+        from_: str = pydantic.Field(alias="from")
+
+    class Parsed(pydantic.BaseModel):  # what the SDK's parse() adds and never sends
+        type: str = "text"
+        text: str
+        parsed_output: Any = None
+        __api_exclude__ = {"parsed_output"}
+
     @dataclasses.dataclass
     class Note:
         text: str
 
-    msg = [{"role": "assistant", "content": [TextBlock(text=f"key {AWS_ID}"), Note(f"token {GITHUB}")]}]
+    thought = ThinkingBlock(thinking=f"saw {AWS_ID}", signature="sig")
+    msg = [{"role": "assistant", "content": [TextBlock(text=f"key {AWS_ID}"), Note(f"token {GITHUB}"), thought,
+                                             Fallback(**{"from": "x"}), Parsed(text="t", parsed_output={"a": 1})]}]
     out = secret_screen.screen_request(msg)
-    assert _leaks([out]) == []
+    assert _leaks([out[0]["content"][:2]]) == []
     assert out[0]["content"][0] == {"type": "text", "text": out[0]["content"][0]["text"]}
+    assert out[0]["content"][2] == {"type": "thinking", "thinking": f"saw {AWS_ID}", "signature": "sig"}  # signed
+    assert out[0]["content"][3] == {"type": "fallback", "from": "x"}
+    assert out[0]["content"][4] == {"type": "text", "text": "t"}
     assert secret_screen.screen_request(SimpleNamespace(n=1)).n == 1  # an object without fields goes as it is
+    assert secret_screen.screen_request([TextBlock]) == [TextBlock]  # a class is not a reply
+    mock = MagicMock()
+    assert secret_screen.screen_request([mock]) == [mock]  # a stand-in's model_dump gives no dict
