@@ -467,8 +467,9 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
     removed: list[str] = []
     try:
         out = _docker(["ps", "-a", "--filter", f"label={LABEL}.session", "--format", "{{.Names}} {{.State}}"],
-                      run=run, check=False).stdout
-    except (subprocess.SubprocessError, OSError):
+                      run=run).stdout
+    except (subprocess.SubprocessError, OSError) as exc:  # no listing: an unknown running set deletes nothing
+        logger.warning("agent-box: sweep skipped, docker ps failed: %s", type(exc).__name__)
         return removed
     running = set()
     for line in out.splitlines():
