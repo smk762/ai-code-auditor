@@ -313,13 +313,18 @@ def reserve(output_dir: str | Path, *, limit: int, retry_days: float) -> list[st
 
 
 def _pending(output_dir: str | Path, now: datetime | None = None) -> list[str] | None:
-    """The reserved batch (possibly empty), or None when nothing is reserved or the reservation is stale."""
+    """The reserved batch (possibly empty), or None when nothing is reserved or the reservation is stale.
+
+    A naive *now* is UTC (:func:`_ts`), so it can be subtracted from an aware ``at`` instead of raising.
+    """
     try:
         doc = json.loads((Path(output_dir) / PENDING_NAME).read_text(encoding="utf-8"))
         at = datetime.fromisoformat(str(doc["at"]))
+        # outside this try, aware-minus-naive raises TypeError and escapes instead of returning None
+        clock = _ts(now) if now is not None else datetime.now(UTC)
+        if clock is None or at.tzinfo is None or clock - at > timedelta(hours=PENDING_HOURS):
+            return None
     except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if at.tzinfo is None or (now or datetime.now(UTC)) - at > timedelta(hours=PENDING_HOURS):
         return None
     return [str(i) for i in doc.get("ids") or []]
 
@@ -340,8 +345,8 @@ def reserve_quietly(output_dir: str | Path) -> dict[str, Any]:
         return {"skipped": "AI_AUDIT_REVALIDATE=0"}
     try:
         return {"packs": len(reserve(output_dir, **_nightly_kw()))}
-    except Exception as exc:  # noqa: BLE001 — the loop then works without the reservation; revalidate still runs
-        logger.warning("revalidate: batch not reserved: %s", exc)
+    except Exception as exc:  # the loop then works without the reservation; revalidate still runs
+        logger.warning("revalidate: batch not reserved: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 
@@ -421,6 +426,6 @@ def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
         finally:
             (Path(out) / PENDING_NAME).unlink(missing_ok=True)
         return {k: r[k] for k in ("candidates", "skipped_recent", "counts")}
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
-        logger.warning("revalidate failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never raises, the error is in the result
+        logger.warning("revalidate failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}

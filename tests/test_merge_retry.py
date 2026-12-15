@@ -16,7 +16,7 @@ import pytest
 
 from auditor import merge_state
 from auditor.merge_hook import MergeEvent, MergeHookScheduler, refresh_and_record
-from tests.test_merge_hook_batch5 import _commit, _git, world  # noqa: F401 — world is a fixture
+from tests.test_merge_hook_batch5 import _commit, _git
 
 
 def _state(path: Path | None = None) -> dict[str, Any]:
@@ -27,14 +27,14 @@ def _pending(repo: str = "r") -> dict[str, Any] | None:
     return merge_state.get_entry(_state(), "pending", repo)
 
 
-def _fail_once_blind(world) -> None:  # noqa: F811
+def _fail_once_blind(world) -> None:
     world.rec["blind"] = {"f.py"}  # the model reviews none of the change: not audited
 
 
 # Covering a pending range ------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("source", ["github", "poll"])
-def test_a_later_refresh_covers_the_pending_range_before_clearing_it(world, source: str) -> None:  # noqa: F811
+def test_a_later_refresh_covers_the_pending_range_before_clearing_it(world, source: str) -> None:
     """With A..B pending, a successful B..C (webhook or poll) audits A..C, and only then clears the entry."""
     a = world.base
     b = _commit(world.upstream, "x = 1\n")
@@ -52,7 +52,7 @@ def test_a_later_refresh_covers_the_pending_range_before_clearing_it(world, sour
     assert merge_state.last_audited(merge_state.merge_poll_state_path(), "r") == c
 
 
-def test_a_failed_later_refresh_keeps_the_pending_start(world) -> None:  # noqa: F811
+def test_a_failed_later_refresh_keeps_the_pending_start(world) -> None:
     """A failed B..C must not overwrite the pending before (A) with B; the new merge restarts the count."""
     a = world.base
     b = _commit(world.upstream, "x = 1\n")
@@ -65,7 +65,7 @@ def test_a_failed_later_refresh_keeps_the_pending_start(world) -> None:  # noqa:
     assert p is not None and (p["before"], p["after"], p["attempts"]) == (a, c, 1)
 
 
-def test_a_pending_range_that_does_not_lead_to_the_merge_stays_pending(world) -> None:  # noqa: F811
+def test_a_pending_range_that_does_not_lead_to_the_merge_stays_pending(world) -> None:
     """A success that couldn't cover the pending range (it isn't an ancestor: a rewrite) leaves it pending."""
     a = world.base
     _git(world.upstream, "checkout", "-q", "-b", "side")
@@ -94,7 +94,7 @@ def test_a_pending_entry_recorded_meanwhile_is_not_cleared(tmp_path: Path) -> No
 
 # What to store -----------------------------------------------------------------------------------------------
 
-def test_a_failed_shaless_refresh_records_the_start_it_computed(world) -> None:  # noqa: F811
+def test_a_failed_shaless_refresh_records_the_start_it_computed(world) -> None:
     """A failed SHA-less refresh asked for "": the entry holds the start it computed (the mirror's tip), and
     a later merge's refresh starts there, not at the end of the failed merge."""
     b = _commit(world.upstream, "x = 1\n")
@@ -113,7 +113,7 @@ def test_a_failed_shaless_refresh_records_the_start_it_computed(world) -> None: 
 # Exceptions --------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("exc", [OSError("disk full"), RuntimeError("graph database is locked")])
-def test_a_refresh_that_raises_leaves_its_merge_pending(world, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+def test_a_refresh_that_raises_leaves_its_merge_pending(world, monkeypatch: pytest.MonkeyPatch,
                                                         exc: Exception) -> None:
     """An emit_world_model_packs OSError or a locked graph DB raises out of the refresh: the merge, learned
     from the fetch (the event named no SHAs), stays pending, and the scheduler marks the job an error."""
@@ -164,7 +164,7 @@ def test_merge_poll_local_waits_for_retries_alone(monkeypatch: pytest.MonkeyPatc
 
 # Range start -------------------------------------------------------------------------------------------------
 
-def test_a_shaless_start_is_the_last_audited_merge_when_it_is_later(world) -> None:  # noqa: F811
+def test_a_shaless_start_is_the_last_audited_merge_when_it_is_later(world) -> None:
     """Three SHA-less refreshes in a day: each starts at the merge the last one audited, not the nightly tip."""
     b = _commit(world.upstream, "x = 1\n")
     refresh_and_record(MergeEvent(repo="r"), sync_mirror=True)
@@ -174,7 +174,7 @@ def test_a_shaless_start_is_the_last_audited_merge_when_it_is_later(world) -> No
     assert world.rec["ranges"] == [(world.base, b), (b, c)]
 
 
-def test_a_shaless_start_is_the_mirror_tip_when_the_nightly_sync_passed_the_last_audited_merge(world) -> None:  # noqa: F811
+def test_a_shaless_start_is_the_mirror_tip_when_the_nightly_sync_passed_the_last_audited_merge(world) -> None:
     old = world.base
     b = _commit(world.upstream, "x = 1\n")
     _git(world.mirror, "pull", "-q", "--ff-only")  # the nightly sync, past the last audited merge
@@ -185,7 +185,7 @@ def test_a_shaless_start_is_the_mirror_tip_when_the_nightly_sync_passed_the_last
     assert world.rec["ranges"] == [(b, c)]
 
 
-def test_a_last_audited_merge_git_cannot_place_falls_back_to_the_mirror_tip(world) -> None:  # noqa: F811
+def test_a_last_audited_merge_git_cannot_place_falls_back_to_the_mirror_tip(world) -> None:
     merge_state.record_outcome(merge_state.merge_poll_state_path(), "r", audited=True, before="", after="cd" * 20,
                                covered=None)
     c = _commit(world.upstream, "x = 2\n")
@@ -228,7 +228,7 @@ def test_a_pending_merge_gets_max_minus_one_retries(tmp_path: Path, monkeypatch:
 
 # Unknown merge commit ----------------------------------------------------------------------------------------
 
-def test_a_failure_that_never_learned_its_merge_commit_records_nothing(world) -> None:  # noqa: F811
+def test_a_failure_that_never_learned_its_merge_commit_records_nothing(world) -> None:
     """A SHA-less refresh whose fetch failed never learned the merge: no pending entry the poll can't match."""
     _git(world.mirror, "remote", "set-url", "origin", str(world.upstream.parent / "gone"))
     out = refresh_and_record(MergeEvent(repo="r"), sync_mirror=True)

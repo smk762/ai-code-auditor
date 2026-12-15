@@ -80,7 +80,10 @@ def test_a_lane_that_stops_is_flagged_until_it_spends_again(tmp_path: Path, monk
     assert gone.status == "ok" and "no longer watched" in gone.detail
     (tmp_path / "again").mkdir()
     spent_again = _ledger(tmp_path / "again", [*rows, (stop + 3 * DAY, "audit")])
-    assert [c.name for c in watchdog.check_lanes(ledger_path=spent_again, now=stop + 3.2 * DAY)] == ["lanes"]
+    # pack-ai-code-auditor-0e78205333: the one aggregate "lanes" check, and ok (it is also how a missing or
+    # unreadable ledger reports, as warn or fail)
+    assert [(c.name, c.status) for c in watchdog.check_lanes(ledger_path=spent_again, now=stop + 3.2 * DAY)] == [
+        ("lanes", "ok")]
 
 
 def test_a_nightly_lane_that_skips_a_night_is_not_flagged_but_two_quiet_days_past_its_usual_gap_are(

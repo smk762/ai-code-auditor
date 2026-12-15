@@ -343,31 +343,37 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
 
     out: list[Work] = []
     corrections: list[dict[str, Any]] = []
+    used_run_costs: set[int] = set()
     for r in recs:
         if r.action_type not in SESSION_TYPES:
             continue
-        now_status = str((index.get(r.pack_id or "") or {}).get("status") or "")
-        row = by_sid.get(r.session_id or "") or by_start.get((r.pack_id or "", r.at[:19])) or {}
+        usd, basis = r.usd, r.cost_basis
+        row = {}
+        run_usd = 0.0
         if r.action_type == "session":
+            now_status = str((index.get(r.pack_id or "") or {}).get("status") or "")
+            row = by_sid.get(r.session_id or "") or by_start.get((r.pack_id or "", r.at[:19])) or {}
             start = _when(r.at)
             next_start = next((t for t in starts.get(r.pack_id or "", []) if start is not None and t > start), None)
             win = _session_feedback(feedback.get(r.pack_id or "", []), start, next_start)
             bucket, cause = classify_session(r, row, now_status, reqs_of.get(r.session_id or "", []), win)
+            if row and id(row) not in used_run_costs:
+                run_usd = float(row.get("cost_usd") or 0)
+                if run_usd > 0:
+                    used_run_costs.add(id(row))
+            if r.billing == "api" and basis == "ledger" and run_usd > 0 and abs(run_usd - (usd or 0)) > 1e-6:
+                corrections.append({"session_id": r.session_id, "pack_id": r.pack_id, "at": r.at,
+                                    "ledger_usd": usd, "run_log_usd": round(run_usd, 6)})
+                usd, basis = round(run_usd, 6), "run_log"
         else:
             bucket, cause = classify_ci(r)
-        usd, basis = r.usd, r.cost_basis
-        run_usd = float(row.get("cost_usd") or 0)
-        if r.billing == "api" and basis == "ledger" and run_usd > 0 and abs(run_usd - (usd or 0)) > 1e-6:
-            corrections.append({"session_id": r.session_id, "pack_id": r.pack_id, "at": r.at,
-                                "ledger_usd": usd, "run_log_usd": round(run_usd, 6)})
-            usd, basis = round(run_usd, 6), "run_log"
         w = Work(kind=r.action_type, id=r.id, at=_at(r), agent=r.agent, model=r.model, tier=r.tier,
                  repo=str((index.get(r.pack_id or "") or {}).get("repo") or "") or r.repo,
                  pack_id=r.pack_id, bucket=bucket, cause=cause, billing=r.billing, usd=usd, cost_basis=basis,
                  tokens_in=r.tokens_in, tokens_out=r.tokens_out, route_tier=str(row.get("tier") or ""),
                  comparison=str(row.get("comparison") or ""),
                  title=str((index.get(r.pack_id or "") or {}).get("title") or ""))
-        if r.billing == "plan" and run_usd > 0:
+        if r.action_type == "session" and r.billing == "plan" and run_usd > 0:
             w.usd_estimate, w.estimate_basis, w.estimate_n = round(run_usd, 6), "run log (Claude Code's figure)", 1
         out.append(w)
 
@@ -934,8 +940,8 @@ def refresh_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     """Pipeline tail (after the trust metrics): never fail the caller over a report."""
     try:
         return headline(refresh(output_dir))
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over a report
-        logger.warning("cost efficiency refresh failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller over a report
+        logger.warning("cost efficiency refresh failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

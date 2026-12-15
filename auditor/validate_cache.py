@@ -212,7 +212,7 @@ def evict_in_background(cache_dir: Path) -> None:
     def _run() -> None:
         try:
             evict(cache_dir)
-        except Exception:  # noqa: BLE001 — eviction is housekeeping; the next build retries it
+        except Exception:  # eviction is housekeeping; the next build retries it
             logger.exception("validate cache eviction failed for %s", cache_dir)
 
     threading.Thread(target=_run, name="validate-cache-evict", daemon=True).start()

@@ -828,7 +828,7 @@ def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] |
                       "requires_ack": False, "quiet_exempt": False, "started_at": rep.started_at,
                       "summary_one_liner": one, "summary": "\n".join([one, *mirror_sync_rows(rep.mirror_sync)]),
                       "mirror_sync": rep.mirror_sync})
-    except Exception:  # noqa: BLE001 — the report is written either way; the night page still lists it
+    except Exception:  # the report is written either way; the night page still lists it
         logger.exception("pack-loop: the mirror-sync notice failed")
         return False
     # notify_extra_targets never raises: it answers one result per target, and none when no target is configured
@@ -1733,7 +1733,7 @@ def _hold_rule(out: Path, night: str, o: Outcome) -> None:
     try:
         rule_hold.after_session(out, night, pack_id=o.pick.id, started_at=o.started_at, status_after=o.status_after,
                                 agent=o.agent or session_agent(o.model))
-    except Exception:  # noqa: BLE001 — a hold not recorded costs a session, never the run
+    except Exception:  # a hold not recorded costs a session, never the run
         logger.exception("pack-loop: couldn't record a rule hold after %s", o.pick.id)
 
 

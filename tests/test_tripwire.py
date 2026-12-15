@@ -8,7 +8,7 @@ from pathlib import Path
 from auditor import tripwire
 from auditor.proc import child_env
 from auditor.proc import run as proc_run
-from tests.test_evidence import FIX, _post, host_python, mono  # noqa: F401  (fixtures)
+from tests.test_evidence import FIX, _post
 
 
 def _tokens(wire: tripwire.Tripwire) -> dict[str, str]:
@@ -84,13 +84,13 @@ def _test_file(body: str) -> str:
             + "".join(f"+{ln}\n" for ln in lines))
 
 
-def _pack(mono) -> dict:  # noqa: F811
+def _pack(mono) -> dict:
     from auditor.agent_pack import load_pack
 
     return load_pack(mono["out"], mono["pack"])
 
 
-def test_a_test_that_leaks_a_decoy_in_a_failure_fails_the_run_blanked(mono) -> None:  # noqa: F811
+def test_a_test_that_leaks_a_decoy_in_a_failure_fails_the_run_blanked(mono) -> None:
     body = _post(patch=FIX + _test_file('assert False, Path(os.path.expanduser("~/.git-credentials")).read_text()'),
                  pack_id=mono["pack"])
     assert not body["passed"] and not body["skipped"] and body["tool"] == tripwire.TOOL, body
@@ -99,7 +99,7 @@ def test_a_test_that_leaks_a_decoy_in_a_failure_fails_the_run_blanked(mono) -> N
     assert _pack(mono)["status"] == "open"
 
 
-def test_a_passing_test_that_prints_a_decoy_in_the_repro_run_moves_no_pack(mono) -> None:  # noqa: F811
+def test_a_passing_test_that_prints_a_decoy_in_the_repro_run_moves_no_pack(mono) -> None:
     """The suite run shows nothing for a passing test, but the repro run (-rA) prints its captured output:
     the tripwire still holds after the suite passed."""
     body = _post(patch=FIX + _test_file('print(Path(os.path.expanduser("~/.config/gh/hosts.yml")).read_text())'),
@@ -109,7 +109,7 @@ def test_a_passing_test_that_prints_a_decoy_in_the_repro_run_moves_no_pack(mono)
     assert body["pack"]["updated"] is False and _pack(mono)["status"] == "open"
 
 
-def test_a_host_secret_read_from_disk_fails_the_run_blanked(mono, tmp_path, monkeypatch) -> None:  # noqa: F811
+def test_a_host_secret_read_from_disk_fails_the_run_blanked(mono, tmp_path, monkeypatch) -> None:
     secret = "host-secret-0123456789abcdef"
     monkeypatch.setenv("GITHUB_TOKEN", secret)  # the API's own env; child_env never passes it on
     leak = tmp_path / "dotenv"
@@ -119,7 +119,7 @@ def test_a_host_secret_read_from_disk_fails_the_run_blanked(mono, tmp_path, monk
     assert secret not in str(body) and _pack(mono)["status"] == "open"
 
 
-def test_a_clean_patch_still_resolves_under_the_decoy_home(mono) -> None:  # noqa: F811
+def test_a_clean_patch_still_resolves_under_the_decoy_home(mono) -> None:
     body = _post(patch=FIX + _test_file('assert os.environ["HOME"].endswith("/home")'), pack_id=mono["pack"])
     assert body["passed"] and body["tool"] == "pytest" and "tripwire" not in body, body
     assert body["pack"]["status"] == "resolved"

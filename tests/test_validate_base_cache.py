@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from auditor import agent_tokens, merge_trust, validate_base_cache, validator
 from auditor.contracts import ValidationResult
 from auditor.validate_base_cache import BaseRuns
-from tests.test_evidence import FIX, NEW_TEST, host_python, mono  # noqa: F401  (fixtures)
+from tests.test_evidence import FIX, NEW_TEST
 
 SHA = "a" * 40
 PLAN = SimpleNamespace(isolate=True, fs=True, note="")
@@ -239,7 +239,7 @@ def _second_pack(mono_: dict) -> str:
     return pack.work_item_id
 
 
-def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_itself(mono, monkeypatch) -> None:  # noqa: F811
+def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_itself(mono, monkeypatch) -> None:
     from auditor.audit_api import app
 
     repo = Path(mono["out"]).parent / "mono"
@@ -287,7 +287,7 @@ def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_i
     assert len(merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(broken))) == 0
 
 
-def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:  # noqa: F811
+def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:
     from auditor.audit_api import app
 
     monkeypatch.setenv("AI_AUDIT_VALIDATE_KEEP_BASE_RUNS", "0")

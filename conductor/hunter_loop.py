@@ -229,6 +229,6 @@ def run_tool_loop(
             messages.append({"role": "user", "content": results})
     except BudgetExceeded as exc:
         return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
-    except Exception as exc:  # noqa: BLE001 — an API or tool failure is this task's FAILED result
+    except Exception as exc:  # an API or tool failure is this task's FAILED result
         logger.exception("tool loop %s failed", task.id)
         return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))

@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import random
 import sys
@@ -56,6 +57,8 @@ from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import get_ledger
 from wiki.pages import ECOSYSTEM_DOC
 from wiki.public import scrubber_for
+
+logger = logging.getLogger(__name__)
 
 LANE = "eval"
 BASELINE = me.Arm("claude-haiku-v2", "claude-haiku-5-5", "low")  # the production scan model
@@ -149,7 +152,14 @@ def run_outside(out: Path, prompts: dict[str, dict], models: list[str], pace_s: 
     lock = threading.Lock()
 
     def one_model(model: str) -> None:
-        client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
+        try:
+            client = OutsideClient(model, OUT_ROOT / "_outside_cache", lane=LANE, pace_s=pace_s)
+        except Exception as exc:  # a model that can't start is a result too; the others' stand
+            logger.warning("overflow eval: %s can't start", model, exc_info=True)
+            error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            with lock:
+                results.update({(model, uid): {"error": error, "parse_ok": False, "findings": []} for uid in prompts})
+            return
         for i, (uid, p) in enumerate(prompts.items(), 1):
             r: dict[str, Any]
             client.last = {}  # a call that fails before it sets last must not report the previous call's

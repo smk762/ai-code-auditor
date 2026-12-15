@@ -210,7 +210,9 @@ def test_the_block_never_points_agents_at_a_credentials_file():
     prompt-injected read (pack-argus-safelight-c8944c09ee)."""
     text = pa.render_flow("argus-x", pa.DEFAULT_API_BASE)
     assert "settings.json" not in text
-    assert text.count("don't open settings or env files to find it") == 2
+    assert "don't open settings or env files to find it" in text  # the base URL
+    # the token: not "env files" there, since its one line is read from the suite file just before
+    assert "don't open .env or settings files to find it" in text
     # The one exception, at the user's request (2026-12-07): the agent's own token is one line of the Argus suite
     # file, read with sed by its variable name. Never the whole file: no cat, no sourcing it, never printed.
     from auditor import agent_tokens

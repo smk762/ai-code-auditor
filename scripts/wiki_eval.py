@@ -43,19 +43,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import anthropic
+from argus_cortex.fs import PathRefused, safe_name
+
+from auditor import secret_screen
+from auditor.chunker import extract_code_units
+from auditor.config import load_ecosystem_config
+from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
+from auditor.repo_scanner import scan_repo
+from auditor.spend_ledger import get_ledger
+from wiki.pages import readme_file
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import anthropic  # noqa: E402
-from argus_cortex.fs import PathRefused, safe_name  # noqa: E402
-
-from auditor import secret_screen  # noqa: E402
-from auditor.chunker import extract_code_units  # noqa: E402
-from auditor.config import load_ecosystem_config  # noqa: E402
-from auditor.repo_resolver import resolve_repo_path, resolve_scan_root  # noqa: E402
-from auditor.repo_scanner import scan_repo  # noqa: E402
-from auditor.spend_ledger import get_ledger  # noqa: E402
-from wiki.pages import readme_file  # noqa: E402
 
 LANE = "wiki"
 NOTE = "baseline: wiki eval"
