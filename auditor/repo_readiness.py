@@ -297,9 +297,138 @@ def _resolve_uses(ref: str, tree: Tree, ctx: Ctx) -> tuple[Tree, str] | None:
     return src, path
 
 
+# What a called workflow or action is given (#932). read_ci follows a job's or step's ``uses:`` with the caller's
+# ``with:``, so a step gated on an input that is off isn't counted, and a value the caller (or the input's default)
+# sets is read into the step's shell. argus-ci's python-ci.yml names --cov-fail-under in a step every caller runs,
+# gated in shell on cov-fail-under != 0 (the default), and runs mypy only when typecheck is on.
+_UNKNOWN = object()  # an input whose value isn't known here: an expression, or one the workflow doesn't declare
+_EXPR_RE = re.compile(r"^\s*\$\{\{(.*)\}\}\s*$", re.DOTALL)
+_INPUT_RE = re.compile(r"^inputs\.([\w-]+)$")
+_INPUT_REF_RE = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}")
+_LITERAL_RE = re.compile(r"^(?:'((?:[^']|'')*)'|(-?\d+(?:\.\d+)?)|(true|false|null))$")
+
+
+def _declared_inputs(doc: dict[str, Any]) -> dict[str, Any]:
+    """A reusable workflow's ``on.workflow_call.inputs``, or a composite action's ``inputs``."""
+    on = doc.get("on", doc.get(True))  # YAML 1.1 reads a bare ``on:`` key as True
+    call = on.get("workflow_call") if isinstance(on, dict) else None
+    got = call.get("inputs") if isinstance(call, dict) else doc.get("inputs") if "runs" in doc else None
+    return got if isinstance(got, dict) else {}
+
+
+def _called_only(doc: dict[str, Any]) -> bool:
+    """Whether a workflow's only trigger is ``workflow_call``."""
+    on = doc.get("on", doc.get(True))
+    keys = [on] if isinstance(on, str) else list(on) if isinstance(on, (list, dict)) else []
+    return keys == ["workflow_call"]
+
+
+def _input_values(doc: dict[str, Any], given: Any) -> dict[str, Any]:
+    """Each declared input's value: the caller's, else its default. An expression the caller passes is unknown.
+    A value takes its input's type, as GitHub gives it: a composite action's inputs (no type) and a string input
+    are strings, so ``lint: false`` reads as the truthy ``'false'``."""
+    given = given if isinstance(given, dict) else {}
+    out: dict[str, Any] = {}
+    for name, spec in _declared_inputs(doc).items():
+        spec = spec if isinstance(spec, dict) else {}
+        v = given[name] if name in given else spec.get("default")
+        kind = spec.get("type")
+        if isinstance(v, str) and "${{" in v:
+            v = _UNKNOWN
+        elif kind == "boolean" and isinstance(v, str) and v.lower() in ("true", "false"):
+            v = v.lower() == "true"
+        elif kind == "number" and isinstance(v, str):
+            try:
+                v = float(v) if v.strip() else 0.0
+            except ValueError:
+                pass
+        elif kind in (None, "string") and v is not None and not isinstance(v, str):
+            v = _shell_value(v)
+        out[str(name)] = v
+    return out
+
+
+def _gh_number(v: Any) -> float:
+    if isinstance(v, bool):
+        return float(v)
+    if v is None or v == "":
+        return 0.0
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _gh_equal(a: Any, b: Any) -> bool:
+    """GitHub's ``==``: strings compare ignoring case, anything else as numbers."""
+    if isinstance(a, str) and isinstance(b, str):
+        return a.lower() == b.lower()
+    return _gh_number(a) == _gh_number(b)
+
+
+def _gate_off(cond: Any, inputs: dict[str, Any] | None) -> bool:
+    """Whether an ``if:`` is surely false for these *inputs*: one of its ``&&`` terms reads ``inputs.X``,
+    ``!inputs.X`` or ``inputs.X ==/!= <literal>`` and is false. Anything else may be true, so it counts."""
+    if inputs is None or not isinstance(cond, str):
+        return False
+    m = _EXPR_RE.match(cond)
+    expr = (m.group(1) if m else cond).strip()
+    if "||" in expr:
+        return False
+    for term in (t.strip() for t in expr.split("&&")):
+        bangs = len(term) - len(term.lstrip("!"))
+        neg = bangs % 2 == 1  # ``!!inputs.X`` is ``inputs.X``
+        name, op, lit = term.lstrip("!").strip(), "", None
+        if not bangs and (cmp := re.match(r"^(inputs\.[\w-]+)\s*(==|!=)\s*(.+)$", term)):
+            name, op = cmp.group(1), cmp.group(2)
+            lm = _LITERAL_RE.match(cmp.group(3).strip())
+            if not lm:
+                continue
+            lit = (lm.group(1).replace("''", "'") if lm.group(1) is not None
+                   else float(lm.group(2)) if lm.group(2) is not None
+                   else {"true": True, "false": False, "null": None}[lm.group(3)])
+        im = _INPUT_RE.match(name)
+        if not im or inputs.get(im.group(1), _UNKNOWN) is _UNKNOWN:
+            continue
+        v = inputs[im.group(1)]
+        if op:
+            true = _gh_equal(v, lit) == (op == "==")
+        else:
+            true = v not in (False, 0, "", None) if not isinstance(v, float) else v != 0.0
+            true = not true if neg else true
+        if not true:
+            return True
+    return False
+
+
+def _shell_value(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return "" if v is None else str(v)
+
+
+def _with_inputs(text: str, env: dict[str, Any], inputs: dict[str, Any] | None) -> str:
+    """*text* with each known ``${{ inputs.X }}``, and each ``$NAME`` an env var maps straight from one, as its value."""
+    if not inputs:
+        return text
+
+    def known(name: str) -> str | None:
+        v = inputs.get(name, _UNKNOWN)
+        return None if v is _UNKNOWN else _shell_value(v)
+
+    text = _INPUT_REF_RE.sub(lambda m: known(m.group(1)) if known(m.group(1)) is not None else m.group(0), text)
+    for var, val in env.items():
+        m = _INPUT_REF_RE.fullmatch(val.strip()) if isinstance(val, str) else None
+        if m and (got := known(m.group(1))) is not None and re.fullmatch(r"[A-Za-z_]\w*", str(var)):
+            text = re.sub(rf"\$\{{{var}\}}|\${var}\b", lambda _: got, text)
+    return text
+
+
 def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
     ci = CI([], [], [], [])
-    seen: set[tuple[int, str]] = set()
+    seen: set[tuple[int, str, str]] = set()
 
     def strings(v: Any) -> Iterable[str]:
         if isinstance(v, str):
@@ -311,7 +440,13 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
             for x in v:
                 yield from strings(x)
 
-    def follow(ref: str, src: Tree, level: int) -> None:
+    def given(with_: Any, inputs: dict[str, Any] | None) -> dict[str, Any]:
+        """A caller's ``with:``, its own ``${{ inputs.X }}`` read from the caller's inputs."""
+        if not isinstance(with_, dict):
+            return {}
+        return {k: _with_inputs(v, {}, inputs) if isinstance(v, str) else v for k, v in with_.items()}
+
+    def follow(ref: str, src: Tree, level: int, with_: dict[str, Any]) -> None:
         ci.uses.append(ref)
         if level >= depth:
             return
@@ -321,12 +456,17 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
             ci.unread.append(f"uses {ref}: {exc}")
             return
         if got is not None:
-            walk(got[0], got[1], level + 1)
+            # The repo's own reusable workflow is read in place of its caller, as it was before callers' inputs
+            # were read (#932), so it costs no level: an action it uses is still read.
+            own = ref.startswith("./") and re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", got[1])
+            walk(got[0], got[1], level if own else level + 1, with_)
 
-    def walk(src: Tree, path: str, level: int) -> None:
-        if (id(src), path) in seen:
+    def walk(src: Tree, path: str, level: int, with_: dict[str, Any] | None = None) -> None:
+        # The same workflow called with other inputs runs other steps.
+        key = (id(src), path, repr(sorted((str(k), repr(v)) for k, v in (with_ or {}).items())) if with_ is not None else "")
+        if key in seen:
             return
-        seen.add((id(src), path))
+        seen.add(key)
         try:
             doc = _yaml(src.text(path))
         except Unreadable as exc:
@@ -335,26 +475,33 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
         if not isinstance(doc, dict):
             ci.unread.append(f"{path}: not a workflow")
             return
-        steps: list[Any] = []
+        # A repo's own workflow (level 0) gets its inputs from a dispatch or a call this can't see: none is known.
+        inputs = _input_values(doc, with_) if with_ is not None else None
+        top_env = doc.get("env") if isinstance(doc.get("env"), dict) else {}
+        steps: list[tuple[Any, dict[str, Any]]] = []
         for job in (doc.get("jobs") or {}).values() if isinstance(doc.get("jobs"), dict) else []:
-            if not isinstance(job, dict):
+            if not isinstance(job, dict) or _gate_off(job.get("if"), inputs):
                 continue
             if isinstance(job.get("uses"), str):
-                ci.commands.extend(strings(job.get("with")))
-                follow(job["uses"], src, level)
+                w = given(job.get("with"), inputs)
+                ci.commands.extend(strings(w))
+                follow(job["uses"], src, level, w)
+            env = {**top_env, **(job.get("env") if isinstance(job.get("env"), dict) else {})}
             if isinstance(job.get("steps"), list):
-                steps += job["steps"]
+                steps += [(st, env) for st in job["steps"]]
         runs = doc.get("runs")
         if isinstance(runs, dict) and isinstance(runs.get("steps"), list):  # a composite action
-            steps += runs["steps"]
-        for st in steps:
-            if not isinstance(st, dict):
+            steps += [(st, top_env) for st in runs["steps"]]
+        for st, env in steps:
+            if not isinstance(st, dict) or _gate_off(st.get("if"), inputs):
                 continue
             if isinstance(st.get("run"), str):
-                ci.commands.append(st["run"])
+                step_env = {**env, **(st.get("env") if isinstance(st.get("env"), dict) else {})}
+                ci.commands.append(_with_inputs(st["run"], step_env, inputs))
             if isinstance(st.get("uses"), str):
-                follow(st["uses"], src, level)
+                follow(st["uses"], src, level, given(st.get("with"), inputs))
 
+    called: list[str] = []
     for f in sorted(tree.files):
         if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", f):
             try:
@@ -369,6 +516,14 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
                 ci.invalid.append(f"{f}: invalid YAML ({str(exc).splitlines()[0][:80]})")
                 doc = None
             ci.workflows.append((f, str(doc.get("name") or "") if isinstance(doc, dict) else ""))
+            if isinstance(doc, dict) and _called_only(doc):
+                called.append(f)
+            else:
+                walk(tree, f, 0)
+    # A workflow that runs only when called: read it as its own workflows call it, with their inputs. Only one
+    # nothing here calls (another repo's call, which this can't see) is read with no inputs known.
+    for f in called:
+        if not any(k[:2] == (id(tree), f) for k in seen):
             walk(tree, f, 0)
     ci.commands += _recipes(tree, ci.commands, ci.unread)
     return ci
@@ -447,7 +602,9 @@ def check_ci_lint(tree: Tree, ctx: Ctx) -> Result:
 
 # ── CI as a guard: a type checker, a coverage threshold, green on dev (#545) ──
 
+# typecheck/check.py is argus-ci's mypy runner (python-ci.yml's Type check step runs it as "$check", never as mypy).
 TYPE_CMD_RE = re.compile(r"\b(mypy|basedpyright|pyright|ty\s+check|pytype|pyre\s+check|vue-tsc|svelte-check|tsc"
+                         r"|typecheck/check\.py"
                          r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:typecheck|type-check|check-types|tsc)"
                          r"|make\s+(?:typecheck|type-check))\b")
 # A step that installs a tool names it without running it (``pip install mypy``).
@@ -510,6 +667,9 @@ COV_FLAG_RE = re.compile(r"(--cov-fail-under|--fail-under(?:-lines|-regions|-fun
 # A run that measures coverage, so a threshold in config applies to it.
 COV_RUN_RE = re.compile(r"(--cov\b|\bcoverage\s+(?:run|report|xml|json|lcov)\b|--coverage\b|\bc8\b|\bnyc\b"
                         r"|\btarpaulin\b|\bllvm-cov\b|-coverprofile\b)")
+# The value a command-line threshold names: 0 fails nothing, so it is no threshold.
+# vitest names a metric after the flag: --coverage.thresholds.lines=0.
+_COV_VALUE_RE = re.compile(r"(?:\.\w+)*(?:=|\s+)['\"]?(\d+(?:\.\d+)?)['\"]?(?!\S)")
 _FAIL_UNDER_RE = re.compile(r"^\s*fail_under\s*=\s*['\"]?(\d+(?:\.\d+)?)", re.MULTILINE)
 _ADDOPTS_COV_RE = re.compile(r"--cov-fail-under[= ]\s*['\"]?(\d+)")
 _JS_THRESHOLD_RE = re.compile(r"\b(coverageThreshold|thresholds|check-coverage|checkCoverage)\b")
@@ -554,7 +714,9 @@ def check_coverage_threshold(tree: Tree, ctx: Ctx) -> Result:
     ci = _ci(tree, ctx)
     segs = _run_segments(ci)
     for seg in segs:
-        if m := COV_FLAG_RE.search(seg):
+        for m in COV_FLAG_RE.finditer(seg):
+            if (v := _COV_VALUE_RE.match(seg, m.end())) and float(v.group(1)) == 0:
+                continue
             return Result(PASS, f"CI runs with {m.group(1).split()[0]}")
     if any("go-test-coverage" in u for u in ci.uses):
         return Result(PASS, "CI uses go-test-coverage")

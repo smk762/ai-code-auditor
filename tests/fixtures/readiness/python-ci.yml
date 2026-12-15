@@ -1,0 +1,170 @@
+# Copied from smk762/argus-ci .github/workflows/python-ci.yml at dev 9183d1d (v1.1.0+) for #932: read_ci's input handling.
+name: Python CI (reusable)
+
+# Reusable CI for the Argus suite (uv + ruff + pytest + build).
+# Callers: see argus-curator / argus-lens .github/workflows/ci.yml.
+#
+# NOTE: release/publish is intentionally NOT reusable here — PyPI trusted
+# publishing (OIDC) cannot run inside a reusable workflow, so each repo keeps a
+# top-level release.yml. The argus-pkg-template repo is the source of truth for
+# that file.
+
+on:
+  workflow_call:
+    inputs:
+      python-versions:
+        description: "JSON array of Python versions for the test matrix."
+        type: string
+        default: '["3.11", "3.12"]'
+      test-extras:
+        description: 'Extras installed for tests, e.g. "dev" or "dev,server,cli".'
+        type: string
+        default: "dev"
+      ruff-version:
+        description: 'Pin for ruff via uvx (e.g. "0.15.16"); empty uses latest.'
+        type: string
+        default: ""
+      lint-paths:
+        description: "Paths passed to ruff check / format."
+        type: string
+        default: "src/ tests/"
+      post-test:
+        description: "Optional command run after pytest in the test env (e.g. a schema check). Its GITHUB_TOKEN is read-only."
+        type: string
+        default: ""
+      typecheck:
+        description: "Run mypy (pinned in argus-ci typecheck/check.py) on typecheck-paths in the test env. A file with an error must be in .typecheck-baseline.txt, which may only shrink."
+        type: boolean
+        default: false
+      typecheck-paths:
+        description: "Paths mypy checks when typecheck is on. The repo's own mypy config ([tool.mypy]) applies."
+        type: string
+        default: "src/"
+      cov-fail-under:
+        description: "Fail the tests below this total coverage percent (pytest-cov). 0 turns coverage off."
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      # Inputs reach a run script through env, never ${{ }}: a templated value is spliced into the script as code.
+      - name: ruff check
+        env:
+          RUFF: ruff${{ inputs.ruff-version != '' && format('@{0}', inputs.ruff-version) || '' }}
+          LINT_PATHS: ${{ inputs.lint-paths }}
+        run: |
+          # shellcheck disable=SC2086 # LINT_PATHS is a space-separated list on purpose
+          uvx "$RUFF" check $LINT_PATHS
+      - name: ruff format --check
+        env:
+          RUFF: ruff${{ inputs.ruff-version != '' && format('@{0}', inputs.ruff-version) || '' }}
+          LINT_PATHS: ${{ inputs.lint-paths }}
+        run: |
+          # shellcheck disable=SC2086 # LINT_PATHS is a space-separated list on purpose
+          uvx "$RUFF" format --check $LINT_PATHS
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ${{ fromJSON(inputs.python-versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs derives the dev version from git history
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: uv venv --python "$PYTHON_VERSION"
+      - env:
+          TEST_EXTRAS: ${{ inputs.test-extras }}
+        run: uv pip install -e ".[$TEST_EXTRAS]"
+      - name: pytest
+        env:
+          COV_FAIL_UNDER: ${{ inputs.cov-fail-under }}
+        run: |
+          set -eu
+          if [ "$COV_FAIL_UNDER" != 0 ]; then
+            # The repo's own pytest-cov when its extras bring one; otherwise this pin.
+            uv run --no-sync python -c "import pytest_cov" 2>/dev/null || uv pip install "pytest-cov==7.1.0"
+            # src/ when there is one (the template's layout), else the repo's [tool.coverage.run] source.
+            cov=--cov
+            [ ! -d src ] || cov=--cov=src
+            uv run --no-sync pytest --tb=short -q "$cov" --cov-report=term-missing:skip-covered \
+              --cov-fail-under="$COV_FAIL_UNDER"
+          else
+            uv run --no-sync pytest --tb=short -q
+          fi
+      - name: Post-test checks
+        if: inputs.post-test != ''
+        # The test env is .venv, active here, so a bare `pytest` or `python -m pkg` sees the installed package.
+        # post-test is caller-supplied shell by design. It reaches the script through env, not ${{ }}, so the
+        # step script itself is never templated.
+        env:
+          POST_TEST: ${{ inputs.post-test }}
+        run: |
+          source .venv/bin/activate
+          eval "$POST_TEST"
+      # The type check runs once, on the first Python version, after the tests: installing mypy into
+      # the venv can't change what pytest saw, and one version means one baseline.
+      - if: inputs.typecheck && matrix.python-version == fromJSON(inputs.python-versions)[0] && github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: typecheck/check.py
+          sparse-checkout-cone-mode: false
+      - name: Type check
+        if: inputs.typecheck && matrix.python-version == fromJSON(inputs.python-versions)[0]
+        env:
+          TYPECHECK_PATHS: ${{ inputs.typecheck-paths }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/typecheck/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=typecheck/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
+          fi
+          uv pip install "$(python3 "$check" pin)"
+          # The venv's python, so mypy sees the installed package and its dependencies.
+          if [ "$EVENT" = "pull_request" ]; then
+            git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            # shellcheck disable=SC2086 # TYPECHECK_PATHS is a space-separated list on purpose
+            .venv/bin/python "$check" check --root . --base "origin/${BASE_REF}" $TYPECHECK_PATHS
+          else
+            # shellcheck disable=SC2086
+            .venv/bin/python "$check" check --root . $TYPECHECK_PATHS
+          fi
+
+  build:
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          retention-days: 14
