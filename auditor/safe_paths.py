@@ -21,8 +21,10 @@ out of the repo (a reasoned ``# noqa: S202 <why>`` waives one), and CI runs ruff
 """
 from __future__ import annotations
 
+import errno
 import logging
 import os
+import shutil
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -86,10 +88,21 @@ def _commit_extracted(stage: Path, dest: Path) -> None:
         dest.mkdir(parents=True, exist_ok=True)
         return
     if not dest.exists():
-        stage.rename(dest)
+        _move(stage, dest)
         return
     for child in list(stage.iterdir()):
-        child.rename(dest / child.name)
+        _move(child, dest / child.name)
+
+
+def _move(src: Path, dst: Path) -> None:
+    """Rename *src* to *dst*; across filesystems (EXDEV, e.g. an existing *dest* that is a mount point) copy it
+    with links kept as links, then remove the source."""
+    try:
+        src.rename(dst)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        shutil.move(str(src), str(dst))
 
 
 def _remove_escaping_links(dest: Path) -> list[str]:
