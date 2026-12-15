@@ -41,7 +41,7 @@ import shutil
 import subprocess
 import urllib.parse
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -376,14 +376,26 @@ def transcript(box: Box, session_id: str) -> Path | None:
     return None
 
 
-def pr_for(slug: str, branch: str) -> str:
-    """The PR opened from *branch*, asked of GitHub (never of the box's clone)."""
+PR_CLOCK_SKEW = timedelta(minutes=5)  # GitHub's clock against the host's
+
+
+def pr_for(slug: str, branch: str, *, since: datetime | None = None) -> str:
+    """The PR this session opened from *branch*, asked of GitHub (never of the box's clone). Every attempt at a pack
+    uses the same branch name, so only a PR from *slug* itself (not a fork's branch of that name) created at or
+    after *since*, the session's start, counts: an earlier attempt's closed PR isn't this session's, and taking it
+    for one would discard the clone and keep the claim. Not proven means "": the box is kept."""
     try:
-        out = subprocess.run(["gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json", "url",
-                              "--limit", "1"], capture_output=True, text=True, timeout=60, check=False).stdout
-        rows = json.loads(out or "[]")
-        return str(rows[0]["url"]) if rows else ""
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError):
+        out = subprocess.run(["gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json",
+                              "url,createdAt,isCrossRepository", "--limit", "20"],
+                             capture_output=True, text=True, timeout=60, check=False).stdout
+        for row in json.loads(out or "[]"):
+            if row.get("isCrossRepository") is not False:
+                continue
+            created = datetime.fromisoformat(str(row["createdAt"]))
+            if since is None or created >= since - PR_CLOCK_SKEW:
+                return str(row["url"])
+        return ""
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError):
         return ""
 
 
@@ -404,12 +416,26 @@ def discard(box: Box, *, run: Runner = subprocess.run) -> None:
 KEPT = "KEPT"  # in the box dir, outside every mount: the host wrote it, so the session can't fake or remove it
 
 
+UNTRUSTED_GIT = "git.untrusted"  # where keep() moves the session's .git, outside the work tree
+KEPT_HOW = (f"the session's .git (its config and hooks) is {UNTRUSTED_GIT}, untrusted: don't run git in it or "
+            f"under work/; look at its commits in a copy, `git clone --no-local <box>/{UNTRUSTED_GIT} <dest>`")
+
+
 def keep(box: Box, why: str, *, run: Runner = subprocess.run) -> None:
     """A session that ran but opened no PR: its container goes, its clone stays for a person (or :func:`sweep`
-    after :data:`KEPT_AGE_S`). The host still never runs git in it."""
+    after :data:`KEPT_AGE_S`). The host still never runs git in it, and nor should the person: the session wrote
+    the clone's ``.git``, so a ``git status`` there could run a ``core.fsmonitor`` or hook it planted, as the owner.
+    The ``.git`` is moved out of the work tree (a rename, which never follows a symlink) and :data:`KEPT` says how
+    to look at it safely."""
     stop(box, run=run)
     try:
-        (box.dir / KEPT).write_text(f"{datetime.now(UTC).isoformat(timespec='seconds')} {why}\n", encoding="utf-8")
+        if (box.work / ".git").is_symlink() or (box.work / ".git").exists():
+            os.rename(box.work / ".git", box.dir / UNTRUSTED_GIT)
+    except OSError:
+        logger.warning("agent-box: couldn't move %s/.git aside: don't run git there", box.work)
+    try:
+        (box.dir / KEPT).write_text(f"{datetime.now(UTC).isoformat(timespec='seconds')} {why}\n{KEPT_HOW}\n",
+                                    encoding="utf-8")
     except OSError:
         logger.warning("agent-box: couldn't mark %s kept", box.dir)
     logger.warning("agent-box: kept %s (no PR: %s)", box.dir, why)

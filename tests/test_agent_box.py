@@ -333,7 +333,7 @@ def test_a_boxed_session_never_makes_a_worktree_or_runs_git_in_the_clone(tmp_pat
     monkeypatch.setattr(pack_loop, "pr_for", no)
     monkeypatch.setattr(pack_loop, "remove_if_empty", no)
     monkeypatch.setattr(pack_loop, "run_session", session)
-    monkeypatch.setattr(agent_box, "pr_for", lambda slug, branch: f"https://github.com/{slug}/pull/1")
+    monkeypatch.setattr(agent_box, "pr_for", lambda slug, branch, **_k: f"https://github.com/{slug}/pull/1")
     discarded = []
     monkeypatch.setattr(agent_box, "discard", lambda b: discarded.append(b))
     import auditor.agent_pack as ap
@@ -374,7 +374,7 @@ def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api"):
     monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a, **_k: None)
     monkeypatch.setattr(pack_loop, "run_session", session)
-    monkeypatch.setattr(agent_box, "pr_for", lambda slug, branch: pr_url)
+    monkeypatch.setattr(agent_box, "pr_for", lambda slug, branch, **_k: pr_url)
     monkeypatch.setattr(agent_box, "discard", lambda b: calls["discard"].append(b))
     monkeypatch.setattr(agent_box, "stop", lambda b, **_k: None)
     import auditor.agent_pack as ap
@@ -389,6 +389,46 @@ def test_a_boxed_session_that_opened_no_pr_keeps_its_clone(tmp_path, monkeypatch
     o, box, calls = _boxed_pick(tmp_path, monkeypatch)
     assert calls["discard"] == [] and box.dir.is_dir() and (box.dir / agent_box.KEPT).is_file()
     assert "kept" in o.error and str(box.dir) in o.error
+
+
+def _no_docker(*_a, **_k):
+    return subprocess.CompletedProcess([], 0, "", "")
+
+
+def test_a_kept_box_moves_the_sessions_git_dir_out_of_the_work_tree(tmp_path):
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="b", slug="o/r")
+    box.work.mkdir(parents=True)
+    (box.work / ".git").mkdir()
+    (box.work / ".git" / "config").write_text("[core]\n\tfsmonitor = planted\n")
+    agent_box.keep(box, "no PR", run=_no_docker)
+    assert not (box.work / ".git").exists()
+    assert (box.dir / agent_box.UNTRUSTED_GIT / "config").read_text().endswith("planted\n")
+    assert agent_box.UNTRUSTED_GIT in (box.dir / agent_box.KEPT).read_text()
+
+
+def test_a_kept_box_moves_a_symlinked_git_dir_without_following_it(tmp_path):
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="b", slug="o/r")
+    box.work.mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (box.work / ".git").symlink_to(target)
+    agent_box.keep(box, "no PR", run=_no_docker)
+    assert not (box.work / ".git").is_symlink() and (box.dir / agent_box.UNTRUSTED_GIT).is_symlink()
+    assert target.is_dir()
+
+
+def test_a_boxed_sessions_pr_is_one_it_opened_from_the_repo_itself(monkeypatch):
+    from datetime import UTC, datetime
+
+    rows = [{"url": "https://github.com/o/r/pull/9", "createdAt": "2026-12-15T10:00:00Z", "isCrossRepository": True},
+            {"url": "https://github.com/o/r/pull/3", "createdAt": "2026-11-01T10:00:00Z", "isCrossRepository": False}]
+    monkeypatch.setattr(agent_box.subprocess, "run",
+                        lambda *_a, **_k: subprocess.CompletedProcess([], 0, json.dumps(rows), ""))
+    start = datetime(2026, 12, 15, 9, 0, tzinfo=UTC)
+    assert agent_box.pr_for("o/r", "fix/pack-loop-x", since=start) == ""  # a fork's PR, and an earlier attempt's
+    rows.append({"url": "https://github.com/o/r/pull/12", "createdAt": "2026-12-15T09:30:00Z",
+                 "isCrossRepository": False})
+    assert agent_box.pr_for("o/r", "fix/pack-loop-x", since=start) == "https://github.com/o/r/pull/12"
 
 
 def test_a_plan_billed_pick_runs_on_the_host_even_with_the_box_on(tmp_path, monkeypatch):

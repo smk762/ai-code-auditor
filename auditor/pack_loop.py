@@ -1323,7 +1323,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
                               billing=o.billing, **({"box": box} if box is not None else {}))
             box_ran = box is not None and not res.get("box_refused")
-        o.pr_url = agent_box.pr_for(box.slug, branch) if box is not None else pr_for(wt, branch)
+        o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
+                    if box is not None else pr_for(wt, branch))
         o.limited = o.billing == "plan" and usage_limited(res)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
@@ -1359,7 +1360,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             remove_if_empty(pick.checkout, Path(o.worktree), o.branch)
         if box is not None and box_ran and not o.pr_url:  # work with no PR: kept for a person, like a worktree
             agent_box.keep(box, o.error[:200] or o.result_line[:200] or "no PR found")
-            o.error = (o.error + "; " if o.error else "") + f"agent box kept at {box.dir} (no PR)"
+            o.error = (o.error + "; " if o.error else "") + \
+                f"agent box kept at {box.dir} (no PR; {agent_box.KEPT_HOW})"
         elif box is not None:  # the PR (if any) is on GitHub; the clone is the session's and never read again
             agent_box.discard(box)
         o.status_after = str((load_pack(output_dir, pick.id) or {}).get("status") or "")
