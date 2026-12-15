@@ -1336,9 +1336,13 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 str(hand.get("prompt") or "")
             if box is not None:
                 prompt = BOX_NOTE.format(branch=branch) + prompt
+            # Before the call: a raise after the session starts (the client dies once it has committed)
+            # must not discard the clone. box_refused means the session never started.
+            box_ran = box is not None
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=o.model, note=f"pack:{pick.id}",
                               billing=o.billing, **({"box": box} if box is not None else {}))
-            box_ran = box is not None and not res.get("box_refused")
+            if res.get("box_refused"):
+                box_ran = False
         o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
                     if box is not None else pr_for(wt, branch))
         o.limited = o.billing == "plan" and usage_limited(res)
@@ -1682,10 +1686,13 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                                       lane=LANE, harness_paths=HARNESS_PATHS, budget_usd=budget_usd,
                                       output_dir=output_dir)
         else:
+            # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
+            ran = box is not None
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model,
                               note=f"{'review' if r.state == 'review' else 'ci-fix'}:{r.pack_id}", billing=r.billing,
                               **({"box": box} if box is not None else {}))
-            ran = not res.get("box_refused")
+            if res.get("box_refused"):
+                ran = False
         r.limited = r.billing == "plan" and usage_limited(res)
         r.cost_usd = float(res.get("total_cost_usd") or 0)
         r.turns = int(res.get("num_turns") or 0)

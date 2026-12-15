@@ -79,8 +79,9 @@ CODE_AND_TEST = ["svc/app/calc.py", "svc/tests/test_calc.py"]
     (BUG, "pytest", ["svc/app/calc.py"], None, "", "unverified", "none"),            # no test at all
     (BUG, "lint_only", ["svc/app/calc.py"], None, "needs a GPU and a live ComfyUI to exercise", "resolved", "waiver"),
     (BUG, "pytest", ["svc/app/calc.py"], None, "too short", "unverified", "none"),
-    # whatever the pack, docs/config-only and test-only changes have their own bar
-    (BUG, "lint_only", ["README.md", "deploy/compose.yaml"], None, "", "resolved", "non_code"),
+    # docs/config-only resolves a pack that needs no repro; a bug pack still needs one
+    (BUG, "lint_only", ["README.md", "deploy/compose.yaml"], None, "", "unverified", "none"),
+    (CONTRACT, "lint_only", ["README.md", "deploy/compose.yaml"], None, "", "resolved", "non_code"),
     (BUG, "pytest", ["svc/tests/test_calc.py"], None, "", "unverified", "none"),
     (BUG, "lint_only", ["svc/tests/test_calc.py"], None, "", "unverified", "none"),
     # other packs: tests (or npm checks) must have run; lint alone isn't enough
@@ -103,7 +104,7 @@ WAIVED = "validate_patch can't read this runner, so the both-trees run was done 
 @pytest.mark.parametrize("pack,tool,changed,repro,kind", [
     # one waiver over a multi-pack patch, or one passed to be safe: each pack keeps the evidence its run shows
     (BUG, "pytest", CODE_AND_TEST, _repro({"t::a": "passed"}, {"t::a": "failed"}), "repro"),
-    (BUG, "lint_only", ["README.md"], None, "non_code"),
+    (BUG, "lint_only", ["README.md"], None, "waiver"),
     (CONTRACT, "pytest", ["svc/tests/test_calc.py"], None, "test_only"),
     (CONTRACT, "pytest", ["svc/app/calc.py"], None, "tests"),
     # and the waiver still stands in where the run shows nothing
@@ -1145,14 +1146,30 @@ def test_owner_has_skips_comprehension_targets_and_unparsable_files() -> None:
 CODE_PACK = {**BUG, "location": {"file_path": "svc/app/calc.py"}}
 TEST_PACK = {**BUG, "location": {"file_path": "svc/tests/test_calc.py"}}
 CONFIG_PACK = {**BUG, "location": {"file_path": "deploy/compose.yaml"}}
+CONTRACT_CONFIG = {**CONTRACT, "location": {"file_path": "deploy/compose.yaml"}}
 
 
 @pytest.mark.parametrize("pack,status,kind", [
     (CODE_PACK, "unverified", "none"),     # a README edit doesn't fix calc.py, and skips no repro bar
     (TEST_PACK, "unverified", "none"),     # nor the test the pack cites
-    (CONFIG_PACK, "resolved", "non_code"),
-    (BUG, "resolved", "non_code"),         # cites nothing
+    (CONFIG_PACK, "unverified", "none"),   # a bug pack citing config still needs a repro
+    (BUG, "unverified", "none"),           # cites nothing
+    (CONTRACT_CONFIG, "resolved", "non_code"),
 ])
-def test_docs_only_patch_resolves_only_packs_citing_docs_or_config(pack, status, kind) -> None:
+def test_docs_only_patch_resolves_only_a_pack_that_needs_no_repro(pack, status, kind) -> None:
     d = decide(pack, tool="pytest", changed=["README.md", "deploy/compose.yaml"], repro=None)
     assert (d.status, d.kind) == (status, kind), d.reason
+
+
+def test_node_test_refuses_a_path_that_leaves_the_repo(tmp_path: Path) -> None:
+    """A patch's test path is untrusted: an absolute path, ``..``, or a symlink out of the repo must not be run."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "outside.test.mjs"
+    outside.write_text("import test from 'node:test';\ntest('x', () => {});\n", encoding="utf-8")
+    (root / "escape.test.mjs").symlink_to(outside)
+    (root / "inside.test.mjs").write_text("import test from 'node:test';\ntest('ok', () => {});\n", encoding="utf-8")
+    for bad in ("/etc/passwd", "../outside.test.mjs", "escape.test.mjs", "inside.test.mjs/../../outside.test.mjs"):
+        with pytest.raises(ValueError, match="escapes"):
+            evidence._node_test(root, [bad], 5)
+    assert evidence._node_targets(root, ["inside.test.mjs"]) == [str((root / "inside.test.mjs").resolve())]
