@@ -14,9 +14,8 @@ The model keeps its own copy of the rules, not the code's constants. After every
 - a config that can't be read or is refused answers nothing: decide raises, the route and the tag route refuse
 - a tag needs a live person's grant covering the repo at that level or above; without one the forge isn't touched
 
-Two gaps found while building the model are left out of its rules and pinned by the ``xfail(strict=True)``
-examples at the end. When one is fixed its example passes and fails as xfail-strict: drop the mark and add the case
-to the model's rules.
+Two gaps the model found are pinned by the examples at the end: a missing policy file now fails closed, and a tag
+grant's dates are checked by the same window as a merge grant's (``merge_grants.in_window``).
 """
 from __future__ import annotations
 
@@ -377,9 +376,8 @@ def test_the_checked_in_policy_classifies_each_change_as_the_model_does(kind: st
     assert bool(autonomy.policy_reason(list(ch.paths))) == ch.policy, kind
 
 
-# ── known gaps, left out of the model's rules above (see the module docstring) ──────────────────────────────
+# ── gaps the model found, now fixed (see the module docstring) ───────────────────────────────────────────────
 
-@pytest.mark.xfail(strict=True, reason="known gap, fixed in a follow-up")
 def test_a_missing_policy_file_never_lets_a_sensitive_change_merge(tmp_path: Path,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(autonomy, "ALLOWED_ROOTS", (tmp_path,))
@@ -391,7 +389,6 @@ def test_a_missing_policy_file_never_lets_a_sensitive_change_merge(tmp_path: Pat
     assert autonomy.sensitive_reason(cfg, ["style"], ["app/auth.py"], "Fix the parser"), cfg
 
 
-@pytest.mark.xfail(strict=True, reason="known gap, fixed in a follow-up")
 def test_a_tag_grant_stamped_ahead_of_the_clock_never_outlives_the_cap(tmp_path: Path) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
     ahead = now + timedelta(days=60)
