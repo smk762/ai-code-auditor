@@ -249,8 +249,10 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
 (Settings → Rules → Rulesets) targeting `dev`:
 
 - **Restrict updates**: only actors on the bypass list may update `dev`. A PR merge is an update.
-- **Bypass list**: the merge identity (for an App, add it under "Apps", always), and the owner (the Repository admin
-  role, pull requests only) for releases and hand merges. Which
+- **Bypass list**: the merge identity (for an App, add it under "Apps", pull requests only), and the owner (the
+  Repository admin role, pull requests only) for releases and hand merges. Never "always" for the merge identity:
+  it holds Contents write, and with an "always" bypass its token could also update `dev` by a direct push, past the
+  route's checks. Which
   actors a bypass list can name depends on whether the repo belongs to a user or an organization. Check it there,
   and don't add a role that every collaborator holds.
 - Keep the existing `dev` rules (require a PR, block force pushes and deletion).
@@ -283,6 +285,12 @@ Where `dev` is `restricted`, an out-of-band merge is refused, except one made wi
 its admin bypass: the reconciliation lists that as the owner's merge. So an agent session should not carry the
 owner's GitHub login; the house rules forbid agents every merge but the route's. Everywhere else, an out-of-band
 merge is caught the next morning.
+
+A known gap: the merge credential holds Contents write, so the route is the only way into `dev` only while the
+ruleset holds. A direct push to `dev` (by the credential where its bypass is "always" or `dev` isn't restricted, or
+by anyone where `dev` is `open`) is no PR merge: neither the reconciliation nor the watchdog's `merges` check sees
+it, since both read only PRs merged into `dev`. Keep the bypass at pull requests only, and look for `dev` commits
+that no merged PR produced (`git log --first-parent origin/dev` against the PRs' merge commits) when in doubt.
 
 ## Status reports and webhooks
 

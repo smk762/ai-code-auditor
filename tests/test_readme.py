@@ -71,3 +71,12 @@ def test_local_links_and_images_exist() -> None:
         for target in re.findall(r"\]\(([^)#\s]+)", text):
             if "://" not in target:
                 assert (base / target).exists(), target
+
+
+def test_merge_app_bypass_is_pull_requests_only_and_the_push_gap_is_stated() -> None:
+    """The App holds Contents write, so a bypass "always" lets it push to dev past the route (pack 826ff248b3)."""
+    section = DEPLOYMENT.split("## Server-side merge", 1)[1].split("\n## ", 1)[0]
+    bypass = next(line for line in section.splitlines() if line.startswith("- **Bypass list**"))
+    assert "always" not in bypass and "pull requests only" in bypass
+    gap = section.split("A known gap:", 1)[1]
+    assert "direct push" in gap and "reconciliation" in gap and "merges" in gap
