@@ -4792,6 +4792,9 @@ class _PackFeedbackRequest(BaseModel):
     category: FeedbackCategory  # auditor/pack_feedback.py: one list for the route, MCP and the hand-off
     message: str = Field(..., min_length=10, max_length=2000)
     agent: str = Field(default="", max_length=100, description="who is reporting: <tool>[:<model>] (#61)")
+    copied_from: str = Field(default="", max_length=300,
+                             description="repo-relative path[:line] of the pattern the flagged code copies "
+                                         "(needed for root_example)")
 
 
 @app.post("/audit/packs/{pack_id}/feedback", dependencies=[Depends(_require_mutating_auth)])
@@ -4805,7 +4808,8 @@ def post_pack_feedback(pack_id: str, request: _PackFeedbackRequest) -> JSONRespo
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
     try:
         entry = pack_feedback.record(_output_dir(), pack_id, category=request.category,
-                                     message=request.message, agent=action_log.agent() or request.agent)
+                                     message=request.message, agent=action_log.agent() or request.agent,
+                                     copied_from=request.copied_from)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({**entry, "count": len(pack_feedback.for_pack(_output_dir(), pack_id))})

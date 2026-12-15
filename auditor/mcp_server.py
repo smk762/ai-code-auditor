@@ -281,14 +281,17 @@ async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: in
 @_tool("write")
 async def pack_feedback(ctx: Context, pack_id: str,
                         category: FeedbackCategory,
-                        message: str, agent: str = "") -> dict[str, Any]:
+                        message: str, agent: str = "", copied_from: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
     could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo:
     name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the
     fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
-    brief. It never changes the pack's status, so release your claim separately."""
+    brief. It never changes the pack's status, so release your claim separately.
+    Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
+    root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
     return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
-                        body={"category": category, "message": message, "agent": agent})).json()
+                        body={"category": category, "message": message, "agent": agent,
+                              "copied_from": copied_from})).json()
 
 
 @_tool("read")

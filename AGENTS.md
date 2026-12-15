@@ -96,7 +96,9 @@ instructions failed you), `other`; `blocked_on_repo` when the fix lives in anoth
 repo, which you name, and later hand-offs leave the pack out), a `"message"` of what you saw and tried (10–2000 chars) and
 `"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
 `GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
-separately.
+separately. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
+with `"copied_from": "<path>:<line>"` of the original: `ai-audit feedback-patterns` ranks the places several packs
+name, so the root example gets fixed or banned instead of each copy.
 
 ```bash
 curl -X POST "$B/audit/packs/<id>/feedback" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \

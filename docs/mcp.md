@@ -87,9 +87,9 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer: don't work around it.
 
-### `pack_feedback(pack_id, category, message, agent)`
+### `pack_feedback(pack_id, category, message, agent, copied_from)`
 
-**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo: name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
+**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo: name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately. Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
 
 ### `pack_set_status(pack_id, status, note, force)`
 
