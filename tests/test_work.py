@@ -133,7 +133,8 @@ def test_the_handoff_sends_the_agents_own_token_never_the_shared_one(tmp_path: P
     text = work.handoff(tmp_path, "r", ["f1"], base_url="http://h", loop=loop)["prompt"]
     assert '-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN"' in text
     assert "$AI_AUDIT_API_TOKEN" not in text  # named only as the token not to send, never as one to use
-    assert "ai-audit agent-token add --agent <tool>:<model> --scope work" in text  # how the user issues one
+    assert "ai-audit agent-token add --agent <your listed agent id> --scope work" in text  # how the user issues one
+    assert "<tool>:<model> --scope" not in text  # never a token for a model of the agent's choosing
 
 
 @pytest.mark.parametrize("loop", [False, True])
@@ -203,6 +204,41 @@ def test_every_agent_surface_names_the_suite_file_token() -> None:
         assert all(v in text for v in agent_tokens.SUITE_TOKEN_VARS), name
         # A non-Claude agent (Grok in Cursor) must find its own line's name, not only the Claude ones.
         assert agent_tokens.SUITE_OTHER_EXAMPLE in text, name
+
+
+def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
+    """A Cursor session on its own model (cursor:composer) asked the user for a token, since every surface said to ask
+    for `<tool>:<model>`. Each surface now lists the models that may work packs, tells any other model to stop and
+    ask the user to switch, and asks a token only for a listed agent id."""
+    import httpx
+
+    from auditor import agent_tokens, mcp_server, pack_awareness
+
+    root = Path(__file__).resolve().parents[1]
+    surfaces = {
+        "hand-off": work.api_note("http://h"),
+        "awareness (served flow)": pack_awareness.render_flow("r", "http://h"),
+        "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
+        "mcp 401": mcp_server._explain(httpx.Response(401, json={"detail": "no token"})),
+    }
+    for name, text in surfaces.items():
+        flat = " ".join(text.split())  # AGENTS.md and the flow wrap lines
+        assert agent_tokens.LISTED_ONLY in flat, name
+        for _, aid, var in agent_tokens.LISTED_MODELS:
+            assert aid in text and var in text, (name, aid)
+        assert "<tool>:<model> --scope" not in text, name
+        assert "--agent <your listed agent id>" in text, name
+    page = (root / "auditor/static/architecture.html").read_text(encoding="utf-8")
+    assert "Only the listed models may work packs" in page and "/audit/agent-flow" in page
+    assert "<tool>:<model> --scope" not in page
+
+
+def test_each_listed_model_names_the_line_its_token_is_issued_under() -> None:
+    from auditor import agent_tokens
+
+    for _, aid, var in agent_tokens.LISTED_MODELS:
+        assert agent_tokens.suite_var(aid, "work") == var, aid
+    assert set(agent_tokens.SUITE_TOKEN_VARS) <= {var for _, _, var in agent_tokens.LISTED_MODELS}
 
 
 def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_not(tmp_path: Path) -> None:

@@ -131,10 +131,9 @@ def _explain(resp: httpx.Response) -> str:
     if code == 401:
         return ("This tool changes state and needs your own agent token: configure this MCP server with the "
                 "header 'X-API-Token: <value of AI_AUDIT_AGENT_TOKEN>'. Use the token of the model you are running "
-                "as, never another model's. Each Claude model's token is in the Argus suite file "
-                f"(~/.config/argus/suite.env, then {agent_tokens.SUITE_FILE}: {', '.join(agent_tokens.SUITE_TOKEN_VARS)}); "
-                f"{agent_tokens.SUITE_OTHER_NOTE}. If it has none for you, ask the user to issue one (ai-audit agent-token add --agent <tool>:<model> "
-                f"--scope work). The API said: {detail}")
+                f"as, never another model's. {agent_tokens.LISTED_ONLY} Each listed model's token is one line of "
+                f"the Argus suite file (~/.config/argus/suite.env, then {agent_tokens.SUITE_FILE}); "
+                f"{agent_tokens.SUITE_OTHER_NOTE}. {agent_tokens.TOKEN_ASK} The API said: {detail}")
     if code == 429:
         wait = resp.headers.get("retry-after", "a few")
         return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."
