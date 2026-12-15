@@ -252,6 +252,24 @@ def test_a_remote_embedder_refuses_code_from_a_repo_that_did_not_opt_in(
     assert len(sent) == 1
 
 
+def test_a_remote_embedder_refuses_a_query_once_an_indexed_repo_opts_out(
+        repos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-0bbcd898eb: search embedded the query remotely with no opt-in check, so a repo
+    that opted out after the build still had queries about it (code pasted in, say) sent out."""
+    cfg = EmbedderProviderConfig(provider="openai-compatible", model="m", dim=4,
+                                 endpoint="https://api.openai.com/v1/embeddings")
+    index = EmbeddingIndex(path=str(tmp_path / "idx.faiss"), provider_config=cfg)
+    sent: list[str] = []
+    monkeypatch.setattr(index, "_remote_openai_embedding", lambda text: sent.append(text) or [1.0, 0, 0, 0])
+    index.rebuild([_unit(OPEN)])
+    assert index.search("where is the token checked?", top_k=1)
+    assert len(sent) == 2
+    repos({OPEN: None, CLOSED: None})  # OPEN opts out
+    with pytest.raises(OutsideModelRefused, match=OPEN):
+        index.search("def check(token): ...", top_k=1)
+    assert len(sent) == 2
+
+
 @pytest.mark.parametrize("endpoint,cls", [
     ("http://0.0.0.0:11434", "local"),                       # unspecified bind address (counted as local before)
     ("http://[::]:11434/v1", "local"),                       # IPv6 unspecified, the same bind address
