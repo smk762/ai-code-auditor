@@ -47,13 +47,20 @@ EDGES: tuple[tuple[str, str, str], ...] = (
 
 
 def _src(path: str, name: str) -> str:
-    """The source of top-level function *name* in *path*, read as text (nothing imported or called)."""
-    text = (ROOT / path).read_text(encoding="utf-8")
-    start = text.find(f"\ndef {name}(")
-    if start < 0:
+    """The code of top-level function *name* in *path*, parsed (nothing imported or called) and printed back without
+    comments or docstrings, so an anchor left only in prose, or in code after the function, doesn't count."""
+    import ast
+
+    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == name), None)
+    if fn is None:
         raise SystemExit(f"{path}: no function {name}: update scripts/render_statecharts.py")
-    end = text.find("\ndef ", start + 1)
-    return text[start:end if end > 0 else len(text)]
+    for node in ast.walk(fn):  # a bare string statement is prose: drop it
+        if isinstance(body := getattr(node, "body", None), list):
+            kept = [s for s in body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
+                                            and isinstance(s.value.value, str))]
+            setattr(node, "body", kept or [ast.Pass()])
+    return ast.unparse(fn)
 
 
 def in_order(path: str, name: str, anchors: list[str]) -> None:

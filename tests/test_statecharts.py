@@ -27,3 +27,13 @@ def test_a_step_that_moved_or_vanished_fails_the_render() -> None:
         gen.in_order("auditor/autonomy.py", "decide", ["policy_reason(", "sensitive_reason("])
     with pytest.raises(SystemExit, match="is gone"):
         gen.in_order("auditor/autonomy.py", "decide", ["no such step in decide"])
+
+
+def test_an_anchor_left_only_in_prose_or_after_the_function_does_not_count(tmp_path, monkeypatch) -> None:
+    (tmp_path / "m.py").write_text(
+        'def f():\n    """Checks WORKFLOWS_DIR first."""\n    # WORKFLOWS_DIR used to be checked here\n    return 1\n\n\n'
+        'class After:\n    x = WORKFLOWS_DIR\n')
+    monkeypatch.setattr(gen, "ROOT", tmp_path)
+    with pytest.raises(SystemExit, match="is gone"):
+        gen.in_order("m.py", "f", ["WORKFLOWS_DIR"])
+    gen.in_order("m.py", "f", ["return 1"])

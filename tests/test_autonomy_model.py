@@ -235,8 +235,12 @@ class AutonomyModel(RuleBasedStateMachine):
     def revoke_tag(self, gid: str) -> None:
         self._revoke(tag_grants, self.tgrants[gid], gid)
 
+    def _revocable(self, g: dict) -> bool:
+        # Wider than live: a grant dated ahead of the clock will go live, so a person can end it now.
+        return not g["revoked"] and self.now < g["expires"]
+
     def _revoke(self, store, g: dict, gid: str) -> None:
-        if self._live(g):
+        if self._revocable(g):
             store.revoke(gid, reason="the work is done, no more of these", by="owner", output_dir=self.out,
                          now=self.now)
             g["revoked"] = True
@@ -382,11 +386,9 @@ def test_a_missing_policy_file_never_lets_a_sensitive_change_merge(tmp_path: Pat
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(autonomy, "ALLOWED_ROOTS", (tmp_path,))
     monkeypatch.setenv(autonomy.CONFIG_ENV, str(tmp_path / "autonomy.yaml"))  # allowed, and not there
-    try:
-        cfg = autonomy.load_config()
-    except ValueError:
-        return  # failing closed is the fix
-    assert autonomy.sensitive_reason(cfg, ["style"], ["app/auth.py"], "Fix the parser"), cfg
+    assert autonomy.config_file() == (tmp_path / "autonomy.yaml").resolve()  # allowed: this is the missing-file branch
+    with pytest.raises(autonomy.ConfigRefused, match="missing"):
+        autonomy.load_config()
 
 
 def test_a_tag_grant_stamped_ahead_of_the_clock_never_outlives_the_cap(tmp_path: Path) -> None:
@@ -398,3 +400,21 @@ def test_a_tag_grant_stamped_ahead_of_the_clock_never_outlives_the_cap(tmp_path:
                      output_dir=tmp_path, now=ahead)
     assert merge_grants.live(tmp_path, now=now) == []  # the merge grant's clock check holds
     assert tag_grants.live(tmp_path, now=now) == []
+
+
+def test_a_grant_dated_ahead_of_the_clock_can_be_revoked_before_it_goes_live(tmp_path: Path) -> None:
+    """Not live yet is not unrevocable: a grant stamped by a host whose clock runs ahead goes live when the clock
+    catches up, so a person must be able to end it now."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    ahead = now + timedelta(hours=2)
+    tg = tag_grants.add(repo=REPO, level="nightly", reason=REASON, by="owner", expires=ahead + timedelta(days=10),
+                        output_dir=tmp_path, now=ahead)
+    mg = merge_grants.add(agent=A, repos=[REPO], reason=REASON, by="owner", expires=ahead + timedelta(days=10),
+                          output_dir=tmp_path, now=ahead)
+    assert tag_grants.live(tmp_path, now=now) == [] and merge_grants.live(tmp_path, now=now) == []
+    tag_grants.revoke(tg["id"], reason=REASON, by="owner", output_dir=tmp_path, now=now)
+    merge_grants.revoke(mg["id"], reason=REASON, by="owner", output_dir=tmp_path, now=now)
+    later = ahead + timedelta(minutes=1)
+    assert tag_grants.live(tmp_path, now=later) == [] and merge_grants.live(tmp_path, now=later) == []
+    with pytest.raises(merge_grants.GrantError):  # revoked once is not revocable again
+        merge_grants.revoke(mg["id"], reason=REASON, by="owner", output_dir=tmp_path, now=now)
