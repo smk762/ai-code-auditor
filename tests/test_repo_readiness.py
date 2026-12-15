@@ -604,9 +604,20 @@ def test_a_composite_actions_inputs_are_strings() -> None:
     files = {"a.py": "", ".github/workflows/ci.yml":
              "jobs:\n  j:\n    steps:\n      - uses: smk762/argus-ci/lint@v1\n        with:\n          lint: false\n"}
     assert rr.check_ci_lint(DictTree(files), ctx(trees=trees)).status == PASS
-    assert not rr._gate_off("!!inputs.x", {"x": True})
-    num = {"on": {"workflow_call": {"inputs": {"n": {"type": "number"}}}}}
-    assert rr._gate_off("inputs.n", rr._input_values(num, {"n": "0"}))
+
+
+@pytest.mark.parametrize(("gate", "inputs", "given", "want"), [
+    ("${{ !!inputs.x }}", "x:\n        type: boolean\n", "x: true", PASS),  # a double negation is the input
+    ("inputs.n", "n:\n        type: number\n", "n: '0'", FAIL),       # a number given as a string is still 0
+    ("inputs.n", "n:\n        type: number\n", "n: '2'", PASS),
+])
+def test_a_gate_reads_an_input_as_github_does(gate: str, inputs: str, given: str, want: str) -> None:
+    called = (f"on:\n  workflow_call:\n    inputs:\n      {inputs}jobs:\n  j:\n    steps:\n"
+              f"      - if: {gate}\n        run: ruff check .\n")
+    trees = {"argus-ci": DictTree({".github/workflows/w.yml": called}), "argus-cortex": CORTEX}
+    files = {"a.py": "", ".github/workflows/ci.yml":
+             f"jobs:\n  c:\n    uses: smk762/argus-ci/.github/workflows/w.yml@v1\n    with:\n      {given}\n"}
+    assert rr.check_ci_lint(DictTree(files), ctx(trees=trees)).status == want
 
 
 def test_a_repos_own_reusable_workflow_is_read_by_its_callers_inputs() -> None:
