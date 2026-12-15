@@ -11,9 +11,10 @@ HEAD = "a" * 40
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _pr(*, additions=50, body="Adds a thing", base="dev", bot=False, title="Add a thing", head=HEAD):
+def _pr(*, additions=50, body="Adds a thing", base="dev", bot=False, title="Add a thing", head=HEAD,
+        login="dependabot[bot]"):
     return {"head": {"sha": head}, "base": {"ref": base}, "body": body, "additions": additions, "title": title,
-            "user": {"type": "Bot" if bot else "User"}}
+            "user": {"type": "Bot", "login": login} if bot else {"type": "User", "login": "someone"}}
 
 
 def _marker(sha=HEAD, level="high", assoc="OWNER"):
@@ -45,6 +46,16 @@ def test_a_sensitive_or_big_feature_pr_is_red_until_reviewed(paths, additions, w
 ])
 def test_pack_bot_and_release_prs_are_exempt(pr):
     assert pmr.check(pr, ["auditor/x.py"], [], min_lines=400).ok
+
+
+@pytest.mark.parametrize("login", ["argusauditagent[bot]", "some-other-app[bot]"])
+def test_a_bot_other_than_dependabot_still_needs_the_review(login):
+    """Only Dependabot is exempt by authorship. The agent box's App (auditor/agent_box.py) authors its sessions'
+    PRs, so an exemption for every bot would wave its sensitive and big PRs through unreviewed."""
+    for paths, additions in ((["auditor/x.py"], 5000), ([".github/workflows/tests.yml"], 5)):
+        r = pmr.check(_pr(additions=additions, bot=True, login=login), paths, [], min_lines=400)
+        assert not r.ok, (login, paths)
+    assert pmr.check(_pr(additions=5000, bot=True, login=login), ["auditor/x.py"], [_marker()], min_lines=400).ok
 
 
 @pytest.mark.parametrize("body", [
