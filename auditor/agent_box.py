@@ -15,8 +15,8 @@ admin bypass, a CLAUDE.md known gap), the LAN and whatever MCP header ``~/.claud
 - **No way out but the proxy**: the box network is ``--internal``; its one other member, the proxy container
   (``docker/agent-box/proxy.Dockerfile``), lets through HTTPS to the hosts in ``config/agent_box.yaml`` and the
   audit API's host, nothing else (no LAN address, no other site).
-- **Nothing else of the host**: read-only root, tmpfs HOME and /tmp, ``--cap-drop ALL``, ``no-new-privileges``,
-  memory, CPU and pid limits. The host's ``claude`` binary is mounted read-only, so the box runs the host's version.
+- **Nothing else of the host**: read-only root, tmpfs HOME and scratch (``TMPDIR``), ``--cap-drop ALL``,
+  ``no-new-privileges``, memory, CPU and pid limits. The host's ``claude`` binary is mounted read-only, so the box runs the host's version.
 
 The agent App's settings: ``AI_AUDIT_AGENT_APP_ID``, ``AI_AUDIT_AGENT_APP_KEY_FILE`` and optionally
 ``AI_AUDIT_AGENT_APP_INSTALLATION_ID``, minted by ``merge_app.AppTokens`` (same rules: the key is a file outside
@@ -71,13 +71,15 @@ FORBIDDEN_PERMISSIONS = ("administration", "workflows", "secrets", "environments
 PROXY_PORT = 8888
 LABEL = "argus.agent-box"
 BOX_HOME = "/home/agent"
-BOX_TMP = "/tmp"  # a tmpfs mount point inside the container, not a host path
+# The box's and the proxy's writable tmpfs, which TMPDIR names. Not /tmp: that stays on the read-only root, so a
+# tool that ignores TMPDIR fails loudly instead of writing somewhere unexpected.
+BOX_TMP = "/scratch"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{8,80}")
 _HOST = re.compile(r"[A-Za-z0-9.-]{1,253}")
 
 # Claude Code inside the box: no auto-update (the binary is the host's, read-only), no telemetry or error reports
 # (their hosts aren't on the allowlist), git never prompts.
-FIXED_ENV = {"HOME": BOX_HOME, "CLAUDE_CONFIG_DIR": "/state", "DISABLE_AUTOUPDATER": "1",
+FIXED_ENV = {"HOME": BOX_HOME, "TMPDIR": BOX_TMP, "CLAUDE_CONFIG_DIR": "/state", "DISABLE_AUTOUPDATER": "1",
              "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "TZ": "UTC", "GIT_TERMINAL_PROMPT": "0"}
 
 
@@ -200,8 +202,17 @@ def _docker(args: list[str], *, run: Runner = subprocess.run, check: bool = True
     return run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=check)
 
 
-def egress_digest(hosts: list[str], subnet: str) -> str:
-    return hashlib.sha256(json.dumps([hosts, subnet]).encode()).hexdigest()[:16]
+def egress_digest(hosts: list[str], subnet: str, src: str = "") -> str:
+    """What the running proxy must match: its allowlist, the box subnet and the image source it was built from."""
+    return hashlib.sha256(json.dumps([hosts, subnet, src]).encode()).hexdigest()[:16]
+
+
+def image_source() -> str:
+    """A hash of ``docker/agent-box/``: an image labelled with another one was built from older files."""
+    h = hashlib.sha256()
+    for f in sorted(p for p in DOCKER_DIR.iterdir() if p.is_file()):
+        h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
 
 
 def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run, build: bool = True) -> None:
@@ -225,13 +236,17 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, build: bool)
     if not net.get("Internal"):
         raise BoxRefused(f"docker network {cfg.network} exists but isn't --internal: remove it and run again")
     subnet = net["IPAM"]["Config"][0]["Subnet"]
+    src = image_source()
     for image, dockerfile in ((cfg.image, "Dockerfile"), (cfg.proxy_image, "proxy.Dockerfile")):
-        if _docker(["image", "inspect", image], run=run, check=False).returncode != 0:
+        got = _docker(["image", "inspect", "-f", "{{index .Config.Labels \"" + LABEL + ".src\"}}", image], run=run,
+                      check=False)
+        if got.returncode != 0 or got.stdout.strip() != src:
             if not build:
-                raise BoxRefused(f"image {image} is missing: run `ai-audit agent-box setup`")
-            _docker(["build", "-q", "-t", image, "-f", str(DOCKER_DIR / dockerfile), str(DOCKER_DIR)], run=run,
-                    timeout=1800)
-    want = egress_digest(hosts, subnet)
+                state = "missing" if got.returncode != 0 else "built from older docker/agent-box files"
+                raise BoxRefused(f"image {image} is {state}: run `ai-audit agent-box setup`")
+            _docker(["build", "-q", "--label", f"{LABEL}.src={src}", "-t", image, "-f", str(DOCKER_DIR / dockerfile),
+                     str(DOCKER_DIR)], run=run, timeout=1800)
+    want = egress_digest(hosts, subnet, src)
     got = _docker(["inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"" + LABEL + ".egress\"}}",
                    cfg.proxy], run=run, check=False)
     if got.returncode == 0 and got.stdout.split() == ["true", want]:
@@ -239,7 +254,7 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, build: bool)
     _docker(["rm", "-f", cfg.proxy], run=run, check=False)
     _docker(["run", "-d", "--name", cfg.proxy, "--restart", "unless-stopped", "--network", "bridge",
              "--label", f"{LABEL}=1", "--label", f"{LABEL}.egress={want}", "--read-only", "--tmpfs", BOX_TMP,
-             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", f"TMPDIR={BOX_TMP}",
              "-e", f"BOX_EGRESS={','.join(hosts)}", "-e", f"BOX_ALLOW={subnet}", cfg.proxy_image], run=run)
     _docker(["network", "connect", cfg.network, cfg.proxy], run=run)
 

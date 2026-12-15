@@ -5,8 +5,9 @@
 set -eu
 : "${BOX_EGRESS:?BOX_EGRESS (comma-separated hosts) is required}"
 : "${BOX_ALLOW:?BOX_ALLOW (the box network subnet) is required}"
-conf=/tmp/tinyproxy.conf
-filter=/tmp/filter
+: "${TMPDIR:?TMPDIR (the proxy's writable tmpfs) is required}"
+conf="$TMPDIR/tinyproxy.conf"
+filter="$TMPDIR/filter"
 : > "$filter"
 for host in $(echo "$BOX_EGRESS" | tr ',' ' '); do
   case "$host" in *[!A-Za-z0-9.-]*|'') echo "bad host: $host" >&2; exit 2;; esac

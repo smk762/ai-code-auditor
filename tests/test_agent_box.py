@@ -181,9 +181,10 @@ def test_egress_is_the_config_and_the_audit_apis_https_host_only():
 
 
 class FakeDocker:
-    def __init__(self, network=None, proxy=""):
+    def __init__(self, network=None, proxy="", src=None):
         self.calls: list[list[str]] = []
         self.network, self.proxy = network, proxy
+        self.src = agent_box.image_source() if src is None else src  # the images' source label; "" = none
 
     def __call__(self, argv, **_kw):
         self.calls.append(argv[1:])
@@ -196,6 +197,8 @@ class FakeDocker:
                 out = json.dumps([self.network])
         elif a[:2] == ["network", "create"]:
             self.network = {"Internal": "--internal" in a, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
+        elif a[:2] == ["image", "inspect"]:
+            out = self.src
         elif a[0] == "inspect":
             out, code = (self.proxy, 0) if self.proxy else ("", 1)
         return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
@@ -217,12 +220,33 @@ def test_a_network_with_a_route_out_is_refused_and_a_current_proxy_is_kept(tmp_p
         agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network={"Internal": False, "IPAM": {
             "Config": [{"Subnet": "10.9.0.0/24"}]}}))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
-    d = FakeDocker(network=net, proxy=f"true {agent_box.egress_digest(['github.com'], '10.9.0.0/24')}")
+    d = FakeDocker(network=net, proxy="true " + agent_box.egress_digest(["github.com"], "10.9.0.0/24",
+                                                                        agent_box.image_source()))
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
-    assert not [c for c in d.calls if c[0] in ("run", "rm")]
+    assert not [c for c in d.calls if c[0] in ("run", "rm", "build")]
     d = FakeDocker(network=net, proxy="true stale")  # the allowlist changed: the proxy is replaced
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert ["rm", "-f", CFG.proxy] in d.calls and [c for c in d.calls if c[0] == "run"]
+
+
+def test_an_image_built_from_older_box_files_is_rebuilt_or_refused(tmp_path):
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
+    with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src="old"), build=False)
+    d = FakeDocker(network=net, src="old")
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    builds = [c for c in d.calls if c[0] == "build"]
+    assert len(builds) == 2 and all(f"{agent_box.LABEL}.src={agent_box.image_source()}" in b for b in builds)
+    assert ["rm", "-f", cfg.proxy] in d.calls  # a proxy from the old image is replaced too
+
+
+def test_the_box_writes_temp_files_to_its_scratch_tmpfs_not_tmp(tmp_path):
+    box = agent_box.Box(name="n", dir=tmp_path / "n", branch="b", slug="o/r")
+    env = agent_box.box_env(CFG, gh_token="t", agent_token="a", api_key="k", base_url="https://h")
+    argv = agent_box.command(box, CFG, ["-p", "x"], sorted(env), claude_bin="/bin/sh", uid=1000, gid=1000)
+    tmpfs = [argv[i + 1].split(":", 1)[0] for i, a in enumerate(argv) if a == "--tmpfs"]
+    assert env["TMPDIR"] == agent_box.BOX_TMP and agent_box.BOX_TMP in tmpfs and "/tmp" not in tmpfs
 
 
 def test_sweep_removes_old_leftover_boxes_only(tmp_path):
