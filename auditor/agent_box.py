@@ -71,7 +71,7 @@ FORBIDDEN_PERMISSIONS = ("administration", "workflows", "secrets", "environments
 PROXY_PORT = 8888
 LABEL = "argus.agent-box"
 BOX_HOME = "/home/agent"
-BOX_TMP = "/tmp"  # noqa: S108 — a tmpfs mount point inside the container, not a host path
+BOX_TMP = "/tmp"  # a tmpfs mount point inside the container, not a host path
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{8,80}")
 _HOST = re.compile(r"[A-Za-z0-9.-]{1,253}")
 
