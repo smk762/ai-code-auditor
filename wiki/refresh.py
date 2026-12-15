@@ -9,8 +9,9 @@ rebuilt whatever changed. Each run records, per page, why it was rebuilt or kept
 
 Pages are checked only when the mirror moved past the SHA the repo was built from, and at most once every
 ``wiki.min_interval_days`` days (config/limits.yaml), or ``wiki.internal_min_interval_days`` for internal pages
-that never reach the public site, unless forced. Pages whose last build failed, or that don't exist yet, are
-retried on the next run regardless: they aren't waiting on new code. Both variants are kept: the internal wiki
+that never reach the public site, unless forced. A page that has never been attempted is built on the next run.
+A page whose last build failed is not waiting on new code, so a retry does not wait for the mirror to move, but
+it still waits out the interval: a page that keeps failing is not rebuilt every run. Both variants are kept: the internal wiki
 and, for public argus repos, the public one, built in that order so the public pages read the internal pages'
 cached repo context (wiki/pages.py ``context_blocks``).
 
@@ -337,16 +338,24 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
                 result.skipped[key] = "internal pages pass the gate (no public variant needed)"
                 continue
             have = {p["slug"]: p for p in (idx or {}).get("pages", [])}
-            incomplete = any(p not in have or have[p].get("stale") for p in pages_mod.PAGES)
+            # a page named here was tried (and may have failed without leaving an entry)
+            attempted = idx.get("attempted_at") if isinstance(idx, dict) else None
+            attempted = attempted if isinstance(attempted, dict) else {}
+            # never attempted: no entry and no attempt stamp. A retry (stale, or missing after an attempt)
+            # is not waiting on new code, but it still waits out the interval.
+            unattempted = any(p not in have and p not in attempted for p in pages_mod.PAGES)
+            failed = any((p in have and have[p].get("stale")) or (p not in have and p in attempted)
+                         for p in pages_mod.PAGES)
             # past the max-age backstop: rebuilt whatever changed, so a quiet mirror doesn't hold it back
             overdue = oldest is not None and any(
                 (age := _page_age(have[p], now)) is not None and age >= oldest for p in pages_mod.PAGES if p in have)
-            # Pages that failed, don't exist yet or are overdue aren't waiting on new code, so they
-            # skip the mirror and interval gates. stale_pages() still runs over every page: the build
-            # stamps the repo with the mirror's HEAD, so a page with a critical change has to
-            # be rebuilt in the same build or the stamp would hide it.
-            if idx is not None and not force and not incomplete and not overdue:
-                if head and idx.get("source_sha") == head:
+            # Never-attempted pages and overdue pages skip both gates. A failed page skips only the
+            # mirror-HEAD gate (it isn't waiting on new code) and still waits out min_interval(), so a
+            # page that keeps failing is not rebuilt every run. stale_pages() still runs over every page
+            # once a build is due: the build stamps the repo with the mirror's HEAD, so a page with a
+            # critical change has to be rebuilt in the same build or the stamp would hide it.
+            if idx is not None and not force and not unattempted and not overdue:
+                if not failed and head and idx.get("source_sha") == head:
                     result.skipped[key] = "up to date with the mirror"
                     continue
                 try:
