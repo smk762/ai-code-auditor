@@ -19,8 +19,9 @@ dependencies = [
   # [crypto]: RS256, the merge route signs its GitHub App JWT with it (auditor/merge_app.py)
   "PyJWT[crypto]>=2.9.0",
   "fastapi>=0.111.0",
-  # the /mcp server (#239). >=1.30: earlier releases carry the session, bearer-token and redirect advisories.
-  "mcp>=1.30,<3",
+  # the /mcp server (#239). 2.x: MCPServer (1.x's FastMCP renamed); 1.x before 1.30 carried the session,
+  # bearer-token and redirect advisories.
+  "mcp>=2.3,<3",
   "uvicorn[standard]>=0.29.0",
   "graphviz>=0.20.0",
   "markdown-it-py>=3.0.0",

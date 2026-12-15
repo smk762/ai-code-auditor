@@ -28,11 +28,12 @@ from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 import httpx
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.shared.exceptions import MCPError
+from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, ToolAnnotations
 from pydantic import Field
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -50,9 +51,10 @@ CALL_TIMEOUT_S = 60.0
 
 Risk = Literal["read", "write"]
 ANNOTATIONS: dict[Risk, ToolAnnotations] = {
-    "read": ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    "read": ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False),
     # writes change pack state another agent or a person can see; none deletes anything
-    "write": ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    "write": ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False,
+                             open_world_hint=False),
 }
 
 INSTRUCTIONS = """ai-code-auditor's agent coding packs: each pack is one finding (or a guard task) in a scanned repo,
@@ -79,8 +81,8 @@ carries no agent token, and nothing you validate through it will count toward me
 # write tools need the token, which a DNS-rebinding page can't supply.
 _SECURITY = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
-mcp = FastMCP("ai-code-auditor", instructions=INSTRUCTIONS, stateless_http=True, json_response=True,
-              streamable_http_path=PATH, transport_security=_SECURITY)
+# Transport settings (stateless, JSON responses, the path, _SECURITY) go to the session manager ``mount`` builds.
+mcp = MCPServer("ai-code-auditor", instructions=INSTRUCTIONS)
 
 TOOLS: dict[str, Risk] = {}
 
@@ -355,18 +357,21 @@ async def clear_packs_prompt(
     count: Annotated[str, Field(description="packs to take; all or empty: until none is left")] = "",
     repo: Annotated[str, Field(description="the repo; empty: the one your checkout is of")] = "",
 ) -> str:
-    """The text of GET /audit/work/clear-packs, fetched on the base this client reached the server on."""
+    """The text of GET /audit/work/clear-packs, fetched on the base this client reached the server on.
+
+    Errors leave as ``MCPError``: mcp 2.x replaces any other exception a prompt raises with "Error rendering
+    prompt", which would hide the usage text a bad argument is answered with."""
     request = ctx.request_context.request
     base = str(request.base_url).rstrip("/") if request is not None else "http://audit-api"
     try:
         return (await _call(ctx, "GET", "/audit/work/clear-packs", base_url=base, params={
             "severity": severity, "count": count, "repo": repo, "format": "text"})).text
-    except ModelFacingError:
-        raise
+    except ModelFacingError as exc:
+        raise MCPError(INVALID_PARAMS, str(exc)) from None
     except Exception:  # a prompt boundary: logged whole here, never shown to the model
         logger.exception("MCP prompt clear_packs failed")
-        raise ModelFacingError("ai-code-auditor hit an internal error building clear_packs; the audit-api log has "
-                               "the details.") from None
+        raise MCPError(INTERNAL_ERROR, "ai-code-auditor hit an internal error building clear_packs; the audit-api "
+                                       "log has the details.") from None
 
 
 # ── mounting ─────────────────────────────────────────────────────────────────
@@ -397,7 +402,7 @@ def mount(app: Any) -> None:
 
     @asynccontextmanager
     async def lifespan(a: Any) -> AsyncIterator[Any]:
-        manager = StreamableHTTPSessionManager(app=mcp._mcp_server, json_response=True, stateless=True,
+        manager = StreamableHTTPSessionManager(app=mcp._lowlevel_server, json_response=True, stateless=True,
                                                security_settings=_SECURITY)
         async with manager.run():
             _State.manager = manager
