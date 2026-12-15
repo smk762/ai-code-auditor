@@ -227,8 +227,16 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
             assert aid in text and var in text, (name, aid)
         assert "<tool>:<model> --scope" not in text, name
         assert "--agent <your listed agent id>" in text, name
+    from auditor import mcp_server
+
+    # An MCP session that already holds a token never sees the 401: the server's instructions say it first.
+    assert agent_tokens.LISTED_ONLY in mcp_server.INSTRUCTIONS
+    assert all(aid in mcp_server.INSTRUCTIONS for _, aid, _ in agent_tokens.LISTED_MODELS)
     page = (root / "auditor/static/architecture.html").read_text(encoding="utf-8")
-    assert "Only the listed models may work packs" in page and "/audit/agent-flow" in page
+    # The page can't import the list: it points at the served flow, quoted (zsh globs an unquoted `?`) and for a
+    # repo the route knows, and keeps every clause of the rule.
+    assert agent_tokens.LISTED_ONLY.split(". ", 1)[1].replace("model's token.", "model's token") in page
+    assert "curl -s '${base}/audit/agent-flow?repo=${encodeURIComponent(c.decision.target_repo || c.repo)}'" in page
     assert "<tool>:<model> --scope" not in page
 
 

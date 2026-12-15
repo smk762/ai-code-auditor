@@ -125,10 +125,10 @@ LISTED_ONLY = (
     "anything and tell the user to switch this session to one of the listed models: don't ask for a token for your "
     "model, and never use a listed model's token.")
 # What a listed model whose token is missing or refused asks for: its own listed id, never one of its choosing.
+ISSUE_OWN = ("The user issues yours with `ai-audit agent-token add --agent <your listed agent id> --scope work "
+             "--suite-line`; don't open .env or settings files to find it.")
 TOKEN_ASK = ("If you are a listed model and that fails (no line for you) or you still get a 401, stop and say so: "
-             "never work under another model's token or the shared one. The user issues yours with "
-             "`ai-audit agent-token add --agent <your listed agent id> --scope work --suite-line`; don't open "
-             "settings or env files to find it.")
+             "never work under another model's token or the shared one. " + ISSUE_OWN)
 
 
 def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (USER_SUITE_FILE, SUITE_FILE)) -> str:
