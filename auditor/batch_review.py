@@ -226,8 +226,8 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         for batch_id in cache.pending_batches(lane=AUDIT_LANE):
             try:
                 _harvest(client, cache, batch_id, {}, model, stats, 0, 0, quiet=True)
-            except Exception as exc:  # noqa: BLE001 - read again by the next refresh or night
-                logger.warning("audit batch %s not harvested now: %s", batch_id, exc)
+            except Exception as exc:  # read again by the next refresh or night
+                logger.warning("audit batch %s not harvested now: %s", batch_id, exc, exc_info=True)
 
     candidates: list[tuple[bool, float, str, list[dict[str, Any]], CodeUnit]] = []
     out_per_review = output_tokens(model)
@@ -249,8 +249,8 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         try:
             root = resolve_scan_root(repo)
             files = scan_repo(repo)
-        except Exception as exc:  # noqa: BLE001 — one unreadable repo must not stop the prefetch
-            logger.warning("batch prefetch: skip %s (%s)", repo.name, exc)
+        except Exception as exc:  # one unreadable repo must not stop the prefetch
+            logger.warning("batch prefetch: skip %s (%s)", repo.name, exc, exc_info=True)
             continue
         llm = LLMClient(provider_config=probe.provider_config,
                         repo_briefing=build_repo_briefing(repo.name, root))
@@ -423,8 +423,8 @@ def audit_queue(llm: LLMClient) -> BatchQueue:
         try:
             _harvest(llm.anthropic_client(), cache, batch_id, {}, llm.model, stats, poll_s=0, max_wait_s=0,
                      quiet=True)
-        except Exception as exc:  # noqa: BLE001 - a batch that can't be read now is retried by the next refresh
-            logger.warning("audit batch %s not harvested now: %s", batch_id, exc)
+        except Exception as exc:  # a batch that can't be read now is retried by the next refresh
+            logger.warning("audit batch %s not harvested now: %s", batch_id, exc, exc_info=True)
     if stats.cached_new or stats.errored or stats.parse_failed:
         logger.info("audit batches harvested: %d reviews cached, %d errored, %d unparseable, $%.4f",
                     stats.cached_new, stats.errored, stats.parse_failed, stats.cost_usd)
@@ -479,8 +479,8 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
         ledger.release(list(held))
         ledger.reserve(AUDIT_LANE, {_hold_key(bid, k): v for k, v in usd.items()}, model=llm.model,
                        ttl_s=BATCH_STALE_S + 3600)
-    except Exception as exc:  # noqa: BLE001 - the batch is sent; its replies are still recorded at harvest
-        logger.warning("audit batch %s: hold not moved to its id: %s", bid, exc)
+    except Exception as exc:  # the batch is sent; its replies are still recorded at harvest
+        logger.warning("audit batch %s: hold not moved to its id: %s", bid, exc, exc_info=True)
     for k in queue.items:
         queue.wait_on(k, bid)
     logger.info("audit batch %s: %d review(s) sent (~$%.4f reserved)", bid, len(queue.items), sum(usd.values()))

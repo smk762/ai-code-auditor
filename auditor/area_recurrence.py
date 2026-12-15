@@ -174,8 +174,8 @@ def brief_section(output_dir: str | Path, pack_id: str, *, similar_res: dict[str
         res = fe.similar(pack_id) if similar_res is None else similar_res
         anchor = (res.get("query") or {}).get("before")
         hits = [m for m in res.get("matches") or [] if meets(m, anchor)][:BRIEF_LIMIT]
-    except Exception as exc:  # noqa: BLE001 - a DB without pgvector, or down, leaves the brief as it was
-        logger.debug("area recurrence brief for %s: %s", pack_id, exc)
+    except Exception as exc:  # a DB without pgvector, or down, leaves the brief as it was
+        logger.debug("area recurrence brief for %s: %s", pack_id, exc, exc_info=True)
         return ""
     if not hits:
         return ""

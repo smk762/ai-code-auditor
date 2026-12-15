@@ -141,11 +141,11 @@ def _write_cache(cache: Path, data: bytes) -> None:
 
 
 def _mirror_dir() -> Path | None:
-    from auditor.config import load_ecosystem_config
+    from auditor.config import CONFIG_ERRORS, load_ecosystem_config
 
     try:
         repo = next((r for r in load_ecosystem_config().repos if r.name == CORTEX), None)
-    except Exception:  # noqa: BLE001, S110 — no config means no mirror; the mark falls back to its cache
+    except CONFIG_ERRORS:  # no config means no mirror; the mark falls back to its cache
         return None
     return Path(repo.path) / "brand" / "packages" if repo and repo.path else None
 

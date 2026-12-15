@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
 import subprocess
 from collections import Counter, defaultdict
@@ -14,7 +13,6 @@ from sqlalchemy import select
 from auditor import ui
 from auditor.db import AuditRun, RepoRun
 
-logger = logging.getLogger(__name__)
 
 PACK_STATUSES = ui.PACK_STATUSES
 SEVERITIES = ui.SEVERITIES
@@ -244,27 +242,22 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
     out_dir = Path(output_dir)
     errors: list[str] = []
 
-    def _try(section: str, fn, default):
-        try:
-            return fn()
-        except Exception as exc:  # noqa: BLE001 — one broken source must not blank the page
-            logger.warning("repos: %s unavailable: %s", section, exc)
-            errors.append(f"{section}: {type(exc).__name__}: {exc}"[:300])
-            return default
+    from auditor.page_section import section
 
     repos = [r for r in load_ecosystem_config().repos if r.enabled]
     names = [r.name for r in repos]
-    poll = _try("merge poll", lambda: load_state(merge_poll_state_path(out_dir)), {})
+    poll: dict[str, Any] = section("merge poll", lambda: load_state(merge_poll_state_path(out_dir)), {}, errors,
+                                   page="repos")
     tips = poll.get("repos") or {}
-    audits = _try("audits", _last_audits, {})
-    findings = _try("findings", _findings_by_repo, None)
-    violations = _try("violations", lambda: _violations_by_repo(out_dir, names), None)
-    entries = _try("packs", lambda: _pack_entries(out_dir), [])
-    work = _try("pr intel", lambda: _github_work(out_dir), None)
-    slugs = _try("mirror slugs", _github_slugs, {})
-    test_env = _try("test env", lambda: _test_env_by_repo(out_dir), None)
-    autonomy = _try("autonomy", lambda: _autonomy_by_repo(out_dir), None)
-    readiness = _try("readiness", lambda: _readiness_by_repo(out_dir), None)
+    audits: dict[str, dict[str, Any]] = section("audits", _last_audits, {}, errors, page="repos")
+    findings = section("findings", _findings_by_repo, None, errors, page="repos")
+    violations = section("violations", lambda: _violations_by_repo(out_dir, names), None, errors, page="repos")
+    entries: list[dict[str, Any]] = section("packs", lambda: _pack_entries(out_dir), [], errors, page="repos")
+    work = section("pr intel", lambda: _github_work(out_dir), None, errors, page="repos")
+    slugs: dict[str, str] = section("mirror slugs", _github_slugs, {}, errors, page="repos")
+    test_env = section("test env", lambda: _test_env_by_repo(out_dir), None, errors, page="repos")
+    autonomy = section("autonomy", lambda: _autonomy_by_repo(out_dir), None, errors, page="repos")
+    readiness = section("readiness", lambda: _readiness_by_repo(out_dir), None, errors, page="repos")
 
     packs: dict[str, Counter] = defaultdict(Counter)
     open_high: Counter = Counter()

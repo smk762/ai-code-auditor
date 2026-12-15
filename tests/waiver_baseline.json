@@ -3,7 +3,6 @@
   "type: ignore": 1
  },
  "auditor/agent_pack.py": {
-  "noqa: BLE001": 4,
   "noqa: S506": 1,
   "nosemgrep": 3,
   "pragma: no cover": 2,
@@ -13,29 +12,19 @@
   "noqa: BLE001": 3,
   "noqa: S506": 1
  },
- "auditor/area_recurrence.py": {
-  "noqa: BLE001": 1
- },
  "auditor/audit_api.py": {
   "noqa: A002": 3,
-  "noqa: BLE001": 15,
+  "noqa: BLE001": 4,
   "noqa: S311": 1
  },
  "auditor/autonomy.py": {
   "noqa: TRY004": 1
  },
  "auditor/awaiting_evidence.py": {
-  "noqa: BLE001": 5
- },
- "auditor/batch_review.py": {
-  "noqa: BLE001": 4
+  "noqa: BLE001": 2
  },
  "auditor/bootstrap_db.py": {
   "noqa: BLE001": 1
- },
- "auditor/brand.py": {
-  "noqa: BLE001": 1,
-  "noqa: S110": 1
  },
  "auditor/class_packs.py": {
   "noqa: F401": 1
@@ -53,19 +42,13 @@
   "noqa: TRY004": 1
  },
  "auditor/diff_auditor.py": {
-  "noqa: BLE001": 3
+  "noqa: BLE001": 1
  },
  "auditor/equivalence.py": {
   "noqa: BLE001": 1
  },
- "auditor/eval_seeded.py": {
-  "noqa: BLE001": 1
- },
  "auditor/evidence.py": {
   "noqa: F401": 1
- },
- "auditor/finding_class_council.py": {
-  "noqa: BLE001": 1
  },
  "auditor/fix_loop.py": {
   "noqa: BLE001": 1
@@ -73,21 +56,17 @@
  "auditor/fixer_eval.py": {
   "type: ignore": 1
  },
- "auditor/git_ops.py": {
-  "noqa: BLE001": 1
- },
  "auditor/gpu_lease.py": {
   "noqa: B018": 1,
-  "noqa: BLE001": 2
+  "noqa: BLE001": 1
  },
  "auditor/guard_hook.py": {
   "noqa: BLE001": 1
  },
  "auditor/guard_seeded.py": {
-  "noqa: BLE001": 2
+  "noqa: BLE001": 1
  },
  "auditor/history_replay.py": {
-  "noqa: BLE001": 1,
   "noqa: S506": 1
  },
  "auditor/http_open.py": {
@@ -106,31 +85,22 @@
  "auditor/merge_hook.py": {
   "noqa: BLE001": 1
  },
- "auditor/merge_poll.py": {
-  "noqa: BLE001": 3
- },
  "auditor/pack_classes.py": {
   "type: ignore": 1
  },
- "auditor/pack_gc.py": {
+ "auditor/pack_loop.py": {
   "noqa: BLE001": 1
  },
- "auditor/pack_loop.py": {
-  "noqa: BLE001": 3
- },
  "auditor/pack_savings.py": {
-  "noqa: BLE001": 2
+  "noqa: BLE001": 1
  },
  "auditor/prose_rules.py": {
   "noqa: TRY004": 1
  },
  "auditor/rag_client.py": {
-  "noqa: BLE001": 3,
+  "noqa: BLE001": 1,
   "noqa: N811": 3,
   "noqa: S110": 1
- },
- "auditor/reland.py": {
-  "noqa: BLE001": 1
  },
  "auditor/repo_paths.py": {
   "noqa: BLE001": 1
@@ -143,9 +113,6 @@
  },
  "auditor/retry.py": {
   "noqa: BLE001": 1
- },
- "auditor/revalidate.py": {
-  "noqa: BLE001": 2
  },
  "auditor/safe_paths.py": {
   "noqa: S202": 1
@@ -165,9 +132,6 @@
  "auditor/static_tools.py": {
   "type: ignore": 1
  },
- "auditor/test_env_readiness.py": {
-  "noqa: BLE001": 2
- },
  "auditor/textio.py": {
   "type: ignore": 1
  },
@@ -178,7 +142,7 @@
   "noqa: BLE001": 3
  },
  "auditor/trust_metrics.py": {
-  "noqa: BLE001": 5,
+  "noqa: BLE001": 1,
   "noqa: S506": 1
  },
  "auditor/trust_recompute.py": {
@@ -187,31 +151,14 @@
  "auditor/trust_status.py": {
   "type: ignore": 2
  },
- "auditor/ui.py": {
-  "noqa: BLE001": 1
- },
- "auditor/ui_night.py": {
-  "noqa: BLE001": 1
- },
- "auditor/ui_repos.py": {
-  "noqa: BLE001": 1
- },
  "auditor/ui_runs.py": {
   "noqa: A002": 1
- },
- "auditor/ui_topology.py": {
-  "noqa: BLE001": 2,
-  "noqa: S112": 1
- },
- "auditor/ui_wiki.py": {
-  "noqa: BLE001": 3,
-  "noqa: S110": 2
  },
  "auditor/validate_base.py": {
   "noqa: SIM115": 1
  },
  "auditor/watchdog.py": {
-  "noqa: BLE001": 5
+  "noqa: BLE001": 4
  },
  "cli.py": {
   "noqa: BLE001": 2,
@@ -221,23 +168,11 @@
  "conductor/draft_pr.py": {
   "type: ignore": 2
  },
- "conductor/github_awareness.py": {
-  "noqa: BLE001": 1
- },
  "conductor/llm.py": {
   "noqa: BLE001": 1
  },
  "conductor/missions.py": {
   "type: ignore": 1
- },
- "conductor/scanner_failures.py": {
-  "noqa: BLE001": 1
- },
- "conductor/session.py": {
-  "noqa: BLE001": 1
- },
- "conductor/weekly_hunt.py": {
-  "noqa: BLE001": 1
  },
  "conductor/workers.py": {
   "noqa: BLE001": 1
@@ -253,11 +188,8 @@
  "patterns/extraction_candidate_builder.py": {
   "noqa: N802": 3
  },
- "pipelines/ecosystem_audit.py": {
-  "noqa: BLE001": 2
- },
  "pipelines/nightly_repo_audit.py": {
-  "noqa: BLE001": 3
+  "noqa: BLE001": 2
  },
  "scripts/emit_agent_packs.py": {
   "noqa: BLE001": 2
@@ -288,10 +220,6 @@
  },
  "scripts/wiki_eval.py": {
   "noqa: BLE001": 3
- },
- "semantic/embedding_index.py": {
-  "noqa: BLE001": 1,
-  "noqa: S110": 1
  },
  "tests/test_agent_pack.py": {
   "noqa: F401": 1
@@ -411,19 +339,6 @@
   "type: ignore": 1
  },
  "wiki/build.py": {
-  "noqa: BLE001": 1,
   "noqa: E731": 1
- },
- "wiki/findings.py": {
-  "noqa: BLE001": 3
- },
- "wiki/pages.py": {
-  "noqa: BLE001": 1
- },
- "wiki/refresh.py": {
-  "noqa: BLE001": 3
- },
- "wiki/report.py": {
-  "noqa: BLE001": 1
  }
 }

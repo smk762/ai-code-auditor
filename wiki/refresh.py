@@ -327,7 +327,8 @@ def plan(output_dir: str | Path, repo_names: list[str] | None = None, *, force: 
             if not source_files(repo):
                 result.skipped[repo.name] = "no Python/JS/TS source"
                 continue
-        except Exception as exc:  # noqa: BLE001 — a missing mirror skips just this repo
+        except Exception as exc:  # a missing mirror skips just this repo
+            logger.warning("wiki refresh: can't scan %s: %s", repo.name, exc, exc_info=True)
             result.skipped[repo.name] = f"cannot scan: {type(exc).__name__}"
             continue
         head = _head(repo.path)
@@ -560,7 +561,8 @@ def refresh(output_dir: str | Path, repo_names: list[str] | None = None, *, forc
 
             try:
                 record["rag"] = rag_ingest(out, written)
-            except Exception as exc:  # noqa: BLE001 — retrieval is a bonus; pages are built
+            except Exception as exc:  # retrieval is a bonus; pages are built
+                logger.warning("wiki RAG ingest failed: %s", exc, exc_info=True)
                 record["rag"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
         if publish and not dry_run:
             from wiki.public import export
@@ -571,8 +573,8 @@ def refresh(output_dir: str | Path, repo_names: list[str] | None = None, *, forc
                 pub = do_publish(out / "wiki_public", push=push)
                 record["publish"] = {"exported": len(ex.exported), "refused": len(ex.refused),
                                      "changed": pub["changed"], "pushed": pub["pushed"], "pin": pub["pin"]}
-            except Exception as exc:  # noqa: BLE001 — pages are built; publishing can be retried
-                logger.warning("wiki publish failed: %s", exc)
+            except Exception as exc:  # pages are built; publishing can be retried
+                logger.warning("wiki publish failed: %s", exc, exc_info=True)
                 record["publish"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
         record["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if not dry_run:

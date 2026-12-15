@@ -750,8 +750,8 @@ def _open_circuits() -> list[str]:
 
     try:
         return [f"{e['repo']}@{e['sha'][:12]}" for e in validate_circuit.open_circuits(_output_dir())]
-    except Exception as exc:  # noqa: BLE001 — liveness never fails on a report
-        logger.warning("health: timeout circuit state unreadable: %s", exc)
+    except Exception as exc:  # liveness never fails on a report
+        logger.warning("health: timeout circuit state unreadable: %s", exc, exc_info=True)
         return []
 
 
@@ -3012,8 +3012,8 @@ def _lazy_clean_tree(repo_path: Path, dest: Path, base: Any, *, what: str, repo:
             try:
                 _export_clean_tree(repo_path, dest, base)
                 state["tree"] = dest
-            except Exception as exc:  # noqa: BLE001 — no tree: the caller goes without one
-                logger.warning("validate_patch: no %s tree for %s: %s", what, repo, exc)
+            except Exception as exc:  # no tree: the caller goes without one
+                logger.warning("validate_patch: no %s tree for %s: %s", what, repo, exc, exc_info=True)
                 shutil.rmtree(dest, ignore_errors=True)
                 state["tree"] = None
         return state["tree"]
@@ -3034,8 +3034,8 @@ def _base_fields(base: Any, repo: str, output_dir: str | Path) -> dict[str, Any]
     try:
         polled = (load_state(merge_poll_state_path(output_dir)).get("repos") or {}).get(repo) or {}
         out.update(staleness(base, str(polled.get("sha") or "")))
-    except Exception as exc:  # noqa: BLE001 — staleness is informational
-        logger.warning("validate_patch: staleness check failed for %s: %s", repo, exc)
+    except Exception as exc:  # staleness is informational
+        logger.warning("validate_patch: staleness check failed for %s: %s", repo, exc, exc_info=True)
     return out
 
 
@@ -3181,8 +3181,8 @@ def _resolve_pack_after_validation(
             expect=expect,
             via_validate_patch=ValidatedPass(repo=repo, tool=tool, pack_id=pack_id),
         )
-    except Exception as exc:  # noqa: BLE001 — closure is best-effort; the validation result stands
-        logger.warning("could not set pack %s to %s: %s", pack_id, status, exc)
+    except Exception as exc:  # closure is best-effort; the validation result stands
+        logger.warning("could not set pack %s to %s: %s", pack_id, status, exc, exc_info=True)
         return {"id": pack_id, "updated": False, "reason": str(exc)}
     if updated is None:  # an expect/status mismatch: nothing changed, nothing to re-send
         return {"id": pack_id, "updated": False, "status": status}
@@ -3191,8 +3191,8 @@ def _resolve_pack_after_validation(
     # The status is persisted by now, so a RAG outage must not report it as not updated.
     try:
         refresh_pack_rag(out, updated)  # a resolved pack leaves the RAG collection; unverified stays
-    except Exception as exc:  # noqa: BLE001 — the status is saved; a RAG outage only marks it unrefreshed
-        logger.warning("pack %s set to %s, but its RAG refresh failed: %s", pack_id, status, exc)
+    except Exception as exc:  # the status is saved; a RAG outage only marks it unrefreshed
+        logger.warning("pack %s set to %s, but its RAG refresh failed: %s", pack_id, status, exc, exc_info=True)
         result["rag_refreshed"] = False
     return result
 
@@ -3360,8 +3360,8 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
                 "reason": reason if outcome != "failed" else _failed_attempt_reason(response),
                 "failures": list(response.get("failure_summary") or []) if outcome == "failed" else [],
             })
-        except Exception as exc:  # noqa: BLE001 — history is best-effort; the validation result stands
-            logger.warning("could not record a validate_patch attempt on pack %s: %s", pid, exc)
+        except Exception as exc:  # history is best-effort; the validation result stands
+            logger.warning("could not record a validate_patch attempt on pack %s: %s", pid, exc, exc_info=True)
 
 
 def _attribution() -> dict[str, str]:
@@ -3681,8 +3681,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     if name == "structure_patched":
                         subprocess.run(["git", "apply", "--whitespace=fix", str(patch_file)], cwd=tree,
                                        capture_output=True, text=True, check=True)
-                except Exception as exc:  # noqa: BLE001 — no tree, no verdict: the pack stays unverified
-                    logger.warning("validate_patch: no %s tree for %s: %s", name, request.repo, exc)
+                except Exception as exc:  # no tree, no verdict: the pack stays unverified
+                    logger.warning("validate_patch: no %s tree for %s: %s", name, request.repo, exc, exc_info=True)
                     scans.append({"error": f"could not build the {name} tree", "complete": False})
                     continue
                 scans.append(scan_tree_isolated(tree, timeout_s=timeout_s))
@@ -3846,7 +3846,8 @@ def repos_status() -> JSONResponse:
 
         try:
             repo_path = resolve_repo_path(repo)
-        except Exception as exc:  # noqa: BLE001 — one repo's path error goes in its row, not the whole list
+        except Exception as exc:  # one repo's path error goes in its row, not the whole list
+            logger.warning("repos status: %s: path error: %s", repo.name, exc, exc_info=True)
             entry["diff_error"] = f"path error: {exc}"
             entry["path_missing"] = True
             results.append(entry)
@@ -3885,7 +3886,8 @@ def repos_status() -> JSONResponse:
                     entry["deletions"]     = int(dels.group(1)) if dels else 0
         except subprocess.TimeoutExpired:
             entry["diff_error"] = "git diff timed out"
-        except Exception as exc:  # noqa: BLE001 — one repo's git failure goes in its row, not the whole list
+        except Exception as exc:  # one repo's git failure goes in its row, not the whole list
+            logger.warning("repos status: %s: git failed: %s", repo.name, exc, exc_info=True)
             entry["diff_error"] = str(exc)[:200]
 
         results.append(entry)
@@ -4872,8 +4874,8 @@ def get_similar_packs(
                          before=when(before), after=when(after), max_distance=max_distance, k=k)
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001 - a DB without the feature, or down, is "unavailable", never a 500 page
-        logger.warning("similar packs for %s: %s", pack_id, exc)
+    except Exception as exc:  # a DB without the feature, or down, is "unavailable", never a 500 page
+        logger.warning("similar packs for %s: %s", pack_id, exc, exc_info=True)
         res = {"available": False, "matches": [], "reason": type(exc).__name__}
     if res.get("matches"):
         from auditor import area_recurrence
@@ -4891,8 +4893,8 @@ def get_area_recurrence_json(repo: str = Query("", max_length=200)) -> JSONRespo
     g = area_recurrence.gate(_output_dir())
     try:
         res = area_recurrence.scan(repo=repo)
-    except Exception as exc:  # noqa: BLE001 - a DB without the feature, or down, is "unavailable", never a 500
-        logger.warning("area recurrence scan: %s", exc)
+    except Exception as exc:  # a DB without the feature, or down, is "unavailable", never a 500
+        logger.warning("area recurrence scan: %s", exc, exc_info=True)
         res = {"available": False, "pairs": [], "reason": type(exc).__name__}
     return JSONResponse(res | {"gate": g, "curve": area_recurrence.curve(_output_dir())})
 

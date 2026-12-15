@@ -71,6 +71,11 @@ class EmbedderProviderConfig:
     api_key_env: str = ""
 
 
+# What loading a config file raises when it is unreadable (OSError), not YAML (YAMLError), or holds no usable entry
+# (ValueError, a missing key): the errors a caller that can go without the config catches. Anything else is a bug.
+CONFIG_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, KeyError, yaml.YAMLError)
+
+
 def _read_yaml(path: str | Path) -> dict[str, Any]:
     target = Path(path)
     if not target.exists():

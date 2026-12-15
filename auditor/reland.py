@@ -213,6 +213,6 @@ def check(patch: str, git_dir: Path | None, ref: str = "origin/dev", *, prefix: 
         if not reverts:
             return [], ""
         return relands(patch, reverts, patch_added(patch, _Git(git_dir), ref or "origin/dev", prefix)), ""
-    except Exception as exc:  # noqa: BLE001 — fail open: the check never fails a validation by itself
-        logger.warning("reland check skipped: %s", exc)
+    except Exception as exc:  # fail open: the check never fails a validation by itself
+        logger.warning("reland check skipped: %s", exc, exc_info=True)
         return [], f"skipped: {str(exc)[:200]}"

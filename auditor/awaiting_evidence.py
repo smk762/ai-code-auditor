@@ -156,7 +156,9 @@ def _client_timeout(exc: BaseException) -> bool:
 def _http_detail(exc: urllib.error.HTTPError) -> str:
     try:
         return exc.read().decode("utf-8", errors="replace")[:300]
-    except Exception:  # noqa: BLE001 — the code alone is enough to report
+    except Exception:  # the code alone is enough to report
+        logger.warning("awaiting-evidence: the error body of a %s is unreadable", getattr(exc, "code", None),
+                       exc_info=True)
         return str(exc.reason)
 
 
@@ -176,7 +178,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
     else:
         try:
             base, diff = hub.compare(pr["slug"], pr["base_branch"], o.head)
-        except Exception as exc:  # noqa: BLE001 — a GitHub hiccup retries next night
+        except Exception as exc:  # a GitHub hiccup retries next night
+            logger.warning("awaiting-evidence: %s compare failed: %s", pr.get("slug"), exc, exc_info=True)
             o.result, o.detail = "error", f"compare failed: {exc}"[:300]
             return o
         if not diff.strip() or not base:
@@ -223,7 +226,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                 hub.mark_ready(pr["node_id"])
         else:
             hub.labels(slug, n, add=[NEEDS_HUMAN], remove=[LABEL])
-    except Exception as exc:  # noqa: BLE001 — the validation stands; the PR update retries next night
+    except Exception as exc:  # the validation stands; the PR update retries next night
+        logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
         o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
     return o
 

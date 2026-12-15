@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
@@ -47,6 +48,7 @@ def _findings(repo: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]], i
 
 
 def build_findings_page(repo: str, output_dir: str | Path) -> str:
+    from auditor.page_section import section
     from auditor.ui_arch import _violations
     from auditor.ui_repos import _pack_entries
 
@@ -54,11 +56,12 @@ def build_findings_page(repo: str, output_dir: str | Path) -> str:
              f"Built from the audit data on {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC, "
              "not written by a model. It is refreshed on every wiki build.", ""]
 
-    try:
-        run, rows, total = _findings(repo)
-    except Exception as exc:  # noqa: BLE001 — the page still renders the other sections
-        run, rows, total = None, [], 0
-        lines += [f"_Findings unavailable: {type(exc).__name__}._", ""]
+    def unavailable(what: str) -> Callable[[Exception], None]:
+        return lambda exc: lines.extend([f"_{what} unavailable: {type(exc).__name__}._", ""])
+
+    no_findings: tuple[dict[str, Any] | None, list[dict[str, Any]], int] = (None, [], 0)
+    run, rows, total = section("findings", lambda: _findings(repo), no_findings, page="wiki findings",
+                               on_error=unavailable("Findings"))
     lines += ["## Open findings", ""]
     if run is None:
         lines += ["No audit run has findings stored yet.", ""]
@@ -76,14 +79,15 @@ def build_findings_page(repo: str, output_dir: str | Path) -> str:
         lines.append("")
 
     lines += ["## Agent coding packs in flight", ""]
-    try:
+
+    def open_packs() -> list[dict[str, Any]]:
         packs = [e for e in _pack_entries(output_dir)
                  if e.get("repo") == repo and e.get("layer") != "world_model" and e.get("status") in ("open", "claimed", "in_progress")]
         packs.sort(key=lambda e: (SEVERITIES.index(str(e.get("severity", "")).upper()) if str(e.get("severity", "")).upper() in SEVERITIES else 9,
                                   -float(e.get("score") or 0)))
-    except Exception as exc:  # noqa: BLE001 — the page still renders the other sections
-        packs = None
-        lines += [f"_Packs unavailable: {type(exc).__name__}._", ""]
+        return packs
+
+    packs = section("packs", open_packs, None, page="wiki findings", on_error=unavailable("Packs"))
     if packs == []:
         lines += ["No open packs.", ""]
     elif packs:
@@ -93,11 +97,16 @@ def build_findings_page(repo: str, output_dir: str | Path) -> str:
         lines.append("")
 
     lines += ["## Architecture violations", ""]
-    try:
+
+    def violations() -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         v = _violations(Path(output_dir), [repo])
-        mine = [x for x in (v or {}).get("violations", []) if x["repo"] == repo]
-    except Exception as exc:  # noqa: BLE001 — the page still renders the other sections
-        return "\n".join(lines + [f"_Architecture violations unavailable: {type(exc).__name__}._", ""])
+        return v, [x for x in (v or {}).get("violations", []) if x["repo"] == repo]
+
+    got = section("architecture violations", violations, None, page="wiki findings",
+                  on_error=unavailable("Architecture violations"))
+    if got is None:
+        return "\n".join(lines)
+    v, mine = got
     if v is None:
         lines += ["No architecture report yet.", ""]
     elif not mine:

@@ -107,8 +107,8 @@ def fetch_repo_awareness(
             ],
             cwd=repo_path,
         )
-    except Exception as exc:  # noqa: BLE001 — one repo's gh failure is recorded, not fatal
-        logger.warning("github awareness failed for %s: %s", name, exc)
+    except Exception as exc:  # one repo's gh failure is recorded, not fatal
+        logger.warning("github awareness failed for %s: %s", name, exc, exc_info=True)
         return RepoAwareness(repo=name, error=str(exc))
 
     items: list[OpenItem] = []

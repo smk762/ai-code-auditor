@@ -400,8 +400,8 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
                 scenarios += scenarios_for_repo(name, mirrors[name], Path(tmp), rng=rng, want=want_per_repo,
                                                 venv_cache=venv_cache, timeout_s=timeout_s,
                                                 budget_s=budget_s_per_repo)
-            except Exception as exc:  # noqa: BLE001 — one repo's breakage doesn't end the eval
-                logger.warning("seeded eval: %s failed: %s", name, exc)
+            except Exception as exc:  # one repo's breakage doesn't end the eval
+                logger.warning("seeded eval: %s failed: %s", name, exc, exc_info=True)
     fixes = [s for s in scenarios if s.case == "fix"]
     controls = [s for s in scenarios if s.case == "control"]
     report = {

@@ -104,8 +104,8 @@ def post_documents(docs: list[dict[str, Any]], *, tags: list[str] | None = None,
                    "X-Signature": sign(secret, ts, nonce, body)}
         try:
             resp = session.post(url or ingest_url(), data=body, headers=headers, timeout=120)
-        except Exception as exc:  # noqa: BLE001 — network trouble is reported, not raised
-            logger.warning("RAG ingest failed: %s", exc)
+        except Exception as exc:  # network trouble is reported, not raised
+            logger.warning("RAG ingest failed: %s", exc, exc_info=True)
             return {**result, "ingested": False, "error": str(exc)[:300]}
         if not 200 <= resp.status_code < 300:
             logger.warning("RAG ingest HTTP %s: %s", resp.status_code, (resp.text or "")[:300])
@@ -237,8 +237,8 @@ def delete_documents(doc_ids: list[str], *, source: str = SOURCE, session: Any =
                    "X-Signature": sign(secret, ts, nonce, body)}
         try:
             resp = session.post(url or delete_url(), data=body, headers=headers, timeout=120)
-        except Exception as exc:  # noqa: BLE001 — a transport failure is the result's error, not raised
-            logger.warning("RAG delete failed: %s", exc)
+        except Exception as exc:  # a transport failure is the result's error, not raised
+            logger.warning("RAG delete failed: %s", exc, exc_info=True)
             return {**result, "deleted": False, "error": str(exc)[:300]}
         if not 200 <= resp.status_code < 300:
             hint = " (rag-ingest predates POST /delete, agent-composer#26)" if resp.status_code == 404 else ""

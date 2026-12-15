@@ -121,7 +121,8 @@ def run() -> None:
                         all_findings.extend(findings)
                         if attempt:
                             drops.merge(attempt[0])
-                    except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the nightly pass
+                    except Exception as repo_exc:  # one bad repo must not stop the nightly pass
+                        logger.warning("nightly audit: %s failed: %s", repo.name, repo_exc, exc_info=True)
                         attempts = tries[0]
                         upsert_repo_run(meta.run_id, repo.name, "failed", attempts=attempts, error_message=str(repo_exc))
                         write_checkpoint("repo-audit", meta.run_id, repo.name, "failed", {"error": str(repo_exc)})

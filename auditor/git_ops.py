@@ -853,5 +853,5 @@ def _best_effort_checkout(repo_path: Path, branch: str) -> None:
         return
     try:
         _git(["checkout", branch], repo_path, check=False)
-    except Exception as exc:  # noqa: BLE001 — a best-effort checkout never raises
-        log.debug("_best_effort_checkout %r failed: %s", branch, exc)
+    except Exception as exc:  # a best-effort checkout never raises
+        log.debug("_best_effort_checkout %r failed: %s", branch, exc, exc_info=True)

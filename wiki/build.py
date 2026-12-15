@@ -144,7 +144,8 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
             continue
         try:
             jobs, cached, oversize = notes_mod.scan_notes(repo, out)
-        except Exception as exc:  # noqa: BLE001 — e.g. mirror missing; other repos go on
+        except Exception as exc:  # e.g. mirror missing; other repos go on
+            logger.warning("wiki build: can't scan %s: %s", repo.name, exc, exc_info=True)
             res.skipped = f"cannot scan: {type(exc).__name__}: {exc}"[:300]
             continue
         res.notes_cached, res.oversize = cached, oversize

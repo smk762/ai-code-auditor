@@ -278,9 +278,9 @@ def coordinator() -> Any:
                 manifest_path=manifest,
                 fallback=os.getenv("ARGUS_GPU_BROKER_FALLBACK", "none"),
             )
-        except Exception as exc:  # noqa: BLE001 - a bad GPU config must not stop the audit
+        except Exception as exc:  # a bad GPU config must not stop the audit
             _coordinator_error = f"GPU coordinator {_requested()!r} not built: {exc}"
-            logger.error("%s; calling Ollama unleased", _coordinator_error)
+            logger.error("%s; calling Ollama unleased", _coordinator_error, exc_info=True)
             _coordinator = _OFF
         if _coordinator.name != "none":
             logger.info("GPU leases for Ollama: %s coordinator", _coordinator.name)

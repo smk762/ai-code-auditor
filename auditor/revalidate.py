@@ -373,8 +373,8 @@ def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refres
     if refresh_prs:
         try:
             prs = tm.refresh_prs(out, mirrors_path=mirrors_path)
-        except Exception as exc:  # noqa: BLE001 — fall back to the cache, say why
-            logger.warning("agent PR refresh failed, using cache: %s", exc)
+        except Exception as exc:  # fall back to the cache, say why
+            logger.warning("agent PR refresh failed, using cache: %s", exc, exc_info=True)
     by_pack = prs_by_pack(prs)
     cands, skipped = batch(out, repo=repo, limit=limit, retry_days=retry_days, ids=ids)
     post = post or api_poster(timeout_s=request_timeout_s(timeout_s))
@@ -387,8 +387,8 @@ def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refres
             p = paths.get(r)
             try:
                 dirs[r] = resolve_base(p, output_dir=out).git_dir if p else None
-            except Exception as exc:  # noqa: BLE001 — that repo's packs report an error
-                logger.warning("revalidate: no git cache for %s: %s", r, exc)
+            except Exception as exc:  # that repo's packs report an error
+                logger.warning("revalidate: no git cache for %s: %s", r, exc, exc_info=True)
                 dirs[r] = None
     outcomes = [revalidate_one(c, prs_for(c, by_pack, prs), dirs.get(c.repo), post,
                                timeout_s=timeout_s, dry_run=dry_run) for c in cands]

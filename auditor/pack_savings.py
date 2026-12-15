@@ -216,8 +216,8 @@ def build_report(
                     ecosystem_md=ecosystem_md, token_budget=token_budget,
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - one bad repo shouldn't sink the metric
-            logger.warning("pack savings: skip %s: %s", name, exc)
+        except Exception as exc:  # one bad repo shouldn't sink the metric
+            logger.warning("pack savings: skip %s: %s", name, exc, exc_info=True)
     index = Path(output_dir) / "agent_packs" / "INDEX.json"
     try:
         idx = json.loads(index.read_text())

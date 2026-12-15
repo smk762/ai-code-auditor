@@ -1088,8 +1088,8 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
         row["mature"] = bool(merged and now - merged >= timedelta(days=window_days))
         try:
             commits = git_log(pr["repo"], (merged - timedelta(days=1)).isoformat()) if git_log and merged else None
-        except Exception as exc:  # noqa: BLE001 — a missing mirror leaves the PR unobserved
-            logger.info("no follow-up data for %s#%s: %s", pr.get("repo"), pr.get("number"), exc)
+        except Exception as exc:  # a missing mirror leaves the PR unobserved
+            logger.info("no follow-up data for %s#%s: %s", pr.get("repo"), pr.get("number"), exc, exc_info=True)
             commits = None
         if commits is None:
             row["observed"] = False
@@ -1934,8 +1934,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     if refresh_github:
         try:
             prs = refresh_prs(out, mirrors_path=mirrors_path)
-        except Exception as exc:  # noqa: BLE001 — keep the cached list, say why
-            logger.warning("agent PR refresh failed, using cache: %s", exc)
+        except Exception as exc:  # keep the cached list, say why
+            logger.warning("agent PR refresh failed, using cache: %s", exc, exc_info=True)
     paths = mirror_paths(mirrors_path)
     try:
         attribution = attribute_prs(out, prs, paths)
@@ -1950,8 +1950,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     try:
         commits, merged_by = mirror_pack_commits(paths, since=(now_ - timedelta(days=lookback_days())).isoformat())
         pc = pack_commit_metric(commits, merged_by, now=now_)
-    except Exception as exc:  # noqa: BLE001 — a mirror problem leaves this metric empty, not the report
-        logger.warning("pack commit metric failed: %s", exc)
+    except Exception as exc:  # a mirror problem leaves this metric empty, not the report
+        logger.warning("pack commit metric failed: %s", exc, exc_info=True)
         commits, pc = {}, None
     if fidelity_items is not None:
         from auditor import repro_fidelity
@@ -1967,8 +1967,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
                    if (p / ".git").exists()}
         landed = dev_landings(packs, history, prs, since=since, changes=changes)
-    except Exception as exc:  # noqa: BLE001 — without history, recurrence dates fixes by resolution
-        logger.warning("fix landing lookup failed: %s", exc)
+    except Exception as exc:  # without history, recurrence dates fixes by resolution
+        logger.warning("fix landing lookup failed: %s", exc, exc_info=True)
         landed = None
     from auditor import repro_fidelity
     from auditor.outcome_causes import load_labels

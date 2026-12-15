@@ -154,7 +154,8 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     for task in tasks:
         try:
             res = run_task(task)
-        except Exception as exc:  # noqa: BLE001 — one repo's failure is recorded, the pass goes on
+        except Exception as exc:  # one repo's failure is recorded, the pass goes on
+            logger.warning("weekly hunt: task %s failed: %s", task.id, exc, exc_info=True)
             res = WorkerResult(task_id=task.id, status="FAILED", summary=str(exc)[:500])
         results[task.id] = res
         write_worker_handoff(task, res, handoffs)

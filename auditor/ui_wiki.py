@@ -51,11 +51,11 @@ def _load(path: Path) -> dict[str, Any] | None:
 
 
 def _repo_configs() -> dict[str, Any]:
-    from auditor.config import load_ecosystem_config
+    from auditor.config import CONFIG_ERRORS, load_ecosystem_config
 
     try:
         return {r.name: r for r in load_ecosystem_config().repos}
-    except Exception:  # noqa: BLE001, S110 — the viewer still works without config details
+    except CONFIG_ERRORS:  # the viewer still works without config details
         return {}
 
 
@@ -64,7 +64,7 @@ def _poll(output_dir: str | Path) -> dict[str, Any]:
 
     try:
         return load_state(merge_poll_state_path(output_dir)).get("repos") or {}
-    except Exception:  # noqa: BLE001, S110 — the page shows no poll status rather than failing
+    except OSError:  # an unreadable state reads as empty already; only its existence check raises
         return {}
 
 
@@ -151,12 +151,13 @@ def wiki_repos(output_dir: str | Path) -> dict[str, Any]:
 
 def _missing_reason(cfg: Any) -> str:
     """Why an enabled repo has no wiki: usually it has no code the generator reads."""
-    try:
-        from wiki.sources import source_files
+    from auditor.repo_resolver import RESOLVE_ERRORS
+    from wiki.sources import source_files
 
+    try:
         if not source_files(cfg):
             return "no Python, JS or TS source to document (the generator reads only those)"
-    except Exception:  # noqa: BLE001 — e.g. mirror missing
+    except RESOLVE_ERRORS:  # e.g. mirror missing
         return "mirror not available"
     return "not built yet"
 

@@ -149,7 +149,7 @@ def _resolve(short: str, names: set[str]) -> str | None:
 
 def _scan(repos: list[Any]) -> tuple[dict[str, dict[str, list]], dict[str, dict[str, list]], dict[str, int]]:
     """(imports[a][b] = evidence, uses[a][service] = evidence, files scanned per repo)."""
-    from auditor.repo_resolver import resolve_scan_root
+    from auditor.repo_resolver import RESOLVE_ERRORS, resolve_scan_root
     from wiki.sources import MAX_FILE_CHARS, read_text, source_files
 
     modules = {r.name: r.name.replace("-", "_") for r in repos}
@@ -162,7 +162,7 @@ def _scan(repos: list[Any]) -> tuple[dict[str, dict[str, list]], dict[str, dict[
         try:
             root = resolve_scan_root(repo)
             paths = source_files(repo)
-        except Exception:  # noqa: BLE001, S112 — a missing mirror just has no edges
+        except RESOLVE_ERRORS:  # a missing mirror just has no edges
             continue
         for f in paths:
             rel = f.relative_to(root).as_posix()
@@ -386,7 +386,7 @@ def _build(out: Path, repos: list[Any], side: Path, doc_path: Path | None = None
                   if isinstance(e, dict) and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
     try:
         poll = load_state(merge_poll_state_path(out)).get("repos") or {}
-    except Exception as exc:  # noqa: BLE001 — optional enrichment, but say it is missing
+    except OSError as exc:  # optional enrichment, but say it is missing (an unreadable state reads as empty already)
         logger.warning("topology: no merge-poll state: %s", exc)
         poll = {}
     imports, uses, files = _scan(repos)
