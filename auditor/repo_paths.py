@@ -59,29 +59,30 @@ class MirrorsUnreadable(RuntimeError):
 
 
 def _mirrors(mirrors_path: str | Path | None) -> dict[str, Path]:
-    """The mirror set as name -> path, or :class:`MirrorsUnreadable` when the config can't be read or parsed. A
-    missing file is no mirrors, not an error (``load_mirrors_config``)."""
+    """The mirror set as name -> path, or :class:`MirrorsUnreadable` naming the file when it can't be read or isn't
+    the expected shape (``load_mirrors_config``). A missing file is no mirrors here; :func:`suite_repos` says which."""
     import yaml
 
-    from conductor.mirrors import load_mirrors_config
+    from conductor.mirrors import load_mirrors_config, mirrors_config_path
 
     try:
         cfg = load_mirrors_config(mirrors_path)
-    except (OSError, ValueError, yaml.YAMLError, AttributeError, TypeError) as exc:  # unreadable, undecodable, not a mapping
-        raise MirrorsUnreadable(f"the mirrors config can't be read: {type(exc).__name__}: {exc}") from exc
-    items = cfg.get("mirrors") if isinstance(cfg, dict) else None
-    if items is not None and not isinstance(items, list):
-        raise MirrorsUnreadable("the mirrors config's mirrors is not a list")
-    return {str(m["name"]): Path(m["path"]) for m in items or [] if isinstance(m, dict) and m.get("name") and m.get("path")}
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # unreadable, undecodable, the wrong shape
+        raise MirrorsUnreadable(f"{mirrors_config_path(mirrors_path)} can't be read: {type(exc).__name__}: {exc}") from exc
+    return {str(m["name"]): Path(m["path"]) for m in cfg.get("mirrors") or [] if m.get("name") and m.get("path")}
 
 
 def suite_repos(mirrors_path: str | Path | None = None) -> set[str]:
     """The suite's repos, for a pass that scopes a forge query to them, or :class:`MirrorsUnreadable`. Never empty:
     to such a pass "no repos" reads as "no filter", every repo under the owner, the opposite of no mirrors (#921).
     :func:`mirror_paths` stays lenient for passes that walk the mirrors, where none means nothing to do."""
+    from conductor.mirrors import mirrors_config_path
+
     repos = set(_mirrors(mirrors_path))
     if not repos:
-        raise MirrorsUnreadable("the mirrors config lists no mirror: no repo to scope to")
+        p = mirrors_config_path(mirrors_path).resolve()
+        raise MirrorsUnreadable(f"{p} lists no mirror: no repo to scope to" if p.exists() else
+                                f"{p} is missing (run from the checkout, or give the profile its own): no repo to scope to")
     return repos
 
 
@@ -92,4 +93,6 @@ def mirror_paths(mirrors_path: str | Path | None = None) -> dict[str, Path]:
         return _mirrors(mirrors_path)
     except MirrorsUnreadable as exc:
         logger.warning("no mirrors: %s", exc)
-        return {}
+    except Exception:  # any other failure is still no mirrors to walk, with its traceback
+        logger.warning("no mirrors: the mirrors config failed to load", exc_info=True)
+    return {}

@@ -178,7 +178,7 @@ def test_github_pr_with_trailers_counts_whatever_its_title() -> None:
             "commits": {"nodes": [{"commit": {"oid": "c1", "message": "Tidy\n\nPack: pack-argus-lens-0a9ba5beb5"}}]}}
     plain = {**node, "url": "u2", "commits": {"nodes": [{"commit": {"oid": "c2", "message": "Tidy"}}]}}
     gql = lambda q, v: {"search": {"nodes": [node, plain], "pageInfo": {"hasNextPage": False}}}
-    prs = tm.fetch_agent_prs(gql, "o")
+    prs = tm.fetch_agent_prs(gql, "o", repos={"argus-lens"})
     assert [p["url"] for p in prs] == ["u"] and prs[0]["pack_ids"] == ["pack-argus-lens-0a9ba5beb5"]
     assert prs[0]["trailers"] is True
 

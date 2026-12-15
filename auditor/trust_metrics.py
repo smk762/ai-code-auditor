@@ -1267,16 +1267,16 @@ def _search_page(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], q: st
 
 
 def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], owner: str, *,
-                    repos: set[str] | None = None, max_pages: int = 20, start: str = PR_FETCH_START,
+                    repos: set[str], max_pages: int = 20, start: str = PR_FETCH_START,
                     now: datetime | None = None) -> list[dict[str, Any]]:
     """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`), searched per repo and month so no
     query reaches GitHub's 1000-result cap. ``base`` is the branch each merged into: a PR into anything but dev
-    didn't ship its fix (``dev_landings`` reads that from ancestry, not from this). *repos* None searches every repo
-    under *owner*; an empty set searches none: no repos is never every repo (#921)."""
+    didn't ship its fix (``dev_landings`` reads that from ancestry, not from this). *repos* is required, and only
+    those repos are searched: an empty set searches none, never every repo under *owner* (#921)."""
     found: dict[str, dict[str, Any]] = {}
-    if repos is not None and not repos:
+    scopes = [f"repo:{owner}/{r}" for r in sorted(repos)]
+    if not scopes:
         return []
-    scopes = [f"repo:{owner}/{r}" for r in sorted(repos)] if repos is not None else [f"user:{owner}"]
     queries = [f'{scope} is:pr is:merged merged:{month} {terms}'
                for scope in scopes for month in _months(start, now or datetime.now(UTC))
                for terms in ('"ai-code-auditor" in:title,body', '"pack-" in:body')]
