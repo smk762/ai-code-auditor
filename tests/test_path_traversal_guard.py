@@ -217,3 +217,34 @@ def test_tree_file_keeps_paths_under_the_root(tmp_path: Path) -> None:
     assert tree_file(root, "d/../d/f") == (root / "d" / "f").resolve()
     for rel in ("../secret", str(tmp_path / "secret"), "out/secret", "d", ""):
         assert tree_file(root, rel) is None
+
+
+def test_extract_tar_commit_falls_back_across_filesystems(tmp_path, monkeypatch):
+    """rename(2) raising EXDEV (dest on another mount) must not fail the commit."""
+    import errno
+    import io
+    import tarfile
+    from pathlib import Path
+
+    from auditor.safe_paths import extract_tar
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        data = b"hi"
+        info = tarfile.TarInfo("sub/a.txt")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    buf.seek(0)
+    real = Path.rename
+
+    def fake(self, target):
+        if self.parent.name == "stage":
+            raise OSError(errno.EXDEV, "cross-device")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", fake)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with tarfile.open(fileobj=buf) as t:
+        extract_tar(t, dest)
+    assert (dest / "sub" / "a.txt").read_text() == "hi"
