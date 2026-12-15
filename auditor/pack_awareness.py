@@ -83,8 +83,11 @@ def _body(repo: str, api_base: str) -> str:
 
 The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it,
 beside your agent token) or else the Argus suite file `~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings`
-says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`. In
-neither place? Ask the user; don't guess, and don't open settings or env files to find it.
+says which file is in use and what it sets, never a value). It is not kept in this repo's `.env`.
+The suite file is read only by one named line, with `sed`: here
+`sed -n 's/^AI_AUDIT_PUBLIC_BASE_URL=//p' {agent_tokens.USER_SUITE_FILE} {agent_tokens.SUITE_FILE} | head -n 1`, and your
+own token line in step 2; never open, print or source it whole (it also holds the shared token and provider keys).
+In neither place? Ask the user; don't guess, and don't open any other settings or env file to find it.
 
 **Which models.** {agent_tokens.LISTED_ONLY} The listed models: {_listed_models()}.
 
