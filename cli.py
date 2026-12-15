@@ -376,6 +376,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     pri.add_argument("--dry-run", action="store_true", help="With --label-p0: show label changes, write nothing")
 
+    shh = sub.add_parser(
+        "shared-helpers",
+        help="Per repo: is it on cortex's shared helpers, and does the rule that refuses local copies reach it (#771)",
+    )
+    shh.add_argument("--repo", action="append", default=None, help="Only this repo (repeat)")
+    shh.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
     sav = sub.add_parser(
         "pack-savings",
         help="Estimated token savings from agent packs vs crawling, per repo (tracked over time)",
@@ -2459,6 +2466,26 @@ def _usd_or_unknown(usd: float | None) -> str:
     return "unknown" if usd is None else f"${usd:.2f}"
 
 
+def _run_shared_helpers(args: argparse.Namespace) -> None:
+    from auditor.shared_helpers import report, write_report
+
+    data = report(args.repo)
+    path = write_report(data, os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    for rule, entry in data["rules"].items():
+        s = entry["summary"]
+        print(f"{rule}: done in {s['done']}/{s['repos']} repos, {s['copies']} copies left, {s['exempt']} exempt; "
+              f"rule doesn't reach {len(s['not_reached'])}" + (f"; not scanned: {', '.join(s['not_scanned'])}"
+                                                               if s["not_scanned"] else ""))
+        for r in entry["repos"]:
+            if not r["done"]:
+                why = "not reached" if not r["reaches"] else "not scanned" if not r["scanned"] else ""
+                print(f"  {r['repo']:22} {len(r['copies']):>3} copies  pin {r['pin'] or '-':14.14} {why}")
+    print(f"report: {path}")
+
+
 def _run_pack_savings(*, as_json: bool, cached: bool, history: bool) -> None:
     from auditor.pack_savings import load_history, load_report, refresh
 
@@ -3725,6 +3752,8 @@ def main() -> None:
         except ValueError as exc:
             sys.exit(f"ai-audit actions: {exc}")
         print(json.dumps(rep, indent=2) if args.json else action_record.render(rep))
+    elif args.command == "shared-helpers":
+        _run_shared_helpers(args)
     elif args.command == "pack-savings":
         _run_pack_savings(as_json=args.json, cached=args.cached, history=args.history)
     elif args.command == "test-env":
