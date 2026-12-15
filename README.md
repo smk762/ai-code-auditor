@@ -93,6 +93,29 @@ A pack resolves only when none of its members is in any cycle, so a partial fix 
 
 *Synthetic repo.*
 
+### In progress: verification targets
+
+Some code is worth more than unit tests: state machines, retries, leases and idempotency keys, sync cursors, token
+expiry, encode/decode pairs and money arithmetic. There a property test, a model-based test or a bounded model checker
+finds what hand-picked examples miss ([#917](https://github.com/smk762/ai-code-auditor/issues/917)).
+`ai-audit verification-targets` reads each repo's mirror at `dev` and names up to three such places, with no model
+call. For each one it gives the signals that point at it, the tool for the file's language and the property to
+state in one line:
+
+| Language | Tool | For event sequences |
+|---|---|---|
+| Python | hypothesis | `hypothesis.stateful` |
+| TypeScript, JavaScript | fast-check | model-based runs (`fc.commands`) |
+| Rust | proptest, with Kani for bounded proofs | proptest-state-machine |
+| Go | rapid (or gopter) | `t.Repeat` state machines |
+| C, C++ | CBMC (libFuzzer for decoders, rapidcheck for C++) | bounded event sequences |
+
+A state machine or protocol also gets a TLA+ (or P) suggestion, and a statechart when the code names its states.
+Dafny and Lean are only mentioned, for a core algorithm. Tests, fixtures, vendored and generated files, UI and CRUD
+code are skipped. The report is advice for people: no pack, gate or agent reads it
+(`GET /audit/verification-targets.json`). The signals are patterns, not proof, and a repo with no target is not a
+clean repo. Turning a target into a pack is the next step, not built yet.
+
 ## Quick start
 
 This scans one small repo with no model, no API key and no services: results go to SQLite and files. It needs git and
@@ -306,6 +329,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit merge-refresh` | Lightweight merge-to-dev refresh: fetch the merge (never into the mirror) → diff packs → RAG (debounced via API, or --now) |
 | `ai-audit merge-poll` | Poll GitHub API for dev tip changes across mirrors; enqueue merge-refresh for moved SHAs |
 | `ai-audit pr-intel` | Blocked-PR intel across mirrors: blockers, resolution path, spoken brief (read-only) |
+| `ai-audit shared-helpers` | Per repo: is it on cortex's shared helpers, and does the rule that refuses local copies reach it (#771) |
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
 | `ai-audit autonomy` | Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them |
 | `ai-audit harm-label` | Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person) |
@@ -365,6 +389,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit readiness` | Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, Documented, Guarded, beside its waived and unverified rates; --packs opens readiness packs (no LLM) |
 | `ai-audit replay` | History replay (#63): re-emit the stored repo-audit runs' findings into a scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and which fixes stuck with what happened (no LLM, no network; never writes the packs or the DB) |
 | `ai-audit prose-rules` | Rules in each repo's AGENTS.md/CLAUDE.md and the check that enforces each, from its mirror's dev (#59): enforced, unenforced, judgment, no check (report-only; model pass opt-in) |
+| `ai-audit verification-targets` | Where each repo would gain from a property test or a formal check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; the tool and the property per language (report-only, no LLM) |
 | `ai-audit guard-check` | Write-time guard rules on one file (the Claude Code PostToolUse hook; advice, never evidence) |
 | `ai-audit eval` | Reliability evals (#63) |
 | `ai-audit eval trust` | Gates for the trust upgrade: what passes, fails, lacks data, or isn't built |
@@ -404,6 +429,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | [docs/mcp.md](docs/mcp.md) | The MCP server: the agent pack loop as tools, and how to connect a client |
 | [docs/repair-quickstart.md](docs/repair-quickstart.md) | Generating, applying and pushing a repair patch |
 | [docs/spec.md](docs/spec.md) | The product spec: what each part does today |
+| [docs/statecharts.md](docs/statecharts.md) | The pack lifecycle and the merge and tag decisions as diagrams, generated from the code |
 
 ## Development
 

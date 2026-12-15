@@ -208,7 +208,7 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
     remote_ref = f"refs/remotes/origin/{branch}"
 
     try:
-        lock = open(root / f".{key}.lock", "w")  # noqa: SIM115 — closed by the with below
+        lock = open(root / f".{key}.lock", "w")  # closed by the with below
     except OSError as exc:  # an existing but unwritable cache dir (read-only, wrong owner, full)
         return _mirror_base(top, prefix, branch, f"cache dir {root} unusable: {exc}")
     with lock:

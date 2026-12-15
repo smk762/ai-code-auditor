@@ -101,7 +101,7 @@ def completion(
     elif effort and not is_anthropic:
         logger.warning("effort=%s ignored: %s takes no reasoning effort", effort, chosen)
     try:
-        import litellm  # type: ignore
+        import litellm
     except ImportError:
         logger.debug("litellm not installed; using requests fallback for %s", chosen)
         return _requests_completion(

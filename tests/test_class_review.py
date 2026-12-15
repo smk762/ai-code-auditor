@@ -9,7 +9,7 @@ import pytest
 from auditor import class_review as cr
 from auditor import finding_embeddings as fe
 from auditor.agent_pack import rebuild_index
-from tests.test_finding_embeddings import FAKE, _pack, _topic_vec, pg, pg_env  # noqa: F401 - pg_env is a fixture
+from tests.test_finding_embeddings import FAKE, _pack, _topic_vec, pg
 
 
 def _p(pid: str, cls: str = "", title: str = "") -> dict:
@@ -126,7 +126,7 @@ def test_the_markdown_wraps_titles_as_untrusted_data() -> None:
 
 
 @pg
-def test_run_end_to_end_with_a_temporary_pgvector_table(pg_env) -> None:  # noqa: F811
+def test_run_end_to_end_with_a_temporary_pgvector_table(pg_env) -> None:
     engine, out, _profile, _ = pg_env
     for i in range(3):
         _pack(out, f"buf{i}", title=f"Unbounded buffer {i}", path=f"b{i}.py", status="open")

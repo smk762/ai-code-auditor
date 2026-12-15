@@ -214,7 +214,7 @@ def test_arm_packs_refuses_an_arm_the_trial_never_deals() -> None:
 
     deadline = time.monotonic() + 5
 
-    def stop_late(frame, event, arg):  # noqa: ARG001 - the trace hook's signature
+    def stop_late(frame, event, arg):  # the trace hook's signature
         if time.monotonic() > deadline:
             raise TimeoutError("_arm_packs never returned for an arm the trial doesn't deal")
         return stop_late
@@ -470,6 +470,54 @@ def test_comparables_counts_a_bucketless_or_tierless_session_once_per_key() -> N
     assert comp[(OPUS, None, None)] == [1.0, 1.0]
 
 
+def test_preflight_skip_window_compares_times_not_timestamp_strings() -> None:
+    """pack-ai-code-auditor-348781b967: started_at is a time, not a string, so a different offset, a Z suffix, a
+    missing offset or a shorter fractional second falls on the right side of [since, until), and a timestamp that
+    does not parse is skipped."""
+    since = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+    until = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    rows = [
+        {"preflight": "in: utc", "started_at": "2026-12-08T11:00:00+00:00"},
+        {"preflight": "out: early", "started_at": "2026-12-08T09:00:00+00:00"},
+        {"preflight": "out: until", "started_at": "2026-12-08T12:00:00+00:00"},
+        # 11:30+02:00 is 09:30 UTC (before the window); string order puts the +02:00 form inside it.
+        {"preflight": "out: offset", "started_at": "2026-12-08T11:30:00+02:00"},
+        # 13:00+02:00 is 11:00 UTC (inside); string order puts it after until.isoformat().
+        {"preflight": "in: offset", "started_at": "2026-12-08T13:00:00+02:00"},
+        # exactly since, no offset: a prefix of since.isoformat(), so string order drops it.
+        {"preflight": "in: naive", "started_at": "2026-12-08T10:00:00"},
+        # exactly until, no offset: a prefix of until.isoformat(), so string order keeps it.
+        {"preflight": "out: naive-until", "started_at": "2026-12-08T12:00:00"},
+        {"preflight": "in: z", "started_at": "2026-12-08T11:00:00Z"},
+        # unparseable, but lexicographically inside the window strings.
+        {"preflight": "bad: skip", "started_at": "2026-12-08T11:00:00+99:99"},
+        {"started_at": "2026-12-08T11:00:00+00:00"},
+    ]
+    got = {r["reason"]: r["skipped"] for r in cost_efficiency.preflight_skips(rows, since, until)}
+    assert got == {"in": 4}
+
+    # same instant as a fractional since, written with fewer digits: string order drops it. 10:00:00Z is before
+    # that since; "Z" sorts after ".", so string order keeps it.
+    frac = cost_efficiency.preflight_skips(
+        [{"preflight": "in: frac", "started_at": "2026-12-08T10:00:00.1+00:00"},
+         {"preflight": "out: z-before", "started_at": "2026-12-08T10:00:00Z"}],
+        datetime(2026, 12, 8, 10, 0, 0, 100000, tzinfo=UTC), until)
+    assert frac == [{"reason": "in", "skipped": 1}]
+
+    # bounds themselves carry +02:00 (12:00+02:00 == 10:00 UTC). 11:00Z is inside; string order drops it.
+    shifted = cost_efficiency.preflight_skips(
+        [{"preflight": "in: bound", "started_at": "2026-12-08T11:00:00Z"}],
+        datetime.fromisoformat("2026-12-08T12:00:00+02:00"),
+        datetime.fromisoformat("2026-12-08T14:00:00+02:00"))
+    assert shifted == [{"reason": "in", "skipped": 1}]
+
+    # a naive bound is UTC, and must not raise against an aware started_at.
+    naive = cost_efficiency.preflight_skips(
+        [{"preflight": "in: naive-bound", "started_at": "2026-12-08T11:00:00+00:00"}],
+        datetime(2026, 12, 8, 10, 0), datetime(2026, 12, 8, 12, 0))
+    assert naive == [{"reason": "in", "skipped": 1}]
+
+
 def test_session_feedback_window_closes_at_the_next_session_on_the_pack() -> None:
     """pack-ai-code-auditor-a51a533cf7: feedback given after a later session isn't credited to an earlier one, and
     timestamps compare as times, not strings."""
@@ -483,3 +531,48 @@ def test_session_feedback_window_closes_at_the_next_session_on_the_pack() -> Non
     by = {x.id: x for x in _work(recs, loop, _index(p="open"), fb)}
     assert by["session:s1"].cause == "blocked: blocked_on_repo"
     assert by["session:s2"].cause == "blocked: blocked_by_env"
+
+
+def test_ci_fix_records_do_not_inherit_loop_session_run_log_cost() -> None:
+    """pack-ai-code-auditor-205d2dd932: CI fix records must keep their own cost and never inherit a pack-loop
+    session's run-log cost, correction entry, plan estimate, or routing metadata — and a run-log cost is attributed
+    at most once per loop run."""
+    sess_api = _session(1, pid="p1", after="resolved", usd=0.71)
+    ci_by_sid = _rec(id="ci_fix:s1", at=sess_api.at, action_type="ci_fix", source="ci_log", session_id="s1",
+                     pack_id="p1", repo="r", tier="MEDIUM", model=OPUS, outcome="pushed", success=True,
+                     usd=0.15, cost_basis="ledger", billing="api")
+    ci_by_start = _rec(id="ci_fix:start", at=sess_api.at, action_type="ci_fix", source="ci_log", session_id=None,
+                       pack_id="p1", repo="r", tier="MEDIUM", model=OPUS, outcome="pushed", success=True,
+                       usd=0.20, cost_basis="ledger", billing="api")
+    dup_sess = _rec(id="session:s1-dup", at=sess_api.at, action_type="session", source="ledger", session_id="s1",
+                    pack_id="p1", repo="r", tier="MEDIUM", model=OPUS, outcome="resolved", success=True,
+                    usd=0.05, cost_basis="ledger", billing="api")
+    sess_plan = _session(2, pid="p2", after="resolved", usd=None, billing="plan")
+    ci_plan = _rec(id="ci_fix:s2", at=sess_plan.at, action_type="ci_fix", source="ci_log", session_id="s2",
+                   pack_id="p2", repo="r", tier="MEDIUM", model=OPUS, outcome="pushed", success=True,
+                   usd=None, cost_basis=None, billing="plan")
+
+    loop = [{**_row(1, pid="p1", cost=0.9, tier="opus"), "started_at": sess_api.at, "comparison": TRIAL},
+            {**_row(2, pid="p2", cost=1.7, billing="plan"), "started_at": sess_plan.at}]
+    index = _index(p1="resolved", p2="resolved")
+
+    # Place CI records before sessions to ensure they neither steal nor duplicate run-log attribution.
+    work, corr = cost_efficiency.collect(
+        [ci_by_sid, ci_by_start, sess_api, dup_sess, ci_plan, sess_plan],
+        loop_runs=loop, index=index, feedback={},
+    )
+    by = {w.id: w for w in work}
+
+    assert (by["session:s1"].usd, by["session:s1"].cost_basis) == (0.9, "run_log")
+    assert (by["session:s1"].route_tier, by["session:s1"].comparison) == ("opus", TRIAL)
+    assert (by["ci_fix:s1"].usd, by["ci_fix:s1"].cost_basis) == (0.15, "ledger")
+    assert (by["ci_fix:s1"].route_tier, by["ci_fix:s1"].comparison) == ("", "")
+    assert (by["ci_fix:start"].usd, by["ci_fix:start"].cost_basis) == (0.20, "ledger")
+    assert (by["session:s1-dup"].usd, by["session:s1-dup"].cost_basis) == (0.05, "ledger")
+    assert corr == [{"session_id": "s1", "pack_id": "p1", "at": sess_api.at,
+                     "ledger_usd": 0.71, "run_log_usd": 0.9}]
+
+    assert by["session:s2"].usd_estimate == 1.7
+    assert by["ci_fix:s2"].usd_estimate is None
+    assert sum(w.usd or 0 for w in work) == pytest.approx(0.9 + 0.15 + 0.20 + 0.05)
+

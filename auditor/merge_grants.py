@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -150,13 +150,38 @@ def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None
     if not (by or "").strip():
         raise GrantError("a revocation names the person who made it (by)")
     now = now or datetime.now(UTC)
-    if not any(g["id"] == grant_id for g in live(output_dir, now=now)):
+    if not revocable(_read(output_dir), grant_id, now):
         raise GrantError(f"no live grant {grant_id!r}")
     row = {"action": "revoke", "id": "mgr-" + uuid.uuid4().hex[:10], "grant": grant_id,
            "at": now.isoformat(timespec="seconds"), "reason": reason.strip(), "by": by.strip(),
            "recorded_by": recorded_by or "cli"}
     _append(output_dir, row)
     return row
+
+
+def revocable(rows: Iterable[Mapping[str, Any]], grant_id: str, now: datetime) -> bool:
+    """Whether *grant_id* is a grant in *rows* not yet revoked and not expired. Wider than :func:`live` on purpose:
+    a grant dated ahead of this host's clock isn't live yet but will be, so a person must be able to end it now."""
+    found = False
+    for row in rows:
+        if row.get("action") == "grant" and str(row.get("id")) == grant_id:
+            found = True
+            exp = _when(row.get("expires"))
+            found = exp is None or exp > now  # an unreadable expiry grants nothing, but revoking it is harmless
+        elif row.get("action") == "revoke" and str(row.get("grant")) == grant_id:
+            found = False
+    return found
+
+
+def in_window(g: Mapping[str, Any], now: datetime) -> bool:
+    """Whether grant *g* is live at *now* by its dates: a readable ``at`` and ``expires``, not expired, at most
+    :data:`MAX_DAYS` long, and the cap holding against the clock too: an ``at`` stamped in the future (or after the
+    expiry) made ``expires - at`` small or negative, and a grant years long passed. The one copy merge and tag
+    grants both read. Only a person's grant command writes either log."""
+    exp, at = _when(g.get("expires")), _when(g.get("at"))
+    if exp is None or at is None or exp <= now or exp - at > timedelta(days=MAX_DAYS):
+        return False
+    return not (at > now + _AT_SKEW or at > exp or exp - now > timedelta(days=MAX_DAYS))
 
 
 def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -171,13 +196,8 @@ def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -
             grants.pop(str(row.get("grant")), None)
     out = []
     for g in grants.values():
-        exp, at = _when(g.get("expires")), _when(g.get("at"))
         repos = g.get("repos")
-        if exp is None or at is None or exp <= now or exp - at > timedelta(days=MAX_DAYS):
-            continue
-        # The cap holds against the clock too: an `at` stamped in the future (or after the expiry) made `exp - at`
-        # small or negative, and a grant years long passed. Only a person's grant command writes this log.
-        if at > now + _AT_SKEW or at > exp or exp - now > timedelta(days=MAX_DAYS):
+        if not in_window(g, now):
             continue
         if not isinstance(repos, list) or not repos or ANY in repos:
             continue

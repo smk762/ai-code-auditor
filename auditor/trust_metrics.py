@@ -92,9 +92,10 @@ from typing import Any
 
 import yaml
 
+from auditor import yamlio
 from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
-from auditor.repo_paths import anchored, mirror_paths, rel_path
+from auditor.repo_paths import anchored, mirror_paths, rel_path, suite_repos
 
 logger = logging.getLogger(__name__)
 
@@ -216,15 +217,11 @@ def pack_view(data: dict[str, Any]) -> PackView:
     )
 
 
-# libyaml's loader is ~10x faster over ~2k pack files; same safe semantics.
-_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-
-
 def load_packs(output_dir: str | Path) -> list[PackView]:
     out: list[PackView] = []
     for path in sorted((Path(output_dir) / "agent_packs").glob("*.yaml")):
         try:
-            data = yaml.load(path.read_text(encoding="utf-8"), Loader=_YAML_LOADER)  # noqa: S506 — a safe loader
+            data = yamlio.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             logger.warning("skip unreadable pack %s: %s", path.name, exc)
             continue
@@ -1267,13 +1264,16 @@ def _search_page(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], q: st
 
 
 def fetch_agent_prs(graphql: Callable[[str, dict[str, Any]], dict[str, Any]], owner: str, *,
-                    repos: set[str] | None = None, max_pages: int = 20, start: str = PR_FETCH_START,
+                    repos: set[str], max_pages: int = 20, start: str = PR_FETCH_START,
                     now: datetime | None = None) -> list[dict[str, Any]]:
     """Merged PRs under *owner* that fix audit packs (see :func:`is_agent_pr`), searched per repo and month so no
     query reaches GitHub's 1000-result cap. ``base`` is the branch each merged into: a PR into anything but dev
-    didn't ship its fix (``dev_landings`` reads that from ancestry, not from this)."""
+    didn't ship its fix (``dev_landings`` reads that from ancestry, not from this). *repos* is required, and only
+    those repos are searched: an empty set searches none, never every repo under *owner* (#921)."""
     found: dict[str, dict[str, Any]] = {}
-    scopes = [f"repo:{owner}/{r}" for r in sorted(repos)] if repos else [f"user:{owner}"]
+    scopes = [f"repo:{owner}/{r}" for r in sorted(repos)]
+    if not scopes:
+        return []
     queries = [f'{scope} is:pr is:merged merged:{month} {terms}'
                for scope in scopes for month in _months(start, now or datetime.now(UTC))
                for terms in ('"ai-code-auditor" in:title,body', '"pack-" in:body')]
@@ -1897,7 +1897,7 @@ def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "
     tok = token or github_token()
     if not tok:
         raise RuntimeError("GITHUB_TOKEN (or GH_TOKEN) is required to list agent PRs")
-    repos = set(mirror_paths(mirrors_path)) or None
+    repos = suite_repos(mirrors_path)  # raises: an unreadable config must not widen the fetch to every repo (#921)
     prs = fetch_agent_prs(github_graphql(tok), owner, repos=repos)
     path = Path(output_dir) / PRS_CACHE_NAME
     atomic_write_text(path, json.dumps({"fetched_at": datetime.now(UTC).isoformat(), "prs": prs}, indent=1))
@@ -1959,7 +1959,7 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
         try:
             fidelity_items += repro_fidelity.queue_items(packs, mirrors=paths,
                                                          commits=repro_fidelity.fix_commits(commits))
-        except Exception as exc:  # noqa: BLE001 — the labelling queue is a side output: never the report
+        except Exception as exc:  # the labelling queue is a side output: never the report
             logger.warning("repro fidelity queue failed: %s", exc, exc_info=True)
     try:
         since = now_ - timedelta(days=lookback_days())
@@ -2073,8 +2073,8 @@ def refresh_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str
 
         kw.setdefault("refresh_github", bool(github_token()))
         return refresh(output_dir, **kw)["headline"]
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the metric
-        logger.warning("trust metrics refresh failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller over the metric
+        logger.warning("trust metrics refresh failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

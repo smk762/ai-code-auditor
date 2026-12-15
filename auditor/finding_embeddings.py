@@ -476,8 +476,8 @@ def refresh_after_emit(output_dir: str | Path) -> dict[str, Any] | None:
         return None
     try:
         return backfill(output_dir)
-    except Exception as exc:  # noqa: BLE001 - an embedding failure must never fail the scan that called it
-        logger.warning("finding embeddings: refresh after emit failed: %s", exc)
+    except Exception as exc:  # an embedding failure must never fail the scan that called it
+        logger.warning("finding embeddings: refresh after emit failed: %s", exc, exc_info=True)
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 

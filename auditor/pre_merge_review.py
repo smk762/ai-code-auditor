@@ -2,9 +2,11 @@
 
 A PR into ``dev`` that isn't a bot's *needs* a review when it touches a sensitive path
 (``autonomy.sensitive_reason``), the merge policy (``autonomy.policy_reason``) or ``.github/workflows/``, or, for a
-feature PR (no ``Pack:`` trailer, no "Audit packs" section), adds ``pre_merge_review.min_added_lines`` lines or more
-(``config/limits.yaml``). The body is the author's free text, so a pack marker in it waives only the size floor. It *has*
-one when a comment by an owner, member or collaborator carries :data:`MARKER` naming the PR's current head commit:
+feature PR (no ``Pack:`` trailer naming a pack id, and no pr-summary table quoting one), adds
+``pre_merge_review.min_added_lines`` lines or more
+(``config/limits.yaml``). The body is the author's free text, so a pack id in it waives only the size floor. It *has*
+one when a comment by an owner, member, collaborator or the bot account carries :data:`MARKER` as its own first
+line, naming the PR's current head commit:
 the reviewer posts it after ``/code-review high --fix`` and pushing the fixes: a subagent the authoring session
 hands the PR to, or the pack loop's review pass for its own PRs (house rules §2).
 
@@ -14,7 +16,8 @@ review findings real, but only 6 really MEDIUM+), so its fix step re-checks seve
 
 CI (``.github/workflows/pre-merge-review.yml``) sets the ``pre-merge review`` commit status on the head from
 :func:`check`. It reminds and records; it can't prove a review ran: anyone who may comment as a collaborator can
-post the marker (INVARIANTS.md).
+post the marker (INVARIANTS.md). A marker quoted, fenced or buried in the comment is not that author's review
+and does not count.
 """
 from __future__ import annotations
 
@@ -31,11 +34,23 @@ STATUS_CONTEXT = "pre-merge review"
 BASE = "dev"
 LEVELS = ("high", "xhigh", "max")
 MARKER = "<!-- pre-merge-review head={sha} level={level} -->"
-MARKER_RE = re.compile(r"<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->")
+# The comment's own first line, not a match anywhere in it. An unanchored search treated a quoted or buried
+# copy — text an outsider wrote, pasted into a trusted reply — as that comment's review.
+MARKER_RE = re.compile(
+    r"\A[ \t]*<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->[ \t]*(?:\r?\n|\Z)"
+)
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 WORKFLOW_GLOB = ".github/workflows/*"
-# a ``Pack:`` trailer line, or the pr-summary's "Audit packs" heading (``trailers.pr_markdown``)
-_PACK_PR_RE = re.compile(r"^(?:Pack:|#{1,6}[ \t]+Audit packs[ \t]*\r?$)", re.MULTILINE)
+# A pack id (the same shape as ``trailers._PACK_RE``) as a ``Pack:`` trailer line, or as the pr-summary table
+# quotes one (``| `pack-…` ``, ``trailers.summary_markdown``). A bare "Audit packs" heading is the PR template
+# and names no pack: CI has no pack store, so the id's shape is what can be checked, and a heading is not an id.
+_PACK_ID = r"pack-[a-z0-9][a-z0-9-]*"
+_TICK = "`"
+# ``Pack: <id>`` on its own line, or a pr-summary table cell that opens with a code-span pack id.
+_PACK_PR_RE = re.compile(
+    r"^(?:Pack:[ \t]+" + _PACK_ID + r"[ \t]*\r?$|\| " + _TICK + _PACK_ID + _TICK + ")",
+    re.MULTILINE,
+)
 
 
 @dataclass(frozen=True)
@@ -49,10 +64,13 @@ class Result:
 
 
 def is_pack_pr(body: str | None) -> bool:
-    """A PR an audit pack produced: it carries validate_patch evidence, so the size floor is waived.
+    """A PR an audit pack produced: its body names a pack id, so the size floor is waived.
 
-    The body is the author's free text: it never waives the sensitive, merge-policy or workflow gates."""
-    # Both markers anchored to a line of their own: a PR that merely mentions audit packs isn't one (#442e4c6b45)
+    The body is the author's free text. Only a ``Pack: <pack-id>`` trailer line, or the pr-summary table's
+    code-span pack id, counts. A heading such as ``## Audit packs`` names no pack and waives nothing. It never
+    waives the sensitive, merge-policy or workflow gates."""
+    # Both forms are a line of their own: a PR that merely mentions audit packs isn't one (#442e4c6b45), and
+    # neither is one whose body has only the template's "Audit packs" heading.
     return bool(_PACK_PR_RE.search(body or ""))
 
 
@@ -96,15 +114,34 @@ def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: i
     return ""
 
 
+def _author_may_mark(comment: Mapping[str, Any]) -> bool:
+    """This comment's own author may record a review: a trusted association, or the bot account.
+
+    GitHub sets ``user.type`` to ``Bot`` (and the login ends with ``[bot]``) on the app account. A contributor
+    cannot, so their comment never counts, including when a trusted reply merely quotes it."""
+    if str(comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS:
+        return True
+    user = comment.get("user")
+    if not isinstance(user, Mapping):
+        return False
+    if str(user.get("type") or "") == "Bot":
+        return True
+    return str(user.get("login") or "").endswith("[bot]")
+
+
 def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
-    """The level of the newest trusted review marker naming *head*, or ""."""
+    """The level of the newest trusted review marker naming *head*, or "".
+
+    The marker is checked against the comment that carries it, before that head counts as reviewed: the
+    comment's own author must be trusted (or the bot account), and the marker must be that comment's own
+    first line, not text quoted or buried in it."""
     level = ""
     for c in comments:
-        if str(c.get("author_association") or "").upper() not in TRUSTED_ASSOCIATIONS:
+        if not _author_may_mark(c):
             continue
-        for sha, lvl in MARKER_RE.findall(str(c.get("body") or "")):
-            if sha == head:
-                level = lvl
+        m = MARKER_RE.search(str(c.get("body") or ""))
+        if m and m.group(1) == head:
+            level = m.group(2)
     return level
 
 

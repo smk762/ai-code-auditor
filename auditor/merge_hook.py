@@ -344,7 +344,7 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
             sent = _alert_delivered(results)
             if not sent:
                 logger.error("llm health alert reached no target: %s", results)
-        except Exception:  # noqa: BLE001 - alerting never stops the refresh
+        except Exception:  # alerting never stops the refresh
             logger.exception("llm health alert failed")
             sent = False
         if sent:  # an alert that didn't go out is tried again on the next refresh, not held for a day

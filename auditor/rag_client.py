@@ -91,7 +91,7 @@ def post_documents(docs: list[dict[str, Any]], *, tags: list[str] | None = None,
         return {"ingested": False, "skipped": True, "count": 0,
                 "error": "INGEST_SHARED_SECRET is not set; rag-ingest rejects unsigned requests"}
     if session is None:
-        import requests as session  # noqa: N811 — module with the same .post as a Session
+        import requests as session  # module with the same .post as a Session
 
     collection = os.getenv("AI_AUDIT_RAG_COLLECTION", "audit_docs")
     result: dict[str, Any] = {"ingested": True, "skipped": False, "count": 0}
@@ -147,7 +147,7 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
 
     refuse("RAG search (rag-chat searches the suite's collection)")
     if session is None:
-        import requests as session  # noqa: N811
+        import requests as session  # module with the same .post as a Session
 
     headers = {"Content-Type": "application/json"}
     key = os.getenv("RAG_CHAT_API_KEY", "").strip()
@@ -225,7 +225,7 @@ def delete_documents(doc_ids: list[str], *, source: str = SOURCE, session: Any =
     if not secret:
         return {"deleted": False, "count": 0, "error": "INGEST_SHARED_SECRET is not set"}
     if session is None:
-        import requests as session  # noqa: N811
+        import requests as session  # module with the same .post as a Session
 
     result: dict[str, Any] = {"deleted": True, "count": 0, "points": 0}
     for start in range(0, len(ids), DELETE_BATCH):

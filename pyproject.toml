@@ -87,6 +87,8 @@ files = ["auditor", "conductor", "pipelines", "patterns", "semantic", "wiki", "e
 ignore_missing_imports = true
 # `pack.status == "resolvd"` is an error: a Literal status compared with a value it can never be
 strict_equality = true
+# a `type: ignore` mypy no longer needs is an error, so a stale one can't sit there to be copied (tests/test_waiver_ratchet.py)
+warn_unused_ignores = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

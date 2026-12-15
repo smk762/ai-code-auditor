@@ -245,15 +245,27 @@ def _clone_url_error(url: str) -> str:
     return "only https:// and ssh remotes may be cloned"
 
 
+def mirrors_config_path(path: str | Path | None = None) -> Path:
+    """The mirror set's file: *path*, else ``config/repo_mirrors.yaml`` or the active profile's
+    (``auditor.profile.config_path``)."""
+    return Path(path or _config_path("repo_mirrors.yaml"))
+
+
 def load_mirrors_config(path: str | Path | None = None) -> dict[str, Any]:
-    """The mirror set: ``config/repo_mirrors.yaml``, or the active profile's (``auditor.profile.config_path``)."""
-    p = Path(path or _config_path("repo_mirrors.yaml"))
+    """The mirror set (:func:`mirrors_config_path`); ``{}`` when the file is missing. ValueError when it isn't a
+    mapping, its ``mirrors`` isn't a list of mappings, or it doesn't decode; OSError or YAMLError as read."""
+    p = mirrors_config_path(path)
     if not p.exists():
         return {}
     cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{p}: expected a mapping")
+    items = cfg.get("mirrors")
+    if items is not None and not (isinstance(items, list) and all(isinstance(i, dict) for i in items)):
+        raise ValueError(f"{p}: mirrors must be a list of mappings")
     if cfg.get("mirror_root"):
         cfg["mirror_root"] = host_path(cfg["mirror_root"])
-    for item in cfg.get("mirrors") or []:
+    for item in items or []:
         if item.get("path"):
             item["path"] = host_path(item["path"])
     return cfg

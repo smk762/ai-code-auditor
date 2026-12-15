@@ -301,7 +301,7 @@ def _again(tree: Path) -> None:
 
 
 def _http_error(code: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError("http://audit.invalid/audit/validate_patch", code, "x", {}, None)  # type: ignore[arg-type]
+    return urllib.error.HTTPError("http://audit.invalid/audit/validate_patch", code, "x", {}, None)
 
 
 def test_a_patch_that_did_not_apply_goes_back_to_the_model_and_never_opens_a_pr(tree: Path, tmp_path: Path, keys,
@@ -389,19 +389,30 @@ def test_a_session_is_told_its_limits_as_the_loop_enforces_them(tree: Path, tmp_
 
 
 def test_the_loops_commit_and_push_run_no_hook_and_carry_no_secret(tree: Path, tmp_path: Path, keys,
-                                                                 outside_models_allowed) -> None:
+                                                                 outside_models_allowed, monkeypatch) -> None:
+    """pack-ai-code-auditor-0e4030ef95: the env is read from the git calls the run made, not from _commit_env
+    alone, so a commit or push that passed os.environ (or nothing, which inherits it) would fail here."""
     marker = tmp_path / "hooked"
     for name in ("pre-commit", "commit-msg", "post-commit", "pre-push"):
         hook = tree / ".git" / "hooks" / name
         hook.parent.mkdir(exist_ok=True)
         hook.write_text(f"#!/bin/sh\necho {name} >> {marker}\n")
         hook.chmod(0o755)
+    real, seen = fix_loop._git, []
+
+    def recording(cwd, *args, env=None, **kw):
+        if args[:1] in (("commit",), ("push",)):
+            seen.append((args[0], dict(os.environ if env is None else env)))
+        return real(cwd, *args, env=env, **kw)
+
+    monkeypatch.setattr(fix_loop, "_git", recording)
     res, _ = _run(tree, Provider(FIX, VALIDATE), Api(RESOLVED), tmp_path)
     assert res["result"].startswith("RESULT: resolved") and not marker.exists()
     assert _git(tree, "rev-parse", "HEAD") == _git(tree, "rev-parse", "origin/fix/pack-loop-p1")
-    env = fix_loop._commit_env()
-    assert "XAI_API_KEY" not in env and not [k for k in env if k.startswith("AI_AUDIT_")] and env["TZ"] == "UTC"
-    assert KEY not in env.values() and SHARED not in env.values() and "PATH" in env
+    assert [cmd for cmd, _ in seen] == ["commit", "push"]
+    for _cmd, env in seen:
+        assert "XAI_API_KEY" not in env and not [k for k in env if k.startswith("AI_AUDIT_")] and env["TZ"] == "UTC"
+        assert KEY not in env.values() and SHARED not in env.values() and "PATH" in env
 
 
 def test_a_sensitive_change_opens_as_a_draft_even_when_resolved(tree: Path, tmp_path: Path, keys,
@@ -422,7 +433,7 @@ def test_giving_up_records_feedback_and_changes_nothing(tree: Path, tmp_path: Pa
 
 
 def test_a_pack_another_agent_holds_is_left_alone(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
-    held = urllib.error.HTTPError("http://x", 409, "Conflict", None, None)  # type: ignore[arg-type]
+    held = urllib.error.HTTPError("http://x", 409, "Conflict", None, None)
     provider = Provider(FIX, VALIDATE)
     res, prs = _run(tree, provider, Api(claim_error=held), tmp_path)
     assert res["result"].startswith("RESULT: blocked") and provider.bodies == [] and prs == []

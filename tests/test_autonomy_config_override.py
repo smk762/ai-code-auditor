@@ -78,8 +78,8 @@ def test_unset_reads_the_default_path(monkeypatch) -> None:
 
 
 def test_another_file_in_config_is_refused(tmp_path: Path, monkeypatch) -> None:
-    """Only the checked-in autonomy.yaml: another config file loads with no error as a policy with no sensitive list,
-    and a missing one as the defaults."""
+    """Only the checked-in autonomy.yaml: another config file would load with no error as a policy with no sensitive
+    list, and a missing one would be refused anyway."""
     for other in (ROOT / "config" / "comparisons.yaml", ROOT / "config" / "no-such-file.yaml", ROOT / "config"):
         monkeypatch.setenv(ENV, str(other))
         with pytest.raises(au.ConfigRefused):

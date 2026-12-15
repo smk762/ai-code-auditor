@@ -87,6 +87,20 @@ def test_payload_carries_the_argus_summary_and_link():
     assert "summary" not in STATUS  # the published status is not mutated
 
 
+def test_fallback_payload_includes_summary_and_link(monkeypatch):
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit:8765")
+    payload = webhook.build_payload(None)
+    assert payload["summary"] == "Auditor rest"
+    assert payload["link"] == "http://audit:8765/reports/mithrandir/LATEST.md"
+    assert payload["type"] == "auditor_rest"
+    assert payload["artifact_url"] == "http://audit:8765/reports/mithrandir/LATEST.json"
+
+    pointed = webhook.build_payload({}, artifact_url="http://audit:8765/custom.json")
+    assert pointed["summary"] == "Auditor rest"
+    assert pointed["link"] == "http://audit:8765/reports/mithrandir/LATEST.md"
+    assert pointed["artifact_url"] == "http://audit:8765/custom.json"
+
+
 def test_no_extra_targets_by_default(posts):
     calls, _ = posts
     assert webhook.notify_extra_targets(status=STATUS) == []

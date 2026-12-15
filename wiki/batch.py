@@ -18,8 +18,6 @@ import fcntl
 import hashlib
 import json
 import logging
-import os
-import tempfile
 import time
 import uuid
 from collections.abc import Iterator
@@ -29,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import secret_screen
+from auditor.fsutil import atomic_write_text
 from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
 
 logger = logging.getLogger(__name__)
@@ -149,15 +148,7 @@ def _usage_dict(usage: Any) -> dict[str, Any]:
 def _write_atomic(path: Path, text: str) -> None:
     """Write via a temp file unique to this writer, then replace: concurrent writers never share
     (or steal) a temp path, and a reader never sees a truncated file."""
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    os.close(fd)
-    tmp = Path(name)
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    atomic_write_text(path, text)
 
 
 class StateUnreadable(RuntimeError):
@@ -268,7 +259,7 @@ class Runner:
             r.cost = get_ledger().record_usage(self.lane, owed.get("model", ""), owed.get("usage") or {},
                                                batch=bool(owed.get("batch")), note=owed.get("note", ""),
                                                key=owed.get("key"))
-        except Exception:  # noqa: BLE001 — a ledger failure must not lose the stored reply or abort the stage
+        except Exception:  # a ledger failure must not lose the stored reply or abort the stage
             logger.exception("could not record spend for %s in the %s lane; its reply is kept", r.custom_id, self.lane)
             return False
         r.unpaid = None
@@ -279,7 +270,7 @@ class Runner:
     def _release(self, custom_ids: list[str]) -> None:
         try:
             get_ledger().release(custom_ids)
-        except Exception:  # noqa: BLE001 — an unreleased reservation lapses on its own; never lose a reply over it
+        except Exception:  # an unreleased reservation lapses on its own; never lose a reply over it
             logger.exception("could not release %d reservation(s) in the %s lane", len(custom_ids), self.lane)
 
     def _release_unsent(self, todo: list[Request]) -> None:
@@ -381,7 +372,7 @@ class Runner:
                     continue
             try:
                 harvested = self._harvest(batch_id, info.get("notes", {}), StageStats())
-            except Exception as exc:  # noqa: BLE001 — only a batch that is gone for good is dropped
+            except Exception as exc:  # only a batch that is gone for good is dropped
                 if not _gone(exc):
                     raise  # transient: keep it, so a rerun harvests it rather than paying again
                 logger.warning("batch %s can no longer be fetched (%s); dropping it from %s",
@@ -491,7 +482,7 @@ class Runner:
                 if 400 <= (getattr(exc, "status_code", None) or 0) < 500:  # refused: nothing was submitted
                     try:
                         self._update_state(lambda batches, key=key: batches.pop(key, None))
-                    except Exception:  # noqa: BLE001 — the API error is the one to raise; the intent is dropped later
+                    except Exception:  # the API error is the one to raise; the intent is dropped later
                         logger.exception("could not drop intent %s from %s", key, self.state_path.name)
                 if _usage_limited(exc):  # chunks already submitted are in _batches.json: a rerun harvests them
                     raise _usage_limit_stop(stage, exc) from exc
@@ -512,7 +503,7 @@ class Runner:
                              batch.id, self.state_path)
                 try:
                     self.client.messages.batches.cancel(batch.id)
-                except Exception:  # noqa: BLE001 — the state error is the one to raise
+                except Exception:  # the state error is the one to raise
                     logger.exception("could not cancel unrecorded batch %s: cancel it by hand", batch.id)
                 raise
             stats.batch_ids.append(batch.id)
@@ -525,7 +516,7 @@ class Runner:
             try:
                 with self.client.messages.stream(**_screened(req)) as stream:
                     msg = stream.get_final_message()
-            except Exception as exc:  # noqa: BLE001 — recorded per request, the stage goes on
+            except Exception as exc:  # recorded per request, the stage goes on
                 if _usage_limited(exc):  # every later request would be refused too
                     raise _usage_limit_stop(stage, exc) from exc
                 r = Result(req.custom_id, error=f"{type(exc).__name__}: {exc}"[:500])

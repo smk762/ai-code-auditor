@@ -40,7 +40,7 @@ def test_an_outside_scan_provider_never_sends_a_repo_that_did_not_opt_in(private
 def test_an_outside_conductor_model_never_sends_a_repo_that_did_not_opt_in(private_repo: str, monkeypatch) -> None:
     calls: list[str] = []
     mod = ModuleType("litellm")
-    mod.completion = lambda **kw: calls.append(kw["model"]) or SimpleNamespace(  # type: ignore[attr-defined]
+    mod.completion = lambda **kw: calls.append(kw["model"]) or SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))],
         usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
     monkeypatch.setitem(sys.modules, "litellm", mod)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tests.test_wiki_rag_packs import _Resp, _wiki, fake  # noqa: F401  (fixture)
+from tests.test_wiki_rag_packs import _Resp, _wiki
 from wiki import rag
 
 
@@ -16,7 +16,7 @@ def _vanish_overview(tmp_path: Path) -> None:
     (d / "overview.md").unlink()
 
 
-def test_a_failed_retire_of_vanished_pages_fails_the_run(fake, tmp_path: Path, monkeypatch) -> None:  # noqa: F811
+def test_a_failed_retire_of_vanished_pages_fails_the_run(fake, tmp_path: Path, monkeypatch) -> None:
     _vanish_overview(tmp_path)
     post = fake.post
 
@@ -37,7 +37,7 @@ def test_a_failed_retire_of_vanished_pages_fails_the_run(fake, tmp_path: Path, m
     assert r["ingested"] and r["retired"] == 2
 
 
-def test_a_missing_secret_on_retire_stops_like_a_skipped_send(fake, tmp_path: Path, monkeypatch) -> None:  # noqa: F811
+def test_a_missing_secret_on_retire_stops_like_a_skipped_send(fake, tmp_path: Path, monkeypatch) -> None:
     _vanish_overview(tmp_path)
     (tmp_path / "wiki" / "zz").mkdir()
     (tmp_path / "wiki" / "zz" / "INDEX.json").write_text(json.dumps({"pages": []}))

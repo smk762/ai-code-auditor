@@ -208,7 +208,7 @@ def _hub_on(app, monkeypatch, answers: list) -> tuple[server_merge.GitHubMergeHu
 
 
 def _http(code: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError("https://api.github.com/x", code, "nope", {}, None)  # type: ignore[arg-type]
+    return urllib.error.HTTPError("https://api.github.com/x", code, "nope", {}, None)
 
 
 def test_a_401_on_a_cached_token_mints_once_more_and_retries_once(app, monkeypatch) -> None:

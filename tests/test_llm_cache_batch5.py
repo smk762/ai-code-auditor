@@ -43,6 +43,6 @@ def test_a_legacy_hit_never_overwrites_a_newer_row(tmp_path: Path) -> None:
     hit = cache._fresh("old")
     assert hit is not None
     real_fresh = cache._fresh
-    cache._fresh = lambda k: None if k == "new" else real_fresh(k)  # type: ignore[method-assign]
+    cache._fresh = lambda k: None if k == "new" else real_fresh(k)
     assert cache.get("new", "old") == "legacy"
     assert _row(db, "new")[0] == "current"

@@ -176,7 +176,7 @@ def _rel(obj: Any) -> str:
         from auditor.repo_paths import rel_path
 
         return rel_path(repo, path)
-    except Exception:  # noqa: BLE001 — a path this can't anchor keeps its base name rather than a host path
+    except Exception:  # a path this can't anchor keeps its base name rather than a host path
         logger.debug("dropped findings: could not anchor %s", path, exc_info=True)
         return Path(path).name
 
@@ -215,7 +215,7 @@ def write_quietly(rec: Record, output_dir: str | Path | None = None) -> str:
     """The nightly step's write. Never raises: a lost record must not fail the run."""
     try:
         return str(write(rec, output_dir))
-    except Exception as exc:  # noqa: BLE001 — reported, never fatal to the nightly run
+    except Exception as exc:  # reported, never fatal to the nightly run
         logger.exception("dropped findings: write failed")
         return f"failed: {exc}"
 

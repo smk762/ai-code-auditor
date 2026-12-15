@@ -398,6 +398,6 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
     except InterpreterMismatch as exc:
         logger.warning("test env check skipped: %s", exc)
         return {"skipped": str(exc)[:300]}
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller
-        logger.warning("test env check failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller
+        logger.warning("test env check failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
