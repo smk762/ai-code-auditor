@@ -1,7 +1,8 @@
 # The agent box (auditor/agent_box.py): pack-loop sessions on a Claude model run in a throwaway container with only
 # their own clone, their agent token and an agent GitHub App token, and reach only the hosts below through a proxy.
-# Off until a person turns it on (`ai-audit pack-loop --box` runs one night in it regardless).
-enabled: false
+# On since 2026-12-16 (harness change: autonomy, judged on the pack loop's resolve rate, expect hold).
+# `ai-audit pack-loop --no-box` runs one night outside it; AI_AUDIT_AGENT_BOX=0 turns it off without a commit.
+enabled: true
 image: argus-agent-box:latest
 proxy_image: argus-agent-box-proxy:latest
 network: argus-agent-box

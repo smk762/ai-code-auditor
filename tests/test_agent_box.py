@@ -305,7 +305,7 @@ def test_wanted_follows_the_env_then_the_config():
     on = agent_box.BoxConfig(enabled=True)
     assert agent_box.wanted(on, {}) and not agent_box.wanted(CFG, {})
     assert not agent_box.wanted(on, {agent_box.ENV_VAR: "0"}) and agent_box.wanted(CFG, {agent_box.ENV_VAR: "1"})
-    assert not agent_box.load_config().enabled  # off in the checked-in config until a person turns it on
+    assert agent_box.load_config().enabled  # a person turned it on (2026-12-16); turning it off is a person's commit too
 
 
 # ── the pack loop's boxed session ────────────────────────────────────────────
