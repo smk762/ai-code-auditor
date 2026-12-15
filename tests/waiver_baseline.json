@@ -132,9 +132,6 @@
  "auditor/reland.py": {
   "noqa: BLE001": 1
  },
- "auditor/repo_paths.py": {
-  "noqa: BLE001": 1
- },
  "auditor/repo_readiness.py": {
   "noqa: BLE001": 4
  },

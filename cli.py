@@ -823,6 +823,14 @@ def _build_parser() -> argparse.ArgumentParser:
     pr_.add_argument("--json", action="store_true", help="Print the full report as JSON")
     pr_.add_argument("--cached", action="store_true", help="Show the last report instead of re-reading the docs")
 
+    vt = sub.add_parser("verification-targets", help="Where each repo would gain from a property test or a formal "
+                        "check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; "
+                        "the tool and the property per language (report-only, no LLM)")
+    vt.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
+    vt.add_argument("--top", type=int, default=3, help="Targets per repo (default 3)")
+    vt.add_argument("--json", action="store_true", help="Print the full report as JSON")
+    vt.add_argument("--cached", action="store_true", help="Show the last report instead of re-reading the mirrors")
+
     gh = sub.add_parser("guard-check", help="Write-time guard rules on one file (the Claude Code PostToolUse hook; "
                         "advice, never evidence)")
     gh.add_argument("--file", default="", help="Check this file and print its hits (default: read the hook's JSON on stdin)")
@@ -1547,6 +1555,29 @@ def _run_readiness(args) -> None:
             print(f"    would open {pid}")
 
 
+def _run_verification_targets(args) -> None:
+    from auditor import verification_targets as vt
+    from auditor.repo_paths import MirrorsUnreadable
+
+    out = _output_dir_default()
+    if args.top < 1:
+        raise SystemExit("--top must be at least 1.")
+    try:
+        rep = vt.load_report(out) if args.cached else vt.run(out, repos=args.repo or None, top=args.top)
+    except MirrorsUnreadable as exc:
+        raise SystemExit(f"verification-targets: {exc}; the last report is kept") from exc
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if rep is None:
+        raise SystemExit("No verification-targets report yet; run `ai-audit verification-targets` first.")
+    if args.json:
+        repos = rep.get("repos") or {}
+        print(json.dumps({**rep, "repos": {n: r for n, r in repos.items() if not args.repo or n in args.repo}},
+                         indent=2, default=str))
+        return
+    print(vt.render(rep, args.repo))
+
+
 def _run_prose_rules(args) -> None:
     from auditor import prose_rules as pr
 
@@ -1747,6 +1778,11 @@ def _run_awaiting_evidence(args: argparse.Namespace) -> None:
     rep = awaiting_evidence.run(out, limit=args.limit, timeout_s=args.timeout, dry_run=args.dry_run)
     if args.json:
         print(json.dumps(rep, indent=2))
+    elif rep.get("skipped"):
+        print(f"awaiting-evidence skipped: {rep['skipped']}")
+    if rep.get("skipped"):
+        raise SystemExit(1)  # nothing was validated: a caller checking the exit code must see that
+    if args.json:
         return
     print(f"{len(rep['outcomes'])} awaiting-evidence PRs: "
           + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
@@ -3788,6 +3824,8 @@ def main() -> None:
         _run_watchdog(args, _output_dir_default())
     elif args.command == "prose-rules":
         _run_prose_rules(args)
+    elif args.command == "verification-targets":
+        _run_verification_targets(args)
     elif args.command == "guard-check":
         _run_guard_check(args)
     elif args.command == "wiki":
