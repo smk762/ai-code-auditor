@@ -296,7 +296,25 @@ def simulate(o: Observed, n: int, *, rule: str, confirm: float = 1.0, label_days
 
 
 def _binom_cdf(k: int, n: int, p: float) -> float:
-    return sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k + 1))
+    """P(X <= k) for X ~ Binomial(n, p).
+
+    Each term is ``exp(lgamma(n+1) - lgamma(i+1) - lgamma(n-i+1) + i*log(p) + (n-i)*log1p(-p))``.
+    ``math.comb(n, i)`` times a float overflows once the coefficient exceeds ~1.8e308 (n ≈ 1030 near i ≈ n/2),
+    and ``p**i`` can underflow to 0 while the coefficient is still huge. p in {0, 1} is handled apart from the logs.
+    """
+    if k < 0:
+        return 0.0
+    if k >= n:
+        return 1.0
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 0.0
+    log_p = math.log(p)
+    log_q = math.log1p(-p)
+    log_n = math.lgamma(n + 1)
+    return sum(math.exp(log_n - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * log_p + (n - i) * log_q)
+               for i in range(k + 1))
 
 
 def bound(n: int, rule: str, alpha: float = 0.05) -> float:
