@@ -29,7 +29,7 @@ stateDiagram-v2
     open --> obsolete : pack GC, the code is gone
     wontfix --> open : reported again, or a person reopens it
     note right of in_progress
-        claimed and in_progress are held, so a claim is refused
+        claimed and in_progress are held: a claim is refused unless forced
     end note
     note left of resolved
         a person can resolve from any status, with a reason of 20+ characters
@@ -39,8 +39,8 @@ stateDiagram-v2
 | Status | Means | Offered to agents | A claim may take it | Open work |
 |---|---|---|---|---|
 | `open` | Waiting for an agent. | yes | yes | yes |
-| `claimed` | An agent holds it. A second claim is refused. | no | no | yes |
-| `in_progress` | The holder is fixing it. A second claim is refused. | no | no | yes |
+| `claimed` | An agent holds it. Another claim is refused; only a forced claim (the holder's own) takes it. | no | no | yes |
+| `in_progress` | The holder is fixing it. Another claim is refused; only a forced claim (the holder's own) takes it. | no | no | yes |
 | `unverified` | validate_patch passed, but without the evidence the pack needs (a test that fails without the fix). | yes | yes | yes |
 | `resolved` | Fixed, proven by validate_patch, or closed by a person's override with a reason. | no | yes | no |
 | `wontfix` | Judged not a defect here, with a note saying why. | no | yes | no |

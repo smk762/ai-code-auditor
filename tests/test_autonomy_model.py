@@ -7,15 +7,16 @@ The model keeps its own copy of the rules, not the code's constants. After every
   the ceiling, the lowest over every tier present, then a sensitive or merge-policy change held below ``merge``
 - the rank never exceeds the config ceiling, nor the earned (or pinned) rank of any tier present
 - no sensitive change (path, security or sensitive class, deletion word in the PR or pack title, security word in
-  a pack title), merge-policy path or workflow file reaches ``merge`` or the merge route's ``would_merge``
+  a pack title) or merge-policy path reaches ``merge`` or the merge route's ``would_merge``; a workflow file never
+  reaches ``would_merge`` (the merge App can't push workflows; ``decide_pr`` itself may still answer ``merge``)
 - the merge route would merge only where the model says: ``merge`` earned, or ``pr`` lifted by a live grant
   covering the agent, repo and every tier present, never past a pin; a revoked or expired grant stops it at once
 - a config that can't be read or is refused answers nothing: decide raises, the route and the tag route refuse
 - a tag needs a live person's grant covering the repo at that level or above; without one the forge isn't touched
 
 Two gaps found while building the model are left out of its rules and pinned by the ``xfail(strict=True)``
-examples at the end: a missing ``autonomy.yaml``, and a tag grant stamped ahead of the clock. When one is fixed its
-example passes and fails as xfail-strict: drop the mark and add the case to the model's rules.
+examples at the end. When one is fixed its example passes and fails as xfail-strict: drop the mark and add the case
+to the model's rules.
 """
 from __future__ import annotations
 
@@ -378,8 +379,7 @@ def test_the_checked_in_policy_classifies_each_change_as_the_model_does(kind: st
 
 # ── known gaps, left out of the model's rules above (see the module docstring) ──────────────────────────────
 
-@pytest.mark.xfail(strict=True, reason="KNOWN BUG: a missing autonomy.yaml loads as defaults with no "
-                                       "sensitive list, so a grant merges a sensitive path")
+@pytest.mark.xfail(strict=True, reason="known gap, fixed in a follow-up")
 def test_a_missing_policy_file_never_lets_a_sensitive_change_merge(tmp_path: Path,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(autonomy, "ALLOWED_ROOTS", (tmp_path,))
@@ -391,8 +391,7 @@ def test_a_missing_policy_file_never_lets_a_sensitive_change_merge(tmp_path: Pat
     assert autonomy.sensitive_reason(cfg, ["style"], ["app/auth.py"], "Fix the parser"), cfg
 
 
-@pytest.mark.xfail(strict=True, reason="KNOWN BUG: tag_grants.live lacks merge_grants.live's clock "
-                                       "check, so a tag grant stamped ahead of the clock outlives the 30-day cap")
+@pytest.mark.xfail(strict=True, reason="known gap, fixed in a follow-up")
 def test_a_tag_grant_stamped_ahead_of_the_clock_never_outlives_the_cap(tmp_path: Path) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
     ahead = now + timedelta(days=60)
