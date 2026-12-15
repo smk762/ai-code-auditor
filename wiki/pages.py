@@ -12,7 +12,7 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_join
 
-from auditor.repo_resolver import resolve_repo_path
+from auditor.repo_resolver import RESOLVE_ERRORS, resolve_repo_path
 
 PAGE_MODEL = "claude-opus-5-5"
 PAGE_EFFORT = "medium"
@@ -102,7 +102,7 @@ def _readme_and_notes(repo, notes: list[dict[str, Any]]) -> list[str]:
     try:
         readme = readme_file(resolve_repo_path(repo))
         readme_text = readme.read_text(encoding="utf-8", errors="replace") if readme else None
-    except Exception:  # noqa: BLE001 — a missing or unreadable README is fine
+    except RESOLVE_ERRORS:  # a missing or unreadable README is fine
         readme, readme_text = None, None
     if readme and readme_text is not None:
         parts += [f"\n## {readme.name}\n", readme_text[:README_MAX_CHARS]]

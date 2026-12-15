@@ -137,6 +137,6 @@ def previous_night_errors(output_dir: str | Path, run_id: str, tz: str = "UTC") 
             if night_of(at, tz) == want and (best is None or at >= best[0]):
                 best = (at, rec)
         return errors_of(best[1]) if best else None
-    except Exception as exc:  # noqa: BLE001 — the lookup must never stop the night's wrap-up
-        logger.warning("previous night's scanner errors unavailable: %s", exc)
+    except Exception as exc:  # the lookup must never stop the night's wrap-up
+        logger.warning("previous night's scanner errors unavailable: %s", exc, exc_info=True)
         return None

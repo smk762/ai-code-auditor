@@ -935,8 +935,8 @@ def rebuild_index(output_dir: str | Path, *, public_base_url: str = "") -> dict[
                 continue
             try:  # one malformed pack must not leave INDEX.json stale for every other pack
                 entries.append(_index_entry(AgentCodingPack.from_dict(data), output_dir, yaml_path, public_base_url))
-            except Exception as exc:  # noqa: BLE001 — skip the pack, keep the rebuild
-                logger.warning("skip malformed pack %s: %s", yaml_path, exc)
+            except Exception as exc:  # skip the pack, keep the rebuild
+                logger.warning("skip malformed pack %s: %s", yaml_path, exc, exc_info=True)
         return _write_index(output_dir, entries)
 
 
@@ -1886,8 +1886,8 @@ def dedupe_packs(
     if closed and pack_rag_ingest_enabled():
         try:
             ingest_packs_to_rag(closed, output_dir=output_dir)  # retires them (wontfix)
-        except Exception as exc:  # noqa: BLE001 — the next emit re-syncs
-            logger.warning("RAG retire of duplicate packs failed: %s", exc)
+        except Exception as exc:  # the next emit re-syncs
+            logger.warning("RAG retire of duplicate packs failed: %s", exc, exc_info=True)
     return done
 
 
@@ -2200,8 +2200,8 @@ def emit_world_model_packs(
                     continue
                 try:
                     root = resolve_repo_path(repo)
-                except Exception as exc:  # noqa: BLE001 — one unresolvable repo must not stop the rest
-                    logger.warning("skipping %s: can't resolve its path: %s", repo.name, exc)
+                except Exception as exc:  # one unresolvable repo must not stop the rest
+                    logger.warning("skipping %s: can't resolve its path: %s", repo.name, exc, exc_info=True)
                     continue
                 if not root.exists():
                     continue
@@ -2268,8 +2268,9 @@ def refresh_pack_rag(output_dir: str | Path, updated: dict[str, Any] | None) -> 
         return None
     try:
         return ingest_packs_to_rag([AgentCodingPack.from_dict(updated)], output_dir=output_dir)
-    except Exception as exc:  # noqa: BLE001 — the status change stands; the next emit re-syncs
-        logger.warning("pack status RAG refresh failed for %s: %s", updated.get("id") or updated.get("work_item_id"), exc)
+    except Exception as exc:  # the status change stands; the next emit re-syncs
+        logger.warning("pack status RAG refresh failed for %s: %s", updated.get("id") or updated.get("work_item_id"), exc,
+                       exc_info=True)
         return {"ingested": False, "error": str(exc)[:300]}
 
 

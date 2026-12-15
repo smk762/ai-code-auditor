@@ -213,8 +213,8 @@ def run_outside(sub: list[dict[str, Any]], decisions: list[dict[str, Any]], syst
             user = "\n\n".join(_item(k, rel, ctx) for k, (_i, rel, ctx) in enumerate(chunk))
             try:
                 text = client.complete(system, user, note=f"classes:council-outside:{PROMPT_VERSION}")
-            except Exception as exc:  # noqa: BLE001 — one failed chunk leaves the rest to measure
-                logger.warning("outside model %s failed a chunk: %s", client.model, exc)
+            except Exception as exc:  # one failed chunk leaves the rest to measure
+                logger.warning("outside model %s failed a chunk: %s", client.model, exc, exc_info=True)
                 text = ""
             parsed = parse_verdicts(text, len(chunk), valid)
             failed += not any(parsed)

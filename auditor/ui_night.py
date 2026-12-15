@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from auditor.page_section import section
 from conductor.scanner_failures import label, scanner_keys
 
 logger = logging.getLogger(__name__)
@@ -215,10 +216,9 @@ def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: d
     findings = (rec or {}).get("findings") or {}
     spend = None
     if start:
-        try:
-            spend = _spend(start, min(end or start + MAX_SESSION_SPAN, start + MAX_SESSION_SPAN))
-        except Exception as exc:  # noqa: BLE001 — ledger trouble must not hide the night
-            logger.warning("night: spend unavailable: %s", exc)
+        # ledger trouble must not hide the night
+        spend = section("spend", lambda: _spend(start, min(end or start + MAX_SESSION_SPAN, start + MAX_SESSION_SPAN)),
+                        None, page="night")
     out: dict[str, Any] = {
         "run_id": run_dir.name,
         "started_at": start.isoformat() if start else None,

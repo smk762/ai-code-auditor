@@ -21,6 +21,11 @@ BRANCH_PREFERENCE: tuple[str, ...] = ("dev", "main", "master")
 GIT_LOCAL_TIMEOUT_S = 60
 GIT_NETWORK_TIMEOUT_S = 600
 
+# What resolving a repo and reading its checkout raise when the checkout is missing or unreadable (OSError), a
+# path or name is refused (ValueError) or a git step fails (RuntimeError): the errors a caller that can go without
+# the repo catches. Anything else is a bug.
+RESOLVE_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, RuntimeError)
+
 # A cache directory name: one path segment, so ``cache_root / name`` stays inside the cache, and
 # starting with a letter or digit, so it is never ``.``/``..`` or (with a cache path of ``.``) an option.
 _SAFE_REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")

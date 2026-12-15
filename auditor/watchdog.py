@@ -490,8 +490,8 @@ def agent_models(now: float) -> list[tuple[str, str]]:
                 seen.add(caller)
                 if m := model_of_agent(caller.removeprefix("agent:")):
                     out.append((f"requests by {caller.removeprefix('agent:')}", m))
-    except Exception as exc:  # noqa: BLE001 — the other sources still count
-        logger.info("prices: action log unreadable: %s", exc)
+    except Exception as exc:  # the other sources still count
+        logger.info("prices: action log unreadable: %s", exc, exc_info=True)
     return out
 
 

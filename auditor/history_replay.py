@@ -609,8 +609,8 @@ def mirror_landings(real: list[dict[str, Any]], output_dir: Path, since: datetim
         changes = {r: MirrorCommits(p).path_changes(since.isoformat()) for r, p in paths.items()
                    if (p / ".git").exists()}
         return fix_landings([pack_view(p) for p in real], changes, load_prs_cache(output_dir), since=since)
-    except Exception as exc:  # noqa: BLE001 — without landings, fixes are dated by their resolution
-        logger.warning("fix landing lookup failed: %s", exc)
+    except Exception as exc:  # without landings, fixes are dated by their resolution
+        logger.warning("fix landing lookup failed: %s", exc, exc_info=True)
         return None
 
 

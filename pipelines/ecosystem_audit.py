@@ -114,7 +114,8 @@ def _scan_and_extract(
             units: list[CodeUnit] = []
             for file_path in files:
                 units.extend(extract_code_units(repo.name, file_path))
-        except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the ecosystem pass
+        except Exception as repo_exc:  # one bad repo must not stop the ecosystem pass
+            logger.warning("ecosystem audit: %s failed: %s", repo.name, repo_exc, exc_info=True)
             upsert_repo_run(meta.run_id, repo.name, "failed", attempts=1, error_message=str(repo_exc))
             write_checkpoint("ecosystem-audit", meta.run_id, repo.name, "failed", {"error": str(repo_exc)})
             meta.add_error(f"{repo.name}: {repo_exc}")
@@ -225,8 +226,8 @@ def run() -> None:
 
             try:
                 annotate_copy_risk(extraction_candidates, repo_roots, load_prs_cache(cfg.output_dir))
-            except Exception as exc:  # noqa: BLE001 — the candidates still go out, unranked by copy risk
-                logger.warning("copy risk not computed: %s", exc)
+            except Exception as exc:  # the candidates still go out, unranked by copy risk
+                logger.warning("copy risk not computed: %s", exc, exc_info=True)
             write_extraction_candidates_yaml(extraction_candidates, output_dir=cfg.output_dir, ecosystem_name="smk-stack")
             write_extraction_candidates_markdown(extraction_candidates, output_dir=cfg.output_dir)
             meta.mark_stage("pattern_mining", int((time.monotonic() - t2) * 1000))

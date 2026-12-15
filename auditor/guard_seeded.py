@@ -482,8 +482,8 @@ def run(output_dir: str | Path | None = None, *, packs_from: str | Path | None =
         try:
             guards.append(eval_guard(pack, cls, repo, rec, mpaths.get(repo), seeds.get(cls, []), runner=runner,
                                      tracer=tracer, rng=rng, rule_runner=rule_runner))
-        except Exception as exc:  # noqa: BLE001 — one guard's breakage is recorded, not fatal to the eval
-            logger.warning("guard seeded eval: %s %s failed: %s", pack, repo, exc)
+        except Exception as exc:  # one guard's breakage is recorded, not fatal to the eval
+            logger.warning("guard seeded eval: %s %s failed: %s", pack, repo, exc, exc_info=True)
             guards.append(GuardResult(pack=pack, repo=repo, cls=cls, proof_status=str((rec.get("proof") or {})
                                       .get("status") or ""), commit=str(rec.get("commit") or ""), status="invalid",
                                       note=f"eval crashed: {str(exc)[:300]}"))

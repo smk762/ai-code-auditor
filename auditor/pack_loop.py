@@ -1110,8 +1110,9 @@ def recover(output_dir: Path, api: Api, checkout_map: dict[str, Path]) -> list[s
                 if exc.code not in (404, 409):  # moved on or gone: no claim of ours left to free
                     logger.warning("pack-loop: couldn't release %s, keeping its worktree for a retry: %s", pack_id, exc)
                     continue
-            except Exception as exc:  # noqa: BLE001 — one bad pack must not stop the others' recovery
-                logger.warning("pack-loop: couldn't release %s, keeping its worktree for a retry: %s", pack_id, exc)
+            except Exception as exc:  # one bad pack must not stop the others' recovery
+                logger.warning("pack-loop: couldn't release %s, keeping its worktree for a retry: %s", pack_id, exc,
+                               exc_info=True)
                 continue
             if remove_if_empty(checkout, Path(wt.path), branch):
                 done.append(f"{repo}: {branch}")
@@ -1276,8 +1277,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 if now_status in CLAIMED:
                     why = o.subtype or (o.error and "error") or "no result"
                     api.release(pick.id, now_status, f"pack-loop: session ended without a PR ({why}); claim released")
-            except Exception as exc:  # noqa: BLE001 — the worktree stays, so recover() retries it on the next run
-                logger.warning("pack-loop: couldn't release %s: %s", pick.id, exc)
+            except Exception as exc:  # the worktree stays, so recover() retries it on the next run
+                logger.warning("pack-loop: couldn't release %s: %s", pick.id, exc, exc_info=True)
                 freed = False
         if o.worktree and not o.pr_url and freed:
             remove_if_empty(pick.checkout, Path(o.worktree), o.branch)

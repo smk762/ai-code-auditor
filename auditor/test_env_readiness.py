@@ -186,7 +186,8 @@ def check_tree(tree: Path, *, venv_cache: Path, node_cache: Path,
             t0 = time.monotonic()
             try:
                 res = fn(root)
-            except Exception as exc:  # noqa: BLE001 — one project never sinks the repo's report
+            except Exception as exc:  # one project never sinks the repo's report
+                logger.warning("test env check crashed on %s: %s", root, exc, exc_info=True)
                 res = {"status": "env_failed", "error": f"check crashed: {exc}"[:600]}
             rel = str(root.relative_to(tree)) if root != tree else "."
             out.append({"project": rel, "kind": kind, **res, "ms": int((time.monotonic() - t0) * 1000)})
@@ -345,8 +346,8 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
         try:
             return r.name, check_repo(r.name, resolve_repo_path(r), output_dir=out, venv_cache=venv_cache,
                                       node_cache=node_cache, timeout_s=timeout_s)
-        except Exception as exc:  # noqa: BLE001 — one repo's failure is its row's error, not the run's
-            logger.warning("test env check failed for %s: %s", r.name, exc)
+        except Exception as exc:  # one repo's failure is its row's error, not the run's
+            logger.warning("test env check failed for %s: %s", r.name, exc, exc_info=True)
             return r.name, {"error": str(exc)[:600], "projects": []}
 
     t0 = time.monotonic()

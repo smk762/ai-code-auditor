@@ -262,8 +262,8 @@ def _batch_queue(llm: LLMClient) -> Any:
 
     try:
         llm.batch_queue = batch_review.audit_queue(llm)
-    except Exception as exc:  # noqa: BLE001 - the audit still runs, one call per miss
-        logger.warning("audit batch queue unavailable, reviewing one call at a time: %s", exc)
+    except Exception as exc:  # the audit still runs, one call per miss
+        logger.warning("audit batch queue unavailable, reviewing one call at a time: %s", exc, exc_info=True)
         return None
     return llm.batch_queue
 
@@ -288,8 +288,8 @@ def _submit(llm: LLMClient, queue: Any) -> None:
             batch_review.mark_tried(llm, list(queue.items))
         except Exception as mark_exc:  # noqa: BLE001 - the attempt still counts; the retry batches again
             logger.warning("could not mark the refused reviews tried: %s", mark_exc)
-    except Exception as exc:  # noqa: BLE001 - the attempt counts; nothing is marked tried
-        logger.warning("audit batch not sent (%d review(s)): %s", len(queue.items), exc)
+    except Exception as exc:  # the attempt counts; nothing is marked tried
+        logger.warning("audit batch not sent (%d review(s)): %s", len(queue.items), exc, exc_info=True)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

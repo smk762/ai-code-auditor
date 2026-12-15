@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import html
 import json
-import logging
 import re
 from datetime import datetime
 from pathlib import Path
@@ -21,7 +20,6 @@ from typing import Any
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
-logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_URL = "/audit/static"
@@ -225,16 +223,11 @@ def summary_data(output_dir: str | Path) -> dict[str, Any]:
         "errors": [],
     }
 
-    def _try(section: str, fn):
-        try:
-            return fn()
-        except Exception as exc:  # noqa: BLE001 — one broken source must not blank the page
-            logger.warning("summary: %s unavailable: %s", section, exc)
-            out["errors"].append(f"{section}: {type(exc).__name__}: {exc}"[:300])
-            return None
+    from auditor.page_section import section
 
-    out["last_run"] = _try("runs", _latest_run)
-    out["findings"] = _try("findings", _latest_findings)
-    out["packs"] = _try("packs", lambda: _pack_counts(output_dir))
-    out["spend"] = _try("spend", _month_spend)
+    errors: list[str] = out["errors"]
+    out["last_run"] = section("runs", _latest_run, None, errors, page="summary")
+    out["findings"] = section("findings", _latest_findings, None, errors, page="summary")
+    out["packs"] = section("packs", lambda: _pack_counts(output_dir), None, errors, page="summary")
+    out["spend"] = section("spend", _month_spend, None, errors, page="summary")
     return out

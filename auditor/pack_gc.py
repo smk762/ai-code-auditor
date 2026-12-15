@@ -574,11 +574,11 @@ def excluded_glob(p: PackView, globs: tuple[str, ...]) -> str:
 def path_excludes(path: str | Path | None = None) -> dict[str, tuple[str, ...]]:
     """Each enabled repo's ``exclude`` globs from the ecosystem config; {} when it can't be read (no path excluded,
     so nothing closes on a guess)."""
-    from auditor.config import load_ecosystem_config
+    from auditor.config import CONFIG_ERRORS, load_ecosystem_config
 
     try:
         cfg = load_ecosystem_config(path)
-    except Exception as exc:  # noqa: BLE001 — an unreadable config excludes no path: GC closes nothing on it
+    except CONFIG_ERRORS as exc:  # an unreadable config excludes no path: GC closes nothing on it
         logger.warning("pack gc: no repo exclude globs (%s)", exc)
         return {}
     return {r.name: tuple(r.exclude) for r in cfg.repos if r.exclude}

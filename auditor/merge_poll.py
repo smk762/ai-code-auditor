@@ -249,8 +249,8 @@ def poll_dev_tips(
         result.checked += 1
         try:
             tip = fetch_branch_tip(slug, br, token=tok)
-        except Exception as exc:  # noqa: BLE001 — one repo's poll failure must not stop the others
-            logger.warning("poll failed for %s (%s): %s", name, slug, exc)
+        except Exception as exc:  # one repo's poll failure must not stop the others
+            logger.warning("poll failed for %s (%s): %s", name, slug, exc, exc_info=True)
             result.errors.append({"repo": name, "error": str(exc)[:400]})
             # Kept on the repo's entry (its last good sha stays) so the watchdog sees how long it has failed (#364).
             prev = repos_state.get(name) or {}
@@ -298,8 +298,8 @@ def poll_dev_tips(
                         # sha like any failed dispatch, not abort the poll before the state is saved.
                         send = dispatch or get_scheduler().enqueue
                         queued = send(event)
-                    except Exception as exc:  # noqa: BLE001 — keeps the old sha, so the merge is retried next poll
-                        logger.warning("dispatch failed for %s: %s", name, exc)
+                    except Exception as exc:  # keeps the old sha, so the merge is retried next poll
+                        logger.warning("dispatch failed for %s: %s", name, exc, exc_info=True)
                         result.errors.append({"repo": name, "error": str(exc)[:400]})
                         recorded_sha = prev_sha
                     else:
@@ -401,8 +401,8 @@ def _retry_pending(
         entry["waiting_on_batch"] = list((pending.get("batch") or {}).get("ids") or [])
     try:
         queued = send(event)
-    except Exception as exc:  # noqa: BLE001 — the entry stays pending, so the next poll retries it
-        logger.warning("retry dispatch failed for %s: %s", name, exc)
+    except Exception as exc:  # the entry stays pending, so the next poll retries it
+        logger.warning("retry dispatch failed for %s: %s", name, exc, exc_info=True)
         result.errors.append({"repo": name, "error": f"retry: {str(exc)[:400]}"})
         return
     entry["accepted"] = isinstance(queued, dict) and bool(queued.get("accepted"))
