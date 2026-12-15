@@ -75,6 +75,8 @@ POST /audit/cost/refresh             Rebuild that report now, in a child process
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
 GET  /audit/prose-rules.json          Rules in each repo's agent docs and the check enforcing each (#59; report-only)
+GET  /audit/verification-targets.json Where each repo would gain from a property test or a formal check, with the tool
+                                     and property per language (#917; report-only; ?repo=)
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
 GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
@@ -2206,6 +2208,26 @@ def get_prose_rules_json() -> JSONResponse:
     rep = load_report(_output_dir())
     if rep is None:
         raise HTTPException(status_code=404, detail="no prose-rules report yet; run `ai-audit prose-rules`")
+    return JSONResponse(rep)
+
+
+@app.get("/audit/verification-targets.json")
+def get_verification_targets_json(repo: str = "") -> JSONResponse:
+    """Last verification-targets report (#917): per repo, up to three places a property test, a model-based test
+    or a model checker would pay off, the tool for the file's language and the property to state
+    (``ai-audit verification-targets``). Report-only: served for people, read by no gate, autonomy or pack writer,
+    and it hands no work to an agent (no pack, no hand-off). ``?repo=`` keeps one repo."""
+    from auditor.verification_targets import load_report
+
+    rep = load_report(_output_dir())
+    if rep is None:
+        raise HTTPException(status_code=404,
+                            detail="no verification-targets report yet; run `ai-audit verification-targets`")
+    if repo:
+        repos = rep.get("repos") or {}
+        if repo not in repos:
+            raise HTTPException(status_code=404, detail=f"repo {repo!r} is not in the report")
+        rep = {**rep, "repos": {repo: repos[repo]}}
     return JSONResponse(rep)
 
 

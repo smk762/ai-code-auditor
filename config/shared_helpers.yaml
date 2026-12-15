@@ -1,0 +1,35 @@
+# Shared helpers (#771): utilities argus-cortex ships that every Python repo imports instead of copying, and the
+# argus-ci suite rule that refuses a local copy. These aren't finding classes: a copy is a convention hit, not a
+# finding, so the class packs' definition of done doesn't reach them. `ai-audit shared-helpers` applies this one:
+#
+#   a rule is done in a repo when (a) the argus-ci ref the repo's suite-rules workflow runs carries the rule, and
+#   (b) the rule finds no copy on the repo's dev. A copy kept on purpose carries `# nosemgrep: <rule> <reason>`
+#   on its def line; semgrep skips it, and the report counts it as an exemption.
+#
+# `helpers` are dotted names in argus_cortex; tests/test_shared_helpers.py checks each one exists in the cortex
+# this repo installs. `since` is the first cortex release that ships all of them.
+rules:
+  cortex-copy:
+    since: "0.8.0"
+    helpers:
+      - argus_cortex.fs.safe_join
+      - argus_cortex.fs.safe_name
+      - argus_cortex.server.env_flag
+      - argus_cortex.server.WriteGuard
+      - argus_cortex.moderation.nudenet.DEFAULT_EXPOSED_LABELS
+  cortex-fs-copy:
+    since: "0.8.0"
+    helpers:
+      - argus_cortex.fs.safe_join
+  cortex-util-copy:
+    since: "0.21.0"
+    helpers:
+      - argus_cortex.timestamps.utc_now
+      - argus_cortex.timestamps.utc_now_iso
+      - argus_cortex.numeric.clamp01
+      - argus_cortex.hashing.sha256_hex
+      - argus_cortex.hashing.sha256_file
+      - argus_cortex.hashing.sha256_cached
+      - argus_cortex.fs.write_atomic
+      - argus_cortex.fs.fsync_dir
+      - argus_cortex.server.env_flag

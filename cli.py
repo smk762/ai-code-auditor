@@ -376,6 +376,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     pri.add_argument("--dry-run", action="store_true", help="With --label-p0: show label changes, write nothing")
 
+    shh = sub.add_parser(
+        "shared-helpers",
+        help="Per repo: is it on cortex's shared helpers, and does the rule that refuses local copies reach it (#771)",
+    )
+    shh.add_argument("--repo", action="append", default=None, help="Only this repo (repeat)")
+    shh.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
     sav = sub.add_parser(
         "pack-savings",
         help="Estimated token savings from agent packs vs crawling, per repo (tracked over time)",
@@ -815,6 +822,14 @@ def _build_parser() -> argparse.ArgumentParser:
     pr_.add_argument("--model", default=None, help="Model for --llm (default claude-haiku-5-5)")
     pr_.add_argument("--json", action="store_true", help="Print the full report as JSON")
     pr_.add_argument("--cached", action="store_true", help="Show the last report instead of re-reading the docs")
+
+    vt = sub.add_parser("verification-targets", help="Where each repo would gain from a property test or a formal "
+                        "check (#917): state machines, retries, leases, round trips, money, from its mirror's dev; "
+                        "the tool and the property per language (report-only, no LLM)")
+    vt.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
+    vt.add_argument("--top", type=int, default=3, help="Targets per repo (default 3)")
+    vt.add_argument("--json", action="store_true", help="Print the full report as JSON")
+    vt.add_argument("--cached", action="store_true", help="Show the last report instead of re-reading the mirrors")
 
     gh = sub.add_parser("guard-check", help="Write-time guard rules on one file (the Claude Code PostToolUse hook; "
                         "advice, never evidence)")
@@ -1540,6 +1555,29 @@ def _run_readiness(args) -> None:
             print(f"    would open {pid}")
 
 
+def _run_verification_targets(args) -> None:
+    from auditor import verification_targets as vt
+    from auditor.repo_paths import MirrorsUnreadable
+
+    out = _output_dir_default()
+    if args.top < 1:
+        raise SystemExit("--top must be at least 1.")
+    try:
+        rep = vt.load_report(out) if args.cached else vt.run(out, repos=args.repo or None, top=args.top)
+    except MirrorsUnreadable as exc:
+        raise SystemExit(f"verification-targets: {exc}; the last report is kept") from exc
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if rep is None:
+        raise SystemExit("No verification-targets report yet; run `ai-audit verification-targets` first.")
+    if args.json:
+        repos = rep.get("repos") or {}
+        print(json.dumps({**rep, "repos": {n: r for n, r in repos.items() if not args.repo or n in args.repo}},
+                         indent=2, default=str))
+        return
+    print(vt.render(rep, args.repo))
+
+
 def _run_prose_rules(args) -> None:
     from auditor import prose_rules as pr
 
@@ -1740,6 +1778,11 @@ def _run_awaiting_evidence(args: argparse.Namespace) -> None:
     rep = awaiting_evidence.run(out, limit=args.limit, timeout_s=args.timeout, dry_run=args.dry_run)
     if args.json:
         print(json.dumps(rep, indent=2))
+    elif rep.get("skipped"):
+        print(f"awaiting-evidence skipped: {rep['skipped']}")
+    if rep.get("skipped"):
+        raise SystemExit(1)  # nothing was validated: a caller checking the exit code must see that
+    if args.json:
         return
     print(f"{len(rep['outcomes'])} awaiting-evidence PRs: "
           + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
@@ -2459,6 +2502,32 @@ def _usd_or_unknown(usd: float | None) -> str:
     return "unknown" if usd is None else f"${usd:.2f}"
 
 
+def _run_shared_helpers(args: argparse.Namespace) -> None:
+    from auditor.shared_helpers import report, write_report
+
+    data = report(args.repo)
+    if args.repo:
+        seen = {r["repo"] for entry in data["rules"].values() for r in entry["repos"]}
+        for name in sorted(set(args.repo) - seen):
+            print(f"warning: {name}: no Python mirror by that name", file=sys.stderr)
+    # only a full run replaces the suite-wide report
+    path = None if args.repo else write_report(data, os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    for rule, entry in data["rules"].items():
+        s = entry["summary"]
+        print(f"{rule}: done in {s['done']}/{s['repos']} repos, {s['copies']} copies left, {s['exempt']} exempt; "
+              f"rule doesn't reach {len(s['not_reached'])}" + (f"; not scanned: {', '.join(s['not_scanned'])}"
+                                                               if s["not_scanned"] else ""))
+        for r in entry["repos"]:
+            if not r["done"]:
+                why = "not reached" if not r["reaches"] else "not scanned" if not r["scanned"] else ""
+                print(f"  {r['repo']:22} {len(r['copies']):>3} copies  pin {r['pin'] or '-':14.14} {why}")
+    if path:
+        print(f"report: {path}")
+
+
 def _run_pack_savings(*, as_json: bool, cached: bool, history: bool) -> None:
     from auditor.pack_savings import load_history, load_report, refresh
 
@@ -3152,7 +3221,7 @@ def main() -> None:
     from auditor.db import normalized_database_url
 
     _profile.check_db_bound(normalized_database_url)
-    if args.command in {"ecosystem-run", "wiki"}:
+    if args.command in {"ecosystem-run", "wiki", "shared-helpers"}:
         _profile.refuse(f"ai-audit {args.command}")
     cfg = load_ecosystem_config()
     provided_auth = getattr(args, "auth_code", "") or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
@@ -3725,6 +3794,8 @@ def main() -> None:
         except ValueError as exc:
             sys.exit(f"ai-audit actions: {exc}")
         print(json.dumps(rep, indent=2) if args.json else action_record.render(rep))
+    elif args.command == "shared-helpers":
+        _run_shared_helpers(args)
     elif args.command == "pack-savings":
         _run_pack_savings(as_json=args.json, cached=args.cached, history=args.history)
     elif args.command == "test-env":
@@ -3753,6 +3824,8 @@ def main() -> None:
         _run_watchdog(args, _output_dir_default())
     elif args.command == "prose-rules":
         _run_prose_rules(args)
+    elif args.command == "verification-targets":
+        _run_verification_targets(args)
     elif args.command == "guard-check":
         _run_guard_check(args)
     elif args.command == "wiki":

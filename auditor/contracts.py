@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any
+
+from argus_cortex import timestamps
 
 
 SEVERITY_LEVELS = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 
 
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+def utc_now_iso(timespec: timestamps.TimeSpec = "auto") -> str:
+    """cortex's ``utc_now_iso`` with microseconds kept (``"auto"``), the spelling stored records already use."""
+    return timestamps.utc_now_iso(timespec)
 
 
 @dataclass(slots=True)

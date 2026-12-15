@@ -246,14 +246,19 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     if hub is None:
         hub = GitHubHub()
     if repos is None:
-        from auditor.repo_paths import mirror_paths
+        from auditor.repo_paths import MirrorsUnreadable, suite_repos
 
-        repos = set(mirror_paths()) or None
+        try:
+            repos = suite_repos()
+        except MirrorsUnreadable as exc:  # skip, said why: never re-validate every labelled PR under the owner (#921)
+            logger.warning("awaiting-evidence skipped: %s", exc)
+            return {"at": datetime.now(UTC).isoformat(), "dry_run": dry_run, "prs": saved, "counts": {},
+                    "outcomes": [], "skipped": str(exc)}
     if post is None:
         from auditor.validate_client import api_poster, request_timeout_s
 
         post = api_poster(timeout_s=request_timeout_s(timeout_s), origin="awaiting-evidence")
-    prs = [p for p in hub.open_prs(owner, LABEL) if repos is None or p.get("repo") in repos]
+    prs = [p for p in hub.open_prs(owner, LABEL) if p.get("repo") in repos]
     prs = [p for p in prs if NEEDS_HUMAN not in (p.get("labels") or [])]
     if limit:
         prs = prs[:limit]
@@ -286,7 +291,7 @@ def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     try:
         r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
                 limit=limits.count("nightly.awaiting_evidence_prs"))
-        return dict(r["counts"])
+        return {"skipped": r["skipped"]} if r.get("skipped") else dict(r["counts"])
     except Exception as exc:  # pipeline tail: never raises, the error is in the result
         logger.warning("awaiting-evidence pass failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
