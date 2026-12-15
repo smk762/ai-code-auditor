@@ -172,7 +172,7 @@ def _dotted(node: ast.AST, names: dict[str, str]) -> str | None:
 def accesses(source: str, packages: set[str]) -> list[tuple[str, str]]:
     """Every private access in ``source`` as ``(kind, symbol)``; kind is ``import``, ``read`` or ``patch``."""
     tree = ast.parse(source)
-    ours = lambda mod: (mod or "").split(".")[0] in packages  # noqa: E731
+    ours = lambda mod: (mod or "").split(".")[0] in packages
     names: dict[str, str] = {}
     found: list[tuple[str, str]] = []
     for node in ast.walk(tree):

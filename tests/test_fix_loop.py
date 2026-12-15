@@ -301,7 +301,7 @@ def _again(tree: Path) -> None:
 
 
 def _http_error(code: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError("http://audit.invalid/audit/validate_patch", code, "x", {}, None)  # type: ignore[arg-type]
+    return urllib.error.HTTPError("http://audit.invalid/audit/validate_patch", code, "x", {}, None)
 
 
 def test_a_patch_that_did_not_apply_goes_back_to_the_model_and_never_opens_a_pr(tree: Path, tmp_path: Path, keys,
@@ -433,7 +433,7 @@ def test_giving_up_records_feedback_and_changes_nothing(tree: Path, tmp_path: Pa
 
 
 def test_a_pack_another_agent_holds_is_left_alone(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
-    held = urllib.error.HTTPError("http://x", 409, "Conflict", None, None)  # type: ignore[arg-type]
+    held = urllib.error.HTTPError("http://x", 409, "Conflict", None, None)
     provider = Provider(FIX, VALIDATE)
     res, prs = _run(tree, provider, Api(claim_error=held), tmp_path)
     assert res["result"].startswith("RESULT: blocked") and provider.bodies == [] and prs == []

@@ -23,23 +23,22 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SRC))
-sys.path.insert(0, str(SRC / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixer_eval_run import CHECK, GIT_ENV, HARD, IMAGE
 
 from auditor.textio import LENIENT_TEXT
 
+SRC = Path(__file__).resolve().parents[1]
 PACKS = Path.home() / "ai-code-auditor" / "reports" / "agent_packs"
 
 
 def repos_with_repro(packs: Path) -> Counter:
-    import yaml
+    from auditor import yamlio
 
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     out: Counter = Counter()
     for f in packs.glob("pack-*.yaml"):
-        p = yaml.load(f.read_text(encoding="utf-8"), Loader=loader) or {}
+        p = yamlio.safe_load(f.read_text(encoding="utf-8")) or {}
         ev = (p.get("verification") or {}).get("evidence") or {}
         if p.get("status") == "resolved" and ev.get("kind") == "repro":
             out[(p.get("repo") or {}).get("name")] += 1

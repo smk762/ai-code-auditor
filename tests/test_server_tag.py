@@ -534,7 +534,7 @@ def test_head_not_rc(world) -> None:
 
 def test_tag_refused(world) -> None:
     _grant(world)
-    world["hub"].create_error = urllib.error.HTTPError("u", 422, "Reference already exists", {}, None)  # type: ignore[arg-type]
+    world["hub"].create_error = urllib.error.HTTPError("u", 422, "Reference already exists", {}, None)
     o = _tag(world, "nightly")
     assert not o.tagged and o.codes == ["tag_refused"] and o.outcome == "refused"
 

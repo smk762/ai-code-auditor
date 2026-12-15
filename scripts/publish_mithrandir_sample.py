@@ -11,12 +11,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor.env_loader import load_env_file
-
-load_env_file()
-
 from conductor.publish import latest_urls
 from conductor.schemas import FindingsSummary, MithrandirStatus, RestWindowInfo
 from conductor.wrapup import wrap_up
+
+load_env_file()
 
 
 def main() -> None:

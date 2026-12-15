@@ -72,7 +72,7 @@ def test_delete_url_and_documents(fake) -> None:
 
 
 def test_sync_retires_only_what_the_send_replaced(fake) -> None:
-    docs = lambda *ids: [{"id": i, "text": i} for i in ids]  # noqa: E731
+    docs = lambda *ids: [{"id": i, "text": i} for i in ids]
     r = rag_client.sync_documents(None, "s", docs("a", "b", "c"), tags=["t"])
     assert r["retired"] == 0 and _ledger() == {"s": ["a", "b", "c"]}
     r = rag_client.sync_documents(None, "s", docs("a", "d"), tags=["t"], considered=lambda i: i != "c")

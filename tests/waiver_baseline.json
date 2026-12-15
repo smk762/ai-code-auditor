@@ -4,25 +4,17 @@
  },
  "auditor/agent_pack.py": {
   "noqa: BLE001": 4,
-  "noqa: S506": 1,
   "nosemgrep": 3,
-  "pragma: no cover": 2,
-  "type: ignore": 1
+  "pragma: no cover": 1
  },
  "auditor/agent_usage.py": {
-  "noqa: BLE001": 3,
-  "noqa: S506": 1
+  "noqa: BLE001": 3
  },
  "auditor/area_recurrence.py": {
   "noqa: BLE001": 1
  },
  "auditor/audit_api.py": {
-  "noqa: A002": 3,
-  "noqa: BLE001": 15,
-  "noqa: S311": 1
- },
- "auditor/autonomy.py": {
-  "noqa: TRY004": 1
+  "noqa: BLE001": 15
  },
  "auditor/awaiting_evidence.py": {
   "noqa: BLE001": 5
@@ -49,9 +41,6 @@
  "auditor/comparison_sample.py": {
   "noqa: BLE001": 2
  },
- "auditor/decisions.py": {
-  "noqa: TRY004": 1
- },
  "auditor/diff_auditor.py": {
   "noqa: BLE001": 3
  },
@@ -77,7 +66,6 @@
   "noqa: BLE001": 1
  },
  "auditor/gpu_lease.py": {
-  "noqa: B018": 1,
   "noqa: BLE001": 2
  },
  "auditor/guard_hook.py": {
@@ -87,8 +75,7 @@
   "noqa: BLE001": 2
  },
  "auditor/history_replay.py": {
-  "noqa: BLE001": 1,
-  "noqa: S506": 1
+  "noqa: BLE001": 1
  },
  "auditor/http_open.py": {
   "nosemgrep": 1
@@ -121,12 +108,8 @@
  "auditor/pack_savings.py": {
   "noqa: BLE001": 2
  },
- "auditor/prose_rules.py": {
-  "noqa: TRY004": 1
- },
  "auditor/rag_client.py": {
   "noqa: BLE001": 3,
-  "noqa: N811": 3,
   "noqa: S110": 1
  },
  "auditor/reland.py": {
@@ -178,8 +161,7 @@
   "noqa: BLE001": 3
  },
  "auditor/trust_metrics.py": {
-  "noqa: BLE001": 5,
-  "noqa: S506": 1
+  "noqa: BLE001": 5
  },
  "auditor/trust_recompute.py": {
   "noqa: BLE001": 2
@@ -196,9 +178,6 @@
  "auditor/ui_repos.py": {
   "noqa: BLE001": 1
  },
- "auditor/ui_runs.py": {
-  "noqa: A002": 1
- },
  "auditor/ui_topology.py": {
   "noqa: BLE001": 2,
   "noqa: S112": 1
@@ -207,15 +186,11 @@
   "noqa: BLE001": 3,
   "noqa: S110": 2
  },
- "auditor/validate_base.py": {
-  "noqa: SIM115": 1
- },
  "auditor/watchdog.py": {
   "noqa: BLE001": 5
  },
  "cli.py": {
   "noqa: BLE001": 2,
-  "noqa: E306": 1,
   "noqa: E402": 10
  },
  "conductor/draft_pr.py": {
@@ -249,9 +224,6 @@
   "noqa: BLE001": 2,
   "noqa: S110": 1,
   "noqa: S112": 1
- },
- "patterns/extraction_candidate_builder.py": {
-  "noqa: N802": 3
  },
  "pipelines/ecosystem_audit.py": {
   "noqa: BLE001": 2
@@ -296,123 +268,26 @@
  "tests/test_agent_pack.py": {
   "noqa: F401": 1
  },
- "tests/test_audit_api_packs.py": {
-  "type: ignore": 1
- },
- "tests/test_autonomy_suspension.py": {
-  "type: ignore": 1
- },
  "tests/test_comparison_lanes.py": {
   "noqa: BLE001": 1
  },
- "tests/test_comparisons.py": {
-  "noqa: E731": 1
- },
- "tests/test_cost_efficiency.py": {
-  "noqa: ARG001": 1
- },
- "tests/test_doc_refs.py": {
-  "type: ignore": 3
- },
  "tests/test_finding_embeddings.py": {
-  "pragma: no cover": 1,
-  "type: ignore": 2
- },
- "tests/test_fix_loop.py": {
-  "type: ignore": 2
- },
- "tests/test_http_open.py": {
-  "noqa: ANN001": 1
- },
- "tests/test_llm_batch4.py": {
-  "type: ignore": 1
- },
- "tests/test_llm_batch5.py": {
-  "type: ignore": 1
- },
- "tests/test_llm_cache_batch5.py": {
-  "type: ignore": 1
- },
- "tests/test_llm_packs.py": {
-  "type: ignore": 3
+  "pragma: no cover": 1
  },
  "tests/test_merge_app.py": {
-  "pragma: no cover": 1,
-  "type: ignore": 1
+  "pragma: no cover": 1
  },
  "tests/test_merge_retry.py": {
   "noqa: BLE001": 1
  },
- "tests/test_missions_batch4.py": {
-  "type: ignore": 1
- },
- "tests/test_mithrandir_publish.py": {
-  "type: ignore": 1
- },
- "tests/test_model_scope.py": {
-  "type: ignore": 1
- },
- "tests/test_next_round_features.py": {
-  "type: ignore": 1
- },
- "tests/test_night_start.py": {
-  "noqa: E731": 1
- },
- "tests/test_nightly_repo_audit_batch4.py": {
-  "noqa: E731": 1
- },
- "tests/test_nightly_repo_audit_packs.py": {
-  "noqa: E731": 2
- },
- "tests/test_outcome_causes.py": {
-  "noqa: E731": 2
- },
- "tests/test_outside_model_repo_scope.py": {
-  "type: ignore": 1
- },
  "tests/test_pack_write_integrity.py": {
-  "noqa: BLE001": 1,
-  "type: ignore": 1
- },
- "tests/test_private_access_guard.py": {
-  "noqa: E731": 1
- },
- "tests/test_rag_retire.py": {
-  "noqa: E731": 1
- },
- "tests/test_rescan_keeps_evidence.py": {
-  "type: ignore": 1
- },
- "tests/test_runtime_unchecked.py": {
-  "noqa: E731": 1
- },
- "tests/test_secret_screen.py": {
-  "type: ignore": 1
- },
- "tests/test_semantic_search_off.py": {
-  "type: ignore": 1
- },
- "tests/test_server_tag.py": {
-  "type: ignore": 1
- },
- "tests/test_service_topology.py": {
-  "noqa: ANN001": 1
+  "noqa: BLE001": 1
  },
  "tests/test_spend_ledger_request_key.py": {
   "noqa: BLE001": 1
  },
- "tests/test_trust_recompute.py": {
-  "noqa: E731": 1
- },
- "tests/test_undecodable_input_guard.py": {
-  "type: ignore": 3
- },
- "tests/test_workers_packs.py": {
-  "type: ignore": 1
- },
  "wiki/build.py": {
-  "noqa: BLE001": 1,
-  "noqa: E731": 1
+  "noqa: BLE001": 1
  },
  "wiki/findings.py": {
   "noqa: BLE001": 3

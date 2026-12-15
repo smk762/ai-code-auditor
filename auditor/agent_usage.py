@@ -63,6 +63,8 @@ from typing import Any
 
 import yaml
 
+from auditor import yamlio
+
 logger = logging.getLogger(__name__)
 
 SHARED = "token"  # the caller the action log writes for the shared AI_AUDIT_API_TOKEN
@@ -102,9 +104,6 @@ CAVEATS = (
     "prs_merged trusts the PRs' Agent: trailers, which the agent writes itself.",
     ("spend_usd is pack-loop spend only; an interactive agent's own spend isn't in the ledger (\"not recorded\")."),
 )
-
-_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-
 
 # ── time ─────────────────────────────────────────────────────────────────────
 
@@ -174,7 +173,7 @@ def load_pack_records(output_dir: str | Path, since: datetime) -> list[dict[str,
         try:
             if path.stat().st_mtime < cutoff:
                 continue
-            data = yaml.load(path.read_text(encoding="utf-8"), Loader=_YAML_LOADER)  # noqa: S506 — a safe loader
+            data = yamlio.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             logger.info("agent usage: skip unreadable pack %s: %s", path.name, exc)
             continue

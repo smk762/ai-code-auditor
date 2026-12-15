@@ -189,7 +189,7 @@ def vet_node_url(url: str) -> str:
     """
     try:
         parts = urlsplit((url or "").strip())
-        parts.port  # noqa: B018 - raises ValueError on a bad port
+        parts.port  # raises ValueError on a bad port
     except ValueError:
         parts = None
     if (parts is None or parts.scheme not in ("http", "https") or not parts.hostname

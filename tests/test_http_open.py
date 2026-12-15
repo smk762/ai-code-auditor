@@ -28,7 +28,7 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every URL that reached urllib's urlopen; nothing goes on the wire."""
     seen: list[str] = []
 
-    def fake(req, timeout=None):  # noqa: ANN001 - urllib's signature
+    def fake(req, timeout=None):
         seen.append(req.full_url if isinstance(req, urllib.request.Request) else req)
         return _Resp()
 

@@ -50,3 +50,14 @@ jobs:
       # unused functions, classes and methods across the tree.
       - name: Run ruff (unused code)
         run: ruff check . --select F401,F841,F811 --exclude tests/fixtures
+
+      # Imports at the top (#923): a script puts only sys.path.insert(...) above its imports (ruff exempts it) and
+      # assigns ROOT and its other constants after them. cli.py's waivers are the reasoned exception: --profile
+      # must be applied before anything imports auditor.config.
+      - name: Run ruff (imports at top)
+        run: ruff check . --select E402 --exclude tests/fixtures
+
+      # Unsafe YAML load (#923): YAML is read through auditor.yamlio.safe_load, the one place that picks libyaml's
+      # CSafeLoader; tests/test_yaml_loader_guard.py refuses a loader picked anywhere else.
+      - name: Run ruff (safe YAML load)
+        run: ruff check . --select S506 --exclude tests/fixtures

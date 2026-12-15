@@ -17,9 +17,6 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor.env_loader import load_env_file
-
-load_env_file()
-
 from auditor.agent_pack import (
     architecture_findings,
     emit_packs_from_violations,
@@ -39,6 +36,8 @@ from ecosystem.architecture_engine import ArchitectureEngine
 from ecosystem.call_graph_analyzer import analyze_call_graph, violations_from_edges
 from ecosystem.graph_builder import GraphBuilder
 from patterns.service_role_violations import detect_competing_providers, detect_ui_in_worker
+
+load_env_file()
 
 
 # Kinds this script rebuilds from scratch. Packs from findings (nightly, diff_audit, ask, conductor

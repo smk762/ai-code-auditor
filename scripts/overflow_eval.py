@@ -40,9 +40,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import model_eval as me
 
@@ -58,6 +57,7 @@ from auditor.spend_ledger import get_ledger
 from wiki.pages import ECOSYSTEM_DOC
 from wiki.public import scrubber_for
 
+ROOT = Path(__file__).resolve().parents[1]
 logger = logging.getLogger(__name__)
 
 LANE = "eval"

@@ -32,5 +32,5 @@ def test_a_real_embedder_searches(tmp_path: Path) -> None:
     cfg = EmbedderProviderConfig(provider="openai-compatible", model="m", dim=64, endpoint="http://embed.invalid")
     index = EmbeddingIndex(path=str(tmp_path / "i.faiss"), provider_config=cfg)
     calls = []
-    index.search = lambda query, top_k=5: calls.append(query) or [{"repo": "r"}]  # type: ignore[method-assign]
+    index.search = lambda query, top_k=5: calls.append(query) or [{"repo": "r"}]
     assert SemanticSearch(index).enabled and SemanticSearch(index).query("q") == [{"repo": "r"}] and calls == ["q"]

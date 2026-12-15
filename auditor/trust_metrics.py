@@ -92,6 +92,7 @@ from typing import Any
 
 import yaml
 
+from auditor import yamlio
 from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import anchored, mirror_paths, rel_path
@@ -216,15 +217,11 @@ def pack_view(data: dict[str, Any]) -> PackView:
     )
 
 
-# libyaml's loader is ~10x faster over ~2k pack files; same safe semantics.
-_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-
-
 def load_packs(output_dir: str | Path) -> list[PackView]:
     out: list[PackView] = []
     for path in sorted((Path(output_dir) / "agent_packs").glob("*.yaml")):
         try:
-            data = yaml.load(path.read_text(encoding="utf-8"), Loader=_YAML_LOADER)  # noqa: S506 — a safe loader
+            data = yamlio.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             logger.warning("skip unreadable pack %s: %s", path.name, exc)
             continue

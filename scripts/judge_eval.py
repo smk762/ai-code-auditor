@@ -25,8 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor import judge_eval, prompt_retention
 from auditor.config import ModelProviderConfig, load_ecosystem_config
@@ -34,6 +33,7 @@ from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.llm_client import LLMClient
 from auditor.repo_resolver import resolve_repo_path
 
+ROOT = Path(__file__).resolve().parents[1]
 JUDGE_OUT_TOKENS = 3000  # thinking and one verdict, for the estimate
 
 
