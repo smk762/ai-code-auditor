@@ -141,3 +141,49 @@ def test_every_registry_helper_is_one_cortex_ships() -> None:
         for dotted in entry["helpers"]:
             module, _, name = dotted.rpartition(".")
             assert hasattr(importlib.import_module(module), name), f"{rule}: {dotted} isn't in the installed cortex"
+
+
+def test_every_silencing_nosemgrep_form_is_a_copy_unless_it_names_the_rule_with_a_reason(suite, tmp_path: Path) -> None:
+    suite["forms"] = _repo(tmp_path, "forms", {"NAME": "forms\n", ".github/workflows/ci.yml": _workflow("v1.3.0"),
+        "app/a.py": "def clamp01(x):  # nosemgrep: cortex-util-copy, cortex-copy\n    return x\n",
+        "app/b.py": "def clamp01(x):  # nosemgrep\n    return x\n",
+        "app/c.py": "def clamp01(x):  # nosemgrep: cortex-copy, cortex-util-copy kept: NaN passes through\n",
+        "tests/t.py": 'SRC = "def f():  # nosemgrep: cortex-util-copy\\n"\n',  # the scan never reads tests/
+    })
+    helpers = {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}
+    data = sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry={RULE: helpers, "cortex-copy": helpers})
+    for rule in (RULE, "cortex-copy"):
+        row = _rows(data, rule)["forms"]
+        assert row["copies"] == ["app/a.py:1", "app/b.py:1"] and row["exempt"] == ["app/c.py:1"], rule
+
+
+def test_a_commented_out_pin_is_no_pin_and_any_live_pin_carrying_the_rule_reaches(suite, tmp_path: Path) -> None:
+    wf = ".github/workflows/"
+    suite["commented"] = _repo(tmp_path, "commented", {"NAME": "commented\n", "app/m.py": "x = 1\n",
+                                                       wf + "ci.yml": "#    " + _workflow("v1.3.0").splitlines()[2]})
+    suite["two-pins"] = _repo(tmp_path, "two-pins", {"NAME": "two-pins\n", "app/m.py": "x = 1\n",
+                                                     wf + "a.yml": _workflow("v1.2.0"), wf + "b.yml": _workflow("v1.3.0")})
+    registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
+    rows = _rows(sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry))
+    assert rows["commented"]["pin"] is None and not rows["commented"]["reaches"]
+    assert rows["two-pins"]["pin"] == "v1.2.0, v1.3.0" and rows["two-pins"]["done"]
+
+
+def test_a_branch_pin_is_read_from_the_remote_not_a_stale_local_branch(suite) -> None:
+    ci = suite["argus-ci"]
+    _git(ci, "branch", "release", "v1.2.0")  # a local branch the sync left behind
+    _git(ci, "update-ref", "refs/remotes/origin/release", "v1.3.0")
+    assert sh.rule_at(ci, "release", RULE)
+
+
+def test_a_mirror_without_dev_is_not_scanned_rather_than_left_out(suite, tmp_path: Path) -> None:
+    _git(suite["clean-new"], "update-ref", "-d", "refs/remotes/origin/dev")
+    registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
+    data = sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry)
+    assert "clean-new" in data["rules"][RULE]["summary"]["not_scanned"] and not _rows(data)["clean-new"]["done"]
+
+
+def test_a_registry_entry_that_is_not_a_mapping_is_a_config_error(tmp_path: Path) -> None:
+    (tmp_path / "r.yaml").write_text("rules:\n  cortex-copy: [a, b]\n")
+    with pytest.raises(ValueError):
+        sh.load_registry(tmp_path / "r.yaml")

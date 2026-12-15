@@ -12,7 +12,8 @@ A rule is **done** in a repo when both hold:
 2. **No copy is left.** The rule, as merged on argus-ci's ``dev``, finds nothing on the repo's ``dev``. A copy kept on
    purpose carries ``# nosemgrep: <rule> <reason>`` on its line; semgrep skips it, and the report counts it under
    ``exempt``. Semgrep skips a bare ``# nosemgrep: <rule>`` too, but that isn't an exemption: the report counts it
-   as a copy.
+   as a copy. So is a ``# nosemgrep`` naming no rule, which silences every rule on its line. Only files the scan
+   reads count (argus-ci's ``EXCLUDE`` dirs, such as ``tests``, are skipped).
 
 The scan runs argus-ci's own ``check.py`` (``auditor.suite_rules``) on an export of each mirror's ``origin/dev``, so
 what the report counts and what CI would find can't disagree. Mirrors are only read.
@@ -44,14 +45,19 @@ REPORT_NAME = "shared_helpers.json"
 DEV = "origin/dev"
 # `uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<ref>`: a tag, a branch or a commit.
 _PIN = re.compile(r"argus-ci/\.github/workflows/suite-rules\.yml@([A-Za-z0-9][A-Za-z0-9._/-]{0,99})")
-_REASON = re.compile(r"nosemgrep:\s*(?P<rules>[\w,-]+)(?P<reason>.*)$")
+# Semgrep's inline form: `nosem` or `nosemgrep`, then optionally `: rule[, rule...]`; with no rule list it silences
+# every rule on the line.
+_NOSEM = re.compile(r"(?<![\w-])nosem(?:grep)?(?![\w-])(?::\s*(?P<rules>[\w.-]+(?:\s*,\s*[\w.-]+)*))?(?P<reason>.*)$")
+# The dirs argus-ci's check.py leaves out of every scan (`EXCLUDE` in suite-rules/check.py).
+SCAN_EXCLUDE = frozenset({"tests", "test", "fixtures", ".venv", "venv", "node_modules", "build", "dist", ".git",
+                          ".argus-ci"})
 
 
 @dataclass
 class RepoStatus:
     repo: str
-    pin: str | None  # the argus-ci ref its suite-rules workflow runs, None when it has none
-    reaches: bool  # that ref's catalogue carries the rule
+    pin: str | None  # the argus-ci ref(s) its suite-rules workflows run, comma-separated; None when it has none
+    reaches: bool  # one of those refs' catalogue carries the rule
     copies: list[str] = field(default_factory=list)  # "path:line" the rule finds on dev
     exempt: list[str] = field(default_factory=list)  # "path:line" kept on purpose: a nosemgrep comment naming the rule and a reason
     scanned: bool = True  # False when the scan couldn't run: nothing is known about copies
@@ -69,6 +75,8 @@ def load_registry(path: str | Path = REGISTRY) -> dict[str, dict[str, Any]]:
         raise ValueError(f"{path}: needs a non-empty `rules` mapping")
     out: dict[str, dict[str, Any]] = {}
     for rule, entry in rules.items():
+        if entry is not None and not isinstance(entry, dict):
+            raise ValueError(f"{path}: rule {rule} needs a mapping")
         helpers = (entry or {}).get("helpers")
         if not isinstance(helpers, list) or not helpers or not all(isinstance(h, str) for h in helpers):
             raise ValueError(f"{path}: rule {rule} needs a list of helpers")
@@ -81,12 +89,17 @@ def _git(repo: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProc
                           check=False)
 
 
+def suite_rules_pins(mirror: Path) -> list[str]:
+    """The argus-ci refs *mirror*'s ``dev`` runs the suite rules at (commented-out lines aren't), sorted."""
+    r = _git(mirror, "grep", "-hE", _PIN.pattern, DEV, "--", ".github/workflows")
+    lines = r.stdout.splitlines() if r.returncode == 0 else []
+    return sorted({m.group(1) for line in lines if not line.lstrip().startswith("#")
+                   for m in _PIN.finditer(line.split(" #", 1)[0])})
+
+
 def suite_rules_pin(mirror: Path) -> str | None:
-    """The argus-ci ref *mirror*'s ``dev`` runs the suite rules at, or None when no workflow calls them."""
-    r = _git(mirror, "grep", "-hoE", _PIN.pattern, DEV, "--", ".github/workflows")
-    pins = sorted({m.group(1) for m in _PIN.finditer(r.stdout)}) if r.returncode == 0 else []
-    if len(pins) > 1:
-        logger.info("%s calls the suite rules at %s; reading the first", mirror.name, pins)
+    """The first of ``suite_rules_pins``, or None when no workflow calls the suite rules."""
+    pins = suite_rules_pins(mirror)
     return pins[0] if pins else None
 
 
@@ -94,7 +107,8 @@ def rule_at(ci_mirror: Path, ref: str, rule: str) -> bool:
     """Whether argus-ci's catalogue at *ref* has *rule*. A ref the mirror can't resolve carries nothing."""
     if not _PIN.fullmatch(f"argus-ci/.github/workflows/suite-rules.yml@{ref}"):
         return False
-    for candidate in (ref, f"origin/{ref}"):  # a tag or commit, else a branch as the mirror's remote has it
+    # a branch as the mirror's remote has it (the sync moves only the checked-out local branch), else a tag or commit
+    for candidate in (f"origin/{ref}", ref):
         r = _git(ci_mirror, "show", f"{candidate}:suite-rules/catalogue.toml")
         if r.returncode == 0:
             return re.search(rf'^id = "{re.escape(rule)}"$', r.stdout, re.MULTILINE) is not None
@@ -102,32 +116,38 @@ def rule_at(ci_mirror: Path, ref: str, rule: str) -> bool:
 
 
 def _exemptions(mirror: Path, rules: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """``# nosemgrep: <rule>`` lines on ``dev`` as ``({rule: ["path:line"]}, {rule: ["path:line"]})``: those that give
-    a reason, and those that don't."""
+    """``nosemgrep`` lines the scan reads on ``dev`` as ``({rule: ["path:line"]}, {rule: ["path:line"]})``: those that
+    name the rule and give a reason, and those that don't (a ``nosemgrep`` naming no rule counts for every rule)."""
     reasoned: dict[str, list[str]] = {r: [] for r in rules}
     bare: dict[str, list[str]] = {r: [] for r in rules}
-    res = _git(mirror, "grep", "-nE", "nosemgrep:", DEV, "--", "*.py")
+    res = _git(mirror, "grep", "-nE", "nosem", DEV, "--", "*.py")
     for line in res.stdout.splitlines() if res.returncode == 0 else []:
         parts = line.split(":", 3)  # origin/dev:path:line:text
-        m = _REASON.search(parts[3]) if len(parts) == 4 else None
+        if len(parts) != 4 or SCAN_EXCLUDE.intersection(Path(parts[1]).parts[:-1]):
+            continue
+        m = _NOSEM.search(parts[3])
         if not m:
             continue
+        where = f"{parts[1]}:{parts[2]}"
+        if m.group("rules") is None:
+            for rule in rules:
+                bare[rule].append(where)
+            continue
         into = reasoned if m.group("reason").strip(" -—:#") else bare
-        for rule in m.group("rules").split(","):
+        for rule in re.split(r"\s*,\s*", m.group("rules")):
             if rule in into:
-                into[rule].append(f"{parts[1]}:{parts[2]}")
+                into[rule].append(where)
     return reasoned, bare
 
 
 def _export_dev(mirror: Path, dest: Path) -> bool:
     """*mirror*'s ``origin/dev`` as plain files under *dest* (the scan reads files, not git)."""
     try:
-        arch = subprocess.run(["git", "-C", str(mirror), "archive", "--format=tar", DEV], capture_output=True,
-                              timeout=300, check=False)
+        tar = dest / "dev.tar"
+        arch = subprocess.run(["git", "-C", str(mirror), "archive", "--format=tar", "-o", str(tar), DEV],
+                              capture_output=True, timeout=300, check=False)
         if arch.returncode != 0:
             return False
-        tar = dest / "dev.tar"
-        tar.write_bytes(arch.stdout)
         with tarfile.open(tar) as tf:
             extract_tar(tf, dest / "tree", drop_escaping_links=True)
         tar.unlink()
@@ -164,14 +184,21 @@ def report(repos: list[str] | None = None, *, mirrors: dict[str, Path] | None = 
     per_rule: dict[str, list[RepoStatus]] = {r: [] for r in rules}
     for name in names:
         mirror = mirrors[name]
-        if not any(f.endswith(".py") for f in _git(mirror, "ls-tree", "-r", "--name-only", DEV).stdout.splitlines()):
+        tree = _git(mirror, "ls-tree", "-r", "--name-only", DEV)
+        if tree.returncode != 0:  # no dev to read: unknown, not "no Python"
+            logger.warning("shared helpers: %s has no readable %s", name, DEV)
+            for rule in rules:
+                per_rule[rule].append(RepoStatus(repo=name, pin=None, reaches=False, scanned=False))
+            continue
+        if not any(f.endswith(".py") for f in tree.stdout.splitlines()):
             continue  # no Python on dev: a TypeScript repo needs another home (#771 task 3)
-        pin = suite_rules_pin(mirror)
+        pins = suite_rules_pins(mirror)
         found = _copies(mirror, rules, cdir) if cdir else None
         exempt, bare = _exemptions(mirror, rules)
         for rule in rules:
             per_rule[rule].append(RepoStatus(
-                repo=name, pin=pin, reaches=bool(pin and ci and rule_at(ci, pin, rule)),
+                # any job that runs the rule refuses the next copy
+                repo=name, pin=", ".join(pins) or None, reaches=bool(ci and any(rule_at(ci, p, rule) for p in pins)),
                 copies=(found or {}).get(rule, []) + bare[rule], exempt=exempt[rule], scanned=found is not None))
     out: dict[str, Any] = {"rules": {}}
     for rule, rows in per_rule.items():

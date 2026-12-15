@@ -2470,7 +2470,12 @@ def _run_shared_helpers(args: argparse.Namespace) -> None:
     from auditor.shared_helpers import report, write_report
 
     data = report(args.repo)
-    path = write_report(data, os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    if args.repo:
+        seen = {r["repo"] for entry in data["rules"].values() for r in entry["repos"]}
+        for name in sorted(set(args.repo) - seen):
+            print(f"warning: {name}: no Python mirror by that name", file=sys.stderr)
+    # only a full run replaces the suite-wide report
+    path = None if args.repo else write_report(data, os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     if args.json:
         print(json.dumps(data, indent=2))
         return
@@ -2483,7 +2488,8 @@ def _run_shared_helpers(args: argparse.Namespace) -> None:
             if not r["done"]:
                 why = "not reached" if not r["reaches"] else "not scanned" if not r["scanned"] else ""
                 print(f"  {r['repo']:22} {len(r['copies']):>3} copies  pin {r['pin'] or '-':14.14} {why}")
-    print(f"report: {path}")
+    if path:
+        print(f"report: {path}")
 
 
 def _run_pack_savings(*, as_json: bool, cached: bool, history: bool) -> None:
@@ -3179,7 +3185,7 @@ def main() -> None:
     from auditor.db import normalized_database_url
 
     _profile.check_db_bound(normalized_database_url)
-    if args.command in {"ecosystem-run", "wiki"}:
+    if args.command in {"ecosystem-run", "wiki", "shared-helpers"}:
         _profile.refuse(f"ai-audit {args.command}")
     cfg = load_ecosystem_config()
     provided_auth = getattr(args, "auth_code", "") or os.getenv("AI_AUDIT_AUTH_CODE_INPUT", "")
