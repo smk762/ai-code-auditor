@@ -470,7 +470,9 @@ def test_preview_never_raises_on_non_numeric_pr(tmp_path: Path, bad_pr: object, 
     assert server_merge.read_log(tmp_path) == []
 
 
-@pytest.mark.parametrize("bad_pr, exc_name", [("not-a-number", "ValueError"), (None, "TypeError")])
+@pytest.mark.parametrize("bad_pr, exc_name", [("not-a-number", "ValueError"), (None, "TypeError"),
+                                              (True, "TypeError"), (12.5, "TypeError"), (0, "ValueError"),
+                                              (-3, "ValueError")])
 def test_merge_records_a_refusal_instead_of_raising_on_a_non_numeric_pr(tmp_path: Path, bad_pr: object,
                                                                         exc_name: str) -> None:
     """A non-numeric pr is coerced inside the guard: the call refuses and is recorded, it does not raise."""
@@ -479,7 +481,7 @@ def test_merge_records_a_refusal_instead_of_raising_on_a_non_numeric_pr(tmp_path
     assert exc_name in o.reasons[0]
     rows = server_merge.read_log(tmp_path)
     assert len(rows) == 1, rows
-    assert rows[0]["repo"] == "demo" and rows[0]["pr"] == o.pr
+    assert o.pr == 0 and rows[0]["repo"] == "demo" and rows[0]["pr"] == 0
     assert rows[0]["outcome"] == "refused" and rows[0]["codes"] == ["internal_error"]
     assert exc_name in rows[0]["reasons"][0]
 
