@@ -1,7 +1,9 @@
 """Waiver ratchet: no file gains a lint or type waiver, and a waiver that goes lowers the baseline.
 
 A waiver is a comment that switches a check off on its line: ``# noqa`` (bare or with codes, each code counted),
-``# type: ignore`` (with or without codes, counted once), ``# nosemgrep`` and ``# pragma: no cover``. Agents copy
+``# type: ignore`` (with or without codes, counted once), ``# nosemgrep``, ``# pragma: no cover``, and the
+file-level and other tools' forms (``# ruff: noqa``, ``# flake8: noqa``, ``# mypy: ignore-errors``,
+``# pyright: ignore``, ``# nosec``). Agents copy
 what they see, so every waiver in the tree reads as permission for the next one. ``tests/waiver_baseline.json``
 holds each file's count per kind, and both directions fail:
 
@@ -38,6 +40,11 @@ _OTHERS = {
     "type: ignore": re.compile(r"#\s*type:\s*ignore\b"),
     "nosemgrep": re.compile(r"#\s*nosemgrep\b"),
     "pragma: no cover": re.compile(r"#\s*pragma:\s*no\s+cover\b"),
+    # file-level and other tools' forms: one of these switches a check off for a whole file
+    "file noqa": re.compile(r"#\s*(?:ruff|flake8)\s*:\s*noqa\b", re.IGNORECASE),
+    "mypy: ignore-errors": re.compile(r"#\s*mypy:\s*ignore-errors\b"),
+    "pyright: ignore": re.compile(r"#\s*pyright:\s*ignore\b"),
+    "nosec": re.compile(r"#\s*nosec\b"),
 }
 
 
@@ -99,9 +106,11 @@ def test_only_comments_count() -> None:
            "try:\n    pass\nexcept Exception:  # noqa: BLE001 — one bad repo must not stop the pass\n    pass\n"
            "import faiss  # type: ignore[import]  # noqa\n"
            "h = 1  # nosemgrep: rule.id\n"
-           "def f():  # pragma: no cover\n    '''# type: ignore'''\n")
+           "def f():  # pragma: no cover\n    '''# type: ignore'''\n"
+           "# ruff: noqa: E402\n# flake8: noqa\n# mypy: ignore-errors\ny = 2  # pyright: ignore  # nosec\n")
     assert waivers(src) == Counter({"noqa: E501": 1, "noqa: F401": 1, "noqa: BLE001": 1, "type: ignore": 1,
-                                    "noqa": 1, "nosemgrep": 1, "pragma: no cover": 1})
+                                    "noqa": 1, "nosemgrep": 1, "pragma: no cover": 1, "file noqa": 2,
+                                    "mypy: ignore-errors": 1, "pyright: ignore": 1, "nosec": 1})
 
 
 def _total(counts: dict[str, dict[str, int]]) -> int:

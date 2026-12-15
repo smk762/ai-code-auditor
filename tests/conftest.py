@@ -31,7 +31,7 @@ pytest_plugins = (
     "tests.test_finding_embeddings",  # pg_env
     "tests.test_llm_cache",  # cache_env
     "tests.test_merge_hook_batch5",  # world
-    "tests.test_wiki",  # ecosystem
+    "tests.test_wiki",  # ecosystem, code
     "tests.test_wiki_eval_packs",  # we, repo
     "tests.test_wiki_public",  # wiki
     "tests.test_wiki_rag_packs",  # fake
