@@ -96,12 +96,15 @@ def _commit_extracted(stage: Path, dest: Path) -> None:
 
 def _move(src: Path, dst: Path) -> None:
     """Rename *src* to *dst*; across filesystems (EXDEV, e.g. an existing *dest* that is a mount point) copy it
-    with links kept as links, then remove the source."""
+    with links kept as links, then remove the source. That copy needs a free *dst*: ``shutil.move`` onto an existing
+    directory would put *src* inside it, at ``dst/<name>``, so an existing *dst* raises ``FileExistsError``."""
     try:
         src.rename(dst)
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, "won't move across filesystems onto an existing path", str(dst)) from exc
         shutil.move(str(src), str(dst))
 
 
