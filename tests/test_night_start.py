@@ -99,7 +99,7 @@ def test_packs_ready_reserves_revalidates_batch_then_starts_the_unit(tmp_path, m
     monkeypatch.setenv(night_start.UNIT_VAR, "sshd.service")
     assert "isn't an ai-audit" in night_start.start_loop(runner=runner) and len(calls) == 1
     monkeypatch.setenv(night_start.UNIT_VAR, "ai-audit-pack-loop.service")
-    failing = lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, "", "Unit not found")  # noqa: E731
+    failing = lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, "", "Unit not found")
     assert night_start.start_loop(runner=failing).startswith("not started: systemctl exited 1")
     # no reservation, no early start: the loop waits for the batch review's end, as before
     monkeypatch.setattr(revalidate, "reserve", lambda *a, **k: (_ for _ in ()).throw(OSError("index rewritten")))

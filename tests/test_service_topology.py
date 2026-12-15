@@ -119,7 +119,7 @@ def test_write_service_topology_failsoft_on_render_error(
     """If the SVG renderer raises, the writer logs and returns None — never propagates."""
     from auditor import service_topology as st
 
-    def boom(*_, **__):  # noqa: ANN001
+    def boom(*_, **__):
         raise RuntimeError("graphviz exploded")
 
     monkeypatch.setattr(st, "_render_svg", boom)

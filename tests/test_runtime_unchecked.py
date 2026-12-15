@@ -80,7 +80,7 @@ def test_the_flag_changes_no_status_headline_or_gate(monkeypatch) -> None:
     other = tm.compute(packs, [], None, None, now=now)
     assert [(p.id, p.status, dict(p.evidence), list(p.history)) for p in packs] == before
     assert flagged["runtime_unchecked"]["total"] == 1
-    strip = lambda r: {k: v for k, v in r.items() if k != "runtime_unchecked"}  # noqa: E731
+    strip = lambda r: {k: v for k, v in r.items() if k != "runtime_unchecked"}
     assert strip(flagged) == strip(other)  # headline, by_scope and every metric the gates read are unchanged
     assert "runtime_unchecked" not in flagged["headline"]
 

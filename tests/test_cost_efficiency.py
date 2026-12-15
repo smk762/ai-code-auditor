@@ -214,7 +214,7 @@ def test_arm_packs_refuses_an_arm_the_trial_never_deals() -> None:
 
     deadline = time.monotonic() + 5
 
-    def stop_late(frame, event, arg):  # noqa: ARG001 - the trace hook's signature
+    def stop_late(frame, event, arg):  # the trace hook's signature
         if time.monotonic() > deadline:
             raise TimeoutError("_arm_packs never returned for an arm the trial doesn't deal")
         return stop_late

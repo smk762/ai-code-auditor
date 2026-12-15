@@ -187,7 +187,7 @@ def _litellm(monkeypatch: pytest.MonkeyPatch, main: str) -> list[str]:
                                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
         conductor=main, workers=main, pr_review=main, fallbacks=[]))

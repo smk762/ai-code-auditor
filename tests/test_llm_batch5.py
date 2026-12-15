@@ -23,7 +23,7 @@ def test_effort_reaches_every_anthropic_model(tmp_path: Path, monkeypatch: pytes
                                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     assert cl.completion([{"role": "user", "content": "hi"}], model=model, effort="high") == "ok"
     assert sent["output_config"] == {"effort": "high"} and "temperature" not in sent

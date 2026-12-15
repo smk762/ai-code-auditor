@@ -30,7 +30,7 @@ def _harness(tmp_path: Path, monkeypatch, audit, head_commit=lambda *_: "abc", l
     cfg = SimpleNamespace(log_level="INFO", log_file_path=None, output_dir=str(tmp_path),
                           repos=[SimpleNamespace(name=n) for n in repos], auth_mode=False, auth_code_env="")
     seen: dict = {"repo_runs": [], "stored": None}
-    noop = lambda *a, **k: None  # noqa: E731
+    noop = lambda *a, **k: None
     monkeypatch.setattr(auditor.retry.time, "sleep", noop)
     monkeypatch.setattr(nightly, "load_ecosystem_config", lambda: cfg)
     monkeypatch.setattr(nightly, "setup_logging", noop)

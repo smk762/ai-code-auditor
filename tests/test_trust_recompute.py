@@ -238,7 +238,7 @@ def test_the_build_reads_a_revert_that_landed_after_the_mirrors_sync_and_writes_
     assert tips["demo"][1] == tip != synced
     assert _git(mirror, "rev-parse", "origin/dev") == synced  # the mirror is as the nightly sync left it
     since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
-    subjects = lambda log: [m.splitlines()[0] for _, _, m in log("demo", since)]  # noqa: E731
+    subjects = lambda log: [m.splitlines()[0] for _, _, m in log("demo", since)]
     assert subjects(trust_metrics.mirror_git_log({"demo": mirror})) == ["Add a (#7)"]
     assert subjects(trust_metrics.mirror_git_log({"demo": mirror}, tips)) == ['Revert "Add a (#7)"', "Add a (#7)"]
     # and the recompute hands the build those tips
