@@ -54,12 +54,45 @@ def excluded(rel: str, patterns: Iterable[str]) -> bool:
     return False
 
 
-def mirror_paths(mirrors_path: str | Path | None = None) -> dict[str, Path]:
-    try:
-        from conductor.mirrors import load_mirrors_config
+class MirrorsUnreadable(RuntimeError):
+    """The mirror set can't be read, or lists no mirror: :func:`suite_repos` has no answer to give."""
 
+
+def _mirrors(mirrors_path: str | Path | None) -> dict[str, Path]:
+    """The mirror set as name -> path, or :class:`MirrorsUnreadable` naming the file when it can't be read or isn't
+    the expected shape (``load_mirrors_config``). A missing file is no mirrors here; :func:`suite_repos` says which."""
+    import yaml
+
+    from conductor.mirrors import load_mirrors_config, mirrors_config_path
+
+    try:
         cfg = load_mirrors_config(mirrors_path)
-    except Exception as exc:  # noqa: BLE001 — a missing or unreadable mirrors config means no mirrors
-        logger.info("no mirrors config: %s", exc)
-        return {}
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # unreadable, undecodable, the wrong shape
+        raise MirrorsUnreadable(f"{mirrors_config_path(mirrors_path)} can't be read: {type(exc).__name__}: {exc}") from exc
     return {str(m["name"]): Path(m["path"]) for m in cfg.get("mirrors") or [] if m.get("name") and m.get("path")}
+
+
+def suite_repos(mirrors_path: str | Path | None = None) -> set[str]:
+    """The suite's repos, for a pass that scopes a forge query to them, or :class:`MirrorsUnreadable`. Never empty:
+    to such a pass "no repos" reads as "no filter", every repo under the owner, the opposite of no mirrors (#921).
+    :func:`mirror_paths` stays lenient for passes that walk the mirrors, where none means nothing to do."""
+    from conductor.mirrors import mirrors_config_path
+
+    repos = set(_mirrors(mirrors_path))
+    if not repos:
+        p = mirrors_config_path(mirrors_path).resolve()
+        raise MirrorsUnreadable(f"{p} lists no mirror: no repo to scope to" if p.exists() else
+                                f"{p} is missing (run from the checkout, or give the profile its own): no repo to scope to")
+    return repos
+
+
+def mirror_paths(mirrors_path: str | Path | None = None) -> dict[str, Path]:
+    """Mirror name -> path; ``{}`` when there are none or the config can't be read (said in the log). Fine for a pass
+    that walks the mirrors; a pass that scopes a query to the suite's repos reads :func:`suite_repos` instead."""
+    try:
+        return _mirrors(mirrors_path)
+    except MirrorsUnreadable as exc:
+        logger.warning("no mirrors: %s", exc)
+    except Exception:  # any other failure is still no mirrors to walk, with its traceback
+        logger.warning("no mirrors: the mirrors config failed to load", exc_info=True)
+    return {}

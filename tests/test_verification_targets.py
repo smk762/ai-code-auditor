@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from auditor import verification_targets as vt
+from auditor.repo_paths import MirrorsUnreadable
 from auditor.repo_tree import DictTree
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "verification_targets"
@@ -331,3 +332,102 @@ def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> No
             readers.append([d.args[0].value for d in fn.decorator_list if isinstance(d, ast.Call) and d.args
                             and isinstance(d.args[0], ast.Constant)])
     assert readers == [["/audit/verification-targets.json"]]
+
+
+# ── review of #943: each finding's snippet ───────────────────────────────────
+
+def _signals(path: str, src: str, symbol: str) -> set[str]:
+    cands = vt.file_candidates(path, src) or []
+    return {s.signal for c in cands if c.symbol == symbol for s in c.signals}
+
+
+def _symbols(path: str, src: str) -> set[str]:
+    return {c.symbol for c in vt.file_candidates(path, src) or []}
+
+
+def test_review_brace_on_the_signature_line_is_the_body() -> None:
+    ts = ("export class Conn {\n  handle(event) {\n    const x = 1;\n    switch (this.state) {\n"
+          "      case 1: this.state = S.Open; break;\n      default: this.state = S.Closed;\n    }\n  }\n\n"
+          "  other() {\n    return 2;\n  }\n}\n")
+    assert "switch_on_state" in _signals("src/conn.ts", ts, "Conn.handle")
+    first = ("export class Conn {\n  handle(event) {\n    switch (this.state) {\n      case 1: this.state = S.Open;\n"
+             "      default: this.state = S.Closed;\n    }\n    return 1;\n  }\n}\n")
+    unit = next(u for u in vt.units(first, "typescript")[0] if u.name == "handle")
+    assert (unit.start, unit.end) == (2, 8)  # ends at the method's own brace, not the switch's
+    c = ("int conn_fire(struct conn *c, int ev) {\n    int r = 0;\n    switch (c->state) {\n"
+         "    case IDLE: c->state = OPEN; break;\n    default: c->state = CLOSED;\n    }\n    return r;\n}\n")
+    assert "switch_on_state" in _signals("src/conn.c", c, "conn_fire")
+
+
+def test_review_a_brace_inside_the_signature_is_not_the_body() -> None:
+    go = ("package fsm\n\nfunc (m *Machine) Fire(ev interface{}) error {\n\tswitch m.state {\n"
+          "\tcase Stopped:\n\t\tm.state = Running\n\tdefault:\n\t\tm.state = Stopped\n\t}\n\treturn nil\n}\n")
+    assert "switch_on_state" in _signals("fsm/fsm.go", go, "Machine.Fire")
+    ts = ("export function apply({ a, b }: Opts) {\n  switch (state.phase) {\n    case 1: return a;\n"
+          "    default: return b;\n  }\n}\n")
+    assert "switch_on_state" in _signals("src/apply.ts", ts, "apply")
+
+
+def test_review_an_arrow_or_a_now_parameter_is_not_an_expiry_check() -> None:
+    rs = ("impl Tok {\n    pub fn valid(&self, now: u64) -> bool {\n        let e = self.expires;\n"
+          "        let _ = (e, now);\n        true\n    }\n}\n")
+    assert "expiry_check" not in _signals("src/tok.rs", rs, "Tok.valid")
+    real = ("impl Tok {\n    pub fn valid(&self, now: u64) -> bool {\n        let ok = now < self.expires;\n"
+            "        ok && !self.revoked\n    }\n}\n")
+    assert "expiry_check" in _signals("src/tok.rs", real, "Tok.valid")
+
+
+def test_review_a_pointer_type_is_not_arithmetic() -> None:
+    go = ("package ledger\n\nfunc (l *Ledger) Record(entry *Payment, fees []Fee) error {\n"
+          "\tvar last *Invoice = l.lastInvoice\n\tl.entries = append(l.entries, entry)\n\t_ = last\n\treturn nil\n}\n")
+    assert "money_arithmetic" not in _signals("ledger/ledger.go", go, "Ledger.Record")
+
+
+def test_review_a_local_list_named_transitions_is_no_table() -> None:
+    src = ("def log_all(events):\n    transitions = []\n    for e in events:\n        transitions.append(e)\n"
+           "    return transitions\n")
+    assert vt.rank(vt.file_candidates("core/log.py", src) or []) == []
+
+
+def test_review_a_file_too_deep_to_parse_is_unparsed_and_the_run_finishes(tmp_path: Path) -> None:
+    deep = "x = " + "+".join(["1"] * 10_000) + "\n"
+    r = vt.assess(DictTree({"core/deep.py": deep, **_files("python")}))
+    assert "core/deep.py" in r["unparsed"] and r["targets"]
+
+
+def test_review_an_unreadable_mirrors_config_keeps_the_last_report(tmp_path: Path, monkeypatch, capsys) -> None:
+    import cli
+
+    _, cfg = _mirror(tmp_path, _files("go"))
+    vt.run(tmp_path / "out", mirrors_path=cfg, excludes={})
+    before = (tmp_path / "out" / vt.REPORT_NAME).read_text()
+    cfg.write_text("mirrors: [unclosed\n")
+    with pytest.raises(MirrorsUnreadable):
+        vt.run(tmp_path / "out", mirrors_path=cfg, excludes={})
+    assert (tmp_path / "out" / vt.REPORT_NAME).read_text() == before
+    real_run = vt.run
+    monkeypatch.setattr(vt, "run", lambda out, **kw: real_run(out, mirrors_path=cfg, excludes={}, **kw))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setattr("sys.argv", ["ai-audit", "verification-targets"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code not in (0, None) and (tmp_path / "out" / vt.REPORT_NAME).read_text() == before
+
+
+@pytest.mark.parametrize("fn", ["pg_advisory_xact_lock", "pg_try_advisory_xact_lock", "pg_advisory_lock"])
+def test_review_every_postgres_advisory_lock_counts(fn: str) -> None:
+    src = (f"def migrate(conn):\n    conn.execute(\"SELECT {fn}(42)\")\n    conn.execute(\"ALTER TABLE t ADD c int\")\n"
+           "    return conn\n")
+    assert "lease_or_idempotency" in _signals("db/migrate.py", src, "migrate")
+
+
+def test_review_a_cpp_method_inside_a_class_is_read() -> None:
+    src = ("class Conn {\npublic:\n    void fire(int ev) {\n        switch (state) {\n"
+           "        case 0: state = OPEN; break;\n        default: state = CLOSED;\n        }\n    }\n"
+           "private:\n    int state;\n};\n")
+    assert "switch_on_state" in _signals("core/conn.cpp", src, "Conn.fire")
+
+
+def test_review_a_go_unnamed_receiver_names_its_type() -> None:
+    src = "package fsm\n\nfunc (Machine) Fire(ev int) error {\n\tx := ev\n\t_ = x\n\treturn nil\n}\n"
+    assert vt.units(src, "go")[0][0].symbol == "Machine.Fire"

@@ -1550,12 +1550,15 @@ def _run_readiness(args) -> None:
 
 def _run_verification_targets(args) -> None:
     from auditor import verification_targets as vt
+    from auditor.repo_paths import MirrorsUnreadable
 
     out = _output_dir_default()
     if args.top < 1:
         raise SystemExit("--top must be at least 1.")
     try:
         rep = vt.load_report(out) if args.cached else vt.run(out, repos=args.repo or None, top=args.top)
+    except MirrorsUnreadable as exc:
+        raise SystemExit(f"verification-targets: {exc}; the last report is kept") from exc
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     if rep is None:
@@ -1768,6 +1771,11 @@ def _run_awaiting_evidence(args: argparse.Namespace) -> None:
     rep = awaiting_evidence.run(out, limit=args.limit, timeout_s=args.timeout, dry_run=args.dry_run)
     if args.json:
         print(json.dumps(rep, indent=2))
+    elif rep.get("skipped"):
+        print(f"awaiting-evidence skipped: {rep['skipped']}")
+    if rep.get("skipped"):
+        raise SystemExit(1)  # nothing was validated: a caller checking the exit code must see that
+    if args.json:
         return
     print(f"{len(rep['outcomes'])} awaiting-evidence PRs: "
           + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
