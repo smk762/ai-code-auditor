@@ -97,12 +97,6 @@ def suite_rules_pins(mirror: Path) -> list[str]:
                    for m in _PIN.finditer(line.split(" #", 1)[0])})
 
 
-def suite_rules_pin(mirror: Path) -> str | None:
-    """The first of ``suite_rules_pins``, or None when no workflow calls the suite rules."""
-    pins = suite_rules_pins(mirror)
-    return pins[0] if pins else None
-
-
 def rule_at(ci_mirror: Path, ref: str, rule: str) -> bool:
     """Whether argus-ci's catalogue at *ref* has *rule*. A ref the mirror can't resolve carries nothing."""
     if not _PIN.fullmatch(f"argus-ci/.github/workflows/suite-rules.yml@{ref}"):
