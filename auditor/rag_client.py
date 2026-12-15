@@ -147,7 +147,7 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
 
     refuse("RAG search (rag-chat searches the suite's collection)")
     if session is None:
-        import requests as session
+        import requests as session  # module with the same .post as a Session
 
     headers = {"Content-Type": "application/json"}
     key = os.getenv("RAG_CHAT_API_KEY", "").strip()
@@ -225,7 +225,7 @@ def delete_documents(doc_ids: list[str], *, source: str = SOURCE, session: Any =
     if not secret:
         return {"deleted": False, "count": 0, "error": "INGEST_SHARED_SECRET is not set"}
     if session is None:
-        import requests as session
+        import requests as session  # module with the same .post as a Session
 
     result: dict[str, Any] = {"deleted": True, "count": 0, "points": 0}
     for start in range(0, len(ids), DELETE_BATCH):

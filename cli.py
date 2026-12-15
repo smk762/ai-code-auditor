@@ -3560,7 +3560,7 @@ def main() -> None:
         # --local / default: enqueue into this process and wait for it to drain.
         dispatch = None
         if args.schedule:
-            def dispatch(event):
+            def dispatch(event):  # closure over args.api_base
                 return _post_merge_refresh(
                     args.api_base,
                     {

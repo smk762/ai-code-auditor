@@ -41,7 +41,7 @@ def load_decisions(path: str | Path, key: str = "decisions") -> dict[str, dict[s
     if found is None:
         return {}
     if not isinstance(found, dict):
-        raise ValueError(f"{p}: {key!r} must be an object keyed by id")
+        raise ValueError(f"{p}: {key!r} must be an object keyed by id")  # bad data, not a bad call
     return {str(k): v for k, v in found.items() if isinstance(v, dict)}
 
 

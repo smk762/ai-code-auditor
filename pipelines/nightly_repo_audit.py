@@ -23,8 +23,8 @@ from auditor.reporter import write_nightly_repo_report, write_security_report
 from auditor.runtime import RunMetadata, require_auth, setup_logging, write_run_metadata
 from auditor.retry import with_retries
 from auditor.settings import get_settings
-logger = logging.getLogger(__name__)
 
+logger = logging.getLogger(__name__)
 
 
 def run() -> None:

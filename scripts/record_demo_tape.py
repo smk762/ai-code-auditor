@@ -19,7 +19,7 @@ from pathlib import Path
 import yaml
 from argus_cortex.fs import PathRefused, safe_name
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
 
 from auditor import demo_tape
 from auditor.agent_pack import packs_dir
@@ -27,7 +27,7 @@ from auditor.config import load_ecosystem_config
 from auditor.merge_poll import github_token
 from wiki.public import OWNER, github_visibility, load_denylist, private_repo_names
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(sys.path[0])
 RUN = ROOT / "demo" / "run.yaml"
 TAPE = ROOT / "demo" / "tape" / "tape.json"
 

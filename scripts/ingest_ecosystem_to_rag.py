@@ -27,14 +27,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor.env_loader import load_env_file
-from auditor.ecosystem_briefing import _ENDPOINT_SKIP_DIRS, build_ecosystem_overview, build_repo_briefing, _get_repo_roles
+# first: importing auditor.config loads .env and the profile, before anything binds the findings DB
 from auditor.config import load_ecosystem_config
+from auditor.ecosystem_briefing import _ENDPOINT_SKIP_DIRS, build_ecosystem_overview, build_repo_briefing, _get_repo_roles
 from ecosystem.api_mapper import discover_api_endpoints
 from ecosystem.graph_builder import GraphBuilder
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
-
-load_env_file()
 
 _DEFAULT_INGEST_URL = "http://127.0.0.1:9050/ingest"
 _DEFAULT_COLLECTION = "audit_docs"

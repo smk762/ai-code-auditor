@@ -19,12 +19,12 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
 
 from auditor.demo_tape import OUTCOME_LABELS, OUTCOMES, check_public
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = Path(sys.path[0])
+HERE = ROOT / "demo"
 
 TAPE = HERE / "tape" / "tape.json"
 DH_FILES = ("dh-tokens.css", "dh-strip.css", "dh-badge.css", "dh-theme.js")

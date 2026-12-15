@@ -23,13 +23,14 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# the scripts dir first, so the repo root ends up at sys.path[0] (ROOT below reads it back)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixer_eval_run import CHECK, GIT_ENV, HARD, IMAGE
 
 from auditor.textio import LENIENT_TEXT
 
-SRC = Path(__file__).resolve().parents[1]
+SRC = Path(sys.path[0])
 PACKS = Path.home() / "ai-code-auditor" / "reports" / "agent_packs"
 
 

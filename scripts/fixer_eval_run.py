@@ -25,7 +25,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
 from auditor import fixer_eval_stats as stats
 from auditor.fixer_eval import (
     ARMS,
@@ -39,7 +39,7 @@ from auditor.fixer_eval import (
 from auditor.spend_ledger import model_rates
 from auditor.textio import LENIENT_TEXT
 
-SRC = Path(__file__).resolve().parents[1]
+SRC = Path(sys.path[0])
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
 HARD = ["--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt",
         "no-new-privileges", "--memory", "4g", "--pids-limit", "512", "-e", "HOME=/tmp"]

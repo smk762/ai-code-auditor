@@ -16,7 +16,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor.env_loader import load_env_file
+# first: importing auditor.config loads .env and the profile, before anything binds the findings DB
+from auditor.config import load_architecture_rules, load_ecosystem_config
 from auditor.agent_pack import (
     architecture_findings,
     emit_packs_from_violations,
@@ -28,7 +29,6 @@ from auditor.agent_pack import (
     restore_pack_lifecycle,
     snapshot_pack_lifecycle,
 )
-from auditor.config import load_architecture_rules, load_ecosystem_config
 from auditor.repo_resolver import resolve_repo_path
 from auditor.repo_scanner import scan_repo
 from conductor.publish import public_base_url
@@ -36,8 +36,6 @@ from ecosystem.architecture_engine import ArchitectureEngine
 from ecosystem.call_graph_analyzer import analyze_call_graph, violations_from_edges
 from ecosystem.graph_builder import GraphBuilder
 from patterns.service_role_violations import detect_competing_providers, detect_ui_in_worker
-
-load_env_file()
 
 
 # Kinds this script rebuilds from scratch. Packs from findings (nightly, diff_audit, ask, conductor

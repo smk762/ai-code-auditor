@@ -238,7 +238,7 @@ def load_config(path: str | Path | None = None) -> Config:
     except (yaml.YAMLError, OSError) as exc:  # broken YAML, a directory, unreadable: a bad config
         raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(raw, dict):
-        raise ValueError(f"{path}: expected a mapping")
+        raise ValueError(f"{path}: expected a mapping")  # bad config data, not a bad call
     errors: list[str] = []
     for k, new in RETIRED_KEYS.items():
         if k in raw:
