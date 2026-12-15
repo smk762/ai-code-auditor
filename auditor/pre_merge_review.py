@@ -114,6 +114,18 @@ def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: i
     return ""
 
 
+# The bots whose PRs need no review: dependency bumps, which CI tests and a person merges. Never every bot: the agent
+# box's App (auditor/agent_box.py) authors its sessions' PRs, and those need the review like any agent's.
+EXEMPT_BOTS = frozenset({"dependabot[bot]"})
+
+
+def exempt_author(user: Any) -> bool:
+    """Whether the PR's author (GitHub's ``user`` object) is a bot in :data:`EXEMPT_BOTS`."""
+    if not isinstance(user, Mapping) or str(user.get("type") or "") != "Bot":
+        return False
+    return str(user.get("login") or "").lower() in EXEMPT_BOTS
+
+
 def _author_may_mark(comment: Mapping[str, Any]) -> bool:
     """This comment's own author may record a review: a trusted association, or the bot account.
 
@@ -150,7 +162,7 @@ def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mappin
     """The commit status for *pr* (GitHub's REST pull object), its changed *paths* and its issue *comments*."""
     head = str((pr.get("head") or {}).get("sha") or "")
     why = why_needed(base=str((pr.get("base") or {}).get("ref") or ""), body=pr.get("body"),
-                     author_is_bot=str((pr.get("user") or {}).get("type") or "") == "Bot",
+                     author_is_bot=exempt_author(pr.get("user")),
                      additions=int(pr.get("additions") or 0), paths=paths, title=str(pr.get("title") or ""),
                      min_lines=min_lines)
     if not why:
