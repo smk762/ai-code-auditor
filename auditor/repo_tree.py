@@ -112,8 +112,12 @@ class Mirrors:
     def tree(self, name: str) -> Tree:
         name = self.aliases.get(name, name)
         if name not in self._trees:
+            # A name outside the scanned set (``actions``) is not a missing mirror. Raising here, and not
+            # recording it, keeps ``known`` false so a later caller does not treat it as scanned-but-unreadable.
+            if name not in self.paths:
+                raise Unreadable(f"{name}: no mirror for this repo")
             try:
-                self._trees[name] = MirrorTree(self.paths.get(name))
+                self._trees[name] = MirrorTree(self.paths[name])
             except Unreadable as exc:
                 self._trees[name] = exc
         got = self._trees[name]
