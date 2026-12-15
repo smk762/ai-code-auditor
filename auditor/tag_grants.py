@@ -23,7 +23,7 @@ merge policy (``autonomy.POLICY_PATHS``).
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
