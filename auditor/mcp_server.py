@@ -71,7 +71,9 @@ is the whole loop with its stop conditions.
 Tools that change state need your own agent token (AI_AUDIT_AGENT_TOKEN) as an X-API-Token header on this MCP
 server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. pack_set_status and
 validate_patch answer with `attribution`, the agent the server credits: a `warning` there means this connection
-carries no agent token, and nothing you validate through it will count toward merge trust. Stop and say so."""
+carries no agent token, and nothing you validate through it will count toward merge trust. Stop and say so.
+
+""" + agent_tokens.LISTED_ONLY + " " + agent_tokens.SUITE_OTHER_NOTE[0].upper() + agent_tokens.SUITE_OTHER_NOTE[1:] + "."
 
 # A localhost-only Host allow-list would refuse every LAN client; the API this serves has none either, and the
 # write tools need the token, which a DNS-rebinding page can't supply.
@@ -131,10 +133,11 @@ def _explain(resp: httpx.Response) -> str:
     if code == 401:
         return ("This tool changes state and needs your own agent token: configure this MCP server with the "
                 "header 'X-API-Token: <value of AI_AUDIT_AGENT_TOKEN>'. Use the token of the model you are running "
-                "as, never another model's. Each Claude model's token is in the Argus suite file "
-                f"(~/.config/argus/suite.env, then {agent_tokens.SUITE_FILE}: {', '.join(agent_tokens.SUITE_TOKEN_VARS)}); "
-                f"{agent_tokens.SUITE_OTHER_NOTE}. If it has none for you, ask the user to issue one (ai-audit agent-token add --agent <tool>:<model> "
-                f"--scope work). The API said: {detail}")
+                f"as, never another model's. {agent_tokens.LISTED_ONLY} Each listed model's token is one line of "
+                f"the Argus suite file (~/.config/argus/suite.env, then {agent_tokens.SUITE_FILE}); "
+                f"{agent_tokens.SUITE_OTHER_NOTE}. If you are a listed model with no line, or this 401 came with "
+                f"your own line's token, stop and say so: never work under another model's token or the shared one. "
+                f"{agent_tokens.ISSUE_OWN} The API said: {detail}")
     if code == 429:
         wait = resp.headers.get("retry-after", "a few")
         return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."

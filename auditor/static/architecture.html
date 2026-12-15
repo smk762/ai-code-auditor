@@ -164,10 +164,12 @@ function renderExtraction() {
 
 function agentPrompt(c) {
   const base = location.origin, pk = c.pack, auth = `-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN"`;
+  // The flow route answers only a repo the ecosystem config knows: the target if it does, else a repo with a copy.
+  const flowRepo = (data.repos || []).includes(c.decision.target_repo) || !(c.repos || []).length ? c.decision.target_repo : c.repos[0];
   return [
     `Work this extraction pack from the ai-code-auditor: ${c.title}. Duplicated logic is to move into ${c.decision.target_module || c.decision.target_repo}, and each copy is replaced with an import from there.`,
     ``,
-    `Audit API: ${base}. Status changes and validate_patch need ${auth}. That is your own agent token, AI_AUDIT_AGENT_TOKEN, from your environment; never send the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. If it is empty or you get a 401, ask the user for an agent token (ai-audit agent-token add --agent <tool>:<model> --scope work). Don't search .env or settings files for it.`,
+    `Audit API: ${base}. Status changes and validate_patch need ${auth}. That is your own agent token, AI_AUDIT_AGENT_TOKEN, from your environment; never send the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. Only the listed models may work packs (the list, with each model's agent id and suite line, is in curl -s '${base}/audit/agent-flow?repo=${encodeURIComponent(flowRepo)}'). If you are running as any other model, in any tool, stop before claiming anything and tell the user to switch this session to one of the listed models: don't ask for a token for your model, and never use a listed model's token. On a listed model, if the token is empty or you get a 401, stop and ask the user to issue yours (ai-audit agent-token add --agent <your listed agent id> --scope work --suite-line). Don't search .env or settings files for it.`,
     ``,
     `1. Read the brief, which lists every copy and the order of work: curl -s ${base}/audit/packs/${pk.id}/brief`,
     `2. Claim it: curl -s -X POST ${base}/audit/packs/${pk.id}/status -H 'Content-Type: application/json' ${auth} -d '{"status":"claimed"}'. A 409 means another agent holds it: stop.`,
