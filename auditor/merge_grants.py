@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -159,6 +159,17 @@ def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None
     return row
 
 
+def in_window(g: Mapping[str, Any], now: datetime) -> bool:
+    """Whether grant *g* is live at *now* by its dates: a readable ``at`` and ``expires``, not expired, at most
+    :data:`MAX_DAYS` long, and the cap holding against the clock too: an ``at`` stamped in the future (or after the
+    expiry) made ``expires - at`` small or negative, and a grant years long passed. The one copy merge and tag
+    grants both read. Only a person's grant command writes either log."""
+    exp, at = _when(g.get("expires")), _when(g.get("at"))
+    if exp is None or at is None or exp <= now or exp - at > timedelta(days=MAX_DAYS):
+        return False
+    return not (at > now + _AT_SKEW or at > exp or exp - now > timedelta(days=MAX_DAYS))
+
+
 def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
     """Grants not revoked and not expired, oldest first. A line that doesn't read as a whole grant (no id, no
     readable expiry, no repos) grants nothing."""
@@ -171,13 +182,8 @@ def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -
             grants.pop(str(row.get("grant")), None)
     out = []
     for g in grants.values():
-        exp, at = _when(g.get("expires")), _when(g.get("at"))
         repos = g.get("repos")
-        if exp is None or at is None or exp <= now or exp - at > timedelta(days=MAX_DAYS):
-            continue
-        # The cap holds against the clock too: an `at` stamped in the future (or after the expiry) made `exp - at`
-        # small or negative, and a grant years long passed. Only a person's grant command writes this log.
-        if at > now + _AT_SKEW or at > exp or exp - now > timedelta(days=MAX_DAYS):
+        if not in_window(g, now):
             continue
         if not isinstance(repos, list) or not repos or ANY in repos:
             continue

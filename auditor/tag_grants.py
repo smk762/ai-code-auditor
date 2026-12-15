@@ -23,7 +23,7 @@ merge policy (``autonomy.POLICY_PATHS``).
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -90,8 +90,7 @@ def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -
             grants.pop(str(row.get("grant")), None)
     out = []
     for g in grants.values():
-        exp, at = merge_grants._when(g.get("expires")), merge_grants._when(g.get("at"))
-        if exp is None or at is None or exp <= now or exp - at > timedelta(days=merge_grants.MAX_DAYS):
+        if not merge_grants.in_window(g, now):
             continue
         repo = g.get("repo")
         if not isinstance(repo, str) or not repo or repo == merge_grants.ANY or not is_level(g.get("level")):
