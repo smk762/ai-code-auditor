@@ -164,6 +164,13 @@ def test_a_long_function_doing_everything_ranks_below_a_focused_one() -> None:
     assert vt.rank(cands)[0].path == "billing/orders.py"
 
 
+def test_a_constructor_is_never_a_target() -> None:
+    src = ("class Book:\n    def __init__(self, key, now, ttl):\n        self.leases = {}\n"
+           "        self.leases[key] = now + ttl\n        self.fencing = 0\n")
+    assert vt.rank(vt.file_candidates("core/book.py", src) or []) == []
+    assert vt.rank(vt.file_candidates("core/book.py", src.replace("__init__", "grant")) or [])
+
+
 def test_a_python_file_that_does_not_parse_is_listed_never_silently_clean() -> None:
     r = vt.assess(DictTree({"core/broken.py": "def f(:\n", "core/ok.py": "x = 1\n"}))
     assert r["unparsed"] == ["core/broken.py"] and r["targets"] == []

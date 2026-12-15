@@ -78,6 +78,7 @@ REPORT_NAME = "verification_targets.json"
 TOP_N = 3
 MIN_SCORE = 3
 MIN_UNIT_LINES = 3
+CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "constructor"})
 LONG_UNIT_LINES = 150
 
 LANGUAGES = {
@@ -597,8 +598,9 @@ def suggest(lang: str, kind: str) -> dict[str, Any]:
 def property_for(kind: str, *, detail: dict[str, str]) -> str:
     """The property to state, in one line."""
     if kind == STATE_MACHINE:
-        f = detail.get("field") or "the state"
-        return f"no sequence of events drives `{f}` into a state or transition the code doesn't allow"
+        if f := detail.get("field"):
+            return f"no sequence of events drives `{f}` into a state or transition the code doesn't allow"
+        return "no sequence of events reaches a state or transition the code doesn't allow"
     if kind == ROUND_TRIP:
         if detail.get("property"):
             return detail["property"]
@@ -685,6 +687,8 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
     out: list[Candidate] = []
     referenced: set[str] = set()
     for u in us:
+        if u.name in CONSTRUCTORS:  # wiring, not the logic a property would check
+            continue
         sig = unit_signals(u, lang, tables=tables, enums=enums)
         if not sig:
             continue
