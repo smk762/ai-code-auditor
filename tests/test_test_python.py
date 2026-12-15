@@ -121,7 +121,7 @@ def test_a_project_below_its_repo_reads_the_repos_workflows(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(("spec", "pins"), [(">=3.11", ['"3.12"']), (None, ['"3.12"'])])
 def test_off_by_default_the_image_interpreter_rule_stands(tmp_path: Path, spec, pins) -> None:
-    # agent-composer, ai-code-auditor, argus-cull and argus-realms pin 3.12 in CI; on 3.12 ai-code-auditor's suite
+    # agent-composer, argus-cull and argus-realms pin 3.12 in CI; on 3.12 ai-code-auditor's suite
     # passed the 600 s per-run limit and every validation timed out (#545), so the setting ships off.
     root = _ci(_proj(tmp_path / "p", spec), *pins)
     assert validator.ci_python(root) == "3.12"
