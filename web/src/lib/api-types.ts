@@ -6860,8 +6860,13 @@ export interface components {
             by_severity: {
                 [key: string]: number;
             };
+            /** Has Baseline */
+            has_baseline: boolean;
+            /** Latest */
+            latest: boolean;
             /** New */
             new: number;
+            run: components["schemas"]["FindingsRun"];
             /** Total */
             total: number;
         };
@@ -6957,9 +6962,6 @@ export interface components {
             audits: components["schemas"]["RepoAudit"][];
             /** Errors */
             errors: string[];
-            /** Findings Has Baseline */
-            findings_has_baseline: boolean;
-            findings_run: components["schemas"]["FindingsRun"] | null;
             /** Poll Updated At */
             poll_updated_at: string | null;
             /** Pr Intel At */

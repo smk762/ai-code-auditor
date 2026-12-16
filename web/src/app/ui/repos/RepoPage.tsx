@@ -5,15 +5,16 @@ import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
 import { Card, Empty, Grid, Kpi, RunStatus, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, words } from "@/lib/format";
-import { findingUrl, findingsUrl, openPacksUrl, packsUrl, packUrl, prsUrl, repoUrl, runUrl } from "@/lib/links";
+import { findingUrl, openPacksUrl, packsUrl, packUrl, prsUrl, repoUrl, runUrl } from "@/lib/links";
 import { usePathIds } from "@/lib/location";
-import { highFindings, RepoFacts, RepoHead } from "./RepoDetail";
+import { FindingsAge, findingsOf, highFindings, RepoFacts, RepoHead } from "./RepoDetail";
 
 type Data = Json<"/audit/repos/{repo}/page.json">;
 
 function Body({ d }: { d: Data }) {
-  const { repo: r, findings_run: run } = d;
+  const { repo: r } = d;
   const { packs, findings, github } = r;
+  const run = findings?.run;
   const active = packs.claimed + packs.in_progress;
   return (
     <>
@@ -21,8 +22,8 @@ function Body({ d }: { d: Data }) {
       <Grid label="Headline numbers">
         <Kpi label="Open packs" value={<AppLink href={openPacksUrl({ repo: r.name })}>{int(packs.open)}</AppLink>}
           note={<><AppLink href={openPacksUrl({ repo: r.name, severity: "CRITICAL,HIGH" })}>{int(packs.open_high)} high+</AppLink> · {int(active)} in flight · {int(packs.unverified)} unverified · {int(packs.resolved)} resolved</>} />
-        <Kpi label="Findings" value={findings ? <AppLink href={findingsUrl({ repo: r.name })}>{int(findings.total)}</AppLink> : "—"}
-          note={findings ? <><AppLink href={findingsUrl({ repo: r.name, change: "new" })}>{int(findings.new)} new</AppLink> · {int(highFindings(r))} high+{!d.findings_has_baseline && " · no baseline for “new”"}</> : "no run has findings stored"} />
+        <Kpi label="Findings" value={findings ? <AppLink href={findingsOf(r)}>{int(findings.total)}</AppLink> : "—"}
+          note={findings ? <><AppLink href={findingsOf(r, { change: "new" })}>{int(findings.new)} new</AppLink> · {int(highFindings(r))} high+{!findings.has_baseline && " · no baseline for “new”"}<FindingsAge r={r} /></> : "no scan on record"} />
         <Kpi label="Pull requests" value={github ? <AppLink href={prsUrl({ repo: r.name })}>{int(github.prs.open)}</AppLink> : "—"}
           note={github ? <><AppLink href={prsUrl({ repo: r.name, state: "blocked" })}>{int(github.prs.blocked)} blocked</AppLink> · <ExtLink href={r.github_url && `${r.github_url}/pulls`}>on GitHub</ExtLink></> : "not read from GitHub yet"} />
         <Kpi label="Last audit" value={r.last_audit ? <a href={runUrl(r.last_audit.run_id)}><RunStatus value={r.last_audit.status} /></a> : "never"}
@@ -43,10 +44,10 @@ function Body({ d }: { d: Data }) {
           )}
         </Card>
         <Card span={6} title="Findings" hint={run
-          ? <>Most severe first, from <a className="mono" href={runUrl(run.run_id)}>{run.run_id}</a> ({ago(run.started_at)}) · <AppLink href={findingsUrl({ repo: r.name })}>all findings</AppLink></>
+          ? <>Most severe first, from <a className="mono" href={runUrl(run.run_id)}>{run.run_id}</a> ({ago(run.started_at)}){!findings?.latest && ": the newest run didn't scan this repo"} · <AppLink href={findingsOf(r)}>all findings</AppLink></>
           : "From the newest finished audit."}>
           {findings && <StackBar parts={SEVERITY_PARTS} counts={findings.by_severity} legend />}
-          {!d.top_findings.length ? <Empty>{findings ? "No findings." : "No run has findings stored."}</Empty> : (
+          {!d.top_findings.length ? <Empty>{findings ? "No findings." : "No scan on record."}</Empty> : (
             <div className="table-wrap"><table><tbody>
               {d.top_findings.map((f) => (
                 <tr key={f.id}>

@@ -170,14 +170,49 @@ def test_repos_data_builds_one_card_per_enabled_repo(packs: Path, memdb, monkeyp
     assert cortex["tip"]["mirror_sha"] == sha and cortex["tip"]["mirror_behind"] is False
     assert studio["tip"]["mirror_sha"] is None and studio["tip"]["mirror_behind"] is False
     assert cortex["last_audit"]["run_id"] == "r-new" and cortex["last_audit"]["pipeline"] == "repo-audit"
-    assert cortex["findings"] == {"by_severity": {"LOW": 2, "HIGH": 1}, "total": 3, "new": 2}
-    assert studio["findings"] == {"by_severity": {}, "total": 0, "new": 0}
+    run = cortex["findings"].pop("run")
+    assert run["run_id"] == "r-new" and run["pipeline"] == "repo-audit" and run["started_at"]
+    assert cortex["findings"] == {"by_severity": {"LOW": 2, "HIGH": 1}, "total": 3, "new": 2, "latest": True,
+                                  "has_baseline": True}
+    assert studio["findings"] is None  # no run has scanned it: unknown, not zero
     # world-model packs aren't work; claimed counts separately
     assert cortex["packs"] == {"open": 3, "claimed": 1, "in_progress": 0, "unverified": 0, "resolved": 0, "wontfix": 0,
                               "obsolete": 0, "open_high": 2}
     assert studio["packs"]["open_high"] == 1
     assert cortex["violations"] == 0 and studio["violations"] == 2
     assert d["findings_run"]["run_id"] == "r-new" and d["findings_has_baseline"] is True
+
+
+def test_a_repo_the_newest_run_left_out_keeps_its_last_numbers_and_their_run(client: TestClient, packs: Path, memdb,
+                                                                             monkeypatch) -> None:
+    names = ["forge", "harbour", "lantern", "quill"]
+
+    class _Cfg:
+        repos = [RepoConfig(n, "/nowhere") for n in names]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    runs = [("r-1", "repo-audit", "success", 72, ["forge", "harbour", "lantern"], [("harbour", "old"), ("lantern", "gone")]),
+            ("r-2", "repo-audit", "partial_success", 48, ["forge", "harbour", "lantern"], [("harbour", "old"), ("harbour", "added")]),
+            # neither says anything about harbour's findings: one failed, the other's pipeline stores none
+            ("r-bad", "repo-audit", "failed", 24, ["harbour"], []),
+            ("r-eco", "ecosystem-audit", "success", 12, names, []),
+            ("r-3", "repo-audit", "success", 2, ["forge"], [("forge", "fresh")])]
+    with memdb() as s:
+        for run_id, pipeline, status, hours, scanned, found in runs:
+            s.add(AuditRun(run_id=run_id, pipeline=pipeline, status=status, started_at=NOW - timedelta(hours=hours),
+                           metadata_json={"scanned_repos": scanned}))
+            for repo, title in found:
+                s.add(FindingRecord(run_id=run_id, repo=repo, file_path=f"{title}.py", line=1, finding_type="bug",
+                                    severity="HIGH", title=title, source="llm", created_at=NOW))
+
+    cards = {c["name"]: c["findings"] for c in ui_repos.repos_data(packs)["repos"]}
+    got = {n: f and (f["total"], f["new"], f["run"]["run_id"], f["latest"]) for n, f in cards.items()}
+    assert got == {"forge": (1, 1, "r-3", True), "harbour": (2, 1, "r-2", False),
+                   "lantern": (0, 0, "r-2", False),  # scanned and clean, as of that run
+                   "quill": None}
+    d = client.get("/audit/repos/harbour/page.json").json()
+    assert d["repo"]["findings"] == cards["harbour"]
+    assert sorted(f["title"] for f in d["top_findings"]) == ["added", "old"]
 
 
 def test_repos_data_degrades_per_source(tmp_path: Path, monkeypatch) -> None:

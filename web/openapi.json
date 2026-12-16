@@ -16001,9 +16001,20 @@
             "title": "By Severity",
             "type": "object"
           },
+          "has_baseline": {
+            "title": "Has Baseline",
+            "type": "boolean"
+          },
+          "latest": {
+            "title": "Latest",
+            "type": "boolean"
+          },
           "new": {
             "title": "New",
             "type": "integer"
+          },
+          "run": {
+            "$ref": "#/components/schemas/FindingsRun"
           },
           "total": {
             "title": "Total",
@@ -16013,7 +16024,10 @@
         "required": [
           "by_severity",
           "total",
-          "new"
+          "new",
+          "run",
+          "latest",
+          "has_baseline"
         ],
         "title": "RepoFindings",
         "type": "object"
@@ -16281,20 +16295,6 @@
             "title": "Errors",
             "type": "array"
           },
-          "findings_has_baseline": {
-            "title": "Findings Has Baseline",
-            "type": "boolean"
-          },
-          "findings_run": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/FindingsRun"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "poll_updated_at": {
             "anyOf": [
               {
@@ -16344,8 +16344,6 @@
         },
         "required": [
           "repo",
-          "findings_run",
-          "findings_has_baseline",
           "poll_updated_at",
           "pr_intel_at",
           "audits",

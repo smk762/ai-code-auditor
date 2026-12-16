@@ -29,15 +29,27 @@ export function PacksLine({ r }: { r: Repo }) {
   );
 }
 
+/** Filters for a repo's findings: in the newest run, or in the older one its numbers come from. */
+export const findingsOf = (r: Repo, more: Record<string, string> = {}) =>
+  findingsUrl({ ...(r.findings && !r.findings.latest && { run_id: r.findings.run.run_id }), repo: r.name, ...more });
+
+/** When an older run's numbers are from: the newest run didn't scan this repo. */
+export function FindingsAge({ r }: { r: Repo }) {
+  const f = r.findings;
+  if (!f || f.latest) return null;
+  return <span className="muted" title="The newest run didn't scan this repo"> · from <a href={runUrl(f.run.run_id)}>{ago(f.run.started_at)}</a></span>;
+}
+
 export function FindingsLine({ r }: { r: Repo }) {
   const f = r.findings;
-  if (!f) return none("no run has findings stored");
-  if (!f.total) return <>0</>;
+  if (!f) return none("no scan on record");
+  if (!f.total) return <>0<FindingsAge r={r} /></>;
   return (
     <>
-      <AppLink href={findingsUrl({ repo: r.name })}>{int(f.total)}</AppLink>
-      {!!f.new && <> · <AppLink href={findingsUrl({ repo: r.name, change: "new" })}>{int(f.new)} new</AppLink></>}
+      <AppLink href={findingsOf(r)}>{int(f.total)}</AppLink>
+      {!!f.new && <> · <AppLink href={findingsOf(r, { change: "new" })}>{int(f.new)} new</AppLink></>}
       <span className="muted"> · {int(highFindings(r))} high+</span>
+      <FindingsAge r={r} />
       <StackBar parts={SEVERITY_PARTS} counts={f.by_severity} />
     </>
   );
