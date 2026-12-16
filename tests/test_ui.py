@@ -21,11 +21,6 @@ def test_nav_marks_active_page() -> None:
     assert '<a href="/">Overview</a>' in nav
 
 
-def test_the_menu_is_the_web_apps() -> None:
-    web = Path(ui.__file__).resolve().parents[1] / "web" / "src" / "lib" / "nav.json"
-    assert json.loads(web.read_text(encoding="utf-8")) == ui.NAV, "copy web/src/lib/nav.json to auditor/static/nav.json"
-
-
 def _page_routes() -> set[str]:
     """Every address the API answers with a page: an HTMLResponse, or anything under /ui."""
     from fastapi.responses import HTMLResponse

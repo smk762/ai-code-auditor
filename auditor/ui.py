@@ -25,8 +25,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 STATIC_URL = "/audit/static"
 NAV_MARKER = "<!--#nav-->"
 
-# The menu, shared with the web app: a copy of web/src/lib/nav.json, which a test holds it to. This one goes when the
-# last page here has moved to the app.
+# The menu of the pages served here, in the web app's groups. The app has its own (web/src/lib/nav.json), which also
+# holds the sub-pages only it has; this one goes when the last page here has moved.
 NAV: dict[str, Any] = json.loads((STATIC_DIR / "nav.json").read_text(encoding="utf-8"))
 # (path, label) of every entry, sub-menus included, in menu order.
 NAV_ITEMS: list[tuple[str, str]] = list(dict.fromkeys(
