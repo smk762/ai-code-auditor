@@ -86,7 +86,7 @@ def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
     assert set(MAY_NAME_IT) <= naming, f"drop {sorted(set(MAY_NAME_IT) - naming)} from MAY_NAME_IT"
     cli = (SRC / "cli.py").read_text(encoding="utf-8")
     assert "hunter_eval" not in cli and "hunter-eval" not in cli
-    for p in (SRC / "conductor").glob("*.py"):  # the conductor may name the script, never read its results
+    for p in (SRC / "conductor").rglob("*.py"):  # the conductor may name the script, never read its results
         src = p.read_text(encoding="utf-8")
         for name in ("hunter_eval_stats", "reports/hunter_eval", "import hunter_eval"):
             assert name not in src, f"{p.name} reads the hunter eval"
