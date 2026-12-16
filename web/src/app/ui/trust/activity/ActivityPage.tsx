@@ -81,12 +81,15 @@ function OpenedPrs() {
   const [repo, setRepo] = useState("");
   const [pr, setPr] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
+  const turn = useRef(0); // a later request or an edit to the form makes an earlier answer stale
   const [hand, setHand] = useState<{ instruction: string; prompt: string; error: string; copied: boolean } | null>(null);
   const n = Number(pr);
   const ready = repo.trim() !== "" && Number.isInteger(n) && n >= 1;
+  const edit = (set: (v: string) => void) => (v: string) => { turn.current++; setHand(null); set(v); };
 
   async function copy(e: FormEvent) {
     e.preventDefault();
+    const mine = ++turn.current;
     if (!ready) {
       setHand({ instruction: "", prompt: "", error: "Name the repo and the PR number.", copied: false });
       return;
@@ -95,9 +98,10 @@ function OpenedPrs() {
     const copying = copyLater(job.then((h) => h.instruction));
     try {
       const got = await job;
-      setHand({ instruction: got.instruction, prompt: got.prompt, error: "", copied: await copying });
+      const copied = await copying;
+      if (turn.current === mine) setHand({ instruction: got.instruction, prompt: got.prompt, error: "", copied });
     } catch (err) {
-      setHand({ instruction: "", prompt: "", error: err instanceof Error ? err.message : String(err), copied: false });
+      if (turn.current === mine) setHand({ instruction: "", prompt: "", error: err instanceof Error ? err.message : String(err), copied: false });
     }
   }
 
@@ -120,8 +124,8 @@ function OpenedPrs() {
           <form className="handoff" onSubmit={(e) => void copy(e)}>
             <p className="hint">Copy a line for the agent that opened the PR. It fetches the instruction, then calls the route with its own token.</p>
             <div className="row">
-              <label>Repo <input value={repo} size={18} aria-label="Repo" onChange={(e) => setRepo(e.target.value)} /></label>
-              <label>PR <input value={pr} size={6} inputMode="numeric" aria-label="PR number" onChange={(e) => setPr(e.target.value)} /></label>
+              <label>Repo <input value={repo} size={18} aria-label="Repo" onChange={(e) => edit(setRepo)(e.target.value)} /></label>
+              <label>PR <input value={pr} size={6} inputMode="numeric" aria-label="PR number" onChange={(e) => edit(setPr)(e.target.value)} /></label>
               <button type="submit" className="primary" disabled={!ready}>Copy the instruction</button>
             </div>
             {hand?.error && <p className="err" role="alert">{hand.error}</p>}

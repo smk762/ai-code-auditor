@@ -96,7 +96,11 @@ def _fetch(slug: str, number: int) -> tuple[dict[str, Any], list[str]]:
     path = f"/repos/{slug}/pulls/{int(number)}"
     try:
         meta = hub._call("GET", path)
-        commits = hub._pr_commits(slug, number)
+        try:
+            commits = hub._pr_commits(slug, number)
+        except RuntimeError as exc:  # PR_COMMITS_CAP: GitHub lists no more; pack_backed then rests on the body
+            logger.info("opened PR %s#%s: commits not read: %s", slug, number, exc)
+            commits = []
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise LookupError(f"no pull request {slug}#{number}") from exc

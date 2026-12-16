@@ -3744,6 +3744,7 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     except ValueError as exc:
         action_log.refuse("bad_repo")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _refuse_if_suspended(repo)  # the repo is in the body, so the auth step couldn't check it (#273)
     try:
         found = opened_prs.lookup(repo, body.pr)
     except opened_prs.Unavailable as exc:
@@ -3759,7 +3760,7 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
         saved = opened_prs.register(_output_dir(), agent=agent, repo=repo, pr=body.pr, head=found.head,
                                     pack_backed=found.pack_backed, request=action_log.request_id())
     except ValueError as exc:
-        action_log.refuse("pr_not_open")
+        action_log.refuse("bad_record")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"])
     return JSONResponse({**saved, "attribution": _attribution()})

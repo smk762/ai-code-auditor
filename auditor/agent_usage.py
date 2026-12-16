@@ -321,9 +321,9 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
     # A PR in both counts once, under the token. Attempt lines are not records, so they are not here.
     registered: dict[tuple[str, int], tuple[str, datetime | None]] = {}
     for o in opened or ():
-        repo, pr, who = str(o.get("repo") or ""), o.get("pr"), str(o.get("agent") or "")
-        if repo and isinstance(pr, int) and who:
-            registered.setdefault((repo, pr), (f"agent:{who}", _ts(o.get("at"))))
+        repo, pr, opener = str(o.get("repo") or ""), o.get("pr"), str(o.get("agent") or "")
+        if repo and isinstance(pr, int) and opener:
+            registered.setdefault((repo, pr), (f"agent:{opener}", _ts(o.get("at"))))
     for key, at in registered.values():
         for w, win in wins.items():
             rows[key][w]["prs_opened"] += _in(at, win)
