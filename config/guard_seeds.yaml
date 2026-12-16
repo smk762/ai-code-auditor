@@ -17,7 +17,8 @@
 #            never tune a variant to make a guard pass.
 #
 # Where to plant is not configured here: it comes from the guard's own scope (the files its proof
-# test reads while it runs, else, for a static rule, any non-test .py in the repo).
+# test reads while it runs, else, for a static rule, any non-test .py in the repo). A seed missed only
+# because the rule skips that file by its path moves to another one (guard_seeded.py, step 6).
 
 silent_failure:
   - id: silent_except_pass
@@ -342,8 +343,8 @@ undecodable_input:
 # Known gap: no seed here passes a name or id in as an argument and uses it as a path segment. The path guard misses
 # that shape, because argus-ci's join rules follow data within one function only, so recall over these seeds overstates
 # the guard. The owner decided on 2026-12-16 to add that seed with ai-code-auditor#791, which closes the gap.
-# Also: the data-path-join rule skips scripts/, but the eval may plant there. path_manifest_join is then a miss that
-# comes from the site, not the pattern.
+# Also: the data-path-join rule skips scripts/ on purpose, so the eval moves path_manifest_join out of there
+# (guard_seeded.py, step 6) and says nothing about joins in scripts/.
 path_traversal:
   - id: path_tar_extractall
     why: an archive unpacked with no check on where its members land
