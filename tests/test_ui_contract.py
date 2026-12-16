@@ -2,7 +2,9 @@
 and that shape, the app's generated client and the app's fixture data can't drift apart."""
 from __future__ import annotations
 
+import ast
 import json
+import re
 from collections import Counter
 from typing import get_args
 
@@ -99,3 +101,30 @@ def test_every_answer_in_the_suite_is_checked(client: TestClient, memdb, monkeyp
     monkeypatch.setattr(ui_runs, "runs_data", lambda **_: {"runs": []})
     with pytest.raises(AssertionError, match="RunsList"):
         client.get("/audit/runs.json")
+
+
+@needs_web
+def test_every_page_address_the_api_writes_is_a_page_of_the_web_app() -> None:
+    """Search rows, jobs, reports and messages link to pages the API doesn't serve, so nothing here would miss one."""
+    routes = (script.ROOT / "web" / "routes.mjs").read_text(encoding="utf-8")
+    fixed = set(re.findall(r'"(/[^"]*)"', routes.split("export const STATIC = [")[1].split("]")[0]))
+    with_id = {(base, int(depth)) for base, depth in re.findall(r'base: "([^"]+)", depth: (\d)', routes)}
+    assert len(fixed) > 20 and len(with_id) > 3
+
+    def is_page(path: str) -> bool:
+        return path in fixed or any(path.startswith(f"{base}/") and path[len(base):].count("/") == depth and not path.endswith("/")
+                                    for base, depth in with_id)
+
+    written = []
+    for f in sorted((script.ROOT / "auditor").rglob("*.py")):
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(v.value if isinstance(v, ast.Constant) else "x" for v in node.values)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value
+            else:
+                continue
+            if re.match(r"/ui/[^\s{]+$", text) and not text.endswith("/"):  # a whole address, not a prefix or a route pattern
+                written.append((f"{f.name}:{node.lineno}", re.split(r"[?#]", text)[0]))
+    assert len(written) > 12
+    assert [w for w in written if not is_page(w[1])] == []

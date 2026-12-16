@@ -1,5 +1,6 @@
 "use client";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { SearchBox } from "@/components/SearchBox";
 import { Empty, FoldCard, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
@@ -76,7 +77,7 @@ export function ReposPage() {
       {!!data?.errors.length && <p className="err" role="alert">Some data is missing: {data.errors.join("; ")}</p>}
       <section className="card">
         <div className="toolbar" role="group" aria-label="Filters">
-          <input type="search" placeholder="Filter repos…" aria-label="Filter repos" value={f.q} onChange={(e) => set({ q: e.target.value })} />
+          <SearchBox value={f.q} label="Filter repos" placeholder="Filter repos…" onChange={(q) => set({ q })} />
           <label>Sort{" "}
             <select value={f.sort} onChange={(e) => set({ sort: e.target.value })}>
               {SORT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}

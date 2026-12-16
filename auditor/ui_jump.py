@@ -202,7 +202,7 @@ def jump(output_dir: str | Path, q: str) -> dict[str, Any]:
     in_repo = filters.get("repo", "").lower()
     items: list[dict[str, Any]] = []
     if words and set(filters) <= {"repo"}:
-        items += [_item("repo", r, r, "", f"/ui/repos?q={quote(r, safe='')}") for r in repos
+        items += [_item("repo", r, r, "", f"/ui/repos/{quote(r, safe='')}") for r in repos
                   if in_repo in r.lower() and all(w in r.lower() for w in words)][:PER_KIND]
     items += _packs(idx, words, filters)
     if words and not filters:
