@@ -35,8 +35,10 @@ that didn't write it: a subagent with a fresh context (the Agent tool) that runs
 worktree of the PR's branch, naming the PR so the review covers its diff against `dev`. Brief it with the PR and these rules, not with your view of the change, and see it through from the session
 that opened the PR. The pack loop's CI pass does this for its own PRs. Before fixing, re-check each finding's severity
 against the code: the review over-grades, and in its pilot only 6 of 28 HIGH/MEDIUM findings were really MEDIUM+.
-Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. Push the fixes, then record the review on
-the new head; the `pre-merge review` status stays red until you do:
+Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. Commit the fixes and push them to the PR's own
+branch (`git push origin HEAD:<branch>` from a worktree on another one). Never open a second PR for them: GitHub
+then treats the two as a stack, which `gh pr merge` refuses. Then record the review on the new head; the
+`pre-merge review` status stays red until you do:
 
 ```bash
 gh pr comment <pr> --body "<!-- pre-merge-review head=$(gh pr view <pr> --json headRefOid -q .headRefOid) level=high -->

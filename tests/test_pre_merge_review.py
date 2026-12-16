@@ -108,6 +108,8 @@ def test_the_workflow_runs_devs_checker_and_the_house_rules_say_how_to_pass():
     assert "ref: dev" in wf and "python -m auditor.pre_merge_review" in wf and "statuses: write" in wf
     rules = (ROOT / "auditor/house_rules.md").read_text()
     assert "/code-review high --fix" in rules and "pre-merge-review head=" in rules
+    # a fix PR based on the PR's branch makes a GitHub stack, which the ordinary merge calls refuse (#1013)
+    assert "git push origin HEAD:<branch>" in rules and "Never open a second PR for them" in rules
     assert pmr.MARKER_RE.search(pmr.MARKER.format(sha=HEAD, level="high"))
 
 
