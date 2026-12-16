@@ -1,9 +1,9 @@
 """Findings: a run's list, the trend over runs, one finding, and what the scan dropped."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
 
 from auditor.api_models import answers
@@ -58,7 +58,7 @@ def get_findings_trends_json(
 
 
 @router.get("/audit/findings/{finding_id}/detail.json", responses=answers(FindingDetail))
-def get_finding_json(finding_id: int, out_dir: str = Depends(output_dir)) -> JSONResponse:
+def get_finding_json(finding_id: Annotated[int, Path(ge=1, le=2**31 - 1)], out_dir: str = Depends(output_dir)) -> JSONResponse:
     """One stored finding: its run, pack and wiki pages, and the same finding in the run before and the newest one."""
     from auditor.ui_findings import finding_detail
 

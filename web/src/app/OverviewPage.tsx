@@ -5,7 +5,7 @@ import { type Part, SEVERITY_PARTS, StackBar } from "@/components/StackBar";
 import { Card, Empty, Grid, Kpi, PageHead, RunStatus, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, duration, int, money, plural } from "@/lib/format";
-import { findingsUrl, packsUrl, prsUrl, runUrl } from "@/lib/links";
+import { findingsUrl, openPacksUrl, prsUrl, runUrl } from "@/lib/links";
 import { GROUPS } from "@/lib/nav";
 import "./overview.css";
 
@@ -42,7 +42,7 @@ function target(kind: Data["attention"][number]["kind"], d: Data): string {
     case "prs_p0": return prsUrl();
     case "prs_blocked": return prsUrl({ state: "blocked" });
     case "decisions": return menu("Night", "/ui/night");
-    case "packs_high": return packsUrl({ severity: "CRITICAL,HIGH" });
+    case "packs_high": return openPacksUrl({ severity: "CRITICAL,HIGH" });
     case "packs_unverified": return "/ui/packs";
   }
 }

@@ -7,6 +7,10 @@ test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(NOW); });
 const PAGES = ["", "/gates", "/tagging", "/harness-changes", "/evidence", "/activity", "/comparisons", "/policy", "/policy/merge-grants", "/policy/tag-grants"]
   .map((p) => `/ui/trust${p}`);
 const card = (page: Page, title: string) => page.locator("section.card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+const FILE: Record<string, string> = {
+  "/audit/trust/gates.json": "gates", "/audit/trust/units.json": "units", "/audit/trust/history.json": "history", "/audit/actions.json": "actions",
+  "/audit/trust/tagging/state.json": "tagging-state", "/audit/trust/policy/rules.json": "policy-rules", "/audit/trust/policy/merge.json": "policy-merge",
+};
 const cells = (page: Page, table: string, row: number) => page.locator(`${table} tbody tr`).nth(row).locator("td");
 
 test("no page scrolls sideways on a phone, and each has its data", async ({ page }) => {
@@ -35,7 +39,37 @@ test("each page reads only its own data", async ({ page, api }) => {
   }
 });
 
+test("numbers kept from an earlier visit say so when they can't be read again", async ({ page, api }) => {
+  // Each page is left and come back to without a reload, so what it read the first time is still there.
+  for (const [path, reads] of [
+    ["/ui/trust", ["/audit/trust/gates.json", "/audit/trust/units.json"]],
+    ["/ui/trust/gates", ["/audit/trust/gates.json", "/audit/trust/history.json"]],
+    ["/ui/trust/tagging", ["/audit/trust/tagging/state.json"]],
+    ["/ui/trust/activity", ["/audit/actions.json"]],
+    ["/ui/trust/policy", ["/audit/trust/policy/rules.json"]],
+    ["/ui/trust/policy/merge-grants", ["/audit/trust/policy/merge.json"]],
+  ] as const) {
+    await page.goto(path);
+    await expect(page.locator(".trust table").first(), path).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("navigation", { name: "Main" }).locator('a[href="/ui/runs"]').first().click();
+    await expect(page).toHaveURL(/\/ui\/runs$/);
+    await expect(page.locator(".trust")).toHaveCount(0);
+    for (const r of reads) api.answer(r, { status: 500, json: { detail: "bad file" } });
+    await page.goBack();
+    await expect(page.locator(".trust").getByText("Could not refresh: 500 bad file"), path).toHaveCount(reads.length);
+    await expect(page.locator(".trust table").first(), path).toBeVisible();
+    for (const r of reads) api.answer(r, { json: fixture(`trust/${FILE[r]}.json`) });
+  }
+});
+
 test.describe("ranks", () => {
+  test("an address that names no unit says so and asks the server nothing", async ({ page, api }) => {
+    await page.goto("/ui/trust?open=foo");
+    await expect(page.getByText("No such unit.")).toBeVisible();
+    expect(api.calls.filter((c) => c.includes("ranks.json"))).toEqual([]);
+  });
+
   test("the page opens on what passes, who may merge and what holds the rest back", async ({ page }) => {
     await page.goto("/ui/trust");
     const top = page.getByRole("region", { name: "Where things stand" });
@@ -76,9 +110,9 @@ test.describe("ranks", () => {
 test("an old section link leads to the part's own page", async ({ page }) => {
   const moved: [string, RegExp][] = [
     ["/ui/trust#tagging", /\/ui\/trust\/tagging#tagging$/], ["/ui/trust#gates", /\/ui\/trust\/gates#gates$/],
-    ["/ui/trust#spendgain", /\/ui\/trust\/harness-changes#spendgain$/], ["/ui/trust#runtime-card", /\/ui\/trust\/evidence#runtime-card$/],
+    ["/ui/trust#spendgain", /\/ui\/trust\/harness-changes#spendgain$/], ["/ui/trust#runtime-card", /\/ui\/trust\/evidence#runtime$/],
     ["/ui/trust#prs", /\/ui\/trust\/activity#prs$/], ["/ui/trust#comparisons", /\/ui\/trust\/comparisons#comparisons$/],
-    ["/ui/trust/policy#tag-grants", /\/ui\/trust\/policy\/tag-grants#tag-grants$/], ["/ui/trust/policy#merge-form", /\/merge-grants#merge-form$/],
+    ["/ui/trust/policy#tag-grants", /\/ui\/trust\/policy\/tag-grants#tag-grants$/], ["/ui/trust/policy#merge-form", /\/merge-grants#merge-line$/],
     ["/ui/trust/policy#units", /\/ui\/trust$/], ["/ui/trust#unit-claude-code_opus-demo_LOW", /\/ui\/trust\?open=claude-code/],
   ];
   for (const [from, to] of moved) {
@@ -86,8 +120,11 @@ test("an old section link leads to the part's own page", async ({ page }) => {
     await page.goto(from);
     await expect(page, from).toHaveURL(to);
   }
-  await page.goto("/ui/trust/evidence#repos");
-  await expect(page.locator("#repos")).toBeInViewport(); // the section is drawn after its data, then scrolled to
+  // the section is drawn after its data, then scrolled to
+  for (const at of ["/evidence#repos", "/gates#history", "/policy/merge-grants#merge-line"]) {
+    await page.goto(`/ui/trust${at}`);
+    await expect(page.locator(at.slice(at.indexOf("#"))), at).toBeInViewport();
+  }
 });
 
 test.describe("gates", () => {
@@ -160,6 +197,8 @@ test.describe("harness changes", () => {
     await page.getByRole("button", { name: "Next page" }).click();
     await expect(page).toHaveURL(/offset=25/);
     await expect(rows(page)).toHaveCount(7);
+    const second = await rows(page).first().getByRole("link").getAttribute("href"); // Ctrl-click opens it in a tab of its own
+    expect(second).toMatch(/\?offset=25&open=/);
     await page.getByLabel("Verdict").selectOption("contrary");
     await expect(page).toHaveURL(/\?state=contrary$/);
     await expect(rows(page)).toHaveCount(5);
@@ -299,6 +338,16 @@ test.describe("merge grants", () => {
     await expect(page.getByText("Revoked gr-20260108-aa01")).toBeVisible();
   });
 
+  test("a revoke box the browser closed can be opened again", async ({ page }) => {
+    await page.goto("/ui/trust/policy/merge-grants");
+    const ask = page.getByRole("dialog", { name: "Revoke gr-20260108-aa01?" });
+    await page.getByRole("button", { name: "Revoke gr-20260108-aa01" }).click();
+    await ask.evaluate((d: HTMLDialogElement) => d.close()); // what a second Esc does, whatever the page holds back
+    await expect(ask).toBeHidden();
+    await page.getByRole("button", { name: "Revoke gr-20260108-aa01" }).click();
+    await expect(ask).toBeVisible();
+  });
+
   test("the copied lines carry the form's values and a token's name", async ({ page }) => {
     await page.goto("/ui/trust/policy/merge-grants");
     const line = page.getByLabel("The agent's merge line");
@@ -310,6 +359,8 @@ test.describe("merge grants", () => {
     await page.getByRole("button", { name: "Copy the agent's line" }).click();
     await expect(form.getByRole("status")).toHaveText("Copied");
     await fill(page);
+    await page.getByLabel("Expires in (days)").fill("99999999999"); // past any date: the page must survive it
+    await page.getByLabel("Expires in (days)").fill("7");
     await page.getByText("Same request, as a line for a shell").click();
     await expect(page.getByLabel("The same grant as a request")).toHaveValue(/"repos":\["forge","harbour"\],"tier_ceiling":"LOW".*"expires":"2026-01-17T12:00:00.000Z"\}' "http:\/\/127\.0\.0\.1:\d+\/audit\/autonomy\/grants"$/);
   });

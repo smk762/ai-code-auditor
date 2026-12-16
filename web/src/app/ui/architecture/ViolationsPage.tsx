@@ -43,7 +43,7 @@ export function ViolationsPage() {
               ...Object.entries(data.by_rule).map(([value, count]) => ({ value, label: words(value), count })),
             ]} />
             <div className="toolbar"><Pick label="Repo" value={f.repo} onChange={(repo) => set({ repo, offset: "" })} options={data.by_repo} /></div>
-            {!data.violations.length ? <Empty>{all ? "No violations match these filters." : "No architecture violations detected."}</Empty> : (
+            {!data.violations.length ? <Empty>{data.total ? "Nothing on this page." : all ? "No violations match these filters." : "No architecture violations detected."}</Empty> : (
               <div className="table-wrap"><table>
                 <thead><tr><th>Severity</th><th>Rule</th><th>Repo</th><th>Where</th><th>Evidence</th><th>Pack</th></tr></thead>
                 <tbody>

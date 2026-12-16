@@ -203,7 +203,8 @@ def _texts(value: Any) -> list[str]:
 
 def _candidate_row(c: dict[str, Any]) -> dict[str, Any]:
     d, pk = c["decision"], c["pack"]
-    tracked = pk["copies"] if pk else []
+    # a dismissed candidate's old pack still lists its copies, but nobody is working through them
+    tracked = pk["copies"] if pk and d["status"] == "approved" else []
     return {
         "id": c["id"], "title": c["title"] or c["id"], "domain": c["domain"] or "", "priority": c["priority"] or "",
         "score": None if c["score"] is None else float(c["score"]), "copy_risk": c["copy_risk"], "repos": c["repos"],
@@ -249,9 +250,14 @@ def extraction_one(output_dir: str | Path, candidate_id: str, repo_names: list[s
     c = next((c for c in data["candidates"] if c["id"] == candidate_id), None) if data else None
     if c is None:
         return None
-    state = {unit_key(u): u.get("state") for u in (c["pack"]["copies"] if c["pack"] else [])}
+    tracked = {unit_key(u): u for u in (c["pack"]["copies"] if c["pack"] else [])}
+    units = [{**u, "state": tracked.pop(u["key"], {}).get("state")} for u in c["units"]]
+    # A copy the pack tracks but the latest report doesn't list (replaced, or no longer similar enough) still counts
+    # in ``left`` and ``copies``. It can't be chosen again: ``decide`` takes only the report's copies.
+    units += [{**{k: str(u.get(k) or "") for k in ("repo", "path", "symbol")}, "key": key, "suggested": False,
+               "chosen": False, "state": u.get("state")} for key, u in tracked.items()]
     return {
-        "candidate": {**_candidate_row(c), "units": [{**u, "state": state.get(u["key"])} for u in c["units"]],
+        "candidate": {**_candidate_row(c), "units": units,
                       "rationale": _texts(c["rationale"]), "risks": _texts(c["risks"])},
         "repos": sorted(repo_names), "default_target": DEFAULT_TARGET,
     }

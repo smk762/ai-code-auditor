@@ -4,7 +4,10 @@
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 
-const at = (page: string, ids: string) => Object.fromEntries(ids.split(" ").map((id) => [id, `${page}#${id}`]));
+// A card's old id leads to what is in it, and the two copy forms to the line they build: those ids are gone.
+const NOW: Record<string, string> = { "merge-form": "merge-line", "tag-form": "tag-line" };
+const at = (page: string, ids: string) =>
+  Object.fromEntries(ids.split(" ").map((id) => [id, `${page}#${NOW[id] ?? id.replace(/-card$/, "")}`]));
 
 /** Old id on /ui/trust → where that part is now. */
 export const TRUST_SECTIONS: Record<string, string> = {

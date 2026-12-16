@@ -4,7 +4,7 @@ import { Pager } from "@/components/Pager";
 import { Card, Empty, PageHead, Pick, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { int, words } from "@/lib/format";
-import { useUrlState } from "@/lib/location";
+import { patched, useUrlState } from "@/lib/location";
 import { day, reading, signed, usd, waitingFor } from "../fmt";
 import { Code, On, Table, Verdict } from "../parts";
 import { useSection } from "../sections";
@@ -60,7 +60,8 @@ export function HarnessChangesPage() {
   const { state: f, set } = useUrlState(START);
   const offset = Math.max(0, Number(f.offset) || 0);
   const { data, error } = useApi("/audit/trust/harness-changes.json", { query: { state: f.state, limit: LIMIT, offset } });
-  const panel = useListPanel("harness-changes", data?.changes.map((c) => c.id), (id) => `/ui/trust/harness-changes?open=${encodeURIComponent(id)}`);
+  const panel = useListPanel("harness-changes", data?.changes.map((c) => c.id), (id) =>
+    `/ui/trust/harness-changes?${patched("", { ...f, open: id }, START)}`); // the filter and page too: the panel reads the change from the list
   useSection(!!data);
   return (
     <div className="trust">

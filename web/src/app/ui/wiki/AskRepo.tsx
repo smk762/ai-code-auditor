@@ -1,6 +1,6 @@
 "use client";
 import { Bug, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { type MouseEvent, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { send } from "@/lib/api";
 import { money, plural } from "@/lib/format";
@@ -47,6 +47,13 @@ function ReportBug({ repo, of }: { repo: string; of: Answer }) {
   );
 }
 
+/** Whether a press on the dialog was beside its box, on the backdrop: the box's own padding is the dialog too. */
+const outside = (e: MouseEvent<HTMLDialogElement>) => {
+  if (e.target !== e.currentTarget) return false;
+  const b = e.currentTarget.getBoundingClientRect();
+  return e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom;
+};
+
 /** "Ask this repo". The dialog keeps the last question and answer, so opening it again picks up where it was left. */
 export function AskRepo({ repo }: { repo: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -75,7 +82,7 @@ export function AskRepo({ repo }: { repo: string }) {
   return (
     <>
       <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>Ask this repo…</button>
-      <dialog ref={dialog} className="ask" aria-labelledby="ask-title" onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+      <dialog ref={dialog} className="ask" aria-labelledby="ask-title" onMouseDown={(e) => { if (outside(e)) e.currentTarget.close(); }}>
         <header>
           <h2 id="ask-title">Ask {repo}</h2>
           <button type="button" className="btn" aria-label="Close" onClick={() => dialog.current?.close()}><X size={14} aria-hidden="true" /></button>

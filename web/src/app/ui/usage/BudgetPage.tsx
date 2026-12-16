@@ -5,23 +5,23 @@ import { AppLink } from "@/components/AppLink";
 import { Card, Empty, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, send, useApi } from "@/lib/api";
 import { money } from "@/lib/format";
-import { builtAt, day, laneLabel, left } from "./format";
+import { builtAt, day, laneLabel, left, ofCap } from "./format";
 
 type Budget = Json<"/audit/usage/budget.json">;
 const NEAR = 0.85;
 
 function Headline({ m }: { m: Budget["month"] }) {
-  const ratio = (x: number) => (m.cap ? x / m.cap : 0);
-  const projected = ratio(m.projected);
-  const tone = projected >= 1 ? ["critical", "Over cap at this rate"] : projected >= NEAR ? ["warn", "Close to cap"] : null;
+  // a cap of $0 is a cap: only null means none
+  const tone = m.cap == null ? null : m.projected >= m.cap ? ["critical", m.cap === 0 ? "cap $0" : "Over cap at this rate"]
+    : m.projected >= NEAR * m.cap ? ["warn", "Close to cap"] : null;
   return (
     <Grid label="This budget month">
       <Kpi label="Claude spent this budget month" value={money(m.spent)}
-        note={m.cap ? `${(ratio(m.spent) * 100).toFixed(0)}% of ${money(m.cap)} cap` : m.cap === 0 ? "cap $0: every capped call is refused" : "no total cap"} />
+        note={m.cap ? `${ofCap(m.spent, m.cap)} of ${money(m.cap)} cap` : m.cap === 0 ? "cap $0: every capped call is refused" : "no total cap"} />
       <Kpi label="Left this month" value={m.cap == null ? "—" : left(m.cap - m.spent)} note={`resets ${day(m.resets)} · ${m.days_left} days`} />
       <Kpi label="Burn rate" value={`${money(m.burn_per_day)}/day`} note={`recurring, last 7 days · ${money(m.one_off)} one-off excluded`} />
       <Kpi label="Projected at reset" value={money(m.projected)} note={
-        <>{tone ? <span className={`status ${tone[0]}`}>⚠ {tone[1]}</span> : m.cap ? `${(projected * 100).toFixed(0)}% of cap` : "no total cap"}
+        <>{tone ? <span className={`status ${tone[0]}`}>⚠ {tone[1]}</span> : m.cap == null ? "no total cap" : `${ofCap(m.projected, m.cap)} of cap`}
           {" · "}<AppLink href="/ui/usage/forecast">forecast</AppLink></>} />
     </Grid>
   );
