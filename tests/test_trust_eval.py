@@ -516,13 +516,16 @@ def test_a_seeded_eval_a_suspension_waits_on_reruns_every_night(tmp_path: Path) 
     """A weekly eval would hold a suspension it caused for up to a week; it should lift within three days."""
     from auditor import suspension
 
-    calls, guard_calls = [], []
-    (tmp_path / trust_eval.SEEDED_NAME).write_text(json.dumps(seeded(age_days=1)))
-    (tmp_path / trust_eval.GUARD_SEEDED_NAME).write_text(json.dumps(guard_seeded(age_days=1)))
-    quietly = lambda: trust_eval.evaluate_quietly(tmp_path, seeded_runner=calls.append, guard_runner=guard_calls.append)
+    calls: list[dict] = []
+    guard_calls: list[dict] = []
+    # the failing report's seed is the sample to re-judge, even after the ISO week turns (a fresh draw proves nothing)
+    (tmp_path / trust_eval.SEEDED_NAME).write_text(json.dumps({**seeded(age_days=1), "seed": "2026-W50"}))
+    (tmp_path / trust_eval.GUARD_SEEDED_NAME).write_text(json.dumps({**guard_seeded(age_days=1), "seed": "2026-W50"}))
+    quietly = lambda: trust_eval.evaluate_quietly(tmp_path, seeded_runner=lambda out, **kw: calls.append(kw),
+                                                  guard_runner=lambda out, **kw: guard_calls.append(kw))
     suspension.suspend(reason="a person's own suspension, which names no gate", by="cli", output_dir=tmp_path)
     quietly()
     assert calls == [] and guard_calls == []
     suspension.suspend(reason="", by="auto:evidence.seeded_recall", gates=["evidence.seeded_recall"], output_dir=tmp_path)
     quietly()
-    assert len(calls) == 1 and guard_calls == []  # only the eval behind the held gate
+    assert calls == [{"seed": "2026-W50"}] and guard_calls == []  # only the eval behind the held gate, on its sample

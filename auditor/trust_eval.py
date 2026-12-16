@@ -535,7 +535,8 @@ WHILE_HELD = timedelta(hours=20)  # once a night, whatever time the night's run 
 def _held_reports(out: Path) -> set[str]:
     """The seeded reports behind the gates an automatic suspension waits on. Those evals re-run every night while it
     holds, not weekly: a fix merged today lifts it tomorrow night, well inside its three days (suspension.DEADLINE).
-    The week's seed is kept, so the re-run judges the very sample that failed."""
+    The failing report's seed is kept (``_held_seed``), so the re-run judges the very sample that failed, even once the
+    ISO week has turned: a fresh sample that happens to pass is no proof of a fix."""
     from auditor.gate_reports import GATE_REPORTS
     from auditor.suspension import held_gates
 
@@ -548,6 +549,13 @@ def _held_reports(out: Path) -> set[str]:
 
 def _rerun_after(name: str, held: set[str]) -> timedelta:
     return WHILE_HELD if name in held else WEEKLY
+
+
+def _held_seed(name: str, held: set[str], report: dict[str, Any] | None) -> dict[str, Any]:
+    """The runner's ``seed`` while a suspension waits on *name*: the seed of the report that failed. Otherwise none,
+    and the runner draws the current week's sample."""
+    seed = (report or {}).get("seed") if name in held else None
+    return {"seed": str(seed)} if seed else {}
 
 
 def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Callable[..., Any] | None = None,
@@ -563,7 +571,7 @@ def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Cal
         if s is None or _age(s.get("at")) > _rerun_after(SEEDED_NAME, held):
             from auditor import eval_seeded
 
-            (seeded_runner or eval_seeded.run)(out)
+            (seeded_runner or eval_seeded.run)(out, **_held_seed(SEEDED_NAME, held, s))
     except Exception as exc:  # noqa: BLE001 — the gates report a stale seeded eval as insufficient
         logger.warning("seeded eval failed: %s", exc)
     try:
@@ -571,7 +579,7 @@ def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Cal
         if gs is None or _age(gs.get("at")) > _rerun_after(GUARD_SEEDED_NAME, held):
             from auditor import guard_seeded
 
-            (guard_runner or guard_seeded.run)(out)
+            (guard_runner or guard_seeded.run)(out, **_held_seed(GUARD_SEEDED_NAME, held, gs))
     except Exception as exc:  # noqa: BLE001 — the gate reports stale guard results as insufficient
         logger.warning("guard seeded eval failed: %s", exc)
     try:
