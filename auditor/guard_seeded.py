@@ -24,14 +24,17 @@ guards) close no children, so nothing else measures them. This eval does, for ev
    ``data-path-join`` skips ``scripts/``). When a seed is missed but the rule hits the very same text
    under a neutral path, only the location hid it, so the seed moves to another file and the site left
    is kept in ``skipped_sites``: the eval says nothing about that place. After ``SITE_DRAWS`` such
-   sites the miss stands, so a rule that skips most of the repo still fails.
+   sites the miss stands. That bounds the tries, not how much a rule may skip: one that skips half the
+   repo still passes a seed about 7 times in 8. If the rule can't run under the neutral path, nothing
+   shows the location hid the seed, so the miss stands where it was planted and its note says so.
 
 A seed may also carry **variants** (#155), planted at its site and kept apart from the seeds, so
 ``guards.seeded_recall`` means what it always did:
 
 * ``dodges``: the same defect rewritten so a shallow check may lose it. The guard must still fire. A
   dodge counts only when its seed was caught; a guard blind to the seed wasn't dodged.
-* ``fixes``: the defect is gone. The guard must stay silent; firing is a false alarm.
+* ``fixes``: the defect is gone. The guard must stay silent; firing is a false alarm. When every
+  file drawn for the seed was skipped, silence there is ``invalid``: the rule never looked.
 
 They feed the informational gates ``guards.dodge_recall`` and ``guards.fix_silence``.
 
@@ -65,6 +68,7 @@ logger = logging.getLogger(__name__)
 RESULT_NAME = "guard_seeded.json"
 SITE_DRAWS = 3  # files a seed is tried in while the guard's rule skips each by its path
 _NEUTRAL_PATH = "seeded_probe.py"  # at the root, in no folder a rule could leave out
+_NO_PROBE = "the rule couldn't run under a neutral path to tell whether it skips this file, so the miss stands"
 SEEDS_PATH = Path(__file__).resolve().parents[1] / "config" / "guard_seeds.yaml"
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures", "build", "dist"}
 
@@ -379,7 +383,12 @@ def eval_guard(pack: str, cls: str, repo: str, rec: dict[str, Any], mirror: Path
             site = rng.choice(sites)
             base_result = check(seed, site)
             skipped: list[str] = []
-            while base_result.status == "missed" and rule and _rule_skips_site(seed, clean, site, rule, rule_runner):
+            while base_result.status == "missed" and rule:
+                skips = _rule_skips_site(seed, clean, site, rule, rule_runner)
+                if skips is None:
+                    base_result.note = _NO_PROBE
+                if not skips:
+                    break
                 skipped.append(site)
                 left = [s for s in sites if s not in skipped]
                 if len(skipped) == SITE_DRAWS or not left:
@@ -399,6 +408,8 @@ def eval_guard(pack: str, cls: str, repo: str, rec: dict[str, Any], mirror: Path
                 g.dodges.append(r)
             for variant in seed.fixes:
                 r = check(variant, site)
+                if r.status == "missed" and site in skipped:
+                    r.status, r.note = "invalid", f"the rule skips {site}, so its silence says nothing"
                 r.of = seed.id
                 g.fixes.append(r)
     return g
@@ -415,10 +426,12 @@ def _through_symlink(root: Path, rel: str) -> bool:
     return not (root / rel).resolve().is_relative_to(root.resolve())
 
 
-def _rule_skips_site(seed: Seed, clean: Path, site: str, rule: dict[str, Any], rule_runner: Any) -> bool:
-    """Whether the rule leaves *site* out by its path: the same planted text, under a neutral path, is a hit."""
+def _rule_skips_site(seed: Seed, clean: Path, site: str, rule: dict[str, Any], rule_runner: Any) -> bool | None:
+    """Whether the rule leaves *site* out by its path: the same planted text, under a neutral path, is a hit.
+    None when the rule can't run, which is never "no hits"."""
     planted_src, first, last = plant((clean / site).read_text(encoding="utf-8"), seed)
-    return any(first <= h.line <= last for h in rule_runner(planted_src, _NEUTRAL_PATH, rule) or ())
+    hits = rule_runner(planted_src, _NEUTRAL_PATH, rule)
+    return None if hits is None else any(first <= h.line <= last for h in hits)
 
 
 def _check_seed(seed: Seed, clean: Path, work: Path, site: str, tests: list[str], rule: dict[str, Any] | None,

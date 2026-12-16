@@ -17,7 +17,8 @@
 #            never tune a variant to make a guard pass.
 #
 # Where to plant is not configured here: it comes from the guard's own scope (the files its proof
-# test reads while it runs, else, for a static rule, any non-test .py in the repo).
+# test reads while it runs, else, for a static rule, any non-test .py in the repo). A seed missed only
+# because the rule skips that file by its path moves to another one (guard_seeded.py, step 6).
 
 silent_failure:
   - id: silent_except_pass
