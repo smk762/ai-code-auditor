@@ -1,0 +1,83 @@
+{
+ "found": true,
+ "generated_at": "2026-01-09T18:00:00+00:00",
+ "candidates": [
+  {
+   "id": "ext-0020",
+   "title": "Extract merge_headers into a shared helper",
+   "domain": "helpers",
+   "priority": "low",
+   "score": 0.75,
+   "copy_risk": {
+    "score": 0.5,
+    "copies": 4,
+    "churn": 0.4,
+    "agent_prs": 0
+   },
+   "repos": [
+    "kiln",
+    "signal"
+   ],
+   "copies": 2,
+   "left": 1,
+   "reported": true,
+   "decision": {
+    "status": "approved",
+    "target_repo": "keystone",
+    "target_module": "keystone.text",
+    "note": "Keep the forge version: it handles accents.",
+    "decided_at": "2026-01-08T10:00:00+00:00"
+   },
+   "pack": {
+    "id": "pack-ext-0020",
+    "status": "open"
+   }
+  },
+  {
+   "id": "ext-0021",
+   "title": "Extract load_palette into a shared helper",
+   "domain": "helpers",
+   "priority": "high",
+   "score": 0.74,
+   "copy_risk": null,
+   "repos": [
+    "lantern",
+    "beacon"
+   ],
+   "copies": 3,
+   "left": 2,
+   "reported": false,
+   "decision": {
+    "status": "approved",
+    "target_repo": "keystone",
+    "target_module": "",
+    "note": "",
+    "decided_at": "2026-01-07T10:00:00+00:00"
+   },
+   "pack": {
+    "id": "pack-ext-0021",
+    "status": "in_progress"
+   }
+  }
+ ],
+ "total": 2,
+ "views": {
+  "open": 8,
+  "approved": 2,
+  "dismissed": 1
+ },
+ "by_repo": {
+  "beacon": 1,
+  "kiln": 1,
+  "lantern": 1,
+  "signal": 1
+ },
+ "decisions_error": "",
+ "candidates_error": "",
+ "filters": {
+  "view": "approved",
+  "repo": "",
+  "limit": 50,
+  "offset": 0
+ }
+}

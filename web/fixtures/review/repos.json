@@ -1,0 +1,589 @@
+{
+ "repos": [
+  {
+   "name": "forge",
+   "github_url": "https://github.com/example/forge",
+   "tip": {
+    "branch": "dev",
+    "sha": "1a2b3c4d5e6f7081",
+    "committed_at": "2026-01-27T10:00:00+00:00",
+    "checked_at": "2026-01-28T06:00:00+00:00",
+    "mirror_sha": "1a2b3c4d5e6f7081",
+    "mirror_behind": false
+   },
+   "last_audit": {
+    "run_id": "repo-audit-0001",
+    "pipeline": "repo-audit",
+    "status": "success",
+    "at": "2026-01-28T02:12:00+00:00"
+   },
+   "findings": {
+    "by_severity": {
+     "HIGH": 2,
+     "MEDIUM": 5,
+     "LOW": 3
+    },
+    "total": 10,
+    "new": 3
+   },
+   "packs": {
+    "open": 6,
+    "claimed": 1,
+    "in_progress": 0,
+    "unverified": 2,
+    "resolved": 14,
+    "wontfix": 1,
+    "obsolete": 0,
+    "open_high": 2
+   },
+   "violations": 1,
+   "wiki": true,
+   "test_env": {
+    "projects": 2,
+    "ready": 2,
+    "failing": [],
+    "error": "",
+    "at": "2026-01-28T03:00:00+00:00"
+   },
+   "readiness": {
+    "level": 3,
+    "name": "Tested",
+    "at_least": 3,
+    "reason": "",
+    "next_level": [
+     {
+      "id": "ci_tests",
+      "label": "CI runs the tests",
+      "level": 4,
+      "status": "fail",
+      "detail": "no test job"
+     }
+    ],
+    "failing": [],
+    "outcomes": {
+     "resolved": 14,
+     "waived": 2,
+     "unverified": 2,
+     "waived_rate": 0.143,
+     "waived_n": 14,
+     "unverified_rate": 0.125,
+     "unverified_n": 16,
+     "insufficient": false
+    }
+   },
+   "autonomy": {
+    "default": "report",
+    "pinned": null,
+    "units": [
+     {
+      "unit": "opus|LOW",
+      "agent": "opus",
+      "tier": "LOW",
+      "rank": "merge",
+      "run": 30,
+      "n": 30,
+      "eligible_for": null,
+      "harms": 0,
+      "waiting": 1,
+      "verdict": "holds",
+      "prior": null,
+      "reason": "30 harm-free merges",
+      "prs_here": 4
+     }
+    ]
+   },
+   "github": {
+    "prs": {
+     "open": 2,
+     "blocked": 1
+    },
+    "issues": {
+     "open": 4,
+     "blocked": 1
+    }
+   }
+  },
+  {
+   "name": "harbour",
+   "github_url": "https://github.com/example/harbour",
+   "tip": {
+    "branch": "dev",
+    "sha": "2a2b3c4d5e6f7081",
+    "committed_at": "2026-01-26T10:00:00+00:00",
+    "checked_at": "2026-01-28T06:00:00+00:00",
+    "mirror_sha": "3b2b3c4d5e6f7081",
+    "mirror_behind": true
+   },
+   "last_audit": {
+    "run_id": "repo-audit-0001",
+    "pipeline": "repo-audit",
+    "status": "failed",
+    "at": "2026-01-28T02:12:00+00:00"
+   },
+   "findings": {
+    "by_severity": {
+     "LOW": 4
+    },
+    "total": 4,
+    "new": 0
+   },
+   "packs": {
+    "open": 2,
+    "claimed": 0,
+    "in_progress": 0,
+    "unverified": 0,
+    "resolved": 9,
+    "wontfix": 1,
+    "obsolete": 0,
+    "open_high": 0
+   },
+   "violations": 0,
+   "wiki": true,
+   "test_env": {
+    "projects": 2,
+    "ready": 2,
+    "failing": [],
+    "error": "",
+    "at": "2026-01-28T03:00:00+00:00"
+   },
+   "readiness": {
+    "level": 2,
+    "name": "Documented",
+    "at_least": 2,
+    "reason": "",
+    "next_level": [
+     {
+      "id": "ci_tests",
+      "label": "CI runs the tests",
+      "level": 4,
+      "status": "fail",
+      "detail": "no test job"
+     }
+    ],
+    "failing": [],
+    "outcomes": {
+     "resolved": 14,
+     "waived": 2,
+     "unverified": 2,
+     "waived_rate": 0.143,
+     "waived_n": 14,
+     "unverified_rate": 0.125,
+     "unverified_n": 16,
+     "insufficient": false
+    }
+   },
+   "autonomy": {
+    "default": "report",
+    "pinned": null,
+    "units": []
+   },
+   "github": {
+    "prs": {
+     "open": 2,
+     "blocked": 0
+    },
+    "issues": {
+     "open": 1,
+     "blocked": 0
+    }
+   }
+  },
+  {
+   "name": "lantern",
+   "github_url": "https://github.com/example/lantern",
+   "tip": {
+    "branch": "dev",
+    "sha": "3a2b3c4d5e6f7081",
+    "committed_at": "2026-01-25T10:00:00+00:00",
+    "checked_at": "2026-01-28T06:00:00+00:00",
+    "mirror_sha": "3a2b3c4d5e6f7081",
+    "mirror_behind": false
+   },
+   "last_audit": {
+    "run_id": "repo-audit-0001",
+    "pipeline": "repo-audit",
+    "status": "success",
+    "at": "2026-01-28T02:12:00+00:00"
+   },
+   "findings": {
+    "by_severity": {
+     "CRITICAL": 1,
+     "MEDIUM": 2
+    },
+    "total": 3,
+    "new": 1
+   },
+   "packs": {
+    "open": 3,
+    "claimed": 0,
+    "in_progress": 0,
+    "unverified": 1,
+    "resolved": 4,
+    "wontfix": 1,
+    "obsolete": 0,
+    "open_high": 1
+   },
+   "violations": 0,
+   "wiki": true,
+   "test_env": {
+    "projects": 2,
+    "ready": 1,
+    "failing": [
+     {
+      "project": "web",
+      "status": "missing_tools",
+      "missing": [
+       "node"
+      ]
+     }
+    ],
+    "error": "",
+    "at": "2026-01-28T03:00:00+00:00"
+   },
+   "readiness": {
+    "level": 1,
+    "name": "Runnable",
+    "at_least": 1,
+    "reason": "",
+    "next_level": [
+     {
+      "id": "ci_tests",
+      "label": "CI runs the tests",
+      "level": 4,
+      "status": "fail",
+      "detail": "no test job"
+     }
+    ],
+    "failing": [
+     {
+      "id": "pinned",
+      "label": "Dependencies pinned",
+      "level": 2,
+      "status": "fail",
+      "detail": "2 unpinned"
+     }
+    ],
+    "outcomes": {
+     "resolved": 14,
+     "waived": 2,
+     "unverified": 2,
+     "waived_rate": 0.143,
+     "waived_n": 14,
+     "unverified_rate": 0.125,
+     "unverified_n": 16,
+     "insufficient": false
+    }
+   },
+   "autonomy": {
+    "default": "report",
+    "pinned": null,
+    "units": []
+   },
+   "github": {
+    "prs": {
+     "open": 1,
+     "blocked": 1
+    },
+    "issues": {
+     "open": 0,
+     "blocked": 0
+    }
+   }
+  },
+  {
+   "name": "meadow",
+   "github_url": "https://github.com/example/meadow",
+   "tip": {
+    "branch": "dev",
+    "sha": "4a2b3c4d5e6f7081",
+    "committed_at": "2026-01-24T10:00:00+00:00",
+    "checked_at": "2026-01-28T06:00:00+00:00",
+    "mirror_sha": "4a2b3c4d5e6f7081",
+    "mirror_behind": false
+   },
+   "last_audit": {
+    "run_id": "repo-audit-0001",
+    "pipeline": "repo-audit",
+    "status": "success",
+    "at": "2026-01-28T02:12:00+00:00"
+   },
+   "findings": {
+    "by_severity": {},
+    "total": 0,
+    "new": 0
+   },
+   "packs": {
+    "open": 0,
+    "claimed": 0,
+    "in_progress": 0,
+    "unverified": 0,
+    "resolved": 2,
+    "wontfix": 1,
+    "obsolete": 0,
+    "open_high": 0
+   },
+   "violations": 2,
+   "wiki": false,
+   "test_env": {
+    "projects": 2,
+    "ready": 2,
+    "failing": [],
+    "error": "",
+    "at": "2026-01-28T03:00:00+00:00"
+   },
+   "readiness": {
+    "level": 2,
+    "name": "Documented",
+    "at_least": 2,
+    "reason": "",
+    "next_level": [
+     {
+      "id": "ci_tests",
+      "label": "CI runs the tests",
+      "level": 4,
+      "status": "fail",
+      "detail": "no test job"
+     }
+    ],
+    "failing": [],
+    "outcomes": {
+     "resolved": 14,
+     "waived": 2,
+     "unverified": 2,
+     "waived_rate": 0.143,
+     "waived_n": 14,
+     "unverified_rate": 0.125,
+     "unverified_n": 16,
+     "insufficient": false
+    }
+   },
+   "autonomy": {
+    "default": "report",
+    "pinned": {
+     "repo": "meadow",
+     "agent": "*",
+     "tier": "*",
+     "rank": "report",
+     "reason": "holds customer data"
+    },
+    "units": []
+   },
+   "github": {
+    "prs": {
+     "open": 1,
+     "blocked": 0
+    },
+    "issues": {
+     "open": 2,
+     "blocked": 1
+    }
+   }
+  },
+  {
+   "name": "orchard",
+   "github_url": "https://github.com/example/orchard",
+   "tip": {
+    "branch": "dev",
+    "sha": "5a2b3c4d5e6f7081",
+    "committed_at": null,
+    "checked_at": "2026-01-28T06:00:00+00:00",
+    "mirror_sha": "5a2b3c4d5e6f7081",
+    "mirror_behind": false
+   },
+   "last_audit": {
+    "run_id": "repo-audit-0001",
+    "pipeline": "repo-audit",
+    "status": "success",
+    "at": "2026-01-28T02:12:00+00:00"
+   },
+   "findings": {
+    "by_severity": {
+     "MEDIUM": 1,
+     "INFO": 2
+    },
+    "total": 3,
+    "new": 0
+   },
+   "packs": {
+    "open": 1,
+    "claimed": 0,
+    "in_progress": 0,
+    "unverified": 0,
+    "resolved": 0,
+    "wontfix": 1,
+    "obsolete": 0,
+    "open_high": 0
+   },
+   "violations": 0,
+   "wiki": false,
+   "test_env": {
+    "projects": 2,
+    "ready": 2,
+    "failing": [],
+    "error": "mirror not readable",
+    "at": "2026-01-28T03:00:00+00:00"
+   },
+   "readiness": {
+    "level": null,
+    "name": "unknown",
+    "at_least": 1,
+    "reason": "CI settings could not be read",
+    "next_level": [
+     {
+      "id": "ci_tests",
+      "label": "CI runs the tests",
+      "level": 4,
+      "status": "fail",
+      "detail": "no test job"
+     }
+    ],
+    "failing": [],
+    "outcomes": {
+     "resolved": 14,
+     "waived": 2,
+     "unverified": 2,
+     "waived_rate": 0.143,
+     "waived_n": 14,
+     "unverified_rate": 0.125,
+     "unverified_n": 16,
+     "insufficient": false
+    }
+   },
+   "autonomy": {
+    "default": "report",
+    "pinned": null,
+    "units": []
+   },
+   "github": {
+    "prs": {
+     "open": 1,
+     "blocked": 0
+    },
+    "issues": {
+     "open": 1,
+     "blocked": 1
+    }
+   }
+  },
+  {
+   "name": "quill",
+   "github_url": "https://github.com/example/quill",
+   "tip": null,
+   "last_audit": null,
+   "findings": {
+    "by_severity": {
+     "LOW": 1
+    },
+    "total": 1,
+    "new": 0
+   },
+   "packs": {
+    "open": 0,
+    "claimed": 0,
+    "in_progress": 0,
+    "unverified": 0,
+    "resolved": 0,
+    "wontfix": 1,
+    "obsolete": 0,
+    "open_high": 0
+   },
+   "violations": 0,
+   "wiki": false,
+   "test_env": null,
+   "readiness": null,
+   "autonomy": {
+    "default": "report",
+    "pinned": null,
+    "units": []
+   },
+   "github": null
+  }
+ ],
+ "findings_run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-28T02:00:00+00:00"
+ },
+ "findings_has_baseline": true,
+ "poll_updated_at": "2026-01-28T06:00:00+00:00",
+ "pr_intel_at": "2026-01-28T06:05:00+00:00",
+ "autonomy": {
+  "default": "report",
+  "ceiling": "merge",
+  "earn": {
+   "LOW": 30,
+   "MEDIUM": 40,
+   "HIGH": 60
+  }
+ },
+ "readiness": {
+  "at": "2026-01-28T03:30:00+00:00",
+  "comparison": {
+   "min_sample": 10,
+   "by_level": [
+    {
+     "level": "1",
+     "name": "Runnable",
+     "repos": [
+      "lantern"
+     ],
+     "resolved": 20,
+     "waived": 4,
+     "unverified": 3,
+     "waived_rate": null,
+     "waived_n": 20,
+     "unverified_rate": 0.13,
+     "unverified_n": 23,
+     "insufficient": true
+    },
+    {
+     "level": "2",
+     "name": "Documented",
+     "repos": [
+      "harbour",
+      "meadow"
+     ],
+     "resolved": 20,
+     "waived": 4,
+     "unverified": 3,
+     "waived_rate": 0.2,
+     "waived_n": 20,
+     "unverified_rate": 0.13,
+     "unverified_n": 23,
+     "insufficient": false
+    },
+    {
+     "level": "3",
+     "name": "Tested",
+     "repos": [
+      "forge"
+     ],
+     "resolved": 20,
+     "waived": 4,
+     "unverified": 3,
+     "waived_rate": 0.143,
+     "waived_n": 20,
+     "unverified_rate": 0.13,
+     "unverified_n": 23,
+     "insufficient": false
+    },
+    {
+     "level": "unknown",
+     "name": "unknown",
+     "repos": [
+      "orchard"
+     ],
+     "resolved": 20,
+     "waived": 4,
+     "unverified": 3,
+     "waived_rate": null,
+     "waived_n": 20,
+     "unverified_rate": 0.13,
+     "unverified_n": 23,
+     "insufficient": true
+    }
+   ]
+  }
+ },
+ "errors": []
+}

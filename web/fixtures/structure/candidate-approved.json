@@ -1,0 +1,80 @@
+{
+ "candidate": {
+  "id": "ext-0020",
+  "title": "Extract merge_headers into a shared helper",
+  "domain": "helpers",
+  "priority": "low",
+  "score": 0.75,
+  "copy_risk": {
+   "score": 0.5,
+   "copies": 4,
+   "churn": 0.4,
+   "agent_prs": 0
+  },
+  "repos": [
+   "kiln",
+   "signal"
+  ],
+  "copies": 2,
+  "left": 1,
+  "reported": true,
+  "decision": {
+   "status": "approved",
+   "target_repo": "keystone",
+   "target_module": "keystone.text",
+   "note": "Keep the forge version: it handles accents.",
+   "decided_at": "2026-01-08T10:00:00+00:00"
+  },
+  "pack": {
+   "id": "pack-ext-0020",
+   "status": "open"
+  },
+  "units": [
+   {
+    "repo": "kiln",
+    "path": "kiln/util.py",
+    "symbol": "merge_headers",
+    "key": "kiln:kiln/util.py:merge_headers",
+    "suggested": true,
+    "chosen": true,
+    "state": "gone"
+   },
+   {
+    "repo": "signal",
+    "path": "app/helpers.py",
+    "symbol": "merge_headers",
+    "key": "signal:app/helpers.py:merge_headers",
+    "suggested": true,
+    "chosen": true,
+    "state": "left"
+   },
+   {
+    "repo": "signal",
+    "path": "tests/helpers.py",
+    "symbol": "merge_headers",
+    "key": "signal:tests/helpers.py:merge_headers",
+    "suggested": false,
+    "chosen": false,
+    "state": null
+   }
+  ],
+  "rationale": [
+   "3 copies in 2 repos",
+   "Average similarity 0.94"
+  ],
+  "risks": [
+   "One copy also trims the trailing slash"
+  ]
+ },
+ "repos": [
+  "beacon",
+  "forge",
+  "harbour",
+  "keystone",
+  "kiln",
+  "lantern",
+  "mill",
+  "signal"
+ ],
+ "default_target": "keystone"
+}

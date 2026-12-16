@@ -10,17 +10,22 @@ from __future__ import annotations
 import html
 import json
 import logging
+import posixpath
 import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from auditor import ui
 
 logger = logging.getLogger(__name__)
 
 CITE = re.compile(r"\[([\w./@+-]+?\.\w+):L(\d+)(?:-L?(\d+))?\]")
+# A citation the model wrote as a link to the file ("[a.py:L3](a.py)", "[a.py:L3](#)") is the same citation: the
+# address leads nowhere on these pages, so it is taken with it.
+_LINKED_CITE = re.compile(CITE.pattern + r"(?:\((?!https?:)[^()\s]*\))?")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
@@ -115,9 +120,27 @@ def link_citations(md: str, slug: str | None, sha: str | None, subpath: str = ""
                 label = f"{m.group(1)}:L{a}" + (f"-L{b}" if b != a else "")
                 url = _github(slug, sha, subpath, m.group(1), a, b)
                 return f"[`{label}`]({url})" if url else f"`{label}`"
-            line = CITE.sub(repl, line)
+            line = _LINKED_CITE.sub(repl, line)
         out.append(line)
     return "\n".join(out)
+
+
+def _render(d: dict[str, Any]) -> str:
+    """A page's HTML. Its citations, and its links to the repo's own files, lead to GitHub at the SHA it was built
+    from: the wiki serves no such file."""
+    idx, entry = d["index"], d["page"]
+    sha, slug = entry.get("source_sha") or idx.get("source_sha"), idx.get("github_slug")
+    subpath = getattr(_repo_configs().get(d["repo"]), "subpath", "") or ""
+
+    def link(href: str) -> str:
+        parts = urlsplit(href)
+        if parts.scheme or parts.netloc or not parts.path or parts.path.startswith("/") or not slug or not sha:
+            return href
+        path = posixpath.normpath(posixpath.join(subpath.strip("/"), parts.path))
+        return href if path.startswith("..") else f"https://github.com/{slug}/blob/{sha}/{path}" \
+            + (f"#{parts.fragment}" if parts.fragment else "")
+
+    return ui.render_markdown(link_citations(d["markdown"], slug, sha, subpath), link=link)
 
 
 # ── data ─────────────────────────────────────────────────────────────────────
@@ -206,6 +229,60 @@ def page_data(output_dir: str | Path, repo: str, slug: str) -> dict[str, Any] | 
     return {"repo": repo, "page": entry, "markdown": path.read_text(encoding="utf-8"), "index": idx}
 
 
+def page_view(output_dir: str | Path, repo: str, slug: str) -> dict[str, Any] | None:
+    """One page as the web app shows it: rendered, with the repo's page list and how it was checked."""
+    d = page_data(output_dir, repo, slug)
+    if d is None:
+        return None
+    idx, entry = d["index"], d["page"]
+    sha, gh = entry.get("source_sha") or idx.get("source_sha"), idx.get("github_slug")
+    cites = entry.get("citations") or {}
+    return {
+        "repo": repo, "slug": slug, "title": entry["title"],
+        "html": _render(d),
+        "pages": [{"slug": p["slug"], "title": p["title"], "stale": bool(p.get("stale"))} for p in page_entries(idx)],
+        "source_sha": sha,
+        "github_url": f"https://github.com/{gh}/tree/{sha}" if gh and sha else None,
+        "generated_at": entry.get("generated_at"),
+        "from_data": entry.get("generator") == "data",
+        "model": entry.get("model"),
+        "citations": cites.get("total", 0), "named": cites.get("named", 0),
+        "dropped": [{"claim": str(x.get("claim") or "")[:300], "reason": str(x.get("reason") or "")}
+                    for x in entry.get("dropped_claims") or []],
+        **{k: idx[k] for k in ("behind", "commits", "tip_sha")},
+    }
+
+
+def last_regenerate(last: dict[str, Any] | None, repo: str) -> dict[str, Any] | None:
+    """The last refresh (``wiki.refresh.last_run``) if it was asked for this repo by name, else None: the weekly one
+    names none, and its cost is the whole suite's."""
+    if not last or repo not in (last.get("repos") or []) or not last.get("finished_at"):
+        return None
+    built = [p for b in (last.get("builds") or {}).values()
+             for p in ((b.get("repos") or {}).get(repo) or {}).get("pages_written") or []]
+    return {"finished_at": last["finished_at"], "pages_written": list(dict.fromkeys(built)),
+            "cost_usd": float(last.get("cost_usd") or 0)}
+
+
+def search_view(query: str, repo: str, limit: int) -> dict[str, Any]:
+    """Wiki sections that match *query*, for a person to read. An agent searches through ``GET /audit/search``, which
+    marks the same text as untrusted; here the app shows it as plain text."""
+    from auditor import rag_client
+
+    res = rag_client.search(query, repo=repo or None, kind="wiki", top_k=limit)
+    hits = []
+    for h in res.get("hits") or []:
+        # indexed with the address of the time: only the path is this site's
+        parts = urlsplit(str(h.get("url") or ""))
+        if not parts.path.startswith("/ui/wiki/"):
+            continue
+        tags = [str(t) for t in h.get("tags") or []]
+        hits.append({"title": str(h.get("title") or ""), "text": str(h.get("text") or "")[:600],
+                     "url": parts.path + (f"#{parts.fragment}" if parts.fragment else ""),
+                     "repo": next((t[5:] for t in tags if t.startswith("repo:")), ""), "score": h.get("score")})
+    return {"query": query, "hits": hits}
+
+
 # ── rendering ────────────────────────────────────────────────────────────────
 
 def _ago(iso: str | None) -> str:
@@ -259,9 +336,7 @@ def render_wiki_page(output_dir: str | Path, repo: str, slug: str) -> str | None
     if d is None:
         return None
     idx, entry = d["index"], d["page"]
-    cfg = _repo_configs().get(repo)
     sha = entry.get("source_sha") or idx.get("source_sha")
-    md = link_citations(d["markdown"], idx.get("github_slug"), sha, getattr(cfg, "subpath", "") or "")
     current, stale = ' aria-current="page"', ' <span class="badge">stale</span>'
     nav = "".join(
         f'<li><a href="/ui/wiki/{html.escape(repo)}/{html.escape(p["slug"])}"'
@@ -292,6 +367,6 @@ def render_wiki_page(output_dir: str | Path, repo: str, slug: str) -> str | None
         "repo": html.escape(repo),
         "pages": nav,
         "meta": " · ".join(meta) + (" " + badge if badge else ""),
-        "content": ui.render_markdown(md),
+        "content": _render(d),
         "foot": foot,
     })

@@ -1,0 +1,76 @@
+{
+ "id": "cyc-0001",
+ "repo": "forge",
+ "members": [
+  "forge/anvil.py",
+  "forge/bellows.py"
+ ],
+ "reported": true,
+ "edges": [
+  {
+   "from": "forge/anvil.py",
+   "to": "forge/bellows.py",
+   "names": [
+    "load_bellows"
+   ],
+   "lazy": false,
+   "implicit": false,
+   "sites": [
+    "forge/anvil.py:8"
+   ]
+  },
+  {
+   "from": "forge/bellows.py",
+   "to": "forge/anvil.py",
+   "names": [
+    "load_anvil",
+    "LIMIT"
+   ],
+   "lazy": true,
+   "implicit": false,
+   "sites": [
+    "forge/bellows.py:9"
+   ]
+  }
+ ],
+ "cuts": [
+  {
+   "from": "forge/bellows.py",
+   "to": "forge/anvil.py",
+   "names": [
+    "load_anvil",
+    "LIMIT"
+   ]
+  }
+ ],
+ "edges_key": "k1",
+ "decision": null,
+ "was": null,
+ "pack": null,
+ "proposal_state": "offered",
+ "proposal": {
+  "verdict": "fix",
+  "confidence": "high",
+  "note": "Move load_anvil into forge/shared.py and import it from both sides.",
+  "why": "Only one name crosses back, and nothing else in the module needs it.",
+  "author": "example-model",
+  "edges_key": "k1",
+  "remove": [
+   {
+    "from": "forge/bellows.py",
+    "to": "forge/anvil.py"
+   }
+  ],
+  "add": [
+   {
+    "from": "forge/bellows.py",
+    "to": "forge/shared.py"
+   }
+  ],
+  "repo": "forge",
+  "at": "2026-01-08T09:00:00+00:00",
+  "stale": false,
+  "offered": true
+ },
+ "note_min": 20
+}

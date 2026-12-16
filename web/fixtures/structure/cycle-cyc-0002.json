@@ -1,0 +1,88 @@
+{
+ "id": "cyc-0002",
+ "repo": "harbour",
+ "members": [
+  "harbour/tide.py",
+  "harbour/pier.py",
+  "harbour/crane.py"
+ ],
+ "reported": true,
+ "edges": [
+  {
+   "from": "harbour/tide.py",
+   "to": "harbour/pier.py",
+   "names": [
+    "load_pier"
+   ],
+   "lazy": false,
+   "implicit": false,
+   "sites": [
+    "harbour/tide.py:8"
+   ]
+  },
+  {
+   "from": "harbour/pier.py",
+   "to": "harbour/crane.py",
+   "names": [
+    "load_crane",
+    "LIMIT"
+   ],
+   "lazy": true,
+   "implicit": false,
+   "sites": [
+    "harbour/pier.py:9"
+   ]
+  },
+  {
+   "from": "harbour/crane.py",
+   "to": "harbour/tide.py",
+   "names": [
+    "load_tide"
+   ],
+   "lazy": false,
+   "implicit": true,
+   "sites": [
+    "harbour/crane.py:8"
+   ]
+  }
+ ],
+ "cuts": [
+  {
+   "from": "harbour/crane.py",
+   "to": "harbour/tide.py",
+   "names": [
+    "load_tide"
+   ]
+  }
+ ],
+ "edges_key": "k2",
+ "decision": null,
+ "was": null,
+ "pack": null,
+ "proposal_state": "review",
+ "proposal": {
+  "verdict": "fix",
+  "confidence": "medium",
+  "note": "Move load_tide into harbour/shared.py and import it from both sides.",
+  "why": "Only one name crosses back, and nothing else in the module needs it.",
+  "author": "example-model",
+  "edges_key": "k2",
+  "remove": [
+   {
+    "from": "harbour/crane.py",
+    "to": "harbour/tide.py"
+   }
+  ],
+  "add": [
+   {
+    "from": "harbour/crane.py",
+    "to": "harbour/shared.py"
+   }
+  ],
+  "repo": "harbour",
+  "at": "2026-01-08T09:00:00+00:00",
+  "stale": false,
+  "offered": false
+ },
+ "note_min": 20
+}

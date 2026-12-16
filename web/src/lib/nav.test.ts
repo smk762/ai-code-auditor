@@ -69,6 +69,15 @@ describe("routes.mjs", () => {
     expect(of("/ui/other")).toBeNull();
     expect(of("/_next/a.js")).toBe("/_next/a.js");
   });
+
+  it("serves a base with ids at two depths", () => {
+    const files = new Set(["/ui/wiki.html", "/ui/wiki/_.html", "/ui/wiki/_/_.html"]);
+    const of = (p: string) => resolveFile(p, (f) => files.has(f));
+    expect(["/ui/wiki", "/ui/wiki/forge", "/ui/wiki/forge/overview", "/ui/wiki/forge/overview/x"].map(of))
+      .toEqual(["/ui/wiki.html", "/ui/wiki/_.html", "/ui/wiki/_/_.html", null]);
+    const rules = locations(DYNAMIC).split("\n").filter((l) => l.includes("^/ui/wiki/"));
+    expect(rules.map((l) => l.split(" ")[2])).toEqual(["^/ui/wiki/[^/]+$", "^/ui/wiki/[^/]+/[^/]+$"]);
+  });
 });
 
 it("the app folder is where this test looks", () => expect(existsSync(join(APP, "layout.tsx"))).toBe(true));

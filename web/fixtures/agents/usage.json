@@ -1,0 +1,322 @@
+{
+ "generated_at": "2026-12-15T04:00:00+00:00",
+ "windows": {
+  "month": {
+   "since": "2026-12-01T00:00:00+00:00",
+   "until": "2026-12-15T04:00:00+00:00"
+  },
+  "7d": {
+   "since": "2026-12-09T04:00:00+00:00",
+   "until": "2026-12-15T04:00:00+00:00"
+  }
+ },
+ "columns": [
+  "api_calls",
+  "api_refused",
+  "claims",
+  "validate_runs",
+  "validate_passed",
+  "validate_failed",
+  "resolved",
+  "unverified",
+  "wontfix",
+  "prs_opened",
+  "prs_merged",
+  "prs_merged_verified",
+  "spend_usd"
+ ],
+ "rows": [
+  {
+   "key": "agent:claude-code:claude-opus-5.5",
+   "kind": "agent",
+   "label": "claude-code:claude-opus-5.5",
+   "windows": {
+    "month": {
+     "api_calls": 360,
+     "api_refused": 18,
+     "claims": 81,
+     "validate_runs": 99,
+     "validate_passed": 72,
+     "validate_failed": 18,
+     "resolved": 63,
+     "unverified": 9,
+     "wontfix": 9,
+     "prs_opened": 54,
+     "prs_merged": 45,
+     "prs_merged_verified": 36,
+     "spend_usd": 37.2
+    },
+    "7d": {
+     "api_calls": 120,
+     "api_refused": 6,
+     "claims": 27,
+     "validate_runs": 33,
+     "validate_passed": 24,
+     "validate_failed": 6,
+     "resolved": 21,
+     "unverified": 3,
+     "wontfix": 3,
+     "prs_opened": 18,
+     "prs_merged": 15,
+     "prs_merged_verified": 12,
+     "spend_usd": 12.4
+    }
+   },
+   "by_label": [
+    {
+     "label": "anvil",
+     "windows": {
+      "month": {
+       "api_calls": 240,
+       "api_refused": 12,
+       "claims": 54,
+       "validate_runs": 66,
+       "validate_passed": 48,
+       "validate_failed": 12,
+       "resolved": 42,
+       "unverified": 6,
+       "wontfix": 6,
+       "prs_opened": null,
+       "prs_merged": null,
+       "prs_merged_verified": null,
+       "spend_usd": null
+      },
+      "7d": {
+       "api_calls": 80,
+       "api_refused": 4,
+       "claims": 18,
+       "validate_runs": 22,
+       "validate_passed": 16,
+       "validate_failed": 4,
+       "resolved": 14,
+       "unverified": 2,
+       "wontfix": 2,
+       "prs_opened": null,
+       "prs_merged": null,
+       "prs_merged_verified": null,
+       "spend_usd": null
+      }
+     }
+    },
+    {
+     "label": "not recorded",
+     "windows": {
+      "month": {
+       "api_calls": 120,
+       "api_refused": 6,
+       "claims": 27,
+       "validate_runs": 33,
+       "validate_passed": 24,
+       "validate_failed": 6,
+       "resolved": 21,
+       "unverified": 3,
+       "wontfix": 3,
+       "prs_opened": null,
+       "prs_merged": null,
+       "prs_merged_verified": null,
+       "spend_usd": null
+      },
+      "7d": {
+       "api_calls": 40,
+       "api_refused": 2,
+       "claims": 9,
+       "validate_runs": 11,
+       "validate_passed": 8,
+       "validate_failed": 2,
+       "resolved": 7,
+       "unverified": 1,
+       "wontfix": 1,
+       "prs_opened": null,
+       "prs_merged": null,
+       "prs_merged_verified": null,
+       "spend_usd": null
+      }
+     }
+    }
+   ]
+  },
+  {
+   "key": "agent:claude-code:claude-sonnet-5.5",
+   "kind": "agent",
+   "label": "claude-code:claude-sonnet-5.5",
+   "windows": {
+    "month": {
+     "api_calls": 120,
+     "api_refused": 6,
+     "claims": 27,
+     "validate_runs": 33,
+     "validate_passed": 24,
+     "validate_failed": 6,
+     "resolved": 21,
+     "unverified": 3,
+     "wontfix": 3,
+     "prs_opened": 18,
+     "prs_merged": 15,
+     "prs_merged_verified": 12,
+     "spend_usd": 7.5
+    },
+    "7d": {
+     "api_calls": 40,
+     "api_refused": 2,
+     "claims": 9,
+     "validate_runs": 11,
+     "validate_passed": 8,
+     "validate_failed": 2,
+     "resolved": 7,
+     "unverified": 1,
+     "wontfix": 1,
+     "prs_opened": 6,
+     "prs_merged": 5,
+     "prs_merged_verified": 4,
+     "spend_usd": 2.5
+    }
+   },
+   "by_label": [
+    {
+     "label": "anvil",
+     "windows": {
+      "month": {
+       "api_calls": 120,
+       "api_refused": 6,
+       "claims": 27,
+       "validate_runs": 33,
+       "validate_passed": 24,
+       "validate_failed": 6,
+       "resolved": 21,
+       "unverified": 3,
+       "wontfix": 3,
+       "prs_opened": null,
+       "prs_merged": null,
+       "prs_merged_verified": null,
+       "spend_usd": null
+      },
+      "7d": {
+       "api_calls": 40,
+       "api_refused": 2,
+       "claims": 9,
+       "validate_runs": 11,
+       "validate_passed": 8,
+       "validate_failed": 2,
+       "resolved": 7,
+       "unverified": 1,
+       "wontfix": 1,
+       "prs_opened": null,
+       "prs_merged": null,
+       "prs_merged_verified": null,
+       "spend_usd": null
+      }
+     }
+    }
+   ]
+  },
+  {
+   "key": "agent:cursor:grok-4.7",
+   "kind": "agent",
+   "label": "cursor:grok-4.7",
+   "windows": {
+    "month": {
+     "api_calls": 0,
+     "api_refused": 0,
+     "claims": 0,
+     "validate_runs": 0,
+     "validate_passed": 0,
+     "validate_failed": 0,
+     "resolved": 0,
+     "unverified": 0,
+     "wontfix": 0,
+     "prs_opened": 0,
+     "prs_merged": 0,
+     "prs_merged_verified": 0,
+     "spend_usd": null
+    },
+    "7d": {
+     "api_calls": 0,
+     "api_refused": 0,
+     "claims": 0,
+     "validate_runs": 0,
+     "validate_passed": 0,
+     "validate_failed": 0,
+     "resolved": 0,
+     "unverified": 0,
+     "wontfix": 0,
+     "prs_opened": 0,
+     "prs_merged": 0,
+     "prs_merged_verified": 0,
+     "spend_usd": null
+    }
+   },
+   "by_label": []
+  },
+  {
+   "key": "token",
+   "kind": "caller",
+   "label": "shared token (people, CLI)",
+   "windows": {
+    "month": {
+     "api_calls": 240,
+     "api_refused": 12,
+     "claims": 54,
+     "validate_runs": 66,
+     "validate_passed": 48,
+     "validate_failed": 12,
+     "resolved": 42,
+     "unverified": 6,
+     "wontfix": 6,
+     "prs_opened": 36,
+     "prs_merged": 30,
+     "prs_merged_verified": 24,
+     "spend_usd": null
+    },
+    "7d": {
+     "api_calls": 80,
+     "api_refused": 4,
+     "claims": 18,
+     "validate_runs": 22,
+     "validate_passed": 16,
+     "validate_failed": 4,
+     "resolved": 14,
+     "unverified": 2,
+     "wontfix": 2,
+     "prs_opened": 12,
+     "prs_merged": 10,
+     "prs_merged_verified": 8,
+     "spend_usd": null
+    }
+   }
+  }
+ ],
+ "label_columns": [
+  "api_calls",
+  "api_refused",
+  "claims",
+  "validate_runs",
+  "validate_passed",
+  "validate_failed",
+  "resolved",
+  "unverified",
+  "wontfix"
+ ],
+ "unattributed_pack_loop_usd": {
+  "month": 1.5,
+  "7d": 0.0
+ },
+ "ledger_readable": true,
+ "sources": {
+  "api_calls": "API action log (write requests, by the caller the server resolved from the token; /mcp left out)",
+  "claims": "pack status_history, by the token's agent stamped on each entry, else its request in the action log",
+  "resolved / unverified / wontfix": "pack status_history, attributed like claims",
+  "validate_runs": "API action log, POST /audit/validate_patch served",
+  "validate_passed / validate_failed": "packs' kept validate_patch attempts, one run per request, attributed through the action log (never the attempt's own agent field)",
+  "prs_opened": "pack-loop run logs: the PR each session opened, under the agent it ran as (pack-loop only)",
+  "prs_merged": "trust_prs.json by merge date, attributed by the PRs' own Agent: trailers: display only",
+  "prs_merged_verified": "the same PRs, credited to the agent whose token validated the merged diff (the trust metrics' attribution, as of the last trust refresh)",
+  "spend_usd": "spend ledger rows naming an agent: set only by the pack loop, from the session it ran"
+ },
+ "caveats": [
+  "API calls count write requests only: the action log keeps no reads.",
+  "validate_passed + validate_failed can be less than validate_runs: a run that named no pack leaves no attempt, and a pack keeps its last 10.",
+  "prs_opened covers pack-loop sessions only; an interactive agent's PRs aren't recorded.",
+  "prs_merged trusts the PRs' Agent: trailers, which the agent writes itself.",
+  "spend_usd is pack-loop spend only; an interactive agent's own spend isn't in the ledger (\"not recorded\")."
+ ]
+}

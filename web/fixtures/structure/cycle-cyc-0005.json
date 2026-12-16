@@ -1,0 +1,65 @@
+{
+ "id": "cyc-0005",
+ "repo": "kiln",
+ "members": [
+  "kiln/clay.py",
+  "kiln/glaze.py",
+  "kiln/fire.py"
+ ],
+ "reported": true,
+ "edges": [
+  {
+   "from": "kiln/clay.py",
+   "to": "kiln/glaze.py",
+   "names": [
+    "load_glaze"
+   ],
+   "lazy": false,
+   "implicit": false,
+   "sites": [
+    "kiln/clay.py:8"
+   ]
+  },
+  {
+   "from": "kiln/glaze.py",
+   "to": "kiln/fire.py",
+   "names": [
+    "load_fire",
+    "LIMIT"
+   ],
+   "lazy": true,
+   "implicit": false,
+   "sites": [
+    "kiln/glaze.py:9"
+   ]
+  },
+  {
+   "from": "kiln/fire.py",
+   "to": "kiln/clay.py",
+   "names": [
+    "load_clay"
+   ],
+   "lazy": false,
+   "implicit": true,
+   "sites": [
+    "kiln/fire.py:8"
+   ]
+  }
+ ],
+ "cuts": [
+  {
+   "from": "kiln/fire.py",
+   "to": "kiln/clay.py",
+   "names": [
+    "load_clay"
+   ]
+  }
+ ],
+ "edges_key": "k5",
+ "decision": null,
+ "was": "cyc-0099",
+ "pack": null,
+ "proposal_state": "none",
+ "proposal": null,
+ "note_min": 20
+}

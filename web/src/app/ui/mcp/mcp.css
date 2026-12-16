@@ -1,0 +1,7 @@
+.mcp .names { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 8px; }
+.mcp .tool { padding: 12px 0; border-top: 1px solid var(--border); scroll-margin-top: 60px; }
+.mcp .tool h3 { margin: 0 0 4px; font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.mcp .tool table { max-width: 820px; }
+.mcp .tool .writes { color: var(--warn); }
+.mcp pre.loop { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.mcp .prose > :first-child { margin-top: 0; }

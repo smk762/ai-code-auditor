@@ -219,6 +219,35 @@ def test_repos_data_degrades_per_source(tmp_path: Path, monkeypatch) -> None:
     assert [e.split(":")[0] for e in d["errors"]] == ["audits", "findings"]
 
 
+def test_a_repos_page_holds_its_own_work_worst_first(client: TestClient, packs: Path, memdb, monkeypatch) -> None:
+    class _Cfg:
+        repos = [RepoConfig("argus-cortex", "/nowhere"), RepoConfig("argus-studio", "/nowhere"),
+                 RepoConfig("off", "/x", enabled=False)]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    with memdb() as s:
+        s.add(AuditRun(run_id="r-1", pipeline="repo-audit", status="success", started_at=NOW,
+                       metadata_json={"scanned_repos": ["argus-cortex", "argus-studio"]}))
+        s.add(RepoRun(run_id="r-1", repo_name="argus-cortex", status="completed", attempts=1, error_message="",
+                      updated_at=NOW))
+        for repo, sev, title in (("argus-cortex", "LOW", "small"), ("argus-cortex", "HIGH", "big"),
+                                 ("argus-studio", "CRITICAL", "elsewhere")):
+            s.add(FindingRecord(run_id="r-1", repo=repo, file_path="f.py", line=1, finding_type="bug", severity=sev,
+                                title=title, source="llm", created_at=NOW))
+    r = client.get("/audit/repos/argus-cortex/page.json")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["repo"]["name"] == "argus-cortex" and d["repo"]["findings"]["total"] == 2
+    assert [f["title"] for f in d["top_findings"]] == ["big", "small"]
+    assert [a["run_id"] for a in d["audits"]] == ["r-1"]
+    ranks = [ui_repos.SEVERITIES.index(p["severity"]) for p in d["top_packs"]]
+    assert d["top_packs"] and ranks == sorted(ranks)
+    assert all(p["status"] in ("open", "claimed", "in_progress", "unverified") for p in d["top_packs"])
+    assert len(d["top_packs"]) == sum(d["repo"]["packs"][s] for s in ("open", "claimed", "in_progress", "unverified"))
+    for name in ("off", "nope"):
+        assert client.get(f"/audit/repos/{name}/page.json").status_code == 404
+
+
 # ── routes ───────────────────────────────────────────────────────────────────
 
 def test_pages_and_json_routes(client: TestClient, packs: Path) -> None:

@@ -1,0 +1,52 @@
+{
+ "found": true,
+ "generated_at": "2026-01-09T18:00:00+00:00",
+ "candidates": [
+  {
+   "id": "ext-0030",
+   "title": "Extract clean_tags into a shared helper",
+   "domain": "helpers",
+   "priority": "high",
+   "score": 0.65,
+   "copy_risk": {
+    "score": 0.3,
+    "copies": 2,
+    "churn": 0.4,
+    "agent_prs": 2
+   },
+   "repos": [
+    "mill",
+    "forge"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": {
+    "status": "dismissed",
+    "target_repo": "",
+    "target_module": "",
+    "note": "They differ on purpose.",
+    "decided_at": "2026-01-06T10:00:00+00:00"
+   },
+   "pack": null
+  }
+ ],
+ "total": 1,
+ "views": {
+  "open": 8,
+  "approved": 2,
+  "dismissed": 1
+ },
+ "by_repo": {
+  "forge": 1,
+  "mill": 1
+ },
+ "decisions_error": "",
+ "candidates_error": "",
+ "filters": {
+  "view": "dismissed",
+  "repo": "",
+  "limit": 50,
+  "offset": 0
+ }
+}

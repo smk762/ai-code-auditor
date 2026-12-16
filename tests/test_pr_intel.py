@@ -295,6 +295,7 @@ def test_api_dashboard_and_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert client.get("/audit/prs.json").status_code == 404
     page = client.get("/audit/prs")
     assert page.status_code == 200 and "Suggested resolution path" in page.text and "Linchpins (P0)" in page.text
-    (tmp_path / pr_intel.REPORT_NAME).write_text(json.dumps({"counts": {"open": 0}, "prs": [], "plan": []}))
+    report = pr_intel.build_report([], lambda query, variables: {})
+    (tmp_path / pr_intel.REPORT_NAME).write_text(json.dumps(report))
     r = client.get("/audit/prs.json")
-    assert r.status_code == 200 and r.json()["counts"] == {"open": 0}
+    assert r.status_code == 200 and r.json() == report and report["counts"]["open"] == 0

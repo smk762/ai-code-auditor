@@ -1,10 +1,11 @@
 "use client";
-import { Menu, X } from "lucide-react";
+import { Menu, Search, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { locate } from "@/lib/nav";
 import { useKeys } from "@/lib/keys";
 import { AppLink } from "./AppLink";
+import { openSearch, Palette } from "./Palette";
 import { Sidebar } from "./Sidebar";
 import { TokenPrompt } from "./TokenPrompt";
 
@@ -44,6 +45,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {open ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
         </button>
         <span className="where">{place ? `${place.group.label} › ${place.item.label}` : "ai-code-auditor"}</span>
+        <button type="button" className="topbar-search" aria-label="Search" onClick={openSearch}><Search size={18} aria-hidden="true" /></button>
       </header>
       <Sidebar place={place} open={open} onGo={close} />
       {open && <div className="scrim" onClick={close} />}
@@ -53,6 +55,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <Suspense fallback={<p className="empty">Loading…</p>}>{children}</Suspense>
       </main>
       <TokenPrompt />
+      <Palette />
     </div>
   );
 }

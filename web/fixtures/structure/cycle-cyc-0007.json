@@ -1,0 +1,29 @@
+{
+ "id": "cyc-0007",
+ "repo": "signal",
+ "members": [
+  "signal/lamp.py",
+  "signal/code.py"
+ ],
+ "reported": null,
+ "edges": [],
+ "cuts": [],
+ "edges_key": "k7",
+ "decision": {
+  "status": "dismissed",
+  "repo": "signal",
+  "note": "Type hints only.",
+  "decided_at": "2026-01-07T10:00:00+00:00",
+  "members": [
+   "signal/lamp.py",
+   "signal/code.py"
+  ],
+  "edges": [],
+  "cuts": []
+ },
+ "was": null,
+ "pack": null,
+ "proposal_state": "none",
+ "proposal": null,
+ "note_min": 20
+}

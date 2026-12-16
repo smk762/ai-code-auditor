@@ -1,0 +1,19 @@
+.agents-page .table-wrap th { vertical-align: bottom; }
+.agents-page .usage td:first-child { min-width: 180px; overflow-wrap: anywhere; }
+.agents-page tr.machine td { color: var(--text-muted); border-bottom-style: dashed; }
+.agents-page tr.machine td:first-child { padding-left: 22px; }
+.agents-page .nowrap { white-space: nowrap; }
+.agents-page .form { display: grid; gap: 8px; margin-bottom: 10px; }
+.agents-page .form label { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 13px; color: var(--text-secondary); }
+.agents-page .form label.check { display: flex; }
+.agents-page .form input[type="number"] {
+  font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 6px;
+  background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+}
+.agents-page .commands { margin-top: 10px; font-size: 12px; }
+.agents-page .commands summary { cursor: pointer; color: var(--text-secondary); }
+.agents-page .new-token { border-color: var(--warn); margin-bottom: 12px; }
+.agents-page .flash { margin: 0 0 8px; font-size: 13px; }
+.agents-page .flash:empty { margin: 0; }
+dialog.ui-auth.confirm { width: min(560px, calc(100vw - 32px)); }
+dialog.ui-auth.confirm code { display: block; font-size: 11px; padding: 8px; background: var(--surface-2); border-radius: 6px; overflow-wrap: anywhere; }

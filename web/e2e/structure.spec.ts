@@ -1,0 +1,288 @@
+import type { Page } from "@playwright/test";
+import { expect, rows, test } from "./mock";
+
+const APPROVE = "/audit/extraction/ext-0001/decision";
+const CYCLE = "/audit/cycles/cyc-0002/decision";
+const noSidewaysScroll = async (page: Page) =>
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+
+test.describe("violations", () => {
+  test("a rule filter goes in the address, and a violation leads to its pack and repo", async ({ page, api }) => {
+    await page.goto("/ui/architecture");
+    await expect(page.getByRole("row")).toHaveCount(5);
+    await expect(page.getByRole("link", { name: "pack claimed" })).toHaveAttribute("href", "/ui/packs/pack-forge-arch-2");
+    await page.getByRole("button", { name: "ui in worker 2" }).click();
+    await expect(page).toHaveURL(/\?rule=ui_in_worker$/);
+    await expect(page.getByRole("row")).toHaveCount(3);
+    expect(api.calls.filter((c) => /architecture\.json|extraction|cycles|patterns/.test(c))).toEqual([]);
+  });
+
+  test("an old anchor or filter leads to the page that has that part now", async ({ page }) => {
+    for (const [from, to] of [["#cycles", /\/ui\/architecture\/cycles$/], ["#proposals", /\/patterns$/], ["?view=approved#extraction", /\/extraction\?view=approved$/]] as const) {
+      await page.goto("about:blank");
+      await page.goto(`/ui/architecture${from}`);
+      await expect(page).toHaveURL(to);
+    }
+  });
+
+  test("no report yet is said, not shown as no violations", async ({ page, api }) => {
+    api.answer("/audit/architecture/violations.json", { json: { source: null, generated_at: null, violations: [], total: 0, by_rule: {}, by_repo: {}, filters: {} } });
+    await page.goto("/ui/architecture");
+    await expect(page.getByText("No architecture report yet")).toBeVisible();
+  });
+});
+
+test("patterns: the proposals and their counts", async ({ page }) => {
+  await page.goto("/ui/architecture/patterns");
+  await expect(page.getByText("3 proposals · 2 pending, 1 approved")).toBeVisible();
+  await expect(page.getByRole("cell", { name: "retry_with_backoff" })).toBeVisible();
+});
+
+test.describe("extraction", () => {
+  test("a decision sends the ticked copies once, says what it wrote, and leads to the next one", async ({ page, api }) => {
+    await page.goto("/ui/architecture/extraction");
+    await rows(page).first().getByRole("link").click();
+    const panel = page.getByRole("region", { name: "Candidate" });
+    await expect(panel.getByRole("checkbox")).toHaveCount(3);
+    await expect(panel.getByRole("checkbox", { name: /tests\/helpers\.py/ })).not.toBeChecked();
+    await panel.getByLabel("Module (optional)").fill(" keystone.text ");
+    await panel.getByLabel("Note for the agent").fill("Keep the accents.");
+    api.answer(APPROVE, { json: { id: "ext-0001", decision: "approved", pack_id: "pack-ext-0001", status: "open", left: 2, copies: 2, done: false } });
+    await panel.getByRole("button", { name: "Approve" }).dblclick();
+    await expect(panel.getByRole("status").filter({ hasText: "Approved: pack" })).toContainText("2 of 2 copies left");
+    expect(api.sent).toEqual([{
+      status: "approved", units: ["forge:forge/util.py:slugify", "kiln:app/helpers.py:slugify"],
+      target_repo: "keystone", target_module: "keystone.text", note: "Keep the accents.",
+    }]);
+    await panel.getByRole("button", { name: "Next one" }).click();
+    await expect(panel.getByRole("heading", { name: /read_manifest/ })).toBeVisible();
+  });
+
+  test("approving with nothing ticked is refused here, and a refused save keeps the form", async ({ page, api }) => {
+    await page.goto("/ui/architecture/extraction/ext-0001");
+    await page.getByRole("checkbox", { name: /forge\/util\.py/ }).uncheck();
+    await page.getByRole("checkbox", { name: /app\/helpers\.py/ }).uncheck();
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Tick at least one copy" })).toBeVisible();
+    expect(api.sent).toEqual([]);
+    await page.getByLabel("Note for the agent").fill("half a thought");
+    api.answer(APPROVE, { status: 409, json: { detail: "pack-ext-0001 is claimed" } });
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Not saved: 409 pack-ext-0001 is claimed" })).toBeVisible();
+    await expect(page.getByLabel("Note for the agent")).toHaveValue("half a thought");
+    await expect(page.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+  });
+
+  test("a decision without a token asks for one, and cancelling changes nothing", async ({ page, api }) => {
+    api.answer(APPROVE, { status: 401, json: { detail: "no token" } });
+    await page.goto("/ui/architecture/extraction/ext-0001");
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "no token given" })).toBeVisible();
+    expect(api.calls.filter((c) => c.startsWith("POST"))).toHaveLength(1);
+  });
+
+  test("Escape in a field keeps the panel and what was typed", async ({ page }) => {
+    await page.goto("/ui/architecture/extraction?open=ext-0001");
+    const note = page.getByLabel("Note for the agent");
+    await note.fill("jk half a thought");
+    await note.press("Escape");
+    await expect(note).toHaveValue("jk half a thought");
+    await page.keyboard.press("Escape");
+    await expect(note).toBeHidden();
+  });
+
+  test("an approved candidate shows each copy's progress and hands its open pack to an agent", async ({ page, api }) => {
+    await page.goto("/ui/architecture/extraction?view=approved");
+    await expect(rows(page)).toHaveCount(2);
+    await expect(rows(page).first()).toContainText("1 of 2 left");
+    await rows(page).first().getByRole("link").first().click();
+    const panel = page.getByRole("region", { name: "Candidate" });
+    await expect(panel.getByRole("listitem").filter({ hasText: "gone" })).toHaveCount(1);
+    await panel.getByRole("button", { name: "Copy agent instruction" }).click();
+    await expect(panel.getByLabel("Agent instruction")).toHaveValue(/curl -s .*work\/handoff/);
+    expect(api.calls).toContain("GET /audit/work/handoff?ids=pack-ext-0020&repo=keystone");
+    await page.keyboard.press("j"); // the next one's pack is someone's work already
+    await expect(panel.getByText("could not be read")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Copy agent instruction" })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "Withdraw" })).toBeVisible();
+  });
+
+  test("a dismissed candidate can be restored", async ({ page, api }) => {
+    api.answer("/audit/extraction/ext-0030/decision", { json: { id: "ext-0030", decision: null, pack_status: null } });
+    await page.goto("/ui/architecture/extraction?view=dismissed&open=ext-0030");
+    await page.getByRole("button", { name: "Restore" }).click();
+    await expect(page.getByText("ext-0030 is a proposal again")).toBeVisible();
+    expect(api.calls).toContain("DELETE /audit/extraction/ext-0030/decision");
+  });
+
+  test("an unreadable decisions file is said beside the list", async ({ page, api }) => {
+    api.answer("/audit/extraction.json", { json: {
+      found: true, generated_at: null, candidates: [], total: 0, views: { open: 0, approved: 0, dismissed: 0 }, by_repo: {},
+      decisions_error: "bad JSON", candidates_error: "report cut short", filters: {},
+    } });
+    await page.goto("/ui/architecture/extraction");
+    await expect(page.getByText("Decisions file unreadable: bad JSON")).toBeVisible();
+    await expect(page.getByText("Candidates report: report cut short")).toBeVisible();
+  });
+});
+
+test.describe("cycles", () => {
+  test("only a fresh, confident proposal fills the note; another is taken by choice", async ({ page }) => {
+    const note = page.getByLabel("What to move");
+    await page.goto("/ui/architecture/cycles/cyc-0001");
+    await expect(note).toHaveValue(/Move load_anvil/);
+    await expect(page.getByText("Agent suggestion · high confidence")).toBeVisible();
+    await page.goto("/ui/architecture/cycles/cyc-0002");
+    await expect(page.getByText("Agent suggestion · medium confidence")).toBeVisible();
+    await expect(note).toHaveValue("");
+    await page.getByRole("button", { name: "Use agent's suggestion" }).click();
+    await expect(note).toHaveValue(/Move load_tide/);
+    for (const [id, says] of [["cyc-0003", "out of date"], ["cyc-0004", "suggests leaving it"]] as const) {
+      await page.goto(`/ui/architecture/cycles/${id}`);
+      await expect(page.getByText(`Agent suggestion · ${says}`)).toBeVisible();
+      await expect(note).toHaveValue("");
+      await expect(page.getByRole("button", { name: "Use agent's suggestion" })).toHaveCount(0);
+    }
+  });
+
+  test("approving needs a note, and the agent's own words are not sent as a reason to dismiss", async ({ page, api }) => {
+    api.answer(CYCLE, { json: { id: "cyc-0002", decision: "dismissed", pack_id: null, status: null } });
+    await page.goto("/ui/architecture/cycles?open=cyc-0002");
+    const panel = page.getByRole("region", { name: "Cycle" });
+    await panel.getByRole("button", { name: "Approve" }).click();
+    await expect(panel.getByRole("alert")).toContainText("Say what to move (20 characters or more)");
+    expect(api.sent).toEqual([]);
+    await panel.getByRole("button", { name: "Use agent's suggestion" }).click();
+    await panel.getByRole("button", { name: "Dismiss" }).click();
+    await expect(panel.getByText("Dismissed cyc-0002")).toBeVisible();
+    expect(api.sent).toEqual([{ status: "dismissed", note: "" }]);
+  });
+
+  test("the list says what was not read, and filters by where the proposal stands", async ({ page }) => {
+    await page.goto("/ui/architecture/cycles");
+    await expect(page.getByText("not read whole: signal")).toBeVisible();
+    await expect(rows(page)).toHaveCount(5);
+    await expect(page.getByText("Still or again a cycle after cyc-0099 was resolved")).toBeVisible();
+    await page.getByLabel("Agent proposal").selectOption("review");
+    await expect(rows(page)).toHaveCount(1);
+    await page.getByRole("button", { name: "Dismissed 1" }).click();
+    await expect(rows(page)).toContainText("repo not read whole");
+  });
+});
+
+test.describe("the ecosystem map", () => {
+  const details = (page: Page) => page.getByRole("region", { name: "Details" });
+  const node = (page: Page, id: string) => page.locator(`[data-node="${id}"]`);
+
+  test("a node opens its details and the code behind each link; Back closes them", async ({ page }) => {
+    await page.goto("/ui/topology");
+    await expect(page.getByText("9 repos · 8 external services")).toBeVisible();
+    await node(page, "forge").click();
+    await expect(page).toHaveURL(/\?node=forge$/);
+    await expect(details(page).getByRole("link", { name: "forge/file1.py:13" }).first()).toHaveAttribute("href", "https://github.com/example/forge/blob/0123abc/forge/file1.py#L13");
+    await expect(details(page).getByRole("link", { name: "pack" })).toHaveAttribute("href", "/ui/packs/pack-forge-arch-2");
+    await expect(node(page, "mill")).toHaveClass(/dim/);
+    await details(page).getByRole("button", { name: "cortex" }).click();
+    await expect(details(page).getByRole("heading", { name: "argus-cortex" })).toBeVisible();
+    await page.goBack();
+    await expect(details(page)).toContainText("How to read this");
+  });
+
+  test("works by keyboard: arrows move, Enter opens, Escape closes, and the list does the same", async ({ page }) => {
+    await page.goto("/ui/topology");
+    await node(page, "harbour").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(node(page, "lantern")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(details(page).getByRole("heading", { name: "lantern" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(details(page)).toContainText("How to read this");
+    expect(await page.locator('.node[tabindex="0"]').count()).toBe(1);
+    await page.getByRole("button", { name: "Qdrant" }).last().focus();
+    await page.keyboard.press("Enter");
+    await expect(details(page)).toBeFocused();
+    await expect(details(page)).toContainText("Data stores · external service");
+  });
+
+  test("a kind switched off leaves the map and stays off after a reload", async ({ page }) => {
+    await page.goto("/ui/topology");
+    await expect(page.locator(".edge.uses")).toHaveCount(10);
+    await page.getByRole("button", { name: "service use" }).click();
+    await expect(page.locator(".edge.uses")).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator(".edge.flow")).toHaveCount(5);
+    await expect(page.locator(".edge.uses")).toHaveCount(0);
+    await page.getByRole("button", { name: "service use" }).click();
+    await expect(page).toHaveURL(/\/ui\/topology$/);
+  });
+
+  test("a search lights its matches, shortens the list, and Enter opens the first", async ({ page }) => {
+    await page.goto("/ui/topology");
+    const search = page.getByRole("searchbox", { name: "Search repos and services" });
+    await search.fill("workflow engine");
+    await expect(page.getByText("1 match")).toBeVisible();
+    await expect(node(page, "forge")).toHaveClass(/dim/);
+    await expect(node(page, "looms")).not.toHaveClass(/dim/);
+    await search.press("Enter");
+    await expect(details(page).getByRole("heading", { name: "looms" })).toBeVisible();
+  });
+
+  test("the mouse drags a node without opening it, pans the background, and zooms", async ({ page }) => {
+    await page.goto("/ui/topology");
+    const at = () => page.locator(".map > svg > g").getAttribute("transform");
+    const spot = () => node(page, "mill").getAttribute("transform");
+    await expect.poll(at).toContain("scale");
+    const [view, before] = [await at(), await spot()];
+    const b = (await node(page, "mill").locator("circle").first().boundingBox())!;
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 60, b.y + 40, { steps: 4 });
+    await page.mouse.up();
+    expect(await spot()).not.toBe(before);
+    expect(await at()).toBe(view);
+    await expect(details(page)).toContainText("How to read this");
+    const map = (await page.locator(".map > svg").boundingBox())!;
+    await page.mouse.move(map.x + 30, map.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(map.x + 90, map.y + 60, { steps: 4 });
+    await page.mouse.up();
+    const panned = await at();
+    expect(panned).not.toBe(view);
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await expect.poll(at).not.toBe(panned);
+  });
+
+  test("a mark that can't be loaded falls back to the ring, and the first scan says it is slow", async ({ page }) => {
+    let answer = () => {};
+    const held = new Promise<void>((done) => { answer = done; });
+    await page.route("**/audit/topology/map.json", async (route) => { await held; await route.fallback(); });
+    await page.goto("/ui/topology");
+    await expect(page.getByText("Scanning the mirrors…")).toBeVisible();
+    answer();
+    await expect(node(page, "harbour").locator(".ring")).toHaveCount(1);
+    await expect(node(page, "harbour").locator("image")).toHaveCount(0);
+  });
+
+  test("a GitHub address that isn't https is not a link", async ({ page, api }) => {
+    api.answer("/audit/topology/map.json", { json: {
+      nodes: [{ id: "forge", label: "forge", kind: "repo", group: "training", mark: false, area: "", role: "", service_role: null, violations: 0, files: 1,
+        facets: [{ facet: "API", evidence: "a.py:1" }], badges: ["API"], wiki: false, github: "javascript:alert(1)", head: "x" }],
+      edges: [], mentions: [], groups: { training: "Training" }, stage_colours: {}, counts: {}, topology_generated_at: null, min_files: 2,
+    } });
+    await page.goto("/ui/topology?node=forge");
+    await expect(details(page).getByText("GitHub")).toBeVisible();
+    await expect(details(page).getByRole("link", { name: /GitHub|a\.py/ })).toHaveCount(0);
+  });
+});
+
+test("every page fits a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  for (const path of ["/ui/architecture", "/ui/architecture/extraction", "/ui/architecture/extraction?open=ext-0001", "/ui/architecture/cycles",
+    "/ui/architecture/cycles/cyc-0001", "/ui/architecture/patterns", "/ui/topology?node=forge"]) {
+    await page.goto(path);
+    await expect(page.getByText("Loading…")).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await noSidewaysScroll(page);
+  }
+});

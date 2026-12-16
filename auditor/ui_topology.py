@@ -64,15 +64,17 @@ SERVICES: dict[str, tuple[str, str, str, str, str | None]] = {
 _SERVICE_RE = {k: re.compile(v[3]) for k, v in SERVICES.items()}
 
 
-def _scoped(pattern: str) -> str:
-    """A pattern as one alternative of a combined regex (a leading ``(?i)`` becomes ``(?i:...)``)."""
-    return f"(?i:{pattern[4:]})" if pattern.startswith("(?i)") else f"(?:{pattern})"
-
-
-# One pass per file says whether any service pattern can match; the per-service patterns then
-# run only on the few files that hit. Searching every file with every pattern took ~8 s of
-# GIL-bound CPU per rebuild, stalling every other API request (tests/test_hot_paths.py).
-_ANY_SERVICE_RE = re.compile("|".join(_scoped(v[3]) for v in SERVICES.values()))
+# Lower-case words, one of which is in any text a service's pattern matches. A pattern runs only on a file holding one:
+# a substring test is far cheaper than a case-insensitive regex, and running every pattern over every mirror took about
+# 10 s per rebuild. tests/test_hot_paths.py holds each branch of each pattern to a word here.
+SERVICE_WORDS: dict[str, tuple[str, ...]] = {
+    "comfyui": ("comfy",), "rag": ("rag", ":9150", ":9050"), "ollama": ("ollama", ":11434"), "openai": ("openai",),
+    "anthropic": ("anthropic",), "nudenet": ("nudenet",), "singguard": ("guard",), "qdrant": ("qdrant", ":6333"),
+    "postgres": ("psycopg", "postgres", "asyncpg"), "redis": ("redis",), "s3": ("minio", "boto3"),
+    "ipfs": ("ipfs", "pinata"), "ethereum": ("web3", "erc", "ethers"), "mithrandir": ("mithrandir",),
+    "huggingface": ("huggingface", "hf_hub"), "diffusers": ("diffusers",), "trainers": ("kohya", "onetrainer"),
+    "geo": ("pdal", "gdal", "osgeo", "rasterio"),
+}
 
 _cache: dict[str, Any] = {"key": None, "data": None}
 _lock = threading.Lock()
@@ -176,10 +178,10 @@ def _scan(repos: list[Any]) -> tuple[dict[str, dict[str, list]], dict[str, dict[
                 for other, rx in import_re.items():
                     if other != repo.name and (m := rx.search(text)):
                         imports[repo.name][other].append({"path": rel, "line": text.count("\n", 0, m.start()) + 1})
-            if _ANY_SERVICE_RE.search(text):
-                for sid, rx in _SERVICE_RE.items():
-                    if m := rx.search(text):
-                        uses[repo.name][sid].append({"path": rel, "line": text.count("\n", 0, m.start()) + 1})
+            low = text.lower()
+            for sid, rx in _SERVICE_RE.items():
+                if any(w in low for w in SERVICE_WORDS[sid]) and (m := rx.search(text)):
+                    uses[repo.name][sid].append({"path": rel, "line": text.count("\n", 0, m.start()) + 1})
     return imports, uses, dict(files)
 
 

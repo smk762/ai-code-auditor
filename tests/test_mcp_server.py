@@ -183,6 +183,17 @@ def test_the_ui_page_shows_every_tool_its_arguments_and_this_servers_url(mcp, mo
     assert "$AI_AUDIT_PUBLIC_BASE_URL/mcp" not in page.text and 'href="../' not in page.text
 
 
+def test_the_web_apps_mcp_page_has_every_tool_its_arguments_and_this_servers_url(mcp, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.test")
+    d = mcp.get("/audit/mcp.json").json()
+    listed = {t["name"]: t for t in _rpc(mcp, "tools/list")["tools"]}
+    assert {t["name"]: {a["name"] for a in t["arguments"]} for t in d["tools"]} == {
+        name: set(t["inputSchema"]["properties"]) for name, t in listed.items()}
+    assert {t["name"] for t in d["tools"] if not t["read_only"]} == {n for n, kind in mcp_server.TOOLS.items() if kind == "write"}
+    assert d["endpoint"] == "https://audit.test/mcp" and d["endpoint"] in d["connect_html"]
+    assert "$AI_AUDIT_PUBLIC_BASE_URL/mcp" not in d["connect_html"] and 'href="../' not in d["connect_html"]
+
+
 def test_the_ui_page_uses_the_requests_own_base_without_a_public_one(mcp, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
     assert "http://testserver/mcp" in mcp.get("/ui/mcp").text
