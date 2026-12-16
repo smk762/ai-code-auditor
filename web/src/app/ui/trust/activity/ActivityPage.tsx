@@ -95,7 +95,8 @@ function OpenedPrs() {
       return;
     }
     const job = get("/audit/prs/opened/handoff", { query: { repo: repo.trim(), pr: n } });
-    const copying = copyLater(job.then((h) => h.instruction));
+    // an edit to the form while this is fetched makes it stale: fail the clipboard write rather than copy the old line
+    const copying = copyLater(job.then((h) => { if (turn.current !== mine) throw new Error("stale"); return h.instruction; }));
     try {
       const got = await job;
       const copied = await copying;
