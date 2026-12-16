@@ -45,7 +45,7 @@ def read(path: Path) -> Log:
     except FileNotFoundError:
         return Log()
     except OSError as exc:
-        return Log(damage=f"{path.name} can't be read ({type(exc).__name__})")
+        return Log(damage=f"{path.name} can't be read ({type(exc).__name__}): a person must repair it")
     rows: list[dict[str, Any]] = []
     bad: list[int] = []
     for n, raw in enumerate(data.split(b"\n"), 1):

@@ -60,16 +60,18 @@ def active(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     """Suspensions not yet resumed, oldest first. A log that doesn't read whole adds one over everything
     (:data:`UNREADABLE`): the line that can't be read may be a suspension."""
     log = authority_log.read(_out(output_dir) / LOG_NAME)
+    # a line completed by hand may lack a field: no scope covers everything, and every reader finds each field
+    blank = {"action": "suspend", "id": "", "at": "", "repo": ANY, "finding_class": ANY, "agent": ANY, "reason": "",
+             "by": "", "gates": []}
     live: dict[str, dict[str, Any]] = {}
     for row in log.rows:
         if row.get("action") == "suspend":
-            live[str(row.get("id"))] = row
+            live[str(row.get("id"))] = {**blank, **row}
         elif row.get("action") == "resume":
             live.pop(str(row.get("suspension")), None)
     out = list(live.values())
     if log.damage:
-        out.append({"action": "suspend", "id": UNREADABLE, "at": "", "repo": ANY, "finding_class": ANY, "agent": ANY,
-                    "reason": log.damage, "by": "unreadable-log", "gates": []})
+        out.append({**blank, "id": UNREADABLE, "reason": log.damage, "by": "unreadable-log"})
     return out
 
 
@@ -205,17 +207,27 @@ def auto_suspend(gates_report: dict[str, Any], *, output_dir: str | Path | None 
 def _notify(row: dict[str, Any]) -> list[dict[str, Any]]:
     from conductor.webhook import notify_extra_targets
 
-    summary = f"Autonomy suspended ({row['id']}): {row['reason']}. Resume: ai-audit autonomy resume {row['id']}"
+    way_out = ("No resume lifts it, repairing the log does (auditor/authority_log.py)" if row["id"] == UNREADABLE
+               else f"Resume: ai-audit autonomy resume {row['id']}")
+    summary = f"Autonomy suspended ({row['id']}): {row['reason']}. {way_out}"
     return notify_extra_targets(status={"type": "autonomy_suspended", "source": "ai-code-auditor",
                                         "summary": summary, "summary_one_liner": summary, "suspension": row})
 
 
 def auto_suspend_quietly(output_dir: str | Path) -> str:
-    """The nightly step after the gates. Never raises."""
+    """The nightly step after the gates. Never raises. A log that doesn't read whole suspends everything without a
+    row or a notice of its own, so this step sends one every night until it is repaired."""
+    damaged = next((s for s in active(output_dir) if s["id"] == UNREADABLE), None)
+    if damaged:
+        try:
+            _notify(damaged)
+        except Exception:  # the suspension stands whether or not the notice went out
+            logger.exception("autonomy suspension %s: notifying failed", UNREADABLE)
+    also = f"suspended {UNREADABLE}: {damaged['reason']}; " if damaged else ""
     try:
         rep = json.loads((_out(output_dir) / "trust_eval.json").read_text(encoding="utf-8"))
         row = auto_suspend(rep, output_dir=output_dir)
-        return f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach"
+        return also + (f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach")
     except Exception as exc:  # reported, never fatal to the nightly run
         logger.exception("autonomy auto-suspend failed")
-        return f"failed: {exc}"
+        return f"{also}failed: {exc}"

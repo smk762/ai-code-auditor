@@ -71,12 +71,46 @@ def test_a_damaged_grant_log_grants_nothing_and_takes_no_new_row(tmp_path: Path,
     assert log.read_bytes() == whole
 
 
+def test_the_nightly_step_tells_someone_the_log_is_damaged(tmp_path: Path, monkeypatch) -> None:
+    """Such a log suspends everything with no row written, so nothing else sends a notice."""
+    sent: list[dict] = []
+    monkeypatch.setattr("conductor.webhook.notify_extra_targets", lambda *, status: sent.append(status) or [])
+    (tmp_path / "trust_eval.json").write_text('{"gates": []}', encoding="utf-8")
+    assert suspension.auto_suspend_quietly(tmp_path) == "no zero-tolerance breach" and sent == []
+    (tmp_path / suspension.LOG_NAME).write_bytes(TORN)
+    assert suspension.UNREADABLE in suspension.auto_suspend_quietly(tmp_path)
+    [status] = sent
+    assert "a person must repair it" in status["summary"] and "autonomy resume" not in status["summary"]
+
+
+def test_a_failed_notice_never_stops_the_nightly_step(tmp_path: Path, monkeypatch) -> None:
+    def boom(**_kw: object) -> None:
+        raise RuntimeError("webhook down")
+
+    monkeypatch.setattr("conductor.webhook.notify_extra_targets", boom)
+    (tmp_path / suspension.LOG_NAME).write_bytes(TORN)
+    assert suspension.UNREADABLE in suspension.auto_suspend_quietly(tmp_path)  # no trust_eval.json either
+
+
+def test_a_line_completed_with_only_its_id_is_still_listed(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The repair completes a cut line by hand. One short of a field covers everything, and the list must show it."""
+    import cli
+
+    (tmp_path / suspension.LOG_NAME).write_bytes(TORN + b'"}\n')
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["ai-audit", "autonomy", "suspensions"])
+    cli.main()
+    assert "cut-sh  */*/*" in capsys.readouterr().out
+
+
 def test_no_log_is_an_empty_one_and_an_unopenable_one_is_damaged(tmp_path: Path) -> None:
     assert authority_log.read(tmp_path / "none.jsonl") == authority_log.Log()
     (tmp_path / suspension.LOG_NAME).mkdir()  # opening it fails
     (tmp_path / merge_grants.LOG_NAME).mkdir()
     assert suspension.active(tmp_path)[0]["id"] == suspension.UNREADABLE
     assert merge_grants.live(tmp_path) == []
+    with pytest.raises(merge_grants.GrantError, match="a person must repair it, then try again"):
+        _merge_grant(tmp_path)
 
 
 @given(cut=st.integers(min_value=0))
