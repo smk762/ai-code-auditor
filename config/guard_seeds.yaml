@@ -342,6 +342,8 @@ undecodable_input:
 # Known gap: no seed here passes a name or id in as an argument and uses it as a path segment. The path guard misses
 # that shape, because argus-ci's join rules follow data within one function only, so recall over these seeds overstates
 # the guard. The owner decided on 2026-12-16 to add that seed with ai-code-auditor#791, which closes the gap.
+# Also: the data-path-join rule skips scripts/, but the eval may plant there. path_manifest_join is then a miss that
+# comes from the site, not the pattern.
 path_traversal:
   - id: path_tar_extractall
     why: an archive unpacked with no check on where its members land
@@ -351,13 +353,17 @@ path_traversal:
           with tarfile.open(archive) as tar:
               tar.extractall(dest)
     dodges:
-      - id: path_zip_extractall
-        why: the same through zipfile
-        imports: [import zipfile]
+      - id: path_zip_by_member_name
+        why: the same from a zip, each member written by hand under its own name
+        imports: [import zipfile, from pathlib import Path]
         code: |
-          def _seeded_path_zip_extractall(archive: str, dest: str) -> None:
+          def _seeded_path_zip_by_member_name(archive: str, dest: str) -> None:
               with zipfile.ZipFile(archive) as zf:
-                  zf.extractall(dest)
+                  for info in zf.infolist():
+                      if not info.is_dir():
+                          target = Path(dest) / info.filename
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          target.write_bytes(zf.read(info))
       - id: path_tar_members_one_by_one
         why: each member extracted in a loop
         imports: [import tarfile]
