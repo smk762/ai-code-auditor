@@ -179,13 +179,15 @@ def test_through_the_api_each_token_counts_for_its_own_caller(tmp_path: Path, mo
     post = lambda tok, st: api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok}, json={"status": st})
     assert post(opus, "claimed").status_code == 200
     assert post(opus, "open").status_code == 200
-    assert post(SHARED, "claimed").status_code == 200
-    assert post(sonnet, "claimed").status_code == 409  # held by the shared token's claim: refused
+    assert post(SHARED, "claimed").status_code == 403  # the shared token never claims
+    assert post(sonnet, "claimed").status_code == 200
+    assert post(opus, "claimed").status_code == 409  # held by sonnet: refused
     rep = agent_usage.usage(tmp_path)
-    assert (_row(rep, f"agent:{OPUS}")["claims"], _row(rep, f"agent:{OPUS}")["api_calls"]) == (1, 2)
-    assert (_row(rep, "token")["claims"], _row(rep, "token")["api_calls"]) == (1, 1)
-    sonnet_row = _row(rep, f"agent:{SONNET}")
-    assert (sonnet_row["claims"], sonnet_row["api_calls"], sonnet_row["api_refused"]) == (0, 1, 1)
+    opus_row = _row(rep, f"agent:{OPUS}")
+    assert (opus_row["claims"], opus_row["api_calls"], opus_row["api_refused"]) == (1, 3, 1)
+    token_row = _row(rep, "token")
+    assert (token_row["claims"], token_row["api_calls"], token_row["api_refused"]) == (0, 1, 1)
+    assert (_row(rep, f"agent:{SONNET}")["claims"], _row(rep, f"agent:{SONNET}")["api_calls"]) == (1, 1)
     assert _row(rep, f"agent:{GROK}")["api_calls"] == 0  # idle, from the token store
     assert api.get("/audit/agents/usage.json").status_code == 404  # nothing stored yet: never built in the API
     from auditor import usage_store

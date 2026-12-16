@@ -541,10 +541,10 @@ def test_status_endpoint_requires_auth_when_token_set(tmp_path: Path, monkeypatc
     client = _client(tmp_path, monkeypatch)
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
 
-    assert client.post("/audit/packs/pack-one/status", json={"status": "claimed"}).status_code == 401
+    assert client.post("/audit/packs/pack-one/status", json={"status": "open"}).status_code == 401
     ok = client.post(
         "/audit/packs/pack-one/status",
-        json={"status": "claimed"},
+        json={"status": "open"},
         headers={"X-API-Token": "tok"},
     )
     assert ok.status_code == 200

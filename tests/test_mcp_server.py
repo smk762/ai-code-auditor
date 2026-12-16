@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, mcp_server
+from auditor import agent_tokens, audit_api, mcp_server
 from auditor.agent_pack import load_pack, rebuild_index, write_pack
 from tests.test_agent_pack import _client, _mk_pack
 
@@ -61,6 +61,10 @@ def test_a_write_tool_is_refused_without_the_token_and_works_with_it(mcp, monkey
     assert "AI_AUDIT_AGENT_TOKEN" in text and "AI_AUDIT_API_TOKEN" not in text  # an agent's own token (#270)
     assert load_pack(tmp_path, "pack-one")["status"] == "open"
     err, text = _call(mcp, "pack_set_status", token="tok", pack_id="pack-one", status="claimed", note="agent X")
+    assert err and "AI_AUDIT_AGENT_TOKEN" in text  # the shared token never claims
+    assert load_pack(tmp_path, "pack-one")["status"] == "open"
+    own = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+    err, text = _call(mcp, "pack_set_status", token=own, pack_id="pack-one", status="claimed", note="agent X")
     assert not err, text
     assert load_pack(tmp_path, "pack-one")["status"] == "claimed"
 

@@ -274,8 +274,8 @@ def test_status_change_accepts_the_headers_the_ui_sends(client: TestClient, pack
     url = "/audit/packs/pack-low/status"
     assert client.post(url, json={"status": "claimed"}).status_code == 401
     assert client.post(url, json={"status": "claimed"}, headers={"X-API-Token": "nope", "X-Auth-Code": "nope"}).status_code == 401
-    r = client.post(url, json={"status": "claimed", "note": "board"}, headers={"X-API-Token": "s3cret", "X-Auth-Code": "s3cret"})
-    assert r.status_code == 200 and r.json()["status"] == "claimed"
+    r = client.post(url, json={"status": "wontfix", "note": "board"}, headers={"X-API-Token": "s3cret", "X-Auth-Code": "s3cret"})
+    assert r.status_code == 200 and r.json()["status"] == "wontfix"
 
 
 def test_github_work_counts_open_and_blocked_prs_and_issues(tmp_path: Path) -> None:
