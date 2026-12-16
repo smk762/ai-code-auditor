@@ -26,5 +26,10 @@ export function resolveFile(path, exists) {
 // any other link is a plain one. A test holds it to src/app (src/lib/nav.test.ts).
 /** @type {readonly string[]} */
 export const STATIC = [
+  "/ui/agents",
+  "/ui/agents/tokens",
   "/ui/runs",
+  "/ui/work",
+  "/ui/work/history",
+  "/ui/work/pack-loop",
 ];

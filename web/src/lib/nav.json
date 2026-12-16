@@ -10,14 +10,18 @@
       { "href": "/ui/wiki", "label": "Wiki", "icon": "book-open" }
     ] },
     { "label": "Agents", "items": [
-      { "href": "/ui/work", "label": "Work", "icon": "list-checks" },
+      { "href": "/ui/work", "label": "Work", "icon": "list-checks", "children": [
+        { "href": "/ui/work", "label": "Queue" },
+        { "href": "/ui/work/pack-loop", "label": "Pack loop" },
+        { "href": "/ui/work/history", "label": "History" }
+      ] },
       { "href": "/ui/trust", "label": "Trust", "icon": "shield-check", "children": [
         { "href": "/ui/trust", "label": "Status" },
         { "href": "/ui/trust/comparisons", "label": "Comparisons" }
       ] },
       { "href": "/ui/trust/policy", "label": "Trust policy", "icon": "scroll-text" },
-      { "href": "/audit/agents/usage", "label": "Agent usage", "icon": "bot" },
-      { "href": "/audit/agents/tokens", "label": "Agent tokens", "icon": "key-round" },
+      { "href": "/ui/agents", "label": "Agent usage", "icon": "bot" },
+      { "href": "/ui/agents/tokens", "label": "Agent tokens", "icon": "key-round" },
       { "href": "/ui/mcp", "label": "MCP", "icon": "plug" }
     ] },
     { "label": "Spend", "items": [
