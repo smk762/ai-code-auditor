@@ -220,13 +220,26 @@ def test_a_network_with_a_route_out_is_refused_and_a_current_proxy_is_kept(tmp_p
         agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network={"Internal": False, "IPAM": {
             "Config": [{"Subnet": "10.9.0.0/24"}]}}))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
-    d = FakeDocker(network=net, proxy="true " + agent_box.egress_digest(["github.com"], "10.9.0.0/24",
+    d = FakeDocker(network=net, proxy="true false " + agent_box.egress_digest(["github.com"], "10.9.0.0/24",
                                                                         agent_box.image_source()))
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert not [c for c in d.calls if c[0] in ("run", "rm", "build")]
-    d = FakeDocker(network=net, proxy="true stale")  # the allowlist changed: the proxy is replaced
+    d = FakeDocker(network=net, proxy="true false stale")  # the allowlist changed: the proxy is replaced
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert ["rm", "-f", CFG.proxy] in d.calls and [c for c in d.calls if c[0] == "run"]
+
+
+def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_restart(tmp_path):
+    """After a reboot docker restarted the proxy with its tmpfs 755 root: it failed to start every time and still
+    read Running true. ensure_infra replaces it, and the new one's tmpfs mode is said outright."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
+    digest = agent_box.egress_digest(["github.com"], "10.9.0.0/24", agent_box.image_source())
+    d = FakeDocker(network=net, proxy="true true " + digest)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert ["rm", "-f", CFG.proxy] in d.calls
+    (run,) = [c for c in d.calls if c[0] == "run"]
+    assert run[run.index("--tmpfs") + 1] == f"{agent_box.BOX_TMP}:mode=1777"
 
 
 def test_an_image_built_from_older_box_files_is_rebuilt_or_refused(tmp_path):
