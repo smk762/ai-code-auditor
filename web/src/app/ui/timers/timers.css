@@ -10,3 +10,4 @@
 .timers .facts dt { color: var(--text-secondary); }
 .timers .facts dd { margin: 0; overflow-wrap: anywhere; }
 .timers table.rows td:nth-child(3), .timers table.rows td:nth-child(7) { min-width: 120px; }
+.timers aside + .grid { margin-top: 12px; }
