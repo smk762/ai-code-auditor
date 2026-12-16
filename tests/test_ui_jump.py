@@ -26,10 +26,10 @@ def out(tmp_path: Path, memdb, monkeypatch: pytest.MonkeyPatch) -> Path:
         _pack("pack-harbour-dd44", "Timer never stopped", repo="harbour", severity="MEDIUM"),
         "not a pack", {"title": "no id"},
     ]}))
-    monkeypatch.setattr(ui_jump, "_repo_names", lambda: ["forge", "harbour"])
+    cfg = SimpleNamespace(repos=[SimpleNamespace(name="harbour"), SimpleNamespace(name="forge")])
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: cfg)
     monkeypatch.setattr("auditor.ui_wiki.wiki_repos", lambda _out: {
         "repos": [{"repo": "harbour", "pages": [{"slug": "setup", "title": "Setting up the timer"}]}]})
-    monkeypatch.setattr(ui_jump, "_wiki_cached", {})
     with memdb() as s:
         s.add(AuditRun(run_id="repo-audit-0042", pipeline="repo-audit", status="success", started_at=utcnow(), metadata_json={}))
     return tmp_path
@@ -77,12 +77,12 @@ def test_a_changed_index_is_read_again(out: Path) -> None:
 
 
 def test_one_broken_source_leaves_the_others(out: Path, monkeypatch) -> None:
-    def down(_words):
-        raise RuntimeError("db down")
+    def down(_out):
+        raise RuntimeError("no wiki")
 
-    monkeypatch.setattr(ui_jump, "_runs", down)
+    monkeypatch.setattr("auditor.ui_wiki.wiki_repos", down)
     res = ui_jump.jump(out, "timer")
-    assert _ids(res) == ["pack-harbour-dd44"] and res["errors"] == ["runs: RuntimeError: db down"]
+    assert _ids(res) == ["pack-harbour-dd44"] and res["errors"] == ["wiki: RuntimeError: no wiki"]
 
 
 def test_the_route_answers_with_the_search_service_down(client, out: Path, monkeypatch) -> None:
@@ -94,9 +94,3 @@ def test_the_route_answers_with_the_search_service_down(client, out: Path, monke
     r = client.get("/audit/jump.json", params={"q": "timer"})
     assert r.status_code == 200 and _ids(r.json()) == ["pack-harbour-dd44"]
     assert client.get("/audit/jump.json").json()["items"] == []
-
-
-def test_repo_names_come_from_the_ecosystem_config(monkeypatch) -> None:
-    cfg = SimpleNamespace(repos=[SimpleNamespace(name="b"), SimpleNamespace(name="a")])
-    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: cfg)
-    assert ui_jump._repo_names() == ["a", "b"]
