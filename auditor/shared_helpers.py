@@ -20,12 +20,14 @@ what the report counts and what CI would find can't disagree. Mirrors are only r
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import re
 import subprocess
 import tarfile
 import tempfile
+import tokenize
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -85,8 +87,15 @@ def load_registry(path: str | Path = REGISTRY) -> dict[str, dict[str, Any]]:
 
 
 def _git(repo: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout,
-                          check=False)
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
 
 
 def suite_rules_pins(mirror: Path) -> list[str]:
@@ -109,28 +118,51 @@ def rule_at(ci_mirror: Path, ref: str, rule: str) -> bool:
     return False
 
 
+def _comment_lines(text: str) -> list[tuple[int, str]]:
+    """``(line_number, comment_text)`` for every ``#`` comment in Python *text* (docstrings and string literals
+    are ignored so prose mentioning ``nosemgrep`` is never counted as a waiver)."""
+    out: list[tuple[int, str]] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                out.append((tok.start[0], tok.string))
+    except (tokenize.TokenError, IndentationError):
+        out = [
+            (lineno, line[line.index("#"):])
+            for lineno, line in enumerate(text.splitlines(), 1)
+            if "#" in line
+        ]
+    return out
+
+
 def _exemptions(mirror: Path, rules: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """``nosemgrep`` lines the scan reads on ``dev`` as ``({rule: ["path:line"]}, {rule: ["path:line"]})``: those that
-    name the rule and give a reason, and those that don't (a ``nosemgrep`` naming no rule counts for every rule)."""
+    """``nosemgrep`` comment lines the scan reads on ``dev`` as ``({rule: ["path:line"]}, {rule: ["path:line"]})``:
+    those that name the rule and give a reason, and those that don't (a ``nosemgrep`` naming no rule counts for every
+    rule). Only real Python ``#`` comments count; mentions in docstrings or string literals do not."""
     reasoned: dict[str, list[str]] = {r: [] for r in rules}
     bare: dict[str, list[str]] = {r: [] for r in rules}
-    res = _git(mirror, "grep", "-nE", "nosem", DEV, "--", "*.py")
-    for line in res.stdout.splitlines() if res.returncode == 0 else []:
-        parts = line.split(":", 3)  # origin/dev:path:line:text
-        if len(parts) != 4 or SCAN_EXCLUDE.intersection(Path(parts[1]).parts[:-1]):
+    res = _git(mirror, "-c", "core.quotePath=false", "grep", "-lE", "nosem", DEV, "--", "*.py")
+    for raw_path in res.stdout.splitlines() if res.returncode == 0 else []:
+        rel = raw_path.split(":", 1)[1] if ":" in raw_path else raw_path
+        if SCAN_EXCLUDE.intersection(Path(rel).parts[:-1]):
             continue
-        m = _NOSEM.search(parts[3])
-        if not m:
+        blob = _git(mirror, "show", f"{DEV}:{rel}")
+        if blob.returncode != 0:
+            logger.warning("shared helpers: could not read %s:%s for exemptions", mirror.name, rel)
             continue
-        where = f"{parts[1]}:{parts[2]}"
-        if m.group("rules") is None:
-            for rule in rules:
-                bare[rule].append(where)
-            continue
-        into = reasoned if m.group("reason").strip(" -—:#") else bare
-        for rule in re.split(r"\s*,\s*", m.group("rules")):
-            if rule in into:
-                into[rule].append(where)
+        for lineno, comment in _comment_lines(blob.stdout):
+            m = _NOSEM.search(comment)
+            if not m:
+                continue
+            where = f"{rel}:{lineno}"
+            if m.group("rules") is None:
+                for rule in rules:
+                    bare[rule].append(where)
+                continue
+            into = reasoned if m.group("reason").strip(" -—:#") else bare
+            for rule in re.split(r"\s*,\s*", m.group("rules")):
+                if rule in into:
+                    into[rule].append(where)
     return reasoned, bare
 
 

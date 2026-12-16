@@ -11626,6 +11626,110 @@
         "title": "Night",
         "type": "object"
       },
+      "NightClassCoverage": {
+        "additionalProperties": false,
+        "properties": {
+          "classes": {
+            "items": {
+              "$ref": "#/components/schemas/NightClassRow"
+            },
+            "title": "Classes",
+            "type": "array"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "shared_helpers": {
+            "items": {
+              "$ref": "#/components/schemas/NightSharedHelperRow"
+            },
+            "title": "Shared Helpers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "days",
+          "classes",
+          "shared_helpers"
+        ],
+        "title": "NightClassCoverage",
+        "type": "object"
+      },
+      "NightClassRow": {
+        "additionalProperties": false,
+        "properties": {
+          "class_id": {
+            "title": "Class Id",
+            "type": "string"
+          },
+          "done": {
+            "title": "Done",
+            "type": "boolean"
+          },
+          "guard_type": {
+            "title": "Guard Type",
+            "type": "string"
+          },
+          "new_last_week": {
+            "title": "New Last Week",
+            "type": "integer"
+          },
+          "open_baseline": {
+            "title": "Open Baseline",
+            "type": "integer"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "reference_helper": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Helper"
+          },
+          "remaining": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Remaining",
+            "type": "array"
+          },
+          "repos_affected": {
+            "title": "Repos Affected",
+            "type": "integer"
+          },
+          "repos_covered": {
+            "title": "Repos Covered",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "class_id",
+          "pack_id",
+          "status",
+          "guard_type",
+          "reference_helper",
+          "repos_covered",
+          "repos_affected",
+          "remaining",
+          "done",
+          "open_baseline",
+          "new_last_week"
+        ],
+        "title": "NightClassRow",
+        "type": "object"
+      },
       "NightHeadline": {
         "additionalProperties": false,
         "properties": {
@@ -12115,6 +12219,53 @@
           "mithrandir_generated_at"
         ],
         "title": "NightSession",
+        "type": "object"
+      },
+      "NightSharedHelperRow": {
+        "additionalProperties": false,
+        "properties": {
+          "copies": {
+            "title": "Copies",
+            "type": "integer"
+          },
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "exempt": {
+            "title": "Exempt",
+            "type": "integer"
+          },
+          "not_reached": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Not Reached",
+            "type": "array"
+          },
+          "repos": {
+            "title": "Repos",
+            "type": "integer"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "since",
+          "done",
+          "repos",
+          "copies",
+          "exempt",
+          "not_reached"
+        ],
+        "title": "NightSharedHelperRow",
         "type": "object"
       },
       "NightlyTagCall": {
@@ -28385,6 +28536,28 @@
           }
         },
         "summary": "Get Night Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/night/class-coverage.json": {
+      "get": {
+        "description": "Per-class guard coverage, open baseline size, weekly new findings, and shared-helper adoption\n(``auditor/class_night.py``, #771). Read-only, no auth.",
+        "operationId": "get_night_class_coverage_audit_night_class_coverage_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NightClassCoverage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Night Class Coverage",
         "tags": [
           "ui"
         ]

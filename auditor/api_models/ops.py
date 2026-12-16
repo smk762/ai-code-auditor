@@ -177,6 +177,36 @@ class ProviderErrors(Shape):
     total: int
 
 
+class NightClassRow(Shape):
+    class_id: str
+    pack_id: str
+    status: str
+    guard_type: str
+    reference_helper: str | None
+    repos_covered: int
+    repos_affected: int
+    remaining: list[str]
+    done: bool
+    open_baseline: int
+    new_last_week: int
+
+
+class NightSharedHelperRow(Shape):
+    rule: str
+    since: str
+    done: int
+    repos: int
+    copies: int
+    exempt: int
+    not_reached: list[str]
+
+
+class NightClassCoverage(Shape):
+    days: int
+    classes: list[NightClassRow]
+    shared_helpers: list[NightSharedHelperRow]
+
+
 # ── timers ───────────────────────────────────────────────────────────────────
 
 class TimerRun(Shape):

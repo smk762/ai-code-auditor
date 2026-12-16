@@ -187,3 +187,20 @@ def test_a_registry_entry_that_is_not_a_mapping_is_a_config_error(tmp_path: Path
     (tmp_path / "r.yaml").write_text("rules:\n  cortex-copy: [a, b]\n")
     with pytest.raises(ValueError):
         sh.load_registry(tmp_path / "r.yaml")
+
+
+def test_nosemgrep_in_docstrings_or_strings_is_not_counted_as_a_copy(suite, tmp_path: Path) -> None:
+    suite["docs"] = _repo(tmp_path, "docs", {
+        "NAME": "docs\n",
+        ".github/workflows/ci.yml": _workflow("v1.3.0"),
+        "app/m.py": (
+            '"""Silence one line with `# nosemgrep: rule`."""\n'
+            'MSG = "use # nosemgrep to waive"\n'
+            "def ok():\n    return 1\n"
+        ),
+        # Unclosed paren triggers tokenize.TokenError fallback without duplicating earlier comments
+        "app/broken.py": "x = 1  # nosemgrep: cortex-util-copy\ny = (\n",
+    })
+    registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
+    row = _rows(sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry))["docs"]
+    assert not row["done"] and row["copies"] == ["app/broken.py:1"] and row["exempt"] == []

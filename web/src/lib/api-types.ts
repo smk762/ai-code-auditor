@@ -803,6 +803,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/night/class-coverage.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Night Class Coverage
+         * @description Per-class guard coverage, open baseline size, weekly new findings, and shared-helper adoption
+         *     (``auditor/class_night.py``, #771). Read-only, no auth.
+         */
+        get: operations["get_night_class_coverage_audit_night_class_coverage_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/night/provider-errors.json": {
         parameters: {
             query?: never;
@@ -5596,6 +5617,40 @@ export interface components {
             history: components["schemas"]["NightRow"][];
             session: components["schemas"]["NightSession"] | null;
         };
+        /** NightClassCoverage */
+        NightClassCoverage: {
+            /** Classes */
+            classes: components["schemas"]["NightClassRow"][];
+            /** Days */
+            days: number;
+            /** Shared Helpers */
+            shared_helpers: components["schemas"]["NightSharedHelperRow"][];
+        };
+        /** NightClassRow */
+        NightClassRow: {
+            /** Class Id */
+            class_id: string;
+            /** Done */
+            done: boolean;
+            /** Guard Type */
+            guard_type: string;
+            /** New Last Week */
+            new_last_week: number;
+            /** Open Baseline */
+            open_baseline: number;
+            /** Pack Id */
+            pack_id: string;
+            /** Reference Helper */
+            reference_helper: string | null;
+            /** Remaining */
+            remaining: string[];
+            /** Repos Affected */
+            repos_affected: number;
+            /** Repos Covered */
+            repos_covered: number;
+            /** Status */
+            status: string;
+        };
         /** NightHeadline */
         NightHeadline: {
             /** Decisions Needed */
@@ -5720,6 +5775,23 @@ export interface components {
             /** Unverified Held */
             unverified_held: components["schemas"]["UnverifiedHeld"][];
             window: components["schemas"]["RestWindow"] | null;
+        };
+        /** NightSharedHelperRow */
+        NightSharedHelperRow: {
+            /** Copies */
+            copies: number;
+            /** Done */
+            done: number;
+            /** Exempt */
+            exempt: number;
+            /** Not Reached */
+            not_reached: string[];
+            /** Repos */
+            repos: number;
+            /** Rule */
+            rule: string;
+            /** Since */
+            since: string;
         };
         /** NightlyTagCall */
         NightlyTagCall: {
@@ -11364,6 +11436,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_night_class_coverage_audit_night_class_coverage_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NightClassCoverage"];
                 };
             };
         };
