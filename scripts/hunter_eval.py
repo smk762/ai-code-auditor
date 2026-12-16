@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from auditor import hunter_eval_stats as stats
 from conductor.hunter_loop import LANE, LoopBudget
-from conductor.hunter_tools import RepoReader, ToolError
+from conductor.hunter_tools import RepoReader, ToolError, confine
 from conductor.missions import WorkerTask, bughunt_task, security_task
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,7 +111,11 @@ def ledger_measures(db: Path) -> tuple[dict[str, float] | None, list[float], lis
 
 
 def cited_code(reader: RepoReader, findings: list[dict[str, Any]]) -> str:
-    """The code each finding cites, at the reader's pinned commit, for the judge (one excerpt per place)."""
+    """The code each finding cites, at the reader's pinned commit, for the judge (one excerpt per place).
+
+    A finding's path is model output and can be attacker-influenced. It is confined to a repo-relative
+    path here, before ``read_file``, so a crafted path is never read even if the reader does not confine.
+    """
     seen: set[tuple[str, int]] = set()
     parts: list[str] = []
     for f in findings:
@@ -126,8 +130,9 @@ def cited_code(reader: RepoReader, findings: list[dict[str, Any]]) -> str:
             continue
         seen.add(key)
         try:
-            out = reader.read_file(path, lo, (line + EXCERPT_LINES) if line else 2 * EXCERPT_LINES)
-            parts.append(f"--- {path} ---\n{out.text}")
+            safe = confine(path)
+            out = reader.read_file(safe, lo, (line + EXCERPT_LINES) if line else 2 * EXCERPT_LINES)
+            parts.append(f"--- {safe} ---\n{out.text}")
         except ToolError as exc:
             parts.append(f"--- {path} ---\n(cited file not readable at the dev branch commit: {exc})")
     return "\n\n".join(parts) or "(no finding cites a file)"

@@ -58,14 +58,16 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - Merge on the forge: `dev` lets only the merge route's App, and the admin role through a PR, merge
   (`ai-audit merge-enforcement check`). An agent session carrying the owner's GitHub login can still merge with that
   admin bypass, and the nightly reconciliation counts it as the owner's merge. Only the house rules forbid it.
-- The agent box (`auditor/agent_box.py`, off until `config/agent_box.yaml` turns it on) closes that for Claude
-  sessions: a pack's first session and every CI-fix or review session after it. The fix loop (Grok, Gemini) still
-  runs on the host, so a box-opened PR it would fix goes to a person instead. In the box a session still holds the
-  API key and its agent App token (an hour, one repo), and the egress proxy allows by host name, so it could push
-  them to its own PR branch.
+- The agent box (`auditor/agent_box.py`, on in `config/agent_box.yaml`) closes that for API-billed Claude
+  sessions: a pack's first session and every CI-fix or review session after it. Plan-billed sessions and the fix loop
+  (Grok, Gemini) still run on the host; a box-opened PR one of them would fix goes to a person instead. In the box a
+  session still holds the API key and its agent App token (an hour, one repo), and the egress proxy allows by host
+  name, so it could push them to its own PR branch.
 - Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
   and the CLI. The pack loop is checked, but an interactive agent's env and MCP header come from the user's own
   config, and a new agent launcher must pass `pack_loop.session_settings` (or `agent_tokens.session_token`) itself.
+- A recurring agent job scheduled with a hand-written prompt instead of an entry in `config/standing_agents.yaml`: no
+  check sees it. An entry's `ask_first` and spend cap are told to the agent, not enforced on its session.
 
 ## Branches
 

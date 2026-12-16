@@ -220,13 +220,26 @@ def test_a_network_with_a_route_out_is_refused_and_a_current_proxy_is_kept(tmp_p
         agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network={"Internal": False, "IPAM": {
             "Config": [{"Subnet": "10.9.0.0/24"}]}}))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
-    d = FakeDocker(network=net, proxy="true " + agent_box.egress_digest(["github.com"], "10.9.0.0/24",
+    d = FakeDocker(network=net, proxy="true false " + agent_box.egress_digest(["github.com"], "10.9.0.0/24",
                                                                         agent_box.image_source()))
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert not [c for c in d.calls if c[0] in ("run", "rm", "build")]
-    d = FakeDocker(network=net, proxy="true stale")  # the allowlist changed: the proxy is replaced
+    d = FakeDocker(network=net, proxy="true false stale")  # the allowlist changed: the proxy is replaced
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert ["rm", "-f", CFG.proxy] in d.calls and [c for c in d.calls if c[0] == "run"]
+
+
+def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_restart(tmp_path):
+    """After a reboot docker restarted the proxy with its tmpfs 755 root: it failed to start every time and still
+    read Running true. ensure_infra replaces it, and the new one's tmpfs mode is said outright."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
+    digest = agent_box.egress_digest(["github.com"], "10.9.0.0/24", agent_box.image_source())
+    d = FakeDocker(network=net, proxy="true true " + digest)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert ["rm", "-f", CFG.proxy] in d.calls
+    (run,) = [c for c in d.calls if c[0] == "run"]
+    assert run[run.index("--tmpfs") + 1] == f"{agent_box.BOX_TMP}:mode=1777"
 
 
 def test_an_image_built_from_older_box_files_is_rebuilt_or_refused(tmp_path):
@@ -257,12 +270,34 @@ def test_sweep_removes_old_leftover_boxes_only(tmp_path):
     os.utime(tmp_path / "old", (old, old))
     os.utime(tmp_path / "live", (old, old))
 
+    (tmp_path / "paused").mkdir()
+    os.utime(tmp_path / "paused", (old, old))
+
     def run(argv, **_kw):
-        out = "argus-box-live running\n" if argv[1] == "ps" else ""
+        out = "argus-box-live running\nargus-box-paused paused\n" if argv[1] == "ps" else ""
         return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
     assert agent_box.sweep(cfg, run=run) == ["old"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["live", "young"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["live", "paused", "young"]
+
+
+def test_sweep_removes_nothing_when_docker_ps_fails(tmp_path):
+    cfg = agent_box.BoxConfig(root=str(tmp_path))
+    (tmp_path / "live").mkdir()
+    old = time.time() - agent_box.SWEEP_AGE_S - 60
+    os.utime(tmp_path / "live", (old, old))
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv[1])
+        if argv[1] == "ps":  # daemon down: non-zero exit, no listing
+            if kw.get("check"):
+                raise subprocess.CalledProcessError(1, argv, "", "Cannot connect to the Docker daemon")
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="Cannot connect to the Docker daemon")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    assert agent_box.sweep(cfg, run=run) == []  # an unknown running set deletes nothing
+    assert (tmp_path / "live").is_dir() and "rm" not in calls
 
 
 def test_sweep_leaves_a_kept_box_for_a_person_and_survives_a_hung_docker(tmp_path):
@@ -305,7 +340,7 @@ def test_wanted_follows_the_env_then_the_config():
     on = agent_box.BoxConfig(enabled=True)
     assert agent_box.wanted(on, {}) and not agent_box.wanted(CFG, {})
     assert not agent_box.wanted(on, {agent_box.ENV_VAR: "0"}) and agent_box.wanted(CFG, {agent_box.ENV_VAR: "1"})
-    assert not agent_box.load_config().enabled  # off in the checked-in config until a person turns it on
+    assert agent_box.load_config().enabled  # a person turned it on (2026-12-16); turning it off is a person's commit too
 
 
 # ── the pack loop's boxed session ────────────────────────────────────────────
