@@ -130,6 +130,8 @@ def test_the_queue_is_one_page_of_what_matches_with_the_counts_of_the_whole_repo
     assert [i["id"] for i in page["rows"]] == [i["id"] for i in every["rows"]][2:4] and page["total"] == 5
     assert [i["id"] for i in work.queue(tmp_path, "r", q="C1")["rows"]] == ["c1"]
     assert work.queue(tmp_path, "r", severity="info")["rows"] == []
+    assert {i["id"] for i in work.queue(tmp_path, "r", show="in_flight, unverified")["rows"]} == {"c1", "u1"}
+    assert work.queue(tmp_path, "r", show="open")["rows"] == []  # a status, not a group: never the whole repo
 
 
 def test_the_queue_hands_over_the_most_severe_however_it_is_sorted(tmp_path: Path) -> None:
@@ -140,6 +142,18 @@ def test_the_queue_hands_over_the_most_severe_however_it_is_sorted(tmp_path: Pat
     assert q["rows"][0]["id"] == "p29" and q["rows"][-1]["id"] == "p00"  # last moved first
     assert len(q["next_up"]) == work.MAX_HANDOFF == q["handoff_max"] and q["open"] == 30
     assert set(q["next_up"][:4]) == {"p26", "p27", "p28", "p29"}
+
+
+def test_packs_blocked_on_another_repo_take_no_place_in_the_next_hand_off(tmp_path: Path) -> None:
+    from auditor import pack_feedback
+
+    blocked = [f"b{i:02}" for i in range(work.MAX_HANDOFF)]
+    write_index(tmp_path, [*(entry(b) for b in blocked), entry("lower", severity="LOW")])
+    for b in blocked:
+        pack_feedback.record(tmp_path, b, category="blocked_on_repo", message="the fix belongs in another repo")
+    q = work.queue(tmp_path, "r")
+    assert q["next_up"] == ["lower"] and q["open"] == work.MAX_HANDOFF + 1
+    assert work.handoff(tmp_path, "r", q["next_up"], base_url="http://h")["ids"] == ["lower"]
 
 
 def test_the_web_apps_work_routes_answer_one_part_each(tmp_path: Path, monkeypatch) -> None:
@@ -168,9 +182,12 @@ def test_the_work_panel_renders_a_brief_with_raw_html_escaped(tmp_path: Path, mo
     write_index(tmp_path, [entry("f1")])
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr("auditor.agent_pack.load_pack", lambda *_: {"work_item_id": "f1"})
-    monkeypatch.setattr(AgentCodingPack, "to_brief_md", lambda *_: "# Title\n\n<script>alert(1)</script>\n\n## Why\n")
+    monkeypatch.setattr(AgentCodingPack, "to_brief_md", lambda *_, **__: "# Title\n\n<script>alert(1)</script>\n\n## Why\n")
+    monkeypatch.setattr("auditor.pack_feedback.for_pack", lambda *_: [
+        {"category": "blocked_on_repo", "agent": "a:b", "at": "2026-01-02", "message": "fix <b>elsewhere</b>"}])
     html = TestClient(audit_api.app).get("/audit/work/pack.json", params={"id": "f1"}).json()["brief_html"]
     assert "<script" not in html and "&lt;script&gt;" in html and "Title" not in html and "Why" in html
+    assert "Agent feedback" in html and "blocked_on_repo" in html and "<b>elsewhere" not in html
 
 
 # ── the hand-off ─────────────────────────────────────────────────────────────

@@ -76,6 +76,31 @@ test.describe("a queue", () => {
     await expect(item(page)).toContainText("Temporary folder");
   });
 
+  test("a save that lands after the page was left doesn't touch the next page's address", async ({ page }) => {
+    const w = await hold(page, "/audit/outcome-labels", { pack_id: "x", label: "validator", labelled: 2 });
+    await page.goto("/ui/outcome-labels");
+    await expect(item(page)).toContainText("Retry loop");
+    await page.keyboard.press("4");
+    await page.getByRole("link", { name: "Harm", exact: true }).click();
+    await expect(item(page)).toContainText("a1b2c3d4e5f6");
+    const landed = page.waitForResponse((r) => r.url().endsWith("/audit/outcome-labels"));
+    w.free();
+    await landed;
+    await page.waitForTimeout(150);
+    await expect(page).toHaveURL(/\/ui\/harm-labels$/);
+    await expect(item(page)).toContainText("a1b2c3d4e5f6");
+  });
+
+  test("a double click labels one item", async ({ page, api }) => {
+    api.answer("/audit/outcome-labels", { json: { pack_id: "x", label: "validator", labelled: 2 } });
+    await page.goto("/ui/outcome-labels");
+    await expect(item(page)).toContainText("Retry loop");
+    await choice(page, /Validator gap/).dblclick({ delay: 60 });
+    await expect(item(page)).toContainText("Upload form");
+    await page.waitForTimeout(150);
+    expect(api.sent).toHaveLength(1);
+  });
+
   test("a held key labels nothing after the first item", async ({ page, api }) => {
     api.answer("/audit/outcome-labels", { json: { pack_id: "x", label: "validator", labelled: 2 } });
     await page.goto("/ui/outcome-labels");
@@ -203,6 +228,17 @@ test.describe("what a labeller must not see", () => {
     });
   }
 
+  test("a blind round doesn't give a later finding's status away by its resolved date", async ({ page, api }) => {
+    const body = fixture<{ items: { later: { status: string; resolved_at: string } }[] }>("labelling/recurrence-matched.json");
+    body.items.forEach((i) => { i.later.status = "resolved"; i.later.resolved_at = "2025-12-20T10:00:00+00:00"; });
+    await page.route(/recurrence-labels\.json\?.*id=/, (r) => r.fulfill({ json: body }));
+    await page.goto("/ui/recurrence-labels?round=matched");
+    await expect(page.getByRole("region", { name: "Resolved finding" })).toContainText("resolved 2025-12-05");
+    await expect(page.getByRole("region", { name: "Later finding" })).toContainText("found ");
+    await expect(page.getByRole("region", { name: "Later finding" })).not.toContainText("resolved");
+    expect(api.sent).toEqual([]);
+  });
+
   test("recurrence round 1 does link its packs", async ({ page }) => {
     await page.goto("/ui/recurrence-labels");
     await expect(item(page).getByRole("link", { name: "open pack" })).toHaveCount(2);
@@ -271,6 +307,19 @@ test.describe("class relabel", () => {
     await answer(page).getByRole("button", { name: "Use it" }).click();
     await expect.poll(() => api.sent).toEqual([{ id: "pack-harbour-0000000081", label: "resource_leak" }]);
     await expect(page.getByText("2 of 3 done (1 moved)")).toBeVisible();
+  });
+
+  test("a double click on the last waiting row's other class doesn't take the label off again", async ({ page, api }) => {
+    const body = fixture<{ items: { id: string; label: string; relabel: string }[] }>("labelling/class-relabel.json");
+    body.items.forEach((i, k) => { i.relabel = k ? i.label : ""; });
+    api.answer("/audit/class-relabel.json", { json: body });
+    api.answer("/audit/class-relabel", { json: { id: "x", relabel: "resource_leak" } });
+    await page.goto("/ui/class-relabel");
+    await page.getByLabel("Another class").selectOption("resource_leak");
+    await answer(page).getByRole("button", { name: "Use it" }).dblclick({ delay: 60 });
+    await page.waitForTimeout(150);
+    expect(api.sent).toEqual([{ id: body.items[0]?.id, label: "resource_leak" }]);
+    await expect(answer(page).getByRole("status")).toContainText("Every item has a label.");
   });
 
   test("no round is an empty state, not an error", async ({ page, api }) => {

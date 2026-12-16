@@ -119,9 +119,11 @@ class SeenFinding(Shape):
 
 
 class Sighting(Shape):
+    """``unreviewed``: the run didn't review all of the file, so a missing finding there isn't known to be gone."""
     run_id: str
     started_at: str | None
     finding: SeenFinding | None
+    unreviewed: bool
 
 
 class FindingPack(PackRef):

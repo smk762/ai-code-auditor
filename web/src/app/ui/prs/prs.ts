@@ -16,8 +16,9 @@ export const inState = (p: Pr, state: string, staleDays: number) =>
 /** Linchpins and cycles a repo has a part in: its own, and those that hold it up. A linchpin on a cycle is shown as
  *  the cycle. */
 export function held(d: Report, repo: string) {
+  const holding = new Set(d.linchpins.filter((l) => l.repos_held.includes(repo)).map((l) => l.cycle));
   return {
-    cycles: d.cycles.filter((c) => !repo || c.repos.includes(repo)),
+    cycles: d.cycles.filter((c) => !repo || c.repos.includes(repo) || holding.has(c.id)),
     roots: d.linchpins.filter((l) => !l.reasons.includes("cycle") && (!repo || l.repo === repo || l.repos_held.includes(repo))),
   };
 }

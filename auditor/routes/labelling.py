@@ -117,7 +117,7 @@ def _state(name: str, read: Callable[[], dict[str, Any] | None], missing: str, s
     blank = {"id": name, "total": 0, "answered": 0, "counted": 0, "needed": 0, "generated_at": None}
     try:
         q = read()
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:  # the last two: JSON of another shape
         logger.warning("labelling queue %s unreadable: %s", name, exc)
         return {**blank, "missing": "Could not read this queue: the API's log says why."}
     if q is None:

@@ -1,6 +1,6 @@
 "use client";
 import "./labelling.css";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent as KeyPress, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Empty, FoldCard, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { ago, int, words } from "@/lib/format";
 import { useKeys } from "@/lib/keys";
@@ -20,6 +20,11 @@ export type Choice = {
 
 const DIGITS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
 export const numbered = (choices: readonly { id: string; text: string }[]): Choice[] => choices.map((c, k) => ({ ...c, keyed: DIGITS[k] }));
+
+// The second click of a double click, or a held Enter, would label the item the first one moved on to, or take the
+// label off again where there is nothing to move on to.
+const once = (e: MouseEvent) => e.detail < 2;
+const noRepeat = (e: KeyPress) => { if (e.repeat && e.key === "Enter") e.preventDefault(); };
 
 /** A 404 from a queue's route: there is no round to label, which is not a failure. */
 export const noRound = (error: string) => error.startsWith("404 ");
@@ -94,6 +99,8 @@ function Desk(p: Props & { tally: Tally; rows: readonly Row[] }) {
     item.current?.focus({ preventScroll: true });
     if ((item.current?.getBoundingClientRect().top ?? 0) < 0) item.current?.scrollIntoView({ block: "start" });
   }, [id]);
+  // Left while a save runs: its answer must not write this queue's item into the next page's address.
+  useLayoutEffect(() => () => { heading.current = null; }, []);
   useEffect(() => { // it left the queue as that was read again: nothing to wait for
     if (!rows.some((r) => r.id === heading.current)) heading.current = id;
   }, [rows, id]);
@@ -161,10 +168,10 @@ function Desk(p: Props & { tally: Tally; rows: readonly Row[] }) {
         {id && (
           <>
             {p.notes && <NoteBox key={id} q={q} id={id} back={() => item.current?.focus()} />}
-            <div className={`choices${shown.length > 12 ? " tight" : ""}`} role="group" aria-label="Label">
+            <div className={`choices${shown.length > 12 ? " tight" : ""}`} role="group" aria-label="Label" onKeyDown={noRepeat}>
               {shown.map((c) => (
                 <button key={c.id} type="button" className={tone(c)} aria-pressed={current?.label === c.id} aria-disabled={!can} title={c.title}
-                  onClick={() => void pick(c.id)}>
+                  onClick={(e) => { if (once(e)) void pick(c.id); }}>
                   {c.keyed && <kbd>{c.keyed}</kbd>}<span>{c.text}</span>
                 </button>
               ))}
@@ -234,7 +241,7 @@ function Rare({ choices, label, failed, can, pick }: { choices: readonly Choice[
         <option value="">—</option>
         {choices.map((c) => <option key={c.id} value={c.id}>{c.text}</option>)}
       </select></label>
-      <button type="button" className="secondary" aria-disabled={!can || !at} onClick={() => { if (at) pick(at); }}>
+      <button type="button" className="secondary" aria-disabled={!can || !at} onKeyDown={noRepeat} onClick={(e) => { if (at && once(e)) pick(at); }}>
         {at && at === label ? "Remove it" : "Use it"}
       </button>
       {chosen?.title && <p className="hint">{chosen.title}</p>}

@@ -61,10 +61,11 @@ function AgentsLine() {
   );
 }
 
-function Conditions({ of: m }: { of: Policy["merge_route"] }) {
+function Conditions({ of: m, error }: { of: Policy["merge_route"]; error: string }) {
   const c = m.credential;
   return (
     <Card title="What the merge route checks" hint={<>{m.rule} <Code>{m.route}</Code>, method <Code>{m.method}</Code> into <Code>{m.base}</Code>. <Source>{m.source}</Source></>}>
+      <StaleNote error={error} />
       <p>
         Merge identity <Code>{c.setting}</Code>: {c.set ? c.text : <strong>{c.text}</strong>}{c.problem && `: ${c.problem}`}.
         {c.identity && <> Merges as <Code>{c.identity}</Code>.</>} <span className="muted">{c.rule}</span>
@@ -109,7 +110,7 @@ export function MergeGrantsPage() {
         </>}>
           <div id="merge-line"><AgentsLine /></div>
         </Card>
-        {p ? <Conditions of={p.merge_route} /> : <Card title="What the merge route checks"><Waiting error={policy.error} /></Card>}
+        {p ? <Conditions of={p.merge_route} error={policy.error} /> : <Card title="What the merge route checks"><Waiting error={policy.error} /></Card>}
       </div>
       <p className="hint">What earns merge without a grant: <AppLink href="/ui/trust/policy#earned">the trust policy</AppLink>.</p>
       {revoking && g && (

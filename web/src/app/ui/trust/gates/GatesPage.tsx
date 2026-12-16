@@ -71,7 +71,7 @@ function Exit({ of: d }: { of: Gates }) {
   );
 }
 
-function GatesCard({ of: d }: { of: Gates }) {
+function GatesCard({ of: d, error }: { of: Gates; error: string }) {
   return (
     <Card title="Reliability gates" hint={<>
       What &quot;provably reliable&quot; means for epic <Issue n={64}>#64</Issue>, as code (<Code>ai-audit eval trust</Code>). A gate below its minimum
@@ -79,6 +79,7 @@ function GatesCard({ of: d }: { of: Gates }) {
       lies in given the sample (exact bounds, each one-sided at 95%); a gate still passes on its value. The epic is done when every gate has passed
       two weeks running and the headline numbers haven&apos;t got worse over four weekly snapshots.
     </>}>
+      <StaleNote error={error} />
       <Exit of={d} />
       <Table id="gates" heads={["Gate", "Status", { num: "Value" }, { num: "Needs" }, { num: "Sample" }, "On fail", "Component"]} rows={d.gates} keyOf={(g) => g.id} empty="No gate is defined."
         cells={(g) => [
@@ -125,13 +126,13 @@ function Trend({ rows }: { rows: Point[] }) {
   );
 }
 
-function OverTime() {
-  const { data, error } = useApi("/audit/trust/history.json");
+function OverTime({ data, error }: { data: Json<"/audit/trust/history.json"> | undefined; error: string }) {
   return (
     <Card title="Over time" hint="Lower is better for every line. Each point is one measurement, taken after every nightly repo audit. Scan persistence isn't plotted: it describes the scanner, not the agents.">
       <div id="trend" />
       {!data ? <Waiting error={error} /> : !data.history.length ? <p className="muted">No history yet.</p> : (
         <>
+          <StaleNote error={error} />
           <Trend rows={data.history} />
           <details id="history"><summary>Show as table ({plural(data.history.length, "measurement")})</summary>
             <Table heads={["Measured", { num: "Lint-only" }, { num: "Regressed" }, { num: "Disputed" }, { num: "Reopened" }, { num: "Reverted" }, { num: "Persistence" }, { num: "Open packs" }]}
@@ -148,7 +149,8 @@ function OverTime() {
 export function GatesPage() {
   const head = useApi("/audit/trust/headline.json");
   const gates = useApi("/audit/trust/gates.json");
-  useSection(!!(head.data || head.error) && !!(gates.data || gates.error));
+  const past = useApi("/audit/trust/history.json");
+  useSection([head, gates, past].every((x) => x.data || x.error));
   const inp = head.data?.inputs;
   return (
     <div className="trust">
@@ -158,8 +160,8 @@ export function GatesPage() {
       </>} />
       <div className="grid">
         <div className="span-12" id="kpis">{head.data ? <><StaleNote error={head.error} /><Headlines of={head.data} /></> : <NotYet error={head.error} />}</div>
-        {gates.data ? <GatesCard of={gates.data} /> : <Card title="Reliability gates"><Waiting error={gates.error} /></Card>}
-        <OverTime />
+        {gates.data ? <GatesCard of={gates.data} error={gates.error} /> : <Card title="Reliability gates"><Waiting error={gates.error} /></Card>}
+        <OverTime data={past.data} error={past.error} />
       </div>
     </div>
   );

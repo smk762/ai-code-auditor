@@ -276,6 +276,24 @@ def test_one_candidate_has_its_copies_and_how_far_each_is(client: TestClient, ar
     assert client.get("/audit/extraction/ext-nope").status_code == 404
 
 
+def test_a_tracked_copy_the_report_dropped_is_still_listed_until_the_candidate_is_dismissed(
+        client: TestClient, arch: Path, monkeypatch) -> None:
+    from auditor import extraction
+
+    monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(arch / "rules" / "extraction_decisions.json"))
+    both = ["argus-cortex:a.py:retry", "argus-studio:src/s.py:retry"]
+    extraction.decide(arch, "ext-retr-001", "approved", target_repo="argus-mint", units=both)
+    (arch / "extraction_candidates.yaml").write_text(yaml.safe_dump({"candidates": [
+        {**CANDIDATE, "source_units": CANDIDATE["source_units"][:1]}]}))
+    c = client.get("/audit/extraction/ext-retr-001").json()["candidate"]
+    assert (c["left"], c["copies"]) == (2, 2)
+    # it can't be chosen again: an approval takes only the report's copies
+    assert [(u["key"], u["chosen"], u["state"]) for u in c["units"]] == [(both[0], True, "unknown"), (both[1], False, "unknown")]
+    extraction.decide(arch, "ext-retr-001", "dismissed")
+    row = client.get("/audit/extraction.json?view=dismissed").json()["candidates"][0]
+    assert row["pack"]["status"] == "wontfix" and row["left"] is None and row["copies"] == 1
+
+
 # ── routes ───────────────────────────────────────────────────────────────────
 
 def test_json_routes(client: TestClient, nights: Path) -> None:

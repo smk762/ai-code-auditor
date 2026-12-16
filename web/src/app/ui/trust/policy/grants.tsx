@@ -3,6 +3,7 @@
 // server refuses every agent token.
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { copyFrom } from "@/lib/clipboard";
+import { daysAhead } from "../fmt";
 
 export type Write = { busy: boolean; said: { text: string; bad: boolean } | null; run: (failed: string, job: () => Promise<string>) => Promise<string> };
 
@@ -48,8 +49,8 @@ export function RevokeDialog({ id, minReason, write, revoke, close }: {
     const why = await write.run("Not revoked", () => revoke(String(f.get("reason")).trim(), String(f.get("by")).trim()));
     if (why) setFailed(why); else close();
   };
-  return (
-    <dialog ref={box} className="ui-auth" aria-labelledby="revoke-title" onCancel={(e) => { e.preventDefault(); if (!write.busy) close(); }}>
+  return ( // onClose: the browser lets a page hold back one Esc, not a second
+    <dialog ref={box} className="ui-auth" aria-labelledby="revoke-title" onCancel={(e) => { e.preventDefault(); if (!write.busy) close(); }} onClose={close}>
       <form onSubmit={submit}>
         <h2 id="revoke-title">Revoke {id}?</h2>
         <label>Why ({minReason}+ characters) <input type="text" name="reason" minLength={minReason} maxLength={1000} required autoFocus /></label>
@@ -82,12 +83,11 @@ export function LineForm({ button, label, line, children }: { button: string; la
   );
 }
 
-const DAY = 86_400_000;
 /** Form values, and the expiry they mean as of the last change: the line shown has to hold a real time. */
 export function useGrantForm<V extends { days: string }>(start: V) {
   const [form, setForm] = useState(() => ({ v: start, at: Date.now() }));
   const set = (patch: Partial<V>) => setForm((f) => ({ v: { ...f.v, ...patch }, at: Date.now() }));
-  const expires = (now: number) => new Date(now + (Number(form.v.days) || 0) * DAY).toISOString();
+  const expires = (now: number) => daysAhead(form.v.days, now);
   return { v: form.v, set, shown: expires(form.at), expires };
 }
 

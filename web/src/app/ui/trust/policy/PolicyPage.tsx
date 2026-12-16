@@ -1,7 +1,7 @@
 "use client";
 import type { ReactNode } from "react";
 import { AppLink } from "@/components/AppLink";
-import { Card, PageHead, Waiting } from "@/components/ui";
+import { Card, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int } from "@/lib/format";
 import { pct1 } from "../fmt";
@@ -144,6 +144,7 @@ export function PolicyPage() {
       </p>
       {!p ? <Waiting error={error} /> : (
         <div className="grid">
+          {error && <div className="span-12"><StaleNote error={error} /></div>}
           <Defines of={p.defines} />
           <Earned of={p.earned} />
           <UnlocksPart of={p.unlocks} />

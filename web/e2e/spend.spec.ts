@@ -29,6 +29,17 @@ test.describe("budget", () => {
     await expect(card(page, "Lane budgets this month")).toContainText("switched off (cap $0)");
   });
 
+  test("a total cap of $0 is a cap, and credit that lasts years names the year", async ({ page, api }) => {
+    const b = fixture<{ month: object; accounts: { id: string; run_out: object | null }[] }>("spend/budget.json");
+    api.answer("/audit/usage/budget.json", { json: { ...b, month: { ...b.month, cap: 0 },
+      accounts: b.accounts.map((a) => (a.id === "xai" ? { ...a, run_out: { date: "2029-03-05", days: 836, warn: false } } : a)) } });
+    await page.goto("/ui/usage");
+    const kpis = page.getByRole("group", { name: "This budget month" });
+    await expect(kpis).toContainText("cap $0: every capped call is refused");
+    await expect(kpis).not.toContainText("no total cap");
+    await expect(row(page, "Budget and credit left, per provider", "xAI")).toContainText("2029");
+  });
+
   test("records a credit reading once, then reads the budget again", async ({ page, api }) => {
     const account = fixture<{ accounts: { id: string }[] }>("spend/budget.json").accounts.find((a) => a.id === "gemini");
     await page.goto("/ui/usage");
@@ -75,6 +86,21 @@ test.describe("forecast", () => {
     await expect(runs).toHaveCount(7);
     await page.reload();
     await expect(runs).toHaveCount(7);
+  });
+
+  test("a run with no history is unknown, not one that fits", async ({ page }) => {
+    await page.goto("/ui/usage/forecast");
+    const wiki = row(page, "Scheduled runs against the caps, next 7 days", "weekly wiki refresh").first();
+    await expect(wiki).toContainText("unknown: no history for Wiki");
+    await expect(wiki).not.toContainText("fits");
+  });
+
+  test("a forecast that can't be made doesn't say nothing is scheduled", async ({ page, api }) => {
+    const f = fixture<object>("spend/forecast.json"); // with no ledger the answer leaves out caps and month_by_lane
+    api.answer("/audit/usage/forecast.json", { json: { ...f, runs: [], problems: ["no spend ledger"], caps: undefined, month_by_lane: undefined } });
+    await page.goto("/ui/usage/forecast");
+    await expect(page.getByText("Unknown: the forecast can't be made")).toBeVisible();
+    await expect(page.getByText("No scheduled paid run")).toBeHidden();
   });
 
   test("one part failing leaves the other", async ({ page, api }) => {
@@ -147,6 +173,20 @@ test.describe("cost efficiency", () => {
     await page.goto("/ui/cost");
     await expect(page.getByRole("alert").filter({ hasText: "Spend ledger unreadable" })).toBeVisible();
   });
+});
+
+test("cost nobody could price is unknown, never $0", async ({ page, api }) => {
+  type Cost = { efficiency: object[]; waste: object; estimates: object };
+  const c = fixture<Cost>("spend/cost.json");
+  api.answer("/audit/cost/efficiency.json", { json: { ...c, ledger_readable: false, lanes_without_outcome: [],
+    efficiency: c.efficiency.map((e) => ({ ...e, priced: 0, priced_share: 0, usd: null, mean_usd: null, usd_per_success: null, usd_per_success_interval: null })),
+    waste: { ...c.waste, session_usd: 0, wasted_usd: 0, wasted_share: null }, estimates: { ...c.estimates, units_estimated: 0, by_agent_week: [] } } });
+  await page.goto("/ui/cost");
+  const kpis = page.getByRole("group", { name: "Headline numbers" });
+  await expect(kpis).toContainText("no session has a backed cost");
+  await expect(kpis).not.toContainText("$0.00");
+  await expect(card(page, "Waste: spend that achieved nothing")).toContainText("none has a backed cost");
+  await expect(page.getByText("unknown: the spend ledger could not be read")).toBeVisible();
 });
 
 test.describe("pack savings", () => {

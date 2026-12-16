@@ -81,6 +81,7 @@ function Writes() {
       <div id="actions" />
       {!d ? <Waiting error={error} /> : (
         <>
+          <StaleNote error={error} />
           <div className="facts">
             <span>{int(d.requests)} write requests in {int(d.days)} days</span>
             {!!callers.length && <span className="muted">by caller: {callers.map(([c, n]) => `${c} ${int(n)}`).join(" · ")}</span>}

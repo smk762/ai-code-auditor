@@ -71,6 +71,18 @@ def test_errors_are_counted_per_provider_with_the_days_they_were_seen(tmp_path: 
     assert by["audit API: HTTP Error 423: Locked"]["started"] is False  # before the model was asked anything
 
 
+def test_where_a_box_was_kept_is_not_an_error(tmp_path: Path) -> None:
+    """The loop notes a kept box in ``error`` for any boxed session with no PR, one that reached a verdict included."""
+    kept = "agent box kept at /home/ana/boxes/b1 (no PR; don't run git in it)"
+    _log(tmp_path, "2026-11-19", {"model": "claude-opus-5-5", "subtype": "success", "error": kept},
+         {"model": "claude-opus-5-5", "subtype": "error_x", "is_error": True, "error": f"API Error: 529; {kept}"})
+
+    got = provider_errors(tmp_path, now=NOW)
+
+    assert [(p["sessions"], p["errors"]) for p in got["providers"]] == [(2, 1)]
+    assert [s["text"] for s in got["signatures"]] == ["API Error: 529"]
+
+
 def test_on_the_first_day_on_record_nothing_is_called_new(tmp_path: Path) -> None:
     _log(tmp_path, "2026-11-19", {**GROK, "error": "boom"})
     assert [s["new"] for s in provider_errors(tmp_path, now=NOW)["signatures"]] == [False]

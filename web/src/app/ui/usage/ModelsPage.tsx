@@ -64,9 +64,9 @@ function Provider({ p, span, range }: { p: Panel; span: 6 | 12; range: string })
         <div><dt>Calls today</dt><dd>{int(p.today_calls)}</dd></div>
         <div><dt>Calls in range</dt><dd>{int(p.range.calls)}</dd></div>
         <div><dt>Tokens in / out</dt><dd>{int(p.range.input_tokens)} / {int(p.range.output_tokens)}</dd></div>
-        <div><dt>Last used</dt><dd>{p.last_used ? p.last_used.replace("T", " ").slice(0, 16) : "never"}</dd></div>
+        <div><dt>Last used</dt><dd>{p.last_used ? `${p.last_used.replace("T", " ").slice(0, 16)} server time` : "never"}</dd></div>
       </dl>
-      <p className="hint">Lanes in range: {lanes.map(laneLabel).join(", ") || "none"}</p>
+      <p className="hint">Lanes in range: {lanes.map(laneLabel).join(", ") || "none"}.{p.id === "anthropic" && p.cap != null && <> The cap also counts manual entries, which are not in the spend above: what is left is on <AppLink href="/ui/usage">Budget</AppLink>.</>}</p>
       {!p.models.length ? <Empty>No calls in this range.</Empty> : (
         <div className="table-wrap"><table>
           <thead><tr><th>Model, {range}</th><th className="num">Calls</th><th className="num">Input tokens</th><th className="num">Output tokens</th><th className="num">Spend</th></tr></thead>

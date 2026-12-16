@@ -2,10 +2,10 @@
 import { type FormEvent, useId, useState } from "react";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Badge, StaleNote, Waiting } from "@/components/ui";
-import { type Json, send, useApi } from "@/lib/api";
+import { get, type Json, send, useApi } from "@/lib/api";
 import { int, plural, when } from "@/lib/format";
 import { packUrl } from "@/lib/links";
-import { AUTH_HINT, canHandOff, leaveFieldFirst, PackLink, RepoLink, Said, useSave } from "../parts";
+import { AUTH_HINT, canHandOff, isThere, leaveFieldFirst, PackLink, RepoLink, Said, useSave } from "../parts";
 
 type Detail = Json<"/audit/extraction/{candidate_id}">;
 type Candidate = Detail["candidate"];
@@ -22,6 +22,7 @@ const STATE = { left: "still there", gone: "gone", unknown: "could not be read" 
 export function CandidateDetail({ id, onChanged, next }: { id: string; onChanged?: () => void; next?: (() => void) | undefined }) {
   const { data, error, reload } = useApi("/audit/extraction/{candidate_id}", { path: { candidate_id: id } }, { skip: !id });
   const [editing, setEditing] = useState(false);
+  const [gone, setGone] = useState(false);
   const { busy, error: failed, said, save, refuse } = useSave();
   const handoff = useHandoff();
   if (!data) return <Waiting error={error} />;
@@ -33,12 +34,12 @@ export function CandidateDetail({ id, onChanged, next }: { id: string; onChanged
     setEditing(false);
     handoff.close();
     onChanged?.();
-    await reload();
   };
   const decide = async (given: Given) => {
     if (given.status === "approved" && !given.units.length) { refuse("Tick at least one copy to replace."); return; }
     await changed(await save("Not saved", async () => {
       const out = await send("post", "/audit/extraction/{candidate_id}/decision", { path: { candidate_id: id } }, given);
+      await reload(); // before the buttons work again, so a second click can't decide on what was there before
       return given.status === "approved" && out.pack_id
         ? <>Approved: pack <a href={packUrl(out.pack_id)}>{out.pack_id}</a> is {out.status}, {int(out.left)} of {int(out.copies)} copies left</>
         : <>Dismissed {id}</>;
@@ -46,9 +47,13 @@ export function CandidateDetail({ id, onChanged, next }: { id: string; onChanged
   };
   const withdraw = async () => changed(await save("Not changed", async () => {
     await send("delete", "/audit/extraction/{candidate_id}/decision", { path: { candidate_id: id } });
+    // Only its decision kept one the latest run doesn't report: then there is nothing left to show.
+    if (!await isThere(get("/audit/extraction/{candidate_id}", { path: { candidate_id: id } }))) { setGone(true); return <>{id} is withdrawn: the latest run has no candidate by that id</>; }
+    await reload();
     return <>{id} is a proposal again</>;
   }));
 
+  if (gone) return <div className="arch-detail"><Said error={failed} said={said} next={next} /></div>;
   return (
     <div className="arch-detail">
       <header className="page">
@@ -126,7 +131,7 @@ function DecisionForm({ data, busy, decide, cancel }: { data: Detail; busy: bool
       <fieldset>
         <legend>Copies to replace</legend>
         <p className="hint">Unticked by default: tests, scripts and demos. A helper there is a poor reason to take a dependency.</p>
-        {c.units.map((u) => (
+        {c.units.filter((u) => u.chosen || !u.state).map((u) => ( // a copy only its pack still tracks can't be chosen
           <label key={u.key} className="unit"><input type="checkbox" name="unit" value={u.key} defaultChecked={d ? u.chosen : u.suggested} /><Where unit={u} /></label>
         ))}
       </fieldset>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completed, hitPath, hitRows, menuRows, readRecent, unfence, withRecent } from "./search";
+import { completed, fitting, hitPath, hitRows, meaningQuery, menuRows, readRecent, unfence, withRecent } from "./search";
 
 describe("the search box", () => {
   it("finds menu pages, best match first, and none for a filter", () => {
@@ -28,6 +28,19 @@ describe("the search box", () => {
   it("completes only the part being typed", () => {
     expect(completed("leak sev", "severity:")).toBe("leak severity:");
     expect(completed("leak repo:fo", "repo:forge")).toBe("leak repo:forge ");
+  });
+
+  it("drops the completions of an earlier query that no longer fit", () => {
+    expect(fitting("pool se", ["severity:"])).toEqual(["severity:"]);
+    expect(fitting("pool sev ", ["severity:"])).toEqual([]);
+    expect(fitting("repo:for", ["repo:argus-forge", "repo:fog"])).toEqual(["repo:argus-forge"]);
+    expect(fitting("repo:", ["repo:forge"])).toEqual(["repo:forge"]);
+    expect(fitting("repo:forge", ["repo:forge"])).toEqual([]);
+  });
+
+  it("asks the meaning search for the words, and the repo when one is named", () => {
+    expect(meaningQuery("pool  severity:low leak repo:forge")).toEqual({ words: "pool leak", repo: "forge" });
+    expect(meaningQuery("http-status:404 repo:")).toEqual({ words: "http-status:404", repo: "" });
   });
 
   it("keeps the last eight opened, newest first, once each, and only addresses on this site", () => {

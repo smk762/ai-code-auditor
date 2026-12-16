@@ -15,12 +15,14 @@ type Detail = Json<"/audit/findings/{finding_id}/detail.json">;
 const Run = ({ id, at }: { id: string; at: string | null }) =>
   <><a className="mono" href={runUrl(id)}>{id}</a> <span className="muted" title={at ?? ""}>({ago(at)})</span></>;
 
-/** The same finding in another run: a link to it, or that the run didn't report it. */
-function Seen({ at, absent }: { at: NonNullable<Detail["previous"]>; absent: string }) {
+/** The same finding in another run: a link to it, or that the run didn't report it. That means `absent` (new, gone)
+ *  only if the run reviewed the file. */
+function Seen({ at, absent, unsure }: { at: NonNullable<Detail["previous"]>; absent: string; unsure: string }) {
   return at.finding ? (
     <><a href={findingUrl(at.finding.id)}>Reported</a> in <Run id={at.run_id} at={at.started_at} />
       {at.finding.reworded && <div className="muted">worded as “{at.finding.title}”</div>}</>
-  ) : <>{absent} <Run id={at.run_id} at={at.started_at} /></>;
+  ) : at.unreviewed ? <>Not reported in <Run id={at.run_id} at={at.started_at} />, which didn&apos;t review all of this file: {unsure}</>
+    : <>{absent}: not reported in <Run id={at.run_id} at={at.started_at} /></>;
 }
 
 /** One finding. `compact` is the side panel's version: the same parts in one column. */
@@ -55,8 +57,8 @@ export function FindingDetail({ id, compact = false }: { id: string; compact?: b
     <Card title="Across runs">
       <dl>
         <dt>This run</dt><dd><Run id={run.run_id} at={run.started_at} /></dd>
-        <dt>Run before</dt><dd>{previous ? <Seen at={previous} absent="New here: not reported in" /> : <span className="muted">no earlier run scanned {f.repo}</span>}</dd>
-        <dt>Newest run</dt><dd>{newest ? <Seen at={newest} absent="Gone: not reported in" /> : <span className="muted">this is the newest audit of {f.repo}</span>}</dd>
+        <dt>Run before</dt><dd>{previous ? <Seen at={previous} absent="New here" unsure="it may be older" /> : <span className="muted">no earlier run scanned {f.repo}</span>}</dd>
+        <dt>Newest run</dt><dd>{newest ? <Seen at={newest} absent="Gone" unsure="it may still be there" /> : <span className="muted">this is the newest audit of {f.repo}</span>}</dd>
       </dl>
     </Card>
   );

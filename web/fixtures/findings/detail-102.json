@@ -24,7 +24,8 @@
    "severity": "CRITICAL",
    "line": 15,
    "reworded": true
-  }
+  },
+  "unreviewed": false
  },
  "newest": null,
  "pack": {

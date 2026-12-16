@@ -5,7 +5,7 @@ import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
 import { RunStatus } from "@/components/ui";
 import type { Json } from "@/lib/api";
 import { ago, int, plural, words } from "@/lib/format";
-import { findingsUrl, packsUrl, prsUrl, reportUrl, runUrl, wikiUrl } from "@/lib/links";
+import { findingsUrl, openPacksUrl, prsUrl, reportUrl, runUrl, wikiUrl } from "@/lib/links";
 import "./repos.css";
 
 export type Repo = Json<"/audit/repos/summary.json">["repos"][number];
@@ -21,8 +21,8 @@ export function PacksLine({ r }: { r: Repo }) {
   const active = p.claimed + p.in_progress;
   return (
     <>
-      <AppLink href={packsUrl({ repo: r.name })}>{int(p.open)} open</AppLink>
-      {!!p.open_high && <> · <AppLink className="hot" href={packsUrl({ repo: r.name, severity: "CRITICAL,HIGH" })}>{int(p.open_high)} high+</AppLink></>}
+      <AppLink href={openPacksUrl({ repo: r.name })}>{int(p.open)} open</AppLink>
+      {!!p.open_high && <> · <AppLink className="hot" href={openPacksUrl({ repo: r.name, severity: "CRITICAL,HIGH" })}>{int(p.open_high)} high+</AppLink></>}
       {!!active && <> · {int(active)} in flight</>}
       {!!p.unverified && <> · {int(p.unverified)} unverified</>}
     </>

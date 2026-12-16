@@ -24,12 +24,15 @@ export function EcosystemMap({ data, edges, lit, selected, onSelect }: {
   data: MapData; edges: readonly Edge[]; lit: ReadonlySet<string> | null; selected: string | null; onSelect: (id: string | null) => void;
 }) {
   const svg = useRef<SVGSVGElement>(null);
+  const now = useRef<ReadonlyMap<string, Point>>(new Map()); // where each node is, dragged or not
   const root = useRef<SVGGElement>(null);
   const [hover, setHover] = useState<string | null>(null);
   const [moved, setMoved] = useState<Record<string, Point>>({});
   const [stop, setStop] = useState<string | null>(null); // the one node Tab lands on; arrows move it
   const base = useMemo(() => arrange(data, textWidth, (n) => !!iconOf(n)), [data]);
   const spots = useMemo(() => new Map([...base].map(([id, s]) => [id, { ...s, ...moved[id] }])), [base, moved]);
+
+  useEffect(() => { now.current = spots; }, [spots]);
 
   const zoomer = useMemo(() => zoom<SVGSVGElement, unknown>().scaleExtent([0.2, 3])
     // On a node the mouse drags the node. One finger scrolls the page; two pan and zoom the map.
@@ -48,11 +51,11 @@ export function EcosystemMap({ data, edges, lit, selected, onSelect }: {
   }), [glide]);
   /** Pan to a node that is out of sight. */
   const reveal = useCallback((id: string) => glide((z, at) => {
-    const s = base.get(id), box = at.getBoundingClientRect();
+    const s = now.current.get(id), box = at.getBoundingClientRect();
     if (!s) return;
     const [x, y] = zoomTransform(at).apply([s.x, s.y]);
     if (x < 20 || y < 20 || x > box.width - 20 || y > box.height - 20) select(at).call(z.translateTo, s.x, s.y);
-  }), [glide, base]);
+  }), [glide]);
 
   useEffect(() => {
     const at = svg.current;
@@ -72,13 +75,14 @@ export function EcosystemMap({ data, edges, lit, selected, onSelect }: {
   const focus = hover ?? selected;
   const near = useMemo(() => {
     if (!focus) return lit;
-    const ids = new Set([focus]);
+    const ids = new Set([focus, ...(hover ? [] : lit ?? [])]); // a search still shows beside an open node
     for (const e of edges) { if (e.source === focus) ids.add(e.target); if (e.target === focus) ids.add(e.source); }
     return ids;
-  }, [focus, edges, lit]);
+  }, [focus, hover, edges, lit]);
 
   const tabStop = selected ?? stop ?? data.nodes[0]?.id;
   const keys = (e: KeyboardEvent, id: string) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return; // the browser's own: Alt+Left is Back
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(id); return; }
     const to = towards(spots, id, e.key);
     if (!to) return;
