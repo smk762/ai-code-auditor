@@ -1,4 +1,5 @@
 "use client";
+import { useSearchParams } from "next/navigation";
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { int, plural, when } from "@/lib/format";
 import { prsUrl, repoUrl } from "@/lib/links";
@@ -19,9 +20,10 @@ export function Why({ kinds }: { kinds: string[] }) {
   return <>{kinds.map((k, i) => { const [label, tone] = KIND[k] ?? [k, ""]; return <Chip key={`${k}:${i}`} tone={tone}>{label}</Chip>; })}</>;
 }
 
-/** Refs such as `forge#12`: one that is open here leads to its own entry. */
+/** Refs such as `forge#12`: one that is open here leads to its own entry, over the list as it is filtered now. */
 export function Refs({ refs, open }: { refs: string[]; open: ReadonlySet<string> }) {
-  return <>{refs.map((r, i) => <span key={`${r}:${i}`}>{i > 0 && ", "}{open.has(r) ? <AppLink href={prsUrl({ open: r })}>{r}</AppLink> : r}</span>)}</>;
+  const here = Object.fromEntries(useSearchParams());
+  return <>{refs.map((r, i) => <span key={`${r}:${i}`}>{i > 0 && ", "}{open.has(r) ? <AppLink href={prsUrl({ ...here, open: r })}>{r}</AppLink> : r}</span>)}</>;
 }
 
 export function PrDetail({ p, open }: { p: Pr; open: ReadonlySet<string> }) {

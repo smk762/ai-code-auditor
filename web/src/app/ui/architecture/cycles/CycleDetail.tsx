@@ -2,10 +2,10 @@
 import { type FormEvent, useRef, useState } from "react";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Badge, StaleNote, Waiting } from "@/components/ui";
-import { type Json, send, useApi } from "@/lib/api";
+import { get, type Json, send, useApi } from "@/lib/api";
 import { int, plural, when } from "@/lib/format";
 import { packUrl } from "@/lib/links";
-import { AUTH_HINT, canHandOff, leaveFieldFirst, PackLink, RepoLink, Said, useSave } from "../parts";
+import { AUTH_HINT, canHandOff, isThere, leaveFieldFirst, PackLink, RepoLink, Said, useSave } from "../parts";
 
 type Cycle = Json<"/audit/cycles/{cycle_id}/proposal">;
 type Proposal = NonNullable<Cycle["proposal"]>;
@@ -18,6 +18,7 @@ export const seen = (reported: boolean | null) => (reported ? "" : reported === 
 export function CycleDetail({ id, onChanged, next }: { id: string; onChanged?: () => void; next?: (() => void) | undefined }) {
   const { data: c, error, reload } = useApi("/audit/cycles/{cycle_id}/proposal", { path: { cycle_id: id } }, { skip: !id });
   const [editing, setEditing] = useState(false);
+  const [gone, setGone] = useState(false);
   const { busy, error: failed, said, save, refuse } = useSave();
   const handoff = useHandoff();
   if (!c) return <Waiting error={error} />;
@@ -28,7 +29,6 @@ export function CycleDetail({ id, onChanged, next }: { id: string; onChanged?: (
     setEditing(false);
     handoff.close();
     onChanged?.();
-    await reload();
   };
   const decide = async ({ status, note: typed }: Given) => {
     // the agent's untouched proposal is not a reason to dismiss
@@ -36,15 +36,20 @@ export function CycleDetail({ id, onChanged, next }: { id: string; onChanged?: (
     if (status === "approved" && note.length < c.note_min) { refuse(`Say what to move (${int(c.note_min)} characters or more).`); return; }
     await changed(await save("Not saved", async () => {
       const out = await send("post", "/audit/cycles/{cycle_id}/decision", { path: { cycle_id: id } }, { status, note });
+      await reload(); // before the buttons work again, so a second click can't decide on what was there before
       return status === "approved" && out.pack_id
         ? <>Approved: pack <a href={packUrl(out.pack_id)}>{out.pack_id}</a> is {out.status}</> : <>Dismissed {id}</>;
     }));
   };
   const withdraw = async () => changed(await save("Not changed", async () => {
     await send("delete", "/audit/cycles/{cycle_id}/decision", { path: { cycle_id: id } });
+    // Only its decision kept one the latest scan doesn't report, and one that changed since has another id: then there is nothing left to show.
+    if (!await isThere(get("/audit/cycles/{cycle_id}/proposal", { path: { cycle_id: id } }))) { setGone(true); return <>{id} is withdrawn: the latest scan has no cycle by that id</>; }
+    await reload();
     return <>{id} is a proposal again</>;
   }));
 
+  if (gone) return <div className="arch-detail"><Said error={failed} said={said} next={next} /></div>;
   return (
     <div className="arch-detail">
       <header className="page">

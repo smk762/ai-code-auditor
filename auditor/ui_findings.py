@@ -64,13 +64,16 @@ def _in_file(session: Any, run_id: str, f: dict[str, Any]) -> list[dict[str, Any
 
 
 def _sighting(session: Any, run: AuditRun | None, f: dict[str, Any], mine: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """*run* and the same finding in it (``finding`` is None when that run didn't report it)."""
+    """*run* and the same finding in it (``finding`` is None when that run didn't report it), and whether the run
+    couldn't review all of the file (over budget, cache-only miss)."""
     if run is None:
         return None
     hit = ui_runs.counterpart(f, mine, _in_file(session, run.run_id, f))
+    missed = (((run.metadata_json or {}).get("extra") or {}).get("unreviewed_files") or {}).get(f["repo"]) or []
     return {
         "run_id": run.run_id, "started_at": run.started_at.isoformat() if run.started_at else None,
         "finding": {k: hit[0][k] for k in ("id", "title", "severity", "line")} | {"reworded": hit[1]} if hit else None,
+        "unreviewed": f["path"] in missed or f["file_path"] in missed,
     }
 
 

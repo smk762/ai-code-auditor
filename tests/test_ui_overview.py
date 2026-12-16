@@ -51,6 +51,7 @@ def test_everything_wrong_is_listed_worst_first(out: Path, monkeypatch) -> None:
     texts = {a["kind"]: a["text"] for a in ui_overview.overview_data(out)["attention"]}
     assert texts["jobs"] == "1 job failed on the host: a" and texts["packs_high"] == "1 open pack is critical or high"
     assert texts["decisions"].startswith("2 decisions wait") and texts["spend"].startswith("85%")
+    assert texts["prs_p0"] == "1 pull request or issue is P0: other work waits on it"
 
 
 def test_a_source_that_cannot_be_read_is_an_error_not_all_clear(out: Path) -> None:
@@ -58,6 +59,13 @@ def test_a_source_that_cannot_be_read_is_an_error_not_all_clear(out: Path) -> No
     _write(out, "timers.json", ["not", "an", "object"])
     d = ui_overview.overview_data(out)
     assert [e.split(":")[0] for e in d["errors"]] == ["pull requests", "jobs"] and d["prs"] is None
+
+
+def test_a_repo_github_did_not_answer_for_is_not_all_clear(out: Path) -> None:
+    """The report's zeros leave that repo out."""
+    _write(out, "pr_intel.json", {"counts": {"open": 0}, "errors": [{"repo": r, "error": "timed out"} for r in ("forge", "harbour", "lantern", "quill")]})
+    d = ui_overview.overview_data(out)
+    assert d["attention"] == [] and d["errors"] == ["pull requests: not read for forge, harbour, lantern and 1 more"]
 
 
 def test_the_route_answers_with_no_reports_at_all(client: TestClient, memdb, tmp_path: Path, monkeypatch) -> None:

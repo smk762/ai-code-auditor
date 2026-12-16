@@ -59,6 +59,30 @@ export function completed(text: string, full: string): string {
   return text.replace(/\S*$/, "") + full + (full.endsWith(":") ? "" : " ");
 }
 
+/** The completions that still fit what is typed: those of the query before are shown until the next answer comes. */
+export function fitting(text: string, fills: string[]): string[] {
+  const last = (/\S*$/.exec(text)?.[0] ?? "").toLowerCase();
+  const value = last.indexOf(":") + 1;
+  return fills.filter((full) => {
+    const f = full.toLowerCase();
+    if (!value) return last.length > 1 && f.startsWith(last);
+    return f !== last && f.startsWith(last.slice(0, value)) && f.includes(last.slice(value), value);
+  });
+}
+
+/** What the meaning search is asked: the words with no filters, and the repo if one is named. A filter is a whole
+ *  part, and the last of a kind counts, as in the jump's own parsing (auditor/ui_jump.py `parse`). */
+export function meaningQuery(text: string): { words: string; repo: string } {
+  const words: string[] = [];
+  let repo = "";
+  for (const part of text.split(/\s+/).filter(Boolean)) {
+    const m = /^(repo|severity|status):(.*)$/i.exec(part);
+    if (!m) words.push(part);
+    else if (m[1]?.toLowerCase() === "repo" && m[2]) repo = m[2];
+  }
+  return { words: words.join(" "), repo };
+}
+
 export const RECENT_KEY = "ai-audit-recent";
 const KEEP = 8;
 type Recent = { title: string; note: string; url: string };

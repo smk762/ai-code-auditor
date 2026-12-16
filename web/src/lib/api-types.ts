@@ -1627,7 +1627,8 @@ export interface paths {
         };
         /**
          * Get Work Pack Json
-         * @description One pack: its row in the queue, and its brief rendered to HTML ("" when its file is gone).
+         * @description One pack: its row in the queue, and its brief with what agents reported on it, rendered to HTML ("" when its
+         *     file is gone).
          */
         get: operations["get_work_pack_json_audit_work_pack_json_get"];
         put?: never;
@@ -4110,6 +4111,8 @@ export interface components {
             cost_usd: number;
             /** Finished At */
             finished_at: string;
+            /** Not Rebuilt */
+            not_rebuilt: string[];
             /** Pages Written */
             pages_written: string[];
         };
@@ -6751,13 +6754,18 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
-        /** Sighting */
+        /**
+         * Sighting
+         * @description ``unreviewed``: the run didn't review all of the file, so a missing finding there isn't known to be gone.
+         */
         Sighting: {
             finding: components["schemas"]["SeenFinding"] | null;
             /** Run Id */
             run_id: string;
             /** Started At */
             started_at: string | null;
+            /** Unreviewed */
+            unreviewed: boolean;
         };
         /** SimilarMatch */
         SimilarMatch: {

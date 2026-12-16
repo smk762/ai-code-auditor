@@ -29,6 +29,7 @@ import json
 import logging
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -456,26 +457,29 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
     """One page of *repo*'s packs that match the filters; :func:`work_data` answers all of them at once, which for a
     big repo is megabytes. Without *repo*, the repo list and no rows.
 
-    *show* and *severity* are comma-separated (groups of :data:`GROUPS`; severities); *q* matches title, id or path.
+    *show* and *severity* are comma-separated (groups of :data:`GROUPS`; severities), and a name that is neither
+    matches nothing; *q* matches title, id or path.
     ``counts`` (per group) covers the whole repo and ``kinds`` the groups shown, so a filter's own choices don't
     vanish as it is used. ``next_up`` is the matching packs a hand-off would take: the most severe that are open or
-    unverified, at most :data:`MAX_HANDOFF`, of the ``open`` there are."""
+    unverified and not blocked on another repo, at most :data:`MAX_HANDOFF`, of the ``open`` there are."""
     entries = _work_entries(Path(output_dir))
     items = _items(entries, repo) if repo else []
-    groups = {g for g in show.split(",") if g in GROUPS} or set(GROUPS)
+    groups = {g.strip() for g in show.split(",") if g.strip()} or set(GROUPS)
     sevs = {s.strip().upper() for s in severity.split(",") if s.strip()}
     text = q.strip().lower()
     in_groups = [i for i in items if i["group"] in groups]
     rows = [i for i in in_groups if (not kind or i["kind_label"] == kind) and (not sevs or i["severity"] in sevs)
             and (not text or any(text in str(i[k] or "").lower() for k in ("id", "title", "path")))]
     ready = [i["id"] for i in rows if i["status"] in HANDED_OVER]
+    # blocked ones are dropped before the cap, or they would fill the same places every time
+    next_up = list(islice((i for i in ready if not pack_feedback.blocked_on_repo(output_dir, i)), MAX_HANDOFF))
     if sort == "updated":
         never = datetime.min.replace(tzinfo=UTC)
         rows.sort(key=lambda i: _ts(i["status_updated_at"]) or never, reverse=True)
     return {"repos": _repos(entries), "repo": repo, "rows": rows[offset:offset + limit], "total": len(rows),
             "limit": limit, "offset": offset, "counts": dict(Counter(i["group"] for i in items)),
             "kinds": dict(sorted(Counter(i["kind_label"] for i in in_groups).items())),
-            "open": len(ready), "next_up": ready[:MAX_HANDOFF], "handoff_max": MAX_HANDOFF}
+            "open": len(ready), "next_up": next_up, "handoff_max": MAX_HANDOFF}
 
 
 def history(output_dir: str | Path, repo: str = "") -> dict[str, Any]:

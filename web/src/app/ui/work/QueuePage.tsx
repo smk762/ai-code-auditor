@@ -39,7 +39,9 @@ export function QueuePage() {
 
   // The ticks belong to one repo, and stay while filters and pages change.
   const [ticks, setTicks] = useState<{ repo: string; ids: ReadonlySet<string> }>({ repo: "", ids: new Set() });
-  const selected = ticks.repo === repo ? ticks.ids : new Set<string>();
+  // One that has been claimed or closed since it was ticked can't be handed over, nor its box unticked: it is dropped.
+  const gone = new Set(shown?.rows.filter((r) => !canHandOver(r.status)).map((r) => r.id));
+  const selected = new Set(ticks.repo === repo ? [...ticks.ids].filter((id) => !gone.has(id)) : []);
   const tick = (ids: string[], on: boolean) => {
     const next = new Set(selected);
     for (const id of ids) if (on) next.add(id); else next.delete(id);
@@ -100,7 +102,7 @@ export function QueuePage() {
             <button type="button" className="primary" disabled={!selected.size || hand.busy} onClick={() => void handOff([...selected], repo)}>
               Copy agent instruction{selected.size ? ` (${int(Math.min(selected.size, max))})` : ""}
             </button>
-            <button type="button" className="secondary" disabled={!shown.next_up.length} onClick={() => tick(shown.next_up, true)}>
+            <button type="button" className="secondary" disabled={!data || !shown.next_up.length} onClick={() => tick(shown.next_up, true)}>
               {shown.open > shown.next_up.length ? `Select the ${int(shown.next_up.length)} most severe of ${int(shown.open)} open` : `Select all ${int(shown.open)} open`}
             </button>
             <button type="button" className="secondary" disabled={!selected.size} onClick={() => setTicks({ repo, ids: new Set() })}>Clear</button>
@@ -152,5 +154,5 @@ export function QueuePage() {
 
 function Search({ value, onChange }: { value: string; onChange: (q: string) => void }) {
   const [text, setText] = useTyped(value, onChange);
-  return <input type="search" placeholder="Search title, id or file…" aria-label="Search packs" value={text} onChange={(e) => setText(e.target.value)} />;
+  return <input type="search" maxLength={200} placeholder="Search title, id or file…" aria-label="Search packs" value={text} onChange={(e) => setText(e.target.value)} />;
 }

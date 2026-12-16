@@ -117,6 +117,28 @@ test("a pack saved in the panel stays in the list until the panel closes", async
   await expect.poll(lists).toBe(2);
 });
 
+test("pressing the open tab after a save in the panel reads the list again", async ({ page, api }) => {
+  api.answer("/audit/packs/pack-forge-0001/status", saved("pack-forge-0001", "wontfix"));
+  await page.goto("/ui/packs?open=pack-forge-0001");
+  const panel = panelOf(page);
+  await panel.getByLabel("Status", { exact: true }).selectOption("wontfix");
+  await panel.getByRole("button", { name: "Save status" }).click();
+  await expect(page.getByLabel("Move File handle kept open after an early return", { exact: true })).toHaveValue("wontfix");
+  await page.getByRole("button", { name: /^to do/ }).click();
+  await expect(panel).toBeHidden();
+  await expect.poll(() => api.calls.filter((c) => c.includes("list.json")).length).toBe(2);
+});
+
+test("a pack moved in the list is read again in the open panel", async ({ page, api }) => {
+  api.answer("/audit/packs/pack-forge-0001/status", saved("pack-forge-0001", "claimed"));
+  await page.goto("/ui/packs?open=pack-forge-0001");
+  const status = panelOf(page).getByLabel("Status", { exact: true });
+  await expect(status).toHaveValue("open");
+  api.answer("/audit/packs/pack-forge-0001/detail.json", { json: { ...fixture<object>("packs/detail-1.json"), status: "claimed" } });
+  await page.getByLabel("Move File handle kept open after an early return", { exact: true }).selectOption("claimed");
+  await expect(status).toHaveValue("claimed"); // else a note saved there would put the old status back
+});
+
 test("a pack leads to its finding, PRs, run, repo, class and wiki", async ({ page }) => {
   await page.goto("/ui/packs/pack-forge-0001");
   const main = page.getByRole("main");

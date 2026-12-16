@@ -1,6 +1,6 @@
 "use client";
 import { X } from "lucide-react";
-import { type CSSProperties, useEffect, useMemo, useRef } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { Badge, Empty, FoldCard, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { useApi } from "@/lib/api";
@@ -8,6 +8,7 @@ import { int, plural } from "@/lib/format";
 import { useKeys } from "@/lib/keys";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
+import { useTyped } from "../work/typed";
 import { EcosystemMap } from "./EcosystemMap";
 import { degrees, type Edge, type Kind, type MapData, type MapNode, matches } from "./places";
 import "./topology.css";
@@ -34,9 +35,15 @@ export function TopologyPage() {
   // The first node opened adds a history entry, so Back closes it; going from node to node replaces that one.
   const open = (id: string | null) => (node || !id ? set({ node: id }) : push({ node: id }));
   /** Opened from a list: the reader is taken to the details, which sit above it. */
-  const openAndGo = (id: string) => { jump.current = true; open(id); if (id === f.node) box.current?.focus(); };
+  const openAndGo = (id: string) => { if (id === node?.id) box.current?.focus(); else { jump.current = true; open(id); } };
+  /** From inside the details: what was pressed goes away with them, so the keyboard stays on the box. */
+  const openFromDetails = (id: string | null) => {
+    if (box.current?.contains(document.activeElement)) box.current.focus({ preventScroll: !id });
+    open(id);
+  };
   useEffect(() => { if (jump.current && node) { jump.current = false; box.current?.focus(); } }, [node]);
-  useKeys({ Escape: node ? () => open(null) : undefined });
+  useKeys({ Escape: node ? () => openFromDetails(null) : undefined });
+  const search = useCallback((q: string) => set({ q }), [set]);
 
   const toggle = (kind: Kind) => {
     const now = new Set(KINDS.map((k) => k.kind).filter((k) => hidden.has(k) !== (k === kind)));
@@ -62,9 +69,7 @@ export function TopologyPage() {
           <div className="map-wrap">
             <section className="card map-card" aria-label="Map">
               <div className="map-tools">
-                <input type="search" aria-label="Search repos and services" placeholder="Search repos and services" value={f.q}
-                  onChange={(e) => set({ q: e.target.value })}
-                  onKeyDown={(e) => { const only = found[0]; if (e.key === "Enter" && f.q.trim() && only) openAndGo(only.id); }} />
+                <Search value={f.q} onChange={search} onEnter={(q) => { const first = data.nodes.find((x) => matches(x, q)); if (first) openAndGo(first.id); }} />
                 {KINDS.map(({ kind, label }) => (
                   <button key={kind} type="button" className="chip" aria-pressed={!hidden.has(kind)} onClick={() => toggle(kind)}>
                     <svg viewBox="0 0 22 8" className={kind} aria-hidden="true"><line x1={1} y1={4} x2={21} y2={4} /></svg>{label}
@@ -75,7 +80,7 @@ export function TopologyPage() {
               <EcosystemMap data={data} edges={edges} lit={lit} selected={node?.id ?? null} onSelect={open} />
             </section>
             <aside ref={box} className="card detail" role="region" aria-label="Details" aria-live="polite" tabIndex={-1}>
-              {node ? <Details key={node.id} data={data} node={node} open={open} /> : <Guide min={data.min_files} />}
+              {node ? <Details key={node.id} data={data} node={node} open={openFromDetails} /> : <Guide min={data.min_files} />}
             </aside>
           </div>
           <FoldCard panel="nodes" title={`Repos and services (${int(found.length)})`} hint="Everything on the map, as a list. A name opens its details.">
@@ -88,6 +93,12 @@ export function TopologyPage() {
       )}
     </div>
   );
+}
+
+function Search({ value, onChange, onEnter }: { value: string; onChange: (q: string) => void; onEnter: (q: string) => void }) {
+  const [text, setText] = useTyped(value, onChange);
+  return <input type="search" aria-label="Search repos and services" placeholder="Search repos and services" value={text}
+    onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && text.trim()) onEnter(text); }} />;
 }
 
 /** The stage colours come with the data, one per theme; `light-dark()` follows the page's. */

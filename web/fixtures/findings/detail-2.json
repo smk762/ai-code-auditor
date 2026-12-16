@@ -25,7 +25,8 @@
    "severity": "CRITICAL",
    "line": 19,
    "reworded": true
-  }
+  },
+  "unreviewed": false
  },
  "pack": null,
  "same_file": [

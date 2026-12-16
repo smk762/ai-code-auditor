@@ -42,6 +42,8 @@ def test_second_regenerate_is_refused_until_the_first_ends(monkeypatch: pytest.M
     client = TestClient(audit_api.app)
     assert client.post("/audit/wiki/r1/regenerate").status_code == 202
     assert client.post("/audit/wiki/r1/regenerate").status_code == 409
+    for path in ("/audit/wiki/refresh", "/audit/wiki/r1/refresh.json"):  # or the page would never start polling
+        assert client.get(path).json()["running"] is True, path
     assert started.wait(5)
     release.set()
     assert done.wait(5)
