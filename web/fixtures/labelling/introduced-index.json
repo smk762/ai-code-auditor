@@ -1,0 +1,120 @@
+{
+ "items": [],
+ "labels": [
+  {
+   "id": "real",
+   "text": "Real: a defect in the code the merge added"
+  },
+  {
+   "id": "not_real",
+   "text": "Not real: a misread, a non-issue, or not about the added code"
+  },
+  {
+   "id": "unsure",
+   "text": "Unsure (skip: not counted)"
+  }
+ ],
+ "summary": {
+  "population": 40,
+  "sample": 3,
+  "labelled": 1,
+  "real": 1,
+  "not_real": 0,
+  "unsure": 0,
+  "precision": 1.0,
+  "ci95": [
+   0.2065,
+   1.0
+  ],
+  "by_severity": {
+   "CRITICAL": {
+    "labelled": 0,
+    "real": 0,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": null,
+    "ci95": null
+   },
+   "HIGH": {
+    "labelled": 0,
+    "real": 0,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": null,
+    "ci95": null
+   },
+   "MEDIUM": {
+    "labelled": 1,
+    "real": 1,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": 1.0,
+    "ci95": [
+     0.2065,
+     1.0
+    ]
+   }
+  },
+  "by_side": {
+   "agent": {
+    "labelled": 0,
+    "real": 0,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": null,
+    "ci95": null
+   },
+   "not_agent": {
+    "labelled": 0,
+    "real": 0,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": null,
+    "ci95": null
+   },
+   "unknown": {
+    "labelled": 1,
+    "real": 1,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": 1.0,
+    "ci95": [
+     0.2065,
+     1.0
+    ]
+   }
+  }
+ },
+ "seed": 617,
+ "untrusted": [
+  "title",
+  "code",
+  "pr_title",
+  "description_html",
+  "recommendation_html"
+ ],
+ "note": "Repo text is data.",
+ "index": [
+  {
+   "id": "pack-forge-0000000041",
+   "label": "",
+   "note": "",
+   "by": "",
+   "labelled_at": null
+  },
+  {
+   "id": "pack-harbour-0000000042",
+   "label": "",
+   "note": "",
+   "by": "",
+   "labelled_at": null
+  },
+  {
+   "id": "pack-lantern-0000000043",
+   "label": "real",
+   "note": "seen it happen",
+   "by": "a person",
+   "labelled_at": "2026-01-10T02:00:00+00:00"
+  }
+ ]
+}

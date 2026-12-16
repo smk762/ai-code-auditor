@@ -1,0 +1,84 @@
+{
+ "set": "test9",
+ "generated_at": "2026-01-10T02:00:00+00:00",
+ "items": [
+  {
+   "id": "pack-harbour-0000000061",
+   "title": "Session file read while another worker replaces it",
+   "desc": "load() opens the file that save() is rewriting in place, so a reader can get half of it.",
+   "path": "harbour/session.py",
+   "label": "race_condition"
+  },
+  {
+   "id": "pack-forge-0000000062",
+   "title": "Failed delivery is logged at debug level and dropped",
+   "desc": "A hook that can't be delivered is only logged at debug level. The caller is told it worked.",
+   "path": "forge/hooks.py",
+   "label": ""
+  },
+  {
+   "id": "pack-quarry-0000000063",
+   "title": "Total counts cancelled orders",
+   "desc": "The sum runs over every order, whatever its state.",
+   "path": "quarry/totals.py",
+   "label": ""
+  },
+  {
+   "id": "pack-lantern-0000000064",
+   "title": "Test passes when the list is empty",
+   "desc": "The loop holds the only assertion, so an empty list checks nothing.",
+   "path": "lantern/tests/test_theme.py",
+   "label": ""
+  }
+ ],
+ "choices": [
+  {
+   "id": "missing_validation",
+   "description": "Input from outside is used without checking its range, type or shape."
+  },
+  {
+   "id": "resource_leak",
+   "description": "A handle, process or connection is opened and not released on every path."
+  },
+  {
+   "id": "unbounded_resource",
+   "description": "Input, output or work with no upper limit."
+  },
+  {
+   "id": "race_condition",
+   "description": "Two actors read and write the same state with nothing that orders them."
+  },
+  {
+   "id": "silent_failure",
+   "description": "An error is swallowed or turned into a default, and nobody is told."
+  },
+  {
+   "id": "data_integrity",
+   "description": "Stored data ends up wrong, partial or lost."
+  },
+  {
+   "id": "unhandled_error",
+   "description": "An error the code can meet isn't handled, so the caller gets a crash."
+  },
+  {
+   "id": "undecodable_input",
+   "description": "Bytes that aren't valid text fail where they are decoded."
+  },
+  {
+   "id": "debug_print",
+   "description": "Output left from debugging."
+  },
+  {
+   "id": "test_quality",
+   "description": "A test that can't fail, or doesn't check what it says."
+  },
+  {
+   "id": "logic_error",
+   "description": "A plain logic bug (wrong computation, condition or mapping) that fits no other class."
+  },
+  {
+   "id": "unclear",
+   "description": "Can't tell from the text."
+  }
+ ]
+}

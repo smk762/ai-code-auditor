@@ -180,7 +180,7 @@ def test_nothing_but_the_page_and_its_route_reads_the_labels() -> None:
     readers = sorted(p.name for p in root.rglob("*.py")
                      if p.name != "introduced_labels.py" and ("introduced_labels" in (t := p.read_text(encoding="utf-8"))
                                                               or il.LOG_NAME in t))
-    assert readers == ["audit_api.py"]
+    assert readers == ["audit_api.py", "labelling.py"]  # the save route, and the queue's read route
 
 
 def test_a_line_outside_the_file_marks_no_stand_in() -> None:

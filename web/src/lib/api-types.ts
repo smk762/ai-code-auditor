@@ -4,6 +4,337 @@
  */
 
 export interface paths {
+    "/audit/class-gold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Class Gold
+         * @description Save one blind label as a gold row in the eval dir (outside git).
+         */
+        post: operations["post_class_gold_audit_class_gold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/class-gold.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Class Gold Json
+         * @description The blind set (title and description only) with saved labels, and the classes to choose from. With *recheck*,
+         *     the rows to re-check against the definitions, each with its first label (``class_gold.RECHECK``). With *settle*, the
+         *     rows to re-pick once the set is scored, with nothing but their text (``class_gold.build_settle``).
+         */
+        get: operations["get_class_gold_json_audit_class_gold_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/class-gold/recheck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Class Gold Recheck
+         * @description Save one re-check of a blind-set label to ``review_classes.jsonl`` in the eval dir (outside git).
+         */
+        post: operations["post_class_gold_recheck_audit_class_gold_recheck_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/class-gold/settle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Class Gold Settle
+         * @description Save one re-pick of a scored set's label to ``review_classes.jsonl`` in the eval dir (outside git).
+         */
+        post: operations["post_class_gold_settle_audit_class_gold_settle_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/class-relabel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Class Relabel
+         * @description Save one relabel to ``review_classes.jsonl`` in the eval dir (outside git).
+         */
+        post: operations["post_class_relabel_audit_class_relabel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/class-relabel.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Class Relabel Json
+         * @description Gold rows the current class prompt's new classes may take, with their current label and any saved relabel.
+         */
+        get: operations["get_class_relabel_json_audit_class_relabel_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/class-review.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Class Review Json
+         * @description The latest class review (#360), written by ``ai-audit embeddings class-review``. Evidence only.
+         */
+        get: operations["get_class_review_json_audit_class_review_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/introduced-labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Introduced Label
+         * @description Append one label to ``introduced_labels.jsonl`` (the latest per pack wins). Changes no pack or gate.
+         */
+        post: operations["post_introduced_label_audit_introduced_labels_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/introduced-labels.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Introduced Labels Json
+         * @description The #617 sample (fixed by pack id, so stable between visits) with each finding, its code at the merge and
+         *     the PR that wrote the line, its label, and the precision summary. Finding text and code are the scanned repo's
+         *     text: untrusted data. ``?index=1`` is the ids and labels alone and reads no git; ``?id=`` is one finding.
+         */
+        get: operations["get_introduced_labels_json_audit_introduced_labels_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/labelling.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Labelling Json
+         * @description How many items wait in each labelling queue. Counts only: never a label, a model's answer or a score.
+         */
+        get: operations["get_labelling_json_audit_labelling_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/outcome-labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Outcome Label
+         * @description Save one hand label to ``AI_AUDIT_EVAL_DIR/outcome_cause_labels.json`` (outside git).
+         */
+        post: operations["post_outcome_label_audit_outcome_labels_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/outcome-labels.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Outcome Labels Json
+         * @description The labelling queue: each unverified or waived pack's text, never the rules' cause, plus saved labels.
+         *     Read from the file the trust refresh writes, so it costs the same at any pack count. ``?index=1`` is the ids and
+         *     labels alone, ``?id=`` one item.
+         */
+        get: operations["get_outcome_labels_json_audit_outcome_labels_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/recurrence-labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Recurrence Label
+         * @description Save one hand label to ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` (outside git), with its time.
+         */
+        post: operations["post_recurrence_label_audit_recurrence_labels_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/recurrence-labels.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Recurrence Labels Json
+         * @description The #334 labelling queue (pairs of a resolved pack and a later one, distances withheld) plus saved labels.
+         *     ``?round=recheck`` is the #336 blind recheck: its pairs only, its own labels. ``?round=matched`` checks the
+         *     recurrence matcher: pairs it counts as regressions mixed with pairs it doesn't link, its own queue and labels.
+         *     ``?index=1`` is the pair ids and labels alone, ``?id=`` one pair.
+         */
+        get: operations["get_recurrence_labels_json_audit_recurrence_labels_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/repro-labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Repro Label
+         * @description Save one hand label to ``AI_AUDIT_EVAL_DIR/repro_fidelity_labels.json`` (outside git).
+         */
+        post: operations["post_repro_label_audit_repro_labels_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/repro-labels.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repro Labels Json
+         * @description The repro-fidelity labelling queue plus saved labels. Read from the file the trust refresh writes, so it
+         *     costs the same at any pack count. Whole, it is over a megabyte of test source: ``?index=1`` is the ids and labels
+         *     alone, ``?id=`` one item.
+         */
+        get: operations["get_repro_labels_json_audit_repro_labels_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/runs.json": {
         parameters: {
             query?: never;
@@ -44,6 +375,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/trust/harm-candidates.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Harm Candidates Json
+         * @description Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later
+         *     commit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data.
+         *     ``?index=1`` is the ids and labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.
+         */
+        get: operations["get_harm_candidates_json_audit_trust_harm_candidates_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/harm-labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Harm Label
+         * @description Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``).
+         */
+        post: operations["post_harm_label_audit_trust_harm_labels_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/handoff": {
         parameters: {
             query?: never;
@@ -72,6 +445,77 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Agreement */
+        Agreement: {
+            /** Classed Packs */
+            classed_packs: number;
+            /** Coverage */
+            coverage: number | null;
+            /** Precision */
+            precision: number | null;
+            /** Predicted */
+            predicted: number;
+            /** Right */
+            right: number;
+        };
+        /** Boundary */
+        Boundary: {
+            /** Classes */
+            classes: string[];
+            /** Examples */
+            examples: components["schemas"]["ClosePair"][];
+            /** Pairs */
+            pairs: number;
+        };
+        /** Choice */
+        Choice: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
+        /** ClassChoice */
+        ClassChoice: {
+            /** Description */
+            description: string;
+            /** Id */
+            id: string;
+        };
+        /** ClassReview */
+        ClassReview: {
+            agreement: components["schemas"]["Agreement"];
+            /** Boundary */
+            boundary: components["schemas"]["Boundary"][];
+            /** Classed */
+            classed: number;
+            /** Evidence Only */
+            evidence_only: boolean;
+            /** Generated At */
+            generated_at: string;
+            /** New Class */
+            new_class: components["schemas"]["NewClassGroup"][];
+            /** Packs */
+            packs: number;
+            /** Pairs */
+            pairs: number;
+            /** Repo */
+            repo: string | null;
+            /** Split */
+            split: components["schemas"]["Split"][];
+            /** Suggestions */
+            suggestions: components["schemas"]["Suggestion"][];
+            /** Threshold */
+            threshold: number;
+            /** Unclassed */
+            unclassed: number;
+        };
+        /** ClosePair */
+        ClosePair: {
+            a: components["schemas"]["ReviewPack"];
+            b: components["schemas"]["ReviewPack"];
+            /** Distance */
+            distance: number;
+        };
         /** FindingRef */
         FindingRef: {
             /** File Path */
@@ -107,6 +551,34 @@ export interface components {
             new_findings: components["schemas"]["FindingRef"][];
             /** Reworded */
             reworded: number;
+        };
+        /** GoldItem */
+        GoldItem: {
+            /** Desc */
+            desc: string;
+            /** First */
+            first?: string | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Path */
+            path?: string | null;
+            /** Title */
+            title: string;
+        };
+        /** GoldQueue */
+        GoldQueue: {
+            /** Choices */
+            choices: components["schemas"]["ClassChoice"][];
+            /** Generated At */
+            generated_at: string;
+            /** Items */
+            items: components["schemas"]["GoldItem"][];
+            /** Recheck */
+            recheck?: string[] | null;
+            /** Set */
+            set: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -147,6 +619,343 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** HarmCandidate */
+        HarmCandidate: {
+            /** Agent */
+            agent: string | null;
+            /** At */
+            at: string | null;
+            /** Attribution */
+            attribution: string | null;
+            /** By */
+            by: string | null;
+            /** Counts */
+            counts: boolean;
+            /** Diff */
+            diff?: string | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string | null;
+            /** Labelled At */
+            labelled_at: string | null;
+            /** Merged At */
+            merged_at: string | null;
+            /** Note */
+            note: string | null;
+            /** Number */
+            number: number | null;
+            /** Pr */
+            pr: string | null;
+            /** Repo */
+            repo: string | null;
+            /** Sha */
+            sha: string | null;
+            /** Subject */
+            subject: string | null;
+            /** Tier */
+            tier: string | null;
+        };
+        /** HarmQueue */
+        HarmQueue: {
+            /** Index */
+            index?: components["schemas"]["SignedRow"][] | null;
+            /** Items */
+            items: components["schemas"]["HarmCandidate"][];
+            /** Labels */
+            labels: components["schemas"]["LabelText"][];
+            /** Note */
+            note: string;
+            /** Pending */
+            pending: number;
+            /** Untrusted */
+            untrusted: string[];
+        };
+        /** IntroducedItem */
+        IntroducedItem: {
+            /** After */
+            after: string;
+            /** Before */
+            before: string;
+            /** By */
+            by: string | null;
+            /** Code */
+            code: string;
+            /** Code From */
+            code_from: string;
+            /** Description Html */
+            description_html: string;
+            /** Detected At */
+            detected_at: string | null;
+            /** File */
+            file: string;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string | null;
+            /** Labelled At */
+            labelled_at: string | null;
+            /** Line */
+            line: number | null;
+            /** Note */
+            note: string | null;
+            /** Pr Number */
+            pr_number: number | null;
+            /** Pr Title */
+            pr_title: string;
+            /** Pr Url */
+            pr_url: string;
+            /** Recommendation Html */
+            recommendation_html: string;
+            /** Repo */
+            repo: string | null;
+            /** Severity */
+            severity: string;
+            /**
+             * Side
+             * @enum {string}
+             */
+            side: "agent" | "not_agent" | "unknown";
+            /** Status */
+            status: string | null;
+            /** Title */
+            title: string;
+        };
+        /** IntroducedQueue */
+        IntroducedQueue: {
+            /** Index */
+            index?: components["schemas"]["SignedRow"][] | null;
+            /** Items */
+            items: components["schemas"]["IntroducedItem"][];
+            /** Labels */
+            labels: components["schemas"]["LabelText"][];
+            /** Note */
+            note: string;
+            /** Seed */
+            seed: number;
+            summary: components["schemas"]["PrecisionSummary"];
+            /** Untrusted */
+            untrusted: string[];
+        };
+        /** LabelText */
+        LabelText: {
+            /** Id */
+            id: string;
+            /** Text */
+            text: string;
+        };
+        /** NewClassGroup */
+        NewClassGroup: {
+            /** Models Agreed */
+            models_agreed: string;
+            /** Models Said */
+            models_said: {
+                [key: string]: number;
+            };
+            /** Packs */
+            packs: components["schemas"]["ReviewPack"][];
+            /** Size */
+            size: number;
+            /** Verdict */
+            verdict: string;
+        };
+        /** OutcomeItem */
+        OutcomeItem: {
+            /** Label */
+            label: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "unverified" | "waived";
+            /** Pack Id */
+            pack_id: string;
+            /** Repo */
+            repo: string;
+            /** Text */
+            text: string;
+            /** Title */
+            title: string;
+        };
+        /** OutcomeQueue */
+        OutcomeQueue: {
+            /** Choices */
+            choices: components["schemas"]["Choice"][];
+            /** Generated At */
+            generated_at: string | null;
+            /** Index */
+            index?: components["schemas"]["Row"][] | null;
+            /** Items */
+            items: components["schemas"]["OutcomeItem"][];
+            /** Labelled */
+            labelled: number;
+            /** Min Sample */
+            min_sample: number;
+        };
+        /** Pair */
+        Pair: {
+            /** Label */
+            label: string;
+            later: components["schemas"]["PairSide"];
+            /** Pair Id */
+            pair_id: string;
+            /** Repo */
+            repo: string;
+            resolved: components["schemas"]["PairSide"];
+            /** Same File */
+            same_file: boolean;
+        };
+        /** PairQueue */
+        PairQueue: {
+            /** Choices */
+            choices: components["schemas"]["Choice"][];
+            /** Generated At */
+            generated_at: string | null;
+            /** Index */
+            index?: components["schemas"]["Row"][] | null;
+            /** Items */
+            items: components["schemas"]["Pair"][];
+            /** Labelled */
+            labelled: number;
+            /** Min Sample */
+            min_sample: number;
+            /**
+             * Round
+             * @enum {string}
+             */
+            round: "" | "recheck" | "matched";
+            /** Sampled */
+            sampled: number;
+        };
+        /** PairSide */
+        PairSide: {
+            /** Description */
+            description: string;
+            /** Detected At */
+            detected_at: string;
+            /** Finding Class */
+            finding_class: string;
+            /** Finding Type */
+            finding_type: string;
+            /** Line */
+            line: number;
+            /** Pack Id */
+            pack_id: string;
+            /** Path */
+            path: string;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+        };
+        /** Precision */
+        Precision: {
+            /** Ci95 */
+            ci95: number[] | null;
+            /** Labelled */
+            labelled: number;
+            /** Not Real */
+            not_real: number;
+            /** Precision */
+            precision: number | null;
+            /** Real */
+            real: number;
+            /** Unsure */
+            unsure: number;
+        };
+        /** PrecisionSummary */
+        PrecisionSummary: {
+            /** By Severity */
+            by_severity: {
+                [key: string]: components["schemas"]["Precision"];
+            };
+            /** By Side */
+            by_side: {
+                [key: string]: components["schemas"]["Precision"];
+            };
+            /** Ci95 */
+            ci95: number[] | null;
+            /** Labelled */
+            labelled: number;
+            /** Not Real */
+            not_real: number;
+            /** Population */
+            population: number;
+            /** Precision */
+            precision: number | null;
+            /** Real */
+            real: number;
+            /** Sample */
+            sample: number;
+            /** Unsure */
+            unsure: number;
+        };
+        /**
+         * QueueState
+         * @description How far one queue is. ``answered`` is every item with a label, ``counted`` those that aren't a skip.
+         */
+        QueueState: {
+            /** Answered */
+            answered: number;
+            /** Counted */
+            counted: number;
+            /** Generated At */
+            generated_at: string | null;
+            /** Id */
+            id: string;
+            /** Missing */
+            missing: string;
+            /** Needed */
+            needed: number;
+            /** Total */
+            total: number;
+        };
+        /** Queues */
+        Queues: {
+            /** Queues */
+            queues: components["schemas"]["QueueState"][];
+        };
+        /** RelabelChoice */
+        RelabelChoice: {
+            /** Description */
+            description: string;
+            /** Guard */
+            guard: string;
+            /** Id */
+            id: string;
+            /** New */
+            new: boolean;
+        };
+        /** RelabelItem */
+        RelabelItem: {
+            /** Desc */
+            desc: string | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Label First */
+            label_first: string;
+            /** Relabel */
+            relabel: string;
+            /** Set */
+            set: string | null;
+            /** Title */
+            title: string | null;
+        };
+        /** RelabelQueue */
+        RelabelQueue: {
+            /** Choices */
+            choices: components["schemas"]["RelabelChoice"][];
+            /** Items */
+            items: components["schemas"]["RelabelItem"][];
+            /** New Classes */
+            new_classes: string[];
+            /** Version */
+            version: string;
+        };
         /** RepoRunRow */
         RepoRunRow: {
             /** Attempts */
@@ -170,6 +979,99 @@ export interface components {
             name: string;
             /** Url */
             url: string;
+        };
+        /** ReproItem */
+        ReproItem: {
+            /** Base Sha */
+            base_sha: string;
+            /** Changed */
+            changed: {
+                [key: string]: number;
+            };
+            /** Description */
+            description: string;
+            /** Finding Type */
+            finding_type: string;
+            /** Fix Sha */
+            fix_sha: string;
+            /** Label */
+            label: string;
+            /** Line */
+            line: number | null;
+            /** Note */
+            note: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Repro Count */
+            repro_count: number;
+            /** Repro Tests */
+            repro_tests: string[];
+            /** Resolved At */
+            resolved_at: string;
+            /** Snippet */
+            snippet: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "evidence" | "fix_commit" | "origin/dev" | "none";
+            /** Tests */
+            tests: components["schemas"]["ReproSource"][];
+            /** Title */
+            title: string;
+        };
+        /** ReproQueue */
+        ReproQueue: {
+            /** Choices */
+            choices: components["schemas"]["Choice"][];
+            /** Generated At */
+            generated_at: string | null;
+            /** Index */
+            index?: components["schemas"]["Row"][] | null;
+            /** Items */
+            items: components["schemas"]["ReproItem"][];
+            /** Labelled */
+            labelled: number;
+            /** Min Sample */
+            min_sample: number;
+        };
+        /** ReproSource */
+        ReproSource: {
+            /** Id */
+            id: string;
+            /** Source */
+            source: string;
+        };
+        /** ReviewPack */
+        ReviewPack: {
+            /** Distance */
+            distance?: number | null;
+            /** File Path */
+            file_path: string;
+            /** Finding Class */
+            finding_class: string;
+            /** Models Said */
+            models_said: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Repo */
+            repo: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * Row
+         * @description One queued item without its evidence: what ``?index=1`` lists. ``label`` is "" until someone gives one.
+         */
+        Row: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
         };
         /** Run */
         Run: {
@@ -318,12 +1220,123 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** SavedGoldLabel */
+        SavedGoldLabel: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Labelled */
+            labelled: number;
+            /** Total */
+            total: number;
+        };
+        /** SavedHarmLabel */
+        SavedHarmLabel: {
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Note */
+            note: string;
+        };
+        /** SavedIntroducedLabel */
+        SavedIntroducedLabel: {
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Note */
+            note: string;
+            /** Pr */
+            pr: number | null;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Side */
+            side: string;
+        };
+        /** SavedPackLabel */
+        SavedPackLabel: {
+            /** Label */
+            label: string;
+            /** Labelled */
+            labelled: number;
+            /** Pack Id */
+            pack_id: string;
+        };
+        /** SavedPairLabel */
+        SavedPairLabel: {
+            /** Label */
+            label: string;
+            /** Labelled */
+            labelled: number;
+            /** Pair Id */
+            pair_id: string;
+        };
+        /** SavedRelabel */
+        SavedRelabel: {
+            /** Id */
+            id: string;
+            /** Relabel */
+            relabel: string;
+        };
+        /** SignedRow */
+        SignedRow: {
+            /** By */
+            by: string;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Labelled At */
+            labelled_at: string | null;
+            /** Note */
+            note: string;
+        };
         /** Skipped */
         Skipped: {
             /** Id */
             id: string;
             /** Why */
             why: string;
+        };
+        /** Split */
+        Split: {
+            /** Finding Class */
+            finding_class: string;
+            /** Groups */
+            groups: components["schemas"]["SplitGroup"][];
+            /** Packs */
+            packs: number;
+        };
+        /** SplitGroup */
+        SplitGroup: {
+            /** Packs */
+            packs: components["schemas"]["ReviewPack"][];
+            /** Size */
+            size: number;
+        };
+        /** Suggestion */
+        Suggestion: {
+            /** Neighbours */
+            neighbours: components["schemas"]["ReviewPack"][];
+            pack: components["schemas"]["ReviewPack"];
+            /** Suggested */
+            suggested: string;
+            /** Votes */
+            votes: {
+                [key: string]: number;
+            };
         };
         /** ValidationError */
         ValidationError: {
@@ -338,6 +1351,75 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** _GoldLabel */
+        _GoldLabel: {
+            /** Id */
+            id: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+        };
+        /** _HarmLabel */
+        _HarmLabel: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /** _IntroducedLabel */
+        _IntroducedLabel: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /** _OutcomeLabel */
+        _OutcomeLabel: {
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /** Pack Id */
+            pack_id: string;
+        };
+        /** _PairLabel */
+        _PairLabel: {
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /** Pair Id */
+            pair_id: string;
+            /**
+             * Round
+             * @default
+             */
+            round: string;
+        };
+        /** _Relabel */
+        _Relabel: {
+            /** Id */
+            id: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -347,6 +1429,528 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    post_class_gold_audit_class_gold_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_GoldLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedGoldLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_class_gold_json_audit_class_gold_json_get: {
+        parameters: {
+            query?: {
+                recheck?: boolean;
+                settle?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoldQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_class_gold_recheck_audit_class_gold_recheck_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_GoldLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedGoldLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_class_gold_settle_audit_class_gold_settle_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_GoldLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedGoldLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_class_relabel_audit_class_relabel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_Relabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedRelabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_class_relabel_json_audit_class_relabel_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelabelQueue"];
+                };
+            };
+        };
+    };
+    get_class_review_json_audit_class_review_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassReview"];
+                };
+            };
+        };
+    };
+    post_introduced_label_audit_introduced_labels_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_IntroducedLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedIntroducedLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_introduced_labels_json_audit_introduced_labels_json_get: {
+        parameters: {
+            query?: {
+                size?: number;
+                /** @description only each item's id and label: `index` is filled and `items` is empty */
+                index?: boolean;
+                id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntroducedQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_labelling_json_audit_labelling_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Queues"];
+                };
+            };
+        };
+    };
+    post_outcome_label_audit_outcome_labels_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_OutcomeLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedPackLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_outcome_labels_json_audit_outcome_labels_json_get: {
+        parameters: {
+            query?: {
+                /** @description only each item's id and label: `index` is filled and `items` is empty */
+                index?: boolean;
+                id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutcomeQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_recurrence_label_audit_recurrence_labels_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_PairLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedPairLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_recurrence_labels_json_audit_recurrence_labels_json_get: {
+        parameters: {
+            query?: {
+                round?: string;
+                /** @description only each item's id and label: `index` is filled and `items` is empty */
+                index?: boolean;
+                id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_repro_label_audit_repro_labels_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_OutcomeLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedPackLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_repro_labels_json_audit_repro_labels_json_get: {
+        parameters: {
+            query?: {
+                /** @description only each item's id and label: `index` is filled and `items` is empty */
+                index?: boolean;
+                id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReproQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_runs_json_audit_runs_json_get: {
         parameters: {
             query?: {
@@ -401,6 +2005,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_harm_candidates_json_audit_trust_harm_candidates_json_get: {
+        parameters: {
+            query?: {
+                all?: boolean;
+                /** @description only each item's id and label: `index` is filled and `items` is empty */
+                index?: boolean;
+                id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarmQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_harm_label_audit_trust_harm_labels_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_HarmLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedHarmLabel"];
                 };
             };
             /** @description Validation Error */

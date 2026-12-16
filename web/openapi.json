@@ -1,6 +1,236 @@
 {
   "components": {
     "schemas": {
+      "Agreement": {
+        "additionalProperties": false,
+        "properties": {
+          "classed_packs": {
+            "title": "Classed Packs",
+            "type": "integer"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precision"
+          },
+          "predicted": {
+            "title": "Predicted",
+            "type": "integer"
+          },
+          "right": {
+            "title": "Right",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "classed_packs",
+          "predicted",
+          "right",
+          "precision",
+          "coverage"
+        ],
+        "title": "Agreement",
+        "type": "object"
+      },
+      "Boundary": {
+        "additionalProperties": false,
+        "properties": {
+          "classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Classes",
+            "type": "array"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/ClosePair"
+            },
+            "title": "Examples",
+            "type": "array"
+          },
+          "pairs": {
+            "title": "Pairs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "classes",
+          "pairs",
+          "examples"
+        ],
+        "title": "Boundary",
+        "type": "object"
+      },
+      "Choice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "Choice",
+        "type": "object"
+      },
+      "ClassChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "description"
+        ],
+        "title": "ClassChoice",
+        "type": "object"
+      },
+      "ClassReview": {
+        "additionalProperties": false,
+        "properties": {
+          "agreement": {
+            "$ref": "#/components/schemas/Agreement"
+          },
+          "boundary": {
+            "items": {
+              "$ref": "#/components/schemas/Boundary"
+            },
+            "title": "Boundary",
+            "type": "array"
+          },
+          "classed": {
+            "title": "Classed",
+            "type": "integer"
+          },
+          "evidence_only": {
+            "title": "Evidence Only",
+            "type": "boolean"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "new_class": {
+            "items": {
+              "$ref": "#/components/schemas/NewClassGroup"
+            },
+            "title": "New Class",
+            "type": "array"
+          },
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "pairs": {
+            "title": "Pairs",
+            "type": "integer"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "split": {
+            "items": {
+              "$ref": "#/components/schemas/Split"
+            },
+            "title": "Split",
+            "type": "array"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/Suggestion"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          },
+          "unclassed": {
+            "title": "Unclassed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "threshold",
+          "evidence_only",
+          "packs",
+          "classed",
+          "unclassed",
+          "pairs",
+          "agreement",
+          "suggestions",
+          "new_class",
+          "split",
+          "boundary",
+          "repo"
+        ],
+        "title": "ClassReview",
+        "type": "object"
+      },
+      "ClosePair": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/ReviewPack"
+          },
+          "b": {
+            "$ref": "#/components/schemas/ReviewPack"
+          },
+          "distance": {
+            "title": "Distance",
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "distance"
+        ],
+        "title": "ClosePair",
+        "type": "object"
+      },
       "FindingRef": {
         "additionalProperties": false,
         "properties": {
@@ -96,6 +326,106 @@
           "fixed_findings"
         ],
         "title": "FindingsDelta",
+        "type": "object"
+      },
+      "GoldItem": {
+        "additionalProperties": false,
+        "properties": {
+          "desc": {
+            "title": "Desc",
+            "type": "string"
+          },
+          "first": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "desc",
+          "label"
+        ],
+        "title": "GoldItem",
+        "type": "object"
+      },
+      "GoldQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/ClassChoice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GoldItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "recheck": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recheck"
+          },
+          "set": {
+            "title": "Set",
+            "type": "string"
+          }
+        },
+        "required": [
+          "set",
+          "generated_at",
+          "items",
+          "choices"
+        ],
+        "title": "GoldQueue",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -217,6 +547,1190 @@
         "title": "HandoffPart",
         "type": "object"
       },
+      "HarmCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "attribution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attribution"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "counts": {
+            "title": "Counts",
+            "type": "boolean"
+          },
+          "diff": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diff"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "labelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Labelled At"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged At"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          }
+        },
+        "required": [
+          "id",
+          "pr",
+          "repo",
+          "number",
+          "merged_at",
+          "agent",
+          "tier",
+          "attribution",
+          "counts",
+          "sha",
+          "at",
+          "subject",
+          "label",
+          "note",
+          "by",
+          "labelled_at"
+        ],
+        "title": "HarmCandidate",
+        "type": "object"
+      },
+      "HarmQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SignedRow"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HarmCandidate"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/LabelText"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "untrusted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Untrusted",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "labels",
+          "pending",
+          "untrusted",
+          "note"
+        ],
+        "title": "HarmQueue",
+        "type": "object"
+      },
+      "IntroducedItem": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "title": "After",
+            "type": "string"
+          },
+          "before": {
+            "title": "Before",
+            "type": "string"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "code_from": {
+            "title": "Code From",
+            "type": "string"
+          },
+          "description_html": {
+            "title": "Description Html",
+            "type": "string"
+          },
+          "detected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detected At"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "labelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Labelled At"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "pr_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Number"
+          },
+          "pr_title": {
+            "title": "Pr Title",
+            "type": "string"
+          },
+          "pr_url": {
+            "title": "Pr Url",
+            "type": "string"
+          },
+          "recommendation_html": {
+            "title": "Recommendation Html",
+            "type": "string"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "agent",
+              "not_agent",
+              "unknown"
+            ],
+            "title": "Side",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "severity",
+          "status",
+          "file",
+          "line",
+          "detected_at",
+          "title",
+          "description_html",
+          "recommendation_html",
+          "code",
+          "code_from",
+          "before",
+          "after",
+          "pr_number",
+          "pr_url",
+          "pr_title",
+          "side",
+          "label",
+          "note",
+          "by",
+          "labelled_at"
+        ],
+        "title": "IntroducedItem",
+        "type": "object"
+      },
+      "IntroducedQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SignedRow"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IntroducedItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/LabelText"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/PrecisionSummary"
+          },
+          "untrusted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Untrusted",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "labels",
+          "summary",
+          "seed",
+          "untrusted",
+          "note"
+        ],
+        "title": "IntroducedQueue",
+        "type": "object"
+      },
+      "LabelText": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ],
+        "title": "LabelText",
+        "type": "object"
+      },
+      "NewClassGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "models_agreed": {
+            "title": "Models Agreed",
+            "type": "string"
+          },
+          "models_said": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Models Said",
+            "type": "object"
+          },
+          "packs": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewPack"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "verdict": {
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "size",
+          "verdict",
+          "models_agreed",
+          "models_said",
+          "packs"
+        ],
+        "title": "NewClassGroup",
+        "type": "object"
+      },
+      "OutcomeItem": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "unverified",
+              "waived"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id",
+          "repo",
+          "title",
+          "outcome",
+          "text",
+          "label"
+        ],
+        "title": "OutcomeItem",
+        "type": "object"
+      },
+      "OutcomeQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Row"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OutcomeItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "min_sample": {
+            "title": "Min Sample",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "items",
+          "choices",
+          "labelled",
+          "min_sample"
+        ],
+        "title": "OutcomeQueue",
+        "type": "object"
+      },
+      "Pair": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "later": {
+            "$ref": "#/components/schemas/PairSide"
+          },
+          "pair_id": {
+            "title": "Pair Id",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "resolved": {
+            "$ref": "#/components/schemas/PairSide"
+          },
+          "same_file": {
+            "title": "Same File",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pair_id",
+          "repo",
+          "same_file",
+          "resolved",
+          "later",
+          "label"
+        ],
+        "title": "Pair",
+        "type": "object"
+      },
+      "PairQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Row"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Pair"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "min_sample": {
+            "title": "Min Sample",
+            "type": "integer"
+          },
+          "round": {
+            "enum": [
+              "",
+              "recheck",
+              "matched"
+            ],
+            "title": "Round",
+            "type": "string"
+          },
+          "sampled": {
+            "title": "Sampled",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "items",
+          "round",
+          "choices",
+          "labelled",
+          "min_sample",
+          "sampled"
+        ],
+        "title": "PairQueue",
+        "type": "object"
+      },
+      "PairSide": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "detected_at": {
+            "title": "Detected At",
+            "type": "string"
+          },
+          "finding_class": {
+            "title": "Finding Class",
+            "type": "string"
+          },
+          "finding_type": {
+            "title": "Finding Type",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id",
+          "title",
+          "status",
+          "path",
+          "line",
+          "finding_type",
+          "finding_class",
+          "detected_at",
+          "resolved_at",
+          "description"
+        ],
+        "title": "PairSide",
+        "type": "object"
+      },
+      "Precision": {
+        "additionalProperties": false,
+        "properties": {
+          "ci95": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci95"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "not_real": {
+            "title": "Not Real",
+            "type": "integer"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precision"
+          },
+          "real": {
+            "title": "Real",
+            "type": "integer"
+          },
+          "unsure": {
+            "title": "Unsure",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "labelled",
+          "real",
+          "not_real",
+          "unsure",
+          "precision",
+          "ci95"
+        ],
+        "title": "Precision",
+        "type": "object"
+      },
+      "PrecisionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "by_severity": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Precision"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "by_side": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Precision"
+            },
+            "title": "By Side",
+            "type": "object"
+          },
+          "ci95": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci95"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "not_real": {
+            "title": "Not Real",
+            "type": "integer"
+          },
+          "population": {
+            "title": "Population",
+            "type": "integer"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precision"
+          },
+          "real": {
+            "title": "Real",
+            "type": "integer"
+          },
+          "sample": {
+            "title": "Sample",
+            "type": "integer"
+          },
+          "unsure": {
+            "title": "Unsure",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "labelled",
+          "real",
+          "not_real",
+          "unsure",
+          "precision",
+          "ci95",
+          "population",
+          "sample",
+          "by_severity",
+          "by_side"
+        ],
+        "title": "PrecisionSummary",
+        "type": "object"
+      },
+      "QueueState": {
+        "additionalProperties": false,
+        "description": "How far one queue is. ``answered`` is every item with a label, ``counted`` those that aren't a skip.",
+        "properties": {
+          "answered": {
+            "title": "Answered",
+            "type": "integer"
+          },
+          "counted": {
+            "title": "Counted",
+            "type": "integer"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "missing": {
+            "title": "Missing",
+            "type": "string"
+          },
+          "needed": {
+            "title": "Needed",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "total",
+          "answered",
+          "counted",
+          "needed",
+          "generated_at",
+          "missing"
+        ],
+        "title": "QueueState",
+        "type": "object"
+      },
+      "Queues": {
+        "additionalProperties": false,
+        "properties": {
+          "queues": {
+            "items": {
+              "$ref": "#/components/schemas/QueueState"
+            },
+            "title": "Queues",
+            "type": "array"
+          }
+        },
+        "required": [
+          "queues"
+        ],
+        "title": "Queues",
+        "type": "object"
+      },
+      "RelabelChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "guard": {
+            "title": "Guard",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "new": {
+            "title": "New",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "description",
+          "guard",
+          "new"
+        ],
+        "title": "RelabelChoice",
+        "type": "object"
+      },
+      "RelabelItem": {
+        "additionalProperties": false,
+        "properties": {
+          "desc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desc"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "label_first": {
+            "title": "Label First",
+            "type": "string"
+          },
+          "relabel": {
+            "title": "Relabel",
+            "type": "string"
+          },
+          "set": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Set"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id",
+          "set",
+          "title",
+          "desc",
+          "label",
+          "label_first",
+          "relabel"
+        ],
+        "title": "RelabelItem",
+        "type": "object"
+      },
+      "RelabelQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/RelabelChoice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RelabelItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "new_classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "New Classes",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "new_classes",
+          "choices",
+          "items"
+        ],
+        "title": "RelabelQueue",
+        "type": "object"
+      },
       "RepoRunRow": {
         "additionalProperties": false,
         "properties": {
@@ -285,6 +1799,277 @@
           "from_this_run"
         ],
         "title": "ReportFile",
+        "type": "object"
+      },
+      "ReproItem": {
+        "additionalProperties": false,
+        "properties": {
+          "base_sha": {
+            "title": "Base Sha",
+            "type": "string"
+          },
+          "changed": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Changed",
+            "type": "object"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "finding_type": {
+            "title": "Finding Type",
+            "type": "string"
+          },
+          "fix_sha": {
+            "title": "Fix Sha",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "repro_count": {
+            "title": "Repro Count",
+            "type": "integer"
+          },
+          "repro_tests": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repro Tests",
+            "type": "array"
+          },
+          "resolved_at": {
+            "title": "Resolved At",
+            "type": "string"
+          },
+          "snippet": {
+            "title": "Snippet",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "evidence",
+              "fix_commit",
+              "origin/dev",
+              "none"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "tests": {
+            "items": {
+              "$ref": "#/components/schemas/ReproSource"
+            },
+            "title": "Tests",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id",
+          "repo",
+          "title",
+          "finding_type",
+          "path",
+          "line",
+          "snippet",
+          "description",
+          "resolved_at",
+          "base_sha",
+          "changed",
+          "repro_tests",
+          "repro_count",
+          "fix_sha",
+          "tests",
+          "source",
+          "note",
+          "label"
+        ],
+        "title": "ReproItem",
+        "type": "object"
+      },
+      "ReproQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Row"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReproItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "min_sample": {
+            "title": "Min Sample",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "items",
+          "choices",
+          "labelled",
+          "min_sample"
+        ],
+        "title": "ReproQueue",
+        "type": "object"
+      },
+      "ReproSource": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source"
+        ],
+        "title": "ReproSource",
+        "type": "object"
+      },
+      "ReviewPack": {
+        "additionalProperties": false,
+        "properties": {
+          "distance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "finding_class": {
+            "title": "Finding Class",
+            "type": "string"
+          },
+          "models_said": {
+            "title": "Models Said",
+            "type": "string"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id",
+          "repo",
+          "title",
+          "finding_class",
+          "models_said",
+          "file_path"
+        ],
+        "title": "ReviewPack",
+        "type": "object"
+      },
+      "Row": {
+        "additionalProperties": false,
+        "description": "One queued item without its evidence: what ``?index=1`` lists. ``label`` is \"\" until someone gives one.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "Row",
         "type": "object"
       },
       "Run": {
@@ -739,6 +2524,238 @@
         "title": "RunsList",
         "type": "object"
       },
+      "SavedGoldLabel": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "labelled",
+          "total"
+        ],
+        "title": "SavedGoldLabel",
+        "type": "object"
+      },
+      "SavedHarmLabel": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "id",
+          "label",
+          "note",
+          "by"
+        ],
+        "title": "SavedHarmLabel",
+        "type": "object"
+      },
+      "SavedIntroducedLabel": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "side": {
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "id",
+          "label",
+          "note",
+          "by",
+          "repo",
+          "severity",
+          "pr",
+          "side"
+        ],
+        "title": "SavedIntroducedLabel",
+        "type": "object"
+      },
+      "SavedPackLabel": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id",
+          "label",
+          "labelled"
+        ],
+        "title": "SavedPackLabel",
+        "type": "object"
+      },
+      "SavedPairLabel": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "pair_id": {
+            "title": "Pair Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pair_id",
+          "label",
+          "labelled"
+        ],
+        "title": "SavedPairLabel",
+        "type": "object"
+      },
+      "SavedRelabel": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "relabel": {
+            "title": "Relabel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "relabel"
+        ],
+        "title": "SavedRelabel",
+        "type": "object"
+      },
+      "SignedRow": {
+        "additionalProperties": false,
+        "properties": {
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "labelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Labelled At"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "note",
+          "by",
+          "labelled_at"
+        ],
+        "title": "SignedRow",
+        "type": "object"
+      },
       "Skipped": {
         "additionalProperties": false,
         "properties": {
@@ -756,6 +2773,89 @@
           "why"
         ],
         "title": "Skipped",
+        "type": "object"
+      },
+      "Split": {
+        "additionalProperties": false,
+        "properties": {
+          "finding_class": {
+            "title": "Finding Class",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/SplitGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "finding_class",
+          "packs",
+          "groups"
+        ],
+        "title": "Split",
+        "type": "object"
+      },
+      "SplitGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "packs": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewPack"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "size",
+          "packs"
+        ],
+        "title": "SplitGroup",
+        "type": "object"
+      },
+      "Suggestion": {
+        "additionalProperties": false,
+        "properties": {
+          "neighbours": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewPack"
+            },
+            "title": "Neighbours",
+            "type": "array"
+          },
+          "pack": {
+            "$ref": "#/components/schemas/ReviewPack"
+          },
+          "suggested": {
+            "title": "Suggested",
+            "type": "string"
+          },
+          "votes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Votes",
+            "type": "object"
+          }
+        },
+        "required": [
+          "pack",
+          "suggested",
+          "votes",
+          "neighbours"
+        ],
+        "title": "Suggestion",
         "type": "object"
       },
       "ValidationError": {
@@ -797,6 +2897,150 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "_GoldLabel": {
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "_GoldLabel",
+        "type": "object"
+      },
+      "_HarmLabel": {
+        "properties": {
+          "id": {
+            "maxLength": 600,
+            "minLength": 3,
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 40,
+            "title": "Label",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "_HarmLabel",
+        "type": "object"
+      },
+      "_IntroducedLabel": {
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 3,
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 40,
+            "title": "Label",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "_IntroducedLabel",
+        "type": "object"
+      },
+      "_OutcomeLabel": {
+        "properties": {
+          "label": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Label",
+            "type": "string"
+          },
+          "pack_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Pack Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id"
+        ],
+        "title": "_OutcomeLabel",
+        "type": "object"
+      },
+      "_PairLabel": {
+        "properties": {
+          "label": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Label",
+            "type": "string"
+          },
+          "pair_id": {
+            "maxLength": 400,
+            "minLength": 3,
+            "title": "Pair Id",
+            "type": "string"
+          },
+          "round": {
+            "default": "",
+            "maxLength": 20,
+            "title": "Round",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pair_id"
+        ],
+        "title": "_PairLabel",
+        "type": "object"
+      },
+      "_Relabel": {
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "_Relabel",
+        "type": "object"
       }
     }
   },
@@ -806,6 +3050,1113 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/audit/class-gold": {
+      "post": {
+        "description": "Save one blind label as a gold row in the eval dir (outside git).",
+        "operationId": "post_class_gold_audit_class_gold_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_GoldLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedGoldLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Class Gold",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/class-gold.json": {
+      "get": {
+        "description": "The blind set (title and description only) with saved labels, and the classes to choose from. With *recheck*,\nthe rows to re-check against the definitions, each with its first label (``class_gold.RECHECK``). With *settle*, the\nrows to re-pick once the set is scored, with nothing but their text (``class_gold.build_settle``).",
+        "operationId": "get_class_gold_json_audit_class_gold_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "recheck",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Recheck",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "settle",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Settle",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoldQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Class Gold Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/class-gold/recheck": {
+      "post": {
+        "description": "Save one re-check of a blind-set label to ``review_classes.jsonl`` in the eval dir (outside git).",
+        "operationId": "post_class_gold_recheck_audit_class_gold_recheck_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_GoldLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedGoldLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Class Gold Recheck",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/class-gold/settle": {
+      "post": {
+        "description": "Save one re-pick of a scored set's label to ``review_classes.jsonl`` in the eval dir (outside git).",
+        "operationId": "post_class_gold_settle_audit_class_gold_settle_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_GoldLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedGoldLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Class Gold Settle",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/class-relabel": {
+      "post": {
+        "description": "Save one relabel to ``review_classes.jsonl`` in the eval dir (outside git).",
+        "operationId": "post_class_relabel_audit_class_relabel_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_Relabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedRelabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Class Relabel",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/class-relabel.json": {
+      "get": {
+        "description": "Gold rows the current class prompt's new classes may take, with their current label and any saved relabel.",
+        "operationId": "get_class_relabel_json_audit_class_relabel_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelabelQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Class Relabel Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/class-review.json": {
+      "get": {
+        "description": "The latest class review (#360), written by ``ai-audit embeddings class-review``. Evidence only.",
+        "operationId": "get_class_review_json_audit_class_review_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassReview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Class Review Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/introduced-labels": {
+      "post": {
+        "description": "Append one label to ``introduced_labels.jsonl`` (the latest per pack wins). Changes no pack or gate.",
+        "operationId": "post_introduced_label_audit_introduced_labels_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_IntroducedLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedIntroducedLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Introduced Label",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/introduced-labels.json": {
+      "get": {
+        "description": "The #617 sample (fixed by pack id, so stable between visits) with each finding, its code at the merge and\nthe PR that wrote the line, its label, and the precision summary. Finding text and code are the scanned repo's\ntext: untrusted data. ``?index=1`` is the ids and labels alone and reads no git; ``?id=`` is one finding.",
+        "operationId": "get_introduced_labels_json_audit_introduced_labels_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 60,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "only each item's id and label: `index` is filled and `items` is empty",
+            "in": "query",
+            "name": "index",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "only each item's id and label: `index` is filled and `items` is empty",
+              "title": "Index",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntroducedQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Introduced Labels Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/labelling.json": {
+      "get": {
+        "description": "How many items wait in each labelling queue. Counts only: never a label, a model's answer or a score.",
+        "operationId": "get_labelling_json_audit_labelling_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Queues"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Labelling Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/outcome-labels": {
+      "post": {
+        "description": "Save one hand label to ``AI_AUDIT_EVAL_DIR/outcome_cause_labels.json`` (outside git).",
+        "operationId": "post_outcome_label_audit_outcome_labels_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_OutcomeLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedPackLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Outcome Label",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/outcome-labels.json": {
+      "get": {
+        "description": "The labelling queue: each unverified or waived pack's text, never the rules' cause, plus saved labels.\nRead from the file the trust refresh writes, so it costs the same at any pack count. ``?index=1`` is the ids and\nlabels alone, ``?id=`` one item.",
+        "operationId": "get_outcome_labels_json_audit_outcome_labels_json_get",
+        "parameters": [
+          {
+            "description": "only each item's id and label: `index` is filled and `items` is empty",
+            "in": "query",
+            "name": "index",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "only each item's id and label: `index` is filled and `items` is empty",
+              "title": "Index",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutcomeQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Outcome Labels Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/recurrence-labels": {
+      "post": {
+        "description": "Save one hand label to ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` (outside git), with its time.",
+        "operationId": "post_recurrence_label_audit_recurrence_labels_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_PairLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedPairLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Recurrence Label",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/recurrence-labels.json": {
+      "get": {
+        "description": "The #334 labelling queue (pairs of a resolved pack and a later one, distances withheld) plus saved labels.\n``?round=recheck`` is the #336 blind recheck: its pairs only, its own labels. ``?round=matched`` checks the\nrecurrence matcher: pairs it counts as regressions mixed with pairs it doesn't link, its own queue and labels.\n``?index=1`` is the pair ids and labels alone, ``?id=`` one pair.",
+        "operationId": "get_recurrence_labels_json_audit_recurrence_labels_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "round",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 20,
+              "title": "Round",
+              "type": "string"
+            }
+          },
+          {
+            "description": "only each item's id and label: `index` is filled and `items` is empty",
+            "in": "query",
+            "name": "index",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "only each item's id and label: `index` is filled and `items` is empty",
+              "title": "Index",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 400,
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Recurrence Labels Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/repro-labels": {
+      "post": {
+        "description": "Save one hand label to ``AI_AUDIT_EVAL_DIR/repro_fidelity_labels.json`` (outside git).",
+        "operationId": "post_repro_label_audit_repro_labels_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_OutcomeLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedPackLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Repro Label",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/repro-labels.json": {
+      "get": {
+        "description": "The repro-fidelity labelling queue plus saved labels. Read from the file the trust refresh writes, so it\ncosts the same at any pack count. Whole, it is over a megabyte of test source: ``?index=1`` is the ids and labels\nalone, ``?id=`` one item.",
+        "operationId": "get_repro_labels_json_audit_repro_labels_json_get",
+        "parameters": [
+          {
+            "description": "only each item's id and label: `index` is filled and `items` is empty",
+            "in": "query",
+            "name": "index",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "only each item's id and label: `index` is filled and `items` is empty",
+              "title": "Index",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReproQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Repro Labels Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/runs.json": {
       "get": {
         "description": "Runs of every pipeline (``GET /audit/runs`` lists ecosystem runs only), plus facet counts.",
@@ -925,6 +4276,165 @@
           }
         },
         "summary": "Get Run Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/trust/harm-candidates.json": {
+      "get": {
+        "description": "Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later\ncommit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data.\n``?index=1`` is the ids and labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.",
+        "operationId": "get_harm_candidates_json_audit_trust_harm_candidates_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "All",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "only each item's id and label: `index` is filled and `items` is empty",
+            "in": "query",
+            "name": "index",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "only each item's id and label: `index` is filled and `items` is empty",
+              "title": "Index",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 600,
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarmQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Harm Candidates Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/trust/harm-labels": {
+      "post": {
+        "description": "Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``).",
+        "operationId": "post_harm_label_audit_trust_harm_labels_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_HarmLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedHarmLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Harm Label",
         "tags": [
           "ui"
         ]

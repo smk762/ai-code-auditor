@@ -79,6 +79,8 @@ GET  /audit/verification-targets.json Where each repo would gain from a property
                                      and property per language (#917; report-only; ?repo=)
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
 GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
+GET  /audit/labelling.json            How many items wait in each labelling queue below. Outcome, repro, recurrence, harm
+                                     and introduced queues: ?index=1 ids and labels only, ?id= one item
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
 GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
 GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
@@ -181,11 +183,14 @@ from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
+from auditor.api_models.labelling import (
+    SavedGoldLabel, SavedHarmLabel, SavedIntroducedLabel, SavedPackLabel, SavedPairLabel, SavedRelabel)
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG
+from auditor.routes import labelling as labelling_routes
 from auditor.routes import runs as runs_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
@@ -198,7 +203,7 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
-UI_ROUTERS = (runs_routes.router,)
+UI_ROUTERS = (runs_routes.router, labelling_routes.router)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
@@ -1736,43 +1741,10 @@ def get_class_review_page() -> HTMLResponse:
     return HTMLResponse(render_page("class_review.html", "/ui/class-review"))
 
 
-@app.get("/audit/class-review.json")
-def get_class_review_json() -> JSONResponse:
-    """The latest class review (#360), written by ``ai-audit embeddings class-review``. Evidence only."""
-    from auditor import class_review
-
-    res = class_review.load_report(_output_dir())
-    if res is None:
-        raise HTTPException(status_code=404, detail="No class review yet: run `ai-audit embeddings class-review`.")
-    return JSONResponse(res)
-
-
 @app.get("/ui/class-relabel", response_class=HTMLResponse)
 def get_class_relabel_page() -> HTMLResponse:
     """Relabelling class-gold rows the current taxonomy change may have moved (#360)."""
     return HTMLResponse(render_page("class_relabel.html", "/ui/class-relabel"))
-
-
-@app.get("/audit/class-relabel.json")
-def get_class_relabel_json() -> JSONResponse:
-    """Gold rows the current class prompt's new classes may take, with their current label and any saved relabel."""
-    from auditor import finding_class_llm as llm
-    from auditor import finding_class_review as review
-    from auditor.finding_class import taxonomy
-
-    spec = review.RELABEL.get(llm.PROMPT_VERSION)
-    rows = review.load_gold(reviewed=False)
-    if spec is None or not rows:
-        raise HTTPException(status_code=404, detail=f"No relabel round for {llm.PROMPT_VERSION}, or no gold set.")
-    tax = taxonomy()
-    new = list(spec["classes"])
-    choices = [{"id": c.id, "description": c.description, "guard": c.guard, "new": c.id in new}
-               for c in sorted(tax.classes, key=lambda c: c.id not in new)]
-    choices += [{"id": x, "description": d, "guard": "none", "new": False}
-                for x, d in (("logic_error", "plain logic bug, no other class"), (review.UNCLEAR, "can't tell"))]
-    items = [{k: r.get(k) for k in ("id", "set", "title", "desc", "label", "label_first", "relabel")}
-             for r in review.relabel_queue(rows, review.load_reviews(), llm.PROMPT_VERSION, tax)]
-    return JSONResponse({"version": llm.PROMPT_VERSION, "new_classes": new, "choices": choices, "items": items})
 
 
 class _Relabel(BaseModel):
@@ -1780,7 +1752,8 @@ class _Relabel(BaseModel):
     label: str = Field(default="", max_length=40)  # "" clears the relabel
 
 
-@app.post("/audit/class-relabel", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/class-relabel", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(SavedRelabel))
 def post_class_relabel(body: _Relabel) -> JSONResponse:
     """Save one relabel to ``review_classes.jsonl`` in the eval dir (outside git)."""
     from auditor import finding_class_llm as llm
@@ -1804,37 +1777,13 @@ def get_class_gold_page() -> HTMLResponse:
     return HTMLResponse(render_page("class_gold.html", "/ui/class-gold"))
 
 
-@app.get("/audit/class-gold.json")
-def get_class_gold_json(recheck: bool = False, settle: bool = False) -> JSONResponse:
-    """The blind set (title and description only) with saved labels, and the classes to choose from. With *recheck*,
-    the rows to re-check against the definitions, each with its first label (``class_gold.RECHECK``). With *settle*, the
-    rows to re-pick once the set is scored, with nothing but their text (``class_gold.build_settle``)."""
-    from auditor import class_gold
-    from auditor import finding_class_review as review
-    from auditor.finding_class import taxonomy
-
-    q = class_gold.page_queue()
-    if q is None:
-        raise HTTPException(status_code=404, detail="No blind set yet: run `ai-audit eval classes --blind-set 100`.")
-    if recheck:
-        q = {"set": q["set"], "generated_at": q["generated_at"], "recheck": list(class_gold.RECHECK),
-             "items": class_gold.recheck_queue()}
-    elif settle:
-        q = {"set": q["set"], "generated_at": q["generated_at"], "items": class_gold.settle_queue()}
-    tax = taxonomy()
-    q["choices"] = [{"id": c.id, "description": c.description} for c in tax.classes] + [
-        {"id": "logic_error", "description": "A plain logic bug (wrong computation, condition or mapping) that fits "
-                                             "no other class."},
-        {"id": review.UNCLEAR, "description": "Can't tell from the text."}]
-    return JSONResponse(q)
-
-
 class _GoldLabel(BaseModel):
     id: str = Field(min_length=1, max_length=200)
     label: str = Field(default="", max_length=40)  # "" removes the label
 
 
-@app.post("/audit/class-gold", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/class-gold", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(SavedGoldLabel))
 def post_class_gold(body: _GoldLabel) -> JSONResponse:
     """Save one blind label as a gold row in the eval dir (outside git)."""
     from auditor import class_gold
@@ -1849,7 +1798,8 @@ def post_class_gold(body: _GoldLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the gold file: {exc}") from exc
 
 
-@app.post("/audit/class-gold/settle", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/class-gold/settle", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(SavedGoldLabel))
 def post_class_gold_settle(body: _GoldLabel) -> JSONResponse:
     """Save one re-pick of a scored set's label to ``review_classes.jsonl`` in the eval dir (outside git)."""
     from auditor import class_gold
@@ -1864,7 +1814,8 @@ def post_class_gold_settle(body: _GoldLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
 
 
-@app.post("/audit/class-gold/recheck", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/class-gold/recheck", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(SavedGoldLabel))
 def post_class_gold_recheck(body: _GoldLabel) -> JSONResponse:
     """Save one re-check of a blind-set label to ``review_classes.jsonl`` in the eval dir (outside git)."""
     from auditor import class_gold
@@ -2270,24 +2221,13 @@ def get_trust_json(history: bool = False) -> JSONResponse:
     return JSONResponse(report)
 
 
-@app.get("/audit/outcome-labels.json")
-def get_outcome_labels_json() -> JSONResponse:
-    """The labelling queue: each unverified or waived pack's text, never the rules' cause, plus saved labels.
-    Read from the file the trust refresh writes, so it costs the same at any pack count."""
-    from auditor.outcome_causes import blind_queue, load_labels
-
-    queue = blind_queue(_output_dir(), load_labels())
-    if queue is None:
-        raise HTTPException(status_code=404, detail="No labelling queue yet: run `ai-audit trust`.")
-    return JSONResponse(queue)
-
-
 class _OutcomeLabel(BaseModel):
     pack_id: str = Field(min_length=1, max_length=200)
     label: str = Field(default="", max_length=40)  # "" removes the label
 
 
-@app.post("/audit/outcome-labels", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/outcome-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(SavedPackLabel))
 def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
     """Save one hand label to ``AI_AUDIT_EVAL_DIR/outcome_cause_labels.json`` (outside git)."""
     from auditor.outcome_causes import save_label
@@ -2399,19 +2339,8 @@ def post_cost_refresh() -> JSONResponse:
         _cost_refresh_lock.release()
 
 
-@app.get("/audit/repro-labels.json")
-def get_repro_labels_json() -> JSONResponse:
-    """The repro-fidelity labelling queue plus saved labels. Read from the file the trust refresh writes, so it
-    costs the same at any pack count."""
-    from auditor import repro_fidelity
-
-    q = repro_fidelity.queue(_output_dir(), repro_fidelity.load_labels())
-    if q is None:
-        raise HTTPException(status_code=404, detail="No labelling queue yet: run `ai-audit trust`.")
-    return JSONResponse(q)
-
-
-@app.post("/audit/repro-labels", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/repro-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(SavedPackLabel))
 def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
     """Save one hand label to ``AI_AUDIT_EVAL_DIR/repro_fidelity_labels.json`` (outside git)."""
     from auditor import repro_fidelity
@@ -2426,31 +2355,14 @@ def post_repro_label(body: _OutcomeLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 
 
-@app.get("/audit/recurrence-labels.json")
-def get_recurrence_labels_json(round: str = Query("", max_length=20)) -> JSONResponse:
-    """The #334 labelling queue (pairs of a resolved pack and a later one, distances withheld) plus saved labels.
-    ``?round=recheck`` is the #336 blind recheck: its pairs only, its own labels. ``?round=matched`` checks the
-    recurrence matcher: pairs it counts as regressions mixed with pairs it doesn't link, its own queue and labels."""
-    from auditor import recurrence_labels
-
-    if round not in recurrence_labels.ROUNDS:
-        raise HTTPException(status_code=422, detail=f"unknown round {round!r}")
-    q = recurrence_labels.page_queue(_output_dir(), round_=round)
-    if q is None:
-        raise HTTPException(status_code=404, detail="No matched round yet: run `ai-audit embeddings matched`."
-                            if round == "matched" else "No pair queue yet: run `ai-audit embeddings pairs`.")
-    if round and not q["items"]:
-        raise HTTPException(status_code=404, detail="No recheck round yet: run `ai-audit embeddings recheck`.")
-    return JSONResponse(q)
-
-
 class _PairLabel(BaseModel):
     pair_id: str = Field(min_length=3, max_length=400)
     label: str = Field(default="", max_length=40)  # "" removes the label
     round: str = Field(default="", max_length=20)  # "" is round 1; "recheck" the #336 recheck; "matched" the matcher
 
 
-@app.post("/audit/recurrence-labels", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/recurrence-labels", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(SavedPairLabel))
 def post_recurrence_label(body: _PairLabel) -> JSONResponse:
     """Save one hand label to ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` (outside git), with its time."""
     from auditor import recurrence_labels
@@ -2466,29 +2378,14 @@ def post_recurrence_label(body: _PairLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 
 
-@app.get("/audit/trust/harm-candidates.json")
-def get_harm_candidates_json(all: bool = Query(False)) -> JSONResponse:
-    """Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later
-    commit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data."""
-    from auditor import harm_labels, untrusted
-
-    items = harm_labels.candidates(_output_dir())
-    if not all:
-        items = [c for c in items if not c["label"]]
-    for c in items[:harm_labels.DIFF_ITEMS]:
-        c["diff"] = untrusted.block(harm_labels.diff(str(c.get("repo") or ""), str(c.get("sha") or "")))
-    return JSONResponse({"items": items, "labels": [{"id": k, "text": v} for k, v in harm_labels.LABEL_TEXT.items()],
-                         "pending": sum(1 for c in items if not c["label"]), "untrusted": ["subject", "diff"],
-                         "note": untrusted.NOTE})
-
-
 class _HarmLabel(BaseModel):
     id: str = Field(min_length=3, max_length=600)
     label: str = Field(max_length=40)
     note: str = Field(default="", max_length=500)
 
 
-@app.post("/audit/trust/harm-labels", dependencies=[Depends(_require_person_auth)])
+@app.post("/audit/trust/harm-labels", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
+          responses=answers(SavedHarmLabel))
 def post_harm_label(body: _HarmLabel) -> JSONResponse:
     """Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``)."""
     from auditor import harm_labels
@@ -2502,23 +2399,14 @@ def post_harm_label(body: _HarmLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc
 
 
-@app.get("/audit/introduced-labels.json")
-def get_introduced_labels_json(size: int = Query(60, ge=1, le=500)) -> JSONResponse:
-    """The #617 sample (fixed by pack id, so stable between visits) with each finding, its code at the merge and
-    the PR that wrote the line, its label, and the precision summary. Finding text and code are the scanned repo's
-    text: untrusted data."""
-    from auditor import introduced_labels
-
-    return JSONResponse(introduced_labels.queue(_output_dir(), size=size))
-
-
 class _IntroducedLabel(BaseModel):
     id: str = Field(min_length=3, max_length=200)
     label: str = Field(max_length=40)
     note: str = Field(default="", max_length=500)
 
 
-@app.post("/audit/introduced-labels", dependencies=[Depends(_require_person_auth)])
+@app.post("/audit/introduced-labels", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
+          responses=answers(SavedIntroducedLabel))
 def post_introduced_label(body: _IntroducedLabel) -> JSONResponse:
     """Append one label to ``introduced_labels.jsonl`` (the latest per pack wins). Changes no pack or gate."""
     from auditor import introduced_labels

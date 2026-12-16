@@ -27,4 +27,6 @@ export function resolveFile(path, exists) {
 /** @type {readonly string[]} */
 export const STATIC = [
   "/ui/runs",
+  "/ui/labelling", "/ui/outcome-labels", "/ui/harm-labels", "/ui/introduced-labels", "/ui/recurrence-labels",
+  "/ui/repro-labels", "/ui/class-review", "/ui/class-relabel", "/ui/class-gold",
 ];

@@ -1,0 +1,42 @@
+{
+ "generated_at": "2026-01-10T02:00:00+00:00",
+ "items": [],
+ "choices": [
+  {
+   "id": "exercises_the_bug",
+   "label": "Exercises the bug the finding describes"
+  },
+  {
+   "id": "adjacent",
+   "label": "Adjacent: right code, wrong property"
+  },
+  {
+   "id": "unrelated",
+   "label": "Unrelated to the finding"
+  },
+  {
+   "id": "unclear",
+   "label": "Can't tell (skip)"
+  }
+ ],
+ "labelled": 0,
+ "min_sample": 50,
+ "index": [
+  {
+   "id": "pack-harbour-0000000011",
+   "label": ""
+  },
+  {
+   "id": "pack-lantern-0000000012",
+   "label": ""
+  },
+  {
+   "id": "pack-forge-0000000013",
+   "label": ""
+  },
+  {
+   "id": "pack-quarry-0000000014",
+   "label": ""
+  }
+ ]
+}

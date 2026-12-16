@@ -33,6 +33,7 @@
       { "href": "/docs", "label": "API", "icon": "code" }
     ] },
     { "label": "Labelling", "items": [
+      { "href": "/ui/labelling", "label": "Queues", "icon": "inbox" },
       { "href": "/ui/outcome-labels", "label": "Outcomes", "icon": "tag" },
       { "href": "/ui/harm-labels", "label": "Harm", "icon": "triangle-alert" },
       { "href": "/ui/introduced-labels", "label": "Introduced", "icon": "git-commit-horizontal" },

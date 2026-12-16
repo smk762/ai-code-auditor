@@ -345,10 +345,11 @@ def origin_of(entry: dict[str, Any], output_dir: str | Path, pack: dict[str, Any
 
 # --- the page's queue ---------------------------------------------------------------------------------------------
 
-def queue(output_dir: str | Path | None = None, *, size: int = SAMPLE, mirrors: dict[str, Path] | None = None
-          ) -> dict[str, Any]:
+def queue(output_dir: str | Path | None = None, *, size: int = SAMPLE, mirrors: dict[str, Path] | None = None,
+          index: bool = False, only: str = "") -> dict[str, Any]:
     """The sample with each item's finding, code and PR, its label, and the summary. Finding text and code are
-    the scanned repo's: the caller shows them as untrusted data."""
+    the scanned repo's: the caller shows them as untrusted data. *index* gives ``index`` (each item's id and label)
+    and no items, reading no pack and no git; *only* gives the one item with that id, or none."""
     from auditor import untrusted
     from auditor.agent_pack import load_pack
     from auditor.ui import render_markdown
@@ -357,10 +358,10 @@ def queue(output_dir: str | Path | None = None, *, size: int = SAMPLE, mirrors: 
     pop = population(out)
     picked = sample(pop, min(max(1, size), SAMPLE_MAX))
     labels = load(out)
-    merges = _merge_rows(out)
+    merges = {} if index else _merge_rows(out)
     ranges: dict[tuple[str, str, str], dict[str, int] | None] = {}
-    items = []
-    for e in picked:
+    items: list[dict[str, Any]] = []
+    for e in [] if index else [e for e in picked if not only or e.get("id") == only]:
         pack = load_pack(out, str(e.get("id"))) or {}
         narrative = pack.get("narrative") or {}
         o = origin_of(e, out, pack, mirrors=mirrors, merges=merges, ranges=ranges)
@@ -379,7 +380,11 @@ def queue(output_dir: str | Path | None = None, *, size: int = SAMPLE, mirrors: 
             "pr_title": o["pr_title"], "side": o["side"],
             "label": lab.get("label"), "note": lab.get("note"), "by": lab.get("by"), "labelled_at": lab.get("at"),
         })
-    return {"items": items, "labels": [{"id": k, "text": v} for k, v in LABEL_TEXT.items()],
+    rows = [{"id": pid, "label": lab.get("label") or "", "note": lab.get("note") or "", "by": lab.get("by") or "",
+             "labelled_at": lab.get("at")}
+            for pid in (str(e.get("id")) for e in picked) for lab in (labels.get(pid) or {},)]
+    return {"items": items, **({"index": rows} if index else {}),
+            "labels": [{"id": k, "text": v} for k, v in LABEL_TEXT.items()],
             "summary": summary(labels, population_n=len(pop), sample_n=len(picked)),
             "seed": SEED, "untrusted": ["title", "code", "pr_title", "description_html", "recommendation_html"],
             "note": untrusted.NOTE}

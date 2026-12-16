@@ -1,0 +1,92 @@
+.labelling .how { max-width: 900px; font-size: 13px; color: var(--text-secondary); }
+.labelling .how p { margin: 0 0 8px; }
+.labelling .how dl { margin: 0 0 8px; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; }
+.labelling .how dt { font-weight: 600; color: var(--text-primary); }
+.labelling .how dd { margin: 0; }
+.labelling .card.fold { margin-bottom: 12px; }
+.labelling .desk { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; align-items: start; margin-bottom: 12px; }
+.labelling .evidence { scroll-margin-top: 60px; }
+.labelling .evidence h2 { font-size: 16px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.labelling .evidence > p { margin: 0 0 8px; font-size: 13px; }
+.labelling .evidence h3 { font-size: 12px; margin: 14px 0 4px; color: var(--text-secondary); }
+.labelling .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px; margin-bottom: 8px; }
+.labelling .meta > * { overflow-wrap: anywhere; min-width: 0; }
+.labelling .where { font-size: 12px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.labelling .said { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; margin-bottom: 12px; }
+/* Code wraps instead of scrolling sideways: the left and right keys belong to the queue. */
+.labelling pre.code {
+  white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-0); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; margin: 0 0 12px; max-height: 60vh; overflow-y: auto; font-size: 12px; line-height: 1.45;
+}
+.labelling .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.labelling .sides > * { min-width: 0; }
+.labelling .sides > * + * { border-left: 1px solid var(--border); padding-left: 20px; }
+
+.labelling .answer { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+.labelling .progress { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.labelling .progress i { display: block; height: 100%; background: var(--link); }
+.labelling .progress i[data-done] { background: var(--ok); }
+.labelling .place { display: flex; justify-content: space-between; margin: 8px 0 10px; font-variant-numeric: tabular-nums; }
+.labelling .choices { display: grid; gap: 6px; }
+.labelling .choice {
+  display: flex; gap: 10px; align-items: baseline; text-align: left; font: inherit; font-size: 13px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); cursor: pointer; overflow-wrap: anywhere;
+}
+.labelling .choices.tight { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.labelling .tight .choice { font-size: 11px; padding: 6px; gap: 6px; }
+.labelling .choice:hover { background: var(--surface-2); }
+.labelling .choice.before { border-style: dashed; border-color: var(--text-muted); }
+.labelling .choice.picked { border-color: var(--link); box-shadow: inset 3px 0 0 var(--link); background: var(--surface-2); font-weight: 600; }
+.labelling .choice.saving { border-color: var(--text-muted); background: var(--surface-2); }
+.labelling .choice.unsaved { border-color: var(--critical); box-shadow: inset 3px 0 0 var(--critical); }
+.labelling [aria-disabled="true"] { opacity: .6; cursor: default; }
+.labelling kbd {
+  font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--surface-0); color: var(--text-secondary);
+}
+.labelling .note { margin-bottom: 10px; }
+.labelling .note label { font-size: 12px; color: var(--text-secondary); }
+.labelling .note textarea { width: 100%; resize: vertical; }
+.labelling .rare { margin-top: 10px; font-size: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.labelling .rare select { max-width: 100%; }
+.labelling .card .rare .hint, .labelling .card .note .hint { margin: 2px 0 0; }
+.labelling .signed, .labelling .answer .err { font-size: 12px; margin: 8px 0 0; overflow-wrap: anywhere; }
+.labelling .status { font-size: 12px; min-height: 18px; margin: 8px 0; }
+.labelling button.link { font: inherit; padding: 0; background: none; border: 0; color: var(--link); text-decoration: underline; cursor: pointer; }
+.labelling .moves { display: flex; flex-wrap: wrap; gap: 6px; }
+.labelling .moves button { padding: 5px 9px; }
+.labelling .only { display: flex; gap: 6px; align-items: center; margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+.labelling .keys { font-size: 12px; margin: 10px 0 0; }
+.labelling .defs dl { margin: 8px 0 0; font-size: 13px; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; }
+.labelling .defs dd { margin: 0; color: var(--text-secondary); }
+.labelling summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); }
+.labelling .ids { font-size: 12px; overflow-wrap: anywhere; padding-left: 18px; }
+@media (max-width: 1100px) {
+  .labelling .desk { grid-template-columns: minmax(0, 1fr); }
+  .labelling .answer { position: static; max-height: none; }
+}
+@media (max-width: 700px) {
+  .labelling .sides, .labelling .how dl, .labelling .defs dl { grid-template-columns: minmax(0, 1fr); }
+  .labelling .sides > * + * { border-left: 0; padding-left: 0; border-top: 1px solid var(--border); padding-top: 14px; }
+  .labelling .how dd, .labelling .defs dd { margin-bottom: 6px; }
+}
+
+/* ── the queues ── */
+.queues { list-style: none; margin: 0; padding: 0; }
+.queues li { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 4px 20px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.queues li:last-child { border-bottom: 0; }
+.queues .name { font-weight: 600; }
+.queues p { margin: 2px 0 0; font-size: 13px; color: var(--text-secondary); }
+.queues .state { font-size: 12px; font-variant-numeric: tabular-nums; }
+.queues .track i { display: block; height: 100%; background: var(--link); }
+.queues .track i[data-done] { background: var(--ok); }
+@media (max-width: 700px) { .queues li { grid-template-columns: minmax(0, 1fr); } }
+
+/* ── class review ── */
+.class-review .item { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.class-review .item:last-child { border-bottom: 0; }
+.class-review .item p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.class-review .item ul { margin: 4px 0; padding-left: 18px; }
+.class-review .item li { overflow-wrap: anywhere; margin: 2px 0; }
+.class-review .fold { margin-bottom: 12px; }
+.class-review .card > p { margin: 0 0 6px; }

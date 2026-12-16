@@ -31,5 +31,7 @@ node scripts/shot.mjs /tmp '/ui/runs' '/ui/runs@390x800' '/ui/runs#dark'   # scr
   list name. Keys: J and K step, Esc closes.
 - A link whose address came from data: `ExtLink` (https only). HTML from the server's `render_markdown()`: `Markdown`.
 - A write: `send`, which asks for the token when the API wants one. One at a time: disable the control until it answers.
+- A queue a person labels: `useLabelQueue` and `LabelPage` (`src/app/ui/labelling`). `blind` keeps ids, which name
+  repos, out of the address.
 - Handing work to an agent: `useHandoff` and `HandoffBox`, or `CopyLine` for text the page already has.
 - Charts: `Chart` with colours from `token()`, plus the numbers in words or a table.

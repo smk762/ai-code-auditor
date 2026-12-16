@@ -14,9 +14,12 @@ from auditor import recurrence_labels as rl
 
 def _item(pid: str, *, d: float, same_file: bool = False, repo: str = "r1") -> dict[str, Any]:
     old, new = pid.split(">")
+    side = {"line": 1, "finding_type": "bug", "finding_class": "", "detected_at": "2026-12-01", "resolved_at": "",
+            "description": ""}
     return {"pair_id": pid, "repo": repo, "distance": d, "same_file": same_file,
-            "resolved": {"pack_id": old, "title": f"t {old}", "status": "resolved", "path": "a.py"},
-            "later": {"pack_id": new, "title": f"t {new}", "status": "open", "path": "a.py" if same_file else "b.py"}}
+            "resolved": {**side, "pack_id": old, "title": f"t {old}", "status": "resolved", "path": "a.py"},
+            "later": {**side, "pack_id": new, "title": f"t {new}", "status": "open",
+                      "path": "a.py" if same_file else "b.py"}}
 
 
 def _queue(out: Path, items: list[dict[str, Any]], sampled: int | None = None) -> None:

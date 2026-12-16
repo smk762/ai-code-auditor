@@ -1,0 +1,117 @@
+{
+ "generated_at": "2026-01-10T02:00:00+00:00",
+ "items": [
+  {
+   "pair_id": "pack-lantern-0000000025>pack-lantern-0000000026",
+   "repo": "lantern",
+   "same_file": false,
+   "resolved": {
+    "pack_id": "pack-lantern-0000000025",
+    "title": "Theme file read with the system's encoding",
+    "status": "resolved",
+    "path": "lantern/theme.py",
+    "line": 9,
+    "finding_type": "bug",
+    "finding_class": "",
+    "detected_at": "2025-12-01T04:00:00+00:00",
+    "resolved_at": "2025-12-05T10:00:00+00:00",
+    "description": "open() without an encoding fails on a theme with accents under a C locale."
+   },
+   "later": {
+    "pack_id": "pack-lantern-0000000026",
+    "title": "Export button stays disabled after an error",
+    "status": "in_progress",
+    "path": "lantern/export.py",
+    "line": 102,
+    "finding_type": "bug",
+    "finding_class": "",
+    "detected_at": "2025-12-20T04:00:00+00:00",
+    "resolved_at": "",
+    "description": "The busy flag is cleared only when the export succeeds."
+   },
+   "label": ""
+  },
+  {
+   "pair_id": "pack-forge-0000000023>pack-forge-0000000024",
+   "repo": "forge",
+   "same_file": false,
+   "resolved": {
+    "pack_id": "pack-forge-0000000023",
+    "title": "Request to the registry has no timeout",
+    "status": "resolved",
+    "path": "forge/registry.py",
+    "line": 12,
+    "finding_type": "bug",
+    "finding_class": "",
+    "detected_at": "2025-12-01T04:00:00+00:00",
+    "resolved_at": "2025-12-05T10:00:00+00:00",
+    "description": "requests.get without a timeout hangs the job when the registry does."
+   },
+   "later": {
+    "pack_id": "pack-forge-0000000024",
+    "title": "Webhook call has no timeout",
+    "status": "in_progress",
+    "path": "forge/hooks.py",
+    "line": 71,
+    "finding_type": "bug",
+    "finding_class": "",
+    "detected_at": "2025-12-20T04:00:00+00:00",
+    "resolved_at": "",
+    "description": "The hook call waits for ever when the receiver doesn't answer."
+   },
+   "label": ""
+  },
+  {
+   "pair_id": "pack-harbour-0000000021>pack-harbour-0000000022",
+   "repo": "harbour",
+   "same_file": true,
+   "resolved": {
+    "pack_id": "pack-harbour-0000000021",
+    "title": "Upload retries without a limit",
+    "status": "resolved",
+    "path": "harbour/upload.py",
+    "line": 30,
+    "finding_type": "bug",
+    "finding_class": "",
+    "detected_at": "2025-12-01T04:00:00+00:00",
+    "resolved_at": "2025-12-05T10:00:00+00:00",
+    "description": "The retry loop has no limit, so a server that always answers 503 keeps the worker busy for ever."
+   },
+   "later": {
+    "pack_id": "pack-harbour-0000000022",
+    "title": "Upload worker never stops retrying",
+    "status": "in_progress",
+    "path": "harbour/upload.py",
+    "line": 44,
+    "finding_type": "bug",
+    "finding_class": "",
+    "detected_at": "2025-12-20T04:00:00+00:00",
+    "resolved_at": "",
+    "description": "send_chunk loops on any 5xx answer with no count and no deadline."
+   },
+   "label": ""
+  }
+ ],
+ "round": "recheck",
+ "choices": [
+  {
+   "id": "same_issue",
+   "label": "Same issue: fixing one would have fixed the other"
+  },
+  {
+   "id": "same_area_other_issue",
+   "label": "Same area or pattern, a distinct defect (each needs its own fix)"
+  },
+  {
+   "id": "unrelated",
+   "label": "Unrelated"
+  },
+  {
+   "id": "unclear",
+   "label": "Can't tell (skip)"
+  }
+ ],
+ "labelled": 0,
+ "min_sample": 3,
+ "sampled": 200
+}
