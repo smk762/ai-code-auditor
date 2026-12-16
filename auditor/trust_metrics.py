@@ -274,17 +274,20 @@ def load_scans(session, *, since: datetime | None = None) -> list[Scan]:
     count: their silence proves nothing."""
     from sqlalchemy import func, select
 
+    from auditor.bombadil import SOURCE as BOMBADIL
     from auditor.db import AuditRun, FindingRecord, as_utc
     from auditor.run_views import SUCCESS_STATUSES
 
     since = since or datetime.now(UTC) - timedelta(days=lookback_days())
+    # Bombadil findings ride on the newest repo-audit run for /ui/findings; that run never scanned for them.
+    scanned = (FindingRecord.created_at >= since) & (FindingRecord.source != BOMBADIL)
     runs = {r.run_id: r for r in session.execute(select(AuditRun).where(AuditRun.started_at >= since)).scalars().all()}
     first_seen = dict(session.execute(
         select(FindingRecord.run_id, func.min(FindingRecord.created_at))
-        .where(FindingRecord.created_at >= since).group_by(FindingRecord.run_id)
+        .where(scanned).group_by(FindingRecord.run_id)
     ).all())
     by_scan: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for r in session.execute(select(FindingRecord).where(FindingRecord.created_at >= since)).scalars().all():
+    for r in session.execute(select(FindingRecord).where(scanned)).scalars().all():
         by_scan[(r.run_id, r.repo)].append({
             "path": rel_path(r.repo, r.file_path), "line": int(r.line or 0),
             "title": r.title or "", "type": r.finding_type or "",

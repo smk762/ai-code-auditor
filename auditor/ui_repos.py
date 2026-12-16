@@ -96,6 +96,7 @@ def _findings_by_repo(repos: list[str]) -> dict[str, Any] | None:
     The newest run can leave a repo out (one repo audited by hand, a scan that failed), which says nothing about its
     findings: its numbers are then an older run's, and ``run`` says which and when (#987). A repo no run has scanned
     has no entry."""
+    from auditor.bombadil import SOURCE as BOMBADIL_SOURCE
     from auditor.run_views import SUCCESS_STATUSES, resolve_run
     from auditor.ui_runs import _baseline, _delta, _findings
 
@@ -104,7 +105,9 @@ def _findings_by_repo(repos: list[str]) -> dict[str, Any] | None:
         if newest is None:
             return None
         stored: dict[str, set[str]] = defaultdict(set)
-        for run_id, repo in s.execute(select(FindingRecord.run_id, FindingRecord.repo).distinct()).all():
+        # A Bombadil finding attached to a run is not that run scanning the repo.
+        scanned = select(FindingRecord.run_id, FindingRecord.repo).where(FindingRecord.source != BOMBADIL_SOURCE)
+        for run_id, repo in s.execute(scanned.distinct()).all():
             stored[run_id].add(repo)
         runs = s.execute(select(AuditRun).where(AuditRun.status.in_(SUCCESS_STATUSES))
                          .order_by(AuditRun.started_at.desc())).scalars().all()

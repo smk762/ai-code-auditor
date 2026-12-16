@@ -15,6 +15,7 @@ from auditor.bombadil import (
     Mirror,
     RunOutcome,
     Workflow,
+    fetch_outcome,
     findings_for,
     ingest,
     parse_workflow,
@@ -363,3 +364,61 @@ def test_review_fixes_severity_artifact_leak_and_a_failed_run_with_no_violation(
     gh.trace = b"PK\x03\x04 not a zip"
     broken = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
     assert broken["errors"] and broken["errors"][0]["repo"] == "argus-studio"
+
+
+def test_pre_merge_review_unnamed_leak_step_worst_status_and_scan_metrics(quiet, memdb, tmp_path: Path) -> None:
+    # A leak check step with no name: the jobs API calls it "Run <first line>", which says nothing of leaks.
+    unnamed = NIGHTLY.replace(
+        "      - run: node scripts/check-leaks.mjs out --cycles=30\n",
+        "      - name: Install Playwright Chromium\n        run: npx playwright install chromium\n"
+        "      - id: check\n        run: |\n          set -o pipefail\n"
+        "          node scripts/check-leaks.mjs out --cycles=30 | tee leaks.txt\n",
+    )
+    wf = parse_workflow(unnamed, "bombadil-nightly.yml")
+    assert wf is not None and wf.leak_step == "Run set -o pipefail"
+
+    def opener(failed_step: str):
+        def get(path: str) -> bytes:
+            if path.endswith("status=completed"):
+                return json.dumps({"workflow_runs": [{"id": 7, "conclusion": "failure"}]}).encode()
+            if path.endswith("/jobs?per_page=100"):
+                steps = [{"name": n, "conclusion": "failure" if n == failed_step else "success"}
+                         for n in ("Install Playwright Chromium", "Run set -o pipefail")]
+                return json.dumps({"jobs": [{"name": "leaks", "conclusion": "failure", "steps": steps}]}).encode()
+            if path.endswith("/artifacts?per_page=100"):
+                return json.dumps({"artifacts": []}).encode()
+            raise AssertionError(path)
+        return GitHub(opener=get)
+
+    assert fetch_outcome(opener("Run set -o pipefail"), "smk762/argus-studio", wf).leak_failed
+    # the install failing found no leak
+    assert not fetch_outcome(opener("Install Playwright Chromium"), "smk762/argus-studio", wf).leak_failed
+
+    # the worst violation of a property sets its severity: a 503 after a 404 is HIGH
+    trace = "\n".join([
+        json.dumps({"url": "http://127.0.0.1:4173/a/", "violations": [
+            {"name": "noHttpErrorCodes", "violation": {"False": {"condition": "status 404"}}}]}),
+        json.dumps({"url": "http://127.0.0.1:4173/b/", "violations": [
+            {"name": "noHttpErrorCodes", "violation": {"False": {"condition": "status 503"}}}]}),
+    ])
+    (hit,) = properties_in_trace(trace)
+    assert severity_for(hit.name, hit.detail) == "HIGH"
+
+    # Findings attached to a scan of another repo don't make that run a scan of argus-studio.
+    with memdb() as s:
+        s.add(AuditRun(run_id="scan-1", pipeline="repo-audit", status="success",
+                       started_at=NOW - timedelta(hours=1), finished_at=NOW - timedelta(minutes=30),
+                       metadata_json={"scanned_repos": ["other"]}))
+        s.add(FindingRecord(run_id="scan-1", repo="other", file_path="a.py", line=1, finding_type="bug",
+                            severity="LOW", title="unrelated", source="llm", created_at=NOW))
+    result = ingest([_mirror(tmp_path)], output_dir=tmp_path / "packs",
+                    github=GitHub(opener=_GitHub(_zip(TRACE))), public_base_url="")
+    assert result["run_id"] == "scan-1" and result["findings"]
+    from auditor import history_replay
+    from auditor import trust_metrics as tm
+
+    with memdb() as s:
+        scans = {(sc.run_id, sc.repo) for sc in tm.load_scans(s, since=NOW - timedelta(days=1))}
+        assert scans == {("scan-1", "other")}
+        (run,) = history_replay.load_runs(s)
+        assert {f["source"] for f in run.findings} == {"llm"}

@@ -157,6 +157,7 @@ def load_runs(session, *, since: datetime | None = None) -> list[ReplayRun]:
     """Successful repo-audit runs from *since* on, oldest first, with their findings rows. Read-only."""
     from sqlalchemy import select
 
+    from auditor.bombadil import SOURCE as BOMBADIL
     from auditor.db import AuditRun, FindingRecord, as_utc
     from auditor.run_views import SUCCESS_STATUSES
 
@@ -168,7 +169,9 @@ def load_runs(session, *, since: datetime | None = None) -> list[ReplayRun]:
     for r in session.execute(q.order_by(AuditRun.started_at, AuditRun.run_id)).scalars().all():
         meta = r.metadata_json or {}
         extra = meta.get("extra") or {}
-        rows = session.execute(select(FindingRecord).where(FindingRecord.run_id == r.run_id)
+        # Bombadil findings are attached to the run after it, not found by its scan.
+        rows = session.execute(select(FindingRecord).where(FindingRecord.run_id == r.run_id,
+                                                           FindingRecord.source != BOMBADIL)
                                .order_by(FindingRecord.id)).scalars().all()
         code_at = {}
         for repo, code in (extra.get("scanned_code") or {}).items():

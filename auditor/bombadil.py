@@ -84,6 +84,8 @@ class Workflow:
     serve: str = ""
     leak_command: str = ""
     leak_script: str = ""
+    # The leak check step as the jobs API names it: its ``name``, else GitHub's "Run <first line>".
+    leak_step: str = ""
 
     @property
     def spec_for_replay(self) -> str:
@@ -323,6 +325,7 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
         serve = f"serve {serve_dir} on {origin}"
     leak_command = ""
     leak_script = ""
+    leak_step = ""
     leak = _as_dict(leak_job)
     leak_steps = _as_list(leak.get("steps"))
     leak_defaults = _as_dict(leak.get("defaults"))
@@ -335,11 +338,13 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
         if leak_command:
             script = leak_command.split()[1] if len(leak_command.split()) > 1 else ""
             leak_script = _join_workdir(leak_wd, script)
+            first = next((ln.strip() for ln in str(step.get("run") or "").splitlines() if ln.strip()), "")
+            leak_step = str(step.get("name") or "").strip() or f"Run {first}"
             break
     return Workflow(
         filename=filename, origin=origin or DEFAULT_ORIGIN, spec=spec, workdir=workdir,
         time_limit=time_limit, artifact_name=artifact or DEFAULT_ARTIFACT, build_steps=build,
-        serve=serve, leak_command=leak_command, leak_script=leak_script,
+        serve=serve, leak_command=leak_command, leak_script=leak_script, leak_step=leak_step,
     )
 
 
@@ -394,15 +399,19 @@ def properties_in_trace(text: str) -> list[PropertyHit]:
             name = str(raw.get("name") or "").strip()
             if not _PROPERTY_NAME.match(name):
                 continue
+            try:
+                detail = json.dumps(raw.get("violation"), ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                detail = ""
+            detail = " ".join(detail.split())[:500]
             hit = by_name.get(name)
             if hit is None:
-                try:
-                    detail = json.dumps(raw.get("violation"), ensure_ascii=False, default=str)
-                except (TypeError, ValueError):
-                    detail = ""
-                hit = PropertyHit(name=name, detail=" ".join(detail.split())[:500])
+                hit = PropertyHit(name=name, detail=detail)
                 by_name[name] = hit
                 order.append(name)
+            elif severity_for(name, detail) == "HIGH" and severity_for(name, hit.detail) != "HIGH":
+                # The worst violation sets the severity: a 503 after a 404 is still a 5xx.
+                hit.detail = detail
             if route and route not in hit.routes and len(hit.routes) < 8:
                 hit.routes.append(route)
     return [by_name[name] for name in order]
@@ -592,7 +601,8 @@ def fetch_outcome(gh: GitHub, slug: str, wf: Workflow) -> RunOutcome | None:
             # the failed one has to be the leak check.
             steps = [s for s in _as_list(job.get("steps")) if isinstance(s, dict)]
             failed = [str(s.get("name") or "").lower() for s in steps if s.get("conclusion") == "failure"]
-            if not steps or any("leak" in name for name in failed):
+            leak_step = wf.leak_step.lower()
+            if not steps or any("leak" in name or (leak_step and name == leak_step) for name in failed):
                 outcome.leak_failed = True
     arts = gh.get_json(f"/repos/{slug}/actions/runs/{run_id}/artifacts?per_page=100")
     chosen: dict[str, Any] | None = None
