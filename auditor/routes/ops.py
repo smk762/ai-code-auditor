@@ -9,7 +9,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.ops import Night, ProviderErrors, StandingAgents, StandingHandoff, Timers
+from auditor.api_models.ops import (
+    Night,
+    NightClassCoverage,
+    ProviderErrors,
+    StandingAgents,
+    StandingHandoff,
+    Timers,
+)
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -34,6 +41,15 @@ def get_night_provider_errors(out_dir: str = Depends(output_dir)) -> JSONRespons
     from auditor.provider_errors import provider_errors
 
     return JSONResponse(provider_errors(out_dir))
+
+
+@router.get("/audit/night/class-coverage.json", responses=answers(NightClassCoverage))
+def get_night_class_coverage(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """Per-class guard coverage, open baseline size, weekly new findings, and shared-helper adoption
+    (``auditor/class_night.py``, #771). Read-only, no auth."""
+    from auditor.class_night import class_coverage_report
+
+    return JSONResponse(class_coverage_report(out_dir))
 
 
 @router.get("/audit/timers.json", responses=answers(Timers))
@@ -68,9 +84,8 @@ def get_standing_agent_handoff(
 ):
     """One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a
     line fetching. Read-only, no auth; a stopped or ended job's say not to run."""
-    from conductor.publish import public_base_url
-
     from auditor import standing_agents
+    from conductor.publish import public_base_url
 
     try:
         res = standing_agents.handoff(agent_id, out_dir, public_base_url() or str(request.base_url).rstrip("/"))

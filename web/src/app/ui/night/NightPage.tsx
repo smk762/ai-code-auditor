@@ -9,6 +9,7 @@ import { findingsUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { olderThan } from "./age";
 import { byTrouble, countParts, type Night, type Session, statusLabel, statusTone, topFindings } from "./night";
+import { ClassCoverage } from "./ClassCoverage";
 import { ProviderErrors } from "./ProviderErrors";
 
 const when = (iso: string | null) =>
@@ -162,6 +163,7 @@ export function NightPage() {
               <Card span={6} title="Top findings" hint="Confirmed by the session, most severe first."><Top s={s} /></Card>
               <Outcomes s={s} />
               <Card title="Missions" hint="One row per mission, from its own result file, what went wrong first."><Missions s={s} /></Card>
+              <ClassCoverage />
               <ProviderErrors />
               <Card title="Recent nights" hint="Open a night to see it above. Spend is the conductor lane of the spend ledger between one session's start and the next.">
                 <History nights={data.history} shown={s.run_id} open={open} />
