@@ -6,6 +6,12 @@ agent, repo, PR, the head sha at that moment, the time, and whether a pack backs
 or a pr-summary pack id on the forge). A later call for the same PR, from the same agent or another, keeps
 the first record and appends an attempt. Nothing is rewritten.
 
+The PR's commits can refuse a registration, never make one: when the earliest commit that names an agent
+(``Agent:`` or a known ``Co-Authored-By:``, :func:`trailers.agents`) names someone else, the token's agent did not
+open it, and the call is refused (``not_pr_opener``), so no agent can take another's PR first. A commit naming the
+tool alone (Cursor's ``Co-authored-by`` line says ``cursor``) matches any model of that tool. A PR whose commits name
+no agent, or whose commits could not be read, can't be checked this way and is recorded.
+
 Merge trust, decide, the merge route and grants do not read this file. A pack backing the PR here is what the
 PR showed on the forge, not a credit.
 """
@@ -46,6 +52,33 @@ class ForgePr:
 
     head: str
     pack_backed: bool
+    opener: tuple[str, ...] = ()  # the agents the earliest commit naming one names; () when none does
+
+
+class NotOpener(ValueError):
+    """The PR's commits say another agent opened it. Nothing is recorded."""
+
+
+def _first_agents(messages: Sequence[str]) -> tuple[str, ...]:
+    from auditor import trailers
+
+    return next((tuple(named) for m in messages if (named := trailers.agents(m))), ())
+
+
+def same_agent(agent: str, opener: Sequence[str]) -> bool:
+    """Whether the token's *agent* is one of *opener*: the same id, or the same tool when a commit names only that."""
+    from auditor import trailers
+
+    mine = trailers.parse_agent(agent) or agent
+    tool = mine.partition(":")[0]
+    return any(o == mine or (":" not in o and o == tool) for o in opener)
+
+
+def check_opener(agent: str, found: ForgePr) -> None:
+    """NotOpener when the PR's earliest agent-naming commit names an agent other than *agent*."""
+    if found.opener and not same_agent(agent, found.opener):
+        raise NotOpener(f"the PR's first agent commit names {', '.join(found.opener)}, not {agent}; "
+                        "only the agent that opened a PR registers it")
 
 
 def check_repo(repo: str) -> str:
@@ -66,8 +99,10 @@ def _part(meta: Mapping[str, Any], key: str, child: str) -> str:
 def judge(meta: Mapping[str, Any], messages: Sequence[str]) -> ForgePr:
     """The head and whether a pack backs the PR, when it is open against ``dev``.
 
-    A ``Pack:`` trailer or a pr-summary pack id on the forge sets ``pack_backed``. An ``Agent:`` trailer is
-    ignored: the agent is the token that registers, never the PR text. Raises ValueError otherwise."""
+    A ``Pack:`` trailer or a pr-summary pack id on the forge sets ``pack_backed``. *messages* are oldest first, as
+    GitHub lists them; the earliest naming an agent sets ``opener``, which can only refuse a registration
+    (:func:`check_opener`): the agent recorded is the token that registers, never the PR text. Raises ValueError
+    otherwise."""
     from auditor import pre_merge_review, trailers
 
     state = str(meta.get("state") or "")
@@ -81,7 +116,7 @@ def judge(meta: Mapping[str, Any], messages: Sequence[str]) -> ForgePr:
         raise ValueError("the PR has no head commit")
     body = str(meta.get("body") or "")
     backed = pre_merge_review.is_pack_pr(body) or any(trailers.pack_ids(m) for m in messages)
-    return ForgePr(head=head, pack_backed=backed)
+    return ForgePr(head=head, pack_backed=backed, opener=_first_agents(messages))
 
 
 def _fetch(slug: str, number: int) -> tuple[dict[str, Any], list[str]]:
@@ -247,7 +282,8 @@ def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
     prompt = "\n".join([
         (
             f"Register PR {repo}#{pr} with your own agent token. The server takes the agent from the token, "
-            f"checks on the forge that the PR is open against {BASE}, and appends a record: agent, repo, PR, "
+            f"checks on the forge that the PR is open against {BASE} and that its earliest commit naming an agent "
+            "names you, and appends a record: agent, repo, PR, "
             "the head sha, the time, and whether a pack backs it. A second call keeps the first record and "
             "logs the attempt. Registering does not merge the PR and does not change merge trust."
         ),

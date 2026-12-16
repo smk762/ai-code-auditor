@@ -30,7 +30,9 @@ unverified), and say in its body what it waits for.
 
 Once the PR is open, register it with your own agent token (MCP `pr_opened`, or the curl below), whether or not a
 pack produced it. The server records which agent opened it, from the token, after checking on the forge that the
-PR exists and is open against `dev`. It keeps the head at that moment and whether a pack backs the PR. A second
+PR exists and is open against `dev`. When the PR's earliest commit that names an agent (`Agent:` or
+`Co-Authored-By:`) names another agent, the call is refused (`not_pr_opener`): only the agent that opened a PR
+registers it. It keeps the head at that moment and whether a pack backs the PR. A second
 call, from you or another agent, keeps the first record and logs the attempt. Registering does not merge the PR
 and does not change merge trust, decide or grants.
 

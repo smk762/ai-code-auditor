@@ -3728,7 +3728,8 @@ class _OpenedPrBody(BaseModel):
 def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     """Record which agent opened a PR (#1022). The agent is this request's token, never the body or the PR text.
 
-    The PR must exist on the forge and be open against ``dev``. The first record stands; a later call appends an
+    The PR must exist on the forge and be open against ``dev``, and its earliest agent-naming commit, if any, must
+    name this agent (``not_pr_opener`` otherwise). The first record stands; a later call appends an
     attempt and changes nothing. Information only: decide, the merge route and grants do not read it."""
     from auditor import opened_prs
 
@@ -3756,6 +3757,11 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     except ValueError as exc:
         action_log.refuse("pr_not_open")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        opened_prs.check_opener(agent, found)
+    except opened_prs.NotOpener as exc:
+        action_log.refuse("not_pr_opener")
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     try:
         saved = opened_prs.register(_output_dir(), agent=agent, repo=repo, pr=body.pr, head=found.head,
                                     pack_backed=found.pack_backed, request=action_log.request_id())

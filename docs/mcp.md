@@ -100,7 +100,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `pr_opened(repo, pr)`
 
-**Changes state (needs the token).** Register the PR you just opened, with your own agent token. The server takes the agent from the token, never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust.
+**Changes state (needs the token).** Register the PR you just opened, with your own agent token. The server takes the agent from the token, never from this call or the PR text, checks on the forge that the PR exists and is open against dev (and refuses when its earliest agent-naming commit names another agent), and appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust.
 
 ### `tag_repo(repo, level)`
 

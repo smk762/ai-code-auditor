@@ -34,7 +34,8 @@ def _post(client: TestClient, token: str, body: dict | None = None):
 
 def test_an_open_pr_into_dev_is_recorded_with_whether_a_pack_backs_it() -> None:
     feature = {"state": "open", "base": {"ref": "dev"}, "head": {"sha": HEAD}, "body": "a feature"}
-    assert opened_prs.judge(feature, ["Subject\n\nAgent: cursor:grok-4.7\n"]) == _forge()
+    assert opened_prs.judge(feature, ["Subject\n\nAgent: cursor:grok-4.7\n"]) == opened_prs.ForgePr(
+        head=HEAD, pack_backed=False, opener=(GROK,))
     pack = {**feature, "body": "See\n\n| `pack-lantern-abc` | open |"}
     assert opened_prs.judge(pack, []).pack_backed is True
     commit = "Fix it\n\nPack: pack-lantern-abc\n"
@@ -173,6 +174,30 @@ def test_a_second_registration_keeps_the_first_line_and_logs_the_attempt(api: Te
     assert text.splitlines()[0] == line and len(text.splitlines()) == 2
     listed = api.get("/audit/prs/opened.json").json()
     assert listed["total"] == 1 and listed["attempts"] == 1 and listed["records"][0]["agent"] == OPUS
+
+
+def test_the_opener_is_the_earliest_commit_that_names_an_agent() -> None:
+    feature = {"state": "open", "base": {"ref": "dev"}, "head": {"sha": HEAD}, "body": "a feature"}
+    grok_first = ["Start\n\nCo-authored-by: Grok Build <cursoragent@cursor.com>\n",
+                  "Review fixes\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"]
+    found = opened_prs.judge(feature, ["A person's commit", *grok_first])
+    assert found.opener == ("cursor",)
+    assert opened_prs.same_agent(GROK, found.opener)  # a commit naming only the tool matches its models
+    assert not opened_prs.same_agent(OPUS, found.opener)  # a later review-fix commit doesn't make Opus the opener
+    assert opened_prs.same_agent("claude-code:claude-opus-5-5", (OPUS,))  # the older undotted id is the same agent
+    assert opened_prs.judge(feature, ["no trailers"]).opener == ()
+
+
+def test_an_agent_cannot_register_a_pr_another_agent_opened(api: TestClient, tmp_path: Path,
+                                                            monkeypatch) -> None:
+    monkeypatch.setattr(opened_prs, "lookup", lambda repo, number: opened_prs.ForgePr(
+        head=HEAD, pack_backed=False, opener=("cursor",)))
+    refused = _post(api, _token(OPUS))
+    assert refused.status_code == 403 and "cursor" in refused.json()["detail"]
+    assert action_log.read()[-1]["detail"]["refusal"] == "not_pr_opener"
+    assert not (tmp_path / opened_prs.LOG_NAME).exists()
+    saved = _post(api, _token(GROK)).json()
+    assert saved["recorded"] is True and saved["agent"] == GROK
 
 
 def test_a_pr_the_forge_does_not_confirm_is_not_recorded(api: TestClient, tmp_path: Path, monkeypatch) -> None:
