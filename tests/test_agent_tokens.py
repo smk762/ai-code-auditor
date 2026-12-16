@@ -113,21 +113,21 @@ def test_the_attempt_takes_the_tokens_agent() -> None:
 
 def test_the_shared_token_stays_admin_and_an_unknown_token_is_refused(api: TestClient) -> None:
     agent_tokens.add("cursor", "work")
-    r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "claimed", "force": True})
+    r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open", "force": True})
     assert r.status_code == 200
     assert api.post("/audit/packs/pack-a/status", headers=_h("aat_unknown"), json={"status": "open"}).status_code == 401
 
 
 def test_the_audit_log_tells_the_shared_token_from_an_agents(api: TestClient) -> None:
     tok = agent_tokens.add("cursor", "work")
-    assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "claimed"}).status_code == 200
+    assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"}).status_code == 200
     assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "open"}).status_code == 200
     assert [r["caller"] for r in action_log.read()[-2:]] == ["token", "agent:cursor"]
 
 
 def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(api: TestClient, request: pytest.FixtureRequest) -> None:
     tok = agent_tokens.add("cursor", "work")
-    assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "claimed"}).status_code == 200
+    assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"}).status_code == 200
     flags = audit_api.app.state
     # put back by hand: monkeypatch's undo deletes an attribute of a Starlette State rather than restoring it
     request.addfinalizer(lambda was=flags.refuse_shared_on_work_routes: setattr(flags, "refuse_shared_on_work_routes", was))
@@ -135,6 +135,20 @@ def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(ap
     r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"})
     assert r.status_code == 403 and "AI_AUDIT_AGENT_TOKEN" in r.json()["detail"]
     assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "open"}).status_code == 200
+
+
+@pytest.mark.parametrize("status", ["claimed", "in_progress"])
+@pytest.mark.parametrize("force", [False, True])
+def test_the_shared_token_never_takes_a_pack_whatever_the_flag(api: TestClient, status: str, force: bool) -> None:
+    """A claim on the shared token credits nobody: refused with the way on, flag off, forced or not. An agent's own
+    token takes the pack, and the shared token can still release it."""
+    assert audit_api.app.state.refuse_shared_on_work_routes is False
+    r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": status, "force": force})
+    assert r.status_code == 403 and "AI_AUDIT_AGENT_TOKEN" in r.json()["detail"]
+    assert action_log.read()[-1]["detail"]["refusal"] == "shared_token_claim"
+    tok = agent_tokens.add("cursor", "work")
+    assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": status}).status_code == 200
+    assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"}).status_code == 200
 
 
 @pytest.mark.parametrize(("value", "out"), [("", "False"), ("0", "False"), ("1", "True"), ("Yes", "True"), ("enabled", None)])

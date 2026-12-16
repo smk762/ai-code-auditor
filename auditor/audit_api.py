@@ -370,7 +370,8 @@ def slow_requests() -> dict[str, dict[str, Any]]:
 
 # Off by default. On, the shared token is refused on the agent work routes (claim/status, feedback,
 # validate_patch, a cycle proposal), so only agent tokens use them. The work page's and the pack loop's own calls
-# there still send the shared token, so it stays off until they have moved too (#270).
+# there still send the shared token, so it stays off until they have moved too (#270). Taking a pack (a claim or
+# in_progress) is refused to the shared token whatever this says: set_agent_pack_status, HOLDING_STATUSES.
 # Read once, at startup: a value that is neither on nor off stops the API there, naming the variable. Read per request,
 # a typo would either leave the protection off without a word or answer 500 on every work route (#952).
 REFUSE_SHARED_ON_WORK_ROUTES = "AI_AUDIT_REFUSE_SHARED_TOKEN_ON_WORK_ROUTES"
@@ -4099,6 +4100,14 @@ def get_agent_pack_bundle(
     return JSONResponse(bundle)
 
 
+# The statuses that take a pack for one agent. The shared AI_AUDIT_API_TOKEN may never set them; an agent's own token,
+# a person's login or auth code may. "in_progress" is refused too: nothing stops it taking an open pack.
+HOLDING_STATUSES = frozenset({"claimed", "in_progress"})
+SHARED_TOKEN_CLAIM_REFUSED = ("a pack is claimed only with an agent's own token: send your AI_AUDIT_AGENT_TOKEN as "
+                              "X-API-Token (on an MCP connection, in its headers), never the shared "
+                              "AI_AUDIT_API_TOKEN.")
+
+
 class _PackStatusRequest(BaseModel):
     status: Literal["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
     note: str = ""
@@ -4156,6 +4165,13 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
                                                     "override_reason; ask a person (admin)")
+    if request.status in HOLDING_STATUSES and action_log.caller() == "token":
+        # Taking a pack is agent work: on the shared token it credits nobody, so the pack's holder, its
+        # validate_patch runs and its PR's merge trust would all be "unknown". Refused whatever the flag says.
+        from auditor.agent_tokens import ISSUE_OWN
+
+        action_log.refuse("shared_token_claim")
+        raise HTTPException(status_code=403, detail=f"{SHARED_TOKEN_CLAIM_REFUSED} {ISSUE_OWN}")
     expect = request.expect_status
     if request.status == "claimed" and not request.force:
         # A caller's expect_status may narrow the claimable set, never widen it: otherwise naming the

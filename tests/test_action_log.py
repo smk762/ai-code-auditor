@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_log, audit_api
+from auditor import action_log, agent_tokens, audit_api
 from auditor.agent_pack import (
     load_pack,
     rebuild_index,
@@ -79,12 +79,12 @@ def test_nothing_secret_is_written(api: TestClient) -> None:
 
 def test_a_request_says_where_it_came_from(api: TestClient) -> None:
     """The origin and session labels and the client's product name, and nothing else of a header."""
-    api.post("/audit/packs/pack-a/status", json={"status": "claimed"},
+    api.post("/audit/packs/pack-a/status", json={"status": "open"},
              headers={"X-API-Token": TOKEN, "X-Audit-Origin": "pack-loop", "X-Audit-Session": "night-20261208:7",
                       "User-Agent": "python-httpx/0.28"})
     row = action_log.read()[-1]
     assert (row["origin"], row["session"], row["ua"]) == ("pack-loop", "night-20261208:7", "python-httpx")
-    assert row["detail"] == {"force": False, "override": False, "to": "claimed"}
+    assert row["detail"] == {"force": False, "override": False, "to": "open"}
     assert action_log.summary()["by_origin"] == {"pack-loop": 1}
 
 
@@ -181,7 +181,8 @@ def test_the_log_is_append_only(api: TestClient) -> None:
 
 
 def test_a_writes_request_id_is_on_the_pack_it_changed(api: TestClient, tmp_path: Path) -> None:
-    r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN}, json={"status": "claimed"})
+    r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN}, json={"status": "wontfix",
+                                                                                     "note": "not worth it here"})
     assert r.status_code == 200
     rid = r.headers["X-Request-Id"]
     assert load_pack(tmp_path, "pack-a")["status_history"][-1]["request"] == rid
@@ -259,9 +260,10 @@ def test_a_non_numeric_status_skips_the_row_not_the_summary(tmp_path: Path) -> N
 
 def test_a_refusal_says_why_by_label_never_its_text(api: TestClient) -> None:
     """A claim on a held pack names the reason in the line and the way on in the answer, and the text stays out."""
-    assert api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN},
+    tok = agent_tokens.add("cursor", "work")  # a claim takes an agent's own token
+    assert api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok},
                     json={"status": "claimed"}).status_code == 200
-    r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": TOKEN}, json={"status": "claimed"})
+    r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok}, json={"status": "claimed"})
     assert r.status_code == 409 and "packs_bundle lists only packs a claim can take" in r.json()["detail"]["error"]
     row = action_log.read()[-1]
     assert row["detail"]["refusal"] == "pack_held"
@@ -292,7 +294,7 @@ def test_a_rejected_dict_field_never_logs_the_callers_keys(api: TestClient) -> N
 
 
 def test_a_missing_pack_is_labelled(api: TestClient) -> None:
-    r = api.post("/audit/packs/no-such-pack/status", headers={"X-API-Token": TOKEN}, json={"status": "claimed"})
+    r = api.post("/audit/packs/no-such-pack/status", headers={"X-API-Token": TOKEN}, json={"status": "open"})
     assert r.status_code == 404
     assert action_log.read()[-1]["detail"]["refusal"] == "pack_not_found"
 
