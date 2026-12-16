@@ -63,7 +63,6 @@ UDI003 auditor/audit_api.py: r = subprocess.run(
 UDI003 auditor/class_packs.py: return subprocess.run(["git", *args], cwd=mirror, capture_output=True, text=True, timeout=120, check=False)
 UDI003 auditor/guard_hook.py: return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, timeout=30, check=False)
 UDI003 auditor/revalidate.py: return subprocess.run(["git", f"--git-dir={git_dir}", *args], capture_output=True, text=True,
-UDI003 auditor/shared_helpers.py: return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout,
 UDI003 auditor/stranded.py: r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
 UDI003 auditor/topology_public.py: r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=15)
 UDI003 auditor/watchdog.py: run = runner or (lambda c: subprocess.run(c, capture_output=True, text=True, timeout=600, check=False))
