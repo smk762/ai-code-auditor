@@ -60,8 +60,11 @@ test("a page in the menu is found with the API down", async ({ page, api }) => {
 });
 
 test("opening a second page keeps the first in the recent list", async ({ page }) => {
-  await page.goto("/ui/runs/repo-audit-0001");
-  await page.goto("/ui/runs/repo-audit-0002");
+  for (const id of ["repo-audit-0001", "repo-audit-0002"]) {
+    await page.goto(`/ui/runs/${id}`);
+    // recorded once the page's scripts run, which is after the load goto waits for
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("ai-audit-recent"))).toContain(id);
+  }
   await page.goto("/ui/runs");
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("option", { name: /^Recent: / })).toHaveText([/repo-audit-0002/, /repo-audit-0001/]);
