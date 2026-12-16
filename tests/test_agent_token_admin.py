@@ -139,15 +139,28 @@ def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypa
     for _, aid, _ in agent_tokens.LISTED_MODELS:
         tool, _, model = aid.partition(":")
         assert _issue(api, tool=tool, model=model)["agent"] == aid
-    assert _issue(api, tool="cursor", model="composer", scope="read")["scope"] == "read"  # works no packs
+    read = _issue(api, tool="cursor", model="composer", scope="read")  # works no packs
+    assert read["scope"] == "read"
+    bad = cli("add", "--agent", "claude-code:anthropic/claude-opus-5.5", "--scope", "work")
+    assert bad.returncode != 0 and "not an agent id" in bad.stderr and "LISTED_MODELS" not in bad.stderr
+    offered = agent_tokens.report()["issue"]  # the issue form offers every listed tool and model
+    for _, aid, _ in agent_tokens.LISTED_MODELS:
+        tool, _, model = aid.partition(":")
+        assert tool in offered["tools"] and model in offered["models"], aid
     # the host's own sessions aren't on the list: minted, and no warning about them
-    agent_tokens.session_token("fix-loop:grok-4.7")
+    session = agent_tokens.session_token("fix-loop:grok-4.7")
     assert "warning" not in cli("list").stderr
     old = agent_tokens.add("cursor:composer", "work")  # as one issued before the rule: it works, and is named
     assert agent_tokens.resolve(old).agent == "cursor:composer"
-    assert "cursor:composer" in cli("list").stderr
-    agent_tokens.revoke(agent="cursor:composer")
+    sha = agent_tokens.digest(old)[:agent_tokens.SHA_SHOWN]
+    warned = cli("list").stderr  # by sha256, so what it says to run leaves the agent's read token alone
+    assert f"cursor:composer ({sha})" in warned and "--sha" in warned and read["sha256"] not in warned
+    agent_tokens.revoke(sha_prefix=sha)
     assert "warning" not in cli("list").stderr
+    assert agent_tokens.resolve(read["token"]).scope == "read"
+    # a session token a person rotated is in that person's hands: named, though it keeps the session's note
+    _, new = agent_tokens.rotate(agent_tokens.digest(session)[:12], grace_hours=0)
+    assert agent_tokens.unlisted_holders() == [("fix-loop:grok-4.7", new["sha256"])]
 
 
 def test_a_bad_scope_policy_value_is_a_config_error(set_limits) -> None:

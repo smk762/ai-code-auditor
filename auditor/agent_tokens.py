@@ -339,8 +339,11 @@ def unlisted(agent: str) -> bool:
 def check_listed(agent: str, scope: str) -> None:
     """ValueError when a person asks for a ``work`` token for an unlisted model (#933): both places one is issued (the
     CLI, the API route) call it. The sessions this host launches get theirs from :func:`session_token`, whose ids
-    (``fix-loop:<model>``) the host's own config names, so they are not on the list and not refused."""
-    if scope == "work" and unlisted(agent):
+    (``fix-loop:<model>``) the host's own config names, so they are not on the list and not refused. An id that can't
+    be one is left to :func:`add`, which says so."""
+    from auditor.trailers import parse_agent
+
+    if scope == "work" and parse_agent(agent) and unlisted(agent):
         raise ValueError(f"{agent} is not a listed model, and only those may work packs: "
                          f"{', '.join(aid for _, aid, _ in LISTED_MODELS)}. To list a model, add it to LISTED_MODELS "
                          "in auditor/agent_tokens.py by a PR")
@@ -502,13 +505,14 @@ def listing(*, now: datetime | None = None) -> list[dict[str, Any]]:
     return out
 
 
-def unlisted_holders(now: datetime | None = None) -> list[str]:
-    """The unlisted agents a person gave a work token that still works: issued before :func:`check_listed`, or their
-    model has left the list since. Revoking one is a person's call."""
+def unlisted_holders(now: datetime | None = None) -> list[tuple[str, str]]:
+    """(agent, sha256 prefix) of each work token a person gave an unlisted agent that still works: issued before
+    :func:`check_listed`, or its model has left the list since. Revoking one is a person's call. A host session's token
+    (SESSION_NOTE) isn't one, unless a person rotated it: the replacement keeps the note, and the person holds it."""
     now = now or datetime.now(UTC)
-    return sorted({str(r.get("agent")) for r in _rows_for_edit()
-                   if r.get("scope") == "work" and _live(r, now) and not ((exp := _when(r.get("expires"))) and exp <= now)
-                   and r.get("note") != SESSION_NOTE and unlisted(str(r.get("agent")))})
+    return sorted((str(r.get("agent")), str(r.get("sha256", ""))[:SHA_SHOWN]) for r in _rows_for_edit()
+                  if r.get("scope") == "work" and _live(r, now) and not ((exp := _when(r.get("expires"))) and exp <= now)
+                  and (r.get("note") != SESSION_NOTE or r.get("rotated_from")) and unlisted(str(r.get("agent"))))
 
 
 def suite_var(agent: str, scope: str) -> str:
@@ -525,13 +529,15 @@ def suite_var(agent: str, scope: str) -> str:
 
 
 def model_choices() -> list[str]:
-    """Models to offer when issuing: the priced models (the pack-loop tiers among them), as agent ids name them
-    (``claude-opus-5-5`` → ``claude-opus-5.5``), and every model the store already holds."""
+    """Models to offer when issuing: the listed models (LISTED_MODELS, the only ones a work token is issued for), the
+    priced models (the pack-loop tiers among them), as agent ids name them (``claude-opus-5-5`` →
+    ``claude-opus-5.5``), and every model the store already holds."""
     from auditor.spend_ledger import PRICES
     from auditor.trailers import canonical_model
 
     held = {canonical_model(model_of(str(r.get("agent") or ""))) for r in _rows_for_edit()}
-    return sorted({canonical_model(m) for m in PRICES} | {m for m in held if m})
+    return sorted({model_of(aid) for _, aid, _ in LISTED_MODELS} | {canonical_model(m) for m in PRICES}
+                  | {m for m in held if m})
 
 
 # ── tokens for the agent sessions this host launches (the pack loop) ────────
@@ -630,7 +636,8 @@ def report(output_dir: str | Path | None = None, *, model: str = "", scope: str 
         "tokens": shown,
         "total": len(out),
         "facets": {k: sorted({str(r.get(k)) for r in out if r.get(k)}) for k in ("model", "scope", "label", "agent")},
-        "issue": {"tools": sorted({"claude-code", "cursor", "codex", *(r["tool"] for r in out if r["tool"])}),
+        "issue": {"tools": sorted({"claude-code", "cursor", "codex", *(aid.partition(":")[0] for _, aid, _ in LISTED_MODELS),
+                                   *(r["tool"] for r in out if r["tool"])}),
                   "models": model_choices(), "scopes": list(SCOPES),
                   "max_scope_by_model": limits.max_scope_by_model(),
                   "rotate_grace_hours": limits.number("tokens.rotate_grace_hours")},
